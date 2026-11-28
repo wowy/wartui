@@ -1,6 +1,6 @@
 //! The settings the P4 keeps on its flash: the lid fan's duty, the channel pool, whether it
 //! offers the WardriveESP service, whether it logs to its microSD card, the planner and its sparse
-//! node count, in the first sector of its `nvs` partition.
+//! node count, and its microSD card's bus clock, in the first sector of its `nvs` partition.
 //!
 //! **No ESP-IDF NVS reads that partition**, and neither a USB flash nor an update over the host
 //! link writes it, so the layout is this module's own.
@@ -15,12 +15,14 @@
 //! setting [`read`] gives, with the new one in its place, so one setting never costs another. A
 //! power cut between the erase and the rewrite loses them all, and the next boot runs the fan at
 //! [`FanDuty::FULL`], the pool at [`ChannelPool::All`] and the even planner with automatic sparse
-//! nodes ([`crate::plan::PlanSettings::DEFAULT`]), with the WardriveESP and SD log settings
-//! unset. The rewrite order is fan, pool, WardriveESP, SD log, planner, then sparse nodes.
+//! nodes ([`crate::plan::PlanSettings::DEFAULT`]), with the WardriveESP, SD log and SD speed
+//! settings unset. The rewrite order is fan, pool, WardriveESP, SD log, planner, sparse nodes,
+//! then SD speed.
 
 use crate::fan::FanDuty;
 use crate::ota::SECTOR;
 use crate::plan::{ChannelPool, Planner, SparseNodes};
+use crate::sd::SdSpeed;
 use crate::sector_log;
 
 /// The tag of a fan duty's record.
@@ -41,6 +43,9 @@ pub const PLANNER: u8 = b'D';
 /// The tag of the sparse node count's record: 0 automatic, else the count.
 pub const SPARSE_NODES: u8 = b'S';
 
+/// The tag of the microSD card's bus clock's record: 0 8 MHz, 1 20 MHz.
+pub const SD_SPEED: u8 = b'C';
+
 /// Bytes in a record: one flash word.
 pub const WORD: usize = 4;
 
@@ -48,7 +53,7 @@ pub const WORD: usize = 4;
 pub const RECORDS: usize = SECTOR / WORD;
 
 /// Settings a sector holds, one record each after an erase.
-pub const KINDS: usize = 6;
+pub const KINDS: usize = 7;
 
 /// One setting, as a record stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +70,8 @@ pub enum Setting {
     Planner(Planner),
     /// The sparse nodes the weighted planner asks for.
     SparseNodes(SparseNodes),
+    /// The microSD card's bus clock.
+    SdSpeed(SdSpeed),
 }
 
 /// What a sector holds: each setting's last valid record, or `None` for one with none.
@@ -82,6 +89,8 @@ pub struct Stored {
     pub planner: Option<Planner>,
     /// The sparse nodes the weighted planner asks for.
     pub sparse_nodes: Option<SparseNodes>,
+    /// The microSD card's bus clock.
+    pub sd_speed: Option<SdSpeed>,
 }
 
 impl Stored {
@@ -95,12 +104,13 @@ impl Stored {
             Setting::SdLog(on) => Self { sd_log: Some(on), ..self },
             Setting::Planner(planner) => Self { planner: Some(planner), ..self },
             Setting::SparseNodes(sparse) => Self { sparse_nodes: Some(sparse), ..self },
+            Setting::SdSpeed(speed) => Self { sd_speed: Some(speed), ..self },
         }
     }
 }
 
 /// The flash write a setting takes: one word, or an erase and every setting the sector holds,
-/// fan, pool, WardriveESP, SD log, planner, then sparse nodes, the new one in its place.
+/// fan, pool, WardriveESP, SD log, planner, sparse nodes, then SD speed, the new one in its place.
 pub type Write = sector_log::Write<WORD, { KINDS * WORD }>;
 
 /// The byte a pool's record stores.
@@ -139,6 +149,23 @@ const fn planner_from(byte: u8) -> Option<Planner> {
     }
 }
 
+/// The byte an SD speed's record stores.
+const fn sd_speed_byte(speed: SdSpeed) -> u8 {
+    match speed {
+        SdSpeed::Mhz8 => 0,
+        SdSpeed::Mhz20 => 1,
+    }
+}
+
+/// The SD speed `byte` stores, or `None` for a byte no speed stores.
+const fn sd_speed_from(byte: u8) -> Option<SdSpeed> {
+    match byte {
+        0 => Some(SdSpeed::Mhz8),
+        1 => Some(SdSpeed::Mhz20),
+        _ => None,
+    }
+}
+
 /// The record for `setting`.
 #[must_use]
 pub const fn record(setting: Setting) -> [u8; WORD] {
@@ -149,6 +176,7 @@ pub const fn record(setting: Setting) -> [u8; WORD] {
         Setting::SdLog(on) => (SD_LOG, on as u8),
         Setting::Planner(planner) => (PLANNER, planner_byte(planner)),
         Setting::SparseNodes(sparse) => (SPARSE_NODES, sparse.byte()),
+        Setting::SdSpeed(speed) => (SD_SPEED, sd_speed_byte(speed)),
     };
     [tag, value, !value, 0]
 }
@@ -166,6 +194,7 @@ fn decode(word: &[u8; WORD]) -> Option<Setting> {
         SD_LOG => flag(value).map(Setting::SdLog),
         PLANNER => planner_from(value).map(Setting::Planner),
         SPARSE_NODES => SparseNodes::from_byte(value).map(Setting::SparseNodes),
+        SD_SPEED => sd_speed_from(value).map(Setting::SdSpeed),
         _ => None,
     }
 }
@@ -193,8 +222,8 @@ pub fn read(sector: &[u8; SECTOR]) -> Stored {
 /// The write that stores `setting` in `sector`, or `None` when the sector already holds it.
 ///
 /// At the first erased word while one is left; once the sector is full, an erase and every
-/// setting it holds rewritten, fan, pool, WardriveESP, SD log, planner, then sparse nodes, with
-/// `setting` in its place.
+/// setting it holds rewritten, fan, pool, WardriveESP, SD log, planner, sparse nodes, then SD
+/// speed, with `setting` in its place.
 #[must_use]
 pub fn write_for(sector: &[u8; SECTOR], setting: Setting) -> Option<Write> {
     let stored = read(sector);
@@ -210,7 +239,8 @@ pub fn write_for(sector: &[u8; SECTOR], setting: Setting) -> Option<Write> {
         let sd_log = kept.sd_log.map(Setting::SdLog);
         let planner = kept.planner.map(Setting::Planner);
         let sparse_nodes = kept.sparse_nodes.map(Setting::SparseNodes);
-        let all = [fan, pool, wardrive_esp, sd_log, planner, sparse_nodes];
+        let sd_speed = kept.sd_speed.map(Setting::SdSpeed);
+        let all = [fan, pool, wardrive_esp, sd_log, planner, sparse_nodes, sd_speed];
         for setting in all.into_iter().flatten() {
             records[len..len + WORD].copy_from_slice(&record(setting));
             len += WORD;

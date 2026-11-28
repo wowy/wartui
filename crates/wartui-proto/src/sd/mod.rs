@@ -23,6 +23,15 @@
 //!
 //! [`inspect`] reads whatever a stranger's card holds, so it bounds every read and every sum:
 //! nothing in a block can make it panic or overflow.
+//!
+//! **The bus clock is a setting, [`SdSpeed`], 8 MHz unless set.** 20 MHz measured clean on the
+//! bench card (`docs/p4-sd-findings.md`), and a cheaper card may not be, so the slower clock is
+//! the one a card the bridge has never met gets. Both stay at or below 25 MHz, the most a card
+//! runs at before the driver switches it to high speed.
+
+use core::fmt;
+
+use serde::{Deserialize, Serialize};
 
 pub mod append;
 pub mod fat;
@@ -32,6 +41,39 @@ pub mod log;
 
 /// The bytes in one card block. Every SD card addresses 512-byte blocks.
 pub const BLOCK: usize = 512;
+
+/// The microSD card's bus clock: the setting the bridge identifies its card at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SdSpeed {
+    /// 8 MHz, for any card.
+    #[default]
+    Mhz8,
+    /// 20 MHz, for a card that runs clean at it.
+    Mhz20,
+}
+
+impl SdSpeed {
+    /// Every speed, in the order the settings modal steps through them.
+    pub const ALL: [Self; 2] = [Self::Mhz8, Self::Mhz20];
+
+    /// The clock in Hz.
+    #[must_use]
+    pub const fn hz(self) -> u32 {
+        match self {
+            Self::Mhz8 => 8_000_000,
+            Self::Mhz20 => 20_000_000,
+        }
+    }
+}
+
+impl fmt::Display for SdSpeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Mhz8 => "8 MHz",
+            Self::Mhz20 => "20 MHz",
+        })
+    }
+}
 
 /// Where the partition starts, and the alignment of its data area: 4 MiB in blocks.
 const ALIGN: u32 = 8192;

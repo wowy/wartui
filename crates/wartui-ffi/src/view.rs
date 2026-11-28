@@ -2,7 +2,7 @@
 //!
 //! Each type here is a remote declaration of the app's own, field for field and variant for
 //! variant, so the phone sees the app's shape: nothing renamed, reordered or flattened. A field or
-//! variant added on one side only fails to compile. The twelve plain enums and the firmware
+//! variant added on one side only fails to compile. The thirteen plain enums and the firmware
 //! [`Version`] the view uses from the crates below are declared here too.
 //!
 //! The view words nothing: a `String` is a datum (an address, a label, a port) or the transport's
@@ -21,6 +21,7 @@ use wartui_proto::bus::{Board, Version};
 use wartui_proto::link::{End, PowerOutcome, SdFormatOutcome, SdLogState, SdState, Standing};
 use wartui_proto::plan::{ChannelPool, Planner};
 use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
 
 /// A channel pool: the channels the bridge's planner deals.
 #[uniffi::remote(Enum)]
@@ -161,6 +162,15 @@ pub enum SdLogState {
     Failed,
 }
 
+/// The bridge's SD card bus clock.
+#[uniffi::remote(Enum)]
+pub enum SdSpeed {
+    /// 8 MHz, for any card.
+    Mhz8,
+    /// 20 MHz, for a card that runs clean at it.
+    Mhz20,
+}
+
 /// How a power-cycle went.
 #[uniffi::remote(Enum)]
 pub enum PowerOutcome {
@@ -237,6 +247,8 @@ pub struct SettingsShown {
     pub wardrive_esp: Option<bool>,
     /// Whether the bridge logs to its SD card. `None` likewise, and with no card slot.
     pub sd_log: Option<bool>,
+    /// The SD card's bus clock. `None` likewise, and with no card slot.
+    pub sd_speed: Option<SdSpeed>,
     /// Whether Bluetooth is in the scan. `None` while the scan is stopped.
     pub bluetooth: Option<bool>,
     /// The bridge receiver's rate, in hertz.

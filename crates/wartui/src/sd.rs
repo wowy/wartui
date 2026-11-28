@@ -1,4 +1,5 @@
-//! `wartui sd` — show the bridge's microSD card, format it, or set whether the bridge logs to it.
+//! `wartui sd` — show the bridge's microSD card, format it, or set whether the bridge logs to it
+//! and the card's bus clock.
 //!
 //! `format` erases the card and writes one FAT32 partition labeled `WARTUI`
 //! (`wartui_proto::sd::format`). It asks no confirmation, as `power-cycle` and `reset` do not:
@@ -12,22 +13,27 @@
 //! wardrive-esp` sets that: send, listen for a fault, then read the setting back from a fresh
 //! `Status`.
 //!
+//! `speed` reads or sets the card's bus clock the same way. The bridge closes the log's file and
+//! identifies the card again at the new clock, so the read-back shows the setting, not that the
+//! card answered at it; `wartui sd` shows whether it did.
+//!
 //! The bridge is resolved to one board as `wartui scan` resolves it. A `wartui run` holds the
 //! port, so this runs only while none is attached; in `run`, settings' `format` row does the same.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args as ClapArgs, Subcommand};
+use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use wartui_app::ops::{self, FORMAT_TIMEOUT};
 use wartui_bridge::LinkHandle;
 use wartui_core::engine::sd_formatted_text;
 use wartui_proto::link::{SdFormatOutcome, SdStatus};
 use wartui_proto::mac;
+use wartui_proto::sd::SdSpeed;
 
 use crate::OnOff;
 use crate::status::{NO_STATUS, link_error, print_fault};
-use crate::text::{SdForm, sd_log_text, sd_text};
+use crate::text::{SdForm, sd_log_text, sd_speed_text, sd_text};
 
 #[derive(ClapArgs)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -56,6 +62,37 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
+    /// Read or set the card's bus clock, in MHz. The bridge keeps it across its reboots, and
+    /// identifies the card again at once at a new one.
+    Speed {
+        /// `8`, the default, for any card, or `20` for a card that runs clean at it. Without it,
+        /// prints the setting.
+        #[arg(value_name = "8|20")]
+        speed: Option<Speed>,
+
+        #[command(flatten)]
+        target: Target,
+    },
+}
+
+/// A bus clock, as the command line spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Speed {
+    /// 8 MHz.
+    #[value(name = "8")]
+    Mhz8,
+    /// 20 MHz.
+    #[value(name = "20")]
+    Mhz20,
+}
+
+impl From<Speed> for SdSpeed {
+    fn from(speed: Speed) -> Self {
+        match speed {
+            Speed::Mhz8 => Self::Mhz8,
+            Speed::Mhz20 => Self::Mhz20,
+        }
+    }
 }
 
 /// Which bridge, shared by the bare command and its action.
@@ -101,6 +138,9 @@ pub async fn run(args: Args) -> Result<()> {
         None => (Wanted::Show, args.target),
         Some(Action::Format { target }) => (Wanted::Format, target),
         Some(Action::Log { state, target }) => return log(state.map(OnOff::is_on), &target).await,
+        Some(Action::Speed { speed, target }) => {
+            return speed_cmd(speed.map(SdSpeed::from), &target).await;
+        }
     };
     let (mut link, info) = connect(&target).await?;
     if wanted == Wanted::Format {
@@ -139,6 +179,34 @@ async fn set_log(link: &mut LinkHandle, wanted: Option<bool>) -> Result<(String,
         None => (sd_status(link).await?, true),
     };
     Ok((format!("sd log     {}", sd_log_text(sd)), taken))
+}
+
+/// `wartui sd speed`: set the bus clock to `wanted` when given, then print the setting in force.
+async fn speed_cmd(wanted: Option<SdSpeed>, target: &Target) -> Result<()> {
+    let (mut link, info) = connect(target).await?;
+    if let Some(speed) = wanted {
+        println!("setting the sd speed to {speed} on bridge {}", mac::full(&info.mac));
+    }
+    let (line, taken) = set_speed(&mut link, wanted).await?;
+    println!("{line}");
+    if !taken {
+        bail!("the bridge did not take the setting");
+    }
+    Ok(())
+}
+
+/// Send the bus clock `wanted` when given, then return the `sd speed` line from a fresh status
+/// and whether the bridge holds what was wanted.
+async fn set_speed(link: &mut LinkHandle, wanted: Option<SdSpeed>) -> Result<(String, bool)> {
+    let (sd, taken) = match wanted {
+        Some(speed) => {
+            let set = ops::set_sd_speed(link, speed, &mut print_fault).await;
+            let set = set.map_err(|error| link_error(error, NO_STATUS))?;
+            (set.status.sd, set.taken)
+        }
+        None => (sd_status(link).await?, true),
+    };
+    Ok((format!("sd speed   {}", sd_speed_text(sd)), taken))
 }
 
 /// The bridge `target` names, connected and announced.
@@ -195,7 +263,9 @@ mod tests {
     use wartui_bridge::sim::{SimConfig, SimTransport};
     use wartui_proto::link::HostToBridge;
 
-    use super::{LinkHandle, Wanted, act, set_log};
+    use wartui_proto::sd::SdSpeed;
+
+    use super::{LinkHandle, Wanted, act, set_log, set_speed};
 
     /// A simulated bridge, connected.
     async fn sim() -> LinkHandle {
@@ -247,6 +317,22 @@ mod tests {
         act(&mut link, Wanted::Format).await.expect("the format");
         let (line, _) = set_log(&mut link, None).await.expect("the status");
         assert!(line.starts_with("sd log     on · writing LOG/00000001.BIN · "), "{line}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sd_cmd_shows_speed_setting_when_given_no_speed() {
+        let mut link = sim().await;
+        let shown = set_speed(&mut link, None).await.expect("the status");
+        assert_eq!(shown, ("sd speed   8 MHz".to_owned(), true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sd_cmd_sets_speed_and_reads_it_back_when_given_a_speed() {
+        let mut link = sim().await;
+        let fast = set_speed(&mut link, Some(SdSpeed::Mhz20)).await.expect("the setting");
+        assert_eq!(fast, ("sd speed   20 MHz".to_owned(), true));
+        let slow = set_speed(&mut link, Some(SdSpeed::Mhz8)).await.expect("the setting");
+        assert_eq!(slow, ("sd speed   8 MHz".to_owned(), true));
     }
 
     #[tokio::test(start_paused = true)]

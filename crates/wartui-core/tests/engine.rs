@@ -44,6 +44,7 @@ use wartui_proto::plan::{
 };
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
 
 const NODE: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
 const OTHER: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x85];
@@ -4291,6 +4292,43 @@ fn engine_reports_no_sd_log_when_no_status_has_arrived() {
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
 
     assert_eq!(snapshot.sd_log, None, "the setting is the bridge's to say");
+}
+
+#[test]
+fn engine_sends_set_sd_speed_then_get_status_when_commanded() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(Event::Command(Command::SetSdSpeed(SdSpeed::Mhz20)), clock.at(1));
+
+    // The bridge stores the setting before it answers the poll, so the `Status` carries it.
+    let set = HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz20 };
+    assert_eq!(batch.bulk, [set, HostToBridge::GetStatus]);
+    assert!(batch.urgent.is_empty() && batch.records.is_empty());
+    // The bridge keeps the setting, so nothing re-sends it.
+    let later = engine.handle(Event::Tick, clock.at(30));
+    assert!(!later.bulk.iter().any(|cmd| matches!(cmd, HostToBridge::SetSdSpeed { .. })));
+}
+
+#[test]
+fn engine_reports_sd_speed_when_status_arrives() {
+    let clock = Clock::new();
+    let mut engine = FleetEngine::new(EngineConfig::default(), clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    let shown = |engine: &FleetEngine| engine.snapshot(clock.at(1), StoreStats::default()).sd_speed;
+    assert_eq!(shown(&engine), None, "the setting is the bridge's to say");
+
+    let card = SdStatus { speed: SdSpeed::Mhz20, ..SdStatus::card(SdState::NoCard, 0, None) };
+    engine.handle(sd_status(Some(card)), clock.at(1));
+    assert_eq!(shown(&engine), Some(SdSpeed::Mhz20));
+
+    engine.handle(sd_status(Some(SdStatus::card(SdState::NoCard, 0, None))), clock.at(1));
+    assert_eq!(shown(&engine), Some(SdSpeed::Mhz8));
+
+    // A bridge with no slot has no setting to show.
+    engine.handle(sd_status(None), clock.at(1));
+    assert_eq!(shown(&engine), None);
 }
 
 #[test]

@@ -15,6 +15,7 @@ use wartui_proto::link::{
     Standing, Trial,
 };
 use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 /// The longest any operation below may take before the test fails rather than hangs.
 const WAIT: Duration = Duration::from_secs(300);
@@ -208,6 +209,16 @@ async fn ops_set_sd_log_and_wardrive_esp_read_back_what_was_sent_when_each_is_sw
         let phones = ops::set_wardrive_esp(&mut link, on, &mut ignore).await.expect("phones");
         assert!(phones.taken, "wardrive esp {on}");
         assert_eq!(phones.status.bluetooth.wardrive_esp, on);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_set_sd_speed_reads_back_what_was_sent_when_each_is_set() {
+    let mut link = sim(1).await;
+    for speed in [SdSpeed::Mhz20, SdSpeed::Mhz8] {
+        let set = ops::set_sd_speed(&mut link, speed, &mut ignore).await.expect("the speed");
+        assert!(set.taken, "sd speed {speed}");
+        assert_eq!(set.status.sd.map(|sd| sd.speed), Some(speed));
     }
 }
 

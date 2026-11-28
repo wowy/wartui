@@ -23,7 +23,7 @@ use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
 use wartui_proto::plan::{
     ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes, is_quiet,
 };
-use wartui_proto::sd::format;
+use wartui_proto::sd::{SdSpeed, format};
 
 /// One record a node sent, as the bridge forwarded it.
 ///
@@ -1046,6 +1046,19 @@ async fn sim_bridge_reports_sd_log_setting_when_set() {
     link.send_bulk(HostToBridge::SetSdLog { on: true }).expect("queued");
     let on = log(next_sd(&mut link).await);
     assert_eq!((on.on, on.state), (true, SdLogState::Waiting), "the card holds no volume");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_reports_sd_speed_setting_when_set() {
+    let mut link = SimTransport::new(SimConfig::default()).start().expect("starts");
+    let speed = |sd: Option<SdStatus>| sd.expect("a card").speed;
+    assert_eq!(speed(next_sd(&mut link).await), SdSpeed::Mhz8, "8 MHz at the start");
+
+    link.send_bulk(HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz20 }).expect("queued");
+    assert_eq!(speed(next_sd(&mut link).await), SdSpeed::Mhz20);
+
+    link.send_bulk(HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz8 }).expect("queued");
+    assert_eq!(speed(next_sd(&mut link).await), SdSpeed::Mhz8);
 }
 
 /// The mode and Bluetooth slot the next `Status` reports.

@@ -10,7 +10,7 @@ use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
     HostShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown, Planning,
     PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
-    SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SettingsShown, Severity,
+    SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
     ShareShown, SkyDate, SlotShown, View,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause};
@@ -992,6 +992,7 @@ fn with_settings(sd: Option<SdStatus>) -> Snapshot {
     snapshot.planner = Some(PlanSettings { planner: Planner::Weighted, sparse_nodes });
     snapshot.wardrive_esp = Some(true);
     snapshot.sd_log = sd.map(|sd| sd.log.on);
+    snapshot.sd_speed = sd.map(|sd| sd.speed);
     snapshot.scan = Some(ScanMode::WifiBluetooth);
     snapshot.gps_rate_hz = 2;
     snapshot.excluded_ssids = vec!["HomeNet".to_owned()];
@@ -1005,6 +1006,7 @@ fn with_settings(sd: Option<SdStatus>) -> Snapshot {
 fn view_shows_bridge_settings_when_link_is_up() {
     let card = SdStatus {
         log: SdLog { on: true, ..SdLog::OFF },
+        speed: SdSpeed::Mhz20,
         ..SdStatus::card(SdState::Ready, 60_350, Some(55_000))
     };
     let shown = usb(&with_settings(Some(card))).settings;
@@ -1022,6 +1024,7 @@ fn view_shows_bridge_settings_when_link_is_up() {
         fan_duty_pct: Some(40),
         wardrive_esp: Some(true),
         sd_log: Some(true),
+        sd_speed: Some(SdSpeed::Mhz20),
         bluetooth: Some(true),
         gps_rate_hz: 2,
         excluded_ssids: vec!["HomeNet".to_owned()],
@@ -1039,6 +1042,7 @@ fn view_shows_no_bridge_settings_when_link_is_down() {
         (shown.pool, shown.planner, shown.fan_duty_pct, shown.wardrive_esp, shown.sd_log),
         (None, None, None, None, None)
     );
+    assert_eq!(shown.sd_speed, None);
     assert_eq!(shown.sd, SdShown::NoBridge);
     // The run holds the scan, and these the host, so they stay.
     assert_eq!(shown.bluetooth, Some(true));

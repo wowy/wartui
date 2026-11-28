@@ -16,6 +16,7 @@ use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, Snapshot};
 use wartui_proto::fan::FanDuty;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 use common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
 
@@ -675,6 +676,23 @@ fn settings_apply_saves_remember_on_without_bridge_when_link_is_simulated() {
 }
 
 #[test]
+fn settings_apply_sends_sd_speed_when_its_row_moved() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    let (tx, mut rx) = mpsc::channel(4);
+    let edit = SettingsEdit {
+        sd_speed: Some(SdSpeed::Mhz20),
+        ..unmoved(&Config::default(), memory.is_enabled())
+    };
+
+    controls(&tx, &settings).apply(&edit, &snapshot(Some(BRIDGE))).unwrap();
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetSdSpeed(SdSpeed::Mhz20));
+    assert!(rx.try_recv().is_err(), "nothing else was sent");
+}
+
+#[test]
 fn settings_apply_sends_nothing_when_command_queue_is_full() {
     let store = Fake::empty();
     let memory = BridgeMemory::none();
@@ -752,6 +770,7 @@ fn settings_save_changes_nothing_when_only_bridge_rows_move() {
         bluetooth: Some(true),
         wardrive_esp: Some(true),
         sd_log: Some(false),
+        sd_speed: Some(SdSpeed::Mhz20),
         ..unmoved(&full(), true)
     };
 

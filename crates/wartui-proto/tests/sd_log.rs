@@ -141,6 +141,11 @@ fn sd_log_round_trips_record_when_each_kind() {
             record(|o| encode_closed(CloseReason::Rotation, 7, o)),
             Body::Closed(CloseReason::Rotation),
         ),
+        (
+            Kind::Closed,
+            record(|o| encode_closed(CloseReason::SpeedChanged, 7, o)),
+            Body::Closed(CloseReason::SpeedChanged),
+        ),
     ];
     for (kind, bytes, want) in &cases {
         let (code, ms, body) = decoded(bytes);
@@ -298,7 +303,7 @@ fn sd_log_reports_malformed_when_payload_is_not_its_kinds() {
         (Kind::Owner, &[3, 1, 1, 0], "a byte past the holders"),
         (Kind::Dropped, &[1, 2, 3], "three bytes"),
         (Kind::Dropped, &[1, 2, 3, 4, 5], "five bytes"),
-        (Kind::Closed, &[2], "an unknown reason"),
+        (Kind::Closed, &[3], "an unknown reason"),
         (Kind::Closed, &[0, 0], "two bytes"),
     ];
     for (kind, payload, why) in cases {

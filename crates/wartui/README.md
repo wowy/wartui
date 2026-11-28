@@ -9,26 +9,26 @@ This is the operator's manual. The root [`README.md`](../../README.md) is the sh
 
 `run` is the default, so the subcommand can be left off.
 
-| Command        | What it does                                                                        |
-|----------------|-------------------------------------------------------------------------------------|
-| `run`          | Capture a fleet into the store and watch it live                                    |
-| `export`       | Write a WiGLE CSV from a capture                                                    |
-| `analyze`      | Summarize a capture and what it lost; see "Analyzing a capture"                     |
-| `upload`       | Upload a capture to WDGWars and WiGLE; see "Uploading"                              |
-| `sniff`        | Print every record the bridge's nodes send, decoded, a line per sighting            |
-| `status`       | Ask the bridge for its counters and uptime                                          |
-| `reset`        | Reboot a bridge that has stopped answering                                          |
-| `power-cycle`  | Switch one node off and on through the carrier board; see "Power-cycling a node"    |
-| `fan`          | Read or set the carrier's lid fan duty; see "The lid fan"                           |
-| `pool`         | Read or set the bridge's channel pool; see "The channel pool"                       |
-| `scan`         | Start or stop the bridge's scan, or show it; see "The scan"                         |
-| `sd`           | Show the bridge's microSD card, format it, or set its log; see "The SD card"        |
-| `sd-log`       | Print the SD card's log files as text; see "Reading the SD log"                     |
-| `ports`        | List the Espressif boards and CH343s attached, and the address of each              |
-| `flash-fleet`  | Flash node firmware onto every attached board of one chip; see "Flashing the fleet" |
-| `flash-bridge` | Update the P4 bridge's firmware over its link; see "Flashing the bridge"            |
-| `ota`          | Update node firmware through the bridge; see "Updating over the air"                |
-| `bluetooth`    | `pair` this PC, `forget` it, or let phones link; see "The Bluetooth link"           |
+| Command        | What it does                                                                          |
+|----------------|---------------------------------------------------------------------------------------|
+| `run`          | Capture a fleet into the store and watch it live                                      |
+| `export`       | Write a WiGLE CSV from a capture                                                      |
+| `analyze`      | Summarize a capture and what it lost; see "Analyzing a capture"                       |
+| `upload`       | Upload a capture to WDGWars and WiGLE; see "Uploading"                                |
+| `sniff`        | Print every record the bridge's nodes send, decoded, a line per sighting              |
+| `status`       | Ask the bridge for its counters and uptime                                            |
+| `reset`        | Reboot a bridge that has stopped answering                                            |
+| `power-cycle`  | Switch one node off and on through the carrier board; see "Power-cycling a node"      |
+| `fan`          | Read or set the carrier's lid fan duty; see "The lid fan"                             |
+| `pool`         | Read or set the bridge's channel pool; see "The channel pool"                         |
+| `scan`         | Start or stop the bridge's scan, or show it; see "The scan"                           |
+| `sd`           | Show the bridge's microSD card, format it, or set its log or speed; see "The SD card" |
+| `sd-log`       | Print the SD card's log files as text; see "Reading the SD log"                       |
+| `ports`        | List the Espressif boards and CH343s attached, and the address of each                |
+| `flash-fleet`  | Flash node firmware onto every attached board of one chip; see "Flashing the fleet"   |
+| `flash-bridge` | Update the P4 bridge's firmware over its link; see "Flashing the bridge"              |
+| `ota`          | Update node firmware through the bridge; see "Updating over the air"                  |
+| `bluetooth`    | `pair` this PC, `forget` it, or let phones link; see "The Bluetooth link"             |
 
 `sniff` names each record by the slot it came from, as the node blocks do, and each heartbeat by
 the node's address. A heartbeat's fields read as `sd-log` prints them (see "Reading the SD log"),
@@ -938,6 +938,7 @@ The bridge's board has a microSD slot. `wartui sd` shows the card, and `wartui s
 it: one FAT32 partition labeled `WARTUI`, laid out as a new card ships. **A format erases
 everything on the card**, and the command asks no confirmation, as `power-cycle` does not.
 `wartui sd log` reads or sets the SD log setting: whether the bridge logs to the card.
+`wartui sd speed` reads or sets the card's bus clock.
 
 ```sh
 wartui sd                   # the card now; changes nothing
@@ -945,6 +946,8 @@ wartui sd format            # erase and format it, then print the card
 wartui sd format --bridge 44:C0
 wartui sd log               # the log setting, and what the log is doing
 wartui sd log off           # stop logging; `on` starts again
+wartui sd speed             # the bus clock
+wartui sd speed 20          # clock the card at 20 MHz; `8` is the default
 ```
 
 ```
@@ -996,9 +999,27 @@ The log line reads:
 
 `wartui status` prints an `sd log` line after `sd card`.
 
-In `run`, settings' `log` row, under `sd card`, sets the log as `wartui sd log` does; see
-"In settings (`c`)". The `format` row below it shows the card as the bridge reports it, and
-changes while settings is open. `Enter` on it opens a confirm naming the card's size; `y` sends the
+`wartui sd speed 8` and `wartui sd speed 20` set the card's bus clock in MHz, which the bridge keeps
+across its reboots; with none stored, it clocks the card at 8 MHz. A change applies at once: the
+bridge ends the log's file, identifies the card again at the new clock, and logs on in a new file;
+during a format, once it ends. The line shows the setting, not the clock the card runs at: a card
+that does not answer at the new clock reads `no card` on the `sd card` line. Pick 20 MHz for a card
+that runs clean at it, as the bench card does (`docs/p4-sd-findings.md`); keep 8 MHz for a card that
+counts `errors` on the `sd log` line at 20. The command reads the setting back and fails with
+`the bridge did not take the setting` when the bridge holds the other one. With no speed given, it
+prints the line and changes nothing:
+
+```
+$ wartui sd speed
+sd speed   8 MHz
+```
+
+`wartui status` prints an `sd speed` line after `sd log`, or `no slot` for a bridge with no card
+slot.
+
+In `run`, settings' `log` and `speed` rows, under `sd card`, set the log and the clock as
+`wartui sd log` and `wartui sd speed` do; see "In settings (`c`)". The `format` row below them
+shows the card as the bridge reports it, and changes while settings is open. `Enter` on it opens a confirm naming the card's size; `y` sends the
 format, and any other key cancels. Settings stays open behind the confirm, its edits kept. The
 footer says `formatting the SD card…`, then the bridge's answer when it comes. The row reads:
 
@@ -1053,20 +1074,20 @@ A line per record follows: the P4's uptime, with `Nd ` ahead past a day, the rec
 what it says. A frame reads as `wartui sniff` prints it. A `ready` from a bridge on another major
 names only its address and version, since the rest of its `Ready` is not read.
 
-| Kind                              | Record                                                                   |
-|-----------------------------------|--------------------------------------------------------------------------|
-| `open`                            | The file's first: its format, the card, its free space, the image digest |
-| `ready`, `status`, `log`, `error` | A frame the bridge sent; `fleet`, `update`, `cache`, `power`, `sd` too   |
-| `heartbeat`                       | A node's heartbeat, as the bridge forwarded it; see below                |
-| `panic`                           | The text of a node's last panic, sent once after the reset it caused     |
-| `node`                            | A node's record on another build's layout: its type and length           |
-| `status*`                         | A status the log built itself                                            |
-| `phone →`                         | A command a phone wrote                                                  |
-| `phone ←`                         | A line the bridge sent a phone, an `answer` or a `stream` line           |
-| `owner`                           | Who holds the host queue, before and after, and what moved it            |
-| `dropped`                         | Records the log lost                                                     |
-| `closed`                          | The file's end: logging turned off, or the next file took over           |
-| `unreadable`                      | A record that did not decode, its length and why                         |
+| Kind                              | Record                                                                               |
+|-----------------------------------|--------------------------------------------------------------------------------------|
+| `open`                            | The file's first: its format, the card, its free space, the image digest             |
+| `ready`, `status`, `log`, `error` | A frame the bridge sent; `fleet`, `update`, `cache`, `power`, `sd` too               |
+| `heartbeat`                       | A node's heartbeat, as the bridge forwarded it; see below                            |
+| `panic`                           | The text of a node's last panic, sent once after the reset it caused                 |
+| `node`                            | A node's record on another build's layout: its type and length                       |
+| `status*`                         | A status the log built itself                                                        |
+| `phone →`                         | A command a phone wrote                                                              |
+| `phone ←`                         | A line the bridge sent a phone, an `answer` or a `stream` line                       |
+| `owner`                           | Who holds the host queue, before and after, and what moved it                        |
+| `dropped`                         | Records the log lost                                                                 |
+| `closed`                          | The file's end: logging turned off, the SD speed changed, or the next file took over |
+| `unreadable`                      | A record that did not decode, its length and why                                     |
 
 A `status` line ends with the bridge's own chips: the P4's die, then the C6's die, rail and free
 heap once the C6 has reported. A `heartbeat` line names the node by slot and address tail, then:
@@ -1194,16 +1215,16 @@ key help for a few seconds; see "Power-cycling a node".
 
 ### In settings (`c`)
 
-| Key                 | What it does                                                                                                               |
-|---------------------|----------------------------------------------------------------------------------------------------------------------------|
-| `↑` `↓` / `k` `j`   | Move between rows                                                                                                          |
-| `←` `→` / `h` `l`   | Change the selected row; the pool and planner wrap, the fan, sparse nodes and update rate stop at their ends               |
-| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                       |
-| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                 |
-| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                             |
-| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, bluetooth, wardrive esp and sd log to the bridge, rest to `wartui.toml` |
-| `Esc` / `q`         | Close without changing anything                                                                                            |
-| `ctrl-c`            | Quit                                                                                                                       |
+| Key                 | What it does                                                                                                                         |
+|---------------------|--------------------------------------------------------------------------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                    |
+| `←` `→` / `h` `l`   | Change the selected row; the pool, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends               |
+| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                 |
+| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                           |
+| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                       |
+| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, bluetooth, wardrive esp, sd log and sd speed to the bridge, rest to `wartui.toml` |
+| `Esc` / `q`         | Close without changing anything                                                                                                      |
+| `ctrl-c`            | Quit                                                                                                                                 |
 
 On the `excluded ssids` page:
 
@@ -1225,10 +1246,11 @@ see "The Bluetooth link"), `remember bridge` (`off`, `on`), `excluded ssids`, un
 `wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
 to 5 Hz; the bridge receiver's fixes a second, at once), the API keys: `wdgwars`, `wigle name` and
 `wigle token`, and under `sd card` the `log` row (`off`, `on`; whether the bridge logs to its
-microSD card), then the `format` row, which formats the card (see "The SD card"). `planner` and
-`sparse nodes` read `no bridge` while the link is down, and `sparse nodes` reads `even deal` under
-`even`; neither steps then. `log` reads `no bridge` while the link is down and `no slot` on a bridge
-with no card slot, and does not step. `excluded ssids` shows how many are listed, or `none`, and
+microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the `format` row,
+which formats the card (see "The SD card"). `planner` and `sparse nodes` read `no bridge` while the
+link is down, and `sparse nodes` reads `even deal` under `even`; neither steps then. `log` and
+`speed` read `no bridge` while the link is down and `no slot` on a bridge with no card slot, and do
+not step. `excluded ssids` shows how many are listed, or `none`, and
 opens a page that lists them. While an SSID is being typed there, every letter types, spaces
 included. `Enter` refuses one that is empty, over 32 bytes, or already listed, and says why. `Enter`
 in the list sends it to the engine, writes `excluded-ssids` and the remembered bridge but none of
@@ -1238,12 +1260,13 @@ tip while the row holds text. `wigle name` shows in full, cut short with `…` w
 the row. `wdgwars` and `wigle token` show their last three characters, up to six bullets before
 them, and from ten characters their first one to three. `Enter` sends the rows to the engine and
 writes every row shown but the pool, the planner, `sparse nodes`, the fan, `bluetooth`,
-`wardrive esp` and `log` to `excluded-ssids`, `[bridge]`, `[gps]` and `[api-keys]`, whatever was
+`wardrive esp`, `log` and `speed` to `excluded-ssids`, `[bridge]`, `[gps]` and `[api-keys]`, whatever was
 there, and settings closes. `update rate` goes to the engine only when it moved, which sets the
 receiver at once; unmoved, `bridge-rate-hz` stays as the file had it. The pool, the planner,
-`sparse nodes`, the fan, `bluetooth`, `wardrive esp` and `log` go to the bridge only when their rows
-moved, and none is written to `wartui.toml`; the planner and `sparse nodes` go together when either
-moved. The bridge keeps the pool, the planner, `sparse nodes`, the fan, `wardrive esp` and `log`;
+`sparse nodes`, the fan, `bluetooth`, `wardrive esp`, `log` and `speed` go to the bridge only when
+their rows moved, and none is written to `wartui.toml`; the planner and `sparse nodes` go together
+when either moved. The bridge keeps the pool, the planner, `sparse nodes`, the fan, `wardrive esp`,
+`log` and `speed`;
 the run keeps `bluetooth` and asks for it again when the bridge reboots. While the bridge reports
 the scan stopped, `bluetooth` reads `scan stopped` and does not step, since the run starts the scan
 once the bridge answers. Before the bridge has reported a scan, it reads `off`, and the run starts
@@ -1907,6 +1930,7 @@ Beyond the counters, `wartui status` prints what the bridge reports about its in
 - **`sd card  …`**: the bridge's microSD card, its size and free space; see "The SD card".
 - **`sd log  …`**: the bridge's log on that card: the setting, then what it is doing; see "The SD
   card".
+- **`sd speed  …`**: the card's bus clock setting, `8 MHz` or `20 MHz`; see "The SD card".
 - **`pool  …`**: the channel pool the bridge holds and cuts; see "Channel pools".
 - **`scan  …`**: what the bridge scans, `stopped`, `wifi` or `wifi + bluetooth`; see "The scan".
 - **`bluetooth  …`**: the slot the bridge gave the Bluetooth scan, by its silk name, or `none`; see

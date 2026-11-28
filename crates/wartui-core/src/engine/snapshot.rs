@@ -8,6 +8,7 @@ use wartui_proto::node::ASSIGNED_BEAT_MS;
 #[cfg(doc)]
 use wartui_proto::plan::SCAN_CHANNELS;
 use wartui_proto::plan::{ChannelPool, ChannelSet, NUM_SCAN_CHANNELS, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 #[cfg(doc)]
 use super::rx::DUPLICATE_BATCH_WINDOW_US;
@@ -137,6 +138,9 @@ pub struct Snapshot {
     /// Whether the bridge logs to its microSD card, from its last `Status`. `None` before its
     /// first, and from a bridge with no card slot.
     pub sd_log: Option<bool>,
+    /// The microSD card's bus clock the bridge runs, from its last `Status`. `None` before its
+    /// first, and from a bridge with no card slot.
+    pub sd_speed: Option<SdSpeed>,
     /// Channels of the pool no node can take, from the bridge's last plan. Empty before one.
     pub unreachable: ChannelSet,
     /// Every node, ordered by slot as the carrier lays them out, then the slotless ones by MAC, so
@@ -366,6 +370,7 @@ impl FleetEngine {
             ble_slot: self.ble_slot,
             wardrive_esp: self.bridge_status.map(|status| status.bluetooth.wardrive_esp),
             sd_log: self.bridge_status.and_then(|status| status.sd).map(|sd| sd.log.on),
+            sd_speed: self.bridge_status.and_then(|status| status.sd).map(|sd| sd.speed),
             unreachable: self
                 .fleet
                 .as_ref()

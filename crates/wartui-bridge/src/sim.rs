@@ -55,7 +55,8 @@
 //! for [`SD_FORMAT`], about as long as a real card takes, then ready with the free space
 //! [`format::plan`] gives and an `SdFormatted { Done }`. A `FormatSd` while one runs is `Busy`.
 //! Its log is on at the start, and a `SetSdLog` sets it: `Status` reports it writing file 1 while
-//! the card is ready and waiting otherwise. No block is written: the card is its state alone.
+//! the card is ready and waiting otherwise. Its speed is 8 MHz at the start, and a `SetSdSpeed`
+//! sets it. No block is written: the card is its state alone.
 //!
 //! [`WireSim`] is the same bridge reached by bytes, as a central reaches a real one over
 //! Bluetooth (`sim/wire.rs`).
@@ -87,7 +88,7 @@ use wartui_proto::plan::{ChannelPool, ChannelSet, NUM_SCAN_CHANNELS, PlanSetting
 use wartui_proto::radio_link::RadioHealth;
 use wartui_proto::radio_link::update::{Op, Received, receive};
 use wartui_proto::reset::ResetCause;
-use wartui_proto::sd::format;
+use wartui_proto::sd::{SdSpeed, format};
 
 use crate::{BridgeCore, BridgeInfo, LinkEvent, LinkHandle, TransportError, link_pair};
 
@@ -268,15 +269,21 @@ struct SimSd {
     card: SdStatus,
     done_at: Option<tokio::time::Instant>,
     log_on: bool,
+    speed: SdSpeed,
 }
 
 impl SimSd {
     fn new() -> Self {
         let card_mb = u32::try_from(SD_BLOCKS / 2048).unwrap_or(u32::MAX);
-        Self { card: SdStatus::card(SdState::NoFat32, card_mb, None), done_at: None, log_on: true }
+        Self {
+            card: SdStatus::card(SdState::NoFat32, card_mb, None),
+            done_at: None,
+            log_on: true,
+            speed: SdSpeed::default(),
+        }
     }
 
-    /// The card as `Status` reports it, its log included.
+    /// The card as `Status` reports it, its log and speed included.
     fn status(&self) -> SdStatus {
         let log = match (self.log_on, self.card.state) {
             (false, _) => SdLog::OFF,
@@ -285,7 +292,7 @@ impl SimSd {
             }
             (true, _) => SdLog { on: true, state: SdLogState::Waiting, ..SdLog::OFF },
         };
-        SdStatus { log, ..self.card }
+        SdStatus { log, speed: self.speed, ..self.card }
     }
 
     /// Start a format, or `Busy` while one runs.
@@ -800,6 +807,11 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 // No block is written: the setting changes what `Status` reports.
                 HostToBridge::SetSdLog { on } => {
                     sd.log_on = on;
+                    None
+                }
+                // No card is identified again: the setting changes what `Status` reports.
+                HostToBridge::SetSdSpeed { speed } => {
+                    sd.speed = speed;
                     None
                 }
                 // An op it cannot read is skipped, as the P4 skips one.

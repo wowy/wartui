@@ -14,6 +14,7 @@ use wartui_proto::ota::TRIAL_BOOTS;
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::{BleCounters, Chip, Hello, LINK_REVISION, RadioHealth, RadioStatus};
 use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
 use wartui_proto::split::{
     INSTALL_WAIT_MS, P4Counters, Pair, PairEvent, RADIO_SILENT_MS, RADIO_WAIT_MS, RadioState,
 };
@@ -262,6 +263,7 @@ fn pair_status_carries_sd_when_p4_reports_a_card_or_none() {
             log: SdLog { on: true, state: SdLogState::Waiting, ..SdLog::OFF },
             ..SdStatus::card(SdState::NoCard, 0, None)
         }),
+        Some(SdStatus { speed: SdSpeed::Mhz20, ..SdStatus::card(SdState::Ready, 300, Some(5)) }),
     ] {
         let BridgeToHost::Status { sd: reported, .. } =
             pair.status(3_000, P4Counters { sd, ..p4_zero() })

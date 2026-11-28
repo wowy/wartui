@@ -4,9 +4,10 @@ use wartui_proto::ChannelPool;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::ota::SECTOR;
 use wartui_proto::plan::{Planner, SparseNodes};
+use wartui_proto::sd::SdSpeed;
 use wartui_proto::settings::{
-    self, FAN, KINDS, PLANNER, POOL, RECORDS, SD_LOG, SPARSE_NODES, Setting, Stored, WARDRIVE_ESP,
-    WORD, Write, record, write_for,
+    self, FAN, KINDS, PLANNER, POOL, RECORDS, SD_LOG, SD_SPEED, SPARSE_NODES, Setting, Stored,
+    WARDRIVE_ESP, WORD, Write, record, write_for,
 };
 
 fn duty(pct: u8) -> FanDuty {
@@ -86,7 +87,8 @@ fn settings_read_each_tags_last_record_when_fan_and_pool_interleave() {
             wardrive_esp: None,
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -107,7 +109,8 @@ fn settings_skip_word_when_it_is_torn_or_its_tag_is_unknown() {
             wardrive_esp: None,
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 
@@ -133,7 +136,8 @@ fn settings_skip_record_when_value_is_unknown_or_check_byte_is_bad() {
             wardrive_esp: None,
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -182,7 +186,8 @@ fn settings_erase_and_keep_fan_when_sector_is_full_and_pool_is_written() {
             wardrive_esp: None,
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
     assert_eq!(next_offset(&sector, fan(5)), 2 * WORD);
@@ -231,7 +236,8 @@ fn settings_skip_record_when_tag_is_a_bluetooth_slot() {
             wardrive_esp: None,
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -268,7 +274,8 @@ fn settings_read_wardrive_esp_when_written() {
             wardrive_esp: Some(false),
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -299,7 +306,8 @@ fn settings_keep_every_kind_when_sector_is_rewritten() {
             wardrive_esp: Some(true),
             sd_log: None,
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -331,7 +339,8 @@ fn settings_read_sd_log_when_written() {
             wardrive_esp: None,
             sd_log: Some(true),
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -373,7 +382,8 @@ fn settings_write_sd_log_after_wardrive_esp_when_sector_is_rewritten() {
             wardrive_esp: Some(true),
             sd_log: Some(false),
             planner: None,
-            sparse_nodes: None
+            sparse_nodes: None,
+            sd_speed: None
         }
     );
 }
@@ -423,6 +433,7 @@ fn settings_read_planner_and_sparse_nodes_when_written() {
             sd_log: None,
             planner: Some(Planner::Even),
             sparse_nodes: SparseNodes::fixed(2),
+            sd_speed: None,
         }
     );
 }
@@ -455,23 +466,61 @@ fn settings_skip_sparse_nodes_record_when_value_is_over_max() {
 }
 
 #[test]
-fn settings_write_every_kind_in_order_when_sector_holding_all_six_is_rewritten() {
+fn settings_record_pins_bytes_when_setting_is_an_sd_speed() {
+    assert_eq!(SD_SPEED, b'C');
+    assert_eq!(record(Setting::SdSpeed(SdSpeed::Mhz8)), [b'C', 0, 0xFF, 0]);
+    assert_eq!(record(Setting::SdSpeed(SdSpeed::Mhz20)), [b'C', 1, 0xFE, 0]);
+}
+
+#[test]
+fn settings_read_sd_speed_when_written() {
     let mut sector = [0xFF; SECTOR];
+    store(&mut sector, Setting::SdSpeed(SdSpeed::Mhz20));
+    assert_eq!(settings::read(&sector).sd_speed, Some(SdSpeed::Mhz20));
+    store(&mut sector, fan(40));
+    store(&mut sector, Setting::SdSpeed(SdSpeed::Mhz8));
+    assert_eq!(
+        settings::read(&sector),
+        Stored { fan: Some(duty(40)), sd_speed: Some(SdSpeed::Mhz8), ..Stored::default() }
+    );
+}
+
+#[test]
+fn settings_write_nothing_when_sd_speed_is_already_stored() {
+    let mut sector = [0xFF; SECTOR];
+    store(&mut sector, Setting::SdSpeed(SdSpeed::Mhz20));
+    assert_eq!(write_for(&sector, Setting::SdSpeed(SdSpeed::Mhz20)), None);
+}
+
+#[test]
+fn settings_skip_sd_speed_record_when_value_is_unknown_or_check_byte_is_bad() {
+    let mut sector = [0xFF; SECTOR];
+    store(&mut sector, Setting::SdSpeed(SdSpeed::Mhz20));
+    put(&mut sector, [SD_SPEED, 2, !2, 0]);
+    put(&mut sector, [SD_SPEED, 0, !1, 0]);
+    assert_eq!(settings::read(&sector).sd_speed, Some(SdSpeed::Mhz20));
+}
+
+#[test]
+fn settings_write_every_kind_in_order_when_sector_holding_all_seven_is_rewritten() {
+    let mut sector = [0xFF; SECTOR];
+    store(&mut sector, Setting::SdSpeed(SdSpeed::Mhz20));
     store(&mut sector, sparse(4));
     store(&mut sector, Setting::Planner(Planner::Weighted));
     store(&mut sector, Setting::SdLog(false));
     store(&mut sector, Setting::WardriveEsp(true));
     store(&mut sector, Setting::Pool(ChannelPool::Eu));
-    for i in 0..RECORDS - 5 {
-        store(&mut sector, fan(if i % 2 == 0 { 30 } else { 20 }));
+    for i in 0..RECORDS - 6 {
+        store(&mut sector, fan(if i % 2 == 0 { 20 } else { 30 }));
     }
     let new = sparse(1);
     let Some(Write::Erase { records, len }) = write_for(&sector, new) else {
         panic!("a full sector erases")
     };
-    // Fan, pool, wardrive esp, SD log, planner, then sparse nodes, the new count in its place.
+    // Fan, pool, wardrive esp, SD log, planner, sparse nodes, then SD speed, the new count in its
+    // place.
     assert_eq!(len, KINDS * WORD);
-    assert_eq!(KINDS, 6);
+    assert_eq!(KINDS, 7);
     let expected = [
         record(fan(30)),
         record(Setting::Pool(ChannelPool::Eu)),
@@ -479,6 +528,7 @@ fn settings_write_every_kind_in_order_when_sector_holding_all_six_is_rewritten()
         record(Setting::SdLog(false)),
         record(Setting::Planner(Planner::Weighted)),
         record(new),
+        record(Setting::SdSpeed(SdSpeed::Mhz20)),
     ];
     assert_eq!(records[..len], *expected.as_flattened());
     store(&mut sector, new);
@@ -491,6 +541,7 @@ fn settings_write_every_kind_in_order_when_sector_holding_all_six_is_rewritten()
             sd_log: Some(false),
             planner: Some(Planner::Weighted),
             sparse_nodes: SparseNodes::fixed(1),
+            sd_speed: Some(SdSpeed::Mhz20),
         }
     );
 }

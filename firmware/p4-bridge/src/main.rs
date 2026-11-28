@@ -50,9 +50,10 @@
 //!
 //! The settings (`src/settings.rs`) are read from flash once at boot, on every board: the fan's
 //! duty, the channel pool, the WardriveESP setting, the SD log setting, the planner and its sparse
-//! node count, which `Status` reports. A host's `SetFan`, `SetPool`, `SetWardriveEsp`, `SetSdLog`
-//! or `SetPlanner` stores its change there. The scan mode is not stored. The C6's Bluetooth bonds
-//! are read from flash at boot too, and go down to it after each hello (`src/bonds.rs`).
+//! node count, and the microSD card's bus clock, which `Status` reports. A host's `SetFan`,
+//! `SetPool`, `SetWardriveEsp`, `SetSdLog`, `SetPlanner` or `SetSdSpeed` stores its change there.
+//! The scan mode is not stored. The C6's Bluetooth bonds are read from flash at boot too, and go
+//! down to it after each hello (`src/bonds.rs`).
 //!
 //! The host bulk ring is in PSRAM, past the node image cache (`src/config.rs` has why), and the SD
 //! log's ring past it; the rest of the queues are in internal RAM.
@@ -369,7 +370,7 @@ impl Shared {
             fleet: RefCell::new(fleet),
             fleet_wake: Signal::new(),
             fleet_sleep: Cell::new(None),
-            sd: sd::Sd::new(),
+            sd: sd::Sd::new(stored.sd_speed.unwrap_or_default()),
             sd_log,
             // After `Cache::new` mapped the PSRAM, the last of esp-hal's analog I2C writes
             // (`src/tsens.rs`).

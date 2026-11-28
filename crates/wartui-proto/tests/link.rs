@@ -28,6 +28,7 @@ use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::update::{OP_MAX, Op};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
 
 #[path = "common/status.rs"]
 mod status;
@@ -74,6 +75,7 @@ fn sample_commands() -> Vec<HostToBridge, 24> {
     v.push(HostToBridge::FormatSd).expect("sample_commands has room");
     v.push(HostToBridge::SetSdLog { on: false }).expect("sample_commands has room");
     v.push(HostToBridge::SetPlanner { planner: weighted(2) }).expect("sample_commands has room");
+    v.push(HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz20 }).expect("sample_commands has room");
     v
 }
 
@@ -746,7 +748,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
     // Postcard writes a variant as its index, so these are the wire.
     let mut buf = [0u8; MAX_HOST_FRAME];
     let commands = sample_commands();
-    assert_eq!(commands.len(), 19, "one of each");
+    assert_eq!(commands.len(), 20, "one of each");
     for (want, cmd) in (0u8..).zip(&commands) {
         assert_eq!(postcard::to_slice(cmd, &mut buf).expect("encodes")[0], want, "{cmd:?}");
     }
@@ -1232,20 +1234,27 @@ fn link_codec_pins_sd_bytes_ahead_of_bluetooth_in_status_when_bridge_reports_a_c
     let n = encode_frame(&status, &mut out).expect("encodes");
     let head = without_sd_and_bluetooth(frame_body(&out[..n]));
     for (sd, expected) in [
-        (SdStatus::card(SdState::NoCard, 0, None), &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..]),
-        (SdStatus::card(SdState::NoFat32, 300, None), &[1, 1, 0xAC, 0x02, 0, 0, 0, 0, 0, 0, 0, 0]),
+        (SdStatus::card(SdState::NoCard, 0, None), &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..]),
+        (
+            SdStatus::card(SdState::NoFat32, 300, None),
+            &[1, 1, 0xAC, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ),
         (
             SdStatus::card(SdState::Ready, 300, Some(5)),
-            &[1, 2, 0xAC, 0x02, 1, 5, 0, 0, 0, 0, 0, 0, 0],
+            &[1, 2, 0xAC, 0x02, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0],
         ),
-        (SdStatus::card(SdState::Formatting, 1, None), &[1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
-        (SdStatus::card(SdState::Failed, 1, None), &[1, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+        (SdStatus::card(SdState::Formatting, 1, None), &[1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        (SdStatus::card(SdState::Failed, 1, None), &[1, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         (
             SdStatus {
                 log: SdLog { on: true, state: SdLogState::Waiting, ..SdLog::OFF },
                 ..SdStatus::card(SdState::NoCard, 0, None)
             },
-            &[1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0],
+            &[1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            SdStatus { speed: SdSpeed::Mhz20, ..SdStatus::card(SdState::NoCard, 0, None) },
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
         ),
         (
             SdStatus {
@@ -1260,7 +1269,7 @@ fn link_codec_pins_sd_bytes_ahead_of_bluetooth_in_status_when_bridge_reports_a_c
                 },
                 ..SdStatus::card(SdState::Ready, 300, Some(5))
             },
-            &[1, 2, 0xAC, 0x02, 1, 5, 1, 2, 1, 7, 0x80, 0x9F, 0x49, 3, 1, 0x96, 0x01],
+            &[1, 2, 0xAC, 0x02, 1, 5, 1, 2, 1, 7, 0x80, 0x9F, 0x49, 3, 1, 0x96, 0x01, 0],
         ),
     ] {
         if let BridgeToHost::Status { sd: field, .. } = &mut status {
@@ -1284,7 +1293,7 @@ fn link_codec_pins_format_sd_bytes_when_host_asks() {
 
 #[test]
 fn link_round_trips_set_sd_log_when_encoded() {
-    // Postcard's variant index, last of the commands, then `on`'s byte.
+    // Postcard's variant index, then `on`'s byte.
     let mut out = [0u8; MAX_HOST_FRAME];
     for (on, byte) in [(false, 0), (true, 1)] {
         let cmd = HostToBridge::SetSdLog { on };
@@ -1293,6 +1302,24 @@ fn link_round_trips_set_sd_log_when_encoded() {
         let decoded = decode_host(&mut out[..n - 1]).expect("decodes");
         assert_eq!(decoded, cmd);
     }
+}
+
+#[test]
+fn link_round_trips_set_sd_speed_when_encoded() {
+    // Postcard's variant index, last of the commands, then the speed's.
+    let mut out = [0u8; MAX_HOST_FRAME];
+    for (speed, byte) in [(SdSpeed::Mhz8, 0), (SdSpeed::Mhz20, 1)] {
+        let cmd = HostToBridge::SetSdSpeed { speed };
+        let n = encode_host_frame(&cmd, &mut out).expect("encodes");
+        assert_eq!(frame_body(&out[..n]), [19, byte]);
+        let decoded = decode_host(&mut out[..n - 1]).expect("decodes");
+        assert_eq!(decoded, cmd);
+    }
+}
+
+#[test]
+fn link_refuses_set_sd_speed_when_speed_is_unknown() {
+    assert!(postcard::from_bytes::<HostToBridge>(&[19, 2]).is_err());
 }
 
 #[test]

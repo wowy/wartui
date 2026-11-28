@@ -107,7 +107,8 @@ enum Command {
     Pool(pool::Args),
     /// Start or stop the bridge's scan, or show it. The bridge scans on with no host attached.
     Scan(scan::Args),
-    /// Show the bridge's microSD card, format it, or set whether the bridge logs to it.
+    /// Show the bridge's microSD card, format it, or set whether the bridge logs to it and its
+    /// bus clock.
     Sd(sd::Args),
     /// Print an SD card log as text, from log files read off the card. `sd log` is the setting.
     SdLog(sd_log::Args),
@@ -1099,6 +1100,31 @@ mod tests {
             ["wartui", "sd", "log", "maybe"].as_slice(),
             &["wartui", "sd", "log", "true"],
             &["wartui", "sd", "log", "on", "off"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn cli_parser_accepts_sd_speed_when_given_8_20_or_nothing() {
+        for args in [
+            ["wartui", "sd", "speed"].as_slice(),
+            &["wartui", "sd", "speed", "8"],
+            &["wartui", "sd", "speed", "20"],
+            &["wartui", "sd", "speed", "20", "--bridge", "44:C0", "--link", "usb"],
+            &["wartui", "sd", "speed", "8", "--sim"],
+        ] {
+            let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert!(matches!(cli.command, Some(Command::Sd(_))), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn cli_parser_refuses_sd_speed_when_given_another_value() {
+        for args in [
+            ["wartui", "sd", "speed", "40"].as_slice(),
+            &["wartui", "sd", "speed", "20mhz"],
+            &["wartui", "sd", "speed", "8", "20"],
         ] {
             assert!(parse(args).is_err(), "{args:?} should be refused");
         }

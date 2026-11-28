@@ -13,6 +13,7 @@ use wartui_core::engine::Snapshot;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{PowerOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus};
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
+use wartui_proto::sd::SdSpeed;
 
 use super::SlotShown;
 
@@ -29,6 +30,8 @@ pub struct SettingsShown {
     pub wardrive_esp: Option<bool>,
     /// Whether the bridge logs to its SD card. `None` likewise, and with no card slot.
     pub sd_log: Option<bool>,
+    /// The SD card's bus clock. `None` likewise, and with no card slot.
+    pub sd_speed: Option<SdSpeed>,
     /// Whether Bluetooth is in the scan. `None` while the scan is stopped: nothing to toggle.
     pub bluetooth: Option<bool>,
     /// The bridge receiver's rate, in hertz, as the engine holds it.
@@ -165,6 +168,7 @@ pub(super) fn of(snapshot: &Snapshot) -> SettingsShown {
             .filter(|_| up),
         wardrive_esp: snapshot.wardrive_esp.filter(|_| up),
         sd_log: snapshot.sd_log.filter(|_| up),
+        sd_speed: snapshot.sd_speed.filter(|_| up),
         // Before the first report the scan is off, and the engine starts it in the mode asked for
         // meanwhile.
         bluetooth: match snapshot.scan {
@@ -183,7 +187,8 @@ fn sd(snapshot: &Snapshot) -> SdShown {
         return SdShown::NoBridge;
     }
     let Some(status) = snapshot.bridge_status else { return SdShown::Waiting };
-    let Some(SdStatus { state, card_mb, free_mb, log }) = status.sd else {
+    // The speed is a setting, shown as `SettingsShown::sd_speed`.
+    let Some(SdStatus { state, card_mb, free_mb, log, speed: _ }) = status.sd else {
         return SdShown::NoSlot;
     };
     let can_format = matches!(state, SdState::NoFat32 | SdState::Ready | SdState::Failed);

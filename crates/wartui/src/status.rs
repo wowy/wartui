@@ -45,7 +45,7 @@ use wartui_proto::mac;
 use wartui_proto::plan::PlanSettings;
 use wartui_proto::radio_link::BleCounters;
 
-use crate::text::{SdForm, kib, sd_log_text, sd_text};
+use crate::text::{SdForm, kib, sd_log_text, sd_speed_text, sd_text};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -137,6 +137,7 @@ pub async fn run(args: Args) -> Result<()> {
     println!("radio rail {}", radio_health_text(&health));
     println!("sd card    {}", sd_text(sd, SdForm::Line));
     println!("sd log     {}", sd_log_text(sd));
+    println!("sd speed   {}", sd_speed_text(sd));
     println!("pool       {pool}");
     println!("planner    {}", planner_text(planner));
     println!("scan       {}", scan_text(scan));
@@ -501,7 +502,7 @@ const fn queueing(request: Request) -> &'static str {
         Request::Status => "queueing the status request",
         Request::FanDuty => "queueing the fan duty",
         Request::Pool => "queueing the pool",
-        Request::SdLog | Request::WardriveEsp => "queueing the setting",
+        Request::SdLog | Request::SdSpeed | Request::WardriveEsp => "queueing the setting",
         Request::OpenPairing | Request::ClearBonds => "queueing the request",
         Request::PowerCycle => "queueing the power-cycle",
         Request::FormatSd => "queueing the format",
