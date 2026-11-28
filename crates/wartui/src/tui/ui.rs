@@ -103,6 +103,11 @@ impl Ui {
         self.modal.as_ref()
     }
 
+    /// The settings modal, while open, for drawing it to update its scroll.
+    pub(super) fn modal_mut(&mut self) -> Option<&mut ConfigModal> {
+        self.modal.as_mut()
+    }
+
     /// Whether the GPS modal is open.
     pub(super) fn gps_open(&self) -> bool {
         self.gps_open

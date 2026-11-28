@@ -38,9 +38,10 @@ use std::fmt::Display;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use wartui_app::session::Controls;
 use wartui_app::settings::{ApiKeys, Busy, SaveError, Settings, SettingsEdit};
 use wartui_app::view::{SdShown, View};
@@ -118,6 +119,9 @@ impl Field {
 #[derive(Debug, Clone)]
 pub(super) struct ConfigModal {
     selected: Field,
+    /// The first line the main page showed last frame. A draw moves it only as far as keeps the
+    /// selected row in view, so `j` and `k` inside the window move the cursor, not the lines.
+    scroll: usize,
     /// The pool row's current value, edited by `step`, or `None` while no bridge has reported a
     /// pool.
     pool: Option<ChannelPool>,
@@ -375,6 +379,7 @@ impl ConfigModal {
         let saved = settings.saved();
         Self {
             selected: Field::Pool,
+            scroll: 0,
             pool,
             pool_seed: pool,
             planner,
@@ -729,8 +734,9 @@ fn sd_row(sd: &SdShown) -> (String, Result<(), &'static str>) {
 
 /// The settings modal, centered over the live view behind it. `view` is the live one, which the
 /// sd card row reads on every frame. The box is as tall as its lines. On a terminal too short
-/// for them it drops the blank separators, the last first, so the tip line stays on screen.
-pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &ConfigModal, view: &View) {
+/// for them the rows scroll, with a scrollbar on the right border, and the tip line and the blank
+/// above it stay pinned at the bottom, so the tip stays on screen.
+pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal, view: &View) {
     const WIDTH: u16 = 48;
 
     if let Page::Excluded { cursor, input, error, .. } = &modal.page {
@@ -771,105 +777,209 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &ConfigModal, vi
     // A bridge that reported no card slot has no log or speed to set. The card state is live, so
     // once the link drops the rows read `no bridge`, as the card's row below them does.
     let no_slot = modal.bridge_up && view.settings.sd == SdShown::NoSlot;
-    let mut lines = vec![
-        match modal.pool {
-            Some(pool) => row("pool", &pool, Field::Pool),
-            // Nothing to step, so no arrows.
-            None => {
-                Line::from(Span::styled(format!("{:<18}  no bridge", "pool"), styled(Field::Pool)))
-            }
-        },
-        match modal.planner {
-            Some(settings) => row("planner", &settings.planner, Field::Planner),
-            // Nothing to step, so no arrows.
-            None => text_row("planner", "no bridge", Field::Planner),
-        },
-        match modal.planner {
-            Some(PlanSettings { planner: Planner::Weighted, sparse_nodes }) => {
-                row("sparse nodes", &sparse_nodes, Field::SparseNodes)
-            }
-            // The even deal reads no count, so nothing to step and no arrows.
-            Some(_) => text_row("sparse nodes", "even deal", Field::SparseNodes),
-            None => text_row("sparse nodes", "no bridge", Field::SparseNodes),
-        },
-        match modal.fan {
-            Some(duty) => row("fan", &duty, Field::Fan),
-            // Nothing to step, so no arrows.
-            None => {
-                let why = if modal.bridge_up { "no fan" } else { "no bridge" };
-                Line::from(Span::styled(format!("{:<18}  {why}", "fan"), styled(Field::Fan)))
-            }
-        },
-        match modal.bluetooth {
-            Some(on) => row("bluetooth", &on_off(on), Field::Bluetooth),
-            // Nothing to step, so no arrows.
-            None => Line::from(Span::styled(
-                format!("{:<18}  scan stopped", "bluetooth"),
-                styled(Field::Bluetooth),
+    // Each line with the row it draws, `None` for a heading or a blank.
+    let lines = vec![
+        (
+            Some(Field::Pool),
+            match modal.pool {
+                Some(pool) => row("pool", &pool, Field::Pool),
+                // Nothing to step, so no arrows.
+                None => Line::from(Span::styled(
+                    format!("{:<18}  no bridge", "pool"),
+                    styled(Field::Pool),
+                )),
+            },
+        ),
+        (
+            Some(Field::Planner),
+            match modal.planner {
+                Some(settings) => row("planner", &settings.planner, Field::Planner),
+                // Nothing to step, so no arrows.
+                None => text_row("planner", "no bridge", Field::Planner),
+            },
+        ),
+        (
+            Some(Field::SparseNodes),
+            match modal.planner {
+                Some(PlanSettings { planner: Planner::Weighted, sparse_nodes }) => {
+                    row("sparse nodes", &sparse_nodes, Field::SparseNodes)
+                }
+                // The even deal reads no count, so nothing to step and no arrows.
+                Some(_) => text_row("sparse nodes", "even deal", Field::SparseNodes),
+                None => text_row("sparse nodes", "no bridge", Field::SparseNodes),
+            },
+        ),
+        (
+            Some(Field::Fan),
+            match modal.fan {
+                Some(duty) => row("fan", &duty, Field::Fan),
+                // Nothing to step, so no arrows.
+                None => {
+                    let why = if modal.bridge_up { "no fan" } else { "no bridge" };
+                    Line::from(Span::styled(format!("{:<18}  {why}", "fan"), styled(Field::Fan)))
+                }
+            },
+        ),
+        (
+            Some(Field::Bluetooth),
+            match modal.bluetooth {
+                Some(on) => row("bluetooth", &on_off(on), Field::Bluetooth),
+                // Nothing to step, so no arrows.
+                None => Line::from(Span::styled(
+                    format!("{:<18}  scan stopped", "bluetooth"),
+                    styled(Field::Bluetooth),
+                )),
+            },
+        ),
+        (
+            Some(Field::WardriveEsp),
+            match modal.wardrive_esp {
+                Some(on) => row("wardrive esp", &on_off(on), Field::WardriveEsp),
+                // Nothing to step, so no arrows.
+                None => Line::from(Span::styled(
+                    format!("{:<18}  no bridge", "wardrive esp"),
+                    styled(Field::WardriveEsp),
+                )),
+            },
+        ),
+        (
+            Some(Field::RememberBridge),
+            row("remember bridge", &on_off(modal.remember_bridge), Field::RememberBridge),
+        ),
+        (
+            Some(Field::ExcludedSsids),
+            Line::from(Span::styled(
+                format!("{:<18}  {} ›", "excluded ssids", excluded_count(&modal.excluded)),
+                styled(Field::ExcludedSsids),
             )),
-        },
-        match modal.wardrive_esp {
-            Some(on) => row("wardrive esp", &on_off(on), Field::WardriveEsp),
-            // Nothing to step, so no arrows.
-            None => Line::from(Span::styled(
-                format!("{:<18}  no bridge", "wardrive esp"),
-                styled(Field::WardriveEsp),
-            )),
-        },
-        row("remember bridge", &on_off(modal.remember_bridge), Field::RememberBridge),
-        Line::from(Span::styled(
-            format!("{:<18}  {} ›", "excluded ssids", excluded_count(&modal.excluded)),
-            styled(Field::ExcludedSsids),
-        )),
-        Line::default(),
-        Line::from("gps"),
-        row("wait for gps", &on_off(modal.wait_for_gps), Field::WaitForGps),
-        row("update rate", &format!("{} Hz", modal.gps_rate), Field::GpsRate),
-        Line::default(),
-        Line::from("api keys"),
-        text_row("wdgwars", &mask_key(&modal.wdgwars_key), Field::WdgwarsKey),
-        text_row("wigle name", &fit_name(&modal.wigle_name, value_width), Field::WigleName),
-        text_row("wigle token", &mask_key(&modal.wigle_token), Field::WigleToken),
-        Line::default(),
-        Line::from("sd card"),
-        match modal.sd_log {
-            Some(on) => row("log", &on_off(on), Field::SdLog),
-            // Nothing to step, so no arrows.
-            None => text_row("log", if no_slot { "no slot" } else { "no bridge" }, Field::SdLog),
-        },
-        match modal.sd_speed {
-            Some(speed) => row("speed", &speed, Field::SdSpeed),
-            // Nothing to step, so no arrows.
-            None => {
-                text_row("speed", if no_slot { "no slot" } else { "no bridge" }, Field::SdSpeed)
-            }
-        },
+        ),
+        (None, Line::default()),
+        (None, Line::from("gps")),
+        (
+            Some(Field::WaitForGps),
+            row("wait for gps", &on_off(modal.wait_for_gps), Field::WaitForGps),
+        ),
+        (
+            Some(Field::GpsRate),
+            row("update rate", &format!("{} Hz", modal.gps_rate), Field::GpsRate),
+        ),
+        (None, Line::default()),
+        (None, Line::from("api keys")),
+        (
+            Some(Field::WdgwarsKey),
+            text_row("wdgwars", &mask_key(&modal.wdgwars_key), Field::WdgwarsKey),
+        ),
+        (
+            Some(Field::WigleName),
+            text_row("wigle name", &fit_name(&modal.wigle_name, value_width), Field::WigleName),
+        ),
+        (
+            Some(Field::WigleToken),
+            text_row("wigle token", &mask_key(&modal.wigle_token), Field::WigleToken),
+        ),
+        (None, Line::default()),
+        (None, Line::from("sd card")),
+        (
+            Some(Field::SdLog),
+            match modal.sd_log {
+                Some(on) => row("log", &on_off(on), Field::SdLog),
+                // Nothing to step, so no arrows.
+                None => {
+                    text_row("log", if no_slot { "no slot" } else { "no bridge" }, Field::SdLog)
+                }
+            },
+        ),
+        (
+            Some(Field::SdSpeed),
+            match modal.sd_speed {
+                Some(speed) => row("speed", &speed, Field::SdSpeed),
+                // Nothing to step, so no arrows.
+                None => {
+                    text_row("speed", if no_slot { "no slot" } else { "no bridge" }, Field::SdSpeed)
+                }
+            },
+        ),
         // Nothing to step, so no arrows.
-        text_row("format", &sd_value, Field::SdCard),
-        Line::default(),
-        // The one key a text row needs that nothing else on screen says.
-        Line::from(match modal.selected {
-            Field::WdgwarsKey if !modal.wdgwars_key.is_empty() => CLEAR_TIP,
-            Field::WigleName if !modal.wigle_name.is_empty() => CLEAR_TIP,
-            Field::WigleToken if !modal.wigle_token.is_empty() => CLEAR_TIP,
-            Field::ExcludedSsids => "enter open · esc cancel",
-            Field::SdCard => sd_action.err().unwrap_or(FORMAT_TIP),
-            _ => "enter save · esc cancel",
-        }),
+        (Some(Field::SdCard), text_row("format", &sd_value, Field::SdCard)),
     ];
-    let room = usize::from(frame.area().height.saturating_sub(2));
-    while lines.len() > room {
-        let Some(blank) = lines.iter().rposition(|line| line.spans.is_empty()) else { break };
-        lines.remove(blank);
-    }
+    // The one key a text row needs that nothing else on screen says.
+    let tip = Line::from(match modal.selected {
+        Field::WdgwarsKey if !modal.wdgwars_key.is_empty() => CLEAR_TIP,
+        Field::WigleName if !modal.wigle_name.is_empty() => CLEAR_TIP,
+        Field::WigleToken if !modal.wigle_token.is_empty() => CLEAR_TIP,
+        Field::ExcludedSsids => "enter open · esc cancel",
+        Field::SdCard => sd_action.err().unwrap_or(FORMAT_TIP),
+        _ => "enter save · esc cancel",
+    });
 
-    let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    // The rows, then the pinned blank and tip, inside the border.
+    let height = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
     let area = centered_rect(WIDTH, height, frame.area());
     frame.render_widget(Clear, area);
     let block = Block::bordered().title(" settings ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
+    let pinned = inner.height.min(2);
+    let rows = Rect { height: inner.height - pinned, ..inner };
+    let tip_area =
+        Rect { y: inner.bottom() - inner.height.min(1), height: inner.height.min(1), ..inner };
+    frame.render_widget(Paragraph::new(tip), tip_area);
+
+    let room = usize::from(rows.height);
+    let top = scroll_to(modal.scroll, room, &lines, modal.selected);
+    modal.scroll = top;
+    let len = lines.len();
+    let shown: Vec<Line<'_>> =
+        lines.into_iter().skip(top).take(room).map(|(_, line)| line).collect();
+    frame.render_widget(Paragraph::new(shown), rows);
+
+    // On the right border, beside the rows only. The scrollbar panics in an empty area.
+    if len > room && rows.height > 0 && area.width > 0 {
+        let bar = Rect { x: area.right() - 1, width: 1, ..rows };
+        // One position per offset, and a viewport of `room`, so the thumb ends on the track's
+        // last cell at the largest offset.
+        let mut state =
+            ScrollbarState::new(len - room + 1).position(top).viewport_content_length(room);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("│")),
+            bar,
+            &mut state,
+        );
+    }
+}
+
+/// The first line to show of `lines` in `room` rows. It moves from `scroll`, the last frame's,
+/// only as far as keeps `selected` in view, so a move inside the window moves the cursor, not
+/// the lines. A row first in its section brings its heading into view with it, room allowing.
+/// The result is clamped so no space shows below the last line.
+fn scroll_to(
+    scroll: usize,
+    room: usize,
+    lines: &[(Option<Field>, Line<'_>)],
+    selected: Field,
+) -> usize {
+    let mut top = scroll;
+    if let Some(at) = lines.iter().position(|(field, _)| *field == Some(selected)) {
+        if at < top {
+            top = at;
+        }
+        if at >= top + room {
+            top = (at + 1).saturating_sub(room);
+        }
+        let heading = at
+            .checked_sub(1)
+            .filter(|&above| lines[above].0.is_none() && !lines[above].1.spans.is_empty());
+        if let Some(heading) = heading
+            && heading < top
+            && at < heading + room
+        {
+            top = heading;
+        }
+    }
+    top.min(lines.len().saturating_sub(room))
 }
 
 /// The excluded-SSIDs row's value: how many, or `none`.
@@ -3286,28 +3396,40 @@ mod tests {
         assert!(row(12).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
         assert!(row(11).starts_with("│wait for gps      ◂ on ▸"), "{rendered}");
         assert!(row(10).starts_with("│gps "), "{rendered}");
+        // Every row fits, so the right border carries no scrollbar.
+        assert!((1..25).all(|y| buffer[(52, y)].symbol() == "│"), "{rendered}");
     }
 
-    /// The settings modal's rows, inside its border, at 80 columns and `rows` rows, with the
-    /// bottom border asserted on the terminal's last row.
-    fn short_modal(rows: u16) -> (Vec<String>, String) {
-        let snapshot = busy();
-        let (tx, _rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, Settings::default());
-        ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
+    /// The settings modal drawn at 80 columns and `rows` rows.
+    struct Drawn {
+        /// Each row inside the border, its trailing spaces trimmed.
+        inside: Vec<String>,
+        /// The right border's column beside those rows, top to bottom, where the scrollbar draws.
+        bar: Vec<String>,
+        rendered: String,
+    }
+
+    /// Draw the view at 80 columns and `rows` rows with the modal open, asserting the modal's
+    /// border.
+    fn draw_at(snapshot: &Snapshot, ui: &mut Ui, rows: u16) -> Drawn {
         let mut terminal = Terminal::new(TestBackend::new(80, rows)).expect("test backend");
-        terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
+        terminal.draw(|frame| draw(frame, snapshot, ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
 
-        // 48 wide, centered in 80: columns 16 to 63.
+        // 48 wide, centered in 80: columns 16 to 63. At most 26 tall, centered too.
+        let height = rows.min(26);
+        let top = (rows - height) / 2;
         let buffer = terminal.backend().buffer();
-        let row = |y: u16| -> String { (16..64).map(|x| buffer[(x, y)].symbol()).collect() };
-        assert!(row(0).starts_with("┌ settings "), "{rendered}");
-        assert_eq!(row(rows - 1), format!("└{}┘", "─".repeat(46)), "{rendered}");
-        let inside = (1..rows - 1)
-            .map(|y| row(y).trim_start_matches('│').trim_end_matches('│').trim_end().to_owned())
-            .collect();
-        (inside, rendered)
+        let row = |y: u16, xs: std::ops::Range<u16>| -> String {
+            xs.map(|x| buffer[(x, y)].symbol()).collect()
+        };
+        assert!(row(top, 16..64).starts_with("┌ settings "), "{rendered}");
+        assert_eq!(row(top + height - 1, 16..64), format!("└{}┘", "─".repeat(46)), "{rendered}");
+        let inner = top + 1..top + height - 1;
+        assert!(inner.clone().all(|y| buffer[(16, y)].symbol() == "│"), "{rendered}");
+        let inside = inner.clone().map(|y| row(y, 17..63).trim_end().to_owned()).collect();
+        let bar = inner.map(|y| buffer[(63, y)].symbol().to_owned()).collect();
+        Drawn { inside, bar, rendered }
     }
 
     /// Asserts each of `rows` starts with the label `expected` holds for it, `""` for a blank.
@@ -3333,33 +3455,38 @@ mod tests {
         "excluded ssids",
     ];
 
-    #[test]
-    fn draw_drops_blank_above_tip_and_keeps_every_row_when_terminal_is_80_by_25() {
-        let (rows, rendered) = short_modal(25);
-        let mut expected = TOP_ROWS.to_vec();
-        expected.extend([
-            "",
-            "gps",
-            "wait for gps",
-            "update rate",
-            "",
-            "api keys",
-            "wdgwars",
-            "wigle name",
-            "wigle token",
-            "",
-            "sd card",
-            "log",
-            "speed",
-            "format",
-            "enter save · esc cancel",
-        ]);
-        assert_rows(&rows, &expected, &rendered);
+    /// The rows from `wait for gps` to `format`, which show at 80×16 with `format` selected.
+    const BOTTOM_ROWS: [&str; 12] = [
+        "wait for gps",
+        "update rate",
+        "",
+        "api keys",
+        "wdgwars",
+        "wigle name",
+        "wigle token",
+        "",
+        "sd card",
+        "log",
+        "speed",
+        "format",
+    ];
+
+    /// A modal open on the format row, drawn once at 80×16 so its rows scroll to it.
+    fn scrolled_to_format(snapshot: &Snapshot, tx: &mpsc::Sender<Command>) -> Ui {
+        let mut ui = steering(tx, Settings::default());
+        select(Field::SdCard, &mut ui, snapshot);
+        draw_at(snapshot, &mut ui, 16);
+        ui
     }
 
     #[test]
-    fn draw_drops_blanks_above_tip_and_sd_card_and_keeps_every_row_when_terminal_is_80_by_24() {
-        let (rows, rendered) = short_modal(24);
+    fn draw_scrolls_off_format_and_keeps_every_blank_when_terminal_is_80_by_25() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, Settings::default());
+        ui.on_key(key(KeyCode::Char('c')), &snapshot);
+        let drawn = draw_at(&snapshot, &mut ui, 25);
+
         let mut expected = TOP_ROWS.to_vec();
         expected.extend([
             "",
@@ -3371,34 +3498,102 @@ mod tests {
             "wdgwars",
             "wigle name",
             "wigle token",
+            "",
             "sd card",
             "log",
             "speed",
-            "format",
+            "",
             "enter save · esc cancel",
         ]);
-        assert_rows(&rows, &expected, &rendered);
+        assert_rows(&drawn.inside, &expected, &drawn.rendered);
+        // The thumb starts at the top of the rows, and the pinned blank and tip are plain border.
+        let rendered = &drawn.rendered;
+        let [first, .., last_row, blank, tip] = drawn.bar.as_slice() else { panic!("{rendered}") };
+        assert_eq!((first.as_str(), last_row.as_str()), ("█", "│"), "{rendered}");
+        assert_eq!((blank.as_str(), tip.as_str()), ("│", "│"), "{rendered}");
     }
 
     #[test]
-    fn draw_drops_every_blank_and_keeps_every_row_when_terminal_is_80_by_22() {
-        let (rows, rendered) = short_modal(22);
+    fn draw_scrolls_to_format_when_selected_at_80_by_16() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, Settings::default());
+        select(Field::SdCard, &mut ui, &snapshot);
+        let drawn = draw_at(&snapshot, &mut ui, 16);
+
+        let mut expected = BOTTOM_ROWS.to_vec();
+        expected.extend(["", FORMAT_TIP]);
+        assert_rows(&drawn.inside, &expected, &drawn.rendered);
+        assert!(!drawn.inside.iter().any(|row| row.starts_with("pool")), "{}", drawn.rendered);
+        // At the largest offset the thumb ends on the last row that scrolls.
+        let rendered = &drawn.rendered;
+        let [first, .., last_row, blank, tip] = drawn.bar.as_slice() else { panic!("{rendered}") };
+        assert_eq!((first.as_str(), last_row.as_str()), ("│", "█"), "{rendered}");
+        assert_eq!((blank.as_str(), tip.as_str()), ("│", "│"), "{rendered}");
+    }
+
+    #[test]
+    fn draw_keeps_scroll_when_k_moves_cursor_inside_window() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = scrolled_to_format(&snapshot, &tx);
+
+        ui.on_modal_key(key(KeyCode::Char('k')), &snapshot);
+        let drawn = draw_at(&snapshot, &mut ui, 16);
+
+        assert_eq!(ui.modal().expect("open").selected, Field::SdSpeed);
+        // Scrolled afresh from the top, `speed` would show `gps` first.
+        assert!(drawn.inside[0].starts_with("wait for gps"), "{}", drawn.rendered);
+    }
+
+    #[test]
+    fn draw_shows_section_heading_when_first_row_of_section_scrolls_into_view() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = scrolled_to_format(&snapshot, &tx);
+
+        // `↑` rather than `k`, which the key rows would type.
+        let mut drawn = draw_at(&snapshot, &mut ui, 16);
+        while ui.modal().expect("open").selected != Field::WaitForGps {
+            ui.on_modal_key(key(KeyCode::Up), &snapshot);
+            drawn = draw_at(&snapshot, &mut ui, 16);
+        }
+
+        // `wait for gps` alone would sit first, under no heading.
+        assert!(drawn.inside[0].starts_with("gps"), "{}", drawn.rendered);
+        assert!(drawn.inside[1].starts_with("wait for gps"), "{}", drawn.rendered);
+    }
+
+    #[test]
+    fn draw_shows_whole_modal_without_scrollbar_when_terminal_grows_after_scrolling() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = scrolled_to_format(&snapshot, &tx);
+
+        let drawn = draw_at(&snapshot, &mut ui, 30);
+
         let mut expected = TOP_ROWS.to_vec();
-        expected.extend([
-            "gps",
-            "wait for gps",
-            "update rate",
-            "api keys",
-            "wdgwars",
-            "wigle name",
-            "wigle token",
-            "sd card",
-            "log",
-            "speed",
-            "format",
-            "enter save · esc cancel",
-        ]);
-        assert_rows(&rows, &expected, &rendered);
+        expected.extend(["", "gps"]);
+        expected.extend(BOTTOM_ROWS);
+        expected.extend(["", FORMAT_TIP]);
+        assert_rows(&drawn.inside, &expected, &drawn.rendered);
+        assert!(drawn.bar.iter().all(|cell| cell == "│"), "{}", drawn.rendered);
+    }
+
+    #[test]
+    fn draw_pins_tip_without_panicking_when_terminal_is_0_to_5_rows() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        for rows in 0..=5 {
+            let mut ui = steering(&tx, Settings::default());
+            select(Field::SdCard, &mut ui, &snapshot);
+            let mut terminal = Terminal::new(TestBackend::new(80, rows)).expect("test backend");
+            terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
+            let rendered = terminal.backend().to_string();
+
+            // The border takes two rows, and the tip the next.
+            assert_eq!(rendered.contains(FORMAT_TIP), rows >= 3, "{rows} rows:\n{rendered}");
+        }
     }
 
     #[test]
