@@ -82,6 +82,9 @@ Install the binary:
 cargo install --path crates/wartui
 ```
 
+For a 32-bit MIPS device, cross-build it instead
+([§ "Building for 32-bit MIPS"](crates/wartui/README.md#building-for-32-bit-mips)).
+
 Flash each board by wire once:
 
 1. The bridge's C6, through its header H4:

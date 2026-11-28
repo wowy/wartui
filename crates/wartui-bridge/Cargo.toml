@@ -11,6 +11,9 @@ workspace = true
 
 [dependencies]
 futures-util = "0.3.34"
+# 32-bit MIPS has no 64-bit atomics, so std has no `AtomicU64` there; portable-atomic's is the
+# native one elsewhere.
+portable-atomic = "1.15.0"
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["rt", "sync", "time", "macros", "rt-multi-thread"] }
 tracing = "0.1.44"

@@ -1436,6 +1436,7 @@ version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
 dependencies = [
+ "cc",
  "pkg-config",
 ]
 
@@ -3321,6 +3322,7 @@ name = "wartui-bridge"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "portable-atomic",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
@@ -3334,6 +3336,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "indexmap",
+ "portable-atomic",
  "rusqlite",
  "sha2 0.11.1",
  "tempfile",
@@ -3353,6 +3356,7 @@ dependencies = [
  "dbus",
  "futures-util",
  "libc",
+ "libdbus-sys",
  "serialport",
  "tempfile",
  "thiserror 2.0.21",
