@@ -69,10 +69,10 @@ pub mod sim;
 pub mod spec;
 pub mod wire;
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use wartui_proto::bus::{NodeBoard, Version};

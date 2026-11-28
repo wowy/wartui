@@ -12,6 +12,9 @@ workspace = true
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 indexmap = "2.14.2"
+# 32-bit MIPS has no 64-bit atomics, so std has no `AtomicU64` there; portable-atomic's is the
+# native one elsewhere.
+portable-atomic = "1.15.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["rt", "sync", "time", "macros"] }

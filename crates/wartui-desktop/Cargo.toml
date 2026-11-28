@@ -30,5 +30,11 @@ wartui-proto = { path = "../wartui-proto" }
 dbus = "0.9.12"
 libc = "0.2.189"
 
+# Cross-compiled MIPS builds have no target libdbus to link, so build it from source. Nothing here
+# calls libdbus-sys directly: naming it turns on `vendored` for the copy dbus already links, since
+# Cargo merges features.
+[target.'cfg(target_arch = "mips")'.dependencies]
+libdbus-sys = { version = "0.2.7", features = ["vendored"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
