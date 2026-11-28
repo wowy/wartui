@@ -121,9 +121,10 @@ check in `firmware/node/README.md` § "Bench check", which no CI job can run.
 CI mirrors the workspace split: host crates on every push and PR; each firmware only
 when something it compiles changes, and `firmware/common` when it, `wartui-proto` or a
 firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware directory, so a
-`wartui-proto` change that reaches the firmware is checked there too. The Swift package and its
-simulator test run on `main` and when asked for by hand, never for a PR
-(`crates/wartui-ffi/README.md`).
+`wartui-proto` change that reaches the firmware is checked there too. The phone jobs
+(`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
+test, the Android AAR and its emulator test, and the phone-target checks) run on `main`, on a PR
+labeled `phones`, and when dispatched by hand (`crates/wartui-ffi/README.md`).
 
 ## Architecture
 
@@ -203,7 +204,7 @@ the bottom one and a crate of its own.
   `wartui.toml` file, the desktop's `SettingsStore`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone; CI checks all four for `aarch64-linux-android` and
-  `aarch64-apple-ios`.
+  `aarch64-apple-ios` on `main` and on PRs labeled `phones`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one

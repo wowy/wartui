@@ -1,9 +1,10 @@
-name: Bindings
+name: Phones
 
 on:
   push:
     branches: ["main"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -16,9 +17,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# On a pull request these jobs run only when it carries the `phones` label
+# (`gh pr edit --add-label phones`), and adding the label starts a run. They always run on `main`
+# and when dispatched (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether
+# the label is present, not which label was just added, so a skipped run never sits over an
+# earlier failed one.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
 
@@ -38,12 +45,11 @@ jobs:
       - name: Run the smoke tests
         run: crates/wartui-ffi/smoke/run.sh all
 
-  # On `main` and when asked for by hand, never for a pull request: three release builds and a
-  # simulator's first boot on a fresh runner take a quarter of an hour of macOS runner time. A
-  # branch asks with `gh workflow run bindings.yml --ref <branch>`.
+  # Under the same condition as the other jobs: three release builds and a simulator's first boot on
+  # a fresh runner take about a quarter of an hour of macOS runner time.
   package-ios:
     name: Swift package and its test in an iOS simulator
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
     runs-on: xcode-27
 
     steps:
@@ -102,6 +108,7 @@ jobs:
 
   package-android:
     name: Android AAR and its test on an API 31 emulator
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
     runs-on: ubuntu-latest
 
     steps:
@@ -171,3 +178,47 @@ jobs:
       - name: Show the emulator's log
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
+
+  phones:
+    name: Phone targets
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Bundled SQLite is compiled with the NDK's C compiler, for API 31, the library's minimum.
+      - name: Use the NDK's C compiler
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android31-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
+
+      - name: Check
+        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
+
+      - name: Portable crates name no desktop I/O
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --target all --locked)
+          if grep -E '^(serialport|btleplug|dbus) ' <<< "$tree"; then
+            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi depends on a desktop I/O crate" >&2
+            exit 1
+          fi
+          direct=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --depth 1 --target all --locked)
+          if grep -E '^libc ' <<< "$direct"; then
+            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc directly" >&2
+            exit 1
+          fi
