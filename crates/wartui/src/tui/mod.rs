@@ -178,7 +178,7 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
     if let Some(lines) = ui.fix_wait_lines(&view) {
         draw_confirm_modal(frame, " waiting for GPS ", &lines);
     }
-    if let Some(modal) = ui.modal() {
+    if let Some(modal) = ui.modal_mut() {
         draw_settings_modal(frame, modal, &view);
     }
     if ui.gps_open() {
