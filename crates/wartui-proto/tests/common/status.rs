@@ -11,6 +11,7 @@ use wartui_proto::link::{
 };
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
+use wartui_proto::sd::SdSpeed;
 
 /// A member in every slot, each with a locally administered MAC.
 pub fn full_members() -> Vec<Member, 14> {
@@ -70,6 +71,7 @@ pub fn largest_status() -> BridgeToHost {
                 errors: u32::MAX,
                 busy_max_us: u32::MAX,
             },
+            speed: SdSpeed::Mhz20,
         }),
         bluetooth: BluetoothStatus {
             owner: HostOwner::Bluetooth,

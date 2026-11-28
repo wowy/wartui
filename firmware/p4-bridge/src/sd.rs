@@ -31,12 +31,19 @@
 //! leaves a zeroed block 0, which would read again as no FAT32 volume.
 //!
 //! **A format writes `Layout::ops` in order**, each a transfer tried up to [`TRIES`] times, since
-//! the bus clock was measured, not proven, to be clean (`src/config.rs`, `SD_HZ`). Then the card
+//! neither bus clock is proven clean on every card (`wartui_proto::sd::SdSpeed`). Then the card
 //! is read again, and the answer is `Done` only when it reads back as FAT32. [`request_format`]
 //! marks the card `Formatting` as it passes a request on, so a `Status` sent before [`run`] wakes
 //! already shows it, and answers `NoCard` and `Busy` at once, so the request signal never holds a
 //! second format. Before the first identification ends, the state says nothing yet, so a request
 //! is passed on unanswered: identification answers it `NoCard`, or the card found is formatted.
+//!
+//! **The bus clock is the setting [`set_speed`] changes, and a change applies at once.** `Status`
+//! reports the setting as soon as it changes, not the clock the card answered at. Each
+//! identification asks for the setting, so a change while no card answers takes effect at the
+//! next try, and a card that does not answer at it reads `NoCard`. A change while [`serve`] holds a card ends the log's file with a `Closed` record
+//! that names it, as turning the log off does, and sends [`run`] back to identifying, as a card
+//! gone does; a format in progress ends first.
 //!
 //! **The log is the lowest-priority work on the P4.** [`serve`] wakes the writer every [`EVERY`],
 //! and early when the ring fills past a mark or the setting changes. The writer appends to one
@@ -71,7 +78,7 @@ use core::future::pending;
 
 use aligned::{A4, Aligned};
 use block_device_driver::BlockDevice as _;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either4, select4};
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
@@ -88,9 +95,9 @@ use wartui_proto::sd::append::{Appender, CHUNK_BLOCKS, Fault, Policy, Step};
 use wartui_proto::sd::format::{Layout, Op, plan};
 use wartui_proto::sd::inspect::Volume;
 use wartui_proto::sd::log::{self as records, CloseReason};
-use wartui_proto::sd::{BLOCK, inspect, mib};
+use wartui_proto::sd::{BLOCK, SdSpeed, inspect, mib};
 
-use crate::config::{SD_HZ, SD_LOG_BYTES, SD_LOG_FILE_MAX, SD_LOG_KEEP_FREE_MB};
+use crate::config::{SD_LOG_BYTES, SD_LOG_FILE_MAX, SD_LOG_KEEP_FREE_MB};
 use crate::sd_log::{self, Ring, Window};
 use crate::{Shared, now_ms};
 
@@ -152,22 +159,37 @@ pub struct Sd {
     identified: Cell<bool>,
     /// Raised by a format request that [`request_format`] passed on.
     format: Signal<NoopRawMutex, ()>,
+    /// The bus clock the setting asks for.
+    speed: Cell<SdSpeed>,
+    /// Raised by [`set_speed`] when the speed changes.
+    reclock: Signal<NoopRawMutex, ()>,
 }
 
 impl Sd {
-    /// No card found yet.
-    pub const fn new() -> Self {
+    /// No card found yet, to be identified at `speed`.
+    pub const fn new(speed: SdSpeed) -> Self {
         Self {
             status: Cell::new(SdStatus::card(SdState::NoCard, 0, None)),
             identified: Cell::new(false),
             format: Signal::new(),
+            speed: Cell::new(speed),
+            reclock: Signal::new(),
         }
     }
 }
 
-/// The card and its log, for `Status`. The slot is always on this board, so never `None`.
+/// The card, its log and the speed setting, for `Status`. The slot is always on this board, so
+/// never `None`.
 pub fn status(shared: &Shared) -> Option<SdStatus> {
-    Some(SdStatus { log: sd_log::report(shared), ..shared.sd.status.get() })
+    let speed = shared.sd.speed.get();
+    Some(SdStatus { log: sd_log::report(shared), speed, ..shared.sd.status.get() })
+}
+
+/// Clock the card at `speed`: a change sends a card [`serve`] holds back to identifying.
+pub fn set_speed(shared: &Shared, speed: SdSpeed) {
+    if shared.sd.speed.replace(speed) != speed {
+        shared.sd.reclock.signal(());
+    }
 }
 
 /// Take the host's request to format the card: mark it `Formatting` and pass it to [`run`], or
@@ -236,7 +258,7 @@ pub async fn run(pins: Pins, shared: &Shared) -> ! {
     loop {
         // Whatever the last card held is forgotten before the next is identified.
         writer.restart(shared);
-        let blocks = identify(&mut card, shared).await;
+        let (blocks, speed) = identify(&mut card, shared).await;
         let card_mb = mib(blocks);
         let khz = card.freq() / 1000;
         let volume = match inspect_card(&mut card, buf, blocks).await {
@@ -251,9 +273,17 @@ pub async fn run(pins: Pins, shared: &Shared) -> ! {
                 None
             }
         };
-        let card_at = Served { blocks, khz };
-        let gone = serve(&mut card, buf, &mut writer, volume, shared, card_at).await;
-        log(shared, format_args!("sd: the card stopped answering: {gone:?}"));
+        let card_at = Served { blocks, khz, speed };
+        match serve(&mut card, buf, &mut writer, volume, shared, card_at).await {
+            Left::Gone(e) => log(shared, format_args!("sd: the card stopped answering: {e:?}")),
+            Left::Reclock => {
+                let speed = shared.sd.speed.get();
+                log(
+                    shared,
+                    format_args!("sd: the speed is now {speed}; identifying the card again"),
+                );
+            }
+        }
     }
 }
 
@@ -279,14 +309,15 @@ fn slot(
         .into_async())
 }
 
-/// Identify the card, every [`EVERY`] until one answers, and return its size in blocks. The
-/// state is `NoCard` meanwhile, and the first failure is logged. A format asked for before a
-/// failure is answered `NoCard`.
-async fn identify(card: &mut Card, shared: &Shared) -> u64 {
+/// Identify the card at the speed the setting asks for, every [`EVERY`] until one answers, and return its
+/// size in blocks and the speed it answered at. The state is `NoCard` meanwhile, and the first
+/// failure is logged. A format asked for before a failure is answered `NoCard`.
+async fn identify(card: &mut Card, shared: &Shared) -> (u64, SdSpeed) {
     let mut said = false;
     loop {
-        match card.reacquire(SD_HZ).await {
-            Ok(()) => return card.card().csd.block_count(),
+        let speed = shared.sd.speed.get();
+        match card.reacquire(speed.hz()).await {
+            Ok(()) => return (card.card().csd.block_count(), speed),
             Err(e) => {
                 no_card(shared);
                 if !said {
@@ -349,17 +380,27 @@ async fn inspect_card(
     Ok((SdStatus::card(SdState::Ready, card_mb, free_mb), Some(volume)))
 }
 
-/// The card [`serve`] serves: its size in blocks, and its clock in kHz, for the log lines.
+/// The card [`serve`] serves: its size in blocks, its clock in kHz, for the log lines, and the
+/// speed it was identified at.
 #[derive(Clone, Copy)]
 struct Served {
     blocks: u64,
     khz: u32,
+    speed: SdSpeed,
+}
+
+/// Why [`serve`] let a card go.
+enum Left {
+    /// The check found it gone, with this error.
+    Gone(MmcError),
+    /// The speed changed, and the log's file is closed.
+    Reclock,
 }
 
 /// Format the card on request, write the log every [`EVERY`] and when urged, and check every
 /// [`EVERY`] that the card still answers, reading a card that failed a read again in full. A card
 /// a format left `Failed` is not read again. `volume` is what the card holds, for the writer.
-/// Returns the error of the check that found the card gone.
+/// Returns when the card is gone, or the speed is no longer the one it was identified at.
 async fn serve(
     card: &mut Card,
     buf: &mut [Block; TRANSFER_BLOCKS],
@@ -367,32 +408,37 @@ async fn serve(
     mut volume: Option<Volume>,
     shared: &Shared,
     at: Served,
-) -> MmcError {
+) -> Left {
     // A card that failed a read is read again. One a format left `Failed` stays so: a format cut
     // short would read as `NoFat32` within 5 s.
     let mut retry_failed = true;
     // A deadline rather than a fresh timer each pass, so urges cannot put the check off.
     let mut tick = Instant::now() + EVERY;
     loop {
-        let woke =
-            select3(shared.sd.format.wait(), Timer::at(tick), shared.sd_log.urge.wait()).await;
+        let woke = select4(
+            shared.sd.format.wait(),
+            Timer::at(tick),
+            shared.sd_log.urge.wait(),
+            shared.sd.reclock.wait(),
+        )
+        .await;
         match woke {
-            Either3::First(()) => {
+            Either4::First(()) => {
                 // No last flush: the fresh card's first file takes what the ring holds.
                 writer.restart(shared);
                 let (failed, found) = format(card, buf, shared, at.blocks).await;
                 retry_failed = !failed;
                 volume = found;
             }
-            Either3::Second(()) => {
+            Either4::Second(()) => {
                 tick = Instant::now() + EVERY;
                 if let Err(e) = log_tick(card, buf, writer, volume.as_ref(), shared).await {
-                    return e;
+                    return Left::Gone(e);
                 }
                 // Only block 0 failing means the card is gone; any other read that fails leaves
                 // it `Failed`, so a card with one bad block is not identified every 5 s.
                 if let Err(e) = read(card, 0, &mut buf[..1]).await {
-                    return e;
+                    return Left::Gone(e);
                 }
                 if !retry_failed || shared.sd.status.get().state != SdState::Failed {
                     continue;
@@ -403,10 +449,24 @@ async fn serve(
                     volume = found;
                 }
             }
-            Either3::Third(()) => {
+            Either4::Third(()) => {
                 if let Err(e) = log_tick(card, buf, writer, volume.as_ref(), shared).await {
-                    return e;
+                    return Left::Gone(e);
                 }
+            }
+            Either4::Fourth(()) => {
+                // The speed this card answered at: a change taken by the identification since,
+                // or one changed back.
+                if shared.sd.speed.get() == at.speed {
+                    continue;
+                }
+                if writer.app.file().is_some()
+                    && let Err(e) =
+                        close(card, buf, writer, shared, CloseReason::SpeedChanged).await
+                {
+                    return Left::Gone(e);
+                }
+                return Left::Reclock;
             }
         }
     }
@@ -617,7 +677,7 @@ async fn log_wake(
     if toggles != w.toggles {
         w.toggles = toggles;
         if w.app.file().is_some() {
-            close(card, buf, w, shared).await?;
+            close(card, buf, w, shared, CloseReason::SettingOff).await?;
         }
         w.restart(shared);
     }
@@ -697,15 +757,17 @@ async fn rotate(
     open(card, buf, w, shared).await
 }
 
-/// The setting went off: flush what the ring holds, then end the file with a `Closed` record.
+/// End the file for `reason`, the setting gone off or the speed changed: flush what the ring
+/// holds, then a `Closed` record.
 async fn close(
     card: &mut Card,
     buf: &mut [Block; TRANSFER_BLOCKS],
     w: &mut Writer,
     shared: &Shared,
+    reason: CloseReason,
 ) -> Result<(), MmcError> {
     for _ in 0..FLUSHES_MAX {
-        let staged = flush(card, buf, w, shared, true, Some(CloseReason::SettingOff)).await?;
+        let staged = flush(card, buf, w, shared, true, Some(reason)).await?;
         if staged.is_none_or(|staged| staged.closed) {
             break;
         }

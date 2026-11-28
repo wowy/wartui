@@ -7,10 +7,10 @@
 //! their pending edits stay pending for the main `Enter` or `Esc`. `Esc` on the page drops
 //! only the page's edits, so backing out of a list never costs the rows above it either.
 //!
-//! The pool, planner, sparse nodes, fan, bluetooth, wardrive esp and sd card log rows are the
-//! bridge's, and are never written to `wartui.toml`. Each shows what the bridge last reported, and
-//! `Enter` sends it only when the row moved. The bridge stores the pool, planner, sparse nodes,
-//! fan, wardrive esp and log and boots into them. The planner and sparse nodes rows travel
+//! The pool, planner, sparse nodes, fan, bluetooth, wardrive esp, and sd card log and speed rows
+//! are the bridge's, and are never written to `wartui.toml`. Each shows what the bridge last
+//! reported, and `Enter` sends it only when the row moved. The bridge stores the pool, planner,
+//! sparse nodes, fan, wardrive esp, log and speed and boots into them. The planner and sparse nodes rows travel
 //! together, as one `SetPlanner`, and sparse nodes steps only under the weighted planner, the one
 //! deal that reads it.
 //! It keeps no scan mode, so the bluetooth row is held by the run, which starts the scan in that
@@ -49,6 +49,7 @@ use wartui_core::ubx;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::link::SdState;
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
+use wartui_proto::sd::SdSpeed;
 
 use super::centered_rect;
 use super::ui::ENGINE_BUSY;
@@ -74,11 +75,12 @@ enum Field {
     WigleName,
     WigleToken,
     SdLog,
+    SdSpeed,
     SdCard,
 }
 
 /// Every row of the settings modal, top to bottom, in the order `next` and `prev` walk.
-const FIELDS: [Field; 15] = [
+const FIELDS: [Field; 16] = [
     Field::Pool,
     Field::Planner,
     Field::SparseNodes,
@@ -93,6 +95,7 @@ const FIELDS: [Field; 15] = [
     Field::WigleName,
     Field::WigleToken,
     Field::SdLog,
+    Field::SdSpeed,
     Field::SdCard,
 ];
 
@@ -146,8 +149,14 @@ pub(super) struct ConfigModal {
     /// The log row as the bridge reported it when the modal opened, so `Enter` sends only a
     /// change.
     sd_log_seed: Option<bool>,
+    /// The microSD card's bus clock, or `None` while no bridge with a card slot has reported it.
+    sd_speed: Option<SdSpeed>,
+    /// The speed row as the bridge reported it when the modal opened, so `Enter` sends only a
+    /// change.
+    sd_speed_seed: Option<SdSpeed>,
     /// Whether the link was up when the modal opened. While it is down, the pool, planner, fan,
-    /// wardrive esp and log rows are `None`: a value sent then would be dropped, not stored.
+    /// wardrive esp, log and speed rows are `None`: a value sent then would be dropped, not
+    /// stored.
     bridge_up: bool,
     /// Whether `run` remembers the bridge it connected to.
     remember_bridge: bool,
@@ -235,6 +244,18 @@ fn step_planner(current: Planner, delta: i8) -> Planner {
     Planner::ALL[index]
 }
 
+/// Step `current` one place through [`SdSpeed::ALL`], wrapping past either end.
+fn step_sd_speed(current: SdSpeed, delta: i8) -> SdSpeed {
+    let len = SdSpeed::ALL.len();
+    let index = SdSpeed::ALL.iter().position(|&speed| speed == current).unwrap_or(0);
+    let index = match delta.signum() {
+        1 => (index + 1) % len,
+        -1 => (index + len - 1) % len,
+        _ => index,
+    };
+    SdSpeed::ALL[index]
+}
+
 /// Step `current` one place through [`SparseNodes::ALL`], stopping at `auto` and at 4.
 fn step_sparse_nodes(current: SparseNodes, delta: i8) -> SparseNodes {
     let last = SparseNodes::ALL.len() - 1;
@@ -248,8 +269,8 @@ fn step_sparse_nodes(current: SparseNodes, delta: i8) -> SparseNodes {
 }
 
 impl ConfigModal {
-    /// Step the selected row by one. The pool and planner rows wrap past their ends, and the fan,
-    /// sparse nodes and update rate rows stop at them.
+    /// Step the selected row by one. The pool, planner and speed rows wrap past their ends, and
+    /// the fan, sparse nodes and update rate rows stop at them.
     ///
     /// | Row | Step |
     /// |---|---|
@@ -260,6 +281,7 @@ impl ConfigModal {
     /// | bluetooth | flips; none at `scan stopped` |
     /// | wardrive esp | flips; none at `no bridge` |
     /// | log | flips; none at `no bridge` or `no slot` |
+    /// | speed | one place in [`SdSpeed::ALL`]; none at `no bridge` or `no slot` |
     /// | remember | flips |
     /// | wait for gps | flips |
     /// | update rate | 1 Hz, stopping at 1 and 5 |
@@ -297,6 +319,9 @@ impl ConfigModal {
                 if delta != 0 {
                     self.sd_log = self.sd_log.map(|on| !on);
                 }
+            }
+            Field::SdSpeed => {
+                self.sd_speed = self.sd_speed.map(|speed| step_sd_speed(speed, delta))
             }
             Field::RememberBridge => {
                 if delta != 0 {
@@ -344,6 +369,7 @@ impl ConfigModal {
         let planner = shown.planner.map(PlanSettings::from);
         let wardrive_esp = shown.wardrive_esp;
         let sd_log = shown.sd_log;
+        let sd_speed = shown.sd_speed;
         let fan = shown.fan_duty_pct.and_then(FanDuty::new);
         let bluetooth = shown.bluetooth;
         let saved = settings.saved();
@@ -361,6 +387,8 @@ impl ConfigModal {
             wardrive_esp_seed: wardrive_esp,
             sd_log,
             sd_log_seed: sd_log,
+            sd_speed,
+            sd_speed_seed: sd_speed,
             bridge_up,
             // The engine does not hold this one, so it comes from the handle.
             remember_bridge: settings.memory().is_enabled(),
@@ -391,6 +419,7 @@ impl ConfigModal {
             | Field::Bluetooth
             | Field::WardriveEsp
             | Field::SdLog
+            | Field::SdSpeed
             | Field::RememberBridge
             | Field::WaitForGps
             | Field::GpsRate
@@ -545,8 +574,8 @@ fn refusal_text(refusal: config::SsidRefusal) -> &'static str {
 }
 
 /// The modal's rows as a [`SettingsEdit`], each of the bridge's rows and the rate only when it
-/// moved: the bridge stores every pool, planner, duty, wardrive esp and log setting it is sent, and
-/// an unmoved bluetooth row would restate the scan.
+/// moved: the bridge stores every pool, planner, duty, wardrive esp, log and speed setting it is
+/// sent, and an unmoved bluetooth row would restate the scan.
 fn edit(modal: &ConfigModal) -> SettingsEdit {
     SettingsEdit {
         pool: modal.pool.filter(|_| modal.pool != modal.pool_seed),
@@ -556,6 +585,7 @@ fn edit(modal: &ConfigModal) -> SettingsEdit {
         bluetooth: modal.bluetooth.filter(|_| modal.bluetooth != modal.bluetooth_seed),
         wardrive_esp: modal.wardrive_esp.filter(|_| modal.wardrive_esp != modal.wardrive_esp_seed),
         sd_log: modal.sd_log.filter(|_| modal.sd_log != modal.sd_log_seed),
+        sd_speed: modal.sd_speed.filter(|_| modal.sd_speed != modal.sd_speed_seed),
         gps_rate: (modal.gps_rate != modal.gps_rate_seed).then_some(modal.gps_rate),
         remember_bridge: modal.remember_bridge,
         wait_for_fix: modal.wait_for_gps,
@@ -610,6 +640,9 @@ pub(super) fn apply(
         } else {
             "; sd log off sent to the bridge"
         });
+    }
+    if let Some(speed) = edit.sd_speed {
+        text.push_str(&format!("; sd speed {speed} sent to the bridge"));
     }
     if let Some(rate) = edit.gps_rate {
         text.push_str(&format!("; gps {rate} Hz"));
@@ -735,8 +768,8 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &ConfigModal, vi
     let value_width = usize::from(WIDTH.min(frame.area().width)).saturating_sub(22);
     const CLEAR_TIP: &str = "ctrl-u clear · enter save · esc cancel";
     let (sd_value, sd_action) = sd_row(&view.settings.sd);
-    // A bridge that reported no card slot has no log to set. The card state is live, so once the
-    // link drops the row reads `no bridge`, as the card's row below it does.
+    // A bridge that reported no card slot has no log or speed to set. The card state is live, so
+    // once the link drops the rows read `no bridge`, as the card's row below them does.
     let no_slot = modal.bridge_up && view.settings.sd == SdShown::NoSlot;
     let mut lines = vec![
         match modal.pool {
@@ -803,6 +836,13 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &ConfigModal, vi
             Some(on) => row("log", &on_off(on), Field::SdLog),
             // Nothing to step, so no arrows.
             None => text_row("log", if no_slot { "no slot" } else { "no bridge" }, Field::SdLog),
+        },
+        match modal.sd_speed {
+            Some(speed) => row("speed", &speed, Field::SdSpeed),
+            // Nothing to step, so no arrows.
+            None => {
+                text_row("speed", if no_slot { "no slot" } else { "no bridge" }, Field::SdSpeed)
+            }
         },
         // Nothing to step, so no arrows.
         text_row("format", &sd_value, Field::SdCard),
@@ -1902,14 +1942,20 @@ mod tests {
         select_wdgwars(&mut ui, &snapshot);
         assert_eq!(FIELDS.last(), Some(&Field::SdCard), "the last row");
 
-        let walk =
-            [Field::WigleName, Field::WigleToken, Field::SdLog, Field::SdCard, Field::SdCard];
+        let walk = [
+            Field::WigleName,
+            Field::WigleToken,
+            Field::SdLog,
+            Field::SdSpeed,
+            Field::SdCard,
+            Field::SdCard,
+        ];
         for expected in walk {
             press(&mut ui, KeyCode::Down, KeyModifiers::NONE, &snapshot);
             assert_eq!(ui.modal().expect("open").selected, expected);
         }
         press(&mut ui, KeyCode::Up, KeyModifiers::NONE, &snapshot);
-        assert_eq!(ui.modal().expect("open").selected, Field::SdLog);
+        assert_eq!(ui.modal().expect("open").selected, Field::SdSpeed);
     }
 
     #[test]
@@ -2733,7 +2779,8 @@ mod tests {
         let at = |text: &str| lines.iter().position(|line| line.contains(text)).expect(text);
         let log = at("log               ◂ on ▸");
         assert_eq!(at("sd card"), log - 1, "{screen}");
-        assert_eq!(at("format              "), log + 1, "{screen}");
+        assert_eq!(at("speed             ◂ 8 MHz ▸"), log + 1, "{screen}");
+        assert_eq!(at("format              "), log + 2, "{screen}");
         // The modal grew a row, and the last still fits.
         assert!(screen.contains("enter save · esc cancel"), "{screen}");
     }
@@ -2828,6 +2875,84 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the row did not move, so nothing is sent");
         let rendered = modal_screen(&snapshot, &mut ui);
         assert!(!rendered.contains(" format sd card "), "no format confirm: {rendered}");
+    }
+
+    #[test]
+    fn ui_steps_sd_speed_row_and_wraps_at_ends_when_h_or_l_pressed() {
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, Settings::default());
+        select(Field::SdSpeed, &mut ui, &snapshot);
+        let speed = |ui: &Ui| ui.modal().expect("open").sd_speed;
+        assert_eq!(speed(&ui), Some(SdSpeed::Mhz8));
+
+        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
+        assert_eq!(speed(&ui), Some(SdSpeed::Mhz20));
+        let screen = modal_screen(&snapshot, &mut ui);
+        assert!(screen.contains("speed             ◂ 20 MHz ▸"), "{screen}");
+        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
+        assert_eq!(speed(&ui), Some(SdSpeed::Mhz8), "wraps from the end to the start");
+        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
+        assert_eq!(speed(&ui), Some(SdSpeed::Mhz20), "wraps from the start to the end");
+    }
+
+    #[test]
+    fn ui_sends_sd_speed_when_row_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("wartui.toml");
+        let snapshot = busy();
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, saving_to(&target));
+        select(Field::SdSpeed, &mut ui, &snapshot);
+        ui.on_modal_key(key(KeyCode::Right), &snapshot);
+
+        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
+
+        assert_eq!(rx.try_recv().unwrap(), Command::SetSdSpeed(SdSpeed::Mhz20));
+        assert!(rx.try_recv().is_err(), "nothing else was sent");
+        let notice = ui.notice(snapshot.now_ms).expect("a notice");
+        assert!(notice.contains("; sd speed 20 MHz sent to the bridge"), "{notice}");
+        let file = std::fs::read_to_string(&target).expect("the other rows were saved");
+        assert!(!file.contains("speed"), "the bridge keeps it, not the file: {file}");
+    }
+
+    #[test]
+    fn ui_sends_nothing_when_sd_speed_row_unmoved() {
+        let snapshot = busy();
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, Settings::default());
+        select(Field::SdSpeed, &mut ui, &snapshot);
+        // Out and back: the setting the bridge already holds.
+        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
+        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
+
+        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
+
+        assert!(rx.try_recv().is_err(), "no SetSdSpeed");
+        let notice = ui.notice(snapshot.now_ms).expect("a notice");
+        assert!(!notice.contains("sd speed"), "{notice}");
+    }
+
+    #[test]
+    fn ui_keeps_sd_speed_row_still_when_bridge_is_down_or_has_no_slot() {
+        let down = Snapshot { link_up: false, ..busy() };
+        let no_slot = Snapshot { sd_speed: None, ..sd_snapshot(None) };
+        for (snapshot, value) in [(down, "no bridge"), (no_slot, "no slot")] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let mut ui = steering(&tx, Settings::default());
+            select(Field::SdSpeed, &mut ui, &snapshot);
+            ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
+            assert_eq!(ui.modal().expect("open").sd_speed, None, "{value}");
+            let screen = modal_screen(&snapshot, &mut ui);
+            let row = line_with(&screen, "speed    ");
+            assert!(row.contains(&format!("speed               {value}")), "{value}: {screen}");
+            // Nothing steps it, so it never shows arrows.
+            assert!(!row.contains('◂') && !row.contains('▸'), "{value}: {screen}");
+
+            ui.on_modal_key(key(KeyCode::Enter), &snapshot);
+
+            assert!(rx.try_recv().is_err(), "{value}: no SetSdSpeed");
+        }
     }
 
     /// The settings modal drawn over the view, as text.
@@ -3142,8 +3267,8 @@ mod tests {
         let terminal = handheld(&snapshot, &mut ui);
         let rendered = terminal.backend().to_string();
 
-        // 48×25, centered in 58×26: columns 5 to 52, rows 0 to 24, so one row of the view
-        // shows below it and none above.
+        // 48×26, centered in 58×26: columns 5 to 52, every row, so the modal fills the screen's
+        // height with every blank kept.
         let buffer = terminal.backend().buffer();
         let row = |y: u16| -> String { (5..53).map(|x| buffer[(x, y)].symbol()).collect() };
         assert!(row(0).starts_with("┌ settings "), "{rendered}");
@@ -3151,9 +3276,11 @@ mod tests {
         assert!(row(2).starts_with("│planner           ◂ even ▸"), "{rendered}");
         assert!(row(3).starts_with("│sparse nodes        even deal"), "{rendered}");
         assert!(row(4).starts_with("│fan "), "{rendered}");
-        assert_eq!(row(24), format!("└{}┘", "─".repeat(46)), "{rendered}");
-        assert_eq!(row(23), format!("│{FORMAT_TIP:<46}│"), "{rendered}");
-        assert!(row(21).starts_with("│format              53.7 of 58.9 GB free"), "{rendered}");
+        assert_eq!(row(25), format!("└{}┘", "─".repeat(46)), "{rendered}");
+        assert_eq!(row(24), format!("│{FORMAT_TIP:<46}│"), "{rendered}");
+        assert!(row(23).trim_matches('│').trim().is_empty(), "{rendered}");
+        assert!(row(22).starts_with("│format              53.7 of 58.9 GB free"), "{rendered}");
+        assert!(row(21).starts_with("│speed             ◂ 8 MHz ▸"), "{rendered}");
         assert!(row(20).starts_with("│log               ◂ on ▸"), "{rendered}");
         assert!(row(19).starts_with("│sd card "), "{rendered}");
         assert!(row(12).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
@@ -3207,7 +3334,31 @@ mod tests {
     ];
 
     #[test]
-    fn draw_drops_blank_above_tip_and_keeps_every_row_when_terminal_is_80_by_24() {
+    fn draw_drops_blank_above_tip_and_keeps_every_row_when_terminal_is_80_by_25() {
+        let (rows, rendered) = short_modal(25);
+        let mut expected = TOP_ROWS.to_vec();
+        expected.extend([
+            "",
+            "gps",
+            "wait for gps",
+            "update rate",
+            "",
+            "api keys",
+            "wdgwars",
+            "wigle name",
+            "wigle token",
+            "",
+            "sd card",
+            "log",
+            "speed",
+            "format",
+            "enter save · esc cancel",
+        ]);
+        assert_rows(&rows, &expected, &rendered);
+    }
+
+    #[test]
+    fn draw_drops_blanks_above_tip_and_sd_card_and_keeps_every_row_when_terminal_is_80_by_24() {
         let (rows, rendered) = short_modal(24);
         let mut expected = TOP_ROWS.to_vec();
         expected.extend([
@@ -3220,9 +3371,9 @@ mod tests {
             "wdgwars",
             "wigle name",
             "wigle token",
-            "",
             "sd card",
             "log",
+            "speed",
             "format",
             "enter save · esc cancel",
         ]);
@@ -3230,30 +3381,8 @@ mod tests {
     }
 
     #[test]
-    fn draw_drops_blanks_above_tip_and_sd_card_and_keeps_every_row_when_terminal_is_80_by_23() {
-        let (rows, rendered) = short_modal(23);
-        let mut expected = TOP_ROWS.to_vec();
-        expected.extend([
-            "",
-            "gps",
-            "wait for gps",
-            "update rate",
-            "",
-            "api keys",
-            "wdgwars",
-            "wigle name",
-            "wigle token",
-            "sd card",
-            "log",
-            "format",
-            "enter save · esc cancel",
-        ]);
-        assert_rows(&rows, &expected, &rendered);
-    }
-
-    #[test]
-    fn draw_drops_every_blank_and_keeps_every_row_when_terminal_is_80_by_21() {
-        let (rows, rendered) = short_modal(21);
+    fn draw_drops_every_blank_and_keeps_every_row_when_terminal_is_80_by_22() {
+        let (rows, rendered) = short_modal(22);
         let mut expected = TOP_ROWS.to_vec();
         expected.extend([
             "gps",
@@ -3265,6 +3394,7 @@ mod tests {
             "wigle token",
             "sd card",
             "log",
+            "speed",
             "format",
             "enter save · esc cancel",
         ]);

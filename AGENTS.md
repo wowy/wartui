@@ -135,7 +135,7 @@ the bottom one and a crate of its own.
   slots, and the messages a node and the P4 exchange), `carrier` (the carrier board's I/O expander
   as the P4 reads it at boot), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
   `settings` (the records the P4 keeps its fan duty, channel pool, `wardrive esp` setting, SD log
-  setting, planner and sparse node count in), `bonds` (the Bluetooth bonds the P4 keeps for its
+  setting, planner, sparse node count and SD speed in), `bonds` (the Bluetooth bonds the P4 keeps for its
   C6, and their records),
   `host_owner` (who holds the P4's host queue: USB, a Bluetooth central, a phone or no one), `crc`,
   `beacon`, `hci`, `dedup`, `link` (the host link's frames and messages, their frozen core, the
@@ -233,8 +233,8 @@ the bottom one and a crate of its own.
   updates it. It caches a node image in PSRAM for `wartui ota`, and builds `UpdateChunk`s from it,
   a layout in the bus's frozen core (`src/cache.rs`). On a carrier it drives the lid fan
   (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive esp` setting, the SD
-  log setting (`L`), the planner and its sparse node count in the `nvs` partition, the settings
-  the bridge rather than the host holds
+  log setting (`L`), the planner and its sparse node count, and the SD speed (`C`) in the `nvs`
+  partition, the settings the bridge rather than the host holds
   (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over
   Bluetooth, through the C6, can be its host instead of USB (`src/ble.rs`): it keeps the C6's
   bonds in `nvs` too (`src/bonds.rs`), and the host bulk ring in PSRAM, past the node image cache.

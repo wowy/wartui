@@ -280,13 +280,13 @@ the owner, the bonds, the window, the connected central and the C6's Bluetooth c
 
 ## Settings
 
-The P4 keeps six settings in the first sector of its `nvs` partition, on every board: the lid
+The P4 keeps seven settings in the first sector of its `nvs` partition, on every board: the lid
 fan's duty, the channel pool, whether it offers the WardriveESP service, whether it logs to its
-microSD card, the planner and its sparse node count. It reads them once at boot and runs them with
-no host present, or 100 %, `All`, off, on, `even` and `auto` with none stored. A host's `SetFan`,
-`SetPool`, `SetWardriveEsp`, `SetSdLog` or `SetPlanner` applies at once and is written only when
-the sector does not hold it; `SetPlanner` sets both the planner and its sparse node count.
-`Status` reports all six (`src/settings.rs`). The scan mode is not stored, so the P4 boots
+microSD card, the planner and its sparse node count, and the card's bus clock. It reads them once
+at boot and runs them with no host present, or 100 %, `All`, off, on, `even`, `auto` and 8 MHz
+with none stored. A host's `SetFan`, `SetPool`, `SetWardriveEsp`, `SetSdLog`, `SetPlanner` or
+`SetSdSpeed` applies at once and is written only when the sector does not hold it; `SetPlanner`
+sets both the planner and its sparse node count. `Status` reports all seven (`src/settings.rs`). The scan mode is not stored, so the P4 boots
 stopped.
 
 ## The host link
@@ -384,8 +384,14 @@ DMA ring covers 16 KiB in one fill, and a longer transfer needs its interrupt mi
 flash erase masks the P4's interrupts for about 40 ms. A buffer with less alignment is split
 around its middle and needs the interrupt too.
 
-**The bus clock is 20 MHz.** At 40 MHz the bench card failed about one write in 6,100 with a CRC
-error; at 20 MHz none in 24,000.
+**The bus clock is a setting, 8 MHz or 20 MHz, and 8 MHz with none stored.** At 40 MHz the bench
+card failed about one write in 6,100 with a CRC error; at 20 MHz none in 24,000. A cheaper card may
+not run clean at 20 MHz, so 8 MHz is the default. The SD speed setting, tagged `C` in the settings
+sector (§ "Settings"), sets it: `wartui sd speed 8|20`, or the settings modal's `speed` row. A
+change applies at once, or once a running format ends: the P4 ends the log's file with a `Closed`
+record and identifies the card again at the new clock. `Status` reports the setting, and a card that
+does not answer at it reads `NoCard`. Both stay at or below 25 MHz, where the driver switches a card
+to high speed.
 
 **The card runs on core 0, with everything else, and core 1 is never started.** esp-storage
 stalls the other core for every flash write, wherever it is. On the bench, a core 1 driving the
@@ -459,7 +465,6 @@ less PSRAM gets a smaller ring.
 | `WARTUI_P4_HOST_PRIORITY_BYTES` | 16384 | frames that answer the host |
 | `WARTUI_P4_DOWN_QUEUE_BYTES` | 1024 | `Down` records waiting for a packet to the C6 |
 | `WARTUI_P4_NODE_DOWN_BYTES` | 4160 | per slot, the host's records for that node waiting behind the two flights out; a full queue answers `Undelivered` |
-| `WARTUI_P4_SD_HZ` | 20000000 | the microSD card's bus clock asked for, in Hz; the driver caps it at 40 MHz |
 | `WARTUI_P4_SD_LOG_BYTES` | 262144 | SD log records waiting for the card, in PSRAM past the host bulk ring |
 | `WARTUI_P4_SD_LOG_FILE_MAX` | 67108864 | the size at which an SD log file ends and the next opens, in bytes |
 | `WARTUI_P4_SD_LOG_KEEP_FREE_MB` | 256 | the free space the SD log keeps, in MiB, deleting its oldest files; at most an eighth of the volume |

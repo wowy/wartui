@@ -1,6 +1,6 @@
 //! The settings the P4 keeps on flash: the lid fan's duty, the channel pool, whether it offers
 //! phones the WardriveESP service, whether it logs to its microSD card, the planner and its sparse
-//! node count, in the first sector of its `nvs` partition.
+//! node count, and the microSD card's bus clock, in the first sector of its `nvs` partition.
 //! `wartui_proto::settings` has the records' layout.
 //!
 //! **The P4 is the settings' system of record.** It reads the sector once at boot, on every
@@ -19,6 +19,7 @@ use wartui_proto::ChannelPool;
 use wartui_proto::link::LogStr;
 use wartui_proto::ota::SECTOR;
 use wartui_proto::plan::PlanSettings;
+use wartui_proto::sd::SdSpeed;
 use wartui_proto::sector_log::Write;
 use wartui_proto::settings::{self, Setting, Stored, write_for};
 
@@ -97,6 +98,18 @@ pub fn set_planner(shared: &Shared, planner: PlanSettings) {
             "planner {planner}, sparse nodes {sparse_nodes} not saved, so it holds until reboot: \
              {why}"
         );
+        shared.push_error(&message);
+    }
+}
+
+/// A `SetSdSpeed`: clock the card at `speed`, now, and store it when the sector does not hold it,
+/// so a repeat retries a save that failed. A change identifies the card again (`src/sd.rs`).
+#[inline(never)]
+pub fn set_sd_speed(shared: &Shared, speed: SdSpeed) {
+    crate::sd::set_speed(shared, speed);
+    if let Err(why) = save(shared, Setting::SdSpeed(speed)) {
+        let mut message = LogStr::new();
+        let _ = write!(message, "sd speed {speed} not saved, so it holds until reboot: {why}");
         shared.push_error(&message);
     }
 }

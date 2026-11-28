@@ -139,6 +139,7 @@ use crate::plan::{ChannelPool, PlanSettings};
 use crate::radio_link::update::OP_MAX;
 use crate::radio_link::{BleCounters, RadioHealth};
 use crate::reset::ResetCause;
+use crate::sd::SdSpeed;
 use heapless::{String, Vec};
 use serde::Serialize;
 
@@ -448,6 +449,15 @@ pub enum HostToBridge {
         /// The planner and sparse node count to run and store.
         planner: PlanSettings,
     },
+    /// Clock the microSD card at `speed`, and store it so the P4 boots into it; unset, the P4
+    /// clocks it at [`SdSpeed::Mhz8`]. No answer: the next [`BridgeToHost::Status`] shows the
+    /// setting ([`SdStatus::speed`]), and a failed save answers [`BridgeToHost::Error`]. The
+    /// log's file is closed and the card identified again at `speed` at once, or once a running
+    /// format ends.
+    SetSdSpeed {
+        /// The bus clock to run and store.
+        speed: SdSpeed,
+    },
 }
 
 /// How long [`HostToBridge::OpenPairing`] opens the pairing window.
@@ -711,13 +721,17 @@ pub struct SdStatus {
     pub free_mb: Option<u32>,
     /// The log the bridge writes to the card.
     pub log: SdLog,
+    /// The bus clock setting [`HostToBridge::SetSdSpeed`] stores, not the clock the card runs at:
+    /// a change shows at once, and the card takes it at its next identification, at once or once a
+    /// running format ends. A card that does not answer at it reads [`SdState::NoCard`].
+    pub speed: SdSpeed,
 }
 
 impl SdStatus {
-    /// A card in `state`, with the log [`SdLog::OFF`].
+    /// A card in `state`, with the log [`SdLog::OFF`] and the default speed.
     #[must_use]
     pub const fn card(state: SdState, card_mb: u32, free_mb: Option<u32>) -> Self {
-        Self { state, card_mb, free_mb, log: SdLog::OFF }
+        Self { state, card_mb, free_mb, log: SdLog::OFF, speed: SdSpeed::Mhz8 }
     }
 }
 

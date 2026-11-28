@@ -27,6 +27,7 @@ use wartui_proto::link::{
 };
 use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, NUM_SCAN_CHANNELS, PlanSettings};
 use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
 
 use super::draw;
 use super::ui::Ui;
@@ -192,6 +193,8 @@ pub(super) fn busy() -> Snapshot {
         wardrive_esp: Some(false),
         // What a bridge with none stored reports.
         sd_log: Some(true),
+        // What a bridge with none stored reports.
+        sd_speed: Some(SdSpeed::Mhz8),
         unreachable: ChannelSet::empty(),
         nodes: vec![
             assigned(0x84),
@@ -325,6 +328,7 @@ pub(super) fn empty() -> Snapshot {
         bridge_status: None,
         wardrive_esp: None,
         sd_log: None,
+        sd_speed: None,
         planner: None,
         position: Fix::none(),
         ..busy()

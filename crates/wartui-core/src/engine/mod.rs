@@ -29,7 +29,8 @@
 //! board, which the bridge keeps too.
 //! [`Command::FormatSd`] asks the bridge to format its microSD card, and the answer reaches the
 //! operator as [`Snapshot::sd_answer`], as a power-cycle's does.
-//! [`Command::SetSdLog`] sets whether the bridge logs to that card, which the bridge keeps.
+//! [`Command::SetSdLog`] sets whether the bridge logs to that card, and [`Command::SetSdSpeed`]
+//! the card's bus clock, which the bridge keeps too.
 //! [`Command::SetGpsRate`] sets the bridge GPS receiver's rate, and [`Command::SetGpsSky`] whether
 //! the view wants the sky view's sentences. The receiver sends them while the view wants them or
 //! the run waits for a fix ([`FleetEngine::gps_sky`]), so the log can say why a fix is slow. The

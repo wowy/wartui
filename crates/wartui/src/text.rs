@@ -275,6 +275,11 @@ pub(crate) fn sd_log_text(sd: Option<SdStatus>) -> String {
     format!("on · {doing}")
 }
 
+/// The bridge's SD bus clock: `8 MHz`, `20 MHz`, or `no slot` for a bridge with no card slot.
+pub(crate) fn sd_speed_text(sd: Option<SdStatus>) -> String {
+    sd.map_or_else(|| "no slot".to_owned(), |sd| sd.speed.to_string())
+}
+
 /// A bridge message as one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageText {
@@ -380,10 +385,11 @@ mod tests {
     use wartui_proto::link::{BridgeHealth, BridgeToHost, FromNodeBody};
     use wartui_proto::radio_link::RadioHealth;
     use wartui_proto::reset::ResetCause;
+    use wartui_proto::sd::SdSpeed;
 
     use super::{
         SdForm, bytes_text, channel_list, heartbeat_text, kib, message_text, node_bus_text,
-        sd_log_text, sd_text, slot_named, slot_range, thousands,
+        sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, thousands,
     };
 
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
@@ -609,6 +615,14 @@ mod tests {
         let closing = SdLog { state: SdLogState::Writing, file: Some(3), ..SdLog::OFF };
         assert_eq!(sd_log_text(logging(closing)), "off");
         assert_eq!(sd_log_text(None), "no slot");
+    }
+
+    #[test]
+    fn sd_speed_text_names_speed_or_no_slot_when_bridge_reports_a_card_or_none() {
+        assert_eq!(sd_speed_text(card(SdState::NoCard, None)), "8 MHz");
+        let fast = SdStatus { speed: SdSpeed::Mhz20, ..SdStatus::card(SdState::NoCard, 0, None) };
+        assert_eq!(sd_speed_text(Some(fast)), "20 MHz");
+        assert_eq!(sd_speed_text(None), "no slot");
     }
 
     #[test]

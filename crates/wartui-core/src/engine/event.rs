@@ -5,6 +5,7 @@ use wartui_bridge::LinkEvent;
 use wartui_proto::bus::Slot;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 #[cfg(doc)]
 use super::{EngineConfig, FleetEngine};
@@ -135,6 +136,13 @@ pub enum Command {
     /// [`Snapshot::sd_log`](super::Snapshot::sd_log) shows the setting in force. The bridge stores
     /// it, so the engine holds nothing and never sends it again.
     SetSdLog(bool),
+
+    /// Ask the bridge to clock its microSD card at this speed, and keep it across its reboots.
+    ///
+    /// Sent once, at once, with a `GetStatus` behind it, as [`Command::SetSdLog`] is, so
+    /// [`Snapshot::sd_speed`](super::Snapshot::sd_speed) shows the setting in force. The bridge
+    /// stores it, so the engine holds nothing and never sends it again.
+    SetSdSpeed(SdSpeed),
 
     /// Run the bridge's GPS receiver at this many hertz, clamped to [`crate::ubx::RATE_HZ`]
     /// ([`EngineConfig::gps_rate_hz`]).

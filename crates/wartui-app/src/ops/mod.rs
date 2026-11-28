@@ -31,6 +31,7 @@ use wartui_proto::link::{
     RadioLinkStats, SdFormatOutcome, SdStatus,
 };
 use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 pub use park::{ParkEnded, Parked, park};
 pub use ready::{NotReady, ReadyNotice, ReadyWaited, ready};
@@ -76,6 +77,7 @@ pub enum Request {
     FanDuty,
     Pool,
     SdLog,
+    SdSpeed,
     WardriveEsp,
     OpenPairing,
     ClearBonds,
@@ -395,6 +397,23 @@ pub async fn set_sd_log(
     let command = HostToBridge::SetSdLog { on };
     set(link, command, Request::SdLog, SETTING_SETTLE, fault, |status| {
         status.sd.map(|sd| sd.log.on) == Some(on)
+    })
+    .await
+}
+
+/// Set the microSD card's bus clock, and read it back. The bridge identifies its card again at
+/// the new speed, which the read-back does not wait for.
+///
+/// # Errors
+/// As [`status`].
+pub async fn set_sd_speed(
+    link: &mut LinkHandle,
+    speed: SdSpeed,
+    fault: &mut dyn FnMut(&str),
+) -> Result<Setting, LinkError> {
+    let command = HostToBridge::SetSdSpeed { speed };
+    set(link, command, Request::SdSpeed, SETTING_SETTLE, fault, |status| {
+        status.sd.map(|sd| sd.speed) == Some(speed)
     })
     .await
 }

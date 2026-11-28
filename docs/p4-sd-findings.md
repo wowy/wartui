@@ -8,7 +8,7 @@ it writes.
 The firmware was a bench build of the P4 bridge that is not in the tree. It ran the write loop
 below beside the bridge's own futures, and kept the P4's panic text across a reset. Build-time
 switches picked the core the loop ran on, the bus clock asked for, the input sampling phase and a
-gap between writes. Of those, the tree keeps the clock, as `WARTUI_P4_SD_HZ`.
+gap between writes. Of those, the tree keeps the clock, as the SD speed setting.
 
 ## The setup
 
@@ -48,7 +48,8 @@ code shares `Shared` the way its neighbors do, with no cross-core statics.
 | Core 0, 20 MHz, idle | 16 KiB write 2.1 / ~2.6 / ~7.6 ms, ~6 MB/s. No errors in ~24,000 writes |
 | Core 0, 20 MHz, `flash-bridge` | Clean and confirmed. No SD errors, worst write 68 ms, 15.6 s from attach to the new life |
 
-**Decided: the bus clock asked for is 20 MHz** (`WARTUI_P4_SD_HZ`). At 40 MHz the card failed
+**Decided: the bus clock is the SD speed setting** (`wartui_proto::sd::SdSpeed`): 20 MHz, the
+rate measured clean here, or 8 MHz, the default, for a card not measured. At 40 MHz the card failed
 about one write in 6,100 with a CRC error. A format still tries each transfer three times.
 
 ## Every transfer is at most 16 KiB, from an aligned buffer

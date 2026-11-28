@@ -178,6 +178,8 @@ pub enum CloseReason {
     SettingOff = 0,
     /// The file reached its size, and the next one takes over.
     Rotation = 1,
+    /// The card's bus clock changed, and the card is identified again at the new one.
+    SpeedChanged = 2,
 }
 
 impl CloseReason {
@@ -185,6 +187,7 @@ impl CloseReason {
         match code {
             0 => Some(Self::SettingOff),
             1 => Some(Self::Rotation),
+            2 => Some(Self::SpeedChanged),
             _ => None,
         }
     }

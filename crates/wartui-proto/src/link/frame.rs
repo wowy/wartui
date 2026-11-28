@@ -28,9 +28,9 @@ const _: () = assert!(UPDATE_STATUS_MAX + 32 < MAX_BODY);
 const _: () = assert!(
     // variant index, four `u32`s, then 8 queues of a tag and three `u32`s, then nine `u32`s
     // and the last `u32`, then `sd`: two tags, the state and two `u32`s, then its log: a flag,
-    // the state, a tag, four `u32`s and a `u64`, then `health`: the P4's reading, a tag, the
-    // C6's two readings and three `u32`s. Varint integers never exceed their fixed width by more
-    // than a byte each.
+    // the state, a tag, four `u32`s and a `u64`, and its speed, then `health`: the P4's reading, a
+    // tag, the C6's two readings and three `u32`s. Varint integers never exceed their fixed width
+    // by more than a byte each.
     1 + 4 * 5
         + 1
         + 8 * (1 + 3 * 5)
@@ -38,6 +38,7 @@ const _: () = assert!(
         + 5
         + (3 + 2 * 5)
         + (3 + 4 * 5 + 10)
+        + 1
         + (1 + 1 + 2 + 3 * 5)
         < MAX_BODY,
     "a Status with every queue and link stats must fit one frame"
@@ -64,7 +65,7 @@ const BRIDGE_UPDATE: u8 = 5;
 
 /// The codes this build knows host to bridge: [`HostToBridge`]'s variants. A code at or past it
 /// is a later build's message, skipped.
-pub const HOST_TO_BRIDGE_CODES: u8 = 19;
+pub const HOST_TO_BRIDGE_CODES: u8 = 20;
 
 /// The codes this build knows bridge to host: [`BridgeToHost`]'s variants.
 pub const BRIDGE_TO_HOST_CODES: u8 = 13;

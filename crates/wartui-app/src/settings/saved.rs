@@ -45,6 +45,7 @@ use wartui_core::ubx;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
 
 use super::{
     ApiKeys, Bridge, Config, Gps, Link, SerializeError, SettingsStore, excluded_ssid_bytes,
@@ -80,6 +81,7 @@ pub struct SettingsEdit {
     pub bluetooth: Option<bool>,
     pub wardrive_esp: Option<bool>,
     pub sd_log: Option<bool>,
+    pub sd_speed: Option<SdSpeed>,
     /// The bridge receiver's rate. Unmoved means the rate in force, `snapshot.gps_rate_hz`, which
     /// the store keeps as it had it.
     pub gps_rate: Option<u8>,
@@ -465,6 +467,7 @@ pub(crate) fn apply(
         .chain(edit.bluetooth.map(Command::SetBluetooth))
         .chain(edit.wardrive_esp.map(Command::SetWardriveEsp))
         .chain(edit.sd_log.map(Command::SetSdLog))
+        .chain(edit.sd_speed.map(Command::SetSdSpeed))
         .chain(edit.gps_rate.map(Command::SetGpsRate))
         .collect();
     let Ok(permits) = commands.try_reserve_many(sends.len()) else { return Err(Busy) };

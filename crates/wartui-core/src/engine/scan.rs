@@ -160,6 +160,10 @@ impl FleetEngine {
                 batch.bulk.push(HostToBridge::SetSdLog { on });
                 batch.bulk.push(HostToBridge::GetStatus);
             }
+            Command::SetSdSpeed(speed) => {
+                batch.bulk.push(HostToBridge::SetSdSpeed { speed });
+                batch.bulk.push(HostToBridge::GetStatus);
+            }
             Command::SetPool { pool } => {
                 batch.bulk.push(HostToBridge::SetPool { pool });
                 batch.bulk.push(HostToBridge::GetStatus);

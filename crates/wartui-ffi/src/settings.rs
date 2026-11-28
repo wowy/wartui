@@ -27,6 +27,7 @@ use wartui_app::view::PlannerShown;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::plan::{ChannelPool, PlanSettings, SparseNodes};
+use wartui_proto::sd::SdSpeed;
 
 use crate::link::Inner as LinkInner;
 use crate::session::SteerError;
@@ -171,6 +172,9 @@ pub struct SettingsEdit {
     /// Whether the bridge logs to its SD card.
     #[uniffi(default)]
     pub sd_log: Option<bool>,
+    /// The SD card's bus clock.
+    #[uniffi(default)]
+    pub sd_speed: Option<SdSpeed>,
     /// The bridge receiver's rate, in hertz, within [`settings_limits`]. Unmoved is the rate in
     /// force.
     #[uniffi(default)]
@@ -214,6 +218,7 @@ impl SettingsEdit {
             bluetooth: self.bluetooth,
             wardrive_esp: self.wardrive_esp,
             sd_log: self.sd_log,
+            sd_speed: self.sd_speed,
             gps_rate: self.gps_rate_hz,
             remember_bridge: self.remember_bridge,
             wait_for_fix: self.wait_for_fix,

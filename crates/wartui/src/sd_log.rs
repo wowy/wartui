@@ -274,6 +274,7 @@ fn entry_text(body: &Body<'_>, board: NodeBoard) -> (String, String) {
             let text = match reason {
                 CloseReason::SettingOff => "logging turned off",
                 CloseReason::Rotation => "full, the next file takes over",
+                CloseReason::SpeedChanged => "the SD speed changed, the next file takes over",
             };
             ("closed".to_owned(), text.to_owned())
         }
@@ -551,6 +552,16 @@ mod tests {
         ];
         assert_eq!(lines, expected);
         assert_eq!((tally.records, tally.unreadable, tally.dropped), (14, 1, 3));
+    }
+
+    #[test]
+    fn sd_log_prints_speed_change_when_file_closed_for_a_new_bus_clock() {
+        let file = record(|out| encode_closed(CloseReason::SpeedChanged, 8_000, out));
+        let (lines, _) = rendered(&file, false);
+        assert_eq!(
+            lines[1],
+            "00:00:08.000  closed      the SD speed changed, the next file takes over"
+        );
     }
 
     #[test]
