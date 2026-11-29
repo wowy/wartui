@@ -254,27 +254,39 @@ fn judge_node_flash(info: &BoardInfo) -> Result<(), Skip> {
     }
 }
 
-/// Where the node's `otadata` partition sits, and its size (`firmware/node/partitions.csv`).
-const OTADATA: (&str, &str) = ("0xd000", "0x2000");
+/// Where the node's `otadata` partition sits, as espflash takes it, and its size in bytes
+/// (`firmware/node/partitions.csv`).
+const OTADATA: (&str, usize) = ("0xd000", 0x2000);
 
-/// Erase a node's `otadata`, so the bootloader boots `ota_0`, where the image just went.
-fn erase_otadata_args(port: &str, chip: Chip) -> Vec<&str> {
+/// What a blank `otadata` holds: every byte erased.
+fn otadata_blank() -> Vec<u8> {
+    vec![0xFF; OTADATA.1]
+}
+
+/// Blank a node's `otadata` with `blank`, so the bootloader boots `ota_0`, where the image just
+/// went. It is a write of erased bytes because `erase-region` needs the flasher stub.
+fn blank_otadata_args<'a>(port: &'a str, chip: Chip, blank: &'a Path) -> Vec<String> {
+    let blank = blank.to_string_lossy().into_owned();
+    ["write-bin", "--port", port, "--chip", chip.name()]
+        .into_iter()
+        .chain(["--non-interactive", "--skip-update-check", "--no-stub", OTADATA.0])
+        .map(str::to_owned)
+        .chain([blank])
+        .collect()
+}
+
+/// Reset a board through espflash, for one that did not reboot after it was flashed.
+fn reset_args(port: &str, chip: Chip) -> Vec<&str> {
     vec![
-        "erase-region",
+        "reset",
         "--port",
         port,
         "--chip",
         chip.name(),
         "--non-interactive",
         "--skip-update-check",
-        OTADATA.0,
-        OTADATA.1,
+        "--no-stub",
     ]
-}
-
-/// Reset a board through espflash, for one that did not reboot after it was flashed.
-fn reset_args(port: &str, chip: Chip) -> Vec<&str> {
-    vec!["reset", "--port", port, "--chip", chip.name(), "--non-interactive", "--skip-update-check"]
 }
 
 /// A board by its last two octets, as the fleet table names it, or by path without an address.
@@ -511,6 +523,24 @@ fn flash_args<'a>(port: &'a str, chip: Chip, image: &'a Path) -> Vec<String> {
         .collect()
 }
 
+/// Probe a node without the flasher stub.
+fn node_probe_args(port: &str) -> Vec<&str> {
+    let mut args = probe_args(port);
+    args.push("--no-stub");
+    args
+}
+
+/// Write a node's merged image from address 0, without the flasher stub.
+fn node_flash_args<'a>(port: &'a str, image: &'a Path) -> Vec<String> {
+    let image = image.to_string_lossy().into_owned();
+    ["write-bin", "--port", port, "--chip", NODE.chip.name()]
+        .into_iter()
+        .chain(["--non-interactive", "--skip-update-check", "--no-stub", "0x0"])
+        .map(str::to_owned)
+        .chain([image])
+        .collect()
+}
+
 /// Run espflash to completion, keeping what it said.
 fn espflash<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Ran {
     match Command::new("espflash").args(args).stdin(Stdio::null()).output() {
@@ -702,16 +732,59 @@ mod tests {
     }
 
     #[test]
-    fn flash_erases_otadata_when_node_is_flashed() {
+    fn flash_blanks_otadata_without_stub_when_node_is_flashed() {
         // The partition table's `otadata` row, which these must match.
         let dir = Path::new(NODE.dir);
         let table = std::fs::read_to_string(dir.join("partitions.csv")).unwrap();
         let row = table.lines().find(|line| line.starts_with("otadata")).unwrap();
         let cells: Vec<&str> = row.split(',').map(str::trim).collect();
-        assert_eq!((cells[3], cells[4]), OTADATA);
-        let args = erase_otadata_args("/dev/ttyACM1", Chip::Esp32c5);
-        assert_eq!(&args[..5], ["erase-region", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
-        assert_eq!(&args[args.len() - 2..], ["0xd000", "0x2000"]);
+        assert_eq!((cells[3], cells[4]), (OTADATA.0, format!("{:#x}", OTADATA.1).as_str()));
+        let args = blank_otadata_args("/dev/ttyACM1", Chip::Esp32c5, Path::new("blank.bin"));
+        assert_eq!(&args[..5], ["write-bin", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
+        assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
+        assert_eq!(&args[args.len() - 2..], ["0xd000", "blank.bin"]);
+    }
+
+    #[test]
+    fn flash_fills_otadata_blank_with_erased_bytes_when_built() {
+        let blank = otadata_blank();
+        assert_eq!(blank.len(), 0x2000);
+        assert!(blank.iter().all(|&byte| byte == 0xFF));
+    }
+
+    #[test]
+    fn flash_skips_stub_when_probing_node() {
+        let args = node_probe_args("/dev/ttyACM1");
+        assert_eq!(&args[..3], ["board-info", "--port", "/dev/ttyACM1"]);
+        assert!(args.contains(&"--no-stub"), "{args:?}");
+    }
+
+    #[test]
+    fn flash_skips_stub_when_writing_node_image() {
+        let args = node_flash_args("/dev/ttyACM1", Path::new("node.bin"));
+        assert_eq!(&args[..5], ["write-bin", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
+        assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
+        assert_eq!(&args[args.len() - 2..], ["0x0", "node.bin"]);
+    }
+
+    #[test]
+    fn flash_keeps_stub_when_probing_or_writing_p4() {
+        // The P4's first flash shares these, and its stub works.
+        assert!(!probe_args("/dev/ttyACM0").contains(&"--no-stub"));
+        let args = flash_args("/dev/ttyACM0", Chip::Esp32p4, Path::new("p4.bin"));
+        assert!(!args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
+    }
+
+    #[test]
+    fn flash_parses_board_info_when_probed_without_stub() {
+        // Without the stub, espflash prints no `Using flash stub` line.
+        let text: String = BOARD_INFO
+            .lines()
+            .filter(|line| !line.contains("flash stub"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let info = parse_board_info(&text).unwrap();
+        assert_eq!((info.chip.as_str(), info.mac), ("esp32c5", NODE_MAC));
     }
 
     #[test]
@@ -728,6 +801,7 @@ mod tests {
         let args = reset_args("/dev/ttyACM1", Chip::Esp32c5);
         assert_eq!(&args[..5], ["reset", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
         assert!(args.contains(&"--non-interactive"));
+        assert!(args.contains(&"--no-stub"));
     }
 
     #[test]

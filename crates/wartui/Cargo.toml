@@ -21,6 +21,7 @@ clap = { version = "4.6.7", features = ["derive"] }
 colorgrad = { version = "0.8", default-features = false, features = ["preset"] }
 ratatui = "0.30.2"
 serde = { version = "1", features = ["derive"] }
+tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 toml = "1"
 tracing = "0.1.44"
@@ -36,6 +37,5 @@ wartui-desktop = { path = "../wartui-desktop" }
 wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]
-tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["test-util"] }
 wartui-app = { path = "../wartui-app", features = ["testing"] }

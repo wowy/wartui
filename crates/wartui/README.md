@@ -523,9 +523,11 @@ A board is flashed only when all five hold; otherwise it is skipped and listed w
 5. `espflash board-info` reads at least 4 MB of flash, which the node's two app slots need.
 
 The image is merged (bootloader, `firmware/node/partitions.csv`, app) and written at `0x0` with
-`espflash write-bin`. Then `espflash erase-region` erases `otadata` (`0xd000`, `0x2000`), so the
-board boots the app just written whatever slot an earlier over-the-air update left selected. The
-image comes from the first source that applies:
+`espflash write-bin`. A second `write-bin` then overwrites `otadata` (`0xd000`, `0x2000`) with
+erased bytes, so the board boots the app just written whatever slot an earlier over-the-air update
+left selected. No espflash call loads the flasher stub, because some C5 boards hang on it until
+unplugged, so a board takes about 18 s to write rather than 10. The image comes from the first
+source that applies:
 
 - `--image BIN`, as given.
 - `--firmware-dir DIR`, or the checkout's `firmware/node` when this binary was built from one:
