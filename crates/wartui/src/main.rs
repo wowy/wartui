@@ -65,7 +65,11 @@ mod tui;
 mod upload;
 
 #[derive(Parser)]
-#[command(name = "wartui", version, about = "Fleet controller for ESP32-C5 wardriving nodes")]
+#[command(
+    name = "wartui",
+    version = env!("WARTUI_VERSION"),
+    about = "Fleet controller for ESP32-C5 wardriving nodes"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -301,7 +305,7 @@ fn logging(
         .with_ansi(false)
         .with_writer(writer)
         .init();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "wartui starting");
+    tracing::info!(version = env!("WARTUI_VERSION"), "wartui starting");
     Ok(Some(guard))
 }
 

@@ -76,11 +76,23 @@ The bridge is a Waveshare ESP32-P4-WIFI6. Each node is a XIAO ESP32-C5, seated o
 wartui-carrier (6, 10 or 14 slots), which wires it to the P4
 ([`docs/node-bus.md`](docs/node-bus.md) has the pins).
 
-Install the binary:
+Install a release binary from [the releases page](https://github.com/wowy/wartui/releases):
+
+1. Download `SHA256SUMS` and the `wartui-<target>.tar.gz` for your platform:
+   `x86_64-unknown-linux-gnu` (x86_64 Linux), `aarch64-unknown-linux-gnu` (arm64 Linux, such as
+   the Raspberry Pi 5) or `aarch64-apple-darwin` (Apple Silicon macOS).
+2. Verify the download with `sha256sum -c --ignore-missing SHA256SUMS`, or on macOS
+   `shasum -a 256 -c --ignore-missing SHA256SUMS`.
+3. Extract it with `tar -xzf wartui-<target>.tar.gz` and put `wartui` on your `PATH`.
+
+A release binary's `flash-fleet`, `ota` and `flash-bridge` fetch that same release's firmware
+images. To build from source instead:
 
 ```sh
 cargo install --path crates/wartui
 ```
+
+A binary built this way builds the firmware from its checkout.
 
 For a 32-bit MIPS device, cross-build it instead
 ([§ "Building for 32-bit MIPS"](crates/wartui/README.md#building-for-32-bit-mips)).
