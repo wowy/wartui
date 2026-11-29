@@ -140,8 +140,9 @@ binaries and creates the release.
 3. Push `vX.Y.Z`, review the draft and publish it.
 
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
-workflow's `verify` job fails a release whose node firmware changed since the previous release
-without a version bump, and warns for the bridge. The asset names in `release.yml` match the
+workflow's `verify` job fails a release when anything the node image builds from
+(`firmware/node`, `firmware/common`, `crates/wartui-proto`) changed since the previous release and
+the node version is not higher, and warns the same way for the bridge. The asset names in `release.yml` match the
 constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash/mod.rs`,
 `flash/p4.rs` and `flash/setup.rs`; change them together.
 

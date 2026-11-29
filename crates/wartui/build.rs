@@ -35,11 +35,11 @@ fn main() {
         println!("cargo:rustc-env=WARTUI_HOST_COMMIT={commit}");
     }
     println!("cargo:rerun-if-env-changed=WARTUI_RELEASE_TAG");
-    let tag = std::env::var("WARTUI_RELEASE_TAG").ok();
+    let tag = std::env::var("WARTUI_RELEASE_TAG").ok().filter(|tag| !tag.is_empty());
     if let Some(tag) = &tag {
         println!("cargo:rustc-env=WARTUI_RELEASE_TAG={tag}");
     }
     let crate_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    let tag = tag.as_deref().filter(|tag| !tag.is_empty());
+    let tag = tag.as_deref();
     println!("cargo:rustc-env=WARTUI_VERSION={}", version(&crate_version, tag, commit.as_deref()));
 }
