@@ -541,6 +541,30 @@ fn node_flash_args<'a>(port: &'a str, image: &'a Path) -> Vec<String> {
         .collect()
 }
 
+/// Read back the MD5 of a node's first `len` bytes of flash, where its merged image went, without
+/// the flasher stub.
+fn checksum_args(port: &str, len: usize) -> Vec<String> {
+    ["checksum-md5", "--port", port, "--non-interactive", "--skip-update-check", "--no-stub", "0x0"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([len.to_string()])
+        .collect()
+}
+
+/// Read `checksum-md5`'s hash: the last line that is `0x` and up to 32 hex digits. Lines before it
+/// are espflash's log and the board's details. espflash 4.7 pads the hash to 32 digits, but 4.6
+/// prints it unpadded, so a hash with leading zeros arrives short, and the host runs whichever
+/// espflash is on `PATH`.
+fn parse_md5(text: &str) -> Option<[u8; 16]> {
+    text.lines().rev().find_map(|line| {
+        let hex = line.trim().strip_prefix("0x")?;
+        if hex.is_empty() || hex.len() > 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        u128::from_str_radix(hex, 16).ok().map(u128::to_be_bytes)
+    })
+}
+
 /// Run espflash to completion, keeping what it said.
 fn espflash<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Ran {
     match Command::new("espflash").args(args).stdin(Stdio::null()).output() {
@@ -765,6 +789,57 @@ mod tests {
         assert_eq!(&args[..5], ["write-bin", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
         assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
         assert_eq!(&args[args.len() - 2..], ["0x0", "node.bin"]);
+    }
+
+    #[test]
+    fn flash_args_checksum_whole_image_without_stub_when_node_is_flashed() {
+        let args = checksum_args("/dev/ttyACM1", 983_040);
+        assert_eq!(&args[..3], ["checksum-md5", "--port", "/dev/ttyACM1"]);
+        assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
+        assert!(args.iter().any(|arg| arg == "--non-interactive"), "{args:?}");
+        assert_eq!(&args[args.len() - 2..], ["0x0", "983040"]);
+    }
+
+    /// `espflash checksum-md5 --no-stub` 4.7 against a C5: its log and the board's details, then
+    /// the hash.
+    const CHECKSUM: &str = "\
+[2026-11-29T18:02:11Z INFO ] Serial port: '/dev/ttyACM1'
+[2026-11-29T18:02:11Z INFO ] Connecting...
+Chip type:         esp32c5 (revision v1.0)
+Crystal frequency: 48 MHz
+Flash size:        8MB
+Features:          WiFi 6, BT 5, IEEE802.15.4
+MAC address:       02:00:5e:10:a1:b0
+0xb7cfe261fc2cf3659c31cd742e683823
+";
+
+    #[test]
+    fn flash_parses_md5_when_checksum_prints_one_line() {
+        let md5 = [
+            0xb7, 0xcf, 0xe2, 0x61, 0xfc, 0x2c, 0xf3, 0x65, 0x9c, 0x31, 0xcd, 0x74, 0x2e, 0x68,
+            0x38, 0x23,
+        ];
+        assert_eq!(parse_md5(CHECKSUM), Some(md5));
+        assert_eq!(parse_md5(&CHECKSUM.to_ascii_uppercase().replace("0XB7", "0xB7")), Some(md5));
+    }
+
+    #[test]
+    fn flash_parses_md5_when_espflash_drops_leading_zeros() {
+        // espflash 4.6 prints `0x{:x}`, so an MD5 starting with a zero byte arrives short.
+        let mut md5 = [0x5a; 16];
+        md5[0] = 0x00;
+        md5[1] = 0x0f;
+        assert_eq!(parse_md5("0xf5a5a5a5a5a5a5a5a5a5a5a5a5a5a\n"), Some(md5));
+    }
+
+    #[test]
+    fn flash_rejects_md5_when_checksum_output_is_unreadable() {
+        assert_eq!(parse_md5(""), None);
+        assert_eq!(parse_md5("Error: espflash::connection_failed\n  x timed out\n"), None);
+        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "0xb7cfa")), None, "33 digits");
+        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cfe261fc2cf3659c31cd742e683823", "0x")), None);
+        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "0xg7cf")), None, "not hex");
+        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "b7cf")), None, "no prefix");
     }
 
     #[test]

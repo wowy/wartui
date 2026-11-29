@@ -15,8 +15,16 @@
 //!
 //! **No espflash call here runs the flasher stub.** Some C5 boards take the stub and then hang
 //! until power is cut, whatever runs next, so falling back after a failure is impossible. Without
-//! the stub, the ROM writes the image in about 18 s rather than 10. `erase-region` needs the stub,
-//! which is why `otadata` is blanked with a write.
+//! the stub, the ROM writes the image more slowly. `erase-region` needs the stub, which is why
+//! `otadata` is blanked with a write.
+//!
+//! **The chip's MD5 of the image's range decides whether the image was written**, not
+//! `write-bin`'s exit status. Some C5 ROM loaders refuse espflash's closing `FlashEnd { reboot:
+//! true }` after a long write, although every byte landed and was verified, and espflash then
+//! exits nonzero. So `espflash checksum-md5` runs after the write whatever it exited with, and a
+//! hash that matches the image's carries on to the blank. A dropped port or a bad write cannot
+//! match. Only the image's write is judged this way; the probe and the blank keep their exit
+//! status.
 //!
 //! **A node counts as flashed only once it is seen to boot.** espflash's reset over the USB
 //! Serial/JTAG control lines does not always take, and the old image then runs on from RAM until a
@@ -33,15 +41,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::Args as ClapArgs;
+use md5::{Digest as _, Md5};
 use wartui_bridge::ports::{PortCandidate, SERIAL_JTAG_PID, is_ch343};
 use wartui_bridge::serial::discover_ports;
 use wartui_proto::mac::Mac;
 
 use super::boot::seen_booting;
 use super::{
-    NODE, RELEASE_TAG, Ran, Skip, Source, blank_otadata_args, check_image, espflash,
+    NODE, RELEASE_TAG, Ran, Skip, Source, blank_otadata_args, check_image, checksum_args, espflash,
     espflash_present, judge_node_flash, judge_probe, mac_arg, name, node_flash_args,
-    node_probe_args, obtain, otadata_blank, read, reset_args, source,
+    node_probe_args, obtain, otadata_blank, parse_md5, read, reset_args, source,
 };
 
 #[derive(ClapArgs, Debug)]
@@ -77,7 +86,7 @@ pub fn run(args: Args) -> Result<()> {
 
     // Everything a flash reads exists before the first probe resets a board, so a failure here
     // costs no probe report. Every board's blank write reads the one file, which lives until
-    // `run` returns.
+    // `run` returns, and every board's checksum is compared with the image's one MD5.
     let flash = if args.dry_run {
         // A file named on the command line costs nothing to read, and a wrong one is worth
         // hearing about before the real run.
@@ -86,7 +95,8 @@ pub fn run(args: Args) -> Result<()> {
         }
         None
     } else {
-        Some((obtain(&NODE, &source)?, write_otadata_blank().context("writing the otadata blank")?))
+        let image = NodeImage::new(obtain(&NODE, &source)?)?;
+        Some((image, write_otadata_blank().context("writing the otadata blank")?))
     };
 
     let found = discover_ports(&wartui_desktop::SerialPorts).context("listing serial ports")?;
@@ -144,6 +154,21 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// The merged image a run writes, with what its range on flash reads back as once written.
+struct NodeImage {
+    path: PathBuf,
+    len: usize,
+    md5: [u8; 16],
+}
+
+impl NodeImage {
+    fn new(path: PathBuf) -> Result<Self> {
+        let bytes = read(&path)?;
+        let md5 = Md5::digest(&bytes).into();
+        Ok(Self { path, len: bytes.len(), md5 })
+    }
+}
+
 /// A temporary file of erased bytes the size of `otadata`, for `flash_node` to write over it.
 fn write_otadata_blank() -> std::io::Result<tempfile::NamedTempFile> {
     let mut blank = tempfile::NamedTempFile::new()?;
@@ -155,18 +180,19 @@ fn write_otadata_blank() -> std::io::Result<tempfile::NamedTempFile> {
 /// How long a node has to be seen booting after each reset.
 const BOOT_WAIT: Duration = Duration::from_secs(10);
 
-/// Write the merged image, overwrite `otadata` with `blank`, then watch the node boot, resetting
-/// it once more if it does not.
+/// Write the merged image and check its MD5 on the chip, overwrite `otadata` with `blank`, then
+/// watch the node boot, resetting it once more if it does not.
 ///
 /// An earlier over-the-air update leaves `otadata` pointing at whichever slot it wrote, and the
 /// merged image puts the app in `ota_0`. The blank makes the bootloader boot `ota_0`, rather
 /// than leaving that to how espflash writes the erased gap the image carries at 0xd000.
-fn flash_node(candidate: &PortCandidate, image: &Path, blank: &Path) -> Outcome {
+fn flash_node(candidate: &PortCandidate, image: &NodeImage, blank: &Path) -> Outcome {
     let address = candidate.mac().expect("select probes only boards with an address");
     let port = candidate.path.as_str();
-    let written = espflash(&node_flash_args(port, image));
-    if !written.ok {
-        return Outcome::Failed(written);
+    let written = espflash(&node_flash_args(port, &image.path));
+    let checked = espflash(&checksum_args(port, image.len));
+    if let Err(failed) = judge_write(written, checked, &image.md5) {
+        return failed;
     }
     let blanked = espflash(&blank_otadata_args(port, NODE.chip, blank));
     if !blanked.ok {
@@ -177,6 +203,20 @@ fn flash_node(candidate: &PortCandidate, image: &Path, blank: &Path) -> Outcome 
     }
     let reset = espflash(&reset_args(port, NODE.chip));
     if seen_booting(address, BOOT_WAIT) { Outcome::Flashed } else { Outcome::NotRebooted(reset) }
+}
+
+/// Whether the image is on the node's flash, by `checked`, the chip's MD5 of the image's range,
+/// whatever `written`, the image's `write-bin`, exited with. A write that failed is reported by
+/// its own output, which says why.
+fn judge_write(written: Ran, checked: Ran, image_md5: &[u8; 16]) -> Result<(), Outcome> {
+    let found = checked.ok.then(|| parse_md5(&checked.stdout)).flatten();
+    if found.as_ref() == Some(image_md5) {
+        return Ok(());
+    }
+    if !written.ok {
+        return Err(Outcome::Failed(written));
+    }
+    Err(Outcome::Unverified { checked, found })
 }
 
 /// What to do with one attached board.
@@ -216,6 +256,12 @@ enum Outcome {
     /// Not seen to boot, with the backup `espflash reset`'s run.
     NotRebooted(Ran),
     Failed(Ran),
+    /// Written without an error, but the chip's MD5 of the image's range, as `checksum-md5` read
+    /// it, is not the image's or could not be had.
+    Unverified {
+        checked: Ran,
+        found: Option<[u8; 16]>,
+    },
 }
 
 impl Outcome {
@@ -224,6 +270,7 @@ impl Outcome {
         match self {
             Self::Failed(ran) => Some(ran),
             Self::NotRebooted(ran) if !ran.ok => Some(ran),
+            Self::Unverified { checked, .. } => Some(checked),
             _ => None,
         }
     }
@@ -245,6 +292,16 @@ impl fmt::Display for Outcome {
                 ran.last_line()
             ),
             Self::Failed(ran) => write!(f, "failed: {}", ran.last_line()),
+            Self::Unverified { checked, .. } if !checked.ok => {
+                write!(f, "failed: espflash checksum-md5 failed: {}", checked.last_line())
+            }
+            Self::Unverified { found: None, .. } => {
+                f.write_str("failed: espflash checksum-md5 said nothing readable")
+            }
+            Self::Unverified { found: Some(found), .. } => {
+                let hex: String = found.iter().map(|byte| format!("{byte:02x}")).collect();
+                write!(f, "failed: the flash reads back as MD5 {hex}, which is not the image's")
+            }
         }
     }
 }
@@ -370,6 +427,69 @@ mod tests {
         });
         assert_eq!(doubled, items.iter().map(|i| i * 2).collect::<Vec<_>>());
         assert!(most.load(Ordering::SeqCst) <= 3);
+    }
+
+    const IMAGE_MD5: [u8; 16] = [0xb7; 16];
+
+    fn checksum(md5: &[u8; 16]) -> Ran {
+        let hex: String = md5.iter().map(|byte| format!("{byte:02x}")).collect();
+        ran(true, &format!("Chip type:         esp32c5 (revision v1.0)\n0x{hex}\n"))
+    }
+
+    #[test]
+    fn flash_counts_image_written_when_write_fails_and_md5_matches() {
+        let refused = ran(false, "Error while running FlashEnd command\n");
+        assert!(judge_write(refused, checksum(&IMAGE_MD5), &IMAGE_MD5).is_ok());
+        assert!(judge_write(ran(true, ""), checksum(&IMAGE_MD5), &IMAGE_MD5).is_ok());
+    }
+
+    #[test]
+    fn flash_fails_node_with_write_output_when_write_fails_and_md5_differs() {
+        let refused = ran(false, "Timeout while running FlashData command\n");
+        let judged = judge_write(refused.clone(), checksum(&[0; 16]), &IMAGE_MD5).unwrap_err();
+        assert_eq!(judged.to_string(), "failed: Timeout while running FlashData command");
+        assert_eq!(judged.failed_run(), Some(&refused));
+        let judged = judge_write(refused.clone(), ran(false, "x timed out\n"), &IMAGE_MD5);
+        assert_eq!(judged.unwrap_err().failed_run(), Some(&refused));
+    }
+
+    #[test]
+    fn flash_fails_node_on_checksum_when_write_succeeds_and_md5_differs() {
+        let read_back = checksum(&[0; 16]);
+        let judged = judge_write(ran(true, ""), read_back.clone(), &IMAGE_MD5).unwrap_err();
+        assert_eq!(
+            judged.to_string(),
+            "failed: the flash reads back as MD5 00000000000000000000000000000000, which is not \
+             the image's"
+        );
+        // The README promises the full output beneath every `failed:` line.
+        assert_eq!(judged.failed_run(), Some(&read_back));
+    }
+
+    #[test]
+    fn flash_fails_node_on_checksum_when_write_succeeds_and_checksum_fails_or_is_unreadable() {
+        let failed = ran(false, "x timed out\n");
+        let judged = judge_write(ran(true, ""), failed.clone(), &IMAGE_MD5).unwrap_err();
+        assert_eq!(judged.to_string(), "failed: espflash checksum-md5 failed: x timed out");
+        assert_eq!(judged.failed_run(), Some(&failed));
+        let unreadable = ran(true, "Chip type:         esp32c5\n");
+        let judged = judge_write(ran(true, ""), unreadable.clone(), &IMAGE_MD5).unwrap_err();
+        assert_eq!(judged.to_string(), "failed: espflash checksum-md5 said nothing readable");
+        assert_eq!(judged.failed_run(), Some(&unreadable));
+    }
+
+    #[test]
+    fn flash_hashes_whole_image_when_reading_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        let image = NodeImage::new(path).unwrap();
+        // RFC 1321's test vector for "abc".
+        let md5 = [
+            0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1,
+            0x7f, 0x72,
+        ];
+        assert_eq!((image.len, image.md5), (3, md5));
     }
 
     #[test]
