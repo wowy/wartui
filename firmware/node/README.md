@@ -129,6 +129,10 @@ so espflash detects the part. Run it from this directory, since the table's path
 the bridge's runner, which has no monitor, this one keeps it, because nothing but diagnostics goes
 down that pipe.
 
+The runner loads espflash's flasher stub, which `--erase-parts` needs. Some C5 boards hang on the
+stub until they are unplugged. Flash one of those with `wartui flash-fleet`, which builds this
+directory and loads no stub, then watch it with `espflash monitor --no-stub`.
+
 Every node can scan Bluetooth. It does so only if the bridge sets the flag, and a node that does
 scans nothing else.
 
