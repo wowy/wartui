@@ -523,9 +523,11 @@ A board is flashed only when all five hold; otherwise it is skipped and listed w
 5. `espflash board-info` reads at least 4 MB of flash, which the node's two app slots need.
 
 The image is merged (bootloader, `firmware/node/partitions.csv`, app) and written at `0x0` with
-`espflash write-bin`. Then `espflash erase-region` erases `otadata` (`0xd000`, `0x2000`), so the
-board boots the app just written whatever slot an earlier over-the-air update left selected. The
-image comes from the first source that applies:
+`espflash write-bin`. A second `write-bin` then overwrites `otadata` (`0xd000`, `0x2000`) with
+erased bytes, so the board boots the app just written whatever slot an earlier over-the-air update
+left selected. No espflash call loads the flasher stub, because some C5 boards hang on it until
+unplugged, so a board takes about 18 s to write rather than 10. The image comes from the first
+source that applies:
 
 - `--image BIN`, as given.
 - `--firmware-dir DIR`, or the checkout's `firmware/node` when this binary was built from one:
@@ -548,6 +550,13 @@ the old image runs on until a power cycle. Each board prints a line by its last 
 
 A failure or a board not seen to reboot fails the run; skips do not. `--dry-run` still resets each
 candidate once, since `board-info` does.
+
+**Plug the boards straight into the host to flash them.** Some USB hubs pass the probe but fail
+the write, with `failed: … Timeout while running FlashData command` even one board at a time. A
+write that fails partway leaves the board with no bootloader. It then resets every few seconds,
+dropping off USB each time, until it is flashed again. A run that lists the ports while it is gone
+does not see it, and does not fail for it, so run `flash-fleet` again until the board's line
+shows.
 
 ### Flashing the bridge
 

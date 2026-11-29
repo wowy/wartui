@@ -9,17 +9,23 @@
 //! failed, and the rest of the fleet goes ahead. So is a board with under 4 MB of flash, or that
 //! does not say how much it has: the node's partition table holds two app slots and needs 4 MB.
 //!
-//! **Each node's `otadata` is erased after its image is written**, so it boots the `ota_0` the
-//! image went to whatever an earlier over-the-air update chose. There is no factory slot to fall
-//! back on.
+//! **Each node's `otadata` is blanked with a write of erased bytes after its image is written**,
+//! so it boots the `ota_0` the image went to whatever an earlier over-the-air update chose. There
+//! is no factory slot to fall back on.
+//!
+//! **No espflash call here runs the flasher stub.** Some C5 boards take the stub and then hang
+//! until power is cut, whatever runs next, so falling back after a failure is impossible. Without
+//! the stub, the ROM writes the image in about 18 s rather than 10. `erase-region` needs the stub,
+//! which is why `otadata` is blanked with a write.
 //!
 //! **A node counts as flashed only once it is seen to boot.** espflash's reset over the USB
 //! Serial/JTAG control lines does not always take, and the old image then runs on from RAM until a
-//! power cycle. After the erase, the node's port is read for a line only a boot prints: the
+//! power cycle. After the blank, the node's port is read for a line only a boot prints: the
 //! bootloader's, or the firmware's banner with this board's address (`boot.rs`). A node not
 //! seen to boot gets one `espflash reset` and is watched again.
 
 use std::fmt;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,9 +39,9 @@ use wartui_proto::mac::Mac;
 
 use super::boot::seen_booting;
 use super::{
-    NODE, RELEASE_TAG, Ran, Skip, Source, check_image, erase_otadata_args, espflash,
-    espflash_present, flash_args, judge_node_flash, judge_probe, mac_arg, name, obtain, probe_args,
-    read, reset_args, source,
+    NODE, RELEASE_TAG, Ran, Skip, Source, blank_otadata_args, check_image, espflash,
+    espflash_present, judge_node_flash, judge_probe, mac_arg, name, node_flash_args,
+    node_probe_args, obtain, otadata_blank, read, reset_args, source,
 };
 
 #[derive(ClapArgs, Debug)]
@@ -69,7 +75,10 @@ pub fn run(args: Args) -> Result<()> {
     let source = source(&NODE, args.image.as_deref(), args.firmware_dir.as_deref(), RELEASE_TAG);
     println!("image  {}", source.describe(args.dry_run));
 
-    let image = if args.dry_run {
+    // Everything a flash reads exists before the first probe resets a board, so a failure here
+    // costs no probe report. Every board's blank write reads the one file, which lives until
+    // `run` returns.
+    let flash = if args.dry_run {
         // A file named on the command line costs nothing to read, and a wrong one is worth
         // hearing about before the real run.
         if let Source::File(path) = &source {
@@ -77,7 +86,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         None
     } else {
-        Some(obtain(&NODE, &source)?)
+        Some((obtain(&NODE, &source)?, write_otadata_blank().context("writing the otadata blank")?))
     };
 
     let found = discover_ports(&wartui_desktop::SerialPorts).context("listing serial ports")?;
@@ -92,7 +101,7 @@ pub fn run(args: Args) -> Result<()> {
     let jobs = usize::from(args.jobs);
     let probed = in_parallel(&probe, jobs, |candidate| {
         let expected = candidate.mac().expect("select probes only boards with an address");
-        judge_probe(expected, NODE.chip, &espflash(&probe_args(&candidate.path)))
+        judge_probe(expected, NODE.chip, &espflash(&node_probe_args(&candidate.path)))
             .and_then(|info| judge_node_flash(&info))
     });
     let mut verified = Vec::new();
@@ -103,13 +112,15 @@ pub fn run(args: Args) -> Result<()> {
         }
     }
 
-    let failed = match &image {
+    let failed = match &flash {
         None => {
             report.extend(verified.into_iter().map(|c| (c, Outcome::WouldFlash)));
             0
         }
-        Some(image) => {
-            let flashed = in_parallel(&verified, jobs, |candidate| flash_node(candidate, image));
+        Some((image, blank)) => {
+            let flashed = in_parallel(&verified, jobs, |candidate| {
+                flash_node(candidate, image, blank.path())
+            });
             let failed =
                 flashed.iter().filter(|outcome| !matches!(outcome, Outcome::Flashed)).count();
             report.extend(verified.into_iter().zip(flashed));
@@ -133,25 +144,33 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// A temporary file of erased bytes the size of `otadata`, for `flash_node` to write over it.
+fn write_otadata_blank() -> std::io::Result<tempfile::NamedTempFile> {
+    let mut blank = tempfile::NamedTempFile::new()?;
+    blank.write_all(&otadata_blank())?;
+    blank.flush()?;
+    Ok(blank)
+}
+
 /// How long a node has to be seen booting after each reset.
 const BOOT_WAIT: Duration = Duration::from_secs(10);
 
-/// Write the merged image, erase `otadata`, then watch the node boot, resetting it once more if
-/// it does not.
+/// Write the merged image, overwrite `otadata` with `blank`, then watch the node boot, resetting
+/// it once more if it does not.
 ///
 /// An earlier over-the-air update leaves `otadata` pointing at whichever slot it wrote, and the
-/// merged image puts the app in `ota_0`. The erase makes the bootloader boot `ota_0`, rather
+/// merged image puts the app in `ota_0`. The blank makes the bootloader boot `ota_0`, rather
 /// than leaving that to how espflash writes the erased gap the image carries at 0xd000.
-fn flash_node(candidate: &PortCandidate, image: &Path) -> Outcome {
+fn flash_node(candidate: &PortCandidate, image: &Path, blank: &Path) -> Outcome {
     let address = candidate.mac().expect("select probes only boards with an address");
     let port = candidate.path.as_str();
-    let written = espflash(&flash_args(port, NODE.chip, image));
+    let written = espflash(&node_flash_args(port, image));
     if !written.ok {
         return Outcome::Failed(written);
     }
-    let erased = espflash(&erase_otadata_args(port, NODE.chip));
-    if !erased.ok {
-        return Outcome::Failed(erased);
+    let blanked = espflash(&blank_otadata_args(port, NODE.chip, blank));
+    if !blanked.ok {
+        return Outcome::Failed(blanked);
     }
     if seen_booting(address, BOOT_WAIT) {
         return Outcome::Flashed;
