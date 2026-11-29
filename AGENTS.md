@@ -135,8 +135,9 @@ binaries and creates the release.
    updates `Cargo.lock` to match.
 2. Push `vX.Y.Z-rc.N` for a dry run, which publishes a pre-release: a draft's assets are not served
    at the URL a release binary fetches from. On the bench, check that the rc binary's
-   `flash-fleet`, `ota` and `flash-bridge` fetch the rc's own assets. Then delete the rc release
-   and its tag.
+   `flash-fleet`, `ota` and `flash-bridge` fetch the rc's own assets. The rc stays as a
+   pre-release: it is history, and `verify` skips `*-*` tags when it finds the previous release,
+   so a kept rc is never a final release's base.
 3. Push `vX.Y.Z`, review the draft and publish it.
 
 The node and bridge versions are bumped by the PRs that change them, never at release time. The

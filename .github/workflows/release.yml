@@ -147,8 +147,10 @@ jobs:
           cargo build --release --locked
           popd
 
+      # CI's `espflash@4.7.0`, as the bridge jobs pin it, so every release image is saved with one
+      # espflash.
       - name: Install espflash
-        run: cargo install espflash --locked
+        run: cargo install espflash --version 4.7.0 --locked
 
       - name: Save the merged and app images
         run: |
@@ -184,9 +186,9 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
 
-      # CI's `espflash@4.6.0`, so a release saves its images as CI does.
+      # CI's `espflash@4.7.0`, so a release saves its images as CI does.
       - name: Install espflash
-        run: cargo install espflash --version 4.6.0 --locked
+        run: cargo install espflash --version 4.7.0 --locked
 
       # The firmware job's check, for the crates the P4 links: it has no radio and no allocator.
       - name: One copy of each pinned crate
@@ -244,9 +246,9 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
 
-      # CI's `espflash@4.6.0`, so a release saves its images as CI does.
+      # CI's `espflash@4.7.0`, so a release saves its images as CI does.
       - name: Install espflash
-        run: cargo install espflash --version 4.6.0 --locked
+        run: cargo install espflash --version 4.7.0 --locked
 
       # The ESP-IDF container has no Rust, so the C6 loader is built here first and `build.sh p4`
       # embeds its saved image.
@@ -336,6 +338,6 @@ jobs:
           if [ -n "$PREVIOUS" ]; then
             args+=(--generate-notes --notes-start-tag "$PREVIOUS")
           else
-            args+=(--notes "The notes are written by hand on this draft before it is published.")
+            args+=(--notes "Release notes are written by hand before the final release is published.")
           fi
           gh release create "$TAG" assets/* "${args[@]}"
