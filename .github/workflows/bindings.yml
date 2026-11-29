@@ -17,15 +17,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# On a pull request these jobs run only when it carries the `phones` label
-# (`gh pr edit --add-label phones`), and adding the label starts a run. They always run on `main`
+# On a pull request these jobs run only when it carries the `bindings` label
+# (`gh pr edit --add-label bindings`), and adding the label starts a run. They always run on `main`
 # and when dispatched (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether
 # the label is present, so a PR without it skips on every run and a PR with it runs on every push.
 # Removing the label opts the PR out, and later runs skip.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
 
@@ -49,7 +49,7 @@ jobs:
   # a fresh runner take about a quarter of an hour of macOS runner time.
   package-ios:
     name: Swift package and its test in an iOS simulator
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: xcode-27
 
     steps:
@@ -108,7 +108,7 @@ jobs:
 
   package-android:
     name: Android AAR and its test on an API 31 emulator
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ubuntu-latest
 
     steps:
@@ -181,7 +181,7 @@ jobs:
 
   phones:
     name: Phone targets
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'phones')
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

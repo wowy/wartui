@@ -124,7 +124,7 @@ firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware direct
 `wartui-proto` change that reaches the firmware is checked there too. The phone jobs
 (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
 test, the Android AAR and its emulator test, and the phone-target checks) run on `main`, on a PR
-labeled `phones`, and when dispatched by hand (`crates/wartui-ffi/README.md`).
+labeled `bindings`, and when dispatched by hand (`crates/wartui-ffi/README.md`).
 
 ## Architecture
 
@@ -205,7 +205,7 @@ the bottom one and a crate of its own.
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
-  `aarch64-apple-ios` on `main`, on PRs labeled `phones`, and when dispatched by hand.
+  `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one

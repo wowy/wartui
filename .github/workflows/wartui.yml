@@ -28,7 +28,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
 
       # Runs on every PR; the phone-target builds in bindings.yml run only on `main`, on PRs
-      # labeled `phones`, or when dispatched.
+      # labeled `bindings`, or when dispatched.
       - name: Portable crates name no desktop I/O
         run: |
           tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --target all --locked)
