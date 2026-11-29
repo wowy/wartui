@@ -142,7 +142,8 @@ binaries and creates the release.
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
 workflow's `verify` job fails a release when anything the node image builds from
 (`firmware/node`, `firmware/common`, `crates/wartui-proto`) changed since the previous release and
-the node version is not higher, and warns the same way for the bridge. The asset names in `release.yml` match the
+the node version is not higher, and warns the same way for the bridge. Markdown files do not
+count. The asset names in `release.yml` match the
 constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash/mod.rs`,
 `flash/p4.rs` and `flash/setup.rs`; change them together.
 
@@ -394,8 +395,8 @@ is here rather than only in a `//!`.
   helpful about it. Nothing decodes or drives a node on another major or minor: the P4 never
   assigns it and the host never records its sightings. Both identify it by the frozen heartbeat
   identity, and `wartui ota` updates it, so update the fleet together. The node
-  firmware's `version` in `firmware/node/Cargo.toml` is bumped on every change: before 1.0 a minor
-  bump may break the wire and a patch bump may not.
+  firmware's `version` in `firmware/node/Cargo.toml` is bumped on every change to what its image
+  builds from, Markdown aside: before 1.0 a minor bump may break the wire and a patch bump may not.
   `bus::NODE_VERSION` mirrors it, and `crates/wartui-proto/tests/version.rs` fails when they differ.
   `firmware/p4-bridge`'s version follows semantic versioning instead, for the host link's
   unfrozen messages: a changed message's bytes is a major, a new message a minor, and a patch
