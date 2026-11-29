@@ -1,7 +1,7 @@
 name: Release
 
 # A pushed `v*` tag publishes the node, P4 bridge and P4 loader images and the host binaries built
-# from that one tree. `wartui flash-fleet` and `wartui flash-bridge` in a release binary fetch
+# from that one tree. `wartui flash-fleet`, `ota` and `flash-bridge` in a release binary fetch
 # their images from the release named by the tag baked into it (`WARTUI_RELEASE_TAG`), so the host,
 # the fleet and the bridge it flashes always share a tree. The asset names below must match the
 # app-only images' in `crates/wartui-app/src/update/release.rs` (`NODE_APP_ASSET`,
@@ -13,7 +13,15 @@ name: Release
 # published app-only (`wartui-node-app-esp32c5.bin`): the image one app slot holds. The P4 bridge
 # publishes both too, made with `firmware/p4-bridge/partitions.csv`: the merged image for its first
 # flash, and the app image `flash-bridge` sends it over USB. The P4 loader's merged image is built
-# by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it.
+# by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it. The host is built for x86_64
+# Linux, arm64 Linux (the Raspberry Pi 5 and CM5) and Apple Silicon macOS, one
+# `wartui-<target>.tar.gz` each.
+#
+# `verify` runs first and stops a bad tag before anything builds: the tag, less any pre-release
+# suffix, must be `v` and the workspace version, and a node firmware changed since the previous
+# release must carry a new version. A final tag creates a draft, to be reviewed and published by
+# hand. A tag with a `-` (`v0.2.0-rc.1`) publishes a pre-release at once, so its binary can fetch
+# its images.
 
 on:
   push:
@@ -26,7 +34,86 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      previous: ${{ steps.previous.outputs.previous }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tag matches the workspace version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(awk '/^\[/ { s = ($0 == "[workspace.package]") }
+            s && /^version *=/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' Cargo.toml)
+          if [ "${TAG%%-*}" != "v$version" ]; then
+            echo "::error::tag $TAG does not match the workspace version $version in Cargo.toml"
+            exit 1
+          fi
+
+      # The nearest final release at or before this commit, other than this tag; a pre-release is
+      # never the base.
+      - name: Previous release
+        id: previous
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' \
+            --exclude "$TAG" HEAD 2>/dev/null || true)
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "previous release: ${previous:-none}"
+
+      # `wartui ota` pushes a node only an image with a strictly newer version, so a node change
+      # without a raise never reaches the fleet: an error. The bridge is updated by image digest,
+      # so its version only labels the update: a warning, since AGENTS.md still asks for semver on
+      # every change. Each firmware's paths are everything its image builds from, path dependencies
+      # included, so a host-only `wartui-proto` change also asks for a node patch, which never
+      # breaks the wire.
+      - name: Firmware versions moved with their changes
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+        run: |
+          [ -n "$PREVIOUS" ] || exit 0
+          package_version() {
+            awk '/^\[/ { s = ($0 == "[package]") }
+              s && /^version *=/ { gsub(/^[^"]*"|".*$/, ""); print; exit }'
+          }
+          # Whether $2 is a strictly higher version than $1.
+          raised() {
+            [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$2" ]
+          }
+          status=0
+          # check LEVEL MANIFEST_DIR ADVICE PATH...
+          check() {
+            local level=$1 dir=$2 advice=$3
+            shift 3
+            git diff --quiet "$PREVIOUS" HEAD -- "$@" && return 0
+            # Empty when the firmware is new since the previous release, which then passes.
+            local was now
+            was=$( (git show "$PREVIOUS:$dir/Cargo.toml" 2>/dev/null || true) | package_version)
+            now=$(package_version < "$dir/Cargo.toml")
+            [ -z "$was" ] && return 0
+            raised "$was" "$now" && return 0
+            echo "::$level::$dir builds from changes since $PREVIOUS, but its version $now is" \
+              "not higher than $was there. $advice"
+            if [ "$level" = error ]; then status=1; fi
+          }
+          node_advice="wartui ota only pushes a strictly newer version, so the fleet would never"
+          node_advice+=" receive the change. Raise it in firmware/node/Cargo.toml and bus::NODE_VERSION."
+          check error firmware/node "$node_advice" \
+            firmware/node firmware/common crates/wartui-proto
+          check warning firmware/p4-bridge \
+            "Raise it per change, with link::BRIDGE_VERSION (AGENTS.md)." \
+            firmware/p4-bridge firmware/p4-radio firmware/radio-image firmware/common \
+            crates/wartui-proto
+          exit "$status"
+
   firmware:
+    needs: verify
     runs-on: ubuntu-latest
 
     steps:
@@ -82,6 +169,7 @@ jobs:
           archive: false
 
   p4-bridge:
+    needs: verify
     runs-on: ubuntu-latest
 
     steps:
@@ -143,6 +231,7 @@ jobs:
           archive: false
 
   p4-c6-loader:
+    needs: verify
     runs-on: ubuntu-latest
 
     steps:
@@ -179,10 +268,12 @@ jobs:
           archive: false
 
   host:
+    needs: verify
     strategy:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-latest, target: aarch64-apple-darwin }
 
     runs-on: ${{matrix.os}}
@@ -212,7 +303,7 @@ jobs:
           archive: false
 
   release:
-    needs: [firmware, p4-bridge, p4-c6-loader, host]
+    needs: [verify, firmware, p4-bridge, p4-c6-loader, host]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,11 +320,21 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
+      # The first release has no previous one, and generated notes would list every PR ever merged.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          PREVIOUS: ${{ needs.verify.outputs.previous }}
         run: |
-          gh release create "${{ github.ref_name }}" assets/* \
-            --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" \
-            --generate-notes
+          args=(--repo "$REPO" --title "$TAG" --verify-tag)
+          # A draft's assets are not served at `releases/download/<tag>/`, which is where an rc's
+          # own binary fetches its images, so a pre-release is published at once.
+          case "$TAG" in *-*) args+=(--prerelease) ;; *) args+=(--draft) ;; esac
+          if [ -n "$PREVIOUS" ]; then
+            args+=(--generate-notes --notes-start-tag "$PREVIOUS")
+          else
+            args+=(--notes "The notes are written by hand on this draft before it is published.")
+          fi
+          gh release create "$TAG" assets/* "${args[@]}"

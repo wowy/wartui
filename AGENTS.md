@@ -126,6 +126,26 @@ firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware direct
 test, the Android AAR and its emulator test, and the phone-target checks) run on `main`, on a PR
 labeled `bindings`, and when dispatched by hand (`crates/wartui-ffi/README.md`).
 
+## Releasing
+
+A pushed `v*` tag runs `.github/workflows/release.yml`, which builds the firmware images and host
+binaries and creates the release.
+
+1. The release PR bumps `[workspace.package] version` in the root `Cargo.toml`, and `cargo check`
+   updates `Cargo.lock` to match.
+2. Push `vX.Y.Z-rc.N` for a dry run, which publishes a pre-release: a draft's assets are not served
+   at the URL a release binary fetches from. On the bench, check that the rc binary's
+   `flash-fleet`, `ota` and `flash-bridge` fetch the rc's own assets. Then delete the rc release
+   and its tag.
+3. Push `vX.Y.Z`, review the draft and publish it.
+
+The node and bridge versions are bumped by the PRs that change them, never at release time. The
+workflow's `verify` job fails a release when anything the node image builds from
+(`firmware/node`, `firmware/common`, `crates/wartui-proto`) changed since the previous release and
+the node version is not higher, and warns the same way for the bridge. The asset names in `release.yml` match the
+constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash/mod.rs`,
+`flash/p4.rs` and `flash/setup.rs`; change them together.
+
 ## Architecture
 
 Seven host crates, strictly layered, the binding's generator beside them, and firmware that shares
@@ -384,9 +404,10 @@ is here rather than only in a `//!`.
   its bump fails a test.
   The node's `trial` sector layout, which one image writes and the next reads, is frozen with the
   bus's core (`crates/wartui-proto/src/ota/trial.rs`). **No version marker but
-  `store::SCHEMA_VERSION` moves until 1.0**, whatever a layout does. `bus::BUS_VERSION` names the
-  node bus's frozen core and never moves: the host can update any node in the field over that core,
-  so a fleet survives every other change.
+  `store::SCHEMA_VERSION` moves until 1.0**, whatever a layout does. The workspace version in the
+  root `Cargo.toml` names a release and moves with each tag; it is not a compatibility marker.
+  `bus::BUS_VERSION` names the node bus's frozen core and never moves: the host can update any
+  node in the field over that core, so a fleet survives every other change.
   `store::SCHEMA_VERSION` moves with any change to a table, column or index, or to what a stored
   value wartui reads back means. A scan-table change does not move it: `assignment.channels` holds
   the indices the bridge reported, read against the scan table of the build that wrote the row, and
