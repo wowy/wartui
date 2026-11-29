@@ -75,7 +75,10 @@ pub fn run(args: Args) -> Result<()> {
     let source = source(&NODE, args.image.as_deref(), args.firmware_dir.as_deref(), RELEASE_TAG);
     println!("image  {}", source.describe(args.dry_run));
 
-    let image = if args.dry_run {
+    // Everything a flash reads exists before the first probe resets a board, so a failure here
+    // costs no probe report. Every board's blank write reads the one file, which lives until
+    // `run` returns.
+    let flash = if args.dry_run {
         // A file named on the command line costs nothing to read, and a wrong one is worth
         // hearing about before the real run.
         if let Source::File(path) = &source {
@@ -83,7 +86,7 @@ pub fn run(args: Args) -> Result<()> {
         }
         None
     } else {
-        Some(obtain(&NODE, &source)?)
+        Some((obtain(&NODE, &source)?, write_otadata_blank().context("writing the otadata blank")?))
     };
 
     let found = discover_ports(&wartui_desktop::SerialPorts).context("listing serial ports")?;
@@ -109,16 +112,12 @@ pub fn run(args: Args) -> Result<()> {
         }
     }
 
-    let failed = match &image {
+    let failed = match &flash {
         None => {
             report.extend(verified.into_iter().map(|c| (c, Outcome::WouldFlash)));
             0
         }
-        Some(image) => {
-            // Every board's blank write reads this one file, so it lives until they are done.
-            let mut blank = tempfile::NamedTempFile::new().context("writing the otadata blank")?;
-            blank.write_all(&otadata_blank()).context("writing the otadata blank")?;
-            blank.flush().context("writing the otadata blank")?;
+        Some((image, blank)) => {
             let flashed = in_parallel(&verified, jobs, |candidate| {
                 flash_node(candidate, image, blank.path())
             });
@@ -143,6 +142,14 @@ pub fn run(args: Args) -> Result<()> {
     }
     ensure!(failed == 0, "{failed} board(s) failed to flash or to reboot");
     Ok(())
+}
+
+/// A temporary file of erased bytes the size of `otadata`, for `flash_node` to write over it.
+fn write_otadata_blank() -> std::io::Result<tempfile::NamedTempFile> {
+    let mut blank = tempfile::NamedTempFile::new()?;
+    blank.write_all(&otadata_blank())?;
+    blank.flush()?;
+    Ok(blank)
 }
 
 /// How long a node has to be seen booting after each reset.
