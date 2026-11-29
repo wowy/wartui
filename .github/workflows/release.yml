@@ -91,7 +91,8 @@ jobs:
           check() {
             local level=$1 dir=$2 advice=$3
             shift 3
-            git diff --quiet "$PREVIOUS" HEAD -- "$@" && return 0
+            # Markdown never reaches an image, so a README change asks for no version.
+            git diff --quiet "$PREVIOUS" HEAD -- "$@" ':(exclude,glob)**/*.md' && return 0
             # Empty when the firmware is new since the previous release, which then passes.
             local was now
             was=$( (git show "$PREVIOUS:$dir/Cargo.toml" 2>/dev/null || true) | package_version)
