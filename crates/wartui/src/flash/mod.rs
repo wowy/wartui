@@ -551,19 +551,17 @@ fn checksum_args(port: &str, len: usize) -> Vec<String> {
         .collect()
 }
 
-/// Read `checksum-md5`'s hash: the last line that is `0x` and 32 hex digits. Lines before it are
-/// espflash's log and the board's details.
+/// Read `checksum-md5`'s hash: the last line that is `0x` and up to 32 hex digits. Lines before it
+/// are espflash's log and the board's details. espflash 4.7 pads the hash to 32 digits, but 4.6
+/// prints it unpadded, so a hash with leading zeros arrives short, and the host runs whichever
+/// espflash is on `PATH`.
 fn parse_md5(text: &str) -> Option<[u8; 16]> {
     text.lines().rev().find_map(|line| {
         let hex = line.trim().strip_prefix("0x")?;
-        if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if hex.is_empty() || hex.len() > 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        let mut md5 = [0; 16];
-        for (byte, pair) in md5.iter_mut().zip(hex.as_bytes().chunks(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-        }
-        Some(md5)
+        u128::from_str_radix(hex, 16).ok().map(u128::to_be_bytes)
     })
 }
 
@@ -826,11 +824,20 @@ MAC address:       02:00:5e:10:a1:b0
     }
 
     #[test]
+    fn flash_parses_md5_when_espflash_drops_leading_zeros() {
+        // espflash 4.6 prints `0x{:x}`, so an MD5 starting with a zero byte arrives short.
+        let mut md5 = [0x5a; 16];
+        md5[0] = 0x00;
+        md5[1] = 0x0f;
+        assert_eq!(parse_md5("0xf5a5a5a5a5a5a5a5a5a5a5a5a5a5a\n"), Some(md5));
+    }
+
+    #[test]
     fn flash_rejects_md5_when_checksum_output_is_unreadable() {
         assert_eq!(parse_md5(""), None);
         assert_eq!(parse_md5("Error: espflash::connection_failed\n  x timed out\n"), None);
-        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "0xb7c")), None, "31 digits");
         assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "0xb7cfa")), None, "33 digits");
+        assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cfe261fc2cf3659c31cd742e683823", "0x")), None);
         assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "0xg7cf")), None, "not hex");
         assert_eq!(parse_md5(&CHECKSUM.replace("0xb7cf", "b7cf")), None, "no prefix");
     }

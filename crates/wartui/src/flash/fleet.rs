@@ -270,7 +270,7 @@ impl Outcome {
         match self {
             Self::Failed(ran) => Some(ran),
             Self::NotRebooted(ran) if !ran.ok => Some(ran),
-            Self::Unverified { checked, found: None } => Some(checked),
+            Self::Unverified { checked, .. } => Some(checked),
             _ => None,
         }
     }
@@ -455,13 +455,15 @@ mod tests {
 
     #[test]
     fn flash_fails_node_on_checksum_when_write_succeeds_and_md5_differs() {
-        let judged = judge_write(ran(true, ""), checksum(&[0; 16]), &IMAGE_MD5).unwrap_err();
+        let read_back = checksum(&[0; 16]);
+        let judged = judge_write(ran(true, ""), read_back.clone(), &IMAGE_MD5).unwrap_err();
         assert_eq!(
             judged.to_string(),
             "failed: the flash reads back as MD5 00000000000000000000000000000000, which is not \
              the image's"
         );
-        assert_eq!(judged.failed_run(), None);
+        // The README promises the full output beneath every `failed:` line.
+        assert_eq!(judged.failed_run(), Some(&read_back));
     }
 
     #[test]
