@@ -54,6 +54,54 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      # Booted before anything builds, so its first-boot data migration, one to two minutes here,
+      # runs beside the build. The runtime is the newest regular iOS one: the image also holds
+      # device-specific runtimes, such as `iOS-27-2-iPhone19-4` with only the iPhone Duo, whose
+      # first boot ends in "Data Migration Failed" and takes twice as long. The device type is that
+      # runtime's first iPhone, which is its newest. `simctl boot` returns at once.
+      #
+      # Two diagnostics run in the background and end in the last step's output. The dyld shared
+      # cache update exits at once when the cache exists, so its duration tells whether building
+      # the cache delays the test. The sampler records the runner's load every 15 seconds. `top`'s
+      # first sample shows no CPU use, so each snapshot keeps its second.
+      - name: Create and boot a simulator
+        run: |
+          runtimes=$(xcrun simctl list runtimes available -j)
+          runtime=$(jq -r --arg re '^com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]+(-[0-9]+)*$' \
+            '[.runtimes[] | select(.identifier | test($re))]
+              | sort_by(.version | split(".") | map(tonumber)) | last | .identifier' <<< "$runtimes")
+          if [[ -z $runtime || $runtime == null ]]; then
+            echo "no regular iOS runtime is available" >&2
+            exit 1
+          fi
+          type=$(jq -r --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime)
+            | [.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | first
+            | .identifier' <<< "$runtimes")
+          if [[ -z $type || $type == null ]]; then
+            echo "$runtime supports no iPhone" >&2
+            exit 1
+          fi
+          echo "runtime: $runtime"
+          echo "device type: $type"
+          simulator=$(xcrun simctl create wartui-ci "$type" "$runtime")
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
+
+          # shellcheck disable=SC2016 # the script expands its own variables
+          nohup bash -c 'echo "start $(date -u +%H:%M:%S)"
+            xcrun simctl runtime dyld_shared_cache update "$1"
+            status=$?
+            echo "end $(date -u +%H:%M:%S), exit status $status"' _ "$runtime" \
+            > "$RUNNER_TEMP/dyld-cache.log" 2>&1 &
+          # shellcheck disable=SC2016 # the script expands its own variables
+          nohup bash -c 'while true; do
+              echo "[$(date -u +%H:%M:%S)] $(uptime)"
+              top -l 2 -s 1 -n 6 -o cpu -stats pid,cpu,command | tail -n 6
+              sleep 15
+            done' > "$RUNNER_TEMP/load.log" 2>&1 &
+
+          xcrun simctl boot "$simulator"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
@@ -69,28 +117,31 @@ jobs:
       - name: Build the XCFramework
         run: crates/wartui-ffi/package/build.sh ios
 
-      # The runner's newest iPhone simulator, whichever that is. Naming one builds for this
-      # runner's architecture alone, the one simulator slice the XCFramework holds, and boots
-      # nothing.
+      # On the simulator the first step created. Naming it builds for this runner's architecture
+      # alone, the one simulator slice the XCFramework holds.
       - name: Build the test for a simulator
         working-directory: crates/wartui-ffi/swift
         run: |
-          uuid='[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}'
-          device=$(xcrun simctl list devices available | grep -E '^\s+iPhone' |
-            grep -oE "$uuid" | tail -n 1)
-          [[ -n $device ]] || { echo "no iPhone simulator is available" >&2; exit 1; }
-          echo "SIMULATOR=$device" >> "$GITHUB_ENV"
           xcodebuild build-for-testing -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$device"
+            -destination "platform=iOS Simulator,id=$SIMULATOR"
 
-      # Booted before the test asks for it: `xcodebuild` gives up on a test runner that is still
-      # starting with its simulator.
+      # Waits for the boot the first step started: `xcodebuild` gives up on a test runner that is
+      # still starting with its simulator. `bootstatus` exits 0 even after "Data Migration Failed",
+      # so its status decides nothing. The timestamps and snapshots locate the time between the
+      # boot and the test.
       - name: Run the test in the simulator
         working-directory: crates/wartui-ffi/swift
         run: |
+          echo "[$(date -u +%H:%M:%S)] waiting for the boot"
           xcrun simctl bootstatus "$SIMULATOR" -b
+          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+          cat "$RUNNER_TEMP/dyld-cache.log" || true
+          top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,command | tail -n 9 || true
+          status=0
           xcodebuild test-without-building -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$SIMULATOR"
+            -destination "platform=iOS Simulator,id=$SIMULATOR" || status=$?
+          echo "[$(date -u +%H:%M:%S)] xcodebuild finished"
+          exit "$status"
 
       - name: Zip the XCFramework with the Swift
         run: |
@@ -105,6 +156,12 @@ jobs:
           name: wartui-core-ios
           path: target/phone/ios/artifact/
           if-no-files-found: error
+
+      - name: Show the simulator diagnostics
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/load.log" || true
+          cat "$RUNNER_TEMP/dyld-cache.log" || true
 
   package-android:
     name: Android AAR and its test on an API 31 emulator
@@ -180,7 +237,7 @@ jobs:
         run: cat "$RUNNER_TEMP/emulator.log"
 
   bindings:
-    name: Phone targets
+    name: Phone bindings
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ${{ matrix.os }}
     strategy:
