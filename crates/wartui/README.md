@@ -551,6 +551,13 @@ the old image runs on until a power cycle. Each board prints a line by its last 
 A failure or a board not seen to reboot fails the run; skips do not. `--dry-run` still resets each
 candidate once, since `board-info` does.
 
+**Plug the boards straight into the host to flash them.** Some USB hubs pass the probe but fail
+the write, with `failed: … Timeout while running FlashData command` even one board at a time. A
+write that fails partway leaves the board with no bootloader. It then resets every few seconds,
+dropping off USB each time, until it is flashed again. A run that lists the ports while it is gone
+does not see it, and does not fail for it, so run `flash-fleet` again until the board's line
+shows.
+
 ### Flashing the bridge
 
 `flash-bridge` updates the P4 bridge over the link it bridges on: over USB, the Type-C cable to
