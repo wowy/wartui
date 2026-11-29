@@ -202,8 +202,8 @@ emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin 
 **An iOS app** adds `swift/` as a local package (Xcode's "Add Package Dependencies", "Add
 Local", or `.package(path: "…/crates/wartui-ffi/swift")`) and imports `WartuiCore`. Its test runs
 on a simulator: `xcodebuild test -scheme WartuiCore -destination 'platform=iOS Simulator,…'`. CI
-builds the package and runs that test on `main` only; a branch asks for it with
-`gh workflow run bindings.yml --ref <branch>`.
+builds the package and runs that test on `main` and on a PR labeled `bindings`; a branch without a
+PR asks for it with `gh workflow run bindings.yml --ref <branch>`.
 
 **SQLite's temporary storage.** An export and an upload sort through temporary files. An Android
 app names their directory once, before its first export or upload:
@@ -232,8 +232,8 @@ a loopback `RadioDriver` to a `WireSim` found by `bridgesNearby` and announced b
 which remembers its bridge through an in-memory `SettingsStore` and keeps a typed-in API key in an
 in-memory `SecretStore`; then, with that key, the simulated capture refused for upload as test
 data, which contacts nothing. It needs `kotlinc` and `java`, or `swiftc`, on `PATH`, and fetches
-JNA and kotlinx-coroutines from Maven Central against pinned digests. CI runs it on macOS
-(`.github/workflows/bindings.yml`).
+JNA and kotlinx-coroutines from Maven Central against pinned digests. CI runs it on macOS on
+`main` and on PRs labeled `bindings` (`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
 Swift 6 language mode. The generated file itself keeps UniFFI's checks for older compilers.

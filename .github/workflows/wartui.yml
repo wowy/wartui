@@ -27,49 +27,9 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
 
-      - name: Lint
-        run: cargo fmt --all -- --check
-
-      - name: Build
-        run: cargo build --all-targets --all-features --locked --verbose
-
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
-
-      - name: Run tests
-        run: cargo test --all-targets --all-features --locked --verbose
-
-  phones:
-    name: Phone targets
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-linux-android
-            os: ubuntu-latest
-          - target: aarch64-apple-ios
-            os: macos-latest
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      # Bundled SQLite is compiled with the NDK's C compiler, for API 31, the library's minimum.
-      - name: Use the NDK's C compiler
-        if: matrix.target == 'aarch64-linux-android'
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android31-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
-
-      - name: Check
-        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
-
+      # Runs on every PR; the phone-target builds in bindings.yml run only on `main`, on PRs
+      # labeled `bindings`, or when dispatched.
       - name: Portable crates name no desktop I/O
-        if: matrix.target == 'aarch64-linux-android'
         run: |
           tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --target all --locked)
           if grep -E '^(serialport|btleplug|dbus) ' <<< "$tree"; then
@@ -81,3 +41,15 @@ jobs:
             echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc directly" >&2
             exit 1
           fi
+
+      - name: Lint
+        run: cargo fmt --all -- --check
+
+      - name: Build
+        run: cargo build --all-targets --all-features --locked --verbose
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets --all-features --locked --verbose

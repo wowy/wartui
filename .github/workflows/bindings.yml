@@ -4,6 +4,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -16,9 +17,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# On a pull request these jobs run only when it carries the `bindings` label
+# (`gh pr edit --add-label bindings`), and adding the label starts a run. They always run on `main`
+# and when dispatched (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether
+# the label is present, so a PR without it skips on every run and a PR with it runs on every push.
+# Removing the label opts the PR out, and later runs skip.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
 
@@ -38,16 +45,42 @@ jobs:
       - name: Run the smoke tests
         run: crates/wartui-ffi/smoke/run.sh all
 
-  # On `main` and when asked for by hand, never for a pull request: three release builds and a
-  # simulator's first boot on a fresh runner take a quarter of an hour of macOS runner time. A
-  # branch asks with `gh workflow run bindings.yml --ref <branch>`.
+  # Under the same condition as the other jobs: three release builds and a simulator's first boot on
+  # a fresh runner take about a quarter of an hour of macOS runner time.
   package-ios:
     name: Swift package and its test in an iOS simulator
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v7
+
+      # The runtime is the newest regular iOS one: the image also holds device-specific runtimes,
+      # such as `iOS-27-2-iPhone19-4` with only the iPhone Duo, whose first boot ends in "Data
+      # Migration Failed" and takes twice as long. The device type is that runtime's first iPhone,
+      # which is its newest. It is created here and booted only for the test (below).
+      - name: Create a simulator
+        run: |
+          runtimes=$(xcrun simctl list runtimes available -j)
+          runtime=$(jq -r --arg re '^com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]+(-[0-9]+)*$' \
+            '[.runtimes[] | select(.identifier | test($re))]
+              | sort_by(.version | split(".") | map(tonumber)) | last | .identifier' <<< "$runtimes")
+          if [[ -z $runtime || $runtime == null ]]; then
+            echo "no regular iOS runtime is available" >&2
+            exit 1
+          fi
+          type=$(jq -r --arg runtime "$runtime" '.runtimes[] | select(.identifier == $runtime)
+            | [.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | first
+            | .identifier' <<< "$runtimes")
+          if [[ -z $type || $type == null ]]; then
+            echo "$runtime supports no iPhone" >&2
+            exit 1
+          fi
+          echo "runtime: $runtime"
+          echo "device type: $type"
+          simulator=$(xcrun simctl create wartui-ci "$type" "$runtime")
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
@@ -63,28 +96,30 @@ jobs:
       - name: Build the XCFramework
         run: crates/wartui-ffi/package/build.sh ios
 
-      # The runner's newest iPhone simulator, whichever that is. Naming one builds for this
-      # runner's architecture alone, the one simulator slice the XCFramework holds, and boots
-      # nothing.
+      # On the simulator the first step created. Naming it builds for this runner's architecture
+      # alone, the one simulator slice the XCFramework holds, and boots nothing.
       - name: Build the test for a simulator
         working-directory: crates/wartui-ffi/swift
         run: |
-          uuid='[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}'
-          device=$(xcrun simctl list devices available | grep -E '^\s+iPhone' |
-            grep -oE "$uuid" | tail -n 1)
-          [[ -n $device ]] || { echo "no iPhone simulator is available" >&2; exit 1; }
-          echo "SIMULATOR=$device" >> "$GITHUB_ENV"
           xcodebuild build-for-testing -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$device"
+            -destination "platform=iOS Simulator,id=$SIMULATOR"
 
-      # Booted before the test asks for it: `xcodebuild` gives up on a test runner that is still
-      # starting with its simulator.
+      # Booted only now, after the builds: a first boot starts hundreds of processes (the home
+      # screen, its widgets, diagnosticd, apsd) and loads the runner for minutes, so booted earlier
+      # it slows every build beside it more than it saves. Booted before the test asks for it:
+      # `xcodebuild` gives up on a test runner that is still starting with its simulator. The
+      # timestamps show how long the boot and the wait after it take.
       - name: Run the test in the simulator
         working-directory: crates/wartui-ffi/swift
         run: |
+          echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
+          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+          status=0
           xcodebuild test-without-building -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$SIMULATOR"
+            -destination "platform=iOS Simulator,id=$SIMULATOR" || status=$?
+          echo "[$(date -u +%H:%M:%S)] xcodebuild finished"
+          exit "$status"
 
       - name: Zip the XCFramework with the Swift
         run: |
@@ -102,6 +137,7 @@ jobs:
 
   package-android:
     name: Android AAR and its test on an API 31 emulator
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ubuntu-latest
 
     steps:
@@ -171,3 +207,33 @@ jobs:
       - name: Show the emulator's log
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
+
+  bindings:
+    name: Phone bindings
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Bundled SQLite is compiled with the NDK's C compiler, for API 31, the library's minimum.
+      - name: Use the NDK's C compiler
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android31-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
+
+      - name: Check
+        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
