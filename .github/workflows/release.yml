@@ -72,7 +72,7 @@ jobs:
       # so its version only labels the update: a warning, since AGENTS.md still asks for semver on
       # every change. Each firmware's paths are everything its image builds from, path dependencies
       # included, so a host-only `wartui-proto` change also asks for a node patch, which never
-      # breaks the wire.
+      # breaks the wire. Markdown under those paths is left out: no image reads it.
       - name: Firmware versions moved with their changes
         env:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
