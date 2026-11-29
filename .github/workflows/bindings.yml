@@ -55,17 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Booted before anything builds, so its first-boot data migration, one to two minutes here,
-      # runs beside the build. The runtime is the newest regular iOS one: the image also holds
-      # device-specific runtimes, such as `iOS-27-2-iPhone19-4` with only the iPhone Duo, whose
-      # first boot ends in "Data Migration Failed" and takes twice as long. The device type is that
-      # runtime's first iPhone, which is its newest. `simctl boot` returns at once.
-      #
-      # Two diagnostics run in the background and end in the last step's output. The dyld shared
-      # cache update exits at once when the cache exists, so its duration tells whether building
-      # the cache delays the test. The sampler records the runner's load every 15 seconds. `top`'s
-      # first sample shows no CPU use, so each snapshot keeps its second.
-      - name: Create and boot a simulator
+      # The runtime is the newest regular iOS one: the image also holds device-specific runtimes,
+      # such as `iOS-27-2-iPhone19-4` with only the iPhone Duo, whose first boot ends in "Data
+      # Migration Failed" and takes twice as long. The device type is that runtime's first iPhone,
+      # which is its newest. It is created here and booted only for the test (below).
+      - name: Create a simulator
         run: |
           runtimes=$(xcrun simctl list runtimes available -j)
           runtime=$(jq -r --arg re '^com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]+(-[0-9]+)*$' \
@@ -87,21 +81,6 @@ jobs:
           simulator=$(xcrun simctl create wartui-ci "$type" "$runtime")
           echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
 
-          # shellcheck disable=SC2016 # the script expands its own variables
-          nohup bash -c 'echo "start $(date -u +%H:%M:%S)"
-            xcrun simctl runtime dyld_shared_cache update "$1"
-            status=$?
-            echo "end $(date -u +%H:%M:%S), exit status $status"' _ "$runtime" \
-            > "$RUNNER_TEMP/dyld-cache.log" 2>&1 &
-          # shellcheck disable=SC2016 # the script expands its own variables
-          nohup bash -c 'while true; do
-              echo "[$(date -u +%H:%M:%S)] $(uptime)"
-              top -l 2 -s 1 -n 6 -o cpu -stats pid,cpu,command | tail -n 6
-              sleep 15
-            done' > "$RUNNER_TEMP/load.log" 2>&1 &
-
-          xcrun simctl boot "$simulator"
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
@@ -118,25 +97,24 @@ jobs:
         run: crates/wartui-ffi/package/build.sh ios
 
       # On the simulator the first step created. Naming it builds for this runner's architecture
-      # alone, the one simulator slice the XCFramework holds.
+      # alone, the one simulator slice the XCFramework holds, and boots nothing.
       - name: Build the test for a simulator
         working-directory: crates/wartui-ffi/swift
         run: |
           xcodebuild build-for-testing -scheme WartuiCore \
             -destination "platform=iOS Simulator,id=$SIMULATOR"
 
-      # Waits for the boot the first step started: `xcodebuild` gives up on a test runner that is
-      # still starting with its simulator. `bootstatus` exits 0 even after "Data Migration Failed",
-      # so its status decides nothing. The timestamps and snapshots locate the time between the
-      # boot and the test.
+      # Booted only now, after the builds: a first boot starts hundreds of processes (the home
+      # screen, its widgets, diagnosticd, apsd) and loads the runner for minutes, so booted earlier
+      # it slows every build beside it more than it saves. Booted before the test asks for it:
+      # `xcodebuild` gives up on a test runner that is still starting with its simulator. The
+      # timestamps show how long the boot and the wait after it take.
       - name: Run the test in the simulator
         working-directory: crates/wartui-ffi/swift
         run: |
-          echo "[$(date -u +%H:%M:%S)] waiting for the boot"
+          echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
-          cat "$RUNNER_TEMP/dyld-cache.log" || true
-          top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,command | tail -n 9 || true
           status=0
           xcodebuild test-without-building -scheme WartuiCore \
             -destination "platform=iOS Simulator,id=$SIMULATOR" || status=$?
@@ -156,12 +134,6 @@ jobs:
           name: wartui-core-ios
           path: target/phone/ios/artifact/
           if-no-files-found: error
-
-      - name: Show the simulator diagnostics
-        if: always()
-        run: |
-          cat "$RUNNER_TEMP/load.log" || true
-          cat "$RUNNER_TEMP/dyld-cache.log" || true
 
   package-android:
     name: Android AAR and its test on an API 31 emulator
