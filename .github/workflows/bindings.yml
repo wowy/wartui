@@ -179,7 +179,7 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
 
-  phones:
+  bindings:
     name: Phone targets
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ${{ matrix.os }}
