@@ -1,4 +1,4 @@
-name: Phones
+name: Bindings
 
 on:
   push:
@@ -20,8 +20,8 @@ env:
 # On a pull request these jobs run only when it carries the `phones` label
 # (`gh pr edit --add-label phones`), and adding the label starts a run. They always run on `main`
 # and when dispatched (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether
-# the label is present, not which label was just added, so a skipped run never sits over an
-# earlier failed one.
+# the label is present, so a PR without it skips on every run and a PR with it runs on every push.
+# Removing the label opts the PR out, and later runs skip.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
@@ -208,17 +208,3 @@ jobs:
 
       - name: Check
         run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
-
-      - name: Portable crates name no desktop I/O
-        if: matrix.target == 'aarch64-linux-android'
-        run: |
-          tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --target all --locked)
-          if grep -E '^(serialport|btleplug|dbus) ' <<< "$tree"; then
-            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi depends on a desktop I/O crate" >&2
-            exit 1
-          fi
-          direct=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --depth 1 --target all --locked)
-          if grep -E '^libc ' <<< "$direct"; then
-            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc directly" >&2
-            exit 1
-          fi

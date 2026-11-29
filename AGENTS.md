@@ -203,8 +203,9 @@ the bottom one and a crate of its own.
   `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader) and `config` (the
   `wartui.toml` file, the desktop's `SettingsStore`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
-  `wartui-ffi` compile for a phone; CI checks all four for `aarch64-linux-android` and
-  `aarch64-apple-ios` on `main` and on PRs labeled `phones`.
+  `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
+  crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
+  `aarch64-apple-ios` on `main`, on PRs labeled `phones`, and when dispatched by hand.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one

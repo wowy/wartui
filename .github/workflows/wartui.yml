@@ -27,6 +27,21 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
 
+      # Runs on every PR; the phone-target builds in bindings.yml run only on `main`, on PRs
+      # labeled `phones`, or when dispatched.
+      - name: Portable crates name no desktop I/O
+        run: |
+          tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --target all --locked)
+          if grep -E '^(serialport|btleplug|dbus) ' <<< "$tree"; then
+            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi depends on a desktop I/O crate" >&2
+            exit 1
+          fi
+          direct=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --depth 1 --target all --locked)
+          if grep -E '^libc ' <<< "$direct"; then
+            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc directly" >&2
+            exit 1
+          fi
+
       - name: Lint
         run: cargo fmt --all -- --check
 
