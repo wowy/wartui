@@ -1123,6 +1123,24 @@ Three nodes rebooted into a new image and were never heard again: N8 at 8 MHz, t
 came back after `wartui power-cycle`, on its trial image, and `wartui ota --node` confirmed it.
 Across both sweeps, it hit five reboots in about 235, at four of the seven clocks that ran updates.
 
+## The deaf node fixed, 2026-11-30
+
+The [deaf node](#a-node-deaf-after-its-reboot) is confirmed and fixed
+([#417](https://github.com/wowy/wartui/issues/417)).
+
+The P4 probes even an absent slot every 2 s (`PROBE_EVERY`), so a 3 s busy-wait in the window
+catches an edge every time. The tests ran on the carrier-14 at 8 MHz, on N3.
+
+| Build | Window held 3 s | Result |
+| --- | --- | --- |
+| 0.7.0, `listen` before the handler | between `listen` and the handler | Deaf on both trial boots: `no heartbeat from the new image within 60 s`, then deaf after a power-cycle. The third boot rolled back to 0.7.0 |
+| 0.7.1, the handler before `listen` | between the handler and `listen` | Confirmed, and back after each of three power-cycles |
+| 0.7.1, no hold | none | Eleven fourteen-node `wartui ota --force` rounds: 154 of 154 nodes confirmed |
+
+At the old rate, the 154 reboots would have left about three nodes deaf.
+`bus::start` now installs `on_cs` and only then listens on CS. An edge before `listen` misses one
+transfer, and the next edge collects it.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -1136,8 +1154,4 @@ This list replaces the dated ones above.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
-- A node deaf after its reboot: the CS interrupt [switched off before its handler is
-  installed](#a-node-deaf-after-its-reboot). It hit five reboots in about 235
-  ([the count](#three-more-nodes-deaf-after-their-reboot)). The cause is inferred, and the fix is
-  not written ([#417](https://github.com/wowy/wartui/issues/417)).
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.

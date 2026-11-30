@@ -13,6 +13,12 @@
 //! dwells and Bluetooth scans, and esp-rtos offers no thread to hand it to. So CS is read twice,
 //! by the SPI driver and by a GPIO input whose rising edge ends a transfer.
 //!
+//! **CS listens last.** Until [`on_cs`] is installed, esp-hal's default GPIO handler treats a
+//! pin interrupt as single-shot and switches it off, so an edge before the handler would leave
+//! the node deaf to the bus until it resets. So [`start`] installs the handler, then listens
+//! under the lock that stores the state. An edge before `listen` misses only one transfer: it is
+//! armed, its DMA completes, and the next edge collects it and re-arms.
+//!
 //! **The handler checks every transfer, and keeps only those with records.** The P4 clocks a
 //! slot it waits on every 25 ms, far more often than the main loop looks, so a queue of every
 //! finished transfer would fill with idle ones and push out the P4's records. Instead the
@@ -193,14 +199,13 @@ macro_rules! dma_buf {
 /// Called once: the buffers are statics.
 pub fn start(
     spi: SpiDma<'static, Blocking>,
-    mut cs: Input<'static>,
+    cs: Input<'static>,
     mut irq: Output<'static>,
     io: &mut Io<'_>,
 ) {
     let rx = [dma_buf!(DmaRxBuf), dma_buf!(DmaRxBuf), dma_buf!(DmaRxBuf), dma_buf!(DmaRxBuf)];
     let tx = [dma_buf!(DmaTxBuf), dma_buf!(DmaTxBuf), dma_buf!(DmaTxBuf)];
     irq.set_low();
-    cs.listen(Event::RisingEdge);
     let mut shared = Shared {
         cs,
         irq,
@@ -243,9 +248,14 @@ pub fn start(
         let _ = shared.tx_free.push(buf);
     }
     shared.arm(spi);
-    STATE.with(|state| *state = Some(shared));
-    // Last, so the first edge finds the state in place.
     io.set_interrupt_handler(on_cs);
+    // `listen` comes after the handler, so no edge reaches esp-hal's default one. It runs under
+    // the lock, which masks interrupts, so an edge waits until the state is stored. It clears a
+    // stale status first.
+    STATE.with(|state| {
+        shared.cs.listen(Event::RisingEdge);
+        *state = Some(shared);
+    });
 }
 
 #[esp_hal::ram]
