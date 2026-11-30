@@ -245,7 +245,7 @@ bridge at the first and last reply, since a reply overtakes them. On the `host` 
 |------------------------|--------------------------------------------------------------------------------|
 | `not stored`           | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
 | `store dropped`        | Rows lost because the store's queue was full or a write failed                 |
-| `garbled`              | USB frames that failed their checksum                                          |
+| `garbled`              | USB frames that failed their checksum while the link was up                    |
 | `behind`               | Samples read behind the bridge: from 100 ms over USB, 500 ms over Bluetooth    |
 | `slowest commit`       | The slowest batch the store wrote                                              |
 | `queue peak`           | The deepest the store's queue got                                              |
@@ -1649,10 +1649,11 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   turned away is not held back, so the next pass reports it; only one never heard again is lost.
   A steadily growing count means a buffer too small for the area.
 - **`garbled N`**: USB frames from the bridge the host could not decode: the framing or the
-  checksum failed, the frame was cut short, or it came from firmware from before the frozen core.
-  A bridge on another major is not counted here: its messages are skipped unread. A few after a
-  bridge reset are its bootloader's log and the half-frame the host caught while the framing
-  resynchronized, which it does on its own. A count that climbs by the second is the host's USB
+  checksum failed, or the frame was cut short. What arrives before the bridge's first `Ready` is
+  not counted: it is left over from before the connection. A bridge on another major is not
+  counted here: its messages are skipped unread. A few after a bridge reset are its bootloader's
+  log and the half-frame the host caught while the framing resynchronized, which it does on its
+  own. A count that climbs by the second is the host's USB
   path mangling the bridge's longer bursts: a Raspberry Pi 5 or CM5 does it to the GPS batches and
   the 5 s log burst whenever the bridge is plugged straight into the Pi, and a USB 2.0 hub between
   them stops it (`docs/p4-host-uart-findings.md` § "A Pi 5 host corrupts long bursts"). Sighting

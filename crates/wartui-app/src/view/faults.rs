@@ -110,7 +110,7 @@ pub enum Fault {
         /// How many.
         frames: u64,
     },
-    /// Link frames that failed their checksum.
+    /// Link frames that failed their checksum while the link was up.
     Garbled {
         /// How many.
         frames: u64,
