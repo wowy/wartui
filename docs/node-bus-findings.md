@@ -1084,6 +1084,45 @@ inferred from the code and the console: no probe watched the window. It is not t
 CRC error as it rebooted. A 5-minute soak at 8 MHz then counted no error at either end, over 22,359 transfers. The swapped nodes stayed
 where they were: `6A:E0` in N5 and `58:18` in N12.
 
+## The weak node replaced, 2026-11-30
+
+`6A:E0` came out of N5, and a new XIAO C5, `E3:A4`, went in. The sweep above was then repeated at
+8, 10, 20 and 26.67 MHz, with the same harness and method. **All fourteen nodes counted no error at
+either end at every clock, 26.67 MHz included.** The weak node was the carrier-14's only failure
+below 40 MHz. `BUS_HZ` stays at 8 MHz.
+
+The one difference from the sweep above: a single USB console, on `E3:A4` in N5, rather than on
+N1, N7, N8, N12 and N14.
+
+| Clock | Shortest transfer | Transfers, 5 min soak | Errors at the P4 | Errors at the nodes | IRQ to transfer, mean, bus A / B | Rate per node | Fourteen-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 MHz | 1,065 µs | 21,751 | none | none | 6.6 / 8.9 ms | 37–53 KB/s | N8 not back; 37 s on the rerun |
+| 10 MHz | 856 µs | 22,080 | none | none | 5.8 / 8.1 ms | 26–61 KB/s | 46 s |
+| 20 MHz | 439 µs | 22,880 | none | none | 4.7 / 5.5 ms | 20–65 KB/s | N10 not back; N4 not back on the rerun |
+| 26.67 MHz | 334 µs | 22,438 | none | none | 2.9 / 5.2 ms | 39–64 KB/s | 34 s |
+| 26.67 MHz, 10 min | 334 µs | 47,728 | none | none | 4.5 / 5.3 ms | | |
+
+- **Every soak delivered every heartbeat of every node.** No slot went `gone`, and neither bus's
+  `stuck` count rose. With `6A:E0` in N5 at 26.67 MHz, bus A had latched `stuck` about once a
+  second.
+- **`E3:A4`'s console counted every transfer from the P4 good:** 1,455–1,539 in each 5-minute
+  soak and 3,328 in the 10-minute one.
+- **Every node carries data both ways at 26.67 MHz.** The two soaks at that clock ran about 4,800
+  clean transfers per node. That is 4 × 10⁷ bits each way, which bounds each node's bit error
+  rate at ~8 × 10⁻⁸ in each direction (95%, inferred from the count).
+- **Updates showed the sweep above's pattern.** The P4 counted one CRC error in each of five
+  updates, each in the 5-second report in which that node rebooted. `E3:A4`'s console counted no
+  CRC error in any update, and at most one `inbox full` with one `out of order`.
+- After the sweep, `main`'s P4 image and 0.7.0 went back on: the update took 43 s at 29–52 KB/s.
+  A 5-minute soak at 8 MHz then counted no error at either end, over 21,997 transfers.
+
+### Three more nodes deaf after their reboot
+
+Three nodes rebooted into a new image and were never heard again: N8 at 8 MHz, then N10 and N4 at
+20 MHz, in about 110 reboots. That is the [deaf node](#a-node-deaf-after-its-reboot) again. Each
+came back after `wartui power-cycle`, on its trial image, and `wartui ota --node` confirmed it.
+Across both sweeps, it hit five reboots in about 235, at four of the seven clocks that ran updates.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -1098,6 +1137,7 @@ This list replaces the dated ones above.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
 - A node deaf after its reboot: the CS interrupt [switched off before its handler is
-  installed](#a-node-deaf-after-its-reboot). The cause is inferred, and the fix is not written
-  ([#417](https://github.com/wowy/wartui/issues/417)).
+  installed](#a-node-deaf-after-its-reboot). It hit five reboots in about 235
+  ([the count](#three-more-nodes-deaf-after-their-reboot)). The cause is inferred, and the fix is
+  not written ([#417](https://github.com/wowy/wartui/issues/417)).
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.
