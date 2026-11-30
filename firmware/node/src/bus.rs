@@ -15,9 +15,9 @@
 //!
 //! **CS listens last.** Until [`on_cs`] is installed, esp-hal's default GPIO handler treats a
 //! pin interrupt as single-shot and switches it off, so an edge before the handler would leave
-//! the node deaf to the bus until a power cycle. So [`start`] installs the handler, then
-//! listens. An edge before `listen` misses only one transfer: it is armed, its DMA completes,
-//! and the next edge collects it and re-arms.
+//! the node deaf to the bus until it resets. So [`start`] installs the handler, then listens
+//! under the lock that stores the state. An edge before `listen` misses only one transfer: it is
+//! armed, its DMA completes, and the next edge collects it and re-arms.
 //!
 //! **The handler checks every transfer, and keeps only those with records.** The P4 clocks a
 //! slot it waits on every 25 ms, far more often than the main loop looks, so a queue of every
@@ -248,14 +248,13 @@ pub fn start(
         let _ = shared.tx_free.push(buf);
     }
     shared.arm(spi);
-    STATE.with(|state| *state = Some(shared));
     io.set_interrupt_handler(on_cs);
-    // After the handler, so no edge reaches esp-hal's default one. `listen` clears a stale
-    // status first.
+    // `listen` comes after the handler, so no edge reaches esp-hal's default one. It runs under
+    // the lock, which masks interrupts, so an edge waits until the state is stored. It clears a
+    // stale status first.
     STATE.with(|state| {
-        if let Some(shared) = state.as_mut() {
-            shared.cs.listen(Event::RisingEdge);
-        }
+        shared.cs.listen(Event::RisingEdge);
+        *state = Some(shared);
     });
 }
 
