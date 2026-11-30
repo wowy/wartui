@@ -97,7 +97,7 @@ pub fn run(args: Args) -> Result<()> {
         // A file named on the command line costs nothing to read, and a wrong one is worth
         // hearing about before the real run.
         if let Source::File(path) = &source {
-            check_image(&read(path)?, NODE.chip, NODE.merged)?;
+            check_named_image(path)?;
         }
         None
     } else {
@@ -171,6 +171,15 @@ impl NodeImage {
         let checked = checked(&read(&path)?).with_context(|| path.display().to_string())?;
         Ok(Self { path, checked })
     }
+}
+
+/// Refuse a named image the real run would refuse: not a merged node image, or too short for
+/// `NodeImage::new`.
+fn check_named_image(path: &Path) -> Result<()> {
+    let image = read(path)?;
+    check_image(&image, NODE.chip, NODE.merged)?;
+    checked_ranges(image.len()).with_context(|| path.display().to_string())?;
+    Ok(())
 }
 
 /// A range of the image whose MD5 on the chip is checked, with the image's MD5 of it.
@@ -397,7 +406,7 @@ mod tests {
     use wartui_bridge::ports::{CH343_PID, CH343_VID, ESPRESSIF_VID, candidate};
 
     use super::super::normalize;
-    use super::super::testing::{NODE_MAC, board, ran};
+    use super::super::testing::{NODE_MAC, board, c5_image, ran};
     use super::*;
 
     #[test]
@@ -609,6 +618,27 @@ mod tests {
         let path = dir.path().join("node.bin");
         std::fs::write(&path, vec![0; 0xf000]).unwrap();
         assert!(NodeImage::new(path).is_err());
+    }
+
+    #[test]
+    fn flash_fleet_refuses_dry_run_image_when_it_ends_before_otadata_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.bin");
+        // A merged node image, its bootloader where a C5 boots from, ending far short of otadata.
+        std::fs::write(&path, c5_image()).unwrap();
+        let error = format!("{:#}", check_named_image(&path).unwrap_err());
+        assert!(error.contains("where otadata ends"), "{error}");
+        assert!(error.starts_with(&path.display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn flash_fleet_accepts_dry_run_image_when_it_reaches_past_otadata_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.bin");
+        let mut image = c5_image();
+        image.resize(OTADATA.end + 1, 0xFF);
+        std::fs::write(&path, image).unwrap();
+        check_named_image(&path).unwrap();
     }
 
     #[test]
