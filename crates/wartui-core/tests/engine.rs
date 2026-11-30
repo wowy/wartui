@@ -2646,6 +2646,8 @@ fn host_status(batch: &ActionBatch) -> HostStatus {
 fn engine_records_host_status_when_host_sample_arrives() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
+    // The garbled frame below counts only on a link that is up.
+    engine.handle(connected(), clock.at(0));
     introduce(&mut engine, &clock, NODE);
     let msg = SightingMsg {
         kind: RecordKind::Wifi,
@@ -2691,6 +2693,43 @@ fn engine_records_host_status_when_host_sample_arrives() {
         }
     );
     assert_eq!((row.undecodable, row.incompatible), (0, 0));
+}
+
+fn garbled() -> Event {
+    Event::Link(LinkEvent::Garbled(LinkError::Corrupt))
+}
+
+#[test]
+fn engine_ignores_garbled_frame_when_link_is_down() {
+    // Ahead of the first `Ready`, undecodable bytes are leftovers from before the connection.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(garbled(), clock.at(0));
+    assert_eq!(counters(&engine).garbled, 0, "before any connect");
+    engine.handle(connected(), clock.at(1));
+    engine.handle(disconnected("cable pulled"), clock.at(2));
+    engine.handle(garbled(), clock.at(3));
+    assert_eq!(counters(&engine).garbled, 0, "after a disconnect");
+}
+
+#[test]
+fn engine_counts_garbled_frame_when_link_is_up() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+    engine.handle(garbled(), clock.at(1));
+    engine.handle(garbled(), clock.at(2));
+    assert_eq!(counters(&engine).garbled, 2);
+}
+
+#[test]
+fn engine_ignores_garbled_frame_when_bridge_is_incompatible() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+    engine.handle(incompatible(), clock.at(1));
+    engine.handle(garbled(), clock.at(2));
+    assert_eq!(counters(&engine).garbled, 0);
 }
 
 #[test]

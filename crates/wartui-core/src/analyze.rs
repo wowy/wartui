@@ -264,7 +264,7 @@ impl RadioLinkLoss {
 pub struct HostLoss {
     /// Sighting batches dropped as node-bus resends.
     pub duplicates: u64,
-    /// USB frames that failed their checksum.
+    /// USB frames that failed their checksum while the link was up.
     pub garbled: u64,
     /// Frames of ours that would not parse.
     pub undecodable: u64,

@@ -321,7 +321,17 @@ impl FleetEngine {
                 self.forget_bus();
                 self.reset_arrivals();
             }
-            Event::Link(LinkEvent::Garbled(_)) => self.counters.garbled += 1,
+            // Counted only while the link is up. Ahead of a connection's first `Ready`, or after
+            // an unread one, the bytes are leftovers from before the connection: in the CH343's or
+            // the tty's buffer, or past the C6 before a central subscribed. The transports still
+            // report them, since the wait for `Ready` reads them as firmware from another tree.
+            // A bridge's bootloader log after a reset mid-run over USB still counts: the CH343
+            // holds the connection through it.
+            Event::Link(LinkEvent::Garbled(_)) => {
+                if self.link_up {
+                    self.counters.garbled += 1;
+                }
+            }
             // The same life answering an `Identify` again: nothing the engine follows changed.
             Event::Link(LinkEvent::Again(_)) => {}
             Event::Link(LinkEvent::Message(msg)) => self.on_message(&msg, now, &mut batch),

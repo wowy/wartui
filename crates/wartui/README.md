@@ -1649,8 +1649,9 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   turned away is not held back, so the next pass reports it; only one never heard again is lost.
   A steadily growing count means a buffer too small for the area.
 - **`garbled N`**: USB frames from the bridge the host could not decode: the framing or the
-  checksum failed, the frame was cut short, or it came from firmware from before the frozen core.
-  A bridge on another major is not counted here: its messages are skipped unread. A few after a
+  checksum failed, or the frame was cut short. What arrives before the bridge's first `Ready` is
+  not counted: it is left in the port from before the connection. A bridge on another major is
+  not counted here: its messages are skipped unread. A few after a
   bridge reset are its bootloader's log and the half-frame the host caught while the framing
   resynchronized, which it does on its own. A count that climbs by the second is the host's USB
   path mangling the bridge's longer bursts: a Raspberry Pi 5 or CM5 does it to the GPS batches and

@@ -140,7 +140,7 @@ pub struct HostStatus {
     pub frames: u64,
     /// `Counters::duplicate_batches`: copies of a batch dropped rather than stored.
     pub duplicate_batches: u64,
-    /// `Counters::garbled`: USB frames that failed their checksum.
+    /// `Counters::garbled`: USB frames that failed their checksum while the link was up.
     pub garbled: u64,
     /// `Counters::undecodable`.
     pub undecodable: u64,

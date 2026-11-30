@@ -39,7 +39,7 @@ pub struct Counters {
     /// Sighting batches from a slot neither a heartbeat nor a `Status` has named, dropped: there
     /// is no node to file them under.
     pub unknown_slot: u64,
-    /// USB frames that failed their checksum.
+    /// USB frames that failed their checksum while the link was up.
     pub garbled: u64,
     /// Sighting batches lost between nodes and the host, from `seq` gaps after a live batch.
     /// Records the bridge evicted with no host reading are its `dropped_tx`.
