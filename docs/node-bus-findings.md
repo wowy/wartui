@@ -900,11 +900,81 @@ count starts at that node's boot, so the first boot includes time before the rou
   `7E:3C` was slowest at 8 MHz, at 39 KB/s. The cause was not looked into, so these rates and times do
   not stand for a fleet with its USB unplugged.
 
+## On the carrier-14, 2026-11-29
+
+A new 14-node carrier, Rev D, checked bare before its antennas went on. Its P4 is `9D:6C` on bridge
+1.0.0, with fourteen XIAO C5s on node 0.7.0, at 8 MHz (e9a2bdc). There is no SD card, a GPS
+receiver is on I2C0, and the fan is at 20 %. Every number below is what wartui reported:
+`status`, `sniff --verbose`, `power-cycle`, `ota` and `fan`. No scope was used.
+
+**Detection.** `wartui status` named the board `carrier-14`, 14 node slots, N1 to N14. Every
+socket heartbeated, N7 and N14 included, so both seventh CS lines (GPIO25 and GPIO24) work.
+
+**Every socket's power.** `wartui power-cycle` ran on each slot in turn, N1 to N14.
+
+| | Every slot |
+| --- | --- |
+| Back in its own socket, by MAC | 14 of 14 |
+| Reset cause | `power_on` |
+| Heartbeat after the cycle | `#1` or `#2` within 12 s |
+| The other 13 during the cycle | ran on unbroken |
+| CRC or seq gap added | none |
+| Retries per cycle | 5–8 |
+
+Each cycle also latched its bus's IRQ as stuck once or twice: bus A went from 0 to 12 and bus B
+from 4 to 16. Each latch cleared: through the other bus's cycles, a bus's stuck count held and its
+`irq_n`, the records served by IRQ, kept rising at about 35 every 5 s.
+That is the boot-time latch [the carrier-10 found](#a-stuck-irq-latch-that-could-not-clear-fixed-in-03eefed).
+
+**Boots.**
+
+| Boot | The P4's carrier line | Nodes | Stuck IRQ |
+| --- | --- | --- | --- |
+| Carrier and P4 powered on | `14 powered, 0 already on` | all `power_on`, all heartbeating by 14 s uptime | 2 per bus, then steady |
+| `wartui reset`, the P4 alone | `0 powered, 14 already on` | heartbeat counters unbroken | 0 |
+
+**The node supply lost while the P4 stays up.** The carrier's supply was off for several seconds,
+with the P4 on its own USB-C. All fourteen went absent within 1 s, each after 7 transfers
+without magic, and the P4 logged `every node dropped at once, so the node supply was likely lost`.
+N2 answered while the P4 was switching on one slot at a time. Then the P4 powered the rest. N2's
+first new heartbeat came 13.6 s after the last old one, and the last slot's came 17.5 s after.
+No CRC or seq gap was added.
+
+**Load.** The fleet scanned for 10 min on Wi-Fi alone, then 5 min with N14 on Bluetooth, as the
+planner picked it. There were no antennas, so the 80 sightings say nothing about coverage. In
+Bluetooth mode, `ble` sightings came only from N14, and `wifi` only from the others.
+
+| | Idle | Wi-Fi, 10 min | Wi-Fi and Bluetooth, 5 min |
+| --- | --- | --- | --- |
+| Heartbeats per node | 1 a second | 120 of 120, 1 every 5 s | 60 of 60, 1 every 5 s |
+| Node rail, lowest to highest | 3.16–3.36 V | 3.15–3.35 V | 3.15–3.35 V |
+| Any node's rail drop under load | | 0.01 V | 0.01 V |
+| Die temperature, hottest node | 46 °C | 51 °C | 52 °C |
+| CRC, seq gap, retry or stuck added | | none | none |
+| IRQ-to-transfer latency, mean / max, bus A | 14.3 / 18.2 ms | 10.5 / 17.5 ms | 10.2 / 17.5 ms |
+| Same, bus B | 13.3 / 17.7 ms | 10.9 / 17.6 ms | 10.8 / 17.7 ms |
+
+The idle latency is the P4's count over its 10 h life before the checks. In that life, N12 had
+counted 1 CRC error and 2,148 seq gaps, and 5 fewer records than its siblings. Every other slot
+had none. Its counts stayed the same over 3 min of sampling, and the cold boot cleared them. N12
+counted no error again in any check here, so the cause is not known, and the node was not swapped.
+
+**Updating all fourteen.** `wartui ota --force --yes` to the same image took 47 s, its 2 s build
+and 6 s listen included. All fourteen were confirmed on 0.7.0, at 31–55 KB/s per node. No slot
+counted a CRC error. Every slot counted 2–14 seq gaps and 28–91 transfers without magic, with no
+slot out of line, and neither count grew after the update.
+That fits the [gaps during an update at 8 MHz](#8-mhz-on-the-full-carrier-10-2026-11-08).
+
+**The lid fan.**
+
+| Duty | 0 % | 20 % | 50 % | 100 % |
+| --- | --- | --- | --- | --- |
+| Speed | 0 rpm | 630–660 rpm | 1,920 rpm | 3,870 rpm |
+
 ## Still open
 
 This list replaces the dated ones above.
 
-- A ten-node capture with the real antennas, for coverage.
 - Two fixes that need conditions this bench can't easily create: retrying each expander
   transaction at boot, which needs an I2C glitch, and exempting only the node in a cycle now
   from the supply-loss count, which needs the supply to drop within about 1 s of a queued cycle.
@@ -913,4 +983,8 @@ This list replaces the dated ones above.
   attached.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
-- The 14-node carrier.
+- A capture on the carrier-14 with its antennas fitted, for coverage.
+- The clock margin with seven nodes on a bus. The carrier-14 ran only at 8 MHz, and the sweep's
+  clean 26.67 MHz is the carrier-10's.
+- Whether N12's 1 CRC error and 2,148 seq gaps, counted on the carrier-14 before its cold boot,
+  follow the slot or the node, which needs nodes swapped.
