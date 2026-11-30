@@ -21,10 +21,15 @@
 //! **The chip's MD5 of the image's range decides whether the image was written**, not
 //! `write-bin`'s exit status. Some C5 ROM loaders refuse espflash's closing `FlashEnd { reboot:
 //! true }` after a long write, although every byte landed and was verified, and espflash then
-//! exits nonzero. So `espflash checksum-md5` runs after the write whatever it exited with, and a
-//! hash that matches the image's carries on to the blank. A dropped port or a bad write cannot
+//! exits nonzero. So `espflash checksum-md5` runs after the write whatever it exited with, and
+//! hashes that match the image's carry on to the blank. A dropped port or a bad write cannot
 //! match. Only the image's write is judged this way; the probe and the blank keep their exit
 //! status.
+//!
+//! **The check leaves out `otadata`**, hashing the range before it and the range after it. A ROM
+//! that accepts the closing reboot boots the image before the checksum runs, and the bootloader
+//! espflash bundles writes an entry into `otadata` when it finds it blank. The image carries
+//! erased bytes there, and the blank overwrites it next anyway.
 //!
 //! **A node counts as flashed only once it is seen to boot.** espflash's reset over the USB
 //! Serial/JTAG control lines does not always take, and the old image then runs on from RAM until a
@@ -34,6 +39,7 @@
 
 use std::fmt;
 use std::io::Write as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,8 +54,8 @@ use wartui_proto::mac::Mac;
 
 use super::boot::seen_booting;
 use super::{
-    NODE, RELEASE_TAG, Ran, Skip, Source, blank_otadata_args, check_image, checksum_args, espflash,
-    espflash_present, judge_node_flash, judge_probe, mac_arg, name, node_flash_args,
+    NODE, OTADATA, RELEASE_TAG, Ran, Skip, Source, blank_otadata_args, check_image, checksum_args,
+    espflash, espflash_present, judge_node_flash, judge_probe, mac_arg, name, node_flash_args,
     node_probe_args, obtain, otadata_blank, parse_md5, read, reset_args, source,
 };
 
@@ -86,7 +92,7 @@ pub fn run(args: Args) -> Result<()> {
 
     // Everything a flash reads exists before the first probe resets a board, so a failure here
     // costs no probe report. Every board's blank write reads the one file, which lives until
-    // `run` returns, and every board's checksum is compared with the image's one MD5.
+    // `run` returns, and every board's checksums are compared with the image's MD5s.
     let flash = if args.dry_run {
         // A file named on the command line costs nothing to read, and a wrong one is worth
         // hearing about before the real run.
@@ -154,19 +160,46 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// The merged image a run writes, with what its range on flash reads back as once written.
+/// The merged image a run writes, with what its checked ranges on flash read back as once written.
 struct NodeImage {
     path: PathBuf,
-    len: usize,
-    md5: [u8; 16],
+    checked: [CheckedRange; 2],
 }
 
 impl NodeImage {
     fn new(path: PathBuf) -> Result<Self> {
-        let bytes = read(&path)?;
-        let md5 = Md5::digest(&bytes).into();
-        Ok(Self { path, len: bytes.len(), md5 })
+        let checked = checked(&read(&path)?).with_context(|| path.display().to_string())?;
+        Ok(Self { path, checked })
     }
+}
+
+/// A range of the image whose MD5 on the chip is checked, with the image's MD5 of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckedRange {
+    range: Range<usize>,
+    md5: [u8; 16],
+}
+
+/// The ranges of an image `len` bytes long that are checked: all of it but `otadata`. A merged
+/// node image reaches past `otadata`, since its app starts at `0x10000`.
+fn checked_ranges(len: usize) -> Result<[Range<usize>; 2]> {
+    ensure!(
+        len > OTADATA.end,
+        "the image is {len} bytes, which ends before {:#x}, where otadata ends",
+        OTADATA.end
+    );
+    Ok([0..OTADATA.start, OTADATA.end..len])
+}
+
+/// `image`'s checked ranges, each with its MD5.
+fn checked(image: &[u8]) -> Result<[CheckedRange; 2]> {
+    Ok(checked_ranges(image.len())?
+        .map(|range| CheckedRange { md5: Md5::digest(&image[range.clone()]).into(), range }))
+}
+
+/// A range as espflash names addresses, such as `0xf000..0xf0000`.
+fn hex_range(range: &Range<usize>) -> String {
+    format!("{:#x}..{:#x}", range.start, range.end)
 }
 
 /// A temporary file of erased bytes the size of `otadata`, for `flash_node` to write over it.
@@ -190,8 +223,11 @@ fn flash_node(candidate: &PortCandidate, image: &NodeImage, blank: &Path) -> Out
     let address = candidate.mac().expect("select probes only boards with an address");
     let port = candidate.path.as_str();
     let written = espflash(&node_flash_args(port, &image.path));
-    let checked = espflash(&checksum_args(port, image.len));
-    if let Err(failed) = judge_write(written, checked, &image.md5) {
+    let verified = image.checked.iter().try_for_each(|expected| {
+        let args = checksum_args(port, expected.range.start, expected.range.len());
+        judge_range(expected, espflash(&args))
+    });
+    if let Err(failed) = judge_write(written, verified) {
         return failed;
     }
     let blanked = espflash(&blank_otadata_args(port, NODE.chip, blank));
@@ -205,18 +241,24 @@ fn flash_node(candidate: &PortCandidate, image: &NodeImage, blank: &Path) -> Out
     if seen_booting(address, BOOT_WAIT) { Outcome::Flashed } else { Outcome::NotRebooted(reset) }
 }
 
-/// Whether the image is on the node's flash, by `checked`, the chip's MD5 of the image's range,
-/// whatever `written`, the image's `write-bin`, exited with. A write that failed is reported by
-/// its own output, which says why.
-fn judge_write(written: Ran, checked: Ran, image_md5: &[u8; 16]) -> Result<(), Outcome> {
+/// Whether `checked`, the chip's MD5 of `expected`'s range, is the image's.
+fn judge_range(expected: &CheckedRange, checked: Ran) -> Result<(), Mismatch> {
     let found = checked.ok.then(|| parse_md5(&checked.stdout)).flatten();
-    if found.as_ref() == Some(image_md5) {
+    if found == Some(expected.md5) {
         return Ok(());
     }
+    Err(Mismatch { range: expected.range.clone(), checked, found })
+}
+
+/// Whether the image is on the node's flash, by `verified`, every checked range's verdict,
+/// whatever `written`, the image's `write-bin`, exited with. A write that failed is reported by
+/// its own output, which says why.
+fn judge_write(written: Ran, verified: Result<(), Mismatch>) -> Result<(), Outcome> {
+    let Err(mismatch) = verified else { return Ok(()) };
     if !written.ok {
         return Err(Outcome::Failed(written));
     }
-    Err(Outcome::Unverified { checked, found })
+    Err(Outcome::Unverified(mismatch))
 }
 
 /// What to do with one attached board.
@@ -256,12 +298,15 @@ enum Outcome {
     /// Not seen to boot, with the backup `espflash reset`'s run.
     NotRebooted(Ran),
     Failed(Ran),
-    /// Written without an error, but the chip's MD5 of the image's range, as `checksum-md5` read
-    /// it, is not the image's or could not be had.
-    Unverified {
-        checked: Ran,
-        found: Option<[u8; 16]>,
-    },
+    /// Written without an error, but the chip's MD5 of a checked range is not the image's.
+    Unverified(Mismatch),
+}
+
+/// A checked range whose MD5, as `checksum-md5` read it, is not the image's or could not be had.
+struct Mismatch {
+    range: Range<usize>,
+    checked: Ran,
+    found: Option<[u8; 16]>,
 }
 
 impl Outcome {
@@ -270,7 +315,7 @@ impl Outcome {
         match self {
             Self::Failed(ran) => Some(ran),
             Self::NotRebooted(ran) if !ran.ok => Some(ran),
-            Self::Unverified { checked, .. } => Some(checked),
+            Self::Unverified(mismatch) => Some(&mismatch.checked),
             _ => None,
         }
     }
@@ -292,15 +337,26 @@ impl fmt::Display for Outcome {
                 ran.last_line()
             ),
             Self::Failed(ran) => write!(f, "failed: {}", ran.last_line()),
-            Self::Unverified { checked, .. } if !checked.ok => {
-                write!(f, "failed: espflash checksum-md5 failed: {}", checked.last_line())
+            Self::Unverified(Mismatch { range, checked, .. }) if !checked.ok => write!(
+                f,
+                "failed: espflash checksum-md5 of {} failed: {}",
+                hex_range(range),
+                checked.last_line()
+            ),
+            Self::Unverified(Mismatch { range, found: None, .. }) => {
+                write!(
+                    f,
+                    "failed: espflash checksum-md5 of {} said nothing readable",
+                    hex_range(range)
+                )
             }
-            Self::Unverified { found: None, .. } => {
-                f.write_str("failed: espflash checksum-md5 said nothing readable")
-            }
-            Self::Unverified { found: Some(found), .. } => {
+            Self::Unverified(Mismatch { range, found: Some(found), .. }) => {
                 let hex: String = found.iter().map(|byte| format!("{byte:02x}")).collect();
-                write!(f, "failed: the flash reads back as MD5 {hex}, which is not the image's")
+                write!(
+                    f,
+                    "failed: the flash at {} reads back as MD5 {hex}, which is not the image's",
+                    hex_range(range)
+                )
             }
         }
     }
@@ -431,6 +487,11 @@ mod tests {
 
     const IMAGE_MD5: [u8; 16] = [0xb7; 16];
 
+    /// The range after `otadata` in a 960 KiB image, with `IMAGE_MD5` as the image's MD5 of it.
+    fn tail() -> CheckedRange {
+        CheckedRange { range: 0xf000..0xf0000, md5: IMAGE_MD5 }
+    }
+
     fn checksum(md5: &[u8; 16]) -> Ran {
         let hex: String = md5.iter().map(|byte| format!("{byte:02x}")).collect();
         ran(true, &format!("Chip type:         esp32c5 (revision v1.0)\n0x{hex}\n"))
@@ -439,28 +500,35 @@ mod tests {
     #[test]
     fn flash_counts_image_written_when_write_fails_and_md5_matches() {
         let refused = ran(false, "Error while running FlashEnd command\n");
-        assert!(judge_write(refused, checksum(&IMAGE_MD5), &IMAGE_MD5).is_ok());
-        assert!(judge_write(ran(true, ""), checksum(&IMAGE_MD5), &IMAGE_MD5).is_ok());
+        let verified = judge_range(&tail(), checksum(&IMAGE_MD5));
+        assert!(verified.is_ok());
+        assert!(judge_write(refused, verified).is_ok());
+        assert!(judge_write(ran(true, ""), judge_range(&tail(), checksum(&IMAGE_MD5))).is_ok());
     }
 
     #[test]
     fn flash_fails_node_with_write_output_when_write_fails_and_md5_differs() {
         let refused = ran(false, "Timeout while running FlashData command\n");
-        let judged = judge_write(refused.clone(), checksum(&[0; 16]), &IMAGE_MD5).unwrap_err();
+        let verified = judge_range(&tail(), checksum(&[0; 16]));
+        let judged = judge_write(refused.clone(), verified).unwrap_err();
         assert_eq!(judged.to_string(), "failed: Timeout while running FlashData command");
         assert_eq!(judged.failed_run(), Some(&refused));
-        let judged = judge_write(refused.clone(), ran(false, "x timed out\n"), &IMAGE_MD5);
-        assert_eq!(judged.unwrap_err().failed_run(), Some(&refused));
+        let verified = judge_range(&tail(), ran(false, "x timed out\n"));
+        assert_eq!(
+            judge_write(refused.clone(), verified).unwrap_err().failed_run(),
+            Some(&refused)
+        );
     }
 
     #[test]
     fn flash_fails_node_on_checksum_when_write_succeeds_and_md5_differs() {
         let read_back = checksum(&[0; 16]);
-        let judged = judge_write(ran(true, ""), read_back.clone(), &IMAGE_MD5).unwrap_err();
+        let verified = judge_range(&tail(), read_back.clone());
+        let judged = judge_write(ran(true, ""), verified).unwrap_err();
         assert_eq!(
             judged.to_string(),
-            "failed: the flash reads back as MD5 00000000000000000000000000000000, which is not \
-             the image's"
+            "failed: the flash at 0xf000..0xf0000 reads back as MD5 \
+             00000000000000000000000000000000, which is not the image's"
         );
         // The README promises the full output beneath every `failed:` line.
         assert_eq!(judged.failed_run(), Some(&read_back));
@@ -469,27 +537,78 @@ mod tests {
     #[test]
     fn flash_fails_node_on_checksum_when_write_succeeds_and_checksum_fails_or_is_unreadable() {
         let failed = ran(false, "x timed out\n");
-        let judged = judge_write(ran(true, ""), failed.clone(), &IMAGE_MD5).unwrap_err();
-        assert_eq!(judged.to_string(), "failed: espflash checksum-md5 failed: x timed out");
+        let verified = judge_range(&tail(), failed.clone());
+        let judged = judge_write(ran(true, ""), verified).unwrap_err();
+        assert_eq!(
+            judged.to_string(),
+            "failed: espflash checksum-md5 of 0xf000..0xf0000 failed: x timed out"
+        );
         assert_eq!(judged.failed_run(), Some(&failed));
         let unreadable = ran(true, "Chip type:         esp32c5\n");
-        let judged = judge_write(ran(true, ""), unreadable.clone(), &IMAGE_MD5).unwrap_err();
-        assert_eq!(judged.to_string(), "failed: espflash checksum-md5 said nothing readable");
+        let verified = judge_range(&tail(), unreadable.clone());
+        let judged = judge_write(ran(true, ""), verified).unwrap_err();
+        assert_eq!(
+            judged.to_string(),
+            "failed: espflash checksum-md5 of 0xf000..0xf0000 said nothing readable"
+        );
         assert_eq!(judged.failed_run(), Some(&unreadable));
     }
 
     #[test]
-    fn flash_hashes_whole_image_when_reading_it() {
+    fn flash_checks_all_but_otadata_when_given_image_length() {
+        assert_eq!(checked_ranges(0xf0000).unwrap(), [0..0xd000, 0xf000..0xf0000]);
+        assert_eq!(checked_ranges(0xf001).unwrap(), [0..0xd000, 0xf000..0xf001]);
+    }
+
+    #[test]
+    fn flash_refuses_image_when_it_ends_at_or_before_otadata_end() {
+        assert!(checked_ranges(0xf000).is_err());
+        assert!(checked_ranges(0xd000).is_err());
+        assert!(checked_ranges(0).is_err());
+    }
+
+    /// An image of 0x10100 bytes, none of them alike to their neighbors.
+    fn image() -> Vec<u8> {
+        (0..0x10100_usize).map(|at| (at % 251) as u8).collect()
+    }
+
+    #[test]
+    fn flash_hashes_ranges_alike_when_images_differ_only_in_otadata() {
+        let mut other = image();
+        other[OTADATA.start] ^= 0xFF;
+        other[OTADATA.end - 1] ^= 0xFF;
+        assert_eq!(checked(&image()).unwrap(), checked(&other).unwrap());
+    }
+
+    #[test]
+    fn flash_hashes_ranges_apart_when_images_differ_outside_otadata() {
+        for at in [OTADATA.start - 1, OTADATA.end, image().len() - 1] {
+            let mut other = image();
+            other[at] ^= 0xFF;
+            assert_ne!(checked(&image()).unwrap(), checked(&other).unwrap(), "at {at:#x}");
+        }
+    }
+
+    #[test]
+    fn flash_hashes_image_ranges_when_reading_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.bin");
-        std::fs::write(&path, b"abc").unwrap();
+        let bytes = image();
+        std::fs::write(&path, &bytes).unwrap();
         let image = NodeImage::new(path).unwrap();
-        // RFC 1321's test vector for "abc".
-        let md5 = [
-            0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1,
-            0x7f, 0x72,
-        ];
-        assert_eq!((image.len, image.md5), (3, md5));
+        let [head, tail] = &image.checked;
+        assert_eq!(head.range, 0..0xd000);
+        assert_eq!(head.md5, <[u8; 16]>::from(Md5::digest(&bytes[..0xd000])));
+        assert_eq!(tail.range, 0xf000..0x10100);
+        assert_eq!(tail.md5, <[u8; 16]>::from(Md5::digest(&bytes[0xf000..])));
+    }
+
+    #[test]
+    fn flash_refuses_image_when_reading_one_that_ends_before_otadata_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.bin");
+        std::fs::write(&path, vec![0; 0xf000]).unwrap();
+        assert!(NodeImage::new(path).is_err());
     }
 
     #[test]

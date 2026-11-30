@@ -37,6 +37,7 @@ mod p4;
 mod setup;
 
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -254,13 +255,12 @@ fn judge_node_flash(info: &BoardInfo) -> Result<(), Skip> {
     }
 }
 
-/// Where the node's `otadata` partition sits, as espflash takes it, and its size in bytes
-/// (`firmware/node/partitions.csv`).
-const OTADATA: (&str, usize) = ("0xd000", 0x2000);
+/// Where the node's `otadata` partition sits on flash (`firmware/node/partitions.csv`).
+const OTADATA: Range<usize> = 0xd000..0xf000;
 
 /// What a blank `otadata` holds: every byte erased.
 fn otadata_blank() -> Vec<u8> {
-    vec![0xFF; OTADATA.1]
+    vec![0xFF; OTADATA.len()]
 }
 
 /// Blank a node's `otadata` with `blank`, so the bootloader boots `ota_0`, where the image just
@@ -269,9 +269,9 @@ fn blank_otadata_args<'a>(port: &'a str, chip: Chip, blank: &'a Path) -> Vec<Str
     let blank = blank.to_string_lossy().into_owned();
     ["write-bin", "--port", port, "--chip", chip.name()]
         .into_iter()
-        .chain(["--non-interactive", "--skip-update-check", "--no-stub", OTADATA.0])
+        .chain(["--non-interactive", "--skip-update-check", "--no-stub"])
         .map(str::to_owned)
-        .chain([blank])
+        .chain([format!("{:#x}", OTADATA.start), blank])
         .collect()
 }
 
@@ -541,13 +541,12 @@ fn node_flash_args<'a>(port: &'a str, image: &'a Path) -> Vec<String> {
         .collect()
 }
 
-/// Read back the MD5 of a node's first `len` bytes of flash, where its merged image went, without
-/// the flasher stub.
-fn checksum_args(port: &str, len: usize) -> Vec<String> {
-    ["checksum-md5", "--port", port, "--non-interactive", "--skip-update-check", "--no-stub", "0x0"]
+/// Read back the MD5 of `len` bytes of a node's flash from `offset`, without the flasher stub.
+fn checksum_args(port: &str, offset: usize, len: usize) -> Vec<String> {
+    ["checksum-md5", "--port", port, "--non-interactive", "--skip-update-check", "--no-stub"]
         .into_iter()
         .map(str::to_owned)
-        .chain([len.to_string()])
+        .chain([format!("{offset:#x}"), len.to_string()])
         .collect()
 }
 
@@ -762,7 +761,8 @@ mod tests {
         let table = std::fs::read_to_string(dir.join("partitions.csv")).unwrap();
         let row = table.lines().find(|line| line.starts_with("otadata")).unwrap();
         let cells: Vec<&str> = row.split(',').map(str::trim).collect();
-        assert_eq!((cells[3], cells[4]), (OTADATA.0, format!("{:#x}", OTADATA.1).as_str()));
+        let otadata = (format!("{:#x}", OTADATA.start), format!("{:#x}", OTADATA.len()));
+        assert_eq!((cells[3], cells[4]), (otadata.0.as_str(), otadata.1.as_str()));
         let args = blank_otadata_args("/dev/ttyACM1", Chip::Esp32c5, Path::new("blank.bin"));
         assert_eq!(&args[..5], ["write-bin", "--port", "/dev/ttyACM1", "--chip", "esp32c5"]);
         assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
@@ -792,12 +792,14 @@ mod tests {
     }
 
     #[test]
-    fn flash_args_checksum_whole_image_without_stub_when_node_is_flashed() {
-        let args = checksum_args("/dev/ttyACM1", 983_040);
+    fn flash_args_checksum_range_without_stub_when_node_is_flashed() {
+        let args = checksum_args("/dev/ttyACM1", 0, 0xd000);
         assert_eq!(&args[..3], ["checksum-md5", "--port", "/dev/ttyACM1"]);
         assert!(args.iter().any(|arg| arg == "--no-stub"), "{args:?}");
         assert!(args.iter().any(|arg| arg == "--non-interactive"), "{args:?}");
-        assert_eq!(&args[args.len() - 2..], ["0x0", "983040"]);
+        assert_eq!(&args[args.len() - 2..], ["0x0", "53248"]);
+        let args = checksum_args("/dev/ttyACM1", 0xf000, 983_040);
+        assert_eq!(&args[args.len() - 2..], ["0xf000", "983040"]);
     }
 
     /// `espflash checksum-md5 --no-stub` 4.7 against a C5: its log and the board's details, then

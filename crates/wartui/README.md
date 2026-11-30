@@ -523,10 +523,11 @@ A board is flashed only when all five hold; otherwise it is skipped and listed w
 5. `espflash board-info` reads at least 4 MB of flash, which the node's two app slots need.
 
 The image is merged (bootloader, `firmware/node/partitions.csv`, app) and written at `0x0` with
-`espflash write-bin`. Then `espflash checksum-md5` reads the chip's MD5 of the image's range, and
-that, not the write's exit status, decides whether the board was written: some C5 ROM loaders
-refuse espflash's closing `FlashEnd` after a long write, although every byte landed, and espflash
-then exits with an error. On a match, a second `write-bin` overwrites `otadata` (`0xd000`, `0x2000`) with
+`espflash write-bin`. Then `espflash checksum-md5` reads the chip's MD5 of the image's range, less
+`otadata`, which the board's bootloader may already have written to. That, not the write's exit
+status, decides whether the board was written: some C5 ROM loaders refuse espflash's closing
+`FlashEnd` after a long write, although every byte landed, and espflash then exits with an error.
+On a match, a second `write-bin` overwrites `otadata` (`0xd000`, `0x2000`) with
 erased bytes, so the board boots the app just written whatever slot an earlier over-the-air update
 left selected. No espflash call loads the flasher stub, because some C5 boards hang on it until
 unplugged, so the write is slower than with it. The image comes from the first source that
@@ -551,9 +552,9 @@ the old image runs on until a power cycle. Each board prints a line by its last 
 | `failed: …`                                                             | espflash's last line, full output beneath       |
 | `skipped: …`                                                            | Not touched, with the reason                    |
 
-A `failed:` line after a write that espflash reported as done names the checksum instead: the MD5
-it read back, or why it read none. A failure or a board not seen to reboot fails the run; skips do
-not. `--dry-run` still resets each candidate once, since `board-info` does.
+A `failed:` line after a write that espflash reported as done names the checksum instead: the range
+checked, and the MD5 it read back or why it read none. A failure or a board not seen to reboot
+fails the run; skips do not. `--dry-run` still resets each candidate once, since `board-info` does.
 
 **Plug the boards straight into the host to flash them.** Some USB hubs pass the probe but fail
 the write, with `failed: … Timeout while running FlashData command` even one board at a time. A
