@@ -1098,5 +1098,6 @@ This list replaces the dated ones above.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
 - A node deaf after its reboot: the CS interrupt [switched off before its handler is
-  installed](#a-node-deaf-after-its-reboot). The cause is inferred, and the fix is not written.
+  installed](#a-node-deaf-after-its-reboot). The cause is inferred, and the fix is not written
+  ([#417](https://github.com/wowy/wartui/issues/417)).
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.
