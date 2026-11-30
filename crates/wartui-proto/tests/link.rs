@@ -117,6 +117,10 @@ fn encoded_status(status: UpdateStatus) -> UpdateStatusBytes {
 /// and patch of their own, so a minor bump leaves their bytes in `link_messages.txt` alone.
 const SAMPLE_VERSION: Version = Version::new(BRIDGE_VERSION.major, 0, 0);
 
+/// The node firmware the sample heartbeat names: fixed, since the link carries a node's body
+/// unread, so a node bump leaves its bytes in `link_messages.txt` alone.
+const SAMPLE_NODE_VERSION: Version = Version::new(0, 7, 0);
+
 fn sample_ready(core: ReadyCore, rest: ReadyRest) -> Ready {
     Ready { core, rest: Some(rest) }
 }
@@ -151,7 +155,10 @@ fn sample_events() -> Vec<BridgeToHost, 32> {
     }));
     let body = FromNodeBody::from_slice(writer.as_bytes()).expect("a batch fits the node ceiling");
     let heartbeat = Heartbeat {
-        capabilities: Capabilities::here(Board::Esp32c5),
+        capabilities: Capabilities {
+            version: SAMPLE_NODE_VERSION,
+            ..Capabilities::here(Board::Esp32c5)
+        },
         mac: [2, 0, 0, 0, 0, 1],
         counter: 42,
         epoch: 0,
