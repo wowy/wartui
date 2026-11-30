@@ -904,8 +904,8 @@ count starts at that node's boot, so the first boot includes time before the rou
 
 A new 14-node carrier, Rev D, checked bare before its antennas went on. Its P4 is `9D:6C` on bridge
 1.0.0, with fourteen XIAO C5s on node 0.7.0, at 8 MHz (e9a2bdc). There is no SD card, a GPS
-receiver is on I2C0, and the fan is at 20 %. Every number below is what `wartui status` and
-`wartui sniff --verbose` reported. No scope was used.
+receiver is on I2C0, and the fan is at 20 %. Every number below is what wartui reported:
+`status`, `sniff --verbose`, `power-cycle`, `ota` and `fan`. No scope was used.
 
 **Detection.** `wartui status` named the board `carrier-14`, 14 node slots, N1 to N14. Every
 socket heartbeated, N7 and N14 included, so both seventh CS lines (GPIO25 and GPIO24) work.
@@ -922,7 +922,8 @@ socket heartbeated, N7 and N14 included, so both seventh CS lines (GPIO25 and GP
 | Retries per cycle | 5–8 |
 
 Each cycle also latched its bus's IRQ as stuck once or twice: bus A went from 0 to 12 and bus B
-from 4 to 16. Each latch cleared, since the count stopped rising once a bus's cycles were done.
+from 4 to 16. Each latch cleared: through the other bus's cycles, a bus's stuck count held and its
+`irq_n`, the records served by IRQ, kept rising at about 35 every 5 s.
 That is the boot-time latch [the carrier-10 found](#a-stuck-irq-latch-that-could-not-clear-fixed-in-03eefed).
 
 **Boots.**
@@ -945,7 +946,7 @@ Bluetooth mode, `ble` sightings came only from N14, and `wifi` only from the oth
 
 | | Idle | Wi-Fi, 10 min | Wi-Fi and Bluetooth, 5 min |
 | --- | --- | --- | --- |
-| Heartbeats per node | 1 a second | 120 | 60 |
+| Heartbeats per node | 1 a second | 120 of 120, 1 every 5 s | 60 of 60, 1 every 5 s |
 | Node rail, lowest to highest | 3.16–3.36 V | 3.15–3.35 V | 3.15–3.35 V |
 | Any node's rail drop under load | | 0.01 V | 0.01 V |
 | Die temperature, hottest node | 46 °C | 51 °C | 52 °C |
@@ -974,7 +975,6 @@ That fits the [gaps during an update at 8 MHz](#8-mhz-on-the-full-carrier-10-202
 
 This list replaces the dated ones above.
 
-- A ten-node capture with the real antennas, for coverage.
 - Two fixes that need conditions this bench can't easily create: retrying each expander
   transaction at boot, which needs an I2C glitch, and exempting only the node in a cycle now
   from the supply-loss count, which needs the supply to drop within about 1 s of a queued cycle.
@@ -984,3 +984,7 @@ This list replaces the dated ones above.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
+- The clock margin with seven nodes on a bus. The carrier-14 ran only at 8 MHz, and the sweep's
+  clean 26.67 MHz is the carrier-10's.
+- Whether N12's 1 CRC error and 2,148 seq gaps, counted on the carrier-14 before its cold boot,
+  follow the slot or the node, which needs nodes swapped.
