@@ -971,6 +971,119 @@ That fits the [gaps during an update at 8 MHz](#8-mhz-on-the-full-carrier-10-202
 | --- | --- | --- | --- | --- |
 | Speed | 0 rpm | 630–660 rpm | 1,920 rpm | 3,870 rpm |
 
+## Clock sweep on the carrier-14, 2026-11-30
+
+The carrier-10's [sweep](#clock-sweep-on-the-carrier-10-2026-11-08), repeated on the Rev D
+carrier-14 from 4 MHz up, with seven nodes on each bus. The board was still bare, with no antennas.
+Its P4 is `9D:6C`, and all fourteen nodes ran 0.7.0. **Thirteen nodes counted no error at either
+end up to 26.67 MHz. One node, `6A:E0`, counted errors from 20 MHz, and the P4 could not read it at
+26.67 MHz. Swapping it into another slot moved the failure with it, so the node is weak and the
+slot is fine. At 40 MHz most slots failed.** `BUS_HZ` stays at 8 MHz.
+
+The method was the carrier-10's, with four differences:
+
+- **Every transfer was full.** The P4 and node images from c20ee36 had `BUS_HZ` changed, the
+  transfer time logged, and `seal` changed to fill each transfer's unused bytes with pseudo-random
+  ones rather than zeros. None of it was committed. The CRC covers those bytes, so each transfer
+  carried about 1 KB of checked high-entropy data each way. The carrier-10's idle transfers were
+  mostly zeros, so its rows are not a like-for-like comparison.
+- **Each node counted its own end in every soak.** Heartbeats carry the node's bus counters. USB
+  consoles on N1, N7, N8 and N14, and later on N12, added transfer counts and covered updates.
+- **The soaks carried few sightings,** 16–73 per 5 minutes, since the board had no antennas.
+- Updates sent the same harness image, `wartui ota --force --yes`, to all fourteen.
+
+| Clock | Shortest transfer | Transfers, 5 min soak | Errors at the P4 | Errors at the nodes | IRQ to transfer, mean, bus A / B | Rate per node | Fourteen-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 MHz | 2,109 µs | 21,755 | none | none | 14.3 / 13.1 ms | 26–34 KB/s | 48 s |
+| 5 MHz | 1,692 µs | 21,386 | none | none | 9.0 / 11.8 ms | 25–40 KB/s | N3 not back ([below](#a-node-deaf-after-its-reboot)); 56 s on the rerun |
+| 6.67 MHz | 1,274 µs | 21,414 | none | none | 7.2 / 9.2 ms | 25–44 KB/s | 49 s |
+| 8 MHz | 1,065 µs | 22,153 | none | none | 7.6 / 9.0 ms | 23–49 KB/s | 55 s |
+| 10 MHz | 856 µs | 22,585 | none | none | 7.0 / 8.1 ms | 19–56 KB/s | 62 s |
+| 20 MHz, first soak | 438 µs | 23,913 | N12, 1 CRC | none | 5.9 / 6.0 ms | | |
+| 20 MHz, second soak | 438 µs | 23,846 | none | none | 5.8 / 5.8 ms | 29–62 KB/s | 46 s |
+| 26.67 MHz | 335 µs | 21,577 | N12 never present | none, at the thirteen | 4.7 / 0.7 ms | 9–64 KB/s | N12 absent, N14 not back |
+| 40 MHz | 230 µs | 8,779 | eight slots never present, five counting CRC errors | `6A:E0` | 0.8 / 1.1 ms | not run | not run |
+
+- **The clocks are what they claim.** Each shortest transfer is 8,352 bits at that clock, plus
+  about 21 µs.
+- **Errors** are the carrier-10's: `magic`, `crc`, `ver`, `len`, `gap` or `retry` rising through a
+  soak, or a `gone` line. At the nodes, they are `bad_crc`, `bad_magic`, `bad_len`, `out_of_order`
+  or `undelivered` rising. Every soak below 26.67 MHz delivered all 60 heartbeats of every node.
+- **The thirteen carry data both ways at 26.67 MHz.** Two 5-minute soaks at that clock, before and
+  after the swap below, ran about 3,200 clean transfers per node. That is 2.7 × 10⁷ bits each
+  way, which bounds each of the thirteen nodes' bit error rate at ~1 × 10⁻⁷ in each direction (95%,
+  inferred from the count).
+- **The rates are not the carrier-10's.** Consoles were attached, and the carrier-10 found that
+  consoles widen the spread. Two nodes set the 10 MHz update's time, at 19 and 22 KB/s, as two
+  did on the carrier-10 at 10 MHz.
+- **The harness lengthened the node's handler** to 306–372 µs, from about 220 µs on 0.7.0, by
+  copying the filler. That stays within the P4's 1 ms gap before it clocks the same slot again.
+
+### The weak node
+
+Node `6A:E0` sat in N12, on bus B. It counted the 20 MHz soak's CRC error and three more at that
+clock: one as the second soak's scan stopped, one early in its update, and one while the P4 was
+being flashed. None fell at a reboot. At 26.67 MHz the P4 never read it. Its console showed every
+transfer from the P4 arriving with good magic and CRC, so only the node-to-P4 direction failed.
+
+The nodes in N5 and N12 were then swapped, with the carrier powered down:
+
+| Soak | `6A:E0`, now in N5 | `58:18`, now in N12 |
+| --- | --- | --- |
+| 26.67 MHz, 5 min | 1,009 CRC errors at the P4. Mostly absent. Its console counted 13 bad magic and 1,367 `early` | clean |
+| 20 MHz, 10 min | clean, 3,346 transfers at its console | clean, 3,348 transfers |
+
+- **The failure followed the node,** to N5 and bus A. Slot N12 was clean with another node in it.
+  The 20 MHz errors are rare: four in about 20 minutes before the swap, and none in the 10 minutes after.
+- **The same node was in N12 on 2026-11-29,** when it counted 1 CRC error and 2,148 seq gaps at
+  8 MHz. That fits a weak node too (inferred, not tested at 8 MHz).
+- **A node the P4 cannot read holds its bus's IRQ.** It still queues records and asserts IRQ, and
+  no pass brings them. The bus latched `stuck` about once a second: bus B at 26.67 MHz with
+  `6A:E0` in N12, and bus A after the swap. IRQ service on that bus fell to between a third
+  and a half, and records came by polling. Every heartbeat of the other nodes still arrived, but the 26.67 MHz
+  update ran bus B's nodes at 9 KB/s.
+
+### 40 MHz
+
+N1–N4, N8, N9, N12 and N13 were never present. N6, N10 and N14 counted 32–748 CRC errors, N5 and
+N7 one each, and
+both buses latched `stuck` about once a second. The consoles on N1 and N8 counted every transfer
+from the P4 good, so on most slots the node-to-P4 direction fails first. `6A:E0` failed both ways.
+On the carrier-10 only N1 and N2 failed at 40 MHz.
+
+### CRC errors in updates
+
+The P4 counted CRC errors in six of the nine updates that sent an image, at most 3 per update.
+All but one fell in the 5-second report in which that node rebooted, when its `magic` jumps and
+its records drop to a heartbeat's rate. The exception was `6A:E0` at 20 MHz, above. `6A:E0` took
+part in five of the six. No console counted a CRC error in any update. That fits the open question
+of whether a node resetting mid-transfer explains them.
+
+The consoles did count `inbox full` with as many `out of order` during some updates, 4–54 per
+node: flights dropped and sent again, which the carrier-10's consoles never showed. Every node
+still confirmed.
+
+### A node deaf after its reboot
+
+Twice a node rebooted into its new image and was never seen again: N3 at 5 MHz and N14 at 26.67 MHz,
+in about 125 reboots. `wartui ota` reported `no heartbeat from the new image within 60 s`. N14's
+console showed the node running, with its bus counting 0 transfers and 0 `early` for minutes.
+N3 came back after `wartui power-cycle`. N14's USB cable kept it powered through a slot cycle, so
+it needed a reset over USB. Each then booted on its trial image, and the next `ota` confirmed it.
+
+The node's `bus::start` calls `cs.listen` and arms the first transfer before
+`io.set_interrupt_handler(on_cs)`. Until that handler is installed, esp-hal's default GPIO handler
+treats any pin interrupt as single-shot and disables it (`esp-hal` 1.2.2, `gpio/interrupt.rs`). A
+CS edge in that window switches CS's interrupt off for good, and the node never re-arms. The P4
+keeps clocking a rebooting node until it marks it gone, so such an edge can arrive. This is
+inferred from the code and the console: no probe watched the window. It is not tied to the clock.
+
+### Restore
+
+`main`'s P4 image and 0.7.0 went back on: the update took 52 s at 25–51 KB/s, and N6 counted one
+CRC error as it rebooted. A 5-minute soak at 8 MHz then counted no error at either end, over 22,359 transfers. The swapped nodes stayed
+where they were: `6A:E0` in N5 and `58:18` in N12.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -979,12 +1092,11 @@ This list replaces the dated ones above.
   transaction at boot, which needs an I2C glitch, and exempting only the node in a cycle now
   from the supply-loss count, which needs the supply to drop within about 1 s of a queued cycle.
 - Whether the 40 MHz errors on N1 and N2 follow the slot or the node, which needs nodes swapped.
-- P4-to-node errors at clocks other than 4 and 8 MHz, and in a soak, which need a node's USB console
-  attached.
+- P4-to-node errors on the carrier-10 at clocks other than 4 and 8 MHz. Heartbeats carry each
+  node's counters, so a soak there answers it.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
-- The clock margin with seven nodes on a bus. The carrier-14 ran only at 8 MHz, and the sweep's
-  clean 26.67 MHz is the carrier-10's.
-- Whether N12's 1 CRC error and 2,148 seq gaps, counted on the carrier-14 before its cold boot,
-  follow the slot or the node, which needs nodes swapped.
+- A node deaf after its reboot: the CS interrupt [switched off before its handler is
+  installed](#a-node-deaf-after-its-reboot). The cause is inferred, and the fix is not written.
+- Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.
