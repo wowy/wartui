@@ -168,8 +168,9 @@ There is no factory slot. Two app slots of 1920 KiB each leave no room for a thi
 app is about 880 KB. With `otadata` erased, the bootloader boots `ota_0`, which is where a USB flash
 puts the app. Both USB paths erase `otadata`: `wartui flash-fleet` after writing each node, and the
 cargo runner with `--erase-parts otadata`. So an earlier over-the-air update cannot leave the
-bootloader pointing at the other slot. `trial` counts an updated image's unconfirmed boots. Its
-subtype is `undefined` because espflash 4.6 rejects a numeric data subtype.
+bootloader pointing at the other slot. `trial` counts an updated image's unconfirmed boots. The
+firmware finds it by its subtype, `undefined`, because espflash 4.7 fails on a numeric data subtype
+it has no name for.
 
 The cargo runner, `wartui flash-fleet` and the release images all use this table. An update over
 the bus writes only an app slot, so a node keeps the table of its last wired flash, and every later
