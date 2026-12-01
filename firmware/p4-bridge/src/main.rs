@@ -108,7 +108,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::clock::CpuClock;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::I2c;
 use esp_hal::peripherals::{GPIO7, GPIO8, I2C0};
@@ -689,19 +689,16 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     .expect("UART0")
     .with_tx(peripherals.GPIO37)
     .with_rx(peripherals.GPIO38);
+    // `src/host.rs`, `RX_DMA_CHANNEL`, names this channel to read its stop.
     let mut uhci = Uhci::new(host_uart, peripherals.UHCI0, peripherals.DMA_CH0);
-    uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(host::RX_LEN as u16))
+    uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(host::RX_READ_MAX))
         .expect("UHCI read limit");
     // Despite its name, this config sets when a read ends: at the limit, or on an idle line.
     // `Uhci::new` clears both.
     uhci.apply_tx_config(&uhci::TxConfig::default()).expect("UHCI end of read");
     let (rx, tx) = uhci.into_async().split();
-    let host_bus = host::Bus {
-        rx,
-        tx,
-        rx_bufs: [dma_buf!(DmaRxBuf, host::RX_LEN), dma_buf!(DmaRxBuf, host::RX_LEN)],
-        tx_buf: dma_buf!(DmaTxBuf, HOST_CHUNK),
-    };
+    let host_bus =
+        host::Bus { rx, tx, rx_ring: host::rx_ring(), tx_buf: dma_buf!(DmaTxBuf, HOST_CHUNK) };
 
     let (i2c, carrier) = i2c0(peripherals.I2C0, peripherals.GPIO7, peripherals.GPIO8);
 

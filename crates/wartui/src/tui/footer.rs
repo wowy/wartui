@@ -1004,8 +1004,8 @@ mod tests {
             let mut snapshot = quiet();
             snapshot.bridge.as_mut().expect("a bridge").version = version;
             let note = note(&snapshot, |note| matches!(note, Note::BridgeMinorApart { .. }));
-            if version == BRIDGE_VERSION {
-                // 0.0 has no minor below it.
+            if version.minor == BRIDGE_VERSION.minor {
+                // Minor 0 has no minor below it.
                 assert_eq!(note, None);
                 continue;
             }

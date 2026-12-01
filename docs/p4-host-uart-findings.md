@@ -171,3 +171,26 @@ through it. Over Bluetooth the same board took seven of seven images that day.
 
 Not measured: which of the dock's hubs does it, whether the other devices on them matter, and
 whether a Linux host stalls on the same path.
+
+## Re-arming each read loses host frames
+
+Measured on 2026-11-30 with a P4 build that counted the host frames it decoded. The host pulled
+files off the microSD card with `ReadSdFile` frames over UART0, at 4 Mbaud.
+
+| Run | Frames the host sent | Frames the P4 decoded | `host_uart_errors` |
+| --- | --- | --- | --- |
+| Counting build | 4,520 | 4,518 | 0 |
+
+- Earlier pulls lost up to three short frames in a row. The host had written them back to back
+  while the P4's one core was busy, its SD card task sending data.
+- No line error was counted, so the UART's FIFO did not overflow.
+- The receive was two DMA buffers, each read ending at 4,032 bytes or on an idle line and the next armed
+  with `UhciRx::read`. Arming runs esp-hal 1.2.2's `ChannelRx::do_prepare`, which resets the
+  receive channel. Frames that arrive between one read's end and the next arm are lost.
+- Run 13 of [`c6-ble-host-findings.md`](c6-ble-host-findings.md) lost no frame on the same
+  receive. Its host sent one frame at a time and waited for each answer.
+
+The fix receives through one transfer over a ring of descriptors, never re-armed between frames
+(`firmware/p4-bridge/src/host.rs`).
+
+Bench after the fix: pending.
