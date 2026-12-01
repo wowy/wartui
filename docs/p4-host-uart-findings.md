@@ -217,4 +217,16 @@ Measured on 2026-12-01 on 9D:6C, with a diagnostic build of the one-transfer rec
 The fix keeps its own ring, which the CPU reaches only through HP L2MEM's non-cacheable alias, one
 word at a time, while the DMA keeps the cached addresses (`firmware/p4-bridge/src/host_rx.rs`).
 
-Bench after the fix: pending.
+Bench after the fix, on 2026-12-01 on 9D:6C, with the ring and `wartui sd files` built together
+and counters on both ends: 25 pulls of the whole card, 1.5 GB over 1 h 11 m.
+
+| What | Before (re-armed reads) | After (the ring) |
+| --- | --- | --- |
+| `ReadSdFile` sent, decoded, served | 4,520, 4,518, 4,518 | 101,453, 101,453, 101,453 |
+| Receive restarts | — | 0 |
+| `host_uart_errors` | 0 | 0 |
+| Pull rate | 374–378 KB/s | 376–378 KB/s |
+
+A `flash-bridge` update received by the ring finished in 28 s, building and the C6's update
+included, with no receive restart. The host logs no resent update chunks, so this run does not
+show whether host→P4 bytes still drop during the P4's own flash writes.

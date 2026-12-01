@@ -21,7 +21,8 @@
 //!
 //! **Flash work holds the executor.** Erasing and writing a sector takes tens of
 //! milliseconds, well inside the host's reply wait, and both UART links wait behind it. Host
-//! bytes that arrive meanwhile wait in the receive ring, which outlasts it (`src/host_rx.rs`).
+//! bytes that arrive meanwhile land in the receive ring, which outlasts it on paper
+//! (`src/host_rx.rs`), and the sender's wait per sector absorbs any that do not.
 //! The receiver is reset when a host lets go of the queue, so a cable pulled or a central lost
 //! mid-transfer leaves no session for the next host to trip over.
 
