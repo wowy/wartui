@@ -9,8 +9,8 @@ use wartui_proto::fleet::{Report, ScanMode};
 use wartui_proto::host_owner::{Holder, Input};
 use wartui_proto::link::{
     BRIDGE_VERSION, BridgeToHost, GpsBytes, LinkError, LogStr, LoopPhase, MAX_FRAME, PowerOutcome,
-    Reads, Ready, ReadyCore, ReadyRest, SdFormatOutcome, Trial, Undelivered, UpdateStatusBytes,
-    decode_frame, encode_frame,
+    Reads, Ready, ReadyCore, ReadyRest, SdFileOutcome, SdFormatOutcome, Trial, Undelivered,
+    UpdateStatusBytes, decode_frame, encode_frame,
 };
 use wartui_proto::plan::ChannelSet;
 use wartui_proto::reset::ResetCause;
@@ -145,6 +145,11 @@ fn sd_log_round_trips_record_when_each_kind() {
             Kind::Closed,
             record(|o| encode_closed(CloseReason::SpeedChanged, 7, o)),
             Body::Closed(CloseReason::SpeedChanged),
+        ),
+        (
+            Kind::Closed,
+            record(|o| encode_closed(CloseReason::Deleted, 7, o)),
+            Body::Closed(CloseReason::Deleted),
         ),
     ];
     for (kind, bytes, want) in &cases {
@@ -303,7 +308,7 @@ fn sd_log_reports_malformed_when_payload_is_not_its_kinds() {
         (Kind::Owner, &[3, 1, 1, 0], "a byte past the holders"),
         (Kind::Dropped, &[1, 2, 3], "three bytes"),
         (Kind::Dropped, &[1, 2, 3, 4, 5], "five bytes"),
-        (Kind::Closed, &[3], "an unknown reason"),
+        (Kind::Closed, &[4], "an unknown reason"),
         (Kind::Closed, &[0, 0], "two bytes"),
     ];
     for (kind, payload, why) in cases {
@@ -365,6 +370,11 @@ fn sd_log_logged_pins_each_variant_when_bridge_sends_it() {
             true,
         ),
         (BridgeToHost::SdFormatted { outcome: SdFormatOutcome::Done }, true),
+        // A pull must not write the log it reads; a delete is one line worth keeping.
+        (BridgeToHost::SdFiles { files: heapless::Vec::new(), end: None }, false),
+        (BridgeToHost::SdData { file: 1, offset: 0, bytes: heapless::Vec::new() }, false),
+        (BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Gone }, false),
+        (BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }, true),
     ];
     for (msg, want) in &cases {
         assert_eq!(logged(msg), *want, "{msg:?}");

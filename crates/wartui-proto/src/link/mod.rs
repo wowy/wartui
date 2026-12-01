@@ -130,6 +130,13 @@
 //! ([`HostToBridge::CacheImage`]), and a [`HostToBridge::ToNodeChunk`] asks the P4 to build each
 //! [`crate::bus::UpdateChunk`] from it ([`cache_chunk_body`]), answered like a
 //! [`HostToBridge::ToNode`].
+//!
+//! The SD log's files are listed, read and deleted over the link ([`HostToBridge::ListSdFiles`],
+//! [`HostToBridge::ReadSdFile`], [`HostToBridge::DeleteSdFile`]). Listings and reads answer as
+//! bulk, so each answer stays in order with the data before it, and a pull's 64 KiB in flight
+//! never pushes `Ready` or `Status` out of the priority ring. A file only grows while it exists,
+//! so the bytes at an offset never change: a host that misses a [`BridgeToHost::SdData`] asks
+//! again from the gap.
 
 use crate::bus::{DieTemp, MAX_SLOTS, Slot};
 use crate::fan::{FanDuty, FanStats};
@@ -458,6 +465,25 @@ pub enum HostToBridge {
         /// The bus clock to run and store.
         speed: SdSpeed,
     },
+    /// List the SD log's files, `LOG/NNNNNNNN.BIN`, answered by [`BridgeToHost::SdFiles`] pages.
+    ListSdFiles,
+    /// Read log file `file` from `offset`, answered by [`BridgeToHost::SdData`] frames covering
+    /// `offset..min(offset + len, size)` in order, or by one [`BridgeToHost::SdRead`] when it
+    /// sends nothing. `len` is at most [`SD_READ_MAX`] less `offset % 512`: one bridge transfer.
+    ReadSdFile {
+        /// The file's number.
+        file: u32,
+        /// The first byte to read.
+        offset: u32,
+        /// How many bytes to read.
+        len: u16,
+    },
+    /// Delete log file `file`, answered by [`BridgeToHost::SdDeleted`]. The open file is closed
+    /// first, and the log goes on in the next.
+    DeleteSdFile {
+        /// The file's number.
+        file: u32,
+    },
 }
 
 /// How long [`HostToBridge::OpenPairing`] opens the pairing window.
@@ -598,6 +624,82 @@ pub enum BridgeToHost {
         /// How it went.
         outcome: SdFormatOutcome,
     },
+    /// A page of the answer to [`HostToBridge::ListSdFiles`], in the order `LOG/` holds them.
+    SdFiles {
+        /// Up to [`SD_FILES_MAX`] files.
+        files: Vec<SdFile, SD_FILES_MAX>,
+        /// `None` while more pages follow; on the last, how the listing went.
+        end: Option<SdFileOutcome>,
+    },
+    /// Bytes of a log file, answering a [`HostToBridge::ReadSdFile`].
+    SdData {
+        /// The file's number.
+        file: u32,
+        /// Where in the file `bytes` start.
+        offset: u32,
+        /// Up to [`SD_DATA_MAX`] bytes.
+        #[serde(with = "bytes")]
+        bytes: SdDataBytes,
+    },
+    /// A [`HostToBridge::ReadSdFile`] that sent no [`BridgeToHost::SdData`], and why.
+    SdRead {
+        /// Echoes the request's `file`.
+        file: u32,
+        /// Echoes the request's `offset`.
+        offset: u32,
+        /// Why nothing was sent.
+        outcome: SdFileOutcome,
+    },
+    /// The answer to [`HostToBridge::DeleteSdFile`]. A priority frame.
+    SdDeleted {
+        /// Echoes the request's `file`.
+        file: u32,
+        /// How it went.
+        outcome: SdFileOutcome,
+    },
+}
+
+/// The most file bytes one [`BridgeToHost::SdData`] carries, so the frame fits [`MAX_FRAME`].
+pub const SD_DATA_MAX: usize = 1024;
+
+/// File bytes in transit to the host.
+pub type SdDataBytes = Vec<u8, SD_DATA_MAX>;
+
+/// The most one [`HostToBridge::ReadSdFile`] asks for: one transfer into the bridge's 16 KiB
+/// staging buffer, from the block holding its offset.
+pub const SD_READ_MAX: u16 = 16 * 1024;
+
+/// The most files one [`BridgeToHost::SdFiles`] page carries.
+pub const SD_FILES_MAX: usize = 64;
+
+/// A log file on the bridge's microSD card, `LOG/NNNNNNNN.BIN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct SdFile {
+    /// The number its name carries.
+    pub number: u32,
+    /// Its size, in bytes, as its directory entry records it.
+    pub size: u32,
+}
+
+/// How a request for the SD log's files went: one answer for listing, reading and deleting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub enum SdFileOutcome {
+    /// It went as asked.
+    Done,
+    /// No card answered.
+    NoCard,
+    /// The card holds no FAT32 volume the bridge reads.
+    NoVolume,
+    /// No log file has that number.
+    NoFile,
+    /// The offset is at or past the file's end.
+    PastEnd,
+    /// The file was deleted while it was read.
+    Gone,
+    /// The card is busy: formatting, giving way to an update, or with too many requests queued.
+    Busy,
+    /// The card refused a transfer, or the volume is corrupt.
+    Failed,
 }
 
 /// The Bluetooth host link, as a [`BridgeToHost::Status`] reports it. The default is no host,

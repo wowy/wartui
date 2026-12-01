@@ -278,8 +278,13 @@ fn message_line(message: &BridgeToHost, board: NodeBoard) -> String {
         // Answers `ota`'s cache upload, which `sniff` never sends.
         BridgeToHost::CacheImage(_) => "cache status ",
         BridgeToHost::Fleet(_) => "fleet ",
-        // Answers a format of the bridge's microSD card, which `sniff` never asks for.
-        BridgeToHost::SdFormatted { .. } => "sd ",
+        // Answer a format of the bridge's microSD card and requests for its log's files, which
+        // `sniff` never sends.
+        BridgeToHost::SdFormatted { .. }
+        | BridgeToHost::SdFiles { .. }
+        | BridgeToHost::SdData { .. }
+        | BridgeToHost::SdRead { .. }
+        | BridgeToHost::SdDeleted { .. } => "sd ",
         // Each says what it is: a node's record, answers to `ToNode` and `power-cycle`, which
         // `sniff` never sends.
         BridgeToHost::FromNode { .. }
@@ -481,7 +486,7 @@ mod tests {
 
     #[test]
     fn sniff_cmd_prints_label_and_shared_text_when_bridge_sends_a_message() {
-        use wartui_proto::link::{LogStr, PowerOutcome, SdFormatOutcome};
+        use wartui_proto::link::{LogStr, PowerOutcome, SdFileOutcome, SdFormatOutcome};
         let board = NodeBoard::Carrier14;
         let log = BridgeToHost::Log { message: LogStr::try_from("hello").expect("short") };
         let error = BridgeToHost::Error { message: LogStr::try_from("no").expect("short") };
@@ -495,6 +500,10 @@ mod tests {
             (BridgeToHost::Delivered { id: 4 }, "# record 4 delivered"),
             (cycled, "# N8 power-cycled"),
             (BridgeToHost::SdFormatted { outcome: SdFormatOutcome::Done }, "# sd formatted: Done"),
+            (
+                BridgeToHost::SdDeleted { file: 7, outcome: SdFileOutcome::Done },
+                "# sd deleted LOG/00000007.BIN: Done",
+            ),
         ];
         for (message, line) in lines {
             assert_eq!(message_line(&message, board), line);

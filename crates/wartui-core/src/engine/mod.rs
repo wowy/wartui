@@ -591,7 +591,7 @@ impl FleetEngine {
             // `Ready` arrives as `LinkEvent::Connected`. An update status answers
             // `flash-bridge`, and a cache status and a send's outcome `ota`, which `run` never is.
             // GPS bytes are the runtime's, which feeds them to the position chain before the
-            // engine would see them.
+            // engine would see them. The SD log's files answer `wartui sd files`, outside a run.
             BridgeToHost::Ready { .. }
             | BridgeToHost::Delivered { .. }
             | BridgeToHost::Undelivered { .. }
@@ -599,7 +599,11 @@ impl FleetEngine {
             | BridgeToHost::Error { .. }
             | BridgeToHost::Gps { .. }
             | BridgeToHost::Update(_)
-            | BridgeToHost::CacheImage(_) => {}
+            | BridgeToHost::CacheImage(_)
+            | BridgeToHost::SdFiles { .. }
+            | BridgeToHost::SdData { .. }
+            | BridgeToHost::SdRead { .. }
+            | BridgeToHost::SdDeleted { .. } => {}
         }
     }
 

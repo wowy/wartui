@@ -2,8 +2,8 @@ use serde::Serialize;
 
 use super::{
     BridgeToHost, FRAME_VERSION, GPS_FRAME, GPS_WRITE_MAX, HostToBridge, MAX_FRAME, MAX_HOST_FRAME,
-    MAX_NODE_DOWN, MAX_NODE_PAYLOAD, READY_CORE_LEN, Ready, UPDATE_STATUS_MAX, UpdateOp,
-    UpdateStatusBytes,
+    MAX_NODE_DOWN, MAX_NODE_PAYLOAD, READY_CORE_LEN, Ready, SD_DATA_MAX, SD_FILES_MAX,
+    UPDATE_STATUS_MAX, UpdateOp, UpdateStatusBytes,
 };
 use crate::radio_link::update::OP_MAX;
 
@@ -24,6 +24,9 @@ const _: () = assert!(GPS_WRITE_MAX + 32 < MAX_HOST_BODY);
 // An update op for a P4's own image, a full chunk at most, and the status answering it.
 const _: () = assert!(OP_MAX + 32 < MAX_HOST_BODY);
 const _: () = assert!(UPDATE_STATUS_MAX + 32 < MAX_BODY);
+// A log file's bytes, and a page of the listing: a number and a size per file.
+const _: () = assert!(SD_DATA_MAX + 32 < MAX_BODY);
+const _: () = assert!(SD_FILES_MAX * 2 * 5 + 32 < MAX_BODY);
 // The two replies that grew with the split bridge, at their fullest.
 const _: () = assert!(
     // variant index, four `u32`s, then 8 queues of a tag and three `u32`s, then nine `u32`s
@@ -65,10 +68,10 @@ const BRIDGE_UPDATE: u8 = 5;
 
 /// The codes this build knows host to bridge: [`HostToBridge`]'s variants. A code at or past it
 /// is a later build's message, skipped.
-pub const HOST_TO_BRIDGE_CODES: u8 = 20;
+pub const HOST_TO_BRIDGE_CODES: u8 = 23;
 
 /// The codes this build knows bridge to host: [`BridgeToHost`]'s variants.
-pub const BRIDGE_TO_HOST_CODES: u8 = 13;
+pub const BRIDGE_TO_HOST_CODES: u8 = 17;
 
 /// What a decoder reads of a bridge's frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

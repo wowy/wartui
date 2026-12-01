@@ -275,6 +275,7 @@ fn entry_text(body: &Body<'_>, board: NodeBoard) -> (String, String) {
                 CloseReason::SettingOff => "logging turned off",
                 CloseReason::Rotation => "full, the next file takes over",
                 CloseReason::SpeedChanged => "the SD speed changed, the next file takes over",
+                CloseReason::Deleted => "deleted by a host, the next file takes over",
             };
             ("closed".to_owned(), text.to_owned())
         }

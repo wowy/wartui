@@ -1,15 +1,17 @@
 //! A sparse in-memory SD card, the stream `fatfs` reads a volume on it through, and a driver that
-//! carries out an `Appender`'s steps on it the way the bridge does. Each test binary uses part of
-//! it.
+//! carries out an `Appender`'s and a `Reader`'s steps on it the way the bridge does. Each test
+//! binary uses part of it.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use wartui_proto::link::SdFile;
 use wartui_proto::sd::BLOCK;
 use wartui_proto::sd::append::{Appender, CHUNK_BLOCKS, Fault, SCAN_MAX, Step};
 use wartui_proto::sd::format::{Layout, Op};
+use wartui_proto::sd::read::{self, Missing, Reader};
 
 /// A card of `blocks`, holding only the blocks written non-zero: a 128 GB card fits in memory.
 #[derive(Clone)]
@@ -135,7 +137,8 @@ const STEP_LIMIT: usize = 2_000_000;
 /// Carries out an `Appender`'s steps on a card, the way the bridge does: one staging buffer of
 /// `CHUNK_BLOCKS`, metadata through `block()`. It checks every call's scanning against
 /// `SCAN_MAX`, records the steps of the last task and every block written, and keeps what each
-/// file was given.
+/// file was given. A `Reader`'s steps go through a staging buffer of their own, so a test can
+/// interleave the two, and what a read sends or a listing pages is kept.
 pub struct Driver {
     pub card: Card,
     staged: Vec<[u8; BLOCK]>,
@@ -147,6 +150,13 @@ pub struct Driver {
     pub max_scanned: u16,
     /// The bytes each file number was flushed, in order.
     pub contents: HashMap<u32, Vec<u8>>,
+    read_staged: Vec<[u8; BLOCK]>,
+    /// The last reader task's steps, its `Done` included.
+    pub read_steps: Vec<read::Step>,
+    /// The pages of the last listing, its last page included.
+    pub pages: Vec<Vec<SdFile>>,
+    /// What the last read sent: its file offset and bytes.
+    pub sent: Option<(u32, Vec<u8>)>,
 }
 
 impl Driver {
@@ -158,6 +168,10 @@ impl Driver {
             writes: Vec::new(),
             max_scanned: 0,
             contents: HashMap::new(),
+            read_staged: vec![[0; BLOCK]; CHUNK_BLOCKS],
+            read_steps: Vec::new(),
+            pages: Vec::new(),
+            sent: None,
         }
     }
 
@@ -166,50 +180,57 @@ impl Driver {
         self.writes.push((u64::from(lba), data));
     }
 
-    fn scanned(&mut self, app: &Appender) {
-        let scanned = app.scanned();
+    fn scanned(&mut self, scanned: u16) {
         assert!(scanned <= SCAN_MAX, "one call scanned {scanned}");
         self.max_scanned = self.max_scanned.max(scanned);
+    }
+
+    /// Carry out the appender's next step, and its result once it is `Done`.
+    pub fn step(&mut self, app: &mut Appender) -> Option<Result<(), Fault>> {
+        let step = app.next();
+        self.scanned(app.scanned());
+        self.steps.push(step);
+        match step {
+            Step::Read(lba) => {
+                let block = self.card.block(u64::from(lba));
+                app.fed(&block);
+                self.scanned(app.scanned());
+            }
+            Step::ReadRun { lba, count } => {
+                let count = usize::from(count);
+                assert!((1..=CHUNK_BLOCKS).contains(&count), "a run of {count}");
+                for (i, staged) in self.staged[..count].iter_mut().enumerate() {
+                    *staged = self.card.block(u64::from(lba) + i as u64);
+                }
+                for i in 0..count {
+                    let block = self.staged[i];
+                    app.fed(&block);
+                    self.scanned(app.scanned());
+                }
+            }
+            Step::Write(lba) => {
+                let block = *app.block();
+                self.write(lba, block);
+            }
+            Step::Data { lba, first, count } => {
+                let (first, count) = (usize::from(first), usize::from(count));
+                assert!(count >= 1 && first + count <= CHUNK_BLOCKS, "{first}+{count}");
+                for i in 0..count {
+                    let block = self.staged[first + i];
+                    self.write(lba + i as u32, block);
+                }
+            }
+            Step::Done(result) => return Some(result),
+        }
+        None
     }
 
     /// Run the task begun to its `Done`.
     pub fn run(&mut self, app: &mut Appender) -> Result<(), Fault> {
         self.steps.clear();
         for _ in 0..STEP_LIMIT {
-            let step = app.next();
-            self.scanned(app);
-            self.steps.push(step);
-            match step {
-                Step::Read(lba) => {
-                    let block = self.card.block(u64::from(lba));
-                    app.fed(&block);
-                    self.scanned(app);
-                }
-                Step::ReadRun { lba, count } => {
-                    let count = usize::from(count);
-                    assert!((1..=CHUNK_BLOCKS).contains(&count), "a run of {count}");
-                    for (i, staged) in self.staged[..count].iter_mut().enumerate() {
-                        *staged = self.card.block(u64::from(lba) + i as u64);
-                    }
-                    for i in 0..count {
-                        let block = self.staged[i];
-                        app.fed(&block);
-                        self.scanned(app);
-                    }
-                }
-                Step::Write(lba) => {
-                    let block = *app.block();
-                    self.write(lba, block);
-                }
-                Step::Data { lba, first, count } => {
-                    let (first, count) = (usize::from(first), usize::from(count));
-                    assert!(count >= 1 && first + count <= CHUNK_BLOCKS, "{first}+{count}");
-                    for i in 0..count {
-                        let block = self.staged[first + i];
-                        self.write(lba + i as u32, block);
-                    }
-                }
-                Step::Done(result) => return result,
+            if let Some(result) = self.step(app) {
+                return result;
             }
         }
         panic!("no Done after {STEP_LIMIT} steps");
@@ -220,8 +241,14 @@ impl Driver {
         self.run(app)
     }
 
-    /// Stage the tail and `bytes`, as the bridge does, and flush them.
-    pub fn flush(&mut self, app: &mut Appender, bytes: &[u8]) -> Result<(), Fault> {
+    /// Delete log file `number`.
+    pub fn delete(&mut self, app: &mut Appender, number: u32) -> Result<(), Fault> {
+        app.delete(number);
+        self.run(app)
+    }
+
+    /// Stage the tail and `bytes`, as the bridge does, and begin flushing them.
+    pub fn begin_flush(&mut self, app: &mut Appender, bytes: &[u8]) {
         assert!(bytes.len() <= app.room(), "{} bytes, room for {}", bytes.len(), app.room());
         let mut buf = vec![0u8; CHUNK_BLOCKS * BLOCK];
         let tail = app.tail().to_vec();
@@ -232,12 +259,88 @@ impl Driver {
             staged.copy_from_slice(chunk);
         }
         let last = self.staged[len.max(1).div_ceil(BLOCK) - 1];
-        let file = app.file();
+        self.steps.clear();
         app.flush(len, &last);
+    }
+
+    /// Stage the tail and `bytes`, as the bridge does, and flush them.
+    pub fn flush(&mut self, app: &mut Appender, bytes: &[u8]) -> Result<(), Fault> {
+        let file = app.file();
+        self.begin_flush(app, bytes);
         let result = self.run(app);
         if let (Ok(()), Some(file)) = (result, file) {
             self.contents.entry(file).or_default().extend_from_slice(bytes);
         }
         result
+    }
+}
+
+impl Driver {
+    /// Carry out the reader's next step, and its result once it is `Done`.
+    pub fn read_step(&mut self, reader: &mut Reader) -> Option<Result<(), Missing>> {
+        let step = reader.next();
+        self.scanned(reader.scanned());
+        self.read_steps.push(step);
+        match step {
+            read::Step::Read(lba) => {
+                let block = self.card.block(u64::from(lba));
+                reader.fed(&block);
+                self.scanned(reader.scanned());
+            }
+            read::Step::Data { lba, first, count } => {
+                let (first, count) = (usize::from(first), usize::from(count));
+                assert!(count >= 1 && first + count <= CHUNK_BLOCKS, "{first}+{count}");
+                for i in 0..count {
+                    self.read_staged[first + i] = self.card.block(u64::from(lba) + i as u64);
+                }
+            }
+            read::Step::Page => self.pages.push(reader.files().to_vec()),
+            read::Step::Send { offset, skip, len } => {
+                let staged: Vec<u8> = self.read_staged.concat();
+                let (skip, len) = (usize::from(skip), usize::from(len));
+                assert!(self.sent.is_none(), "one send per read");
+                self.sent = Some((offset, staged[skip..skip + len].to_vec()));
+            }
+            read::Step::Done(result) => {
+                self.pages.push(reader.files().to_vec());
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    /// Run the reader's task begun to its `Done`.
+    pub fn read_task(&mut self, reader: &mut Reader) -> Result<(), Missing> {
+        self.read_steps.clear();
+        self.pages.clear();
+        self.sent = None;
+        for _ in 0..STEP_LIMIT {
+            if let Some(result) = self.read_step(reader) {
+                return result;
+            }
+        }
+        panic!("no Done after {STEP_LIMIT} steps");
+    }
+
+    /// List `LOG/`'s files, every page joined.
+    pub fn list(&mut self, reader: &mut Reader) -> Result<Vec<SdFile>, Missing> {
+        reader.list();
+        self.read_task(reader)?;
+        Ok(self.pages.concat())
+    }
+
+    /// Read `len` bytes of `file` from `offset`: the bytes sent, empty with none.
+    pub fn read(
+        &mut self,
+        reader: &mut Reader,
+        file: u32,
+        offset: u32,
+        len: u16,
+    ) -> Result<Vec<u8>, Missing> {
+        reader.read(file, offset, len);
+        self.read_task(reader)?;
+        let (at, bytes) = self.sent.take().expect("a read that succeeds sends");
+        assert_eq!(at, offset, "sent from the offset asked");
+        Ok(bytes)
     }
 }

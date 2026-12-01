@@ -78,7 +78,7 @@ use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, FromNodeBody, HostOwner,
     HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PowerOutcome, RadioInfo,
-    RadioLinkStats, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Trial,
+    RadioLinkStats, SdFileOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Trial,
     UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
@@ -813,6 +813,17 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 HostToBridge::SetSdSpeed { speed } => {
                     sd.speed = speed;
                     None
+                }
+                // Its card holds no log files.
+                HostToBridge::ListSdFiles => Some(BridgeToHost::SdFiles {
+                    files: Default::default(),
+                    end: Some(SdFileOutcome::Done),
+                }),
+                HostToBridge::ReadSdFile { file, offset, .. } => {
+                    Some(BridgeToHost::SdRead { file, offset, outcome: SdFileOutcome::NoFile })
+                }
+                HostToBridge::DeleteSdFile { file } => {
+                    Some(BridgeToHost::SdDeleted { file, outcome: SdFileOutcome::NoFile })
                 }
                 // An op it cannot read is skipped, as the P4 skips one.
                 HostToBridge::CacheImage(bytes) => {

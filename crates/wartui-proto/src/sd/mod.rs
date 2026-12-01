@@ -1,6 +1,10 @@
 //! The P4 bridge's microSD card: the FAT32 volume it writes ([`format`]), how it reads one it
 //! did not ([`inspect`]), the FAT32 pieces its diagnostics log is written in ([`fat`]), the
-//! log's records ([`log`]) and the writer that appends them to a file ([`append`]).
+//! log's records ([`log`]), the writer that appends them to a file and deletes one a host names
+//! ([`append`]), and the reader that lists and reads the files for a host ([`read`]).
+//!
+//! The writer and the reader share no state. The bridge runs one at a time, and the reader
+//! checks what it kept against the card before it uses it.
 //!
 //! The layout is the one SD cards ship with, so a card the bridge formats looks like a new card
 //! to a laptop or a phone:
@@ -38,6 +42,7 @@ pub mod fat;
 pub mod format;
 pub mod inspect;
 pub mod log;
+pub mod read;
 
 /// The bytes in one card block. Every SD card addresses 512-byte blocks.
 pub const BLOCK: usize = 512;
