@@ -37,8 +37,9 @@
 //! when it fetches the descriptor, so one parked on the old tail keeps the null it read after the
 //! reader links more on. Setting `inlink_restart` makes it read that `next` again, whether it
 //! is still receiving or has finished (TRM § 6.4.4). The reader sets it after a batch when the
-//! DMA's current descriptor is one whose `next` the batch changed. It is the reader's only write
-//! to the channel while the link runs.
+//! descriptor the DMA last fetched (`in_dscr_bf0`) is one whose `next` the batch changed. With
+//! descriptor burst on, which esp-hal always sets, that is the one after the descriptor it fills.
+//! It is the reader's only write to the channel while the link runs.
 //!
 //! **The reader polls rather than awaiting the DMA's future.** That future clears every
 //! interrupt bit when it returns and keeps its error to itself, so a DMA that stopped would read
@@ -49,11 +50,11 @@
 //! about one of the CH343's USB frames.
 //!
 //! **A reader that loses its place restarts the receive too**, though with the cache out of the
-//! way nothing should make it: its descriptor still the DMA's while the DMA's current descriptor
-//! is another of the ring's, neither the reader's nor the tail just behind it, on two polls in a
-//! row. The DMA can rest on the descriptor it last closed, which is the tail once the reader
-//! takes it. Every restart counts in `Status.host_uart_errors` and sends the host a line naming
-//! its reason.
+//! way nothing should make it: its descriptor still the DMA's while the one after it is closed,
+//! on two polls in a row. The DMA closes descriptors in order, so a healthy ring never shows
+//! that. The reader reads the later descriptor first, so one the DMA closes between the two reads
+//! cannot fake it, and a descriptor handed back reads as the DMA's, never as closed. Every
+//! restart counts in `Status.host_uart_errors` and sends the host a line naming its reason.
 //!
 //! **The ring holds about 80 ms of unbroken host bytes, or 128 bursts.** Each EOF closes a
 //! descriptor however few bytes it holds, so the descriptor count bounds the bursts that land
@@ -101,7 +102,7 @@ const RX_POLL: Duration = Duration::from_millis(1);
 const RX_DMA_CHANNEL: usize = 0;
 
 /// Polls in a row that found the reader's place lost, taking nothing, before it restarts the
-/// receive. One is ordinary: the DMA can close the reader's descriptor between its two reads.
+/// receive.
 const LOST_PLACE_LOOKS: u8 = 2;
 
 /// HP L2MEM, through the cache (ESP32-P4 TRM v1.0, Table 9.3-1).
@@ -185,9 +186,10 @@ impl Ring {
             self.head = next(at);
             taken += 1;
         }
-        // A DMA on a descriptor whose `next` this batch changed may hold the null it read there.
+        // A DMA that last fetched a descriptor whose `next` this batch changed may hold the null
+        // it read there.
         let relinked = self
-            .dma_current()
+            .dma_fetched()
             .is_some_and(|at| (at + RX_DESCRIPTORS - old_tail) % RX_DESCRIPTORS < taken);
         if relinked {
             DMA::regs().ch(RX_DMA_CHANNEL).in_link().modify(|_, w| w.inlink_restart().set_bit());
@@ -205,21 +207,18 @@ impl Ring {
         fence(Ordering::SeqCst);
     }
 
-    /// The DMA's current descriptor, as the DMA reports it, when it is one of the ring's and the
-    /// reader's is still the DMA's: the reader has lost its place. The reader's own and the tail
-    /// behind it are where the DMA ordinarily is. Only once the DMA has closed a descriptor since
-    /// the last arm (`in_done`, which arming clears), so its report is of this transfer.
-    fn lost_place(&self) -> Option<usize> {
-        let dw0 = self.load(descriptor(self.head) + offset_of!(DmaDescriptor, flags));
-        let closed = DMA::regs().in_int_ch(RX_DMA_CHANNEL).raw().read().in_done().bit_is_set();
-        if dw0 & OWNER_DMA == 0 || !closed {
-            return None;
-        }
-        self.dma_current().filter(|&at| at != self.head && at != prev(self.head))
+    /// Whether the reader has lost its place: its descriptor is the DMA's while the one after it
+    /// is closed. The later one is read first, so a close between the reads cannot fake it.
+    fn lost_place(&self) -> bool {
+        let after = self.load(descriptor(next(self.head)) + offset_of!(DmaDescriptor, flags));
+        fence(Ordering::SeqCst);
+        let reader = self.load(descriptor(self.head) + offset_of!(DmaDescriptor, flags));
+        reader & OWNER_DMA != 0 && after & OWNER_DMA == 0
     }
 
-    /// The ring descriptor the DMA last fetched, or `None` for an address outside the ring.
-    fn dma_current(&self) -> Option<usize> {
+    /// The ring descriptor the DMA last fetched (`in_dscr_bf0`), or `None` for an address outside
+    /// the ring. With descriptor burst on, the one after the descriptor it fills.
+    fn dma_fetched(&self) -> Option<usize> {
         let addr =
             DMA::regs().ch(RX_DMA_CHANNEL).in_dscr_bf0().read().inlink_dscr_bf0().bits() as usize;
         let offset = addr.checked_sub(self.base + descriptor(0))?;
@@ -333,19 +332,24 @@ pub async fn read(rx: UhciRx<'static, Async>, ring: Ring, shared: &Shared) -> ! 
         });
         let lost = stream.lost_place();
         lost_looks = match lost {
-            Some(_) if taken == 0 => lost_looks + 1,
-            Some(_) => 1,
-            None => 0,
+            true if taken == 0 => lost_looks + 1,
+            true => 1,
+            false => 0,
         };
         let mut line = LogStr::new();
         if let Some(reason) = stop {
             let _ = write!(line, "host UART receive stopped ({reason}); restarted");
-        } else if let Some(dma) = lost.filter(|_| lost_looks >= LOST_PLACE_LOOKS) {
+        } else if lost && lost_looks >= LOST_PLACE_LOOKS {
+            let at = stream.head;
             let _ = write!(
                 line,
-                "host UART reader lost its place: on descriptor {}, the DMA on {dma}; restarted",
-                stream.head
+                "host UART reader lost its place: {at} the DMA's, {} closed",
+                next(at)
             );
+            if let Some(fetched) = stream.dma_fetched() {
+                let _ = write!(line, ", DMA fetched {fetched}");
+            }
+            let _ = write!(line, "; restarted");
         }
         let restart = !line.is_empty();
         if take_line_errors() || restart {
@@ -364,8 +368,7 @@ pub async fn read(rx: UhciRx<'static, Async>, ring: Ring, shared: &Shared) -> ! 
 /// Why the receive DMA has stopped, or `None` while it runs: for want of a descriptor, on a
 /// descriptor error, on an error EOF or on a bus error. Read from the channel's raw interrupt
 /// bits: nothing awaits the DMA's future, and the interrupt handler only wakes one. Arming a
-/// transfer clears all but the bus error, which this clears. Leaves `in_done` set for
-/// [`Ring::lost_place`].
+/// transfer clears all but the bus error, which this clears.
 fn take_stop() -> Option<&'static str> {
     let int = DMA::regs().in_int_ch(RX_DMA_CHANNEL);
     let raw = int.raw().read();

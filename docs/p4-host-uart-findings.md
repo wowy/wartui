@@ -203,7 +203,7 @@ Measured on 2026-12-01 on 9D:6C, with a diagnostic build of the one-transfer rec
 | --- | --- |
 | Reader's descriptor | 109, flags `0x80000100`: the DMA's, empty |
 | Descriptors 110 and 111 | flags `0x4000e100`: closed by the DMA, EOF, 14 bytes each |
-| DMA's current descriptor (`in_dscr_bf0`) | 115 |
+| Descriptor the DMA last fetched (`in_dscr_bf0`), one past the one it fills | 115 |
 | Stop bits (no descriptor, descriptor error, error EOF) | none |
 | UART0's RX FIFO | empty |
 
