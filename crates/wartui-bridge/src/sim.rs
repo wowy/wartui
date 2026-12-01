@@ -59,9 +59,10 @@
 //! numbered one past the highest on the card as the P4's writer numbers it. Each file holds a short
 //! real log, an `Opened` and [`SD_LOG_LINES`] lines in the P4's records, so `wartui sd-log` reads
 //! a pulled copy. `ListSdFiles`, `ReadSdFile` and `DeleteSdFile` are answered from those files,
-//! and refused as the P4 refuses them while the card holds no volume or formats. Deleting the open
-//! file opens the next at once. Its speed is 8 MHz at the start, and a `SetSdSpeed` sets it. No
-//! block is written: the card is its state and its files, in memory for the simulator's life.
+//! and refused as the P4 refuses them: while the card holds no volume or formats, and a read that
+//! asks for no bytes or more than one transfer. Deleting the open file opens the next at once. Its
+//! speed is 8 MHz at the start, and a `SetSdSpeed` sets it. No block is written: the card is its
+//! state and its files, in memory for the simulator's life.
 //!
 //! [`WireSim`] is the same bridge reached by bytes, as a central reaches a real one over
 //! Bluetooth (`sim/wire.rs`).
@@ -84,9 +85,9 @@ use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, FromNodeBody, HostOwner,
     HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PowerOutcome, RadioInfo,
-    RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SdDataBytes, SdFile, SdFileOutcome, SdFormatOutcome,
-    SdLog, SdLogState, SdState, SdStatus, ShortStr, Trial, UPDATE_STATUS_MAX, Undelivered,
-    UpdateStatusBytes, cache_chunk_body,
+    RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr, Trial, UPDATE_STATUS_MAX,
+    Undelivered, UpdateStatusBytes, cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
@@ -99,7 +100,7 @@ use wartui_proto::sd::log::{
     CloseReason, FORMAT_VERSION, Kind, Opened, RECORD_MAX, encode_closed, encode_message,
     encode_opened,
 };
-use wartui_proto::sd::{SdSpeed, format};
+use wartui_proto::sd::{BLOCK, SdSpeed, format};
 
 use crate::{BridgeCore, BridgeInfo, LinkEvent, LinkHandle, TransportError, link_pair};
 
@@ -453,10 +454,13 @@ impl SimSd {
             .collect()
     }
 
-    /// The frames that answer a `ReadSdFile`: its bytes, or why there are none.
+    /// The frames that answer a `ReadSdFile`: its bytes, or why there are none. A length the
+    /// P4's reader refuses, none or past one transfer from the offset's block, is `Failed`.
     fn read(&self, file: u32, offset: u32, len: u16) -> Vec<BridgeToHost> {
+        let misuse = len == 0 || u32::from(len) + offset % BLOCK as u32 > u32::from(SD_READ_MAX);
         let bytes = match self.refused() {
             Some(outcome) => Err(outcome),
+            None if misuse => Err(SdFileOutcome::Failed),
             None => self.files.get(&file).ok_or(SdFileOutcome::NoFile),
         };
         let bytes = bytes.and_then(|bytes| {

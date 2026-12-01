@@ -159,7 +159,12 @@ pub fn take_frame(frame: &mut [u8], source: Source, shared: &Shared) {
     mark(LoopPhase::Command);
     // Listed rather than caught, so a new command is a compile error until it is placed.
     match cmd {
-        HostToBridge::Identify => shared.announce(),
+        // A new connection of the queue's owner: what its last one asked of the card is no
+        // one's. A probe's `Identify` while a central or a phone owns the queue returned above.
+        HostToBridge::Identify => {
+            crate::sd::drop_file_requests(shared);
+            shared.announce();
+        }
         HostToBridge::GetStatus => shared.status_asked.signal(()),
         HostToBridge::Reset => reboot(),
         HostToBridge::GpsWrite { bytes } => crate::gps::write(shared, bytes),

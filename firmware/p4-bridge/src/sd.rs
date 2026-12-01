@@ -75,8 +75,10 @@
 //! **A host's file requests are served between the writer's tasks, one per wake**, with the log
 //! on or off. [`request_files`] queues a listing, a read or a delete for [`serve`], and answers at
 //! once when no volume can serve it, or `Busy` while a format runs, the writer gives way or the
-//! queue is full. [`serve`] takes a request only when no writer branch is ready, so the log is
-//! never put off. Every writer task has committed its FAT sectors by then, so the card is whole
+//! queue is full. A new connection's `Identify` drops the requests still queued
+//! ([`drop_file_requests`]), so a host that reconnects is not sent answers to its last run's.
+//! [`serve`] takes a request only when no writer branch is ready, so the log is never put off.
+//! Every writer task has committed its FAT sectors by then, so the card is whole
 //! and [`BUF`] and [`META`] are free: a request takes no buffer of its own, and reads at most one
 //! transfer of data. A listing or a read goes through [`Reader`], which writes nothing, a step at
 //! a time with a yield after each, as [`drive`] runs the writer, and a read's bytes go out from
@@ -137,7 +139,7 @@ const CHUNK_BYTES: usize = TRANSFER_BLOCKS * BLOCK;
 const FLUSHES_MAX: usize = SD_LOG_BYTES / CHUNK_BYTES + 2;
 /// Room for an `Opened`, `Dropped` or `Closed` record.
 const SMALL_RECORD: usize = 256;
-/// Host file requests waiting for [`serve`].
+/// Host file requests waiting for [`serve`]. `wartui_app::ops::SD_FILE_REQUESTS` mirrors it.
 const FILE_REQUESTS: usize = 8;
 /// How large a log file grows, and the free space the log keeps.
 const POLICY: Policy = Policy { file_max: SD_LOG_FILE_MAX, keep_free_mb: SD_LOG_KEEP_FREE_MB };
@@ -276,6 +278,12 @@ pub fn request_files(shared: &Shared, request: FileRequest) {
         Some(outcome) => answer_file(shared, request, outcome),
         None => sd.asked.signal(()),
     }
+}
+
+/// Drop the host's file requests still queued, unanswered: a new connection's `Identify` means
+/// the host that asked has gone. A request already being served finishes.
+pub fn drop_file_requests(shared: &Shared) {
+    shared.sd.files.borrow_mut().clear();
 }
 
 /// The answer to a file request while the card is in `state` with no volume to serve it.
@@ -1432,10 +1440,9 @@ async fn delete_file(
         }
     }
     note_free(shared, w);
-    if !w.app.deleted() {
-        return Ok(SdFileOutcome::NoFile);
-    }
+    let found = w.app.deleted();
     let mut reopen = false;
+    // The appender forgets its open file whether or not the delete found its entry.
     if open {
         // The next file's first `Dropped` record counts what this one's did.
         w.dropped_said = dropped_said;
@@ -1446,7 +1453,7 @@ async fn delete_file(
         });
         reopen = true;
     }
-    if w.stopped && sd_log::stats(shared).state == SdLogState::Full {
+    if found && w.stopped && sd_log::stats(shared).state == SdLogState::Full {
         w.stopped = false;
         w.failures = 0;
         sd_log::update(shared, |stats| stats.state = SdLogState::Waiting);
@@ -1455,7 +1462,7 @@ async fn delete_file(
     if reopen {
         shared.sd_log.urge.signal(());
     }
-    Ok(SdFileOutcome::Done)
+    Ok(if found { SdFileOutcome::Done } else { SdFileOutcome::NoFile })
 }
 
 /// The answer to a delete whose `Closed` flush ended short: a format asked for, or the writer
