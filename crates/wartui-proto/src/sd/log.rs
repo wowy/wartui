@@ -180,6 +180,8 @@ pub enum CloseReason {
     Rotation = 1,
     /// The card's bus clock changed, and the card is identified again at the new one.
     SpeedChanged = 2,
+    /// A host deleted the file, and the next one takes over.
+    Deleted = 3,
 }
 
 impl CloseReason {
@@ -188,6 +190,7 @@ impl CloseReason {
             0 => Some(Self::SettingOff),
             1 => Some(Self::Rotation),
             2 => Some(Self::SpeedChanged),
+            3 => Some(Self::Deleted),
             _ => None,
         }
     }
@@ -212,7 +215,8 @@ const fn class_from_code(code: u8) -> Option<Class> {
 /// Whether the log keeps `msg`. Sighting batches, update statuses, GPS bytes and delivery
 /// outcomes are the bulk of the host stream and a capture's to keep, so the log leaves them out.
 /// It keeps a node's heartbeats and panic records: they say how each node fared, at a few
-/// records a second for the whole fleet.
+/// records a second for the whole fleet. It leaves out the SD file listing's and reads' answers
+/// too: a pull would otherwise write copies of the log into the log it reads.
 #[must_use]
 pub const fn logged(msg: &BridgeToHost) -> bool {
     // No `_` arm: a new message is a decision, not a default.
@@ -222,7 +226,10 @@ pub const fn logged(msg: &BridgeToHost) -> bool {
         }
         BridgeToHost::Gps { .. }
         | BridgeToHost::Delivered { .. }
-        | BridgeToHost::Undelivered { .. } => false,
+        | BridgeToHost::Undelivered { .. }
+        | BridgeToHost::SdFiles { .. }
+        | BridgeToHost::SdData { .. }
+        | BridgeToHost::SdRead { .. } => false,
         BridgeToHost::Ready { .. }
         | BridgeToHost::Status { .. }
         | BridgeToHost::Log { .. }
@@ -231,7 +238,8 @@ pub const fn logged(msg: &BridgeToHost) -> bool {
         | BridgeToHost::PowerCycled { .. }
         | BridgeToHost::CacheImage(_)
         | BridgeToHost::Fleet(_)
-        | BridgeToHost::SdFormatted { .. } => true,
+        | BridgeToHost::SdFormatted { .. }
+        | BridgeToHost::SdDeleted { .. } => true,
     }
 }
 

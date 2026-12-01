@@ -63,6 +63,11 @@
 //! [`Fault::Full`] and keeps every file. The root and `LOG/` are never extended: a full `LOG/`
 //! reuses the oldest file's entry.
 //!
+//! **A host's delete of a named file ([`Appender::delete`]) is the oldest file's delete**, so the
+//! write order above, the one cache and the power-cut replay cover it too. A census of `LOG/`
+//! finds the file, the open one included, and a delete never creates `LOG/`: a card without one
+//! has nothing to delete. Deleting the open file forgets it, and the bridge opens the next.
+//!
 //! **A stranger's volume is written when nothing in it surprises the writer:** any cluster size,
 //! a root anywhere, no FSInfo, one FAT. Mirroring off, a FAT32 version past 0 or more than two
 //! FATs is refused at [`Appender::mount`]. A link out of range, a loop, a directory past FAT32's
@@ -204,6 +209,8 @@ enum Phase {
     CreateEntry,
     Decide,
     Entry,
+    // delete a named file
+    Named,
     // flush
     Reserve,
     Alloc,
@@ -278,6 +285,8 @@ struct Root {
 #[derive(Debug, Clone, Copy)]
 struct Census {
     highest: Option<u32>,
+    /// The file [`Appender::delete`] names, open or not.
+    named: Option<Named>,
     /// The lowest-numbered log file but the open one.
     oldest: Option<Named>,
     /// The clusters the log's files but the open one hold, by their sizes: at most what
@@ -361,6 +370,8 @@ pub struct Appender {
     tail: [u8; BLOCK],
     tail_len: u16,
     phase: Phase,
+    /// Where the census after finding `LOG/` leads: the open's decision, or the named delete.
+    after_locate: Phase,
     after_census: Phase,
     stopped: Option<Fault>,
     expect: Expect,
@@ -386,6 +397,9 @@ pub struct Appender {
     /// FAT entries this allocation looked at, bounded by the volume's clusters.
     looked: u32,
     zeros_next: u8,
+    /// The number [`Appender::delete`] names, and whether it found the file.
+    target: Option<u32>,
+    deleted: bool,
     doomed: Named,
     /// The next cluster of the doomed file's chain to free, or 0.
     freeing: u32,
@@ -417,6 +431,7 @@ impl Appender {
             tail: [0; BLOCK],
             tail_len: 0,
             phase: Phase::Idle,
+            after_locate: Phase::Decide,
             after_census: Phase::Idle,
             stopped: None,
             expect: Expect::Nothing,
@@ -430,7 +445,7 @@ impl Appender {
             log_dir: None,
             file: None,
             root: Root { log: None, file: false, free: None },
-            census: Census { highest: None, oldest: None, reclaimable: 0, free: None },
+            census: Census { highest: None, named: None, oldest: None, reclaimable: 0, free: None },
             walk: Walk {
                 kind: Kind::Root,
                 cluster: 0,
@@ -445,6 +460,8 @@ impl Appender {
             want: 0,
             looked: 0,
             zeros_next: 0,
+            target: None,
+            deleted: false,
             doomed: Named { number: 0, slot: none },
             freeing: 0,
             freed_steps: 0,
@@ -493,7 +510,36 @@ impl Appender {
         }
         self.file = None;
         self.tail_len = 0;
+        self.target = None;
+        self.after_locate = Phase::Decide;
         self.phase = Phase::Fsinfo;
+    }
+
+    /// Begin deleting log file `number`, the open file included, through the same delete as the
+    /// oldest file's. Deleting the open file closes it: [`Self::file`] is `None` after, and the
+    /// bridge opens the next. A card with no `LOG/`, or no such file, is left as it was, and
+    /// [`Self::deleted`] says which.
+    pub fn delete(&mut self, number: u32) {
+        if self.stopped.is_some() {
+            return;
+        }
+        if !self.mounted || self.phase != Phase::Idle {
+            return self.misuse();
+        }
+        if self.file.is_some_and(|file| file.number == number) {
+            self.file = None;
+            self.tail_len = 0;
+        }
+        self.target = Some(number);
+        self.deleted = false;
+        self.after_locate = Phase::Named;
+        self.phase = Phase::Fsinfo;
+    }
+
+    /// Whether the last [`Self::delete`] found its file. Read once it is `Done`.
+    #[must_use]
+    pub fn deleted(&self) -> bool {
+        self.deleted
     }
 
     /// The open file's partial last block, 0 to 511 bytes, which the bridge copies to the start
@@ -665,6 +711,8 @@ impl Appender {
         self.info = Info { read: false, valid: false, dirty: false };
         self.log_dir = None;
         self.file = None;
+        self.target = None;
+        self.deleted = false;
     }
 
     fn misuse(&mut self) {
@@ -706,6 +754,7 @@ impl Appender {
             Phase::CreateEntry => self.create_entry(),
             Phase::Decide => self.decide(),
             Phase::Entry => self.entry(),
+            Phase::Named => self.named(),
             Phase::Reserve => self.reserve(),
             Phase::Alloc => {
                 self.alloc()?;
@@ -857,7 +906,7 @@ impl Appender {
     /// Find `LOG/`, or remember it from the last open.
     fn locate(&mut self) {
         if self.log_dir.is_some() {
-            return self.start_census(Phase::Decide);
+            return self.start_census(self.after_locate);
         }
         self.root = Root { log: None, file: false, free: None };
         self.start_walk(Kind::Root, self.vol.root_cluster);
@@ -871,7 +920,8 @@ impl Appender {
     /// Read `LOG/`, then go to `after`.
     fn start_census(&mut self, after: Phase) {
         // A delete ends in a census too, so `reclaimable` never counts a deleted file.
-        self.census = Census { highest: None, oldest: None, reclaimable: 0, free: None };
+        self.census =
+            Census { highest: None, named: None, oldest: None, reclaimable: 0, free: None };
         self.after_census = after;
         let log = self.log_dir.unwrap_or(0);
         self.start_walk(Kind::Census, log);
@@ -954,6 +1004,9 @@ impl Appender {
                 Kind::Census if entry.attr & attr::DIR == 0 => {
                     let Some(number) = fat::parse_log_name(&entry.name) else { continue };
                     self.census.highest = self.census.highest.max(Some(number));
+                    if Some(number) == self.target {
+                        self.census.named = Some(Named { number, slot });
+                    }
                     if Some(number) == open {
                         continue;
                     }
@@ -986,10 +1039,15 @@ impl Appender {
         match self.root.log {
             Some(log) if fat::is_link(log, self.vol.clusters) => {
                 self.log_dir = Some(log);
-                self.start_census(Phase::Decide);
+                self.start_census(self.after_locate);
                 Ok(())
             }
             Some(_) => self.fault(Fault::Corrupt),
+            // A delete never creates `LOG/`: with none, there is no file to delete.
+            None if self.after_locate == Phase::Named => {
+                self.phase = Phase::Idle;
+                Err(Step::Done(Ok(())))
+            }
             None if self.root.free.is_some() => {
                 self.start_alloc(1);
                 self.phase = Phase::CreateAlloc;
@@ -1031,7 +1089,7 @@ impl Appender {
         let entry = DirEntry::dir(fat::LOG_DIR, log);
         fat::put_dir_entry(&mut self.dir.data, usize::from(slot.index), &entry);
         self.log_dir = Some(log);
-        self.start_census(Phase::Decide);
+        self.start_census(self.after_locate);
         Err(self.dir_write())
     }
 
@@ -1074,6 +1132,21 @@ impl Appender {
         self.file = Some(Open { number, slot, first: 0, last: 0, chain: 0, size: 0 });
         self.phase = Phase::Finish;
         Err(self.dir_write())
+    }
+
+    /// After a delete's census: delete the file it named, or report it absent, writing nothing.
+    fn named(&mut self) -> Flow {
+        match self.census.named {
+            Some(named) => {
+                self.deleted = true;
+                self.start_delete(named, Phase::Finish);
+                Ok(())
+            }
+            None => {
+                self.phase = Phase::Idle;
+                Err(Step::Done(Ok(())))
+            }
+        }
     }
 
     // Allocating.
@@ -1217,7 +1290,7 @@ impl Appender {
         Err(self.dir_write())
     }
 
-    // Deleting the oldest.
+    // Deleting the oldest, or the file a host names.
 
     fn start_delete(&mut self, doomed: Named, after: Phase) {
         self.doomed = doomed;

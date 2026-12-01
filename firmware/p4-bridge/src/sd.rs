@@ -71,14 +71,29 @@
 //! the appender reports, a volume it refuses or a run of failures stops the writer until the card
 //! is identified again, formatted, or the setting changes. A format request ends a write in
 //! progress at its next step, and records still in the ring go into the fresh card's first file.
+//!
+//! **A host's file requests are served between the writer's tasks, one per wake**, with the log
+//! on or off. [`request_files`] queues a listing, a read or a delete for [`serve`], and answers at
+//! once when no volume can serve it, or `Busy` while a format runs, the writer gives way or the
+//! queue is full. A new connection's `Identify` drops the requests still queued
+//! ([`drop_file_requests`]), so a host that reconnects is not sent answers to its last run's.
+//! [`serve`] takes a request only when no writer branch is ready, so the log is never put off.
+//! Every writer task has committed its FAT sectors by then, so the card is whole
+//! and [`BUF`] and [`META`] are free: a request takes no buffer of its own, and reads at most one
+//! transfer of data. A listing or a read goes through [`Reader`], which writes nothing, a step at
+//! a time with a yield after each, as [`drive`] runs the writer, and a read's bytes go out from
+//! [`BUF`] in frames of at most [`SD_DATA_MAX`]. A failed read counts an error and checks block 0,
+//! and leaves the writer's file open. A delete is the appender's own: the open file first takes a
+//! `Closed` record and no ring records, which go to the next file, opened at once. With no file
+//! open the appender is mounted for the delete, and one that succeeds clears a `card full` stop.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write};
 use core::future::pending;
 
 use aligned::{A4, Aligned};
 use block_device_driver::BlockDevice as _;
-use embassy_futures::select::{Either4, select4};
+use embassy_futures::select::{Either, Either4, select, select4};
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::signal::Signal;
@@ -90,11 +105,16 @@ use esp_hal::peripherals::{GPIO39, GPIO40, GPIO41, GPIO42, GPIO43, GPIO44, GPIO4
 use esp_hal::sdmmc::{self, ConfigError, SdHostController, Slot, SlotConfig};
 use sdio::MmcError;
 use static_cell::{ConstStaticCell, StaticCell};
-use wartui_proto::link::{BridgeToHost, LogStr, SdFormatOutcome, SdLogState, SdState, SdStatus};
+use wartui_proto::heapless::{Deque, Vec};
+use wartui_proto::link::{
+    BridgeToHost, LogStr, SD_DATA_MAX, SD_FILES_MAX, SdDataBytes, SdFile, SdFileOutcome,
+    SdFormatOutcome, SdLogState, SdState, SdStatus,
+};
 use wartui_proto::sd::append::{Appender, CHUNK_BLOCKS, Fault, Policy, Step};
 use wartui_proto::sd::format::{Layout, Op, plan};
 use wartui_proto::sd::inspect::Volume;
 use wartui_proto::sd::log::{self as records, CloseReason};
+use wartui_proto::sd::read::{Missing, Reader, Step as ReadStep};
 use wartui_proto::sd::{BLOCK, SdSpeed, inspect, mib};
 
 use crate::config::{SD_LOG_BYTES, SD_LOG_FILE_MAX, SD_LOG_KEEP_FREE_MB};
@@ -119,6 +139,8 @@ const CHUNK_BYTES: usize = TRANSFER_BLOCKS * BLOCK;
 const FLUSHES_MAX: usize = SD_LOG_BYTES / CHUNK_BYTES + 2;
 /// Room for an `Opened`, `Dropped` or `Closed` record.
 const SMALL_RECORD: usize = 256;
+/// Host file requests waiting for [`serve`]. `wartui_app::ops::SD_FILE_REQUESTS` mirrors it.
+const FILE_REQUESTS: usize = 8;
 /// How large a log file grows, and the free space the log keeps.
 const POLICY: Policy = Policy { file_max: SD_LOG_FILE_MAX, keep_free_mb: SD_LOG_KEEP_FREE_MB };
 
@@ -136,6 +158,12 @@ static META: ConstStaticCell<InternalMemory<[Block; 1]>> =
     ConstStaticCell::new(InternalMemory::new([const { Aligned([0; BLOCK]) }; 1]));
 /// The log's writer, with its caches: static, to keep it out of [`run`]'s future.
 static APPENDER: ConstStaticCell<Appender> = ConstStaticCell::new(Appender::new());
+/// The reader of the log's files for a host, static for the same reason.
+static READER: ConstStaticCell<Reader> = ConstStaticCell::new(Reader::new());
+/// The host's file requests waiting for [`serve`]: static, to keep them out of `Shared::new`'s
+/// frame.
+static REQUESTS: ConstStaticCell<RefCell<Deque<FileRequest, FILE_REQUESTS>>> =
+    ConstStaticCell::new(RefCell::new(Deque::new()));
 /// The SDMMC host, which the slot borrows for its life.
 static CONTROLLER: StaticCell<SdHostController<'static>> = StaticCell::new();
 
@@ -163,17 +191,23 @@ pub struct Sd {
     speed: Cell<SdSpeed>,
     /// Raised by [`set_speed`] when the speed changes.
     reclock: Signal<NoopRawMutex, ()>,
+    /// The host's file requests [`request_files`] passed on, oldest first.
+    files: &'static RefCell<Deque<FileRequest, FILE_REQUESTS>>,
+    /// Raised while `files` holds a request.
+    asked: Signal<NoopRawMutex, ()>,
 }
 
 impl Sd {
-    /// No card found yet, to be identified at `speed`.
-    pub const fn new(speed: SdSpeed) -> Self {
+    /// No card found yet, to be identified at `speed`. Called once.
+    pub fn new(speed: SdSpeed) -> Self {
         Self {
             status: Cell::new(SdStatus::card(SdState::NoCard, 0, None)),
             identified: Cell::new(false),
             format: Signal::new(),
             speed: Cell::new(speed),
             reclock: Signal::new(),
+            files: REQUESTS.take(),
+            asked: Signal::new(),
         }
     }
 }
@@ -215,6 +249,97 @@ fn answer(shared: &Shared, outcome: SdFormatOutcome) {
     shared.push_host(&BridgeToHost::SdFormatted { outcome });
 }
 
+/// A host's request for the log's files.
+#[derive(Clone, Copy)]
+pub enum FileRequest {
+    /// List `LOG/`'s files.
+    List,
+    /// Read `len` bytes of `file` from `offset`.
+    Read { file: u32, offset: u32, len: u16 },
+    /// Delete `file`.
+    Delete { file: u32 },
+}
+
+/// Take a host's request for the log's files: pass it to [`serve`], or answer at once when no
+/// card holds a volume to serve it from, or when the card is busy. Before the first
+/// identification ends, pass it on as it is.
+pub fn request_files(shared: &Shared, request: FileRequest) {
+    let sd = &shared.sd;
+    let state = sd.status.get().state;
+    let refused = match state {
+        _ if !sd.identified.get() => None,
+        SdState::Ready if give_way(shared) => Some(SdFileOutcome::Busy),
+        SdState::Ready => None,
+        _ => Some(unready(state)),
+    };
+    let refused = refused
+        .or_else(|| sd.files.borrow_mut().push_back(request).err().map(|_| SdFileOutcome::Busy));
+    match refused {
+        Some(outcome) => answer_file(shared, request, outcome),
+        None => sd.asked.signal(()),
+    }
+}
+
+/// Drop the host's file requests still queued, unanswered: a new connection's `Identify` means
+/// the host that asked has gone. A request already being served finishes.
+pub fn drop_file_requests(shared: &Shared) {
+    shared.sd.files.borrow_mut().clear();
+}
+
+/// The answer to a file request while the card is in `state` with no volume to serve it.
+const fn unready(state: SdState) -> SdFileOutcome {
+    match state {
+        SdState::NoCard => SdFileOutcome::NoCard,
+        SdState::NoFat32 | SdState::Ready => SdFileOutcome::NoVolume,
+        SdState::Formatting => SdFileOutcome::Busy,
+        SdState::Failed => SdFileOutcome::Failed,
+    }
+}
+
+/// Answer `request` with `outcome` and nothing else: an empty last page, or no data.
+#[inline(never)]
+fn answer_file(shared: &Shared, request: FileRequest, outcome: SdFileOutcome) {
+    match request {
+        FileRequest::List => push_files(shared, &[], Some(outcome)),
+        FileRequest::Read { file, offset, .. } => {
+            shared.push_host(&BridgeToHost::SdRead { file, offset, outcome });
+        }
+        FileRequest::Delete { file } => {
+            shared.push_host(&BridgeToHost::SdDeleted { file, outcome })
+        }
+    }
+}
+
+/// Send `files` as a page of a listing, its last when `end` is `Some`.
+#[inline(never)]
+fn push_files(shared: &Shared, files: &[SdFile], end: Option<SdFileOutcome>) {
+    // The reader's pages hold at most a page.
+    let files = Vec::from_slice(&files[..files.len().min(SD_FILES_MAX)]).unwrap_or_default();
+    shared.push_host(&BridgeToHost::SdFiles { files, end });
+}
+
+/// Send `len` staged bytes from byte `from` of [`BUF`] as one `SdData`, file bytes from `offset`
+/// on. `len` is at most [`SD_DATA_MAX`].
+#[inline(never)]
+fn push_data(
+    shared: &Shared,
+    buf: &[Block; TRANSFER_BLOCKS],
+    file: u32,
+    offset: u32,
+    from: usize,
+    len: usize,
+) {
+    let mut bytes = SdDataBytes::new();
+    let (mut at, end) = (from, from + len.min(SD_DATA_MAX));
+    while at < end {
+        let Some(block) = buf.get(at / BLOCK) else { break };
+        let n = (end - at).min(BLOCK - at % BLOCK);
+        let _ = bytes.extend_from_slice(&block[at % BLOCK..at % BLOCK + n]);
+        at += n;
+    }
+    shared.push_host(&BridgeToHost::SdData { file, offset, bytes });
+}
+
 /// Send `args` to the host as a `Log` line.
 fn log(shared: &Shared, args: fmt::Arguments<'_>) {
     let mut line = LogStr::new();
@@ -228,11 +353,16 @@ fn set(shared: &Shared, status: SdStatus) {
     shared.sd.identified.set(true);
 }
 
-/// Report no card, and answer a format asked for meanwhile.
+/// Report no card, and answer a format and the file requests asked for meanwhile.
 fn no_card(shared: &Shared) {
     set(shared, SdStatus::card(SdState::NoCard, 0, None));
     if shared.sd.format.try_take().is_some() {
         answer(shared, SdFormatOutcome::NoCard);
+    }
+    loop {
+        let next = shared.sd.files.borrow_mut().pop_front();
+        let Some(request) = next else { break };
+        answer_file(shared, request, SdFileOutcome::NoCard);
     }
 }
 
@@ -255,6 +385,7 @@ pub async fn run(pins: Pins, shared: &Shared) -> ! {
     let mut buf = BUF.take().get_mut();
     let buf: &mut [Block; TRANSFER_BLOCKS] = &mut buf;
     let mut writer = Writer::new(APPENDER.take(), META.take().get_mut().into_inner(), shared);
+    let mut files = Files { reader: READER.take(), volume: None };
     loop {
         // Whatever the last card held is forgotten before the next is identified.
         writer.restart(shared);
@@ -274,7 +405,7 @@ pub async fn run(pins: Pins, shared: &Shared) -> ! {
             }
         };
         let card_at = Served { blocks, khz, speed };
-        match serve(&mut card, buf, &mut writer, volume, shared, card_at).await {
+        match serve(&mut card, buf, &mut writer, &mut files, volume, shared, card_at).await {
             Left::Gone(e) => log(shared, format_args!("sd: the card stopped answering: {e:?}")),
             Left::Reclock => {
                 let speed = shared.sd.speed.get();
@@ -397,14 +528,16 @@ enum Left {
     Reclock,
 }
 
-/// Format the card on request, write the log every [`EVERY`] and when urged, and check every
-/// [`EVERY`] that the card still answers, reading a card that failed a read again in full. A card
-/// a format left `Failed` is not read again. `volume` is what the card holds, for the writer.
-/// Returns when the card is gone, or the speed is no longer the one it was identified at.
+/// Format the card on request, write the log every [`EVERY`] and when urged, serve the host's
+/// file requests between, and check every [`EVERY`] that the card still answers, reading a card
+/// that failed a read again in full. A card a format left `Failed` is not read again. `volume` is
+/// what the card holds, for the writer and the reader. Returns when the card is gone, or the speed
+/// is no longer the one it was identified at.
 async fn serve(
     card: &mut Card,
     buf: &mut [Block; TRANSFER_BLOCKS],
     writer: &mut Writer,
+    files: &mut Files,
     mut volume: Option<Volume>,
     shared: &Shared,
     at: Served,
@@ -414,14 +547,26 @@ async fn serve(
     let mut retry_failed = true;
     // A deadline rather than a fresh timer each pass, so urges cannot put the check off.
     let mut tick = Instant::now() + EVERY;
+    files.forget();
     loop {
-        let woke = select4(
+        // The writer's branches first, so a file request never puts one off.
+        let writer_woke = select4(
             shared.sd.format.wait(),
             Timer::at(tick),
             shared.sd_log.urge.wait(),
             shared.sd.reclock.wait(),
-        )
-        .await;
+        );
+        let woke = match select(writer_woke, shared.sd.asked.wait()).await {
+            Either::First(woke) => woke,
+            Either::Second(()) => {
+                let served = serve_file(card, buf, writer, files, volume.as_ref(), shared).await;
+                sd_log::say_longest(shared);
+                if let Err(e) = served {
+                    return Left::Gone(e);
+                }
+                continue;
+            }
+        };
         match woke {
             Either4::First(()) => {
                 // No last flush: the fresh card's first file takes what the ring holds.
@@ -429,6 +574,7 @@ async fn serve(
                 let (failed, found) = format(card, buf, shared, at.blocks).await;
                 retry_failed = !failed;
                 volume = found;
+                files.forget();
             }
             Either4::Second(()) => {
                 tick = Instant::now() + EVERY;
@@ -447,6 +593,7 @@ async fn serve(
                     set(shared, status);
                     say_found(shared, at.khz, status);
                     volume = found;
+                    files.forget();
                 }
             }
             Either4::Third(()) => {
@@ -968,10 +1115,7 @@ async fn task(
                 stats.state = SdLogState::Writing;
                 stats.file = file;
             });
-            let status = shared.sd.status.get();
-            if let Some(free_mb) = w.app.free_mb().filter(|_| status.state == SdState::Ready) {
-                shared.sd.status.set(SdStatus { free_mb: Some(free_mb), ..status });
-            }
+            note_free(shared, w);
             Ok(true)
         }
         Ok(Ended::Done(Err(fault))) => {
@@ -988,6 +1132,14 @@ async fn task(
             failed_transfer(card, w, shared, e).await?;
             Ok(false)
         }
+    }
+}
+
+/// Report the free space the appender last read or counted, while the card is `Ready`.
+fn note_free(shared: &Shared, w: &Writer) {
+    let status = shared.sd.status.get();
+    if let Some(free_mb) = w.app.free_mb().filter(|_| status.state == SdState::Ready) {
+        shared.sd.status.set(SdStatus { free_mb: Some(free_mb), ..status });
     }
 }
 
@@ -1067,4 +1219,254 @@ async fn drive(
         }
         yield_now().await;
     }
+}
+
+/// The reader of the log's files, and the volume it is mounted on.
+struct Files {
+    reader: &'static mut Reader,
+    volume: Option<Volume>,
+}
+
+impl Files {
+    /// Forget the volume, so the next request mounts the reader afresh: for a card identified
+    /// again, formatted or read again.
+    fn forget(&mut self) {
+        self.volume = None;
+    }
+
+    /// Mount the reader on `volume`, unless it is mounted there already, keeping its cursor.
+    fn mount(&mut self, volume: &Volume) {
+        if self.volume != Some(*volume) {
+            self.reader.mount(volume);
+            self.volume = Some(*volume);
+        }
+    }
+}
+
+/// Serve the oldest of the host's file requests, between the writer's tasks, and raise the
+/// signal again while more wait. Returns the error of a failed transfer that found the card gone.
+async fn serve_file(
+    card: &mut Card,
+    buf: &mut [Block; TRANSFER_BLOCKS],
+    w: &mut Writer,
+    files: &mut Files,
+    volume: Option<&Volume>,
+    shared: &Shared,
+) -> Result<(), MmcError> {
+    let next = shared.sd.files.borrow_mut().pop_front();
+    let Some(request) = next else { return Ok(()) };
+    let served = serve_request(card, buf, w, files, volume, shared, request).await;
+    if !shared.sd.files.borrow().is_empty() {
+        shared.sd.asked.signal(());
+    }
+    served
+}
+
+/// Serve `request` from the card's volume, or answer it as the card stands without one.
+async fn serve_request(
+    card: &mut Card,
+    buf: &mut [Block; TRANSFER_BLOCKS],
+    w: &mut Writer,
+    files: &mut Files,
+    volume: Option<&Volume>,
+    shared: &Shared,
+    request: FileRequest,
+) -> Result<(), MmcError> {
+    let state = shared.sd.status.get().state;
+    let Some(volume) = volume.filter(|_| state == SdState::Ready) else {
+        answer_file(shared, request, unready(state));
+        return Ok(());
+    };
+    let (is_read, file) = match request {
+        FileRequest::Delete { file } => {
+            let outcome = delete_file(card, buf, w, files, volume, shared, file).await?;
+            answer_file(shared, request, outcome);
+            return Ok(());
+        }
+        FileRequest::List => {
+            files.mount(volume);
+            files.reader.list();
+            (false, 0)
+        }
+        FileRequest::Read { file, offset, len } => {
+            files.mount(volume);
+            files.reader.read(file, offset, len);
+            (true, file)
+        }
+    };
+    let outcome = match read_steps(card, buf, w.meta, files.reader, shared, file).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            sd_log::update(shared, |stats| stats.errors = stats.errors.wrapping_add(1));
+            files.reader.reset();
+            answer_file(shared, request, SdFileOutcome::Failed);
+            log(shared, format_args!("sd: a log file read failed {TRIES} times: {e:?}"));
+            // The writer's file stays: only block 0 failing means the card is gone.
+            return read(card, 0, &mut w.meta[..]).await;
+        }
+    };
+    if matches!(outcome, Err(SdFileOutcome::Busy | SdFileOutcome::Failed)) {
+        // Cut short, or a volume it found damaged: nothing it kept is trusted.
+        files.reader.reset();
+    }
+    match (is_read, outcome) {
+        (false, Ok(())) => push_files(shared, files.reader.files(), Some(SdFileOutcome::Done)),
+        // A read's data is its answer.
+        (true, Ok(())) => {}
+        (_, Err(outcome)) => answer_file(shared, request, outcome),
+    }
+    Ok(())
+}
+
+/// What a reader's task ending in `missing` answers.
+const fn missing(missing: Missing) -> SdFileOutcome {
+    match missing {
+        Missing::NoFile => SdFileOutcome::NoFile,
+        Missing::Gone => SdFileOutcome::Gone,
+        Missing::PastEnd => SdFileOutcome::PastEnd,
+        Missing::Corrupt | Missing::Misuse => SdFileOutcome::Failed,
+    }
+}
+
+/// Carry out the reader's steps until it is done, yielding after each, as [`drive`] does the
+/// writer's: a listing's pages and a read's data go to the host as they come, the data from
+/// [`BUF`] in frames of at most [`SD_DATA_MAX`] bytes, a yield after each. `file` is the file a
+/// read's data is from. Each step's synchronous work is timed. Pauses while [`give_way`], and ends
+/// `Busy` at a format request.
+async fn read_steps(
+    card: &mut Card,
+    buf: &mut [Block; TRANSFER_BLOCKS],
+    meta: &mut [Block; 1],
+    reader: &mut Reader,
+    shared: &Shared,
+    file: u32,
+) -> Result<Result<(), SdFileOutcome>, MmcError> {
+    loop {
+        if shared.sd.format.signaled() {
+            return Ok(Err(SdFileOutcome::Busy));
+        }
+        while give_way(shared) {
+            Timer::after(GIVE_WAY).await;
+            if shared.sd.format.signaled() {
+                return Ok(Err(SdFileOutcome::Busy));
+            }
+        }
+        let start = Instant::now();
+        let step = reader.next();
+        sd_log::note_busy(shared, start, Window::Files);
+        match step {
+            ReadStep::Done(result) => return Ok(result.map_err(missing)),
+            ReadStep::Read(lba) => {
+                read(card, lba, &mut meta[..]).await?;
+                let start = Instant::now();
+                reader.fed(&meta[0]);
+                sd_log::note_busy(shared, start, Window::Files);
+            }
+            ReadStep::Data { lba, first, count } => {
+                let first = usize::from(first);
+                let Some(blocks) = buf.get_mut(first..first + usize::from(count)) else {
+                    return Ok(Err(SdFileOutcome::Failed));
+                };
+                read(card, lba, blocks).await?;
+            }
+            ReadStep::Page => {
+                let start = Instant::now();
+                push_files(shared, reader.files(), None);
+                sd_log::note_busy(shared, start, Window::Files);
+            }
+            ReadStep::Send { offset, skip, len } => {
+                let (skip, len) = (usize::from(skip), usize::from(len));
+                let mut sent = 0;
+                while sent < len {
+                    let n = (len - sent).min(SD_DATA_MAX);
+                    // Within the read, so within the file's `u32` size.
+                    let at = offset.wrapping_add(sent as u32);
+                    let start = Instant::now();
+                    push_data(shared, buf, file, at, skip + sent, n);
+                    sd_log::note_busy(shared, start, Window::Files);
+                    sent += n;
+                    yield_now().await;
+                }
+            }
+        }
+        yield_now().await;
+    }
+}
+
+/// Delete log file `number` through the appender, as its own task between the writer's. The open
+/// file first takes its `Closed` record, from no ring records, so those go to the next file, which
+/// the writer opens at once. With no file open, the appender is mounted for the delete: the log
+/// may be off, or the writer stopped, and a mount clears a stopped appender. A delete that frees
+/// space clears a `card full` stop. Returns the answer.
+async fn delete_file(
+    card: &mut Card,
+    buf: &mut [Block; TRANSFER_BLOCKS],
+    w: &mut Writer,
+    files: &mut Files,
+    volume: &Volume,
+    shared: &Shared,
+    number: u32,
+) -> Result<SdFileOutcome, MmcError> {
+    let open = w.app.file() == Some(number);
+    let dropped_said = w.dropped_said;
+    if open && flush(card, buf, w, shared, false, Some(CloseReason::Deleted)).await?.is_none() {
+        return Ok(cut_short(shared));
+    }
+    if w.app.file().is_none()
+        && let Err(why) = w.app.mount(volume, POLICY)
+    {
+        log(shared, format_args!("sd log: the card's volume is refused: {why:?}"));
+        return Ok(SdFileOutcome::Failed);
+    }
+    w.app.delete(number);
+    let ended = drive(card, buf, w, shared).await;
+    // The reader's cursor may be on the file deleted.
+    files.reader.reset();
+    match ended {
+        Ok(Ended::Done(Ok(()))) => {}
+        Ok(Ended::Done(Err(fault))) => {
+            let state = if fault == Fault::Full { SdLogState::Full } else { SdLogState::Failed };
+            w.stop(shared, state);
+            log(shared, format_args!("sd log: stopped: {fault:?}"));
+            return Ok(SdFileOutcome::Failed);
+        }
+        Ok(Ended::Format) => {
+            w.drop_file(shared);
+            return Ok(SdFileOutcome::Busy);
+        }
+        Err(e) => {
+            failed_transfer(card, w, shared, e).await?;
+            return Ok(SdFileOutcome::Failed);
+        }
+    }
+    note_free(shared, w);
+    let found = w.app.deleted();
+    let mut reopen = false;
+    // The appender forgets its open file whether or not the delete found its entry.
+    if open {
+        // The next file's first `Dropped` record counts what this one's did.
+        w.dropped_said = dropped_said;
+        w.owed = None;
+        sd_log::update(shared, |stats| {
+            stats.state = SdLogState::Waiting;
+            stats.file = None;
+        });
+        reopen = true;
+    }
+    if found && w.stopped && sd_log::stats(shared).state == SdLogState::Full {
+        w.stopped = false;
+        w.failures = 0;
+        sd_log::update(shared, |stats| stats.state = SdLogState::Waiting);
+        reopen = true;
+    }
+    if reopen {
+        shared.sd_log.urge.signal(());
+    }
+    Ok(if found { SdFileOutcome::Done } else { SdFileOutcome::NoFile })
+}
+
+/// The answer to a delete whose `Closed` flush ended short: a format asked for, or the writer
+/// stopped or dropped its file.
+fn cut_short(shared: &Shared) -> SdFileOutcome {
+    if shared.sd.format.signaled() { SdFileOutcome::Busy } else { SdFileOutcome::Failed }
 }

@@ -1301,11 +1301,13 @@ fn appender_never_panics_when_fed_random_blocks() {
 
 // Power cuts.
 
-/// When each task of a scenario ended: the writes made by then, and each open file's size.
+/// When each task of a scenario ended: the writes made by then, and each open file's size, or
+/// the file a delete removed.
 struct Mark {
     writes: usize,
     file: u32,
     size: u32,
+    deleted: bool,
 }
 
 #[test]
@@ -1325,7 +1327,7 @@ fn appender_leaves_only_allowed_damage_when_power_is_cut_after_any_write() {
         let bytes = &bytes[..bytes.len().min(app.room())];
         driver.flush(&mut app, bytes).expect("flushes");
         let file = app.file().expect("a file");
-        marks.push(Mark { writes: driver.writes.len(), file, size: app.size() });
+        marks.push(Mark { writes: driver.writes.len(), file, size: app.size(), deleted: false });
         if app.wants_rotate() {
             driver.open(&mut app).expect("opens");
         }
@@ -1340,8 +1342,9 @@ fn appender_leaves_only_allowed_damage_when_power_is_cut_after_any_write() {
         let committed = |file: u32| {
             marks.iter().filter(|m| m.writes <= k && m.file == file).map(|m| m.size).max()
         };
+        let what = format!("cut at {k}");
         let findings =
-            check_cut(&cut, &found, &driver.contents, None, &committed, &format!("cut at {k}"));
+            check_cut(&cut, &found, &driver.contents, None, &committed, &|_| false, &what);
         seen.lost = seen.lost.max(findings.lost);
         seen.long = seen.long.max(findings.long);
         seen.fats_differ = seen.fats_differ.max(findings.fats_differ);
@@ -1352,7 +1355,8 @@ fn appender_leaves_only_allowed_damage_when_power_is_cut_after_any_write() {
                 let mut torn_card = cut.clone();
                 torn_card.put(at, torn.concat().try_into().expect("a block"));
                 let what = format!("write {k} to {at} torn, half {half} new");
-                check_cut(&torn_card, &found, &driver.contents, Some(at), &committed, &what);
+                let gone = |_| false;
+                check_cut(&torn_card, &found, &driver.contents, Some(at), &committed, &gone, &what);
             }
             cut.put(at, new);
         }
@@ -1363,17 +1367,20 @@ fn appender_leaves_only_allowed_damage_when_power_is_cut_after_any_write() {
 
 /// The volume after a cut holds only allowed damage, and each log file a prefix of what was
 /// flushed to it: at least its last committed size, every byte as written but in a torn block.
+/// A file whose delete is `gone` is not there.
 fn check_cut(
     card: &Card,
     found: &Volume,
     contents: &HashMap<u32, Vec<u8>>,
     torn: Option<u64>,
     committed: &dyn Fn(u32) -> Option<u32>,
+    gone: &dyn Fn(u32) -> bool,
     what: &str,
 ) -> Findings {
     let findings = fsck(card, found);
     findings.assert_allowed(what);
     for &(number, first, size) in &findings.log {
+        assert!(!gone(number), "{what}: file {number} is back after its delete");
         let flushed = contents.get(&number).map_or(&[][..], Vec::as_slice);
         assert!(size as usize <= flushed.len(), "{what}: file {number} is {size} bytes");
         assert!(size >= committed(number).unwrap_or(0), "{what}: file {number} lost a flush");
@@ -1390,6 +1397,256 @@ fn check_cut(
         }
     }
     findings
+}
+
+#[test]
+fn appender_leaves_only_allowed_damage_when_power_is_cut_during_named_deletes() {
+    let (card, found) = small();
+    let start = card.clone();
+    let mut app = mounted(&found, Policy { file_max: 3000, keep_free_mb: 1 });
+    let mut driver = Driver::new(card);
+    let mut rng = Rng(0xDE1E_7E5A_F00D_0001);
+    let mut marks = Vec::new();
+    let mark = |driver: &Driver, file: u32, size: u32, deleted: bool| Mark {
+        writes: driver.writes.len(),
+        file,
+        size,
+        deleted,
+    };
+    let flush = |driver: &mut Driver, app: &mut Appender, rng: &mut Rng, marks: &mut Vec<Mark>| {
+        let len = 300 + rng.below(2500);
+        let bytes = stream(rng, len);
+        let bytes = &bytes[..bytes.len().min(app.room())];
+        driver.flush(app, bytes).expect("flushes");
+        let file = app.file().expect("a file");
+        marks.push(mark(driver, file, app.size(), false));
+    };
+    // Rotate to file 4, then delete file 2 from between its neighbors.
+    driver.open(&mut app).expect("opens");
+    while app.file() != Some(4) {
+        flush(&mut driver, &mut app, &mut rng, &mut marks);
+        if app.wants_rotate() {
+            driver.open(&mut app).expect("opens");
+        }
+    }
+    flush(&mut driver, &mut app, &mut rng, &mut marks);
+    driver.delete(&mut app, 2).expect("deletes");
+    assert!(app.deleted());
+    marks.push(mark(&driver, 2, 0, true));
+    // Close the open file with a last flush, as the bridge writes its `Closed` record, delete it,
+    // then open the next and flush. The next is numbered 4 again, one past the highest left.
+    flush(&mut driver, &mut app, &mut rng, &mut marks);
+    let open = app.file().expect("a file");
+    driver.delete(&mut app, open).expect("deletes");
+    assert!(app.deleted());
+    assert_eq!(app.file(), None);
+    marks.push(mark(&driver, open, 0, true));
+    let reopened = driver.writes.len();
+    let before = driver.contents.clone();
+    driver.contents.remove(&open);
+    driver.open(&mut app).expect("opens");
+    assert_eq!(app.file(), Some(open));
+    for _ in 0..3 {
+        flush(&mut driver, &mut app, &mut rng, &mut marks);
+    }
+    let after = driver.contents.clone();
+    assert!(!fsck(&driver.card, &found).log.iter().any(|f| f.0 == 2), "file 2 is deleted");
+
+    let mut cut = start;
+    let mut seen = Findings::default();
+    // A card holding the first `k` writes, and `landed` of them at least in part: `k`, or `k + 1`
+    // with write `k` torn.
+    let check = |card: &Card, k: usize, landed: usize, torn: Option<u64>, what: &str| {
+        // Once the next file's first write lands, the open file's number names it: its bytes,
+        // its marks.
+        let fresh = |file: u32| file == open && landed > reopened;
+        let committed = |file: u32| {
+            let since = if fresh(file) { reopened } else { 0 };
+            marks
+                .iter()
+                .filter(|m| !m.deleted && m.file == file && m.writes <= k)
+                .filter(|m| since == 0 || m.writes > since)
+                .map(|m| m.size)
+                .max()
+        };
+        let gone = |file: u32| {
+            !fresh(file) && marks.iter().any(|m| m.deleted && m.file == file && m.writes <= k)
+        };
+        let contents = if landed > reopened { &after } else { &before };
+        check_cut(card, &found, contents, torn, &committed, &gone, what)
+    };
+    for k in 0..=driver.writes.len() {
+        let findings = check(&cut, k, k, None, &format!("cut at {k}"));
+        seen.lost = seen.lost.max(findings.lost);
+        seen.fats_differ = seen.fats_differ.max(findings.fats_differ);
+        seen.fsinfo_wrong |= findings.fsinfo_wrong;
+        if let Some(&(at, new)) = driver.writes.get(k) {
+            let old = cut.block(at);
+            for (half, torn) in [(0, [&new[..256], &old[256..]]), (1, [&old[..256], &new[256..]])] {
+                let mut torn_card = cut.clone();
+                torn_card.put(at, torn.concat().try_into().expect("a block"));
+                let what = format!("write {k} to {at} torn, half {half} new");
+                check(&torn_card, k, k + 1, Some(at), &what);
+            }
+            cut.put(at, new);
+        }
+    }
+    // A cut inside a delete leaves its clusters lost, or the FATs differing in the sector freed.
+    assert!(seen.lost > 0 && seen.fats_differ == 1 && seen.fsinfo_wrong);
+}
+
+/// A volume whose log holds files 1 to 4, each three clusters, with file 4 open.
+fn four_files() -> (Driver, Appender, Volume) {
+    let (card, found) = small();
+    let mut app = mounted(&found, Policy { file_max: 1500, keep_free_mb: 1 });
+    let mut driver = Driver::new(card);
+    driver.open(&mut app).expect("opens");
+    for n in 1..=4u8 {
+        driver.flush(&mut app, &[n; 1500]).expect("flushes");
+        if n < 4 {
+            driver.open(&mut app).expect("opens");
+        }
+    }
+    assert_eq!(app.file(), Some(4));
+    (driver, app, found)
+}
+
+/// The log's files as `fatfs` lists them, sorted.
+fn log_names(card: &Card, found: &Volume) -> Vec<String> {
+    let mut names: Vec<String> = listed(card, found, "LOG").into_iter().map(|f| f.0).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn appender_deletes_named_file_when_it_is_not_open() {
+    let (mut driver, mut app, found) = four_files();
+    let (_, first, _) = *fsck(&driver.card, &found).log.iter().find(|f| f.0 == 2).expect("file 2");
+    let doomed = chain_of(&driver.card, &found, first);
+    driver.delete(&mut app, 2).expect("deletes");
+    assert!(app.deleted());
+    assert_eq!(app.file(), Some(4), "the open file stays open");
+    assert_eq!(log_names(&driver.card, &found), ["00000001.BIN", "00000003.BIN", "00000004.BIN"]);
+    let fat = fat_table(&driver.card, &found, 0);
+    assert!(doomed.iter().all(|&c| is_free(fat[c as usize])), "file 2's clusters are freed");
+    driver.flush(&mut app, &[4; 700]).expect("the open file takes more");
+    for n in [1u8, 3] {
+        assert_eq!(read(&driver.card, &found, &format!("LOG/0000000{n}.BIN")), [n; 1500]);
+    }
+    let four: Vec<u8> = [vec![4; 1500], vec![4; 700]].concat();
+    assert_eq!(read(&driver.card, &found, "LOG/00000004.BIN"), four);
+    assert_eq!(fsinfo_free(&driver.card, &found), counted_free(&driver.card, &found));
+    let findings = fsck(&driver.card, &found);
+    findings.assert_allowed("deleted");
+    assert_eq!((findings.lost, findings.long, findings.fats_differ), (0, 0, 0));
+}
+
+#[test]
+fn appender_deletes_open_file_then_opens_next_when_asked_to_delete_it() {
+    let (mut driver, mut app, found) = four_files();
+    driver.delete(&mut app, 4).expect("deletes");
+    assert!(app.deleted());
+    assert_eq!((app.file(), app.size(), app.tail()), (None, 0, &[][..]));
+    assert_eq!(log_names(&driver.card, &found), ["00000001.BIN", "00000002.BIN", "00000003.BIN"]);
+    // The next is one past the highest left.
+    driver.open(&mut app).expect("opens");
+    assert_eq!(app.file(), Some(4));
+    driver.flush(&mut app, b"again").expect("flushes");
+    assert_eq!(read(&driver.card, &found, "LOG/00000004.BIN"), b"again");
+    assert_eq!(fsinfo_free(&driver.card, &found), counted_free(&driver.card, &found));
+    let findings = fsck(&driver.card, &found);
+    findings.assert_allowed("deleted");
+    assert_eq!((findings.lost, findings.long, findings.fats_differ), (0, 0, 0));
+}
+
+#[test]
+fn appender_reports_not_found_and_writes_nothing_when_named_file_is_absent() {
+    let (mut driver, mut app, found) = four_files();
+    let writes = driver.writes.len();
+    driver.delete(&mut app, 9).expect("done");
+    assert!(!app.deleted());
+    assert_eq!(driver.writes.len(), writes, "nothing written");
+    assert_eq!(app.file(), Some(4));
+    driver.flush(&mut app, &[4; 10]).expect("the writer goes on");
+    assert_eq!(log_names(&driver.card, &found).len(), 4);
+}
+
+#[test]
+fn appender_creates_no_log_dir_when_deleting_from_card_without_one() {
+    let (card, found) = small();
+    let mut app = mounted(&found, POLICY);
+    let mut driver = Driver::new(card);
+    driver.delete(&mut app, 1).expect("done");
+    assert!(!app.deleted());
+    assert!(driver.writes.is_empty(), "nothing written");
+    let root = driver.card.block(u64::from(lba(&found, found.root_cluster)));
+    let log = (0..16).find_map(|i| dir_entry(&root, i).filter(|e| e.name == fat::LOG_DIR));
+    assert_eq!(log, None, "no LOG/");
+    // The writer opens as on any card.
+    driver.open(&mut app).expect("opens");
+    assert_eq!(app.file(), Some(1));
+}
+
+#[test]
+fn appender_deletes_long_name_entries_when_named_file_carries_them() {
+    let (mut card, found) = small();
+    // `fatfs` gives each name long-name entries, ours included.
+    let files: [(&str, &[u8]); 3] = [
+        ("LOG/00000001.BIN", &[1; 3000]),
+        ("LOG/00000002.BIN", &[2; 3000]),
+        ("LOG/00000003.BIN", &[3; 3000]),
+    ];
+    create(&mut card, &found, &["LOG"], &files);
+    let log = {
+        let root = card.block(u64::from(lba(&found, found.root_cluster)));
+        (0..16).find_map(|i| dir_entry(&root, i).filter(|e| e.name == fat::LOG_DIR)).expect("LOG")
+    };
+    let log_lba = u64::from(lba(&found, log.cluster));
+    let sector = card.block(log_lba);
+    let short = (0..16)
+        .find(|&i| dir_entry(&sector, i).and_then(|e| parse_log_name(&e.name)) == Some(2))
+        .expect("file 2 in LOG/'s first sector");
+    let checksum = fat::lfn_checksum(&dir_entry(&sector, short).expect("an entry").name);
+    let long: Vec<usize> = (0..short)
+        .rev()
+        .take_while(|&i| {
+            dir_entry(&sector, i).is_some_and(|e| e.is_long_name())
+                && sector[i * 32 + fat::LFN_CHECKSUM] == checksum
+        })
+        .collect();
+    assert!(!long.is_empty(), "file 2 carries long-name entries in its sector");
+
+    let mut app = mounted(&found, POLICY);
+    let mut driver = Driver::new(card);
+    driver.delete(&mut app, 2).expect("deletes");
+    assert!(app.deleted());
+    let sector = driver.card.block(log_lba);
+    assert_eq!(sector[short * 32], DELETED, "file 2's entry");
+    for i in long {
+        assert_eq!(sector[i * 32], DELETED, "file 2's long-name entry {i}");
+    }
+    assert_eq!(log_names(&driver.card, &found), ["00000001.BIN", "00000003.BIN"]);
+    assert_eq!(read(&driver.card, &found, "LOG/00000001.BIN"), [1; 3000]);
+    assert_eq!(read(&driver.card, &found, "LOG/00000003.BIN"), [3; 3000]);
+    fsck(&driver.card, &found).assert_allowed("long names");
+}
+
+#[test]
+fn appender_stops_with_misuse_when_delete_comes_before_mount_or_mid_task() {
+    let mut app = Appender::new();
+    app.delete(1);
+    assert_eq!(app.next(), Step::Done(Err(Fault::Misuse)), "nothing mounted");
+
+    let (card, found) = small();
+    let mut app = mounted(&found, POLICY);
+    app.open();
+    assert!(matches!(app.next(), Step::Read(_)), "the open begun");
+    app.delete(1);
+    assert_eq!(app.next(), Step::Done(Err(Fault::Misuse)), "a delete begun mid-task");
+
+    // A mount clears it, and the delete runs.
+    app.mount(&found, POLICY).expect("mounts");
+    assert_eq!(Driver::new(card).delete(&mut app, 1), Ok(()));
 }
 
 #[test]

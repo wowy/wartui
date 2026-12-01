@@ -57,6 +57,7 @@ mod reset;
 mod run;
 mod scan;
 mod sd;
+mod sd_files;
 mod sd_log;
 mod sniff;
 mod status;
@@ -111,8 +112,8 @@ enum Command {
     Pool(pool::Args),
     /// Start or stop the bridge's scan, or show it. The bridge scans on with no host attached.
     Scan(scan::Args),
-    /// Show the bridge's microSD card, format it, or set whether the bridge logs to it and its
-    /// bus clock.
+    /// Show the bridge's microSD card, format it, set whether the bridge logs to it and its bus
+    /// clock, or list, pull and delete the log's files.
     Sd(sd::Args),
     /// Print an SD card log as text, from log files read off the card. `sd log` is the setting.
     SdLog(sd_log::Args),
@@ -1129,6 +1130,38 @@ mod tests {
             ["wartui", "sd", "speed", "40"].as_slice(),
             &["wartui", "sd", "speed", "20mhz"],
             &["wartui", "sd", "speed", "8", "20"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn cli_parser_accepts_sd_files_when_given_list_pull_or_delete() {
+        for args in [
+            ["wartui", "sd", "files"].as_slice(),
+            &["wartui", "sd", "files", "--sim"],
+            &["wartui", "sd", "files", "--bridge", "44:C0", "--link", "bluetooth"],
+            &["wartui", "sd", "files", "pull", "7"],
+            &["wartui", "sd", "files", "pull", "7", "00000008.BIN", "LOG/00000009.BIN"],
+            &["wartui", "sd", "files", "pull", "--all", "--to", "logs", "--force"],
+            &["wartui", "sd", "files", "pull", "--all", "--sim"],
+            &["wartui", "sd", "files", "delete", "7", "8"],
+            &["wartui", "sd", "files", "delete", "--all", "--bridge", "44:C0"],
+        ] {
+            let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert!(matches!(cli.command, Some(Command::Sd(_))), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn cli_parser_refuses_sd_files_when_given_no_file_both_or_a_bad_name() {
+        for args in [
+            ["wartui", "sd", "files", "pull"].as_slice(),
+            &["wartui", "sd", "files", "delete"],
+            &["wartui", "sd", "files", "pull", "7", "--all"],
+            &["wartui", "sd", "files", "delete", "seven"],
+            &["wartui", "sd", "files", "delete", "--all", "--force"],
+            &["wartui", "sd", "files", "pull", "00000007.TXT"],
         ] {
             assert!(parse(args).is_err(), "{args:?} should be refused");
         }

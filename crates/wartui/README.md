@@ -22,7 +22,7 @@ This is the operator's manual. The root [`README.md`](../../README.md) is the sh
 | `fan`          | Read or set the carrier's lid fan duty; see "The lid fan"                             |
 | `pool`         | Read or set the bridge's channel pool; see "The channel pool"                         |
 | `scan`         | Start or stop the bridge's scan, or show it; see "The scan"                           |
-| `sd`           | Show the bridge's microSD card, format it, or set its log or speed; see "The SD card" |
+| `sd`           | Show or format the bridge's microSD card, its log, speed and files; see "The SD card" |
 | `sd-log`       | Print the SD card's log files as text; see "Reading the SD log"                       |
 | `ports`        | List the Espressif boards and CH343s attached, and the address of each                |
 | `flash-fleet`  | Flash node firmware onto every attached board of one chip; see "Flashing the fleet"   |
@@ -1048,15 +1048,75 @@ footer says `formatting the SD card…`, then the bridge's answer when it comes.
 | `waiting`              | Nothing: no status from the bridge yet      |
 | `no bridge`            | Nothing: the link is down                   |
 
+#### The log's files
+
+`wartui sd files` lists the log's files on the card, `pull` saves copies of them, and `delete`
+deletes them, over the link, with the card left in its slot. Each works with the log on or off.
+
+```sh
+wartui sd files                          # every file, its size, and the one the log writes
+wartui sd files pull --all --to logs     # a copy of each, as logs/NNNNNNNN.BIN
+wartui sd files pull 6 7                 # two files, into the current directory
+wartui sd files delete 6                 # one file; `--all` deletes every file
+```
+
+```
+$ wartui sd files
+LOG/00000006.BIN    1.0 MB
+LOG/00000007.BIN    1.2 MB  open
+2 files, 2.2 MB
+```
+
+A `FILE` is a number (`7`) or a name (`00000007.BIN`, `LOG/00000007.BIN`). `open` marks the file
+the log writes. A number not on the card stops the command before it pulls or deletes anything:
+`not on the card: LOG/00000009.BIN`. A card with no volume stops it with its card line, such as
+`sd card    58.9 GB, not FAT32`.
+
+`pull` saves each file's exact bytes as `DIR/NNNNNNNN.BIN`, so `wartui sd-log DIR` reads them as it
+reads the card. `--to DIR` is the current directory unless given, and is created if missing. The
+open file is pulled up to its size in the listing, as the log goes on writing. A copy that already
+exists is refused before anything is pulled; `--force` fetches it again from the start. Each file
+is written as `NNNNNNNN.BIN.part` and renamed once whole, so a pull cut short leaves only the
+`.part`, which the next pull overwrites. On a terminal a line shows each file's progress, as
+`LOG/00000007.BIN  0.6 of 1.2 MB  50%  380 KB/s`; otherwise a line per file says how it went:
+
+```
+$ wartui sd files pull --all --to logs
+LOG/00000006.BIN  1.0 MB in 2.7 s, 380 KB/s
+LOG/00000007.BIN  1.2 MB in 3.2 s, 384 KB/s
+pulled 2 of 2 files to logs
+```
+
+A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux, against about
+380 KB/s at most over USB.
+
+`delete` asks no confirmation, as `sd format` does not. It deletes in number order, the open file
+last, a line each, then prints the card line. Deleting the open file is allowed: the bridge closes
+it and logs on in a new file.
+
+```
+$ wartui sd files delete 6
+deleted LOG/00000006.BIN
+sd card    53.7 of 58.9 GB free
+```
+
+A file the bridge could not send or delete, such as one deleted while it was pulled, gets a line
+saying why; the rest go on, and the command fails at the end. Numbering restarts past the highest
+file left on the card, so after deleting every file, pull into a fresh folder. With the log on,
+`delete --all` leaves the new file the log opens; turn the log off first for an empty `LOG/`. The
+commands resolve one bridge and take `--config PATH` as `wartui sd` does.
+
 ### Reading the SD log
 
 `wartui sd-log` prints the bridge's log as text. It reads the log files off the card, mounted or
-copied, and needs no bridge; `wartui sd log` is the setting. Each path is a file, or a directory
-such as the card's `LOG/`, whose `NNNNNNNN.BIN` files it reads in number order.
+copied, and needs no bridge; `wartui sd log` is the setting, and `wartui sd files pull` copies the
+files over the link (see "The log's files"). Each path is a file, or a directory such as the card's
+`LOG/`, whose `NNNNNNNN.BIN` files it reads in number order.
 
 ```sh
 wartui sd-log /Volumes/WARTUI/LOG          # every file on the card, in number order
 wartui sd-log LOG/00000007.BIN --verbose   # one file, each frame in full under its line
+wartui sd files pull --all --to logs && wartui sd-log logs   # every file, over the link
 ```
 
 ```
@@ -1088,20 +1148,20 @@ A line per record follows: the P4's uptime, with `Nd ` ahead past a day, the rec
 what it says. A frame reads as `wartui sniff` prints it. A `ready` from a bridge on another major
 names only its address and version, since the rest of its `Ready` is not read.
 
-| Kind                              | Record                                                                               |
-|-----------------------------------|--------------------------------------------------------------------------------------|
-| `open`                            | The file's first: its format, the card, its free space, the image digest             |
-| `ready`, `status`, `log`, `error` | A frame the bridge sent; `fleet`, `update`, `cache`, `power`, `sd` too               |
-| `heartbeat`                       | A node's heartbeat, as the bridge forwarded it; see below                            |
-| `panic`                           | The text of a node's last panic, sent once after the reset it caused                 |
-| `node`                            | A node's record on another build's layout: its type and length                       |
-| `status*`                         | A status the log built itself                                                        |
-| `phone →`                         | A command a phone wrote                                                              |
-| `phone ←`                         | A line the bridge sent a phone, an `answer` or a `stream` line                       |
-| `owner`                           | Who holds the host queue, before and after, and what moved it                        |
-| `dropped`                         | Records the log lost                                                                 |
-| `closed`                          | The file's end: logging turned off, the SD speed changed, or the next file took over |
-| `unreadable`                      | A record that did not decode, its length and why                                     |
+| Kind                              | Record                                                                                                  |
+|-----------------------------------|---------------------------------------------------------------------------------------------------------|
+| `open`                            | The file's first: its format, the card, its free space, the image digest                                |
+| `ready`, `status`, `log`, `error` | A frame the bridge sent; `fleet`, `update`, `cache`, `power`, `sd` too                                  |
+| `heartbeat`                       | A node's heartbeat, as the bridge forwarded it; see below                                               |
+| `panic`                           | The text of a node's last panic, sent once after the reset it caused                                    |
+| `node`                            | A node's record on another build's layout: its type and length                                          |
+| `status*`                         | A status the log built itself                                                                           |
+| `phone →`                         | A command a phone wrote                                                                                 |
+| `phone ←`                         | A line the bridge sent a phone, an `answer` or a `stream` line                                          |
+| `owner`                           | Who holds the host queue, before and after, and what moved it                                           |
+| `dropped`                         | Records the log lost                                                                                    |
+| `closed`                          | The file's end: logging turned off, the SD speed changed, a host deleted it, or the next file took over |
+| `unreadable`                      | A record that did not decode, its length and why                                                        |
 
 A `status` line ends with the bridge's own chips: the P4's die, then the C6's die, rail and free
 heap once the C6 has reported. A `heartbeat` line names the node by slot and address tail, then:

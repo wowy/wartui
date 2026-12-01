@@ -158,12 +158,22 @@ pub enum Window {
     Copy,
     /// A flush's end: a `Closed` record, the padding and the appender planning the flush.
     Plan,
+    /// The reader's `next` or `fed` for a host's file request, or one frame of its answer.
+    Files,
 }
 
 impl Window {
     /// Every window in declaration order, so a window's `as usize` is its index here.
-    const ALL: [Self; 7] =
-        [Self::Next, Self::Fed, Self::RunFed, Self::Head, Self::Opened, Self::Copy, Self::Plan];
+    const ALL: [Self; 8] = [
+        Self::Next,
+        Self::Fed,
+        Self::RunFed,
+        Self::Head,
+        Self::Opened,
+        Self::Copy,
+        Self::Plan,
+        Self::Files,
+    ];
     const COUNT: usize = Self::ALL.len();
 
     const fn name(self) -> &'static str {
@@ -172,15 +182,16 @@ impl Window {
             Self::Fed => "fed",
             Self::RunFed => "run",
             Self::Head => "head",
-            Self::Opened => "opened",
+            Self::Opened => "open",
             Self::Copy => "copy",
             Self::Plan => "plan",
+            Self::Files => "file",
         }
     }
 }
 
 /// The start of [`say_longest`]'s line.
-const LONGEST: &str = "sd log: longest µs";
+const LONGEST: &str = "sd log µs";
 
 // [`say_longest`]'s line fits a [`LogStr`] while every maximum is under 100 ms (five digits).
 const _: () = {
@@ -353,8 +364,8 @@ pub fn note_busy(shared: &Shared, start: Instant, window: Window) {
     }
 }
 
-/// Say every window's longest stretch in one log line, once after any of them grows: `sd log:
-/// longest µs next 41 fed 12 …`. Called by the writer where it holds no borrow.
+/// Say every window's longest stretch in one log line, once after any of them grows: `sd log µs
+/// next 41 fed 12 …`. Called by the writer where it holds no borrow.
 pub fn say_longest(shared: &Shared) {
     if !shared.sd_log.unsaid.replace(false) {
         return;

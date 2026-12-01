@@ -59,6 +59,7 @@ use wartui_proto::link::{
 };
 use wartui_proto::radio_link::Down;
 
+use crate::sd::FileRequest;
 use crate::{Shared, now_ms};
 
 /// How long the gate stays open without a host frame: three of the engine's 5 s status polls.
@@ -158,7 +159,12 @@ pub fn take_frame(frame: &mut [u8], source: Source, shared: &Shared) {
     mark(LoopPhase::Command);
     // Listed rather than caught, so a new command is a compile error until it is placed.
     match cmd {
-        HostToBridge::Identify => shared.announce(),
+        // A new connection of the queue's owner: what its last one asked of the card is no
+        // one's. A probe's `Identify` while a central or a phone owns the queue returned above.
+        HostToBridge::Identify => {
+            crate::sd::drop_file_requests(shared);
+            shared.announce();
+        }
         HostToBridge::GetStatus => shared.status_asked.signal(()),
         HostToBridge::Reset => reboot(),
         HostToBridge::GpsWrite { bytes } => crate::gps::write(shared, bytes),
@@ -182,6 +188,14 @@ pub fn take_frame(frame: &mut [u8], source: Source, shared: &Shared) {
         HostToBridge::SetSdLog { on } => crate::settings::set_sd_log(shared, *on),
         HostToBridge::SetPlanner { planner } => crate::settings::set_planner(shared, *planner),
         HostToBridge::SetSdSpeed { speed } => crate::settings::set_sd_speed(shared, *speed),
+        HostToBridge::ListSdFiles => crate::sd::request_files(shared, FileRequest::List),
+        HostToBridge::ReadSdFile { file, offset, len } => {
+            let request = FileRequest::Read { file: *file, offset: *offset, len: *len };
+            crate::sd::request_files(shared, request);
+        }
+        HostToBridge::DeleteSdFile { file } => {
+            crate::sd::request_files(shared, FileRequest::Delete { file: *file });
+        }
     }
 }
 

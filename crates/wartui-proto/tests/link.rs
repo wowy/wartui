@@ -19,10 +19,11 @@ use wartui_proto::link::{
     FRAME_VERSION, FrameAccumulator, FromNodeBody, GPS_FRAME, GPS_WRITE_MAX, GpsBytes,
     GpsWriteBytes, HOST_TO_BRIDGE_CODES, HostOwner, HostToBridge, LinkError, LoopPhase, MAX_FRAME,
     MAX_HOST_FRAME, MAX_NODE_DOWN, MAX_NODE_PAYLOAD, PairWindow, PowerOutcome, QueueId, QueueStat,
-    QueueStats, RadioInfo, RadioLinkStats, Reads, Ready, ReadyCore, ReadyRest, SdFormatOutcome,
-    SdLog, SdLogState, SdState, SdStatus, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered,
-    UpdateOp, UpdateStatusBytes, cache_chunk_body, crc16, decode_frame, decode_host_frame,
-    encode_frame, encode_host_frame, image_tag,
+    QueueStats, RadioInfo, RadioLinkStats, Reads, Ready, ReadyCore, ReadyRest, SD_DATA_MAX,
+    SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome, SdFormatOutcome, SdLog,
+    SdLogState, SdState, SdStatus, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateOp,
+    UpdateStatusBytes, cache_chunk_body, crc16, decode_frame, decode_host_frame, encode_frame,
+    encode_host_frame, image_tag,
 };
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::update::{OP_MAX, Op};
@@ -76,8 +77,25 @@ fn sample_commands() -> Vec<HostToBridge, 24> {
     v.push(HostToBridge::SetSdLog { on: false }).expect("sample_commands has room");
     v.push(HostToBridge::SetPlanner { planner: weighted(2) }).expect("sample_commands has room");
     v.push(HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz20 }).expect("sample_commands has room");
+    v.push(HostToBridge::ListSdFiles).expect("sample_commands has room");
+    // 70,000 is 368 bytes into its block, so the longest read from it is 368 short.
+    v.push(HostToBridge::ReadSdFile { file: 7, offset: 70_000, len: SD_READ_MAX - 368 })
+        .expect("sample_commands has room");
+    v.push(HostToBridge::DeleteSdFile { file: 12_345_678 }).expect("sample_commands has room");
     v
 }
+
+/// Every [`SdFileOutcome`], in declaration order.
+const SD_FILE_OUTCOMES: [SdFileOutcome; 8] = [
+    SdFileOutcome::Done,
+    SdFileOutcome::NoCard,
+    SdFileOutcome::NoVolume,
+    SdFileOutcome::NoFile,
+    SdFileOutcome::PastEnd,
+    SdFileOutcome::Gone,
+    SdFileOutcome::Busy,
+    SdFileOutcome::Failed,
+];
 
 /// The weighted planner with `n` sparse nodes.
 fn weighted(n: u8) -> PlanSettings {
@@ -142,7 +160,7 @@ fn frame_body(frame: &[u8]) -> std::vec::Vec<u8> {
     decoded[1..len - 2].to_vec()
 }
 
-fn sample_events() -> Vec<BridgeToHost, 32> {
+fn sample_events() -> Vec<BridgeToHost, 48> {
     let mut writer = SightingBatchWriter::new(1);
     assert!(writer.push(&SightingMsg {
         kind: RecordKind::Wifi,
@@ -314,6 +332,28 @@ fn sample_events() -> Vec<BridgeToHost, 32> {
         SdFormatOutcome::Failed,
     ] {
         v.push(BridgeToHost::SdFormatted { outcome }).expect("sample_events has room");
+    }
+    let page = |files: &[(u32, u32)]| {
+        files.iter().map(|&(number, size)| SdFile { number, size }).collect::<Vec<_, 64>>()
+    };
+    v.push(BridgeToHost::SdFiles { files: page(&[(1, 67_108_864), (2, 0)]), end: None })
+        .expect("sample_events has room");
+    v.push(BridgeToHost::SdFiles { files: page(&[(3, 1_234)]), end: Some(SdFileOutcome::Done) })
+        .expect("sample_events has room");
+    v.push(BridgeToHost::SdFiles { files: page(&[]), end: Some(SdFileOutcome::NoVolume) })
+        .expect("sample_events has room");
+    v.push(BridgeToHost::SdData {
+        file: 7,
+        offset: 70_000,
+        bytes: SdDataBytes::from_slice(&[0x00, 0x01, 0xFF]).expect("fits"),
+    })
+    .expect("sample_events has room");
+    for outcome in SD_FILE_OUTCOMES {
+        v.push(BridgeToHost::SdRead { file: 7, offset: 70_000, outcome })
+            .expect("sample_events has room");
+    }
+    for outcome in [SdFileOutcome::Done, SdFileOutcome::NoFile] {
+        v.push(BridgeToHost::SdDeleted { file: 7, outcome }).expect("sample_events has room");
     }
     v
 }
@@ -755,7 +795,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
     // Postcard writes a variant as its index, so these are the wire.
     let mut buf = [0u8; MAX_HOST_FRAME];
     let commands = sample_commands();
-    assert_eq!(commands.len(), 20, "one of each");
+    assert_eq!(commands.len(), 23, "one of each");
     for (want, cmd) in (0u8..).zip(&commands) {
         assert_eq!(postcard::to_slice(cmd, &mut buf).expect("encodes")[0], want, "{cmd:?}");
     }
@@ -781,6 +821,10 @@ fn link_codec_pins_variant_indices_when_encoded() {
         (10, BridgeToHost::CacheImage(UpdateStatusBytes::new())),
         (11, BridgeToHost::Fleet(full_report())),
         (12, BridgeToHost::SdFormatted { outcome: SdFormatOutcome::Done }),
+        (13, BridgeToHost::SdFiles { files: Vec::new(), end: None }),
+        (14, BridgeToHost::SdData { file: 1, offset: 0, bytes: SdDataBytes::new() }),
+        (15, BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Done }),
+        (16, BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }),
     ];
     for (want, event) in &events {
         assert_eq!(postcard::to_slice(event, &mut buf).expect("encodes")[0], *want, "{event:?}");
@@ -1379,6 +1423,29 @@ fn link_codec_pins_sd_formatted_bytes_when_bridge_answers() {
         let n = encode_frame(&event, &mut out).expect("encodes");
         assert_eq!(frame_body(&out[..n]), [12, code], "{outcome:?}");
     }
+}
+
+#[test]
+fn link_round_trips_sd_data_within_max_frame_when_bytes_are_full() {
+    // Every byte 0xFF and the largest numbers: the longest a data frame gets.
+    let event = BridgeToHost::SdData {
+        file: u32::MAX,
+        offset: u32::MAX,
+        bytes: SdDataBytes::from_slice(&[0xFF; SD_DATA_MAX]).expect("fits"),
+    };
+    let mut out = [0u8; MAX_FRAME];
+    let n = encode_frame(&event, &mut out).expect("fits one frame");
+    assert_eq!(decode_bridge(&mut out[..n - 1]).expect("decodes"), event);
+}
+
+#[test]
+fn link_round_trips_sd_files_within_max_frame_when_page_is_full() {
+    let files: Vec<SdFile, SD_FILES_MAX> =
+        (0..SD_FILES_MAX).map(|_| SdFile { number: u32::MAX, size: u32::MAX }).collect();
+    let event = BridgeToHost::SdFiles { files, end: Some(SdFileOutcome::Failed) };
+    let mut out = [0u8; MAX_FRAME];
+    let n = encode_frame(&event, &mut out).expect("fits one frame");
+    assert_eq!(decode_bridge(&mut out[..n - 1]).expect("decodes"), event);
 }
 
 #[test]

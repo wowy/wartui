@@ -16,8 +16,8 @@ use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
-    BridgeToHost, HostToBridge, PowerOutcome, SdFormatOutcome, SdLog, SdLogState, SdState,
-    SdStatus, ToNodeBody, Undelivered,
+    BridgeToHost, HostToBridge, PowerOutcome, SD_READ_MAX, SdFileOutcome, SdFormatOutcome, SdLog,
+    SdLogState, SdState, SdStatus, ToNodeBody, Undelivered,
 };
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
 use wartui_proto::plan::{
@@ -1059,6 +1059,38 @@ async fn sim_bridge_reports_sd_speed_setting_when_set() {
 
     link.send_bulk(HostToBridge::SetSdSpeed { speed: SdSpeed::Mhz8 }).expect("queued");
     assert_eq!(speed(next_sd(&mut link).await), SdSpeed::Mhz8);
+}
+
+/// The next answer to a read of file 1: its first frame's offset and length, or why it sent none.
+async fn next_read_answer(link: &mut LinkHandle) -> Result<(u32, usize), SdFileOutcome> {
+    loop {
+        match link.recv().await.expect("running") {
+            LinkEvent::Message(BridgeToHost::SdData { file: 1, offset, bytes }) => {
+                return Ok((offset, bytes.len()));
+            }
+            LinkEvent::Message(BridgeToHost::SdRead { file: 1, outcome, .. }) => {
+                return Err(outcome);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_fails_read_when_length_is_zero_or_past_one_transfer() {
+    let mut link = SimTransport::new(SimConfig::default()).start().expect("starts");
+    link.send_bulk(HostToBridge::FormatSd).expect("queued");
+    assert_eq!(next_sd_formatted(&mut link).await, SdFormatOutcome::Done);
+    let read = |offset, len| HostToBridge::ReadSdFile { file: 1, offset, len };
+
+    // No bytes, and a transfer's worth from inside a block, are refused as the P4's reader
+    // refuses them.
+    for (offset, len) in [(0, 0), (100, SD_READ_MAX)] {
+        link.send_bulk(read(offset, len)).expect("queued");
+        assert_eq!(next_read_answer(&mut link).await, Err(SdFileOutcome::Failed), "{offset} {len}");
+    }
+    link.send_bulk(read(100, SD_READ_MAX - 100)).expect("queued");
+    assert_eq!(next_read_answer(&mut link).await.map(|(offset, _)| offset), Ok(100));
 }
 
 /// The mode and Bluetooth slot the next `Status` reports.

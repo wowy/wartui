@@ -328,6 +328,19 @@ pub(crate) fn message_text(msg: &BridgeToHost, board: NodeBoard) -> MessageText 
             format!("{:?}, pool {}, {} shares", report.mode, report.pool, report.shares.len()),
         ),
         BridgeToHost::SdFormatted { outcome } => ("sd", format!("formatted: {outcome:?}")),
+        BridgeToHost::SdFiles { files, end } => {
+            let end = end.map_or_else(|| "more follow".to_owned(), |end| format!("{end:?}"));
+            ("sd", format!("listed {} files: {end}", files.len()))
+        }
+        BridgeToHost::SdData { file, offset, bytes } => {
+            ("sd", format!("LOG/{file:08}.BIN: {} bytes at {offset}", bytes.len()))
+        }
+        BridgeToHost::SdRead { file, offset, outcome } => {
+            ("sd", format!("read LOG/{file:08}.BIN at {offset}: {outcome:?}"))
+        }
+        BridgeToHost::SdDeleted { file, outcome } => {
+            ("sd", format!("deleted LOG/{file:08}.BIN: {outcome:?}"))
+        }
     };
     MessageText { kind, text }
 }

@@ -222,6 +222,23 @@ fn host_queue_classifies_sd_formatted_as_priority_when_bridge_answers() {
 }
 
 #[test]
+fn host_queue_classifies_sd_file_answers_when_bridge_answers() {
+    use wartui_proto::link::{SdDataBytes, SdFileOutcome};
+    use wartui_proto::{BridgeToHost, host_queue::is_priority};
+    // A listing and a read travel as bulk, in order with their data and out of the priority
+    // ring's way; a delete's one answer is waited on, as `SdFormatted` is.
+    let bulk = [
+        BridgeToHost::SdFiles { files: heapless::Vec::new(), end: Some(SdFileOutcome::Done) },
+        BridgeToHost::SdData { file: 1, offset: 0, bytes: SdDataBytes::new() },
+        BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Gone },
+    ];
+    for msg in &bulk {
+        assert!(!is_priority(msg), "{msg:?}");
+    }
+    assert!(is_priority(&BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }));
+}
+
+#[test]
 fn host_queue_reports_bulk_capacity_when_bulk_is_set() {
     let mut queue = HostQueueIn::<16, &'static mut [u8]>::with_bulk(&mut [][..]);
     assert_eq!(queue.bulk_capacity(), 0);

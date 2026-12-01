@@ -6,6 +6,10 @@
 //! priority frames are the ones [`is_priority`] names, and everything else is bulk. Both
 //! evict their oldest frame ([`FrameRing`]).
 //!
+//! An SD file listing and read travel as bulk: a read keeps 64 KiB in flight, which would push
+//! `Ready` and `Status` out of the priority ring, and a read's `SdRead` must stay behind the
+//! `SdData` it follows. A delete's answer is one frame the host waits on, so it is priority.
+//!
 //! Priority wins only at a frame boundary. A bulk frame part-way out is finished first,
 //! because the host would otherwise read a priority frame in the middle of it and lose
 //! both. A chunk may carry the end of one frame and the start of the next, so a busy link
@@ -44,10 +48,14 @@ pub const fn is_priority(msg: &BridgeToHost) -> bool {
         | BridgeToHost::CacheImage(_)
         | BridgeToHost::PowerCycled { .. }
         | BridgeToHost::SdFormatted { .. }
+        | BridgeToHost::SdDeleted { .. }
         | BridgeToHost::Fleet(_) => true,
-        BridgeToHost::FromNode { .. } | BridgeToHost::Log { .. } | BridgeToHost::Gps { .. } => {
-            false
-        }
+        BridgeToHost::FromNode { .. }
+        | BridgeToHost::Log { .. }
+        | BridgeToHost::Gps { .. }
+        | BridgeToHost::SdFiles { .. }
+        | BridgeToHost::SdData { .. }
+        | BridgeToHost::SdRead { .. } => false,
     }
 }
 

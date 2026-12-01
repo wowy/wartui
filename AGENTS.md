@@ -173,9 +173,10 @@ the bottom one and a crate of its own.
   cut, the Bluetooth pick and the records that tell each node), `node` (a node's timings and
   sweep cursor), `pending` (the buffers sightings wait in on a node), `sd` (the FAT32 layout the
   P4 formats its microSD card with, and the reading of a card it did not format; `sd::log`, the
-  log's records, `COBS(kind | uptime_ms | payload | crc32) 0x00` in eight kinds; and
-  `sd::append`, the sans-IO append-only FAT32 writer, tested against `fatfs` with a power-cut
-  replay),
+  log's records, `COBS(kind | uptime_ms | payload | crc32) 0x00` in eight kinds;
+  `sd::append`, the sans-IO append-only FAT32 writer and its named delete, tested against `fatfs`
+  with a power-cut replay; and `sd::read`, the sans-IO reader that lists and reads the log's files
+  for a host and writes nothing),
   `ota` (the update receiver a node and both halves of the P4 bridge share, `ota::trial`, the
   record of an image on trial, and `ota::image`, the digest that names an image), and `tsens`
   (each chip's eFuse temperature calibration, applied, and the P4's sensor's code, converted).
@@ -203,8 +204,9 @@ the bottom one and a crate of its own.
   alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky lists
   whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting
-  sent and read back, the pairing window, the bonds cleared, a power-cycle, a format, the scan
-  started, and the link parked between captures, read so nothing backs up; typed, handing
+  sent and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's
+  files listed, read through a window of requests and deleted, the scan started, and the link
+  parked between captures, read so nothing backs up; typed, handing
   each fault the bridge reports to the caller, and refusing an incompatible bridge alike) and
   `view` (what a fleet view shows of a snapshot, decided once as plain data: the faults and their
   order, an incompatible bridge first, the notes, a bridge a minor apart among them, each node's
@@ -244,7 +246,8 @@ the bottom one and a crate of its own.
   nothing of the binding's, and building it for the host compiles none of that stack.
 - **`crates/wartui`** — clap CLI (`run`/`export`/`analyze`/`upload`/`sniff`/`status`/`reset`/
   `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-fleet`/`flash-bridge`/`ota`/
-  `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log, and
+  `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
+  `sd files [pull|delete]` lists, copies and deletes its files over the link, and
   `sd-log <PATH>... [--verbose]` prints its files as text.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
@@ -268,7 +271,8 @@ the bottom one and a crate of its own.
   the layout `wartui_proto::sd`'s. It logs its diagnostics to the card (`src/sd_log.rs`, and the
   writer in `src/sd.rs`), from a ring in PSRAM past the host bulk ring. The log keeps every node
   heartbeat and panic record it forwards, and each file opens with the P4's own last panic,
-  which the first host it announces to also hears (`src/sd_log.rs`).
+  which the first host it announces to also hears (`src/sd_log.rs`). It lists, reads and deletes
+  the log's files for a host, between the writer's tasks (`src/sd.rs`).
   Every `Status` carries the bridge's own health: the P4's die temperature, read from its
   temperature sensor (`src/tsens.rs`), and the C6's latest die temperature, rail and heap.
 - **`firmware/p4-radio`** — the board's C6, behind a DMA UART: its hello, its status, its health
@@ -628,10 +632,12 @@ edit stops; follow the pointer before changing the rule.
   to an update of the P4 or a node image upload. A fault in it stops only the writer. Its FAT32
   rules are load-bearing: one cache per kind, FAT and directory; data before the link that points
   at it; FAT1, then FAT2; new clusters marked end-of-chain in both FATs before their data; and a
-  delete marks the entry `0xE5` before it frees the chain. In
+  delete marks the entry `0xE5` before it frees the chain. A host's file requests are served
+  between the writer's tasks: reads go through `sd::read`, which checks the file's entry again
+  after its data and writes nothing, and deletes through the appender's own delete. In
   `crates/wartui-proto/tests/sd_append.rs` the flush-step test pins the flush's order, the
-  deleted-entry test the one cache, and the power-cut replay, which cuts after every write, a
-  delete's included, the rest. Changing one needs that replay to pass.
+  deleted-entry test the one cache, and the power-cut replay, which cuts after every write, an
+  oldest-file or a named delete's included, the rest. Changing one needs that replay to pass.
   → `crates/wartui-proto/src/sd/append.rs` `//!`, `firmware/p4-bridge/src/sd_log.rs` `//!`,
   `firmware/p4-bridge/src/sd.rs` `//!`
 - **The P4's I2C0 is shared** by the GPS reader and the carrier's I/O expander, behind one mutex.

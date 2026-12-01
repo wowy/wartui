@@ -41,8 +41,8 @@
 //!   what it holds in `Status`, checks every 5 s that it still answers, and formats it FAT32 on a
 //!   host's `FormatSd`. It runs here with the rest because core 1 is never started: a flash write
 //!   stalls core 1 wherever it is. It also writes the bridge's diagnostics log to the card, the
-//!   lowest-priority work here, and a future beside it logs a `Status` every 30 s
-//!   (`src/sd_log.rs`);
+//!   lowest-priority work here, lists, reads and deletes the log's files for a host between the
+//!   writer's tasks, and a future beside it logs a `Status` every 30 s (`src/sd_log.rs`);
 //! - **the fleet planner** (`src/fleet.rs`) sleeps until its core's next deadline, or until an
 //!   input wakes it, then ticks the core and sends what it owes. It decides what every node
 //!   scans, reading their heartbeats, and authors every `Assign` and `Stop`. It boots stopped, and

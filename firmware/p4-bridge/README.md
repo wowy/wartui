@@ -443,6 +443,13 @@ every block it stages, so every other future runs between them. A failed transfe
 finds on the card or a volume it refuses stops only the writer. `wartui_proto::sd::append`'s docs
 say what a power cut leaves on the card.
 
+**A host lists, reads and deletes the log's files over the link** (`ListSdFiles`, `ReadSdFile`,
+`DeleteSdFile`), over USB or Bluetooth, with the log on or off. The P4 serves one request at a
+time between the writer's tasks, through `wartui_proto::sd::read` for a listing or a read and the
+writer's own delete for a delete, and answers `Busy` while a format, an update or a node image
+upload runs. Deleting the open file ends it with a `Closed` record first, and the log goes on in
+the next file.
+
 ## Build-time settings
 
 Each is read at build time from an environment variable, so a bench run changes one with a

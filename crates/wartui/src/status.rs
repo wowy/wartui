@@ -506,6 +506,9 @@ const fn queueing(request: Request) -> &'static str {
         Request::OpenPairing | Request::ClearBonds => "queueing the request",
         Request::PowerCycle => "queueing the power-cycle",
         Request::FormatSd => "queueing the format",
+        Request::SdFiles => "queueing the listing",
+        Request::SdRead => "queueing the read",
+        Request::SdDelete => "queueing the delete",
         Request::StartScan => "queueing the start",
     }
 }

@@ -53,14 +53,21 @@
 //!
 //! Its microSD slot holds a 32 GB card with no FAT32 volume. A `FormatSd` shows it formatting
 //! for [`SD_FORMAT`], about as long as a real card takes, then ready with the free space
-//! [`format::plan`] gives and an `SdFormatted { Done }`. A `FormatSd` while one runs is `Busy`.
-//! Its log is on at the start, and a `SetSdLog` sets it: `Status` reports it writing file 1 while
-//! the card is ready and waiting otherwise. Its speed is 8 MHz at the start, and a `SetSdSpeed`
-//! sets it. No block is written: the card is its state alone.
+//! [`format::plan`] gives and an `SdFormatted { Done }`. A `FormatSd` while one runs is `Busy`,
+//! and a format empties the log. Its log is on at the start, and a `SetSdLog` sets it: off closes
+//! the open file. While the log is on and the card ready, a file is open and `Status` names it,
+//! numbered one past the highest on the card as the P4's writer numbers it. Each file holds a short
+//! real log, an `Opened` and [`SD_LOG_LINES`] lines in the P4's records, so `wartui sd-log` reads
+//! a pulled copy. `ListSdFiles`, `ReadSdFile` and `DeleteSdFile` are answered from those files,
+//! and refused as the P4 refuses them: while the card holds no volume or formats, and a read that
+//! asks for no bytes or more than one transfer. Deleting the open file opens the next at once. Its
+//! speed is 8 MHz at the start, and a `SetSdSpeed` sets it. No block is written: the card is its
+//! state and its files, in memory for the simulator's life.
 //!
 //! [`WireSim`] is the same bridge reached by bytes, as a central reaches a real one over
 //! Bluetooth (`sim/wire.rs`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -78,8 +85,9 @@ use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, FromNodeBody, HostOwner,
     HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PowerOutcome, RadioInfo,
-    RadioLinkStats, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Trial,
-    UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
+    RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr, Trial, UPDATE_STATUS_MAX,
+    Undelivered, UpdateStatusBytes, cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
@@ -88,7 +96,11 @@ use wartui_proto::plan::{ChannelPool, ChannelSet, NUM_SCAN_CHANNELS, PlanSetting
 use wartui_proto::radio_link::RadioHealth;
 use wartui_proto::radio_link::update::{Op, Received, receive};
 use wartui_proto::reset::ResetCause;
-use wartui_proto::sd::{SdSpeed, format};
+use wartui_proto::sd::log::{
+    CloseReason, FORMAT_VERSION, Kind, Opened, RECORD_MAX, encode_closed, encode_message,
+    encode_opened,
+};
+use wartui_proto::sd::{BLOCK, SdSpeed, format};
 
 use crate::{BridgeCore, BridgeInfo, LinkEvent, LinkHandle, TransportError, link_pair};
 
@@ -245,6 +257,9 @@ const SD_BLOCKS: u64 = 62_333_952;
 /// How long the simulated card takes to format. On the bridge's clock.
 const SD_FORMAT: Duration = Duration::from_secs(2);
 
+/// The lines in each simulated log file after its `Opened`: enough for two `SdData` frames.
+const SD_LOG_LINES: u32 = 40;
+
 /// A simulated node's heap, in bytes: the node firmware's two regions, 64 and 36 KiB.
 const SIM_HEAP: u32 = 100 * 1024;
 /// How far above its use a simulated node's heap high water sits.
@@ -263,13 +278,21 @@ const SIM_HEALTH: BridgeHealth = BridgeHealth {
     }),
 };
 
-/// The simulated microSD card: what `Status` reports, when a running format ends, and whether
-/// it logs.
+/// The simulated microSD card: what `Status` reports, when a running format ends, whether it
+/// logs, and the log's files.
 struct SimSd {
     card: SdStatus,
     done_at: Option<tokio::time::Instant>,
     log_on: bool,
     speed: SdSpeed,
+    /// The log's files, `LOG/NNNNNNNN.BIN`, by number.
+    files: BTreeMap<u32, Vec<u8>>,
+    /// The file the log writes, when one is open.
+    open: Option<u32>,
+    /// Files opened so far, which numbers each file's part.
+    opened: u16,
+    /// The uptime of the open file's last record, which a `Closed` record never precedes.
+    stamped: u32,
 }
 
 impl SimSd {
@@ -280,17 +303,21 @@ impl SimSd {
             done_at: None,
             log_on: true,
             speed: SdSpeed::default(),
+            files: BTreeMap::new(),
+            open: None,
+            opened: 0,
+            stamped: 0,
         }
     }
 
     /// The card as `Status` reports it, its log and speed included.
     fn status(&self) -> SdStatus {
-        let log = match (self.log_on, self.card.state) {
+        let log = match (self.log_on, self.open) {
             (false, _) => SdLog::OFF,
-            (true, SdState::Ready) => {
-                SdLog { on: true, state: SdLogState::Writing, file: Some(1), ..SdLog::OFF }
+            (true, Some(file)) => {
+                SdLog { on: true, state: SdLogState::Writing, file: Some(file), ..SdLog::OFF }
             }
-            (true, _) => SdLog { on: true, state: SdLogState::Waiting, ..SdLog::OFF },
+            (true, None) => SdLog { on: true, state: SdLogState::Waiting, ..SdLog::OFF },
         };
         SdStatus { log, speed: self.speed, ..self.card }
     }
@@ -301,12 +328,15 @@ impl SimSd {
             return Some(BridgeToHost::SdFormatted { outcome: SdFormatOutcome::Busy });
         }
         self.card = SdStatus { state: SdState::Formatting, free_mb: None, ..self.card };
+        self.files.clear();
+        self.open = None;
         self.done_at = Some(tokio::time::Instant::now() + SD_FORMAT);
         None
     }
 
-    /// End the running format, with `volume_id` for the volume it writes.
-    fn finish(&mut self, volume_id: u32) -> BridgeToHost {
+    /// End the running format, with `volume_id` for the volume it writes, at bridge uptime
+    /// `now_ms`.
+    fn finish(&mut self, volume_id: u32, now_ms: u32) -> BridgeToHost {
         self.done_at = None;
         let outcome = match format::plan(SD_BLOCKS, volume_id) {
             Ok(layout) => {
@@ -319,7 +349,158 @@ impl SimSd {
                 SdFormatOutcome::Failed
             }
         };
+        self.log(now_ms);
         BridgeToHost::SdFormatted { outcome }
+    }
+
+    /// Set the log on or off at bridge uptime `now_ms`: off closes the open file, on opens one.
+    fn set_log(&mut self, on: bool, now_ms: u32) {
+        self.log_on = on;
+        if !on && let Some(file) = self.open.take() {
+            self.close(file, CloseReason::SettingOff, now_ms);
+        }
+        self.log(now_ms);
+    }
+
+    /// Open the next file, one past the highest on the card, when the log is on, the card ready
+    /// and no file open, as the writer does. It holds a short log: its `Opened`, then a few lines.
+    fn log(&mut self, now_ms: u32) {
+        if !self.log_on || self.card.state != SdState::Ready || self.open.is_some() {
+            return;
+        }
+        // The simulated lines run ahead of the clock; a new file starts after the last.
+        let now_ms = now_ms.max(self.stamped);
+        let number = self.files.last_key_value().map_or(1, |(&highest, _)| highest + 1);
+        let opened = Opened {
+            version: FORMAT_VERSION,
+            file: number,
+            part: self.opened,
+            opened_ms: u64::from(now_ms),
+            fw_version: ShortStr::try_from(BRIDGE_VERSION.to_string().as_str()).unwrap_or_default(),
+            reset_cause: ResetCause::PowerOn,
+            last_phase: LoopPhase::Unknown,
+            slot: ShortStr::try_from("ota_0").unwrap_or_default(),
+            trial: false,
+            image: None,
+            card_mb: self.card.card_mb,
+            free_mb: self.card.free_mb,
+            last_panic: None,
+        };
+        let mut bytes = Vec::new();
+        let mut record = [0u8; RECORD_MAX];
+        if let Some(n) = encode_opened(&opened, now_ms, &mut record) {
+            bytes.extend_from_slice(&record[..n]);
+        }
+        for line in 1..=SD_LOG_LINES {
+            let text = format!("sim: line {line} of a simulated log");
+            let message =
+                BridgeToHost::Log { message: LogStr::try_from(text.as_str()).unwrap_or_default() };
+            let ms = now_ms.saturating_add(line * 250);
+            self.stamped = ms;
+            if let Some(n) = encode_message(Kind::Frame, &message, ms, &mut record) {
+                bytes.extend_from_slice(&record[..n]);
+            }
+        }
+        self.files.insert(number, bytes);
+        self.open = Some(number);
+        self.opened = self.opened.wrapping_add(1);
+    }
+
+    /// End `file` with a `Closed` record for `reason`.
+    fn close(&mut self, file: u32, reason: CloseReason, now_ms: u32) {
+        let mut record = [0u8; RECORD_MAX];
+        let ms = now_ms.max(self.stamped);
+        if let (Some(bytes), Some(n)) =
+            (self.files.get_mut(&file), encode_closed(reason, ms, &mut record))
+        {
+            bytes.extend_from_slice(&record[..n]);
+        }
+    }
+
+    /// Why a file request is refused, as the P4 refuses one: a card with no volume to serve it,
+    /// or one formatting.
+    fn refused(&self) -> Option<SdFileOutcome> {
+        match self.card.state {
+            SdState::Ready => None,
+            SdState::NoCard => Some(SdFileOutcome::NoCard),
+            SdState::NoFat32 => Some(SdFileOutcome::NoVolume),
+            SdState::Formatting => Some(SdFileOutcome::Busy),
+            SdState::Failed => Some(SdFileOutcome::Failed),
+        }
+    }
+
+    /// The pages that answer a `ListSdFiles`.
+    fn list(&self) -> Vec<BridgeToHost> {
+        let page = |files: &[SdFile], end| BridgeToHost::SdFiles {
+            files: wartui_proto::heapless::Vec::from_slice(files).unwrap_or_default(),
+            end,
+        };
+        if let Some(outcome) = self.refused() {
+            return vec![page(&[], Some(outcome))];
+        }
+        let files: Vec<SdFile> = self
+            .files
+            .iter()
+            .map(|(&number, bytes)| SdFile { number, size: bytes.len() as u32 })
+            .collect();
+        // The last page ends the listing, an empty one included.
+        let pages = files.len().div_ceil(SD_FILES_MAX).max(1);
+        (0..pages)
+            .map(|i| {
+                let from = (i * SD_FILES_MAX).min(files.len());
+                let to = (from + SD_FILES_MAX).min(files.len());
+                page(&files[from..to], (i + 1 == pages).then_some(SdFileOutcome::Done))
+            })
+            .collect()
+    }
+
+    /// The frames that answer a `ReadSdFile`: its bytes, or why there are none. A length the
+    /// P4's reader refuses, none or past one transfer from the offset's block, is `Failed`.
+    fn read(&self, file: u32, offset: u32, len: u16) -> Vec<BridgeToHost> {
+        let misuse = len == 0 || u32::from(len) + offset % BLOCK as u32 > u32::from(SD_READ_MAX);
+        let bytes = match self.refused() {
+            Some(outcome) => Err(outcome),
+            None if misuse => Err(SdFileOutcome::Failed),
+            None => self.files.get(&file).ok_or(SdFileOutcome::NoFile),
+        };
+        let bytes = bytes.and_then(|bytes| {
+            let start = offset as usize;
+            if start >= bytes.len() { Err(SdFileOutcome::PastEnd) } else { Ok(bytes) }
+        });
+        match bytes {
+            Err(outcome) => vec![BridgeToHost::SdRead { file, offset, outcome }],
+            Ok(bytes) => {
+                let end = (offset as usize + usize::from(len)).min(bytes.len());
+                (offset as usize..end)
+                    .step_by(SD_DATA_MAX)
+                    .map(|at| BridgeToHost::SdData {
+                        file,
+                        offset: at as u32,
+                        bytes: SdDataBytes::from_slice(&bytes[at..(at + SD_DATA_MAX).min(end)])
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Delete `file` at bridge uptime `now_ms`. The open file is closed first, and the log goes on
+    /// in the next.
+    fn delete(&mut self, file: u32, now_ms: u32) -> BridgeToHost {
+        let outcome = match self.refused() {
+            Some(outcome) => outcome,
+            None if !self.files.contains_key(&file) => SdFileOutcome::NoFile,
+            None => {
+                if self.open == Some(file) {
+                    self.open = None;
+                    self.close(file, CloseReason::Deleted, now_ms);
+                }
+                self.files.remove(&file);
+                self.log(now_ms);
+                SdFileOutcome::Done
+            }
+        };
+        BridgeToHost::SdDeleted { file, outcome }
     }
 }
 
@@ -664,7 +845,8 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         let cmd = tokio::select! {
             biased;
             () = until(sd.done_at) => {
-                let answer = sd.finish(elapsed_ms(started));
+                let now_ms = elapsed_ms(started);
+                let answer = sd.finish(now_ms, now_ms);
                 if plumbing.events.send(LinkEvent::Message(answer)).await.is_err() {
                     return;
                 }
@@ -733,6 +915,20 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     || fleet.say(Some(core.report())).await.is_err()
                 {
                     return;
+                }
+                break 'handled;
+            }
+            // A listing or a read answers in several frames.
+            let frames = match cmd {
+                HostToBridge::ListSdFiles => Some(sd.list()),
+                HostToBridge::ReadSdFile { file, offset, len } => Some(sd.read(file, offset, len)),
+                _ => None,
+            };
+            if let Some(frames) = frames {
+                for frame in frames {
+                    if plumbing.events.send(LinkEvent::Message(frame)).await.is_err() {
+                        return;
+                    }
                 }
                 break 'handled;
             }
@@ -806,7 +1002,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 }
                 // No block is written: the setting changes what `Status` reports.
                 HostToBridge::SetSdLog { on } => {
-                    sd.log_on = on;
+                    sd.set_log(on, elapsed_ms(started));
                     None
                 }
                 // No card is identified again: the setting changes what `Status` reports.
@@ -814,6 +1010,9 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     sd.speed = speed;
                     None
                 }
+                // Answered above.
+                HostToBridge::ListSdFiles | HostToBridge::ReadSdFile { .. } => None,
+                HostToBridge::DeleteSdFile { file } => Some(sd.delete(file, elapsed_ms(started))),
                 // An op it cannot read is skipped, as the P4 skips one.
                 HostToBridge::CacheImage(bytes) => {
                     Op::decode(&bytes).and_then(|op| cache.take(op)).map(cache_status)
