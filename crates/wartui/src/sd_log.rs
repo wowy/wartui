@@ -47,7 +47,7 @@ pub fn run(args: Args) -> Result<()> {
 }
 
 /// Every line `sd-log` prints for `paths`.
-fn report(paths: &[PathBuf], verbose: bool) -> Result<Vec<String>> {
+pub(crate) fn report(paths: &[PathBuf], verbose: bool) -> Result<Vec<String>> {
     let files = log_files(paths)?;
     let mut lines = Vec::new();
     let mut total = Total::default();
@@ -97,7 +97,7 @@ fn log_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 
 /// The number of a log file named `name`: eight digits and `.BIN`, in either case. A Mac's `._`
 /// files beside them are not logs.
-fn log_number(name: &OsStr) -> Option<u32> {
+pub(crate) fn log_number(name: &OsStr) -> Option<u32> {
     let (stem, ext) = name.to_str()?.split_once('.')?;
     let digits = stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit());
     (digits && ext.eq_ignore_ascii_case("BIN")).then(|| stem.parse().ok()).flatten()

@@ -1,6 +1,7 @@
 //! What a front end asks of a bridge outside a capture, over a link it opened: a status read, a
 //! setting sent and read back, the pairing window, the bonds cleared, a node power-cycled, the SD
-//! card formatted, the scan started and its plan watched.
+//! card formatted, the SD log's files listed, read and deleted, the scan started and its plan
+//! watched.
 //!
 //! **Typed, and printing nothing.** Every wait ends in a [`LinkError`] when the link goes down,
 //! closes, cannot queue a command or the answer does not come in time, and the front end words it.
@@ -14,9 +15,13 @@
 //! is defined once here, with its reason. Choosing and opening the link stays the front end's.
 //!
 //! **A link held between captures is parked** ([`park`]), read so nothing piles up in it.
+//!
+//! **A file read keeps a window of requests out** ([`read_sd_range`]), and asks again from the
+//! last byte written when a frame goes missing or the bridge falls silent.
 
 mod park;
 mod ready;
+mod sd_files;
 
 use std::time::Duration;
 
@@ -35,6 +40,10 @@ use wartui_proto::sd::SdSpeed;
 
 pub use park::{ParkEnded, Parked, park};
 pub use ready::{NotReady, ReadyNotice, ReadyWaited, ready};
+pub use sd_files::{
+    Listing, PullError, SD_DELETE_TIMEOUT, SD_FILE_TIMEOUT, SD_READ_WINDOW, SILENT_WINDOWS,
+    delete_sd_file, list_sd_files, read_sd_range,
+};
 
 use crate::settings::Link;
 
@@ -83,6 +92,9 @@ pub enum Request {
     ClearBonds,
     PowerCycle,
     FormatSd,
+    SdFiles,
+    SdRead,
+    SdDelete,
     StartScan,
 }
 

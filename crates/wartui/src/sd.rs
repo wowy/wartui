@@ -1,5 +1,5 @@
-//! `wartui sd` — show the bridge's microSD card, format it, or set whether the bridge logs to it
-//! and the card's bus clock.
+//! `wartui sd` — show the bridge's microSD card, format it, set whether the bridge logs to it
+//! and the card's bus clock, or reach the log's files.
 //!
 //! `format` erases the card and writes one FAT32 partition labeled `WARTUI`
 //! (`wartui_proto::sd::format`). It asks no confirmation, as `power-cycle` and `reset` do not:
@@ -16,6 +16,8 @@
 //! `speed` reads or sets the card's bus clock the same way. The bridge closes the log's file and
 //! identifies the card again at the new clock, so the read-back shows the setting, not that the
 //! card answered at it; `wartui sd` shows whether it did.
+//!
+//! `files` lists, pulls and deletes the log's files over the link (`crate::sd_files`).
 //!
 //! The bridge is resolved to one board as `wartui scan` resolves it. A `wartui run` holds the
 //! port, so this runs only while none is attached; in `run`, settings' `format` row does the same.
@@ -73,6 +75,8 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
+    /// List the SD log's files, save copies of them, or delete them.
+    Files(crate::sd_files::Args),
 }
 
 /// A bus clock, as the command line spells it.
@@ -97,7 +101,7 @@ impl From<Speed> for SdSpeed {
 
 /// Which bridge, shared by the bare command and its action.
 #[derive(ClapArgs)]
-struct Target {
+pub(crate) struct Target {
     /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
     /// if omitted.
     #[arg(long, value_name = "PATH|MAC")]
@@ -141,6 +145,7 @@ pub async fn run(args: Args) -> Result<()> {
         Some(Action::Speed { speed, target }) => {
             return speed_cmd(speed.map(SdSpeed::from), &target).await;
         }
+        Some(Action::Files(args)) => return crate::sd_files::run(args).await,
     };
     let (mut link, info) = connect(&target).await?;
     if wanted == Wanted::Format {
@@ -210,7 +215,7 @@ async fn set_speed(link: &mut LinkHandle, wanted: Option<SdSpeed>) -> Result<(St
 }
 
 /// The bridge `target` names, connected and announced.
-async fn connect(target: &Target) -> Result<(LinkHandle, wartui_bridge::BridgeInfo)> {
+pub(crate) async fn connect(target: &Target) -> Result<(LinkHandle, wartui_bridge::BridgeInfo)> {
     if target.sim.is_none() {
         return super::connect_one(
             target.bridge.as_deref(),
@@ -248,12 +253,12 @@ async fn act(link: &mut LinkHandle, wanted: Wanted) -> Result<Vec<String>> {
 }
 
 /// The card, from a fresh status request.
-async fn card_line(link: &mut LinkHandle) -> Result<String> {
+pub(crate) async fn card_line(link: &mut LinkHandle) -> Result<String> {
     Ok(format!("sd card    {}", sd_text(sd_status(link).await?, SdForm::Line)))
 }
 
 /// The card as a fresh status request reports it.
-async fn sd_status(link: &mut LinkHandle) -> Result<Option<SdStatus>> {
+pub(crate) async fn sd_status(link: &mut LinkHandle) -> Result<Option<SdStatus>> {
     let status = ops::status(link, ops::REPLY_TIMEOUT, &mut print_fault).await;
     Ok(status.map_err(|error| link_error(error, NO_STATUS))?.sd)
 }

@@ -11,8 +11,8 @@ use wartui_proto::bus::{Slot, Version};
 use wartui_proto::fan::FanDuty;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
-    BRIDGE_VERSION, BridgeToHost, PowerOutcome, QueueStats, RadioLinkStats, SdFormatOutcome,
-    Standing, Trial,
+    BRIDGE_VERSION, BridgeToHost, HostToBridge, PowerOutcome, QueueStats, RadioLinkStats,
+    SD_DATA_MAX, SD_READ_MAX, SdFile, SdFileOutcome, SdFormatOutcome, Standing, Trial,
 };
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
@@ -345,4 +345,156 @@ async fn ops_report_incompatible_when_bridge_turns_incompatible_during_a_wait() 
     };
     let (ended, ()) = tokio::join!(cleared, answered);
     assert!(matches!(ended, Err(LinkError::Incompatible(_))), "{ended:?}");
+}
+
+/// A file's bytes, each its offset's low byte, so a byte out of place shows.
+fn file_bytes(len: u32) -> Vec<u8> {
+    (0..len).map(|at| at as u8).collect()
+}
+
+/// The `SdData` frames that answer a read of `bytes[offset..offset + len]` of `file`.
+fn data_frames(file: u32, bytes: &[u8], offset: u32, len: u32) -> Vec<BridgeToHost> {
+    let end = (offset + len).min(bytes.len() as u32);
+    (offset..end)
+        .step_by(SD_DATA_MAX)
+        .map(|at| {
+            let to = (at + SD_DATA_MAX as u32).min(end);
+            let bytes = bytes[at as usize..to as usize].try_into().expect("a frame's worth");
+            BridgeToHost::SdData { file, offset: at, bytes }
+        })
+        .collect()
+}
+
+/// The next command queued, as a read request's file, offset and length.
+async fn next_read(plumbing: &mut LinkPlumbing) -> (u32, u32, u16) {
+    match plumbing.commands.recv().await {
+        Some(HostToBridge::ReadSdFile { file, offset, len }) => (file, offset, len),
+        other => panic!("expected a read request, got {other:?}"),
+    }
+}
+
+/// Send each of `messages` as the bridge would.
+async fn say(plumbing: &LinkPlumbing, messages: Vec<BridgeToHost>) {
+    for message in messages {
+        plumbing.events.send(LinkEvent::Message(message)).await.expect("the link reads");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_pull_keeps_four_reads_outstanding_when_pulling() {
+    let (mut link, mut plumbing) = link_pair();
+    let size = 5 * u32::from(SD_READ_MAX) + 100;
+    let bytes = file_bytes(size);
+    let mut sink = Vec::new();
+    let mut seen = 0;
+    let (mut progress, mut quiet) = (|at| seen = at, ignore);
+    let pulled = ops::read_sd_range(&mut link, 7, 0..size, &mut sink, &mut progress, &mut quiet);
+    let bridge = async {
+        let mut asked = Vec::new();
+        for _ in 0..ops::SD_READ_WINDOW {
+            asked.push(next_read(&mut plumbing).await);
+        }
+        let window: Vec<_> = (0..4).map(|i| (7, i * u32::from(SD_READ_MAX), SD_READ_MAX)).collect();
+        assert_eq!(asked, window, "four transfers asked for at once");
+        assert!(plumbing.commands.try_recv().is_none(), "no fifth before an answer");
+
+        // The first request answered in full makes room for one more.
+        say(&plumbing, data_frames(7, &bytes, 0, u32::from(SD_READ_MAX))).await;
+        assert_eq!(next_read(&mut plumbing).await, (7, 4 * u32::from(SD_READ_MAX), SD_READ_MAX));
+        // The last request is the rest of the range alone.
+        for (_, offset, len) in &asked[1..] {
+            say(&plumbing, data_frames(7, &bytes, *offset, u32::from(*len))).await;
+        }
+        assert_eq!(next_read(&mut plumbing).await, (7, 5 * u32::from(SD_READ_MAX), 100));
+        say(&plumbing, data_frames(7, &bytes, 4 * u32::from(SD_READ_MAX), size)).await;
+    };
+    let (pulled, ()) = tokio::join!(pulled, bridge);
+
+    assert_eq!(pulled.expect("the pull"), SdFileOutcome::Done);
+    assert_eq!(seen, size);
+    assert!(sink == bytes, "the file's bytes, in order");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_pull_rerequests_from_gap_when_a_data_frame_is_lost() {
+    let (mut link, mut plumbing) = link_pair();
+    let size = 2 * u32::from(SD_READ_MAX);
+    let bytes = file_bytes(size);
+    let mut sink = Vec::new();
+    let (mut progress, mut quiet) = (|_| {}, ignore);
+    let pulled = ops::read_sd_range(&mut link, 7, 0..size, &mut sink, &mut progress, &mut quiet);
+    let bridge = async {
+        assert_eq!(next_read(&mut plumbing).await, (7, 0, SD_READ_MAX));
+        assert_eq!(next_read(&mut plumbing).await, (7, u32::from(SD_READ_MAX), SD_READ_MAX));
+        let mut frames = data_frames(7, &bytes, 0, size);
+        // The second frame dropped from the bridge's bulk ring; every frame after it still comes.
+        frames.remove(1);
+        say(&plumbing, frames).await;
+        let gap = SD_DATA_MAX as u32;
+        assert_eq!(next_read(&mut plumbing).await, (7, gap, SD_READ_MAX));
+        let rest = (7, gap + u32::from(SD_READ_MAX), SD_READ_MAX - SD_DATA_MAX as u16);
+        assert_eq!(next_read(&mut plumbing).await, rest);
+        assert!(plumbing.commands.try_recv().is_none(), "asked again once for the one gap");
+        say(&plumbing, data_frames(7, &bytes, gap, size - gap)).await;
+    };
+    let (pulled, ()) = tokio::join!(pulled, bridge);
+
+    assert_eq!(pulled.expect("the pull"), SdFileOutcome::Done);
+    assert!(sink == bytes, "the file's bytes, in order");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_pull_ends_with_gone_when_bridge_answers_gone() {
+    let (mut link, mut plumbing) = link_pair();
+    let mut sink = Vec::new();
+    let (mut progress, mut quiet) = (|_| {}, ignore);
+    let pulled = ops::read_sd_range(&mut link, 7, 0..4096, &mut sink, &mut progress, &mut quiet);
+    let bridge = async {
+        let (file, offset, _) = next_read(&mut plumbing).await;
+        let gone = BridgeToHost::SdRead { file, offset, outcome: SdFileOutcome::Gone };
+        say(&plumbing, vec![gone]).await;
+    };
+    let (pulled, ()) = tokio::join!(pulled, bridge);
+
+    assert_eq!(pulled.expect("an answer"), SdFileOutcome::Gone);
+    assert!(sink.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_pull_fails_no_answer_after_three_silent_windows() {
+    let (mut link, mut plumbing) = link_pair();
+    let size = 8 * u32::from(SD_READ_MAX);
+    let mut sink = Vec::new();
+    let started = tokio::time::Instant::now();
+
+    let (mut progress, mut quiet) = (|_| {}, ignore);
+    let pulled = ops::read_sd_range(&mut link, 7, 0..size, &mut sink, &mut progress, &mut quiet);
+
+    let ended = pulled.await;
+    assert!(matches!(ended, Err(ops::PullError::Link(LinkError::NoAnswer(_)))), "{ended:?}");
+    assert_eq!(started.elapsed(), ops::SD_FILE_TIMEOUT * ops::SILENT_WINDOWS);
+    // The window, then asked again from the start after each of the first two silences.
+    let mut asked = Vec::new();
+    while let Some(command) = plumbing.commands.try_recv() {
+        asked.push(command);
+    }
+    assert_eq!(asked.len(), 3 * ops::SD_READ_WINDOW, "{asked:?}");
+    assert!(matches!(asked[4], HostToBridge::ReadSdFile { offset: 0, .. }), "{asked:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_list_collects_pages_until_listing_ends() {
+    let (mut link, mut plumbing) = link_pair();
+    let page = |numbers: &[u32], end| BridgeToHost::SdFiles {
+        files: numbers.iter().map(|&number| SdFile { number, size: number * 10 }).collect(),
+        end,
+    };
+    say(&plumbing, vec![page(&[4, 2, 9], None), page(&[1, 3], Some(SdFileOutcome::Done))]).await;
+
+    let listing = ops::list_sd_files(&mut link, &mut ignore).await.expect("the listing");
+
+    assert!(matches!(plumbing.commands.try_recv(), Some(HostToBridge::ListSdFiles)));
+    let numbers: Vec<_> = listing.files.iter().map(|file| file.number).collect();
+    assert_eq!(numbers, [1, 2, 3, 4, 9], "every page, in number order");
+    assert_eq!(listing.outcome, SdFileOutcome::Done);
 }
