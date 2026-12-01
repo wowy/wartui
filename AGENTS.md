@@ -503,10 +503,12 @@ is here rather than only in a `//!`.
   host allows it on one function, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
-  `firmware/p4-bridge` allows three: the slice over its mapped PSRAM (`cache::map`), and for its
+  `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
   die temperature the PAC's `LP_TSENS` block, which esp-hal names no singleton for
   (`tsens::steal`), and the TSENS DAC's range written over the analog I2C
-  (`tsens::write_tsens_dac`). Avoid `unsafe` wherever a safe route exists. Any further `unsafe` —
+  (`tsens::write_tsens_dac`); and for the host UART's receive ring, its words read and written
+  through the P4's non-cacheable SRAM alias (`host_rx::Ring::load`, `Ring::store`) and the
+  `DmaRxBuffer` impl that hands it to UHCI (`impl DmaRxBuffer for host_rx::Ring`). Avoid `unsafe` wherever a safe route exists. Any further `unsafe` —
   a new
   `#[allow(unsafe_code)]`, or a new `unsafe` block inside a function already allowed — is the
   user's decision, made in review, never a convenience, and committing it needs their approval

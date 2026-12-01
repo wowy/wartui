@@ -191,6 +191,30 @@ files off the microSD card with `ReadSdFile` frames over UART0, at 4 Mbaud.
   receive. Its host sent one frame at a time and waited for each answer.
 
 The fix receives through one transfer over a ring of descriptors, never re-armed between frames
-(`firmware/p4-bridge/src/host.rs`).
+(`firmware/p4-bridge/src/host_rx.rs`).
+
+## esp-hal's stream buffer loses its place on cached SRAM
+
+Measured on 2026-12-01 on 9D:6C, with a diagnostic build of the one-transfer receive over esp-hal
+1.2.2's `DmaRxStreamBuf`: 128 descriptors of 256 bytes. The receive stopped for good after about
+88,000 descriptor closes. Snapshot at its death:
+
+| What | Value |
+| --- | --- |
+| Reader's descriptor | 109, flags `0x80000100`: the DMA's, empty |
+| Descriptors 110 and 111 | flags `0x4000e100`: closed by the DMA, EOF, 14 bytes each |
+| DMA's current descriptor (`in_dscr_bf0`) | 115 |
+| Stop bits (no descriptor, descriptor error, error EOF) | none |
+| UART0's RX FIFO | empty |
+
+- The DMA ran on past the reader, which waited on a descriptor marked the DMA's.
+- `DmaRxStreamBufView::consume` invalidates the descriptor array, edits the consumed descriptor
+  and its predecessor's `next`, then writes the array back. The P4's internal RAM is cached, and
+  four 16-byte descriptors share a 64-byte line, so a descriptor the DMA closes inside that window
+  is written back as its stale DMA-owned copy.
+- The C6 reads its end of the radio link through the same buffer and has no data cache.
+
+The fix keeps its own ring, which the CPU reaches only through HP L2MEM's non-cacheable alias, one
+word at a time, while the DMA keeps the cached addresses (`firmware/p4-bridge/src/host_rx.rs`).
 
 Bench after the fix: pending.
