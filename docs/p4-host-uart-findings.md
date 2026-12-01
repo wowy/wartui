@@ -171,3 +171,62 @@ through it. Over Bluetooth the same board took seven of seven images that day.
 
 Not measured: which of the dock's hubs does it, whether the other devices on them matter, and
 whether a Linux host stalls on the same path.
+
+## Re-arming each read loses host frames
+
+Measured on 2026-11-30 with a P4 build that counted the host frames it decoded. The host pulled
+files off the microSD card with `ReadSdFile` frames over UART0, at 4 Mbaud.
+
+| Run | Frames the host sent | Frames the P4 decoded | `host_uart_errors` |
+| --- | --- | --- | --- |
+| Counting build | 4,520 | 4,518 | 0 |
+
+- Earlier pulls lost up to three short frames in a row. The host had written them back to back
+  while the P4's one core was busy, its SD card task sending data.
+- No line error was counted, so the UART's FIFO did not overflow.
+- The receive was two DMA buffers, each read ending at 4,032 bytes or on an idle line and the next armed
+  with `UhciRx::read`. Arming runs esp-hal 1.2.2's `ChannelRx::do_prepare`, which resets the
+  receive channel. Frames that arrive between one read's end and the next arm are lost.
+- Run 13 of [`c6-ble-host-findings.md`](c6-ble-host-findings.md) lost no frame on the same
+  receive. Its host sent one frame at a time and waited for each answer.
+
+The fix receives through one transfer over a ring of descriptors, never re-armed between frames
+(`firmware/p4-bridge/src/host_rx.rs`).
+
+## esp-hal's stream buffer loses its place on cached SRAM
+
+Measured on 2026-12-01 on 9D:6C, with a diagnostic build of the one-transfer receive over esp-hal
+1.2.2's `DmaRxStreamBuf`: 128 descriptors of 256 bytes. The receive stopped for good after about
+88,000 descriptor closes. Snapshot at its death:
+
+| What | Value |
+| --- | --- |
+| Reader's descriptor | 109, flags `0x80000100`: the DMA's, empty |
+| Descriptors 110 and 111 | flags `0x4000e100`: closed by the DMA, EOF, 14 bytes each |
+| Descriptor the DMA last fetched (`in_dscr_bf0`), one past the one it fills | 115 |
+| Stop bits (no descriptor, descriptor error, error EOF) | none |
+| UART0's RX FIFO | empty |
+
+- The DMA ran on past the reader, which waited on a descriptor marked the DMA's.
+- `DmaRxStreamBufView::consume` invalidates the descriptor array, edits the consumed descriptor
+  and its predecessor's `next`, then writes the array back. The P4's internal RAM is cached, and
+  four 16-byte descriptors share a 64-byte line, so a descriptor the DMA closes inside that window
+  is written back as its stale DMA-owned copy.
+- The C6 reads its end of the radio link through the same buffer and has no data cache.
+
+The fix keeps its own ring, which the CPU reaches only through HP L2MEM's non-cacheable alias, one
+word at a time, while the DMA keeps the cached addresses (`firmware/p4-bridge/src/host_rx.rs`).
+
+Bench after the fix, on 2026-12-01 on 9D:6C, with the ring and `wartui sd files` built together
+and counters on both ends: 25 pulls of the whole card, 1.5 GB over 1 h 11 m.
+
+| What | Before (re-armed reads) | After (the ring) |
+| --- | --- | --- |
+| `ReadSdFile` sent, decoded, served | 4,520, 4,518, 4,518 | 101,453, 101,453, 101,453 |
+| Receive restarts | — | 0 |
+| `host_uart_errors` | 0 | 0 |
+| Pull rate | 374–378 KB/s | 376–378 KB/s |
+
+A `flash-bridge` update received by the ring finished in 28 s, building and the C6's update
+included, with no receive restart. The host logs no resent update chunks, so this run does not
+show whether host→P4 bytes still drop during the P4's own flash writes.

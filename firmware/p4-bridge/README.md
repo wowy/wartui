@@ -304,10 +304,11 @@ connection that sends nothing for 10 s sends a status poll, so a reading host ke
 a Bluetooth central owns the host queue, an `Identify` is answered with a `Ready` alone, and any
 other frame takes the queue (§ "Bluetooth hosts").
 
-**Host bytes are lost while the P4 writes its own flash**, with interrupts off for about 40 ms.
-`Status.host_uart_errors` counts the host-link reads that saw one or more line errors or
-overflows. Only an update writes flash, and its sender waits
-for each sector's status and rewinds over the loss.
+**The P4's own flash work holds its host reader**, with interrupts off for about 40 ms, while
+the receive DMA lands host bytes in a ring sized for about 80 ms (`src/host_rx.rs`). An update
+writes the most flash, and its sender waits for each sector's status and rewinds over any loss.
+`Status.host_uart_errors` counts the receive's polls that saw one or more line errors, and its
+restarts. Each restart also sends the host a log line naming its reason.
 
 **The bootloader prints on UART0 at every boot**, at 115200 baud, which the host reads as
 garbage: a reset under a held connection costs a few undecodable frames, and the framing resyncs.

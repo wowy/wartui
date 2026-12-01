@@ -32,7 +32,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -919,12 +919,13 @@ def bridge_radio_link(db, lives):
 
 
 def bridge_host_uart(db):
-    """P4 host-link reads that saw one or more line errors or overflows over the capture: host
-    bytes lost or corrupted.
+    """P4 host receive polls that saw one or more line errors or overflows, plus that receive's
+    restarts, over the capture: host bytes lost or corrupted.
 
-    A P4 count, so it rebases only when it falls, as `BridgeLoss::host_uart_errors` does. The P4
-    loses host bytes while it erases its own flash, which `flash-bridge` makes it do, and one fan
-    duty change in 1024.
+    A P4 count, so it rebases only when it falls, as `BridgeLoss::host_uart_errors` does. Each
+    restart also logs its reason, `host UART receive stopped (…)`, `host UART receive overflowed`
+    or `host UART reader lost its place …`, and a `flash-bridge` update rewinds over any loss it
+    costs.
     """
     rows = db.q("SELECT host_uart_errors FROM bridge_status ORDER BY id")
     if not rows:
@@ -933,9 +934,9 @@ def bridge_host_uart(db):
     print(f"  host link  host_uart_errors {total}")
     if total:
         flag("WARN", "bridge",
-             f"{total} P4 host-link reads saw line errors or overflows: host frames were lost "
-             "or corrupted "
-             "on the way in, which nothing but the P4's own flash work should cause",
+             f"{total} P4 host receive polls saw line errors or overflows, or restarted the "
+             "receive: host frames were lost or corrupted on the way in; the log's `host UART` "
+             "lines name each restart's reason",
              "SELECT id, rx_at, uptime_ms, host_uart_errors FROM bridge_status ORDER BY id")
 
 

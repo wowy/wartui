@@ -7,27 +7,14 @@
 //! (`src/link.rs` has the C6's side). `docs/p4-host-uart-findings.md` has what the link was
 //! measured to carry.
 //!
-//! **A read ends at [`RX_LEN`] bytes or when the line goes idle**, and the next read is armed
-//! before this one's bytes are looked at, as `firmware/p4-radio` reads its end of the C6 link.
-//! Two buffers keep DMA landing while the P4 works; only the moment between two reads leans on
-//! the 128-byte FIFO.
+//! **The receive is `src/host_rx.rs`'s**: one DMA transfer for the life of the link, over a
+//! ring of descriptors the CPU reaches only through the P4's non-cacheable SRAM alias.
 //!
 //! **A write packs queued frames into one DMA buffer of up to [`HOST_CHUNK`] bytes, and is
 //! polled to its end.** `wait_for_done` and `wait` both flush the UART, and the flush spins
 //! without yielding until the FIFO is empty, which stops this whole task. `is_done` goes high
 //! once the DMA has handed over the last byte, and `cancel` stops only the DMA channel, so the
 //! FIFO's last bytes go out behind it and the next write lands after them.
-//!
-//! **Host→P4 bytes are lost while the P4 erases or writes its own flash.** Interrupts stay off
-//! for about 40 ms, the armed buffer lasts about 10 ms, and then the FIFO overflows. The link
-//! needs no flow control for it. An update of the P4's own image is the flash work a host causes,
-//! and `wartui_proto::radio_link::update::Sender` waits for each sector's status and rewinds on
-//! `next_offset` and on silence. A `SetFan`, `SetPool`, `SetWardriveEsp`, `SetSdLog`, `SetPlanner`
-//! or `SetSdSpeed` writes one word for each setting it changes that the sector does not hold, and
-//! one word in 1024 erases a sector first, which can lose the host's next frames
-//! (`src/settings.rs`).
-//! `Status.host_uart_errors` counts the reads that saw one or more line errors or overflows, not
-//! the errors themselves.
 //!
 //! **The gate opens on a host frame that decodes and closes after [`HOST_SILENCE`] without
 //! one.** The P4 cannot see the CH343's DTR, so a frame is the only sign that someone reads.
@@ -60,23 +47,19 @@ use core::cell::Cell;
 use embassy_futures::join::join4;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::Async;
-use esp_hal::dma::{DmaRxBuf, DmaTxBuf};
+use esp_hal::dma::DmaTxBuf;
 use esp_hal::uart::uhci::{UhciRx, UhciTx};
 use wartui_firmware::phase::mark;
 use wartui_firmware::reboot;
 use wartui_proto::host_owner::{Effect, Input};
 use wartui_proto::host_queue::HOST_CHUNK;
 use wartui_proto::link::{
-    BridgeToHost, FrameAccumulator, HOST_BAUD, HOST_SILENCE_SECS, HostOwner, HostToBridge,
-    LoopPhase, MAX_HOST_FRAME, decode_host_frame, encode_frame,
+    BridgeToHost, HOST_BAUD, HOST_SILENCE_SECS, HostOwner, HostToBridge, LoopPhase,
+    decode_host_frame, encode_frame,
 };
 use wartui_proto::radio_link::Down;
 
 use crate::{Shared, now_ms};
-
-/// Bytes in each receive DMA buffer. The hardware's limit is 4095; this is a multiple of the
-/// P4's 64-byte cache line, and lasts about 10 ms at [`HOST_BAUD`].
-pub const RX_LEN: usize = 4032;
 
 /// How long the gate stays open without a host frame: three of the engine's 5 s status polls.
 pub const HOST_SILENCE: Duration = Duration::from_secs(HOST_SILENCE_SECS as u64);
@@ -91,7 +74,7 @@ const WRITE_POLL: Duration = Duration::from_micros(100);
 pub struct Bus {
     pub rx: UhciRx<'static, Async>,
     pub tx: UhciTx<'static, Async>,
-    pub rx_bufs: [DmaRxBuf; 2],
+    pub rx_ring: crate::host_rx::Ring,
     pub tx_buf: DmaTxBuf,
 }
 
@@ -111,44 +94,15 @@ impl Presence {
 
 /// Serve the host forever: the reader, the writer, the gate and the `GetStatus` answer.
 pub async fn run(bus: Bus, shared: &Shared) -> ! {
-    let Bus { rx, tx, rx_bufs, tx_buf } = bus;
+    let Bus { rx, tx, rx_ring, tx_buf } = bus;
     join4(
-        read_host(rx, rx_bufs, shared),
+        crate::host_rx::read(rx, rx_ring, shared),
         write_host(tx, tx_buf, shared),
         close_on_silence(shared),
         answer_status(shared),
     )
     .await
     .0
-}
-
-/// Read forever: arm the next read, act on the last one's frames, wait for it to end.
-async fn read_host(
-    mut rx: UhciRx<'static, Async>,
-    [mut armed, mut last]: [DmaRxBuf; 2],
-    shared: &Shared,
-) -> ! {
-    let mut frames = FrameAccumulator::<MAX_HOST_FRAME>::new();
-    let mut last_len = 0;
-    loop {
-        let mut read = rx.read(armed).map_err(|(err, ..)| err).expect("arm a UART read");
-        mark(LoopPhase::DrainLink);
-        for &byte in &last.as_slice()[..last_len] {
-            if let Some(frame) = frames.push(byte) {
-                take_frame(frame, Source::Uart, shared);
-            }
-        }
-        read.wait_for_done().await;
-        let (result, rx_back, done) = read.wait();
-        rx = rx_back;
-        armed = core::mem::replace(&mut last, done);
-        // Also what brings the received bytes through the P4's cache, so before `as_slice`.
-        last_len = last.number_of_received_bytes();
-        // The UART keeps line errors until they are read, so any since the last read are here.
-        if result.is_err() || rx.uart_rx.check_for_errors().is_err() {
-            shared.host_uart_errors.set(shared.host_uart_errors.get().wrapping_add(1));
-        }
-    }
 }
 
 /// Where a host frame came from.

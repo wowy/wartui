@@ -1932,10 +1932,11 @@ Beyond the counters, `wartui status` prints what the bridge reports about its in
 - **`radio link  …`**: the UART link's packets from the C6 and its error counters at each end;
   the `radio_` counters are the C6's. Every error count means corrupted or lost packets, and one
   bad packet can move more than one count. A C6 restart reads as one `seq_gap`.
-- **`host link  uart_errors N`**: host-link reads since boot that saw one or more line errors or
-  overflows on the P4's UART from the host. Each is host bytes lost or corrupted, as while the P4
-  writes its own flash during `flash-bridge`; the update rewinds over them. Outside an update it
-  should stay 0.
+- **`host link  uart_errors N`**: polls of the P4's host receive since boot that saw one or more
+  line errors or overflows on its UART from the host, plus restarts of that receive. Each is host
+  bytes lost or corrupted. A `flash-bridge` update rewinds over any it costs; outside one it
+  should stay 0. Each restart also logs its reason, `host UART receive stopped (…)`, `host UART
+  receive overflowed` or `host UART reader lost its place …`.
 - **`board  …`**: what carries the nodes, `carrier-6`, `carrier-10` or `carrier-14`, and the slot
   names it takes, or `no carrier`, beside the fault saying no node is driven.
 - **`radio  …`**: the C6's address, firmware, reset cause and last phase. After a

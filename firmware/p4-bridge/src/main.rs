@@ -15,10 +15,11 @@
 //!   deadline, then gives [`Pair`] the time. That is how it gives up on a silent C6, resets one
 //!   silent since an update's install through its enable pin, and reports one silent since a
 //!   host's poll;
-//! - **the host link** (`src/host.rs`) runs a reader, a writer, the gate that tells whether a
-//!   host is present, and the `GetStatus` answer. The reader also takes the P4's own updates
-//!   (`src/update.rs`), queues the host's records for its nodes, and fills the node image cache
-//!   in PSRAM that their update chunks are built from (`src/cache.rs`). A central subscribed
+//! - **the host link** (`src/host.rs`, its receive `src/host_rx.rs`) runs a reader, a writer,
+//!   the gate that tells whether a host is present, and the `GetStatus` answer. The reader also
+//!   takes the P4's own updates (`src/update.rs`), queues the host's records for its nodes, and
+//!   fills the node image cache in PSRAM that their update chunks are built from
+//!   (`src/cache.rs`). A central subscribed
 //!   over Bluetooth, through the C6, can own the host queue instead, one host at a time
 //!   (`src/ble.rs`), and so can a phone on the WardriveESP service, while the setting allows;
 //! - **the phone's session** (`src/wardrive_esp.rs`) answers a phone's commands, starts and stops
@@ -87,6 +88,7 @@ mod fan;
 mod fleet;
 mod gps;
 mod host;
+mod host_rx;
 mod link;
 mod radio;
 mod sd;
@@ -108,7 +110,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::clock::CpuClock;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::I2c;
 use esp_hal::peripherals::{GPIO7, GPIO8, I2C0};
@@ -689,8 +691,9 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     .expect("UART0")
     .with_tx(peripherals.GPIO37)
     .with_rx(peripherals.GPIO38);
+    // `src/host_rx.rs`, `RX_DMA_CHANNEL`, names this channel to read its stop and its place.
     let mut uhci = Uhci::new(host_uart, peripherals.UHCI0, peripherals.DMA_CH0);
-    uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(host::RX_LEN as u16))
+    uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(host_rx::RX_READ_MAX))
         .expect("UHCI read limit");
     // Despite its name, this config sets when a read ends: at the limit, or on an idle line.
     // `Uhci::new` clears both.
@@ -699,7 +702,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     let host_bus = host::Bus {
         rx,
         tx,
-        rx_bufs: [dma_buf!(DmaRxBuf, host::RX_LEN), dma_buf!(DmaRxBuf, host::RX_LEN)],
+        rx_ring: host_rx::Ring::take(),
         tx_buf: dma_buf!(DmaTxBuf, HOST_CHUNK),
     };
 

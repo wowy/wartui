@@ -145,8 +145,8 @@ pub struct BridgeLoss {
     pub queues: Vec<QueueLoss>,
     /// The P4–C6 UART link's counters.
     pub radio_link: RadioLinkLoss,
-    /// The P4's host-link reads that saw one or more line errors or overflows: host bytes lost
-    /// or corrupted on the way in.
+    /// The P4's host receive polls that saw one or more line errors or overflows, plus that
+    /// receive's restarts: host bytes lost or corrupted on the way in.
     pub host_uart_errors: u64,
     /// The C6's Bluetooth host link counters.
     pub bluetooth: BluetoothLoss,
