@@ -492,10 +492,10 @@ pub enum BridgeToHost {
         queues: QueueStats,
         /// The P4–C6 UART link's counters.
         radio_link: RadioLinkStats,
-        /// Host-link reads since boot that saw one or more line errors or overflows on the
-        /// P4's host UART: FIFO overflows, framing, parity and glitches. One read counts once
-        /// however many it saw. An overflow is host bytes lost, as when the P4 holds its
-        /// interrupts off for its own flash work.
+        /// Polls of the P4's host receive since boot that saw one or more line errors on its
+        /// host UART (FIFO overflows, framing, parity and glitches), plus restarts of that
+        /// receive's DMA. One poll counts once however many it saw. Each is host bytes lost or
+        /// corrupted.
         host_uart_errors: u32,
         /// The carrier's lid fan, or `None` with no carrier.
         fan: Option<FanStats>,

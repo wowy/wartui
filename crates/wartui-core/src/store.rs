@@ -59,7 +59,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 7;
+pub const SCHEMA_VERSION: i32 = 8;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -199,9 +199,9 @@ CREATE TABLE IF NOT EXISTS observation (
 -- the reply, which overtakes them.
 -- The `radio_link_*` columns are the P4–C6 UART link's counters since boot, named as
 -- `RadioLinkStats` names them. `host_uart_errors` counts
--- the P4's host-link reads since boot that saw one or more line errors or overflows on the UART
--- the host's frames arrive over: host bytes lost or corrupted, as while the P4 writes its own
--- flash. `fan_duty` is the carrier's lid fan duty in force, in percent, and `fan_rpm` its speed
+-- the P4's host receive polls since boot that saw one or more line errors or overflows on the
+-- UART the host's frames arrive over, plus the restarts of that receive's DMA: host bytes lost or
+-- corrupted. `fan_duty` is the carrier's lid fan duty in force, in percent, and `fan_rpm` its speed
 -- over the bridge's last whole tach window: both NULL with no carrier, and `fan_rpm` NULL before
 -- the bridge's first window since boot. `slots_present` is the slots the bridge counted holding a
 -- node, bit n set for the slot whose byte is n (`A1` is 0, `B1` is 7). The rest are the bridge's
