@@ -923,8 +923,9 @@ def bridge_host_uart(db):
     restarts, over the capture: host bytes lost or corrupted.
 
     A P4 count, so it rebases only when it falls, as `BridgeLoss::host_uart_errors` does. Each
-    restart also logs its reason, `host UART receive stopped (…)` or `host UART reader lost its
-    place …`, and a `flash-bridge` update rewinds over any loss it costs.
+    restart also logs its reason, `host UART receive stopped (…)`, `host UART receive overflowed`
+    or `host UART reader lost its place …`, and a `flash-bridge` update rewinds over any loss it
+    costs.
     """
     rows = db.q("SELECT host_uart_errors FROM bridge_status ORDER BY id")
     if not rows:
