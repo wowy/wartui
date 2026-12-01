@@ -60,7 +60,8 @@
 //! descriptor however few bytes it holds, so the descriptor count bounds the bursts that land
 //! while the reader is held, and the bytes bound a stream. Both are sized to outlast the P4's
 //! longest stall, its own flash work: interrupts stay off for about 40 ms while the P4 erases or
-//! writes its flash. The link needs no flow control for it. An update of the P4's own image is
+//! writes its flash. That holds on paper: no bench has yet shown the DMA landing every byte through
+//! such a stall (`docs/p4-host-uart-findings.md`). An update of the P4's own image is
 //! the flash work a host causes, and `wartui_proto::radio_link::update::Sender` waits for each
 //! sector's status and rewinds on `next_offset` and on silence. A `SetFan`, `SetPool`,
 //! `SetWardriveEsp`, `SetSdLog`, `SetPlanner` or `SetSdSpeed` writes one word for each setting it
