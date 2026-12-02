@@ -21,8 +21,9 @@
 //! ends the driver's writer loop within one timeout. As with a tty's flush, what is already
 //! submitted goes on to the wire.
 //!
-//! **One `unsafe`**, in `adopt`: taking ownership of a descriptor by its number. Everything
-//! else here is safe Rust over `nusb`.
+//! **One `unsafe`**, in `fd.rs`'s private `adopt_vetted`: taking ownership of a descriptor by its
+//! number, once `adopt` has checked that it is a usbfs node. Everything else here is safe Rust
+//! over `nusb`.
 //!
 //! Everything that names `nusb` is Linux and Android only, where `Device::from_fd` exists. The
 //! choices made from a device's descriptors are plain functions here, tested on every host.
@@ -49,6 +50,17 @@ pub const SET_LINE_CODING: u8 = 0x20;
 
 /// The direction bit of an endpoint address: set for IN, device to host.
 const DIRECTION_IN: u8 = 0x80;
+
+/// Linux's `USB_DEVICE_MAJOR`, the major number of a usbfs node, `/dev/bus/usb/BBB/DDD`. Android
+/// shares it.
+pub const USB_DEVICE_MAJOR: u64 = 189;
+
+/// The major number in `dev`, a device number as `stat`'s `st_rdev` gives it on Linux and Android:
+/// `((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)`.
+#[must_use]
+pub fn device_major(dev: u64) -> u64 {
+    ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff)
+}
 
 /// CDC's `SET_LINE_CODING` payload for `baud`: one stop bit, no parity, eight data bits.
 #[must_use]
@@ -256,6 +268,26 @@ mod tests {
         let mut interfaces = ch343();
         interfaces[1].endpoints.retain(|endpoint| endpoint.address & DIRECTION_IN != 0);
         assert_eq!(choose(&interfaces), Err(LayoutError::NoBulk { data: 1, direction: "OUT" }));
+    }
+
+    /// The kernel's encoding of a device number, the inverse of [`device_major`].
+    fn dev(major: u64, minor: u64) -> u64 {
+        ((major & 0xfff) << 8) | (minor & 0xff) | ((minor & !0xff) << 12) | ((major & !0xfff) << 32)
+    }
+
+    #[test]
+    fn usb_device_major_reads_usb_major_when_minor_is_small() {
+        assert_eq!(device_major((189 << 8) | 4), USB_DEVICE_MAJOR);
+    }
+
+    #[test]
+    fn usb_device_major_reads_major_when_minor_is_above_255() {
+        assert_eq!(device_major(dev(189, 300)), USB_DEVICE_MAJOR);
+    }
+
+    #[test]
+    fn usb_device_major_reads_major_when_it_is_above_4095() {
+        assert_eq!(device_major(dev(5000, 7)), 5000);
     }
 
     #[test]

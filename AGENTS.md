@@ -238,7 +238,8 @@ the bottom one and a crate of its own.
 - **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
   CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
   terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is the
-  only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption.
+  only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
+  (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one
@@ -515,7 +516,7 @@ is here rather than only in a `//!`.
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on two functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`) and the adoption of a USB descriptor by
-  its number (`crates/wartui-usb/src/fd.rs`, `adopt`). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
+  its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
   die temperature the PAC's `LP_TSENS` block, which esp-hal names no singleton for

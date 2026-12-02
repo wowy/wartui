@@ -1,5 +1,13 @@
 //! [`FdPorts`] on `nusb`, and [`adopt`], which takes the descriptor it is built from.
 //!
+//! **A number is adopted only once it names a usbfs node.** Adopting gives the descriptor an
+//! owner that closes it, and by the time `--usb-fd` is read the process holds descriptors of its
+//! own, such as the runtime's. A wrong number adopted, then refused by `nusb`, would close one of
+//! those under its real owner, so [`adopt`] refuses anything that is not a character device of
+//! major [`USB_DEVICE_MAJOR`] first. An OS that withholds the attributes is taken on trust: the
+//! check catches typos and is no security boundary. The one `unsafe` is in `adopt_vetted`, past
+//! that check.
+//!
 //! **Everything an open claims is released when its three handles are dropped, and not after.**
 //! Each handle holds a share of the claim, and its endpoint goes before its share. A transfer
 //! still pending when an endpoint drops keeps the interface claimed until the OS returns it, so
@@ -20,6 +28,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,8 +44,8 @@ use wartui_bridge::ports::PortCandidate;
 use wartui_proto::link::HOST_BAUD;
 
 use crate::{
-    EndpointInfo, InterfaceInfo, Layout, LayoutError, SET_LINE_CODING, candidate, choose,
-    line_coding, open_failure,
+    EndpointInfo, InterfaceInfo, Layout, LayoutError, SET_LINE_CODING, USB_DEVICE_MAJOR, candidate,
+    choose, device_major, line_coding, open_failure,
 };
 
 /// The bytes one IN transfer asks for.
@@ -64,16 +73,17 @@ const CLOSE_DRAIN: Duration = Duration::from_millis(500);
 /// The longest a closing handle waits for the OS to return the transfers it cancelled.
 const CANCEL_WITHIN: Duration = Duration::from_millis(500);
 
-/// Take ownership of descriptor `raw`, which this process was handed open.
+/// Take ownership of descriptor `raw`, a usbfs node this process was handed open.
 ///
 /// The caller's side: `raw` names a descriptor handed to this process for this purpose, by
 /// `termux-usb` or by a shell redirection, that nothing else in the process owns or will close,
-/// and it is adopted once.
+/// and it is adopted once. A number refused here is left open.
 ///
 /// # Errors
-/// [`io::ErrorKind::InvalidInput`] for a negative number or 0, 1 or 2, which are the terminal's,
-/// and [`io::ErrorKind::NotFound`] for a number no descriptor of this process has.
-#[allow(unsafe_code)]
+/// [`io::ErrorKind::InvalidInput`] for a negative number, for 0, 1 or 2, which are the
+/// terminal's, and for a descriptor that is not a USB device node: not a character device, or
+/// one whose major is not [`USB_DEVICE_MAJOR`]. [`io::ErrorKind::NotFound`] for a number no
+/// descriptor of this process has. Any other error reading what the descriptor is.
 pub fn adopt(raw: RawFd) -> io::Result<OwnedFd> {
     if raw < 0 {
         return Err(io::Error::new(
@@ -90,19 +100,75 @@ pub fn adopt(raw: RawFd) -> io::Result<OwnedFd> {
             ),
         ));
     }
-    // So a typo is refused here rather than adopted as a claim on nothing.
-    std::fs::symlink_metadata(format!("/proc/self/fd/{raw}")).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            io::Error::new(io::ErrorKind::NotFound, format!("no descriptor {raw} is open"))
-        } else {
-            e
+    usb_node(raw)?;
+    Ok(adopt_vetted(raw))
+}
+
+/// Refuse `raw` unless it is open and names a usbfs node, so a typo or a stale number is an error
+/// that closes nothing.
+fn usb_node(raw: RawFd) -> io::Result<()> {
+    let not_usb = |why: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("descriptor {raw} is not a USB device: {why}"),
+        )
+    };
+    // `metadata` follows the link to the open file and stats that.
+    let metadata = match std::fs::metadata(format!("/proc/self/fd/{raw}")) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no descriptor {raw} is open"),
+            ));
         }
-    })?;
-    // SAFETY: `raw` is open in this process (checked above) and is not 0, 1 or 2. It names a
-    // descriptor this process was handed for this purpose, by `termux-usb` or a shell
-    // redirection, which nothing else in the process owns or closes, and the caller adopts it
-    // once, so the `OwnedFd` is its only owner.
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+        // The check guards against typos and is no security boundary. A policy that grants the
+        // device's read, write and ioctl but not its attributes, as an Android SELinux policy
+        // may, would refuse every real descriptor here, so the number is taken on trust.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            tracing::debug!(descriptor = raw, error = %e, "descriptor not checked as a USB device");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let kind = metadata.file_type();
+    if !kind.is_char_device() {
+        let what = if kind.is_file() {
+            "it is a regular file"
+        } else if kind.is_dir() {
+            "it is a directory"
+        } else if kind.is_fifo() {
+            "it is a pipe"
+        } else if kind.is_socket() {
+            "it is a socket"
+        } else if kind.is_block_device() {
+            "it is a block device"
+        } else {
+            "it is not a character device"
+        };
+        return Err(not_usb(what.to_owned()));
+    }
+    let major = device_major(metadata.rdev());
+    if major != USB_DEVICE_MAJOR {
+        return Err(not_usb(format!(
+            "its device major is {major}, and a USB device's is {USB_DEVICE_MAJOR}"
+        )));
+    }
+    Ok(())
+}
+
+/// Take ownership of `raw`, which [`adopt`] has vetted.
+///
+/// The caller's side, as [`adopt`]'s: `raw` names a descriptor handed to this process for this
+/// purpose, which nothing else in the process owns or will close, and it is adopted once.
+#[allow(unsafe_code)]
+fn adopt_vetted(raw: RawFd) -> OwnedFd {
+    // SAFETY: `raw` is open in this process and is not 0, 1 or 2 (`adopt` checked both, and that
+    // it is a usbfs node unless the OS withheld its attributes). It names a descriptor this
+    // process was handed for this purpose, by `termux-usb` or a shell redirection, which nothing
+    // else in the process owns or closes, and the caller adopts it once, so the `OwnedFd` is its
+    // only owner.
+    unsafe { OwnedFd::from_raw_fd(raw) }
 }
 
 /// Why a descriptor could not be made into [`FdPorts`].
@@ -201,6 +267,7 @@ impl FdPorts {
             })
         };
         let communications = claim(self.layout.communications)?;
+        // Declared after, so on an early return it is released first, as `Claim` releases it.
         let data = claim(self.layout.data)?;
         // The line coding alone. `SET_CONTROL_LINE_STATE` would move DTR and RTS (`//!`).
         let coding = line_coding(HOST_BAUD);
@@ -241,7 +308,7 @@ impl FdPorts {
             rx,
             tx: Tx { inner: Some(writer), ending: Arc::clone(&ending) },
             ending,
-            claim: Arc::new(Claim { _communications: communications, _data: data, _held: held }),
+            claim: Arc::new(Claim { _data: data, _communications: communications, _held: held }),
         })
     }
 }
@@ -277,9 +344,14 @@ impl Drop for Held {
 
 /// What one open claimed, shared by its handles. The interfaces are released as it drops, and
 /// `held` cleared after them, in field order.
+///
+/// The data interface goes first. Releasing an interface taken with `detach_and_claim_interface`
+/// reattaches the kernel's driver to it, and `cdc_acm` binds from the communications interface
+/// and claims the data interface with it, so the data interface must be free by then or
+/// `/dev/ttyACM*` stays gone until a replug.
 struct Claim {
-    _communications: Interface,
     _data: Interface,
+    _communications: Interface,
     _held: Held,
 }
 
@@ -449,9 +521,11 @@ impl Abort for Stop {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::io::{ErrorKind, Write};
     use std::os::fd::{AsRawFd, IntoRawFd};
 
-    use super::adopt;
+    use super::{adopt, adopt_vetted};
 
     #[test]
     fn usb_adopt_refuses_terminal_descriptors_when_given_0_1_or_2() {
@@ -470,10 +544,31 @@ mod tests {
     }
 
     #[test]
-    fn usb_adopt_takes_descriptor_when_it_is_open() {
+    fn usb_adopt_refuses_descriptor_when_it_is_a_regular_file() {
+        let mut file = tempfile::tempfile().unwrap();
+        let refused = adopt(file.as_raw_fd()).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+        assert!(refused.to_string().contains("regular file"), "{refused}");
+        // Refused, not adopted and dropped: the descriptor is still the `File`'s.
+        file.write_all(b"still open").unwrap();
+        file.metadata().unwrap();
+    }
+
+    #[test]
+    fn usb_adopt_refuses_descriptor_when_it_is_a_character_device_but_not_usb() {
+        // `/dev/null` is major 1.
+        let file = File::open("/dev/null").unwrap();
+        let refused = adopt(file.as_raw_fd()).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+        assert!(refused.to_string().contains("major is 1,"), "{refused}");
+        file.metadata().unwrap();
+    }
+
+    #[test]
+    fn usb_adopt_vetted_owns_descriptor_when_it_is_open() {
         // Given up by its `File` first, so the adopted `OwnedFd` is its one owner.
         let raw = tempfile::tempfile().unwrap().into_raw_fd();
-        let owned = adopt(raw).unwrap();
+        let owned = adopt_vetted(raw);
         assert_eq!(owned.as_raw_fd(), raw);
     }
 }
