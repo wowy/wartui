@@ -2224,4 +2224,6 @@ wartui export
 | Leaving the app | A command runs on in the background until Android stops the app. |
 | `exit` | Ends the shell. `Enter` then closes the terminal. |
 
-Uninstalling the app deletes its captures and its settings. Pull the captures first.
+Uninstalling the app deletes its captures and its settings. Pull the captures first. Each machine
+signs the app with a debug key of its own, so Android refuses a build from another machine, or
+from CI, over an installed one until that one is uninstalled.
