@@ -38,7 +38,6 @@ use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::{self, Probed, discover_bridges, probe_all};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkEvent, TransportError};
-use wartui_desktop::serial_ports;
 use wartui_proto::link::{BRIDGE_VERSION, HostToBridge};
 use wartui_proto::mac;
 
@@ -89,7 +88,7 @@ pub async fn run(args: Args) -> Result<()> {
     if super::link_for(args.link_flag.link, named, remembered.link)? == Link::Bluetooth {
         return over_bluetooth(named, &remembered).await;
     }
-    let ports = serial_ports();
+    let ports = crate::ports::attached();
     let board = board_to_reset(
         named,
         &remembered,
@@ -147,6 +146,8 @@ pub(crate) fn bluetooth_target(
 /// a central's writes only once it serves it, and a P4 that serves no one cannot be reached this
 /// way at all.
 async fn over_bluetooth(named: Option<&str>, remembered: &crate::config::Bridge) -> Result<()> {
+    // Refused before the bridge is resolved, so a terminal without Bluetooth says so first.
+    super::refuse_absent_bluetooth()?;
     let target = bluetooth_target(named, remembered, "reset").map_err(anyhow::Error::msg)?;
     let board = target.to_string();
     let memory = super::unsaved_memory(remembered);

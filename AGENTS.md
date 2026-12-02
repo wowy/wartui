@@ -42,9 +42,11 @@ cargo run --release -p wartui -- bench --db bench.db --fresh  # store I/O, sim-d
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-linux-android
+cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-android  # the terminal binary, for Termux
 
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
+tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 ./clean.sh                                                 # cargo clean every target/: host workspace and firmware crates
 
 cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator
@@ -151,7 +153,7 @@ constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash
 
 ## Architecture
 
-Seven host crates, strictly layered, the binding's generator beside them, and firmware that shares
+Eight host crates, strictly layered, the binding's generator beside them, and firmware that shares
 the bottom one and a crate of its own.
 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
@@ -230,7 +232,14 @@ the bottom one and a crate of its own.
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
-  `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand.
+  `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand. On
+  Android, where `wartui` runs in a terminal, its `radio` is a stub that refuses every call, since
+  a terminal there has no Bluetooth.
+- **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
+  CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
+  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is the
+  only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
+  (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one
@@ -505,8 +514,9 @@ is here rather than only in a `//!`.
   → `firmware/common/src/ota.rs` `//!`, `crates/wartui-proto/src/ota/trial.rs` (the sector's fixed
   layout), `firmware/node/README.md` § "Over-the-air updates", `firmware/p4-bridge/src/update.rs`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
-  host allows it on one function, the Raspberry Pi firmware mailbox ioctl
-  (`crates/wartui-desktop/src/health.rs`, `mailbox_call`). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
+  host allows it on two functions, the Raspberry Pi firmware mailbox ioctl
+  (`crates/wartui-desktop/src/health.rs`, `mailbox_call`) and the adoption of a USB descriptor by
+  its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
   die temperature the PAC's `LP_TSENS` block, which esp-hal names no singleton for
@@ -567,7 +577,8 @@ edit stops; follow the pointer before changing the rule.
   real auto-reset circuit on the P4's EN and GPIO35, where both together are inert too. Moving one
   without the other is the reset sequence, so `.dtr_on_open(false)` reboots the board it was being
   polite to. → `crates/wartui-bridge/src/ports.rs` `//!`; `crates/wartui-desktop/src/serial.rs`,
-  `open_port`; `crates/wartui-bridge/src/pipe.rs`, `Ports::open`
+  `open_port`; `crates/wartui-usb/src/fd.rs`, `FdPorts::open`, which sends no
+  `SET_CONTROL_LINE_STATE`; `crates/wartui-bridge/src/pipe.rs`, `Ports::open`
 - **The planner deals only to a slot that is sniffing**, and what no slot can take comes back in
   `Plan::unreachable` rather than being dealt anyway. A `Job::Bluetooth` slot takes nothing, so a
   fleet whose one member held the scan would report the whole pool, and the P4 gives Bluetooth to

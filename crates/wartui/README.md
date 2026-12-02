@@ -58,6 +58,7 @@ another slot leaves the plan at the old one and joins it at the new one on its n
 
 The bridge GPS rate has no flag; it has a settings row and a config key, see "Config file". The channel pool has a command, `wartui pool`,
 and a settings row; see "The channel pool". `--log-file PATH` is global; see "When nothing arrives".
+`--usb-fd N` is global too; see "Android, in Termux".
 
 ### Capture metadata
 
@@ -2128,3 +2129,65 @@ The workspace adapts to the target on its own:
 
 A `RUSTFLAGS` in the environment replaces the config's flags rather than adding to them. Include
 `-C relocation-model=static` in it.
+
+## Android, in Termux
+
+wartui runs on an Android phone, in the Termux terminal app, with the bridge on the phone's USB
+port. It is for bench work with a phone as the host. It is a terminal program, not an app.
+
+A terminal on Android has no serial ports. `termux-usb` asks Android for the bridge's USB device,
+opens it and hands wartui the open descriptor, and `tools/termux/wartui-usb` does that for you.
+wartui then drives the CH343 itself. The global flag behind it is `--usb-fd N`, also read from
+`TERMUX_USB_FD`, the variable `termux-usb -E` sets.
+
+You need:
+
+- Termux and the Termux:API app, both from Termux's GitHub releases, and `pkg install termux-api`
+  in Termux. Take Termux's `apt-android-7` build. The two must come from the same source to work
+  together, and on Android 17 F-Droid's Termux is refused as too old. Android warns that each is
+  built for an older version: install anyway. Google Play's Termux is a different app, not the one
+  this is tested with;
+- Android 12 or later;
+- a USB-C cable from the phone to the bridge board's CH343 port. The phone powers what that port
+  powers.
+
+Build it on a computer with the Android NDK, then copy it and the script to the phone:
+
+```sh
+tools/termux/build.sh
+adb push target/aarch64-linux-android/release/wartui tools/termux/wartui-usb /sdcard/Download/
+```
+
+In Termux, after `termux-setup-storage` once:
+
+```sh
+cp ~/storage/downloads/wartui ~/storage/downloads/wartui-usb $PREFIX/bin/
+chmod +x $PREFIX/bin/wartui $PREFIX/bin/wartui-usb
+```
+
+Run every command through `wartui-usb`, with wartui's arguments:
+
+```sh
+wartui-usb status
+wartui-usb run --gps bridge
+```
+
+Android asks for permission to use the device once per plug. With several USB devices attached,
+name the bridge's: `WARTUI_USB_DEVICE=/dev/bus/usb/001/002 wartui-usb status` (`termux-usb -l`
+lists them). Plain `wartui` with no descriptor says to run it through `wartui-usb`.
+
+| Works                                                       | Notes                                           |
+|-------------------------------------------------------------|-------------------------------------------------|
+| `ports`, `status`, `sniff`, `run`                           | `run --gps bridge` positions from the bridge    |
+| `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`         |                                                 |
+| `ota --image`, `flash-bridge --image`                       | Over the link, from an image file on the phone  |
+| `export`, `--sim`                                           | Need no bridge                                  |
+
+| Does not work                         | Why                                                               |
+|---------------------------------------|-------------------------------------------------------------------|
+| `--link bluetooth`, `bluetooth`       | A terminal has no route to the phone's Bluetooth                  |
+| `flash-fleet`, a new board's setup    | Both need `espflash` and a serial port                            |
+| A GPS puck on the phone               | No serial ports; use `--gps bridge`                               |
+| Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
+
+Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.

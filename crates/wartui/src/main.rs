@@ -35,7 +35,7 @@ use wartui_bridge::serial::{self, SerialTransport, discover_ports};
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeInfo, DisconnectCause, LinkEvent, LinkHandle, NO_FIRMWARE_P4};
-use wartui_desktop::{ble_radio, radio_traits, serial_ports};
+use wartui_desktop::{ble_radio, radio_traits};
 use wartui_proto::link::LoopPhase;
 use wartui_proto::mac;
 use wartui_proto::reset::ResetCause;
@@ -52,6 +52,7 @@ mod fan;
 mod flash;
 mod ota;
 mod pool;
+mod ports;
 mod power_cycle;
 mod reset;
 mod run;
@@ -82,6 +83,11 @@ struct Cli {
     /// share a terminal with a log.
     #[arg(long, value_name = "PATH", global = true)]
     log_file: Option<PathBuf>,
+
+    /// The number of an open USB descriptor for the bridge's CH343, as `termux-usb -E` exports
+    /// it. The bridge is then reached through it instead of a serial port.
+    #[arg(long, value_name = "N", global = true, env = "TERMUX_USB_FD")]
+    usb_fd: Option<i32>,
 
     /// With no subcommand, these are `run`'s arguments.
     #[command(flatten)]
@@ -168,6 +174,10 @@ async fn command(cli: Cli) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if let Err(error) = ports::init(cli.usb_fd) {
+        eprintln!("Error: {error:?}");
+        return std::process::ExitCode::FAILURE;
+    }
     let outcome = match cli.command {
         // Each command loads `wartui.toml` itself, if at all. `status`, `sniff`, `reset`,
         // `power-cycle`, `fan`, `pool`, `scan`, `ota` and `bluetooth` read a broken one as no
@@ -320,7 +330,7 @@ fn logging(
 /// so each is asked with `Identify` (`serial::probe`), and the row names the bridge
 /// that answered. A node is the row `wartui sniff` attributes heartbeats to.
 async fn ports() -> Result<()> {
-    let attached = serial_ports();
+    let attached = ports::attached();
     let found = discover_ports(attached.as_ref()).context("listing serial ports")?;
     if found.is_empty() {
         println!("{}", no_boards_notice());
@@ -431,19 +441,39 @@ fn open(
     }
     match link {
         Link::Usb => match bridge.map(spec) {
-            Some(spec) => SerialTransport::with_spec(serial_ports(), spec),
-            None => SerialTransport::new(serial_ports()),
+            Some(spec) => SerialTransport::with_spec(ports::attached(), spec),
+            None => SerialTransport::new(ports::attached()),
         }
         .remember_in(memory)
         .start(),
-        Link::Bluetooth => match bridge.map(spec) {
-            Some(spec) => BleTransport::with_spec(ble_radio(), spec),
-            None => BleTransport::new(ble_radio()),
+        Link::Bluetooth => {
+            refuse_absent_bluetooth()?;
+            match bridge.map(spec) {
+                Some(spec) => BleTransport::with_spec(ble_radio(), spec),
+                None => BleTransport::new(ble_radio()),
+            }
+            .remember_in(memory)
+            .start()
         }
-        .remember_in(memory)
-        .start(),
     }
     .context("opening the link")
+}
+
+/// Refuse a Bluetooth link where this program has no Bluetooth: in a terminal on Android, whose
+/// radio refuses every call as having no adapter, which the transport would retry for as long as
+/// the command runs.
+///
+/// # Errors
+/// On Android, always.
+#[cfg(target_os = "android")]
+fn refuse_absent_bluetooth() -> Result<()> {
+    anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE)
+}
+
+/// Refuse a Bluetooth link where this program has no Bluetooth: never off Android.
+#[cfg(not(target_os = "android"))]
+const fn refuse_absent_bluetooth() -> Result<()> {
+    Ok(())
 }
 
 /// Open the simulator, or the bridge `bridge` names over the link [`link_for`] picks, with the
@@ -475,7 +505,7 @@ async fn connect_one(
     let memory = unsaved_memory(&remembered);
     let mut handle = match link {
         Link::Usb => {
-            let ports = serial_ports();
+            let ports = ports::attached();
             let port = reset::board_to_reset(
                 named,
                 &remembered,
@@ -672,7 +702,7 @@ pub async fn no_bridge_notice(bridge: Option<&str>, link: Link) -> String {
     match link {
         Link::Usb => silence_notice(
             bridge,
-            &serial::discover_bridges(&wartui_desktop::SerialPorts).unwrap_or_default(),
+            &serial::discover_bridges(ports::attached().as_ref()).unwrap_or_default(),
         ),
         Link::Bluetooth => bluetooth_silence_text(bridge, listing_here(bridge).await),
     }
@@ -953,6 +983,13 @@ mod tests {
         ] {
             let cli = parse(args).unwrap();
             assert_eq!(cli.log_file.as_deref(), Some(std::path::Path::new("w.log")));
+        }
+    }
+
+    #[test]
+    fn cli_parser_accepts_usb_fd_flag_when_placed_before_or_after_subcommand() {
+        for args in [["wartui", "--usb-fd", "7", "status"], ["wartui", "status", "--usb-fd", "7"]] {
+            assert_eq!(parse(args).unwrap().usb_fd, Some(7));
         }
     }
 

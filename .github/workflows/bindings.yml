@@ -237,3 +237,9 @@ jobs:
 
       - name: Check
         run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
+
+      # The terminal binary runs on Android too, as in Termux (`tools/termux/build.sh`); it does
+      # not build for iOS.
+      - name: Check the terminal binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked

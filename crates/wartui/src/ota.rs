@@ -290,6 +290,9 @@ fn reach(args: &Args, remembered: &crate::config::Bridge) -> Result<(Link, Optio
     let bridge = match over {
         Link::Usb => named.map(str::to_owned),
         Link::Bluetooth => {
+            // Refused before the bridge is resolved, so a terminal without Bluetooth says so
+            // first.
+            super::refuse_absent_bluetooth()?;
             let target = crate::reset::bluetooth_target(named, remembered, "ota")
                 .map_err(anyhow::Error::msg)?;
             Some(target.to_string())

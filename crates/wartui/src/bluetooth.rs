@@ -12,6 +12,8 @@
 //! says so there and stops after the window. macOS raises a dialog for it, and that connection's
 //! subscription waits on the click, mostly past the transport's 10 s; the pairing completes
 //! anyway, and the next connection is served (`docs/ble-host-link-findings.md` § "macOS").
+//! A terminal on Android has no Bluetooth at all, so `pair` refuses there, as every
+//! `--link bluetooth` does (`crate::refuse_absent_bluetooth`).
 //!
 //! **A pairing is proved, never assumed.** Outside the window the bridge accepts the pairing and
 //! then drops the host as unbonded, so a pairing BlueZ reports done can be one the bridge did not
@@ -243,6 +245,7 @@ fn usb_bridge<'a>(
 }
 
 async fn pair(args: PairArgs) -> Result<()> {
+    crate::refuse_absent_bluetooth()?;
     let remembered = crate::config::remembered_bridge(args.config.as_deref());
     let named = args.bridge.as_deref().map(crate::spec);
     if let Some(BridgeSpec::Path(path)) = &named {
@@ -288,7 +291,7 @@ fn fresh_hint(octets: [u8; 2]) -> String {
 
 /// Open the pairing window of the bridge on USB, if one answers there.
 async fn open_window(named: Option<&BridgeSpec>, remembered: Option<Mac>) -> Window {
-    let ports = wartui_desktop::serial_ports();
+    let ports = crate::ports::attached();
     let attached = serial::discover_bridges(ports.as_ref()).unwrap_or_default();
     if attached.is_empty() {
         return Window::NotOnUsb;
@@ -832,7 +835,9 @@ async fn cleared(link: &mut LinkHandle, over: Link) -> Result<()> {
 fn stranded_notice(name: &str) -> String {
     #[cfg(target_os = "linux")]
     let here = "This PC pairs again with `wartui bluetooth pair`.";
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    let here = "A terminal on Android holds no pairing with it.";
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let here = "Remove it in this PC's Bluetooth settings too; this PC pairs again on its next \
                 `--link bluetooth` connection inside the bridge's pairing window.";
     format!(

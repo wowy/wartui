@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Run wartui on an Android phone, in Termux, with the bridge's CH343 on the phone's USB port.
+# A terminal on Android has no serial ports: `termux-usb` asks Android for the device, opens it
+# and hands wartui the open descriptor (`--usb-fd`, through `TERMUX_USB_FD`).
+#
+# Install it beside `wartui`, from Termux, with `pkg install termux-api` and the Termux:API app
+# from the same source as Termux:
+#
+#   cp wartui-usb $PREFIX/bin/ && chmod +x $PREFIX/bin/wartui-usb
+#
+# Then give it wartui's arguments:
+#
+#   wartui-usb status
+#   wartui-usb run --gps bridge
+#
+# With several USB devices attached, name the bridge's: WARTUI_USB_DEVICE=/dev/bus/usb/001/002.
+# `termux-usb -l` lists them. Android asks for permission once per plug.
+#
+# `termux-usb` runs its command with stdout captured, printed only when it exits, and splits the
+# command on spaces. So this script is its own command: the outer run saves the arguments and
+# whether stdout is a terminal in the environment, and the inner run execs wartui with them,
+# writing to the terminal directly when there is one.
+set -euo pipefail
+
+fail() {
+  echo "wartui-usb: $*" >&2
+  exit 1
+}
+
+if [[ -n ${WARTUI_USB_INNER:-} ]]; then
+  eval "set -- ${WARTUI_USB_ARGS:-}"
+  if [[ ${WARTUI_USB_TTY:-} == 1 ]]; then
+    exec wartui "$@" > /dev/tty
+  fi
+  exec wartui "$@"
+fi
+
+command -v termux-usb > /dev/null ||
+  fail "needs termux-usb: pkg install termux-api, and install the Termux:API app"
+command -v wartui > /dev/null || fail "needs wartui on PATH: copy it into \$PREFIX/bin"
+
+self=$(command -v -- "$0" || true)
+[[ $self == /* ]] || self=$(cd "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
+[[ $self != *[[:space:]]* ]] ||
+  fail "termux-usb cannot run a path with spaces in it ($self); install into \$PREFIX/bin"
+
+device=${WARTUI_USB_DEVICE:-}
+if [[ -z $device ]]; then
+  # Captured first: a failed listing inside the loop's substitution would read as no device.
+  listing=$(termux-usb -l) ||
+    fail "termux-usb -l failed: check the Termux:API app is installed, from the same source as" \
+      "Termux"
+  # A JSON array of paths, which hold no spaces, quotes or escapes. Anything else is not a device.
+  devices=()
+  while IFS= read -r path || [[ -n $path ]]; do
+    [[ $path == /dev/bus/usb/* ]] && devices+=("$path")
+  done < <(tr ',' '\n' <<< "$listing" | tr -d ' \t\r' | sed 's/[]["]//g')
+  case ${#devices[@]} in
+    0) fail "no USB device is attached: plug the bridge's CH343 port into the phone" ;;
+    1) device=${devices[0]} ;;
+    *) fail "several USB devices are attached (${devices[*]}); name the bridge's with" \
+      "WARTUI_USB_DEVICE=/dev/bus/usb/BBB/DDD" ;;
+  esac
+fi
+
+args=""
+if (($# > 0)); then
+  args=$(printf '%q ' "$@")
+fi
+tty=0
+[[ -t 1 ]] && tty=1
+export WARTUI_USB_INNER=1 WARTUI_USB_ARGS="$args" WARTUI_USB_TTY="$tty"
+exec termux-usb -r -E -e "$self" "$device"
