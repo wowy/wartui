@@ -75,10 +75,13 @@ class AppSocket(
 
     /**
      * Answer one request for the USB device. A granted connection then stays open for as long
-     * as the binary runs, and its end is when the app lets the device go.
+     * as the grant holds, and its end is when the app lets the device go. The binary ends it by
+     * exiting. The app ends it when the device is unplugged, which is how the binary learns that
+     * its descriptor is dead and asks again: plugged back in, the device is another.
      */
     private fun serveUsb(connection: LocalSocket, open: Record.UsbOpen) {
-        when (val answer = usb.request(open.vid, open.pid)) {
+        // Shutting the read down ends the wait below from the thread Android reports the unplug on.
+        when (val answer = usb.request(open.vid, open.pid) { runCatching { connection.shutdownInput() } }) {
             is UsbAnswer.Refused -> {
                 connection.outputStream.write(Records.encode(Record.UsbRefused(answer.why, answer.text)))
                 connection.outputStream.flush()
@@ -90,7 +93,7 @@ class AppSocket(
                 connection.outputStream.flush()
                 connection.setFileDescriptorsForSend(null)
                 while (connection.inputStream.read() >= 0) {
-                    // The binary sends nothing more. Its exit ends the read.
+                    // The binary sends nothing more. Its exit ends the read, or the unplug does.
                 }
             } finally {
                 answer.device.close()

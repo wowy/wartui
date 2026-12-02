@@ -43,7 +43,10 @@ object Environment {
 
     fun tmp(places: Places): String = "${places.cacheDir}/tmp"
 
-    /** The socket the binary connects back to, for what only an app is given: the USB device. */
+    /**
+     * The socket the binary connects back to, for what only an app is given: the bridge's USB
+     * device and the phone's Bluetooth.
+     */
     fun socket(places: Places): String = "${places.filesDir}/app.sock"
 
     /** Every directory a launch names, for the caller to create. */

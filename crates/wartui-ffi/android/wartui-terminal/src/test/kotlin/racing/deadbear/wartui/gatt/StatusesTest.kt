@@ -38,6 +38,20 @@ class StatusesTest {
     }
 
     @Test
+    fun statuses_name_the_wait_when_android_refuses_a_scan_as_too_frequent() {
+        val error = Statuses.scan(6)
+
+        assertEquals(RadioErrorKind.OTHER, error.kind)
+        assertTrue("five scans in 30 seconds" in error.text, error.text)
+        assertTrue(error.text.endsWith("(scan error 6)"), error.text)
+    }
+
+    @Test
+    fun statuses_give_the_number_when_android_refuses_a_scan_with_an_unknown_error() {
+        assertEquals("Android refused the scan: scan error 9", Statuses.scan(9).text)
+    }
+
+    @Test
     fun short_uuid_is_read_when_uuid_is_on_the_bluetooth_base() {
         assertEquals(0xFE10, shortUuid(UUID.fromString("0000fe10-0000-1000-8000-00805f9b34fb")))
     }

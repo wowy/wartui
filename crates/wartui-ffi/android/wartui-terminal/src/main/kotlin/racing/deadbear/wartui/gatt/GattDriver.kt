@@ -59,6 +59,13 @@ class GattDriver(
 
     private var scanning = false
 
+    /**
+     * The scan request not answered yet. Android says that a scan did not start only after its
+     * call returns, so the answer waits [SCAN_START_WITHIN_MS] for that word, or for the first
+     * advertisement, which says the scan runs.
+     */
+    private var starting: ULong? = null
+
     fun attach(sink: RadioSink) {
         this.sink = sink
     }
@@ -87,14 +94,35 @@ class GattDriver(
         usable(request) {
             // Android refuses a second scan on the same callback.
             stopScanning()
-            val failed = stack.startScan { advert -> serial.run { heard(advert) } }
+            val failed = stack.startScan(
+                heard = { advert -> serial.run { heard(advert) } },
+                failed = { code -> serial.run { scanFailed(code) } },
+            )
             if (failed == null) {
                 scanning = true
-                answer(request, Completion.Done)
+                starting = request
+                serial.later(SCAN_START_WITHIN_MS) { if (starting == request) scanStarted() }
             } else {
                 answer(request, Completion.Failed(failed))
             }
         }
+    }
+
+    /** Answer the scan request that waits: the scan runs, or ran until it was stopped. */
+    private fun scanStarted() {
+        val request = starting ?: return
+        starting = null
+        answer(request, Completion.Done)
+    }
+
+    /** Android refused the scan after taking the call. A request still waiting fails with why. */
+    private fun scanFailed(code: Int) {
+        if (!scanning) return
+        scanning = false
+        stack.stopScan()
+        val request = starting ?: return
+        starting = null
+        answer(request, Completion.Failed(Statuses.scan(code)))
     }
 
     override fun stopScan() = serial.run { stopScanning() }
@@ -149,6 +177,7 @@ class GattDriver(
 
     private fun heard(advert: Advert) {
         if (!scanning) return
+        scanStarted()
         // Only a bridge carries the id, and the library reads its octets from it.
         val id = advert.serviceData[uuids.id.toInt()] ?: return
         sink?.heard(Heard(advert.peer, id, advert.name, live = true))
@@ -156,6 +185,7 @@ class GattDriver(
 
     private fun stopScanning() {
         if (!scanning) return
+        scanStarted()
         scanning = false
         stack.stopScan()
     }
@@ -179,8 +209,10 @@ class GattDriver(
         if (held.ending) return held.conclude()
         links.remove(peer)
         up.remove(peer)
+        // Read before the failure forgets it: Android still owes the operation's answer.
+        val busy = held.busy
         held.fail(RadioError(RadioErrorKind.DISCONNECTED, why))
-        held.shut(unsubscribe)
+        held.shut(unsubscribe, busy)
     }
 
     /** One GATT operation, and the request it answers. */
@@ -204,6 +236,9 @@ class GattDriver(
         var isUp = false
         val waiting = ArrayDeque<Op>()
         private var running: Op? = null
+
+        /** Whether Android owes the answer to an operation. */
+        val busy get() = running != null
         private var subscribed = false
         private var keyMissing = false
 
@@ -212,6 +247,9 @@ class GattDriver(
 
         /** Shutting down: out of the table, and waiting only to let go of Android's client. */
         private var closing = false
+
+        /** What a closing link does at Android's next answer ([step]). */
+        private var next: (() -> Unit)? = null
         private var disconnecting = false
         private var closed = false
 
@@ -264,8 +302,9 @@ class GattDriver(
 
         /** The running operation answered [status], for [expected]. Anything else is not its answer. */
         private fun answered(expected: Class<out Op>, status: Int, done: (Op) -> RadioError?) {
-            // A closing link waits on one answer, its unsubscription, before it disconnects.
-            if (closing) return disconnect()
+            // A closing link waits on an answer at a time: an operation in flight when it
+            // closed, then its unsubscription. Past those it disconnects.
+            if (closing) return (next ?: ::disconnect)()
             if (!current || ending) return
             val op = running?.takeIf { expected.isInstance(it) } ?: return
             running = null
@@ -294,17 +333,36 @@ class GattDriver(
         /**
          * Let go of the link: notifications off when asked and possible, then the disconnect,
          * then the client. Android confirms each step, and a step it never confirms is given
-         * [STEP_WITHIN] so the client is not kept.
+         * [STEP_WITHIN_MS] so the client is not kept. Android runs one operation at a time and
+         * refuses another meanwhile, so when one was in flight ([busy]) its answer is a step too.
          */
-        fun shut(unsubscribe: Boolean) {
+        fun shut(unsubscribe: Boolean, busy: Boolean) {
             val wasUp = isUp
             closing = true
             isUp = false
-            if (wasUp && unsubscribe && subscribed && link.subscribe(false)) {
-                serial.later(STEP_WITHIN_MS) { disconnect() }
-            } else {
-                disconnect()
+            when {
+                !(wasUp && unsubscribe && subscribed) -> disconnect()
+                busy -> step { unsubscribe() }
+                else -> unsubscribe()
             }
+        }
+
+        private fun unsubscribe() {
+            if (link.subscribe(false)) step { disconnect() } else disconnect()
+        }
+
+        /** Do [then] at Android's next answer, or after [STEP_WITHIN_MS] without one. */
+        private fun step(then: () -> Unit) {
+            var taken = false
+            val once = {
+                if (!taken) {
+                    taken = true
+                    next = null
+                    then()
+                }
+            }
+            next = once
+            serial.later(STEP_WITHIN_MS, once)
         }
 
         private fun disconnect() {
@@ -406,6 +464,9 @@ class GattDriver(
 
         /** How long a closing link waits on Android to confirm a step. */
         const val STEP_WITHIN_MS = 1_000L
+
+        /** How long Android has to refuse a scan it took the call for. */
+        const val SCAN_START_WITHIN_MS = 250L
 
         /** How long a connect whose MTU request failed waits for the link to end. */
         const val MTU_END_WITHIN_MS = 500L

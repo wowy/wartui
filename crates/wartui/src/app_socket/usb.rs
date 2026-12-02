@@ -6,11 +6,15 @@
 //! descriptor over as an `OwnedFd` with no `unsafe` here. Every read of the answer passes an
 //! ancillary buffer, because a plain read discards a descriptor that rides it.
 //!
-//! The granted connection stays open for the life of the process as a lifetime token: the app
-//! closes its `UsbDeviceConnection` when it reads EOF. A refusal holds nothing, so the
-//! transport's next sweep asks again, and the operator reads the app's words in between, such as
-//! that Android is asking for permission. No device attached is an empty list, as a desktop with
-//! no bridge plugged in lists none.
+//! The granted connection stays open for as long as the grant holds. wartui's exit ends it from
+//! this side, and the app then closes its `UsbDeviceConnection`. The app ends it from its side when
+//! the device is unplugged, because a replugged device is a new usbfs node and the held descriptor
+//! opens nothing again. So each `list` first peeks at the connection, without blocking or
+//! consuming anything, and at its EOF drops the grant and asks again, as a desktop's serial
+//! transport finds a replugged bridge. A refusal holds nothing, so the transport's next sweep asks
+//! again, and the operator reads the app's words in between, such as that Android is asking for
+//! permission. No device attached is an empty list, as a desktop with no bridge plugged in lists
+//! none.
 //!
 //! `list` and `open` block, and [`Ports`] needs both to return promptly. A write and each read of
 //! the answer wait at most [`ANSWER_WITHIN`], and no read starts past that long after the first.
@@ -26,7 +30,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
+use rustix::io::Errno;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recv, recvmsg,
+};
 use wartui_bridge::TransportError;
 use wartui_bridge::pipe::{Ports, SerialPipe};
 use wartui_bridge::ports::{CH343_PID, CH343_VID, PortCandidate};
@@ -53,11 +60,23 @@ pub struct AppPorts {
     held: Mutex<Option<Held>>,
 }
 
-/// A granted device, held for the life of the process.
+/// A granted device, held for as long as the grant holds.
 struct Held {
     ports: Arc<dyn Ports>,
-    /// The connection the grant came over. The app releases the device when it closes.
-    _token: UnixStream,
+    /// The connection the grant came over. The app releases the device when this end closes, and
+    /// closes its end when the device is unplugged.
+    token: UnixStream,
+}
+
+impl Held {
+    /// Whether the app has ended the grant. The peek returns at once whatever the read timeout,
+    /// and the app sends nothing after `UsbGranted`, so a byte read means only that it is open.
+    fn ended(&self) -> bool {
+        match recv(&self.token, &mut [0; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT) {
+            Ok((read, _)) => read == 0,
+            Err(error) => error != Errno::WOULDBLOCK,
+        }
+    }
 }
 
 impl AppPorts {
@@ -82,7 +101,7 @@ impl AppPorts {
             Record::UsbGranted => {
                 let fd = answer.descriptor().map_err(|e| self.fault(e))?;
                 let ports = (self.build)(fd).map_err(|e| self.fault(e))?;
-                Ok(Some(Held { ports, _token: stream }))
+                Ok(Some(Held { ports, token: stream }))
             }
             Record::UsbRefused { why: Refusal::NoDevice, .. } => Ok(None),
             Record::UsbRefused {
@@ -110,6 +129,9 @@ impl Ports for AppPorts {
     fn list(&self) -> Result<Vec<PortCandidate>, TransportError> {
         // Held across the ask, so two sweeps never ask the app twice.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.as_ref().is_some_and(Held::ended) {
+            *held = None;
+        }
         if held.is_none() {
             match self.ask()? {
                 Some(granted) => *held = Some(granted),
@@ -223,6 +245,9 @@ mod tests {
     enum Answer {
         /// `UsbGranted`, with a temp file's descriptor beside it.
         Grant,
+        /// As `Grant`, then the connection closed once `end` is told to, as the app closes it when
+        /// the device is unplugged, and a message on `ended` once it is closed.
+        GrantUntil { end: mpsc::Receiver<()>, ended: mpsc::Sender<()> },
         /// `UsbGranted` with no descriptor.
         GrantBare,
         /// `UsbRefused`.
@@ -268,6 +293,14 @@ mod tests {
                             let _ = closed_tx.send(());
                         });
                     }
+                    Some(Answer::GrantUntil { end, ended }) => {
+                        grant(&stream);
+                        std::thread::spawn(move || {
+                            let _ = end.recv();
+                            drop(stream);
+                            let _ = ended.send(());
+                        });
+                    }
                     Some(Answer::GrantBare) => {
                         write_record(&mut stream, &Record::UsbGranted).unwrap()
                     }
@@ -289,10 +322,31 @@ mod tests {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
-        let frame = Record::UsbGranted.encode();
+        let frame = Record::UsbGranted.encode().unwrap();
         let sent =
             sendmsg(stream, &[IoSlice::new(&frame)], &mut control, SendFlags::empty()).unwrap();
         assert_eq!(sent, frame.len());
+    }
+
+    /// The test's hold on a `GrantUntil` connection.
+    struct Unplug {
+        end: mpsc::Sender<()>,
+        ended: mpsc::Receiver<()>,
+    }
+
+    impl Unplug {
+        /// Close the app's end of the granted connection, and wait until it is closed.
+        fn now(&self) {
+            self.end.send(()).unwrap();
+            self.ended.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    /// A grant the test ends with the returned `Unplug`.
+    fn grant_until() -> (Answer, Unplug) {
+        let (end_tx, end) = mpsc::channel();
+        let (ended, ended_rx) = mpsc::channel();
+        (Answer::GrantUntil { end, ended }, Unplug { end: end_tx, ended: ended_rx })
     }
 
     /// Ports that list one candidate, as `FdPorts` lists its CH343.
@@ -387,6 +441,33 @@ mod tests {
         }
         assert_eq!(app.connections.load(Ordering::SeqCst), 1);
         assert_eq!(built.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn app_ports_ask_again_when_app_ends_the_granted_connection() {
+        let (first, unplug) = grant_until();
+        let app = fake_app(vec![first, Answer::Grant]);
+        let (ports, built) = app_ports(&app);
+        assert_eq!(ports.list().unwrap(), vec![candidate()]);
+        unplug.now();
+        assert_eq!(ports.list().unwrap(), vec![candidate()]);
+        assert_eq!(app.connections.load(Ordering::SeqCst), 2);
+        assert_eq!(built.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn app_ports_list_nothing_when_device_is_unplugged_and_none_is_attached() {
+        let (first, unplug) = grant_until();
+        let script = vec![first, Answer::Refuse(Refusal::NoDevice, "no device"), Answer::Grant];
+        let app = fake_app(script);
+        let (ports, built) = app_ports(&app);
+        assert_eq!(ports.list().unwrap(), vec![candidate()]);
+        unplug.now();
+        assert_eq!(ports.list().unwrap(), vec![]);
+        // Plugged back in: the next sweep picks up the app's fresh grant.
+        assert_eq!(ports.list().unwrap(), vec![candidate()]);
+        assert_eq!(app.connections.load(Ordering::SeqCst), 3);
+        assert_eq!(built.load(Ordering::SeqCst), 2);
     }
 
     #[test]

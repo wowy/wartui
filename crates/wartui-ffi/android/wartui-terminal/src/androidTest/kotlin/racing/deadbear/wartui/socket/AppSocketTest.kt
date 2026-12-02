@@ -59,9 +59,11 @@ class AppSocketTest {
     }
 
     /** A socket served over [stack], and a connection to it as the binary makes one. */
-    private fun connect(name: String, stack: UsbStack): LocalSocket {
+    private fun connect(name: String, stack: UsbStack): LocalSocket = connect(name, UsbGate(stack))
+
+    private fun connect(name: String, gate: UsbGate): LocalSocket {
         val path = File(context.cacheDir, name).path
-        AppSocket(path, UsbGate(stack)) { _, _ -> error("these connections ask for no radio") }.start()
+        AppSocket(path, gate) { _, _ -> error("these connections ask for no radio") }.start()
         return LocalSocket().apply { connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM)) }
     }
 
@@ -83,6 +85,24 @@ class AppSocketTest {
         assertEquals(1L, stack.closed.count)
         binary.close()
         assertTrue(stack.closed.await(DEADLINE_S, TimeUnit.SECONDS), "the device stayed open")
+    }
+
+    @Test
+    fun usb_server_ends_granted_connection_when_device_is_unplugged() {
+        val standIn = File(context.cacheDir, "usb-unplugged").apply { writeText("the bridge") }
+        val stack = OneBridge(standIn)
+        val gate = UsbGate(stack)
+        val binary = connect("unplugged.sock", gate)
+        binary.outputStream.write(Records.encode(Record.UsbOpen(VID, PID)))
+        assertEquals(Record.UsbGranted, Records.read(binary.inputStream))
+
+        gate.detached(stack.attached().single().name)
+
+        // The end of the connection is how the binary learns its descriptor is dead.
+        binary.soTimeout = TimeUnit.SECONDS.toMillis(DEADLINE_S).toInt()
+        assertNull(Records.read(binary.inputStream))
+        assertTrue(stack.closed.await(DEADLINE_S, TimeUnit.SECONDS), "the device stayed open")
+        binary.close()
     }
 
     @Test

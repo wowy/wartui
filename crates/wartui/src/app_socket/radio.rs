@@ -13,7 +13,8 @@
 //! every link (`wartui_bridge::close_all`) and then shuts its runtime down, so a record queued for
 //! a writer task could be lost as the process exits; a record already in the socket is not. A
 //! write that fails shuts the socket down, since a frame cut part way leaves the app misreading
-//! every one after it.
+//! every one after it. A record that fits no frame fails its call alone: it is refused before
+//! anything is written, so the socket stays whole.
 //!
 //! **Each connected peer's MTU is cached**, from the `Connected` outcome that answers its connect,
 //! because [`RadioDriver::mtu`] answers at once and the app's stack learns the MTU only after the
@@ -28,7 +29,7 @@
 //! radio.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "android")]
@@ -136,8 +137,9 @@ impl SocketDriver {
     }
 
     fn send(&self, record: &Record) -> Result<(), DriverError> {
+        let frame = record.encode().map_err(|error| failed(format!("{SOCKET}: {error}")))?;
         let mut stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
-        write_record(&mut *stream, record).map_err(|error| {
+        stream.write_all(&frame).map_err(|error| {
             // The reader reads the shutdown as the socket's end.
             let _ = stream.shutdown(Shutdown::Both);
             failed(format!("{SOCKET}: {error}"))
@@ -511,6 +513,28 @@ mod tests {
         assert_eq!(error.kind, RadioErrorKind::Disconnected);
         assert!(socket_text(&error), "{error}");
         assert_eq!(timeout(WAIT, incoming.next()).await.expect("in time"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn socket_driver_fails_write_and_keeps_socket_when_record_fits_no_frame() {
+        let (radio, driver, mut app) = started();
+        let Err(wartui_ffi::DriverError::Failed { detail }) =
+            driver.write(1, PEER.to_owned(), vec![0; 65_535], false)
+        else {
+            panic!("a record that fits no frame was sent")
+        };
+        assert!(detail.contains("fits no frame"), "{detail}");
+        // The refused request waits on no answer.
+        assert!(super::lock(&driver.state).outstanding.is_empty());
+        // The socket is whole: the next request reaches the app and is answered.
+        let asker = Arc::clone(&radio);
+        let listing = tokio::spawn(async move { pipe::Radio::known(&*asker).await });
+        let Record::Known { request } = read_record(&mut app).unwrap() else {
+            panic!("not a listing")
+        };
+        answer(&mut app, request, Outcome::Known { devices: vec![] });
+        let listed = timeout(WAIT, listing).await.expect("in time").expect("no panic");
+        assert_eq!(listed.unwrap(), vec![]);
     }
 
     #[test]
