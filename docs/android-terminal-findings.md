@@ -206,7 +206,8 @@ because the build is debuggable. The operator dismissed it each time. It names t
 
 The APK is 13.4 MB (13,430,074 bytes) for arm64, debug-built. `libwartui.so` is 10.3 MB in it
 (10,318,096 bytes, stripped) and 5.2 MB compressed. That binary links `wartui-ffi`, which the
-desktop binary does not.
+desktop binary does not. The binary of the app's first cut, with no socket in it and no
+`wartui-ffi`, is 9,935,656 bytes, so the two links to the app cost 382 KB.
 
 ## What this settles
 
