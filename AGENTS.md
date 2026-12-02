@@ -45,6 +45,7 @@ cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target
 
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
+./clean.sh                                                 # cargo clean the host workspace and every firmware crate
 
 cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator
 cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
