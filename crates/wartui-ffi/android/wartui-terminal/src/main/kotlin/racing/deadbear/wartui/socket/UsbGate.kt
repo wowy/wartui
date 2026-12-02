@@ -50,6 +50,30 @@ class UsbGate(private val stack: UsbStack) {
     /** Devices the operator refused. A refusal holds until the device is plugged in again. */
     private val denied = HashSet<String>()
 
+    /** Whether another of Android's dialogs is up ([hold]). */
+    private var held = false
+
+    /** Devices to ask for when the hold ends. */
+    private val waiting = LinkedHashSet<UsbPort>()
+
+    /**
+     * Keep the permission dialog back until [release]. Android opens it in a task of its own,
+     * so a dialog of the app's that opens after it leaves it behind the app, alive and out of
+     * reach, and the device pending until it is unplugged.
+     */
+    @Synchronized
+    fun hold() {
+        held = true
+    }
+
+    /** The other dialog is answered: ask for every device a request or a plug wanted meanwhile. */
+    @Synchronized
+    fun release() {
+        held = false
+        waiting.forEach(stack::requestPermission)
+        waiting.clear()
+    }
+
     /** Answer wartui's request for the device with these ids. */
     @Synchronized
     fun request(vid: Int, pid: Int): UsbAnswer {
@@ -96,10 +120,12 @@ class UsbGate(private val stack: UsbStack) {
     fun detached(name: String) {
         asked.remove(name)
         denied.remove(name)
+        waiting.removeIf { it.name == name }
     }
 
     private fun ask(port: UsbPort) {
-        if (asked.add(port.name)) stack.requestPermission(port)
+        if (!asked.add(port.name)) return
+        if (held) waiting.add(port) else stack.requestPermission(port)
     }
 
     private fun refused(why: Refusal, text: String) = UsbAnswer.Refused(why, text)

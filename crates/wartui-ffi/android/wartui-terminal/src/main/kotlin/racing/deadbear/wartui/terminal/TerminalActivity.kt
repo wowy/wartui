@@ -59,6 +59,14 @@ open class TerminalActivity : Activity() {
         }
         setContentView(root)
 
+        // Only an activity can ask for Bluetooth, and the binary asks for the radio from a
+        // socket. So the app asks as it opens, once, and not again on a rotation. The USB
+        // dialog waits for the answer, since it is lost behind the app when this one opens
+        // over it. The hold is set before the session, whose start asks for an attached bridge.
+        val missing = AndroidStack.PERMISSIONS.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val asking = saved == null && missing.isNotEmpty()
+        if (asking) TerminalHost.holdUsbDialog(this)
+
         val clients = Clients()
         terminal.setTerminalViewClient(clients)
         textPx = openingTextSize()
@@ -69,10 +77,13 @@ open class TerminalActivity : Activity() {
         terminal.isFocusableInTouchMode = true
         terminal.requestFocus()
 
-        // Only an activity can ask for Bluetooth, and the binary asks for the radio from a
-        // socket. So the app asks as it opens, once, and not again on a rotation.
-        val missing = AndroidStack.PERMISSIONS.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (saved == null && missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 0)
+        if (asking) requestPermissions(missing.toTypedArray(), 0)
+    }
+
+    /** The Bluetooth dialog is answered, either way, so the USB dialog can open. */
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, permissions, results)
+        TerminalHost.releaseUsbDialog(this)
     }
 
     /** The text size at which the view's narrowest layout fits this screen's width. */

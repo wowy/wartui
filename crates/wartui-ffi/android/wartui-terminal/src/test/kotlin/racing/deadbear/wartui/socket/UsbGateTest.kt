@@ -146,4 +146,53 @@ class UsbGateTest {
 
         assertTrue(stack.asked.isEmpty())
     }
+
+    @Test
+    fun usb_gate_keeps_the_dialog_back_when_held() {
+        stack.ports.add(bridge)
+        gate.hold()
+
+        // The request is pending all the same: the dialog is coming.
+        gate.prepare(VID, PID)
+        assertEquals(Refusal.PermissionPending, refusal(gate.request(VID, PID)))
+
+        assertTrue(stack.asked.isEmpty())
+    }
+
+    @Test
+    fun usb_gate_asks_once_when_released_after_requests_under_a_hold() {
+        stack.ports.add(bridge)
+        gate.hold()
+        gate.prepare(VID, PID)
+        repeat(2) { gate.request(VID, PID) }
+
+        gate.release()
+        gate.request(VID, PID)
+
+        assertEquals(listOf(bridge.name), stack.asked)
+    }
+
+    @Test
+    fun usb_gate_asks_nothing_at_release_when_held_device_was_unplugged() {
+        stack.ports.add(bridge)
+        gate.hold()
+        gate.prepare(VID, PID)
+        stack.ports.clear()
+        gate.detached(bridge.name)
+
+        gate.release()
+
+        assertTrue(stack.asked.isEmpty())
+    }
+
+    @Test
+    fun usb_gate_asks_at_once_when_released_with_nothing_waiting() {
+        gate.hold()
+        gate.release()
+        stack.ports.add(bridge)
+
+        gate.prepare(VID, PID)
+
+        assertEquals(listOf(bridge.name), stack.asked)
+    }
 }

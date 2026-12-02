@@ -28,6 +28,20 @@ object TerminalHost {
     /** The socket every session's binary connects back to, opened with the first session. */
     private var socket: AppSocket? = null
 
+    /** The phone's USB, made with the first activity, which may hold its dialog back. */
+    private var usb: AndroidUsb? = null
+
+    private fun usb(context: Context): AndroidUsb =
+        usb ?: AndroidUsb(context.applicationContext).also { usb = it }
+
+    /**
+     * Keep the USB permission dialog back while a dialog of the activity's is up, and let it
+     * through after. Called on the main thread.
+     */
+    fun holdUsbDialog(context: Context) = usb(context).gate.hold()
+
+    fun releaseUsbDialog(context: Context) = usb(context).gate.release()
+
     /**
      * The session for [command], or the shell's for none: the one running, else a new one.
      * Called on the main thread, which the session answers its client on.
@@ -63,7 +77,7 @@ object TerminalHost {
     /** Listen on the app's socket, once. A binary that cannot connect says so itself. */
     private fun serve(application: Context, places: Places) {
         if (socket != null) return
-        val usb = AndroidUsb(application)
+        val usb = usb(application)
         // One Bluetooth stack and one thread for the app. Each run of the binary gets a driver
         // of its own, which ends with its connection.
         val stack = AndroidStack(application)
