@@ -50,9 +50,16 @@ class UsbGate(private val stack: UsbStack) {
     /** Devices the operator refused. A refusal holds until the device is plugged in again. */
     private val denied = HashSet<String>()
 
-    /** Answer wartui's request for the device with these ids. */
+    /** What to tell of each granted device's unplugging, by the device, until it is closed. */
+    private val unplugs = HashMap<String, MutableList<() -> Unit>>()
+
+    /**
+     * Answer wartui's request for the device with these ids. [unplugged] is called once if a
+     * device granted here is unplugged before it is closed: what was granted is dead then, and
+     * wartui must be told, since the device comes back as another.
+     */
     @Synchronized
-    fun request(vid: Int, pid: Int): UsbAnswer {
+    fun request(vid: Int, pid: Int, unplugged: () -> Unit = {}): UsbAnswer {
         val matching = stack.attached().filter { it.vid == vid && it.pid == pid }
         val port = when (matching.size) {
             0 -> return refused(Refusal.NoDevice, "no CH343 is attached to the phone")
@@ -74,7 +81,22 @@ class UsbGate(private val stack: UsbStack) {
         }
         val device = stack.open(port)
             ?: return refused(Refusal.OpenFailed, "Android could not open the bridge's USB device")
-        return UsbAnswer.Granted(device)
+        unplugs.getOrPut(port.name) { ArrayList() }.add(unplugged)
+        return UsbAnswer.Granted(object : OpenUsb {
+            override val descriptor = device.descriptor
+
+            override fun close() {
+                closed(port.name, unplugged)
+                device.close()
+            }
+        })
+    }
+
+    @Synchronized
+    private fun closed(name: String, unplugged: () -> Unit) {
+        val waiting = unplugs[name] ?: return
+        waiting.remove(unplugged)
+        if (waiting.isEmpty()) unplugs.remove(name)
     }
 
     /** Ask for the one attached device's permission ahead of a request, so the first finds it. */
@@ -96,6 +118,7 @@ class UsbGate(private val stack: UsbStack) {
     fun detached(name: String) {
         asked.remove(name)
         denied.remove(name)
+        unplugs.remove(name)?.forEach { it() }
     }
 
     private fun ask(port: UsbPort) {

@@ -78,8 +78,59 @@ class UsbGateTest {
 
         val answer = gate.request(VID, PID) as UsbAnswer.Granted
 
-        assertSame(stack.opened.single(), answer.device)
+        assertSame(stack.opened.single().descriptor, answer.device.descriptor)
         assertFalse(stack.opened.single().closed)
+    }
+
+    @Test
+    fun usb_gate_closes_the_stacks_device_when_granted_device_is_closed() {
+        stack.ports.add(bridge)
+        stack.permitted.add(bridge.name)
+        val answer = gate.request(VID, PID) as UsbAnswer.Granted
+
+        answer.device.close()
+
+        assertTrue(stack.opened.single().closed)
+    }
+
+    @Test
+    fun usb_gate_tells_of_the_unplug_when_granted_device_is_detached() {
+        stack.ports.add(bridge)
+        stack.permitted.add(bridge.name)
+        var unplugged = 0
+        gate.request(VID, PID) { unplugged++ }
+
+        gate.detached(bridge.name)
+        // Android says it once. A second word is of a device plugged in since.
+        gate.detached(bridge.name)
+
+        assertEquals(1, unplugged)
+    }
+
+    @Test
+    fun usb_gate_tells_nothing_of_the_unplug_when_device_was_closed_first() {
+        stack.ports.add(bridge)
+        stack.permitted.add(bridge.name)
+        var unplugged = 0
+        val answer = gate.request(VID, PID) { unplugged++ } as UsbAnswer.Granted
+
+        // wartui exited, and its connection's end closed the device.
+        answer.device.close()
+        gate.detached(bridge.name)
+
+        assertEquals(0, unplugged)
+    }
+
+    @Test
+    fun usb_gate_tells_only_the_unplugged_devices_holder_when_another_is_detached() {
+        stack.ports.add(bridge)
+        stack.permitted.add(bridge.name)
+        var unplugged = 0
+        gate.request(VID, PID) { unplugged++ }
+
+        gate.detached("/dev/bus/usb/001/009")
+
+        assertEquals(0, unplugged)
     }
 
     @Test
