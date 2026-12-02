@@ -42,9 +42,11 @@ cargo run --release -p wartui -- bench --db bench.db --fresh  # store I/O, sim-d
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-linux-android
+cargo check -p wartui -p wartui-desktop --target aarch64-linux-android  # the terminal binary, for Termux
 
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
+tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 ./clean.sh                                                 # cargo clean every target/: host workspace and firmware crates
 
 cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator
@@ -230,7 +232,9 @@ the bottom one and a crate of its own.
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
-  `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand.
+  `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand. On
+  Android, where `wartui` runs in a terminal, its `radio` is a stub that refuses every call, since
+  a terminal there has no Bluetooth.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
   it and cross as remote declarations here, which repeat each field list, so a field added on one

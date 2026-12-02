@@ -131,8 +131,10 @@ fn link(args: &Args, remembered: &config::Bridge) -> Result<Link> {
     crate::link_for(args.link, args.bridge.as_deref(), remembered.link)
 }
 
-/// Update the bridge named or remembered over Bluetooth.
+/// Update the bridge named or remembered over Bluetooth, refused before the image is fetched
+/// where this program has no Bluetooth.
 async fn over_bluetooth(args: &Args, remembered: &config::Bridge) -> Result<()> {
+    crate::refuse_absent_bluetooth()?;
     let bridge = crate::reset::bluetooth_target(args.bridge.as_deref(), remembered, "flash-bridge")
         .map_err(anyhow::Error::msg)?;
     let memory = crate::unsaved_memory(remembered);

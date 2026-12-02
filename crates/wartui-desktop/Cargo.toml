@@ -10,8 +10,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# BlueZ over D-Bus on Linux, which links libdbus; CoreBluetooth on macOS.
-btleplug = "0.13.5"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3.34"
 serialport = "4.10.1"
@@ -22,6 +20,11 @@ wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
+
+# BlueZ over D-Bus on Linux, which links libdbus; CoreBluetooth on macOS. A terminal on Android has
+# no route to the phone's Bluetooth stack, and btleplug's backend there needs an app to start it.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+btleplug = "0.13.5"
 
 # btleplug and the pairing code (`bluez`) link the system's libdbus, which every machine running
 # BlueZ already has at run time. Building needs its headers (`dbus-devel` on Fedora,

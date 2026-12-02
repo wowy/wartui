@@ -436,14 +436,34 @@ fn open(
         }
         .remember_in(memory)
         .start(),
-        Link::Bluetooth => match bridge.map(spec) {
-            Some(spec) => BleTransport::with_spec(ble_radio(), spec),
-            None => BleTransport::new(ble_radio()),
+        Link::Bluetooth => {
+            refuse_absent_bluetooth()?;
+            match bridge.map(spec) {
+                Some(spec) => BleTransport::with_spec(ble_radio(), spec),
+                None => BleTransport::new(ble_radio()),
+            }
+            .remember_in(memory)
+            .start()
         }
-        .remember_in(memory)
-        .start(),
     }
     .context("opening the link")
+}
+
+/// Refuse a Bluetooth link where this program has no Bluetooth: in a terminal on Android, whose
+/// radio refuses every call as having no adapter, which the transport would retry for as long as
+/// the command runs.
+///
+/// # Errors
+/// On Android, always.
+#[cfg(target_os = "android")]
+fn refuse_absent_bluetooth() -> Result<()> {
+    anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE)
+}
+
+/// Refuse a Bluetooth link where this program has no Bluetooth: never off Android.
+#[cfg(not(target_os = "android"))]
+const fn refuse_absent_bluetooth() -> Result<()> {
+    Ok(())
 }
 
 /// Open the simulator, or the bridge `bridge` names over the link [`link_for`] picks, with the
