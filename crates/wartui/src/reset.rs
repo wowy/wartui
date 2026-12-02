@@ -147,6 +147,8 @@ pub(crate) fn bluetooth_target(
 /// a central's writes only once it serves it, and a P4 that serves no one cannot be reached this
 /// way at all.
 async fn over_bluetooth(named: Option<&str>, remembered: &crate::config::Bridge) -> Result<()> {
+    // Refused before the bridge is resolved, so a terminal without Bluetooth says so first.
+    super::refuse_absent_bluetooth()?;
     let target = bluetooth_target(named, remembered, "reset").map_err(anyhow::Error::msg)?;
     let board = target.to_string();
     let memory = super::unsaved_memory(remembered);

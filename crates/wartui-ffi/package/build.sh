@@ -160,16 +160,19 @@ build_android() {
 }
 
 android() {
-  android_sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+  local default_sdk host
+  # The SDK's default directory and the NDK's prebuilt tools differ by host OS.
+  case "$(uname -s)" in
+    Darwin) default_sdk=$HOME/Library/Android/sdk host=darwin-x86_64 ;;
+    Linux) default_sdk=$HOME/Android/Sdk host=linux-x86_64 ;;
+    *) fail "the Android build runs on macOS and Linux" ;;
+  esac
+  android_sdk=${ANDROID_HOME:-$default_sdk}
   [[ -d $android_sdk ]] || fail "no Android SDK at $android_sdk: set ANDROID_HOME"
   export ANDROID_HOME=$android_sdk
   ndk=$(find_ndk)
   echo "using the NDK at $ndk"
-  case "$(uname -s)" in
-    Darwin) ndk_bin=$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin ;;
-    Linux) ndk_bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin ;;
-    *) fail "the Android build runs on macOS and Linux" ;;
-  esac
+  ndk_bin=$ndk/toolchains/llvm/prebuilt/$host/bin
   min_sdk=$(catalog_version minSdk)
 
   rm -rf "$module/generated"

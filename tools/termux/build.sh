@@ -32,23 +32,26 @@ fail() {
 command -v cargo > /dev/null || fail "building for Android needs cargo on PATH"
 command -v rustup > /dev/null || fail "building for Android needs rustup on PATH"
 
-android_sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+# The SDK's default directory and the NDK's prebuilt tools differ by host OS.
+case "$(uname -s)" in
+  Darwin) default_sdk=$HOME/Library/Android/sdk host=darwin-x86_64 ;;
+  Linux) default_sdk=$HOME/Android/Sdk host=linux-x86_64 ;;
+  *) fail "the Android build runs on macOS and Linux" ;;
+esac
+android_sdk=${ANDROID_HOME:-$default_sdk}
 
 # The NDK: `ANDROID_NDK_HOME`, else `ANDROID_NDK_LATEST_HOME`, else the newest under the SDK.
 ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
 if [[ -z $ndk ]]; then
+  # A missing SDK fails the `find`, which is left to the message below.
   ndk=$(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null |
-    sort -V | tail -n 1)
+    sort -V | tail -n 1) || true
 fi
 [[ -n $ndk && -d $ndk ]] ||
   fail "no NDK: set ANDROID_NDK_HOME, or install one under $android_sdk/ndk"
 echo "using the NDK at $ndk"
 
-case "$(uname -s)" in
-  Darwin) ndk_bin=$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin ;;
-  Linux) ndk_bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin ;;
-  *) fail "the Android build runs on macOS and Linux" ;;
-esac
+ndk_bin=$ndk/toolchains/llvm/prebuilt/$host/bin
 clang=$ndk_bin/$triple$min_sdk-clang
 [[ -x $clang ]] || fail "the NDK at $ndk has no $triple$min_sdk-clang"
 
@@ -59,9 +62,19 @@ rustup target list --installed | grep -x "$triple" > /dev/null || rustup target 
 # Termux sets `TMPDIR`. An export's sort then spills to disk rather than memory.
 (cd "$root" && env \
   "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$clang" \
+  "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
   "CC_aarch64_linux_android=$clang" \
   "AR_aarch64_linux_android=$ndk_bin/llvm-ar" \
   "LIBSQLITE3_FLAGS=-USQLITE_TEMP_STORE -DSQLITE_TEMP_STORE=1" \
   cargo build -p wartui --release --target "$triple" --locked)
 
-echo "OK: $target/$triple/release/wartui"
+binary=$target/$triple/release/wartui
+# A phone with 16 KB pages will not load a binary whose LOAD segments are aligned to less.
+aligned=0
+while read -r align; do
+  ((align >= 16384)) || fail "$binary has a LOAD segment aligned to $align, not 16 KB"
+  aligned=1
+done < <("$ndk_bin/llvm-readelf" -lW "$binary" | awk '$1 == "LOAD" { print $NF }')
+((aligned)) || fail "llvm-readelf found no LOAD segment in $binary"
+
+echo "OK: $binary"
