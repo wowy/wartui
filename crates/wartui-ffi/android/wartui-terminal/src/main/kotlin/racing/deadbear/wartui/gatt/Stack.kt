@@ -28,8 +28,11 @@ interface Stack {
     /** Whether this phone holds a bond with [peer]. */
     fun bonded(peer: String): Boolean
 
-    /** Scan with no filter. The failure when the scan did not start. */
-    fun startScan(heard: (Advert) -> Unit): RadioError?
+    /**
+     * Scan with no filter. The failure when the scan did not start, as far as Android says at
+     * once: a scan it refuses later is told to [failed], with its scan error.
+     */
+    fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError?
 
     fun stopScan()
 

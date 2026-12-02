@@ -494,6 +494,53 @@ class GattDriverTest {
     }
 
     @Test
+    fun gatt_driver_waits_for_write_in_flight_when_close_asks_to_unsubscribe() {
+        val link = connected()
+        driver.subscribe(2u, PEER)
+        serial.drain()
+        link.events.subscribed(Statuses.SUCCESS)
+        driver.write(3u, PEER, byteArrayOf(0x01), withResponse = true)
+        serial.drain()
+        link.asked.clear()
+
+        // Android refuses a second operation while it owes the write's answer.
+        driver.close(PEER, unsubscribe = true)
+        serial.drain()
+        assertTrue(link.asked.isEmpty(), "asked ${link.asked} with the write in flight")
+        assertEquals("3 Failed(DISCONNECTED)", sink.reports.last())
+
+        link.events.written(Statuses.SUCCESS)
+        serial.drain()
+        assertEquals(listOf("unsubscribe"), link.asked)
+
+        link.events.subscribed(Statuses.SUCCESS)
+        serial.drain()
+        assertEquals(listOf("unsubscribe", "disconnect"), link.asked)
+        // The waits that were answered do nothing when their time comes.
+        serial.advance(GattDriver.STEP_WITHIN_MS)
+        assertEquals(listOf("unsubscribe", "disconnect", "close"), link.asked)
+    }
+
+    @Test
+    fun gatt_driver_unsubscribes_when_android_never_answers_the_write_in_flight() {
+        val link = connected()
+        driver.subscribe(2u, PEER)
+        serial.drain()
+        link.events.subscribed(Statuses.SUCCESS)
+        driver.write(3u, PEER, byteArrayOf(0x01), withResponse = true)
+        serial.drain()
+        link.asked.clear()
+
+        driver.close(PEER, unsubscribe = true)
+        serial.drain()
+        serial.advance(GattDriver.STEP_WITHIN_MS)
+        assertEquals(listOf("unsubscribe"), link.asked)
+
+        serial.advance(GattDriver.STEP_WITHIN_MS)
+        assertEquals(listOf("unsubscribe", "disconnect"), link.asked)
+    }
+
+    @Test
     fun gatt_driver_lets_go_of_client_when_android_never_confirms_the_disconnect() {
         val link = connected()
 
@@ -575,6 +622,65 @@ class GattDriverTest {
         serial.drain()
 
         assertEquals(listOf("1 Failed(UNAUTHORIZED)"), sink.reports)
+    }
+
+    @Test
+    fun gatt_driver_holds_scan_answer_when_android_may_still_refuse_the_scan() {
+        driver.startScan(1u)
+        serial.drain()
+        assertTrue(sink.reports.isEmpty())
+
+        serial.advance(GattDriver.SCAN_START_WITHIN_MS)
+
+        assertEquals(listOf("1 Done"), sink.reports)
+    }
+
+    @Test
+    fun gatt_driver_fails_scan_when_android_refuses_it_after_the_call() {
+        driver.startScan(1u)
+        serial.drain()
+
+        // Android's sixth scan in 30 seconds: the call returned, and then this.
+        stack.scanFailed!!(6)
+        serial.drain()
+
+        assertEquals(1, sink.reports.size)
+        assertTrue(sink.reports.single().startsWith("1 Failed(OTHER)"), sink.reports.single())
+        assertEquals(listOf("startScan", "stopScan"), stack.calls)
+        // The wait for Android's word ends with nothing more to say.
+        serial.advance(GattDriver.SCAN_START_WITHIN_MS)
+        assertEquals(1, sink.reports.size)
+    }
+
+    @Test
+    fun gatt_driver_stops_scan_and_reports_nothing_when_android_fails_it_once_answered() {
+        driver.startScan(1u)
+        serial.drain()
+        serial.advance(GattDriver.SCAN_START_WITHIN_MS)
+        val scan = stack.scan!!
+
+        stack.scanFailed!!(3)
+        scan(Advert(PEER, null, mapOf(0xFE10 to byteArrayOf(0x44, 0xC0.toByte()))))
+        serial.drain()
+
+        assertEquals(listOf("1 Done"), sink.reports)
+        assertEquals("stopScan", stack.calls.last())
+    }
+
+    @Test
+    fun gatt_driver_fails_only_the_new_scan_when_an_earlier_one_was_answered() {
+        driver.startScan(1u)
+        serial.drain()
+        serial.advance(GattDriver.SCAN_START_WITHIN_MS)
+        driver.startScan(2u)
+        serial.drain()
+
+        stack.scanFailed!!(6)
+        serial.drain()
+
+        assertEquals("1 Done", sink.reports.first())
+        assertTrue(sink.reports.last().startsWith("2 Failed(OTHER)"), sink.reports.last())
+        assertEquals(2, sink.reports.size)
     }
 
     @Test

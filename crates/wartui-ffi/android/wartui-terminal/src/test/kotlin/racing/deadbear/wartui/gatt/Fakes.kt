@@ -82,6 +82,9 @@ class FakeStack : Stack {
     val bonded = HashSet<String>()
     var scanFailure: RadioError? = null
     var scan: ((Advert) -> Unit)? = null
+
+    /** Android's later word that the scan did not start, as the driver asked to hear it. */
+    var scanFailed: ((Int) -> Unit)? = null
     val calls = ArrayList<String>()
 
     /** Every link made, oldest first. */
@@ -100,16 +103,18 @@ class FakeStack : Stack {
 
     override fun bonded(peer: String) = peer in bonded
 
-    override fun startScan(heard: (Advert) -> Unit): RadioError? {
+    override fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError? {
         calls.add("startScan")
         scanFailure?.let { return it }
         scan = heard
+        scanFailed = failed
         return null
     }
 
     override fun stopScan() {
         calls.add("stopScan")
         scan = null
+        scanFailed = null
     }
 
     override fun connect(peer: String, uuids: LinkUuids, events: LinkEvents): Link? {

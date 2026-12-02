@@ -42,6 +42,16 @@ object Statuses {
         257 to "Android gave no reason",
     )
 
+    /** Android's `ScanCallback` errors, which are numbered apart from GATT's. */
+    private val scans = mapOf(
+        1 to "a scan is already running",
+        2 to "the app could not register with Bluetooth",
+        3 to "Android's internal error",
+        4 to "this phone cannot run the scan",
+        5 to "Bluetooth is out of scanners: close other apps that scan",
+        6 to "Android lets an app start five scans in 30 seconds: wait, then try again",
+    )
+
     /**
      * What the operator reads when the peer holds no bond for this phone. It carries the fix,
      * as the words for Bluetooth being off or not allowed do: a command prints only these.
@@ -64,6 +74,12 @@ object Statuses {
     fun end(status: Int, keyMissing: Boolean): RadioError {
         if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
         return RadioError(RadioErrorKind.DISCONNECTED, "the link ended: ${words(ends, status)}")
+    }
+
+    /** Why a scan Android refused with [code], after taking the call, did not run. */
+    fun scan(code: Int): RadioError {
+        val why = scans[code]?.let { "$it (scan error $code)" } ?: "scan error $code"
+        return RadioError(RadioErrorKind.OTHER, "Android refused the scan: $why")
     }
 
     private fun words(names: Map<Int, String>, status: Int): String =

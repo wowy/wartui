@@ -43,6 +43,7 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 class AndroidStack(private val context: Context) : Stack {
     private val manager: BluetoothManager? = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? = manager?.adapter
+    @Volatile
     private var scan: ScanCallback? = null
 
     /** The links made here and not yet closed, by address, for what Android says of a device. */
@@ -116,7 +117,7 @@ class AndroidStack(private val context: Context) : Stack {
         return manager?.getConnectionState(device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
     }
 
-    override fun startScan(heard: (Advert) -> Unit): RadioError? {
+    override fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError? {
         val scanner = adapter?.bluetoothLeScanner
             ?: return RadioError(RadioErrorKind.POWERED_OFF, "Bluetooth is off on this phone")
         val callback = object : ScanCallback() {
@@ -124,14 +125,17 @@ class AndroidStack(private val context: Context) : Stack {
 
             override fun onBatchScanResults(results: List<ScanResult>) = results.forEach { heard(advert(it)) }
 
-            // Android reports a scan that did not start only here, after the request was answered.
+            // Android reports a scan that did not start only here, after its call returned.
             override fun onScanFailed(errorCode: Int) {
                 Log.w(TAG, "the scan failed with Android's scan error $errorCode")
+                // A scan stopped or replaced since is not the one the driver holds.
+                if (scan === this) failed(errorCode)
             }
         }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        scanner.startScan(null, settings, callback)
+        // Noted first: the failure can arrive on Android's thread before the call returns.
         scan = callback
+        scanner.startScan(null, settings, callback)
         return null
     }
 
