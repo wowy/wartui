@@ -2225,7 +2225,8 @@ wartui export
 
 Android asks to let wartui use the bridge, once per plug. A command run before you answer says
 that Android is asking, and goes on once you allow it. Refuse, and the next commands say so until
-the bridge is plugged in again. Leave one bridge plugged in: with two, the app picks neither.
+the bridge is plugged in again. Leave one bridge plugged in: with two, the app picks neither. A
+run that loses the cable picks the bridge up when it is plugged in again, as on a desktop.
 
 | Works                                                       | Notes                                           |
 |-------------------------------------------------------------|-------------------------------------------------|
