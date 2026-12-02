@@ -147,6 +147,12 @@ fn test_data(sim: Option<u8>, lat: Option<f64>) -> bool {
 pub async fn run(args: Args) -> Result<()> {
     // A broken `wartui.toml` stops the run, naming the file and the problem.
     let config = config::load(args.config.as_deref())?;
+    let over = crate::link_for(args.link_flag.link, args.bridge.as_deref(), config.bridge.link)?;
+    // Refused before the start-up work below leaves a file or a GPS search behind. The simulator
+    // ignores the link, so a saved `link = "bluetooth"` does not stop `--sim`.
+    if over == config::Link::Bluetooth && args.sim.is_none() {
+        crate::refuse_absent_bluetooth()?;
+    }
     // Where the settings modal saves to: the same file `load` just read.
     let file = ConfigFile::new(args.config.as_deref());
     // A first run gets a file holding the empty API key, so there is a place to paste
@@ -226,7 +232,6 @@ pub async fn run(args: Args) -> Result<()> {
     // Seeded from the file, and saved back by the view when the transport changes it. The
     // simulator never changes it, so a simulated run leaves `[bridge]` as it found it.
     let memory = config.bridge.memory();
-    let over = crate::link_for(args.link_flag.link, args.bridge.as_deref(), config.bridge.link)?;
     let link = crate::open(args.bridge.as_deref(), args.sim, over, memory.clone())?;
 
     let gps_rate_hz = config.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);

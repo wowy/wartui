@@ -169,8 +169,8 @@ crates/wartui-ffi/package/build.sh [android|ios|all]    # default all
 
 All are release builds, and git ignores them. Neither ships the `testing` feature, and the script
 fails a binding that exports it. Android needs an SDK (`ANDROID_HOME`, else
-`~/Library/Android/sdk`) and an NDK (`ANDROID_NDK_HOME`, else `ANDROID_NDK_LATEST_HOME`, else
-the newest in the SDK); iOS needs Xcode.
+`~/Library/Android/sdk` on macOS and `~/Android/Sdk` on Linux) and an NDK (`ANDROID_NDK_HOME`,
+else `ANDROID_NDK_LATEST_HOME`, else the newest in the SDK); iOS needs Xcode.
 
 | Minimum | |
 |---|---|
