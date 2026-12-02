@@ -2191,3 +2191,37 @@ lists them). Plain `wartui` with no descriptor says to run it through `wartui-us
 | Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
 
 Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
+
+## Android, in the terminal app
+
+`wartui-terminal` is an Android app that is a terminal with wartui in it: the same binary, on
+Termux's terminal widget, with no Termux to install. It is a bench tool, not the phone app.
+
+It reaches no bridge: the app hands the binary no USB device and no Bluetooth. `--sim` and
+`export` work in it. To reach a bridge from a phone, use Termux, above.
+
+You need Android 12 or later, and a computer with the Android SDK and NDK to build it. Install it
+over adb:
+
+```sh
+tools/android/build.sh
+adb install -r target/phone/android/wartui-terminal.apk
+```
+
+The app opens on a shell. Type wartui's commands as on a desktop:
+
+```sh
+wartui --sim 3 --lat 37.7749 --lon -122.4194
+wartui export
+```
+
+| | |
+|---|---|
+| Keys | A row under the terminal has `Esc`, `Tab`, `Ctrl` and the arrows. `Ctrl` holds for the next key. Tap the terminal for the keyboard. |
+| Text size | The terminal opens at the largest size that fits 58 columns across the screen. Pinch to change it. |
+| Captures | The working directory is the app's directory on shared storage. Copy a capture off with `adb pull /sdcard/Android/data/racing.deadbear.wartui.terminal/files/`. |
+| Settings | `wartui.toml` is in the app's private storage. |
+| Leaving the app | A command runs on in the background until Android stops the app. |
+| `exit` | Ends the shell. `Enter` then closes the terminal. |
+
+Uninstalling the app deletes its captures and its settings. Pull the captures first.

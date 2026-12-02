@@ -47,17 +47,20 @@ cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-and
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
 tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
+tools/android/build.sh [arm64-v8a|x86_64|all]              # the terminal app's APK; says how to install it
 ./clean.sh                                                 # cargo clean every target/: host workspace and firmware crates
 
-cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator
+cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator: the AAR's test and the terminal app's
+cd crates/wartui-ffi/android && ./gradlew :wartui-terminal:testDebugUnitTest
 cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
 
 The Android check compiles bundled SQLite, so it needs the NDK's API 31 clang,
 `aarch64-linux-android31-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
-`AR_aarch64_linux_android`). Both on-device tests run what `build.sh` placed
-(`crates/wartui-ffi/README.md` § "Packaging").
+`AR_aarch64_linux_android`). The three Android builds share `tools/android/ndk.sh`, which finds
+the NDK and sets all of that. Each on-device test runs what its `build.sh` placed
+(`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs `ANDROID_HOME`.
 
 Run it without hardware — the simulator runs a fake fleet on a fake clock:
 
@@ -126,8 +129,9 @@ when something it compiles changes, and `firmware/common` when it, `wartui-proto
 firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware directory, so a
 `wartui-proto` change that reaches the firmware is checked there too. The phone jobs
 (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
-test, the Android AAR and its emulator test, and the phone-target checks) run on `main`, on a PR
-labeled `bindings`, and when dispatched by hand (`crates/wartui-ffi/README.md`).
+test, the Android AAR and the terminal app with their emulator tests, and the phone-target
+checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
+(`crates/wartui-ffi/README.md`).
 
 ## Releasing
 
@@ -259,6 +263,13 @@ the bottom one and a crate of its own.
   `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
   `sd-log <PATH>... [--verbose]` prints its files as text.
+- **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
+  binary, packaged as `libwartui.so` because Android runs a program only from an app's native
+  library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its
+  session is the system shell with `wartui` defined over the binary's path (`Environment.kt`),
+  kept for the life of the process (`TerminalHost.kt`). A second activity, not exported, runs one
+  command with no shell, for the emulator test. It is Kotlin on the platform's own views, and it
+  uses nothing of the AAR. → `crates/wartui/README.md` § "Android, in the terminal app"
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it
