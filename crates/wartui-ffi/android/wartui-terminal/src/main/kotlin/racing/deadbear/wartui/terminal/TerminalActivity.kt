@@ -36,7 +36,11 @@ open class TerminalActivity : Activity() {
         private set
     private lateinit var terminal: TerminalView
     private lateinit var keys: KeyRow
+    private val clients = Clients()
     private var textPx = 0
+
+    /** The operator chose the text's size, so the fit to the width leaves it alone. */
+    private var pinched = false
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -52,7 +56,9 @@ open class TerminalActivity : Activity() {
             // The window draws edge to edge, so the bars and the keyboard cover what is not
             // moved out from under them.
             setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout(),
+                )
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 WindowInsets.CONSUMED
             }
@@ -67,10 +73,23 @@ open class TerminalActivity : Activity() {
         val asking = saved == null && missing.isNotEmpty()
         if (asking) TerminalHost.holdUsbDialog(this)
 
-        val clients = Clients()
         terminal.setTerminalViewClient(clients)
-        textPx = openingTextSize()
+        // A size the operator pinched outlives the activity, as the session does. Otherwise the
+        // text is fitted to the screen here, so the widget has a size to open with, and again to
+        // the widget's own width once it is laid out, which the bars and a cutout make narrower.
+        val kept = TerminalHost.textSize(command())
+        pinched = kept != null
+        textPx = kept ?: fittedTextSize(resources.displayMetrics.widthPixels)
         terminal.setTextSize(textPx)
+        terminal.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = right - left
+            if (pinched || width <= 0 || width == oldRight - oldLeft) return@addOnLayoutChangeListener
+            val fitted = fittedTextSize(width)
+            if (fitted != textPx) {
+                textPx = fitted
+                terminal.setTextSize(textPx)
+            }
+        }
         session = TerminalHost.session(this, command(), clients)
         terminal.attachSession(session)
         terminal.isFocusable = true
@@ -86,14 +105,19 @@ open class TerminalActivity : Activity() {
         TerminalHost.releaseUsbDialog(this)
     }
 
-    /** The text size at which the view's narrowest layout fits this screen's width. */
-    private fun openingTextSize(): Int {
+    override fun onDestroy() {
+        TerminalHost.detach(command(), clients)
+        super.onDestroy()
+    }
+
+    /** The text size at which the view's narrowest layout fits across [widthPx]. */
+    private fun fittedTextSize(widthPx: Int): Int {
         // The widget's own paint, so a size is measured as the widget will draw it.
         val paint = Paint().apply {
             typeface = Typeface.MONOSPACE
             isAntiAlias = true
         }
-        return TextFit.sizeFor(resources.displayMetrics.widthPixels, sp(MIN_TEXT_SP), sp(MAX_TEXT_SP)) { size ->
+        return TextFit.sizeFor(widthPx, sp(MIN_TEXT_SP), sp(MAX_TEXT_SP)) { size ->
             paint.textSize = size.toFloat()
             paint.measureText("X")
         }
@@ -142,6 +166,8 @@ open class TerminalActivity : Activity() {
             val step = if (scale > 1f) 1 else -1
             val pixels = resources.displayMetrics.density.toInt().coerceAtLeast(1)
             textPx = (textPx + step * pixels).coerceIn(sp(MIN_TEXT_SP), sp(LARGEST_TEXT_SP))
+            pinched = true
+            TerminalHost.keepTextSize(command(), textPx)
             terminal.setTextSize(textPx)
             return 1f
         }
