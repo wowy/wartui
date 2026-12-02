@@ -20,10 +20,13 @@ android {
         versionCode = 1
         versionName = "1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // The ABIs `build.sh` builds the binary for. Termux's library comes for two more, and a
-        // phone that picked one of those would find no binary beside it.
+        // The ABIs `build.sh` built the binary for this time, read from where it left them.
+        // Termux's library comes for four, and a phone that picked one with no binary beside it
+        // would install a terminal that has no wartui. With nothing built yet, as when only the
+        // unit tests run, the two it can build.
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            val built = layout.projectDirectory.dir("generated/jniLibs").asFile.listFiles { it.isDirectory }
+            abiFilters += built?.map { it.name }?.takeIf { it.isNotEmpty() } ?: listOf("arm64-v8a", "x86_64")
         }
     }
 
