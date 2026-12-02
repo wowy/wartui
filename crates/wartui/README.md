@@ -2142,8 +2142,11 @@ wartui then drives the CH343 itself. The global flag behind it is `--usb-fd N`, 
 
 You need:
 
-- Termux and the Termux:API app, both installed from the same source (F-Droid or GitHub), and
-  `pkg install termux-api` in Termux;
+- Termux and the Termux:API app, both from Termux's GitHub releases, and `pkg install termux-api`
+  in Termux. Take Termux's `apt-android-7` build. The two must come from the same source to work
+  together, and on Android 17 F-Droid's Termux is refused as too old. Android warns that each is
+  built for an older version: install anyway. Google Play's Termux is a different app, not the one
+  this is tested with;
 - Android 12 or later;
 - a USB-C cable from the phone to the bridge board's CH343 port. The phone powers what that port
   powers.
