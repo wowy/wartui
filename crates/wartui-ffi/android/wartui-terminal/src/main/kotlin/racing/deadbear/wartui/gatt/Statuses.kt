@@ -37,26 +37,33 @@ object Statuses {
         62 to "the link was never established",
         133 to "the stack's general error",
         147 to "the connection timed out",
+        // Android 17 gives this for an end the peer asked for and for one its own security
+        // made, where earlier ones gave the controller's reason.
+        257 to "Android gave no reason",
     )
+
+    /**
+     * What the operator reads when the peer holds no bond for this phone. It carries the fix,
+     * as the words for Bluetooth being off or not allowed do: a command prints only these.
+     */
+    const val FORGOTTEN = "the bridge holds no bond for this phone: remove the bridge in Android's " +
+        "Bluetooth settings, then pair again inside the bridge's pairing window"
 
     /**
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no
      * bond for this phone, which names the cause whatever the number.
      */
     fun request(what: String, status: Int, keyMissing: Boolean): RadioError {
-        val text = "$what: ${words(requests, status)}"
-        val kind = when {
-            keyMissing -> RadioErrorKind.PEER_FORGOT_BOND
-            status == INSUFFICIENT_AUTHENTICATION || status == INSUFFICIENT_ENCRYPTION -> RadioErrorKind.NOT_BONDED
-            else -> RadioErrorKind.OTHER
-        }
-        return RadioError(kind, text)
+        if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
+        val bonding = status == INSUFFICIENT_AUTHENTICATION || status == INSUFFICIENT_ENCRYPTION
+        val kind = if (bonding) RadioErrorKind.NOT_BONDED else RadioErrorKind.OTHER
+        return RadioError(kind, "$what: ${words(requests, status)}")
     }
 
     /** Why a link that ended with [status] ended. */
     fun end(status: Int, keyMissing: Boolean): RadioError {
-        val kind = if (keyMissing) RadioErrorKind.PEER_FORGOT_BOND else RadioErrorKind.DISCONNECTED
-        return RadioError(kind, "the link ended: ${words(ends, status)}")
+        if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
+        return RadioError(RadioErrorKind.DISCONNECTED, "the link ended: ${words(ends, status)}")
     }
 
     private fun words(names: Map<Int, String>, status: Int): String =

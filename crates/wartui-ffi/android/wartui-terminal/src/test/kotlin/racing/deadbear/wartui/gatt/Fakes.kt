@@ -79,6 +79,7 @@ class FakeStack : Stack {
     val known = HashSet<String>()
     val listed = ArrayList<Listed>()
     val linked = HashSet<String>()
+    val bonded = HashSet<String>()
     var scanFailure: RadioError? = null
     var scan: ((Advert) -> Unit)? = null
     val calls = ArrayList<String>()
@@ -96,6 +97,8 @@ class FakeStack : Stack {
     override fun listed(): List<Listed> = listed
 
     override fun linked(peer: String) = peer in linked
+
+    override fun bonded(peer: String) = peer in bonded
 
     override fun startScan(heard: (Advert) -> Unit): RadioError? {
         calls.add("startScan")

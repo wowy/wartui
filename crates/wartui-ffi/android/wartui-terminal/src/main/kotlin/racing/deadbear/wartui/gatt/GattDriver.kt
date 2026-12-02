@@ -22,8 +22,20 @@ import java.util.concurrent.ConcurrentHashMap
  * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
  * a queue, and starts an operation when the one before it has answered.
  *
- * It decides nothing else: no retry and no timeout. The link driver in `wartui-bridge` times
- * each call, and closes or abandons what it gives up on.
+ * Android says that a bonded peer refused the bond apart from the link's end, in a broadcast
+ * that can arrive after it. So the end of a bonded peer's link waits [BOND_WORD_WITHIN_MS] for
+ * that word before it is reported, and is reported at once when the word comes or the library
+ * closes or replaces the link. Requests made in the wait fail with the end's error, and so does
+ * one that arrives after it: the library's next request races the drop to this thread, and a
+ * bare "no link" would hide why.
+ *
+ * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
+ * fails that request as its own security takes a link down, a few milliseconds before it says
+ * the link ended. Answered at once, the connect would succeed on a dead link, and the library's
+ * next request would fail in whichever of three ways the race fell.
+ *
+ * It decides nothing else: no retry and no other timeout. The link driver in `wartui-bridge`
+ * times each call, and closes or abandons what it gives up on.
  *
  * Give the sink with [attach] before the first call. In an app that loads the library the sink
  * is the `Radio` made over this driver.
@@ -38,6 +50,9 @@ class GattDriver(
 
     /** Each peer's current link. Read and written on [serial] alone. */
     private val links = HashMap<String, Held>()
+
+    /** Why each peer's last link ended, when it dropped, until the next connect to the peer. */
+    private val ends = HashMap<String, RadioError>()
 
     /** The MTU of each link that is up, for the two calls that answer at once. */
     private val up = ConcurrentHashMap<String, Int>()
@@ -88,6 +103,7 @@ class GattDriver(
         usable(request) {
             // A link left from an earlier try is not this one's: its callbacks would answer for it.
             release(peer, unsubscribe = false, why = "a new connection replaced it")
+            ends.remove(peer)
             val held = Held(peer, made = !stack.linked(peer), connecting = request)
             val link = stack.connect(peer, uuids, held)
             if (link == null) {
@@ -147,8 +163,10 @@ class GattDriver(
     private fun queue(request: ULong, peer: String, op: Op) = serial.run {
         val held = links[peer]
         if (held == null || !held.isUp) {
-            answer(request, failed(RadioErrorKind.DISCONNECTED, "no link to $peer is up"))
+            val why = ends[peer] ?: RadioError(RadioErrorKind.DISCONNECTED, "no link to $peer is up")
+            answer(request, Completion.Failed(why))
         } else {
+            // On a link that dropped and has not said so, this waits to fail with its error.
             held.waiting.addLast(op)
             held.pump()
         }
@@ -156,7 +174,10 @@ class GattDriver(
 
     /** Take [peer]'s link out of the table, fail what waits on it, and shut it down. */
     private fun release(peer: String, unsubscribe: Boolean, why: String) {
-        val held = links.remove(peer) ?: return
+        val held = links[peer] ?: return
+        // A link that dropped says so now, before what follows: its end is not this call's doing.
+        if (held.ending) return held.conclude()
+        links.remove(peer)
         up.remove(peer)
         held.fail(RadioError(RadioErrorKind.DISCONNECTED, why))
         held.shut(unsubscribe)
@@ -194,11 +215,16 @@ class GattDriver(
         private var disconnecting = false
         private var closed = false
 
+        /** Dropped, and waiting on Android's word about the bond before saying so. */
+        var ending = false
+            private set
+        private var endStatus = Statuses.SUCCESS
+
         private val current get() = links[peer] === this
 
         /** Start the next operation when none is running. */
         fun pump() {
-            while (running == null) {
+            while (running == null && !ending) {
                 val op = waiting.removeFirstOrNull() ?: return
                 val started = when (op) {
                     Op.Mtu -> link.requestMtu(WANTED_MTU)
@@ -240,7 +266,7 @@ class GattDriver(
         private fun answered(expected: Class<out Op>, status: Int, done: (Op) -> RadioError?) {
             // A closing link waits on one answer, its unsubscription, before it disconnects.
             if (closing) return disconnect()
-            if (!current) return
+            if (!current || ending) return
             val op = running?.takeIf { expected.isInstance(it) } ?: return
             running = null
             val error = if (status == Statuses.SUCCESS) done(op) else Statuses.request(name(op), status, keyMissing)
@@ -302,12 +328,22 @@ class GattDriver(
 
         override fun disconnected(status: Int) = serial.run {
             if (closing) return@run end()
-            if (!current) return@run
-            links.remove(peer)
+            if (!current || ending) return@run
+            ending = true
+            endStatus = status
             up.remove(peer)
+            val unexplained = status != Statuses.SUCCESS && !keyMissing && stack.bonded(peer)
+            if (unexplained) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
+        }
+
+        /** Report the link's end, once, and let go of Android's client. */
+        fun conclude() {
+            if (!current || !ending) return
+            links.remove(peer)
             val wasUp = isUp
             isUp = false
-            val error = Statuses.end(status, keyMissing)
+            val error = Statuses.end(endStatus, keyMissing)
+            ends[peer] = error
             // A link that was up dropped. One that never rose only failed its connect.
             if (wasUp) sink?.dropped(peer, error)
             fail(error)
@@ -315,15 +351,22 @@ class GattDriver(
         }
 
         override fun mtu(size: Int, status: Int) = serial.run {
-            if (closing || !current) return@run
+            if (closing || !current || ending) return@run
             if (status == Statuses.SUCCESS) this.size = size.coerceAtLeast(MIN_MTU)
             if (isUp) up[peer] = this.size
             // Android also reports an MTU the peer asked for, which answers no request of ours.
-            if (running === Op.Mtu) {
-                running = null
-                rise()
-                pump()
-            }
+            if (running !== Op.Mtu) return@run
+            // A failed request is most often the first word of a link that is ending, so the
+            // connect waits for that end, and rises at the smallest MTU when none comes.
+            if (status == Statuses.SUCCESS) settle() else serial.later(MTU_END_WITHIN_MS) { settle() }
+        }
+
+        /** The MTU request is over: answer the connect, unless the link ended meanwhile. */
+        private fun settle() {
+            if (closing || !current || ending || running !== Op.Mtu) return
+            running = null
+            rise()
+            pump()
         }
 
         override fun discovered(status: Int) = serial.run {
@@ -340,7 +383,10 @@ class GattDriver(
             if (current && !closing) sink?.notified(peer, bytes)
         }
 
-        override fun keyMissing() = serial.run { keyMissing = true }
+        override fun keyMissing() = serial.run {
+            keyMissing = true
+            conclude()
+        }
 
         private fun name(op: Op) = when (op) {
             Op.Mtu -> "the MTU request"
@@ -360,5 +406,11 @@ class GattDriver(
 
         /** How long a closing link waits on Android to confirm a step. */
         const val STEP_WITHIN_MS = 1_000L
+
+        /** How long a connect whose MTU request failed waits for the link to end. */
+        const val MTU_END_WITHIN_MS = 500L
+
+        /** How long a bonded peer's dropped link waits on Android's word about the bond. */
+        const val BOND_WORD_WITHIN_MS = 500L
     }
 }

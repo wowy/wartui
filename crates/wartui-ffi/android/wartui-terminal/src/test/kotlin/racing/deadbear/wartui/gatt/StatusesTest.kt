@@ -33,6 +33,8 @@ class StatusesTest {
     fun gatt_status_reads_as_peer_forgot_bond_when_android_reported_key_missing() {
         assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.end(22, keyMissing = true).kind)
         assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.request("the write", 5, keyMissing = true).kind)
+        // A command prints only the text, so the text says what to do and no status number.
+        assertEquals(Statuses.FORGOTTEN, Statuses.end(257, keyMissing = true).text)
     }
 
     @Test

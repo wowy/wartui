@@ -49,17 +49,36 @@ class AndroidStack(private val context: Context) : Stack {
     private val links = ConcurrentHashMap.newKeySet<AndroidLink>()
 
     init {
-        // Android 16 says when a peer answers that it holds no bond. Earlier ones only drop the link.
+        // Android 16 says when a bonded peer will not encrypt. Earlier ones only drop the link,
+        // and none says why in the link's own status. A Pixel 8 on Android 17 reports a bridge
+        // that cleared its bonds as an encryption change that failed, and never as a missing key.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    Log.i(TAG, "Android reports the bond's key missing at the peer")
-                    links.filter { it.address == device?.address }.forEach { it.events.keyMissing() }
+                        ?: return
+                    when (intent.action) {
+                        BluetoothDevice.ACTION_KEY_MISSING ->
+                            Log.i(TAG, "Android reports the bond's key missing at the peer")
+                        BluetoothDevice.ACTION_ENCRYPTION_CHANGE -> {
+                            val status = intent.getIntExtra(BluetoothDevice.EXTRA_ENCRYPTION_STATUS, 0)
+                            val enabled = intent.getBooleanExtra(BluetoothDevice.EXTRA_ENCRYPTION_ENABLED, false)
+                            Log.i(TAG, "encryption ${if (enabled) "on" else "off"}, status $status")
+                            // Only a failure against a bond held here says the peer's is gone.
+                            if (enabled || status == 0 || device.bondState != BluetoothDevice.BOND_BONDED) return
+                        }
+                        else -> return
+                    }
+                    links.filter { it.address == device.address }.forEach { it.events.keyMissing() }
                 }
             }
-            val filter = IntentFilter(BluetoothDevice.ACTION_KEY_MISSING)
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_KEY_MISSING)
+                addAction(BluetoothDevice.ACTION_ENCRYPTION_CHANGE)
+            }
+            // Exported, since the Bluetooth stack sends these from a process of its own, which
+            // Android does not count as the system. Both are actions only the stack may send.
+            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         }
     }
 
@@ -89,6 +108,8 @@ class AndroidStack(private val context: Context) : Stack {
         val connected = manager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty()
         return (bonded + connected).distinctBy { it.address }.map { Listed(it.address, it.name) }
     }
+
+    override fun bonded(peer: String): Boolean = device(peer)?.bondState == BluetoothDevice.BOND_BONDED
 
     override fun linked(peer: String): Boolean {
         val device = device(peer) ?: return false

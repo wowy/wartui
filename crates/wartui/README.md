@@ -2257,6 +2257,7 @@ unpaired host reads.
 |---|---|---|
 | Nearby devices is not allowed | `Android does not let wartui use Bluetooth` | Settings → Apps → wartui → Permissions → Nearby devices |
 | Bluetooth is off | `Bluetooth is off on this phone` | Turn it on |
+| The bridge cleared its bonds, as `wartui bluetooth forget` does | `the bridge holds no bond for this phone` | Settings → Connected devices → the bridge → Forget, then pair again as above |
 
 | Works                                                       | Notes                                           |
 |-------------------------------------------------------------|-------------------------------------------------|

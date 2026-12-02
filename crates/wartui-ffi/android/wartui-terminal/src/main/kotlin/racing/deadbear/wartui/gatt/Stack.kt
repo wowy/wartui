@@ -25,6 +25,9 @@ interface Stack {
     /** Whether Android holds a link to [peer] now, whoever made it. */
     fun linked(peer: String): Boolean
 
+    /** Whether this phone holds a bond with [peer]. */
+    fun bonded(peer: String): Boolean
+
     /** Scan with no filter. The failure when the scan did not start. */
     fun startScan(heard: (Advert) -> Unit): RadioError?
 
@@ -80,7 +83,10 @@ interface LinkEvents {
     /** One notification from Up. */
     fun notified(bytes: ByteArray)
 
-    /** Android holds a bond for the peer, and the peer answered that it holds none. */
+    /**
+     * Android holds a bond for the peer, and the peer would not encrypt with it: it holds none
+     * for this phone. Android says so apart from the link's end, and may say it after.
+     */
     fun keyMissing()
 }
 

@@ -67,6 +67,43 @@ class GattDriverTest {
     }
 
     @Test
+    fun gatt_driver_keeps_minimum_mtu_when_android_fails_the_request_and_link_stays() {
+        driver.connect(1u, PEER)
+        serial.drain()
+        val link = stack.links.single()
+        link.events.connected()
+        link.events.mtu(23, 133)
+        serial.drain()
+
+        // Not yet: a failed request is how Android first says a link is ending.
+        assertTrue(sink.reports.isEmpty())
+        serial.advance(GattDriver.MTU_END_WITHIN_MS)
+
+        assertEquals(listOf("1 Connected(made=true)"), sink.reports)
+        assertEquals(23.toUShort(), driver.mtu(PEER))
+    }
+
+    @Test
+    fun gatt_driver_fails_connect_as_peer_forgot_bond_when_mtu_request_fails_and_link_ends() {
+        stack.bonded.add(PEER)
+        driver.connect(1u, PEER)
+        serial.drain()
+        val link = stack.links.single()
+        link.events.connected()
+        serial.drain()
+
+        // A Pixel 8 on Android 17, against a bridge that cleared its bonds: all within 10 ms.
+        link.events.mtu(23, 133)
+        link.events.disconnected(257)
+        link.events.keyMissing()
+        serial.advance(GattDriver.MTU_END_WITHIN_MS)
+
+        // The connect fails, once, and no link was ever up to drop.
+        assertEquals(listOf("1 Failed(PEER_FORGOT_BOND)"), sink.reports)
+        assertFalse(driver.isConnected(PEER))
+    }
+
+    @Test
     fun gatt_driver_reads_minimum_mtu_when_peer_has_no_link() {
         assertEquals(23.toUShort(), driver.mtu(PEER))
         assertFalse(driver.isConnected(PEER))
@@ -185,6 +222,127 @@ class GattDriverTest {
         serial.drain()
 
         assertEquals(listOf("dropped $PEER PEER_FORGOT_BOND", "2 Failed(PEER_FORGOT_BOND)"), sink.reports.drop(1))
+    }
+
+    @Test
+    fun gatt_driver_answers_peer_forgot_bond_when_android_says_so_after_the_drop() {
+        stack.bonded.add(PEER)
+        val link = connected()
+        sink.reports.clear()
+
+        // Android 17's order when a bridge cleared its bonds: the link ends with a status that
+        // names no cause, and the failed encryption is broadcast after it.
+        link.events.disconnected(257)
+        driver.discover(2u, PEER)
+        serial.drain()
+        assertTrue(sink.reports.isEmpty())
+
+        link.events.keyMissing()
+        serial.drain()
+
+        assertEquals(listOf("dropped $PEER PEER_FORGOT_BOND", "2 Failed(PEER_FORGOT_BOND)"), sink.reports)
+        assertEquals(listOf("close"), link.asked.takeLast(1))
+    }
+
+    @Test
+    fun gatt_driver_fails_request_with_the_drops_error_when_it_arrives_after_the_drop() {
+        stack.bonded.add(PEER)
+        val link = connected()
+        link.events.keyMissing()
+        link.events.disconnected(257)
+        serial.drain()
+        sink.reports.clear()
+
+        // The library asked before it heard of the drop.
+        driver.discover(2u, PEER)
+        serial.drain()
+
+        assertEquals(listOf("2 Failed(PEER_FORGOT_BOND)"), sink.reports)
+    }
+
+    @Test
+    fun gatt_driver_forgets_why_a_link_dropped_when_peer_is_connected_again() {
+        stack.bonded.add(PEER)
+        val old = connected()
+        old.events.keyMissing()
+        old.events.disconnected(257)
+        serial.drain()
+        val next = connected()
+        driver.close(PEER, unsubscribe = false)
+        serial.drain()
+        sink.reports.clear()
+
+        driver.discover(3u, PEER)
+        serial.drain()
+
+        assertEquals(listOf("3 Failed(DISCONNECTED)"), sink.reports)
+        assertTrue("disconnect" in next.asked)
+    }
+
+    @Test
+    fun gatt_driver_reports_plain_drop_when_android_says_nothing_of_a_bonded_peers_bond() {
+        stack.bonded.add(PEER)
+        val link = connected()
+        sink.reports.clear()
+
+        link.events.disconnected(257)
+        serial.drain()
+        assertFalse(driver.isConnected(PEER))
+        serial.advance(GattDriver.BOND_WORD_WITHIN_MS)
+
+        assertEquals(listOf("dropped $PEER DISCONNECTED"), sink.reports)
+
+        // Android's word after the wait changes nothing: the end is reported once.
+        link.events.keyMissing()
+        serial.drain()
+        assertEquals(1, sink.reports.size)
+    }
+
+    @Test
+    fun gatt_driver_reports_drop_at_once_when_bonded_peers_link_ends_at_this_phones_asking() {
+        stack.bonded.add(PEER)
+        val link = connected()
+        sink.reports.clear()
+
+        link.events.disconnected(Statuses.SUCCESS)
+        serial.drain()
+
+        assertEquals(listOf("dropped $PEER DISCONNECTED"), sink.reports)
+    }
+
+    @Test
+    fun gatt_driver_reports_drop_before_answering_when_connect_follows_a_bonded_peers_drop() {
+        stack.bonded.add(PEER)
+        val old = connected()
+        sink.reports.clear()
+
+        old.events.disconnected(257)
+        driver.connect(2u, PEER)
+        serial.drain()
+        val next = stack.links.last()
+        next.events.connected()
+        next.events.mtu(185, Statuses.SUCCESS)
+        serial.advance(GattDriver.BOND_WORD_WITHIN_MS)
+
+        // The connect ends the wait, and the wait's own end says nothing of the new link.
+        assertEquals(listOf("dropped $PEER DISCONNECTED", "2 Connected(made=true)"), sink.reports)
+        assertTrue(driver.isConnected(PEER))
+    }
+
+    @Test
+    fun gatt_driver_fails_connect_as_peer_forgot_bond_when_link_never_rose() {
+        stack.bonded.add(PEER)
+        driver.connect(1u, PEER)
+        serial.drain()
+        val link = stack.links.single()
+        link.events.connected()
+        serial.drain()
+
+        link.events.disconnected(257)
+        link.events.keyMissing()
+        serial.drain()
+
+        assertEquals(listOf("1 Failed(PEER_FORGOT_BOND)"), sink.reports)
     }
 
     @Test
