@@ -2240,7 +2240,8 @@ Android asks to let wartui use the bridge. A command run before you answer says 
 asking, and goes on once you allow it. Refuse, and the next commands say so until the bridge is
 plugged in again. Android keeps its question in a window of its own, which is left
 behind when you switch apps: if a command says Android is asking and nothing is on screen, plug
-the bridge in again. Leave one bridge plugged in: with two, the app picks neither.
+the bridge in again. Leave one bridge plugged in: with two, the app picks neither. A run that
+loses the cable picks the bridge up when it is plugged in again, as on a desktop.
 
 **Over Bluetooth, pair the phone once, with the bridge on its port.** The app asks to find and
 connect to nearby devices as it opens: allow it.
