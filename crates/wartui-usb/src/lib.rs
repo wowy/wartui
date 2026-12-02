@@ -1,6 +1,6 @@
 //! A bridge's CH343 through a USB descriptor the OS handed over, for a host with no serial ports
-//! of its own: a terminal on Android under `termux-usb`. A phone app could hand over its
-//! `UsbDeviceConnection`'s descriptor the same way. `FdPorts` is the
+//! of its own: a terminal on Android under `termux-usb`, or in the terminal app, which hands over
+//! its `UsbDeviceConnection`'s descriptor the same way. `FdPorts` is the
 //! [`Ports`](wartui_bridge::pipe::Ports) adapter, beside `wartui-desktop`'s `SerialPorts`, so the
 //! link driver above it is the same code.
 //!

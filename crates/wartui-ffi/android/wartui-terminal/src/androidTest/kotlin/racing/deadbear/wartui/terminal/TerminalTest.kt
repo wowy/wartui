@@ -95,6 +95,15 @@ class TerminalTest {
     }
 
     @Test
+    fun terminal_reports_no_ch343_when_ports_are_listed_on_an_emulator() {
+        val activity = start(listOf("ports"))
+
+        // The binary asked the app over its socket, and the app answered that nothing is
+        // attached. With no socket it says instead that a terminal has no serial ports.
+        until(activity, "the listing of no board") { "No Espressif board or CH343 is attached" in it }
+    }
+
+    @Test
     fun terminal_writes_capture_to_external_files_when_simulator_runs() {
         captures().forEach { it.delete() }
         val activity = start(listOf("--sim", "1", "--lat", "37.7749", "--lon", "-122.4194"))

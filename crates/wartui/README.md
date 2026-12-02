@@ -2197,11 +2197,18 @@ Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
 `wartui-terminal` is an Android app that is a terminal with wartui in it: the same binary, on
 Termux's terminal widget, with no Termux to install. It is a bench tool, not the phone app.
 
-It reaches no bridge: the app hands the binary no USB device and no Bluetooth. `--sim` and
-`export` work in it. To reach a bridge from a phone, use Termux, above.
+It reaches the bridge over USB, on the phone's port. Android gives a USB device to an app, not to
+a program the app runs, so the app opens the bridge's CH343 and hands wartui the open descriptor
+over a socket of its own. wartui then drives the CH343 itself, as it does in Termux.
 
-You need Android 12 or later, and a computer with the Android SDK and NDK to build it. Install it
-over adb:
+You need:
+
+- Android 12 or later;
+- a USB-C cable from the phone to the bridge board's CH343 port. The phone powers what that port
+  powers;
+- a computer with the Android SDK and NDK to build it.
+
+Install it over adb:
 
 ```sh
 tools/android/build.sh
@@ -2211,9 +2218,28 @@ adb install -r target/phone/android/wartui-terminal.apk
 The app opens on a shell. Type wartui's commands as on a desktop:
 
 ```sh
-wartui --sim 3 --lat 37.7749 --lon -122.4194
+wartui status
+wartui run --gps bridge
 wartui export
 ```
+
+Android asks to let wartui use the bridge, once per plug. A command run before you answer says
+that Android is asking, and goes on once you allow it. Refuse, and the next commands say so until
+the bridge is plugged in again. Leave one bridge plugged in: with two, the app picks neither.
+
+| Works                                                       | Notes                                           |
+|-------------------------------------------------------------|-------------------------------------------------|
+| `ports`, `status`, `sniff`, `run`                           | `run --gps bridge` positions from the bridge    |
+| `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`         |                                                 |
+| `ota --image`, `flash-bridge --image`                       | Over the link, from an image file on the phone  |
+| `export`, `--sim`                                           | Need no bridge                                  |
+
+| Does not work                         | Why                                                               |
+|---------------------------------------|-------------------------------------------------------------------|
+| `--link bluetooth`, `bluetooth pair`  | The app hands wartui no Bluetooth                                 |
+| `flash-fleet`, a new board's setup    | Both need `espflash` and a serial port                            |
+| A GPS puck on the phone               | No serial ports; use `--gps bridge`                               |
+| Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
 
 | | |
 |---|---|

@@ -202,7 +202,8 @@ on a device.
 
 The project has a second module, `wartui-terminal`: the terminal app, the `wartui` binary on a
 terminal widget (`crates/wartui/README.md` § "Android, in the terminal app"). It uses nothing of
-the AAR. `tools/android/build.sh` builds it, and `./gradlew
+the AAR: it hands the binary the bridge's USB device over a socket, whose records
+`crates/wartui/tests/app_socket_records.txt` pins for both ends. `tools/android/build.sh` builds it, and `./gradlew
 :wartui-terminal:connectedDebugAndroidTest` runs the packaged binary on an emulator. Its widget
 is Termux's `terminal-view`, which Termux publishes on JitPack alone, so the project asks JitPack
 for that one group and every other dependency of Google's repository and Maven Central. Termux's

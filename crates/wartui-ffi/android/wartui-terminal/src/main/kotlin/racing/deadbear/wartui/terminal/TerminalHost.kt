@@ -1,9 +1,13 @@
 package racing.deadbear.wartui.terminal
 
 import android.content.Context
+import android.util.Log
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.io.File
+import java.io.IOException
+import racing.deadbear.wartui.socket.AndroidUsb
+import racing.deadbear.wartui.socket.AppSocket
 
 /**
  * The sessions, kept for the life of the process rather than of an activity.
@@ -16,6 +20,9 @@ object TerminalHost {
     private const val TRANSCRIPT_ROWS = 2000
 
     private val sessions = HashMap<String, TerminalSession>()
+
+    /** The socket every session's binary connects back to, opened with the first session. */
+    private var socket: AppSocket? = null
 
     /**
      * The session for [command], or the shell's for none: the one running, else a new one.
@@ -30,6 +37,7 @@ object TerminalHost {
         val places = places(context)
         Environment.directories(places).forEach { File(it).mkdirs() }
         File(Environment.rcFile(places)).writeText(Environment.RC)
+        serve(context.applicationContext, places)
         val launch = Environment.launch(places, System.getenv(), command)
         val session = TerminalSession(
             launch.program,
@@ -48,6 +56,21 @@ object TerminalHost {
         sessions.remove(key(command))?.finishIfRunning()
     }
 
+    /** Listen on the app's socket, once. A binary that cannot connect says so itself. */
+    private fun serve(application: Context, places: Places) {
+        if (socket != null) return
+        val usb = AndroidUsb(application)
+        val listening = AppSocket(Environment.socket(places), usb.gate)
+        try {
+            listening.start()
+        } catch (e: IOException) {
+            Log.e(TAG, "the app's socket did not open", e)
+            return
+        }
+        usb.start()
+        socket = listening
+    }
+
     fun places(context: Context): Places {
         // Shared storage can be absent, on a phone mid-boot or with it ejected.
         val external = context.getExternalFilesDir(null) ?: File(context.filesDir, "captures")
@@ -58,6 +81,8 @@ object TerminalHost {
             externalFilesDir = external.path,
         )
     }
+
+    private const val TAG = "wartui-terminal"
 
     // No argument holds a NUL, so no two commands share a key, and none is the shell's.
     private fun key(command: List<String>?): String = command?.joinToString("\u0000", prefix = "\u0000") ?: ""

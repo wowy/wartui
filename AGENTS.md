@@ -241,8 +241,9 @@ the bottom one and a crate of its own.
   a terminal there has no Bluetooth.
 - **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
   CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
-  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is the
-  only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
+  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`), or in the
+  terminal app, which hands the descriptor over its socket (`crates/wartui/src/app_socket`). It is
+  the only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
   (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
   and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
@@ -268,8 +269,14 @@ the bottom one and a crate of its own.
   library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its
   session is the system shell with `wartui` defined over the binary's path (`Environment.kt`),
   kept for the life of the process (`TerminalHost.kt`). A second activity, not exported, runs one
-  command with no shell, for the emulator test. It is Kotlin on the platform's own views, and it
-  uses nothing of the AAR. → `crates/wartui/README.md` § "Android, in the terminal app"
+  command with no shell, for the emulator test. The widget closes every descriptor a child would
+  inherit, so the binary connects back to a socket the app names in `WARTUI_APP_SOCKET`, whose
+  presence is the binary's one switch (`crates/wartui/src/app_socket/mod.rs` `//!`). The app opens
+  the bridge's CH343 and sends its descriptor over that socket (`socket/AppSocket.kt`,
+  `UsbGate.kt`), and never claims an interface: the claim is the binary's. The socket's records
+  are laid out by hand at both ends, and `crates/wartui/tests/app_socket_records.txt` holds the
+  samples a Rust test and a Kotlin test both read. It is Kotlin on the platform's own views, and
+  it uses nothing of the AAR. → `crates/wartui/README.md` § "Android, in the terminal app"
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it

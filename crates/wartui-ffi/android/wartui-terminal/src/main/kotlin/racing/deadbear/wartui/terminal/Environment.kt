@@ -43,6 +43,9 @@ object Environment {
 
     fun tmp(places: Places): String = "${places.cacheDir}/tmp"
 
+    /** The socket the binary connects back to, for what only an app is given: the USB device. */
+    fun socket(places: Places): String = "${places.filesDir}/app.sock"
+
     /** Every directory a launch names, for the caller to create. */
     fun directories(places: Places): List<String> =
         listOf(home(places), tmp(places), places.externalFilesDir)
@@ -62,6 +65,7 @@ object Environment {
             add("COLORTERM=truecolor")
             add("WARTUI_BIN=$binary")
             add("ENV=${rcFile(places)}")
+            add("WARTUI_APP_SOCKET=${socket(places)}")
             // The time zone data and the shell's tools find the system through these. The
             // `ANDROID_SOCKET_` ones number descriptors of the app's, which the child does not hold.
             inherited.filterKeys { it.startsWith("ANDROID_") && !it.startsWith("ANDROID_SOCKET_") }

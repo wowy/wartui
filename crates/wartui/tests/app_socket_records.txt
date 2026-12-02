@@ -1,0 +1,22 @@
+records-version 1
+# The app socket's records, one sample per line: the sender, the type in two hex digits, and the
+# whole frame in lowercase hex. A frame is a u16 little-endian length of what follows, a u8 type
+# and the body. `crates/wartui/src/app_socket/records.rs` and the terminal app's Kotlin test read
+# this file, so both ends lay out each record the same way.
+#
+# UsbOpen { vid: 0x1A86, pid: 0x55D3 }, the CH343
+wartui 01 050001861ad355
+# UsbGranted, whose descriptor rides the same write
+app 81 010081
+# UsbRefused { NoDevice, "no device" }
+app 82 0d00820109006e6f20646576696365
+# UsbRefused { Several, "several" }
+app 82 0b00820207007365766572616c
+# UsbRefused { PermissionPending, "asking" }
+app 82 0a008203060061736b696e67
+# UsbRefused { PermissionDenied, "denied" }
+app 82 0a008204060064656e696564
+# UsbRefused { OpenFailed, "open failed" }
+app 82 0f0082050b006f70656e206661696c6564
+# UsbRefused { OpenFailed, "café" }, a text with a non-ASCII character
+app 82 090082050500636166c3a9

@@ -50,6 +50,14 @@ class EnvironmentTest {
     }
 
     @Test
+    fun environment_names_app_socket_in_private_storage_when_built() {
+        val launch = Environment.launch(places, inherited, null)
+
+        // The binary connects back to it for the USB device.
+        assertTrue("WARTUI_APP_SOCKET=/data/user/0/app/files/app.sock" in launch.env)
+    }
+
+    @Test
     fun environment_runs_binary_directly_when_command_is_given() {
         val launch = Environment.launch(places, inherited, listOf("--sim", "3"))
 

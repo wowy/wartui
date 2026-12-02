@@ -1,0 +1,106 @@
+package racing.deadbear.wartui.socket
+
+import java.io.FileDescriptor
+
+/** A USB device attached to the phone, as [UsbStack] names it. */
+data class UsbPort(val name: String, val vid: Int, val pid: Int)
+
+/** A device the app holds open. Its descriptor is good until [close]. */
+interface OpenUsb {
+    val descriptor: FileDescriptor
+
+    fun close()
+}
+
+/** What the gate asks of Android's USB host API, so a test can stand in for it. */
+interface UsbStack {
+    fun attached(): List<UsbPort>
+
+    fun hasPermission(port: UsbPort): Boolean
+
+    /** Ask the operator. The answer arrives later, at [UsbGate.answered]. */
+    fun requestPermission(port: UsbPort)
+
+    /** Open [port], or nothing when Android will not. */
+    fun open(port: UsbPort): OpenUsb?
+}
+
+/** What the gate answers a request for a device. */
+sealed interface UsbAnswer {
+    /** The device, open. Whoever takes it closes it. */
+    data class Granted(val device: OpenUsb) : UsbAnswer
+
+    data class Refused(val why: Refusal, val text: String) : UsbAnswer
+}
+
+/**
+ * Decides what a request for the bridge's USB device gets, and asks Android for permission.
+ *
+ * It answers at once and never waits on the operator: wartui's ports must return promptly, and
+ * its transport asks again on its next sweep. So a request that needs permission starts the
+ * dialog and is refused as pending, and the request after the operator answers gets the device.
+ *
+ * It never claims or releases an interface. A claim belongs to the open file, which the binary
+ * shares, so the binary's claim would be released under it.
+ */
+class UsbGate(private val stack: UsbStack) {
+    /** Devices with a permission dialog showing, so a second request does not stack a second. */
+    private val asked = HashSet<String>()
+
+    /** Devices the operator refused. A refusal holds until the device is plugged in again. */
+    private val denied = HashSet<String>()
+
+    /** Answer wartui's request for the device with these ids. */
+    @Synchronized
+    fun request(vid: Int, pid: Int): UsbAnswer {
+        val matching = stack.attached().filter { it.vid == vid && it.pid == pid }
+        val port = when (matching.size) {
+            0 -> return refused(Refusal.NoDevice, "no CH343 is attached to the phone")
+            1 -> matching.single()
+            else -> return refused(
+                Refusal.Several,
+                "${matching.size} CH343s are attached to the phone: leave one bridge plugged in",
+            )
+        }
+        if (!stack.hasPermission(port)) {
+            if (port.name in denied) {
+                return refused(
+                    Refusal.PermissionDenied,
+                    "Android was told not to let wartui use the bridge: unplug it and plug it back in to be asked again",
+                )
+            }
+            ask(port)
+            return refused(Refusal.PermissionPending, "Android is asking to let wartui use the bridge: allow it on the phone")
+        }
+        val device = stack.open(port)
+            ?: return refused(Refusal.OpenFailed, "Android could not open the bridge's USB device")
+        return UsbAnswer.Granted(device)
+    }
+
+    /** Ask for the one attached device's permission ahead of a request, so the first finds it. */
+    @Synchronized
+    fun prepare(vid: Int, pid: Int) {
+        val port = stack.attached().singleOrNull { it.vid == vid && it.pid == pid } ?: return
+        if (!stack.hasPermission(port) && port.name !in denied) ask(port)
+    }
+
+    /** The operator answered the dialog for the device named [name]. */
+    @Synchronized
+    fun answered(name: String, granted: Boolean) {
+        asked.remove(name)
+        if (granted) denied.remove(name) else denied.add(name)
+    }
+
+    /** The device named [name] was unplugged. Its next plug is asked afresh. */
+    @Synchronized
+    fun detached(name: String) {
+        asked.remove(name)
+        denied.remove(name)
+    }
+
+    private fun ask(port: UsbPort) {
+        if (asked.add(port.name)) stack.requestPermission(port)
+    }
+
+    private fun refused(why: Refusal, text: String) = UsbAnswer.Refused(why, text)
+}

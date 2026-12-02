@@ -43,6 +43,8 @@ use wartui_proto::reset::ResetCause;
 use crate::config::Link;
 
 mod analyze;
+#[cfg(any(target_os = "android", all(test, unix)))]
+mod app_socket;
 mod bench;
 mod bluetooth;
 mod capture;

@@ -257,3 +257,11 @@ jobs:
       - name: Check the terminal binary
         if: matrix.target == 'aarch64-linux-android'
         run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
+
+      # The binary's Android-only code, the terminal app's socket among it, which the workspace's
+      # clippy on a desktop never compiles.
+      - name: Lint the terminal binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          rustup component add clippy
+          cargo clippy -p wartui --target ${{ matrix.target }} --locked -- -D warnings

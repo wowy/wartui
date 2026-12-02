@@ -41,6 +41,15 @@ wartui-proto = { path = "../wartui-proto" }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wartui-usb = { path = "../wartui-usb" }
 
+# The terminal app's socket, whose descriptor arrives as `SCM_RIGHTS`, which stable `std` cannot
+# receive (`src/app_socket/mod.rs`).
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "1.1.5", default-features = false, features = ["std", "net"] }
+
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }
 wartui-app = { path = "../wartui-app", features = ["testing"] }
+
+# The app socket's tests, on any Unix host.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.5", default-features = false, features = ["std", "net"] }

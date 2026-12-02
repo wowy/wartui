@@ -49,6 +49,14 @@ android {
     }
 }
 
+// The app socket's records are tested against the samples the binary's own test reads.
+val records = rootProject.file("../../wartui/tests/app_socket_records.txt")
+
+tasks.withType<Test>().configureEach {
+    inputs.file(records)
+    systemProperty("wartui.records", records.path)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.fromTarget(jvm)

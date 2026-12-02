@@ -3324,6 +3324,7 @@ dependencies = [
  "colorgrad",
  "md-5",
  "ratatui",
+ "rustix",
  "serde",
  "tempfile",
  "tokio",
