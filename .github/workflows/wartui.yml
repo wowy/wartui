@@ -42,6 +42,16 @@ jobs:
             exit 1
           fi
 
+      # `wartui` links the phone's library on Android alone, for the terminal app's radio
+      # (`crates/wartui/src/app_socket/radio.rs`). A desktop's binary carries none of it.
+      - name: The desktop binary links no phone library
+        run: |
+          tree=$(cargo tree -p wartui -e normal --prefix none --target x86_64-unknown-linux-gnu --locked)
+          if grep -E '^(wartui-ffi|uniffi) ' <<< "$tree"; then
+            echo "wartui depends on wartui-ffi or uniffi off Android" >&2
+            exit 1
+          fi
+
       - name: Lint
         run: cargo fmt --all -- --check
 

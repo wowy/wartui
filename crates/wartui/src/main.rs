@@ -35,7 +35,7 @@ use wartui_bridge::serial::{self, SerialTransport, discover_ports};
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeInfo, DisconnectCause, LinkEvent, LinkHandle, NO_FIRMWARE_P4};
-use wartui_desktop::{ble_radio, radio_traits};
+use wartui_desktop::radio_traits;
 use wartui_proto::link::LoopPhase;
 use wartui_proto::mac;
 use wartui_proto::reset::ResetCause;
@@ -461,21 +461,44 @@ fn open(
     .context("opening the link")
 }
 
-/// Refuse a Bluetooth link where this program has no Bluetooth: in a terminal on Android, whose
-/// radio refuses every call as having no adapter, which the transport would retry for as long as
-/// the command runs.
+/// Refuse a Bluetooth link where this program has no Bluetooth, which the transport would retry
+/// for as long as the command runs. On Android, Bluetooth is the wartui terminal app's, reached
+/// over its socket ([`app_socket::radio`]): this connects to it, and refuses a terminal that names
+/// no socket, or a socket that cannot be reached, once and up front.
 ///
 /// # Errors
-/// On Android, always.
+/// On Android, when no app socket is named or it cannot be reached.
 #[cfg(target_os = "android")]
 fn refuse_absent_bluetooth() -> Result<()> {
-    anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE)
+    match app_socket::radio::radio() {
+        None => anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE),
+        Some(Ok(_)) => Ok(()),
+        Some(Err(why)) => {
+            Err(anyhow::anyhow!(why)).context("reaching Bluetooth through the wartui app")
+        }
+    }
 }
 
 /// Refuse a Bluetooth link where this program has no Bluetooth: never off Android.
 #[cfg(not(target_os = "android"))]
 const fn refuse_absent_bluetooth() -> Result<()> {
     Ok(())
+}
+
+/// The radio a Bluetooth link runs on: on Android, the wartui terminal app's over its socket when
+/// [`refuse_absent_bluetooth`] has reached it, else the desktop's.
+#[cfg(target_os = "android")]
+fn ble_radio() -> std::sync::Arc<dyn wartui_bridge::pipe::Radio> {
+    match app_socket::radio::radio() {
+        Some(Ok(radio)) => radio,
+        None | Some(Err(_)) => wartui_desktop::ble_radio(),
+    }
+}
+
+/// The radio a Bluetooth link runs on: the desktop's.
+#[cfg(not(target_os = "android"))]
+fn ble_radio() -> std::sync::Arc<dyn wartui_bridge::pipe::Radio> {
+    wartui_desktop::ble_radio()
 }
 
 /// Open the simulator, or the bridge `bridge` names over the link [`link_for`] picks, with the

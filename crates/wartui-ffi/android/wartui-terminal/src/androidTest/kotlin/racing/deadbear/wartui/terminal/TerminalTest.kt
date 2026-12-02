@@ -4,9 +4,11 @@ import android.content.Intent
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
+import racing.deadbear.wartui.gatt.AndroidStack
 
 /** The longest any wait takes, on an emulator that shares its host. */
 const val DEADLINE_MS = 60_000L
@@ -18,6 +20,14 @@ class TerminalTest {
     private val places = TerminalHost.places(context)
     private var started: TerminalActivity? = null
     private var command: List<String>? = null
+
+    /** Granted here, so the app's request for Bluetooth opens no dialog over the terminal. */
+    @BeforeEach
+    fun allowBluetooth() {
+        AndroidStack.PERMISSIONS.forEach {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
+        }
+    }
 
     @AfterEach
     fun close() {
@@ -102,6 +112,25 @@ class TerminalTest {
         // attached. With no socket it says instead that a terminal has no serial ports.
         until(activity, "the listing of no board") { "No Espressif board or CH343 is attached" in it }
     }
+
+    @Test
+    fun terminal_asks_the_phones_bluetooth_when_bluetooth_link_is_asked() {
+        val activity = start(listOf("status", "--link", "bluetooth"))
+
+        // No bridge is near an emulator, so the command fails, in words only the phone's own
+        // Bluetooth gives: the binary asked the app over its socket, and Android answered. An
+        // emulator's Bluetooth is on, off or absent by its image. With no socket the binary says
+        // instead that only the terminal app reaches Bluetooth.
+        val answers = listOf(
+            "no bridge advertised over Bluetooth",
+            "Bluetooth is off on this phone",
+            "this phone has no Bluetooth",
+        )
+        until(activity, "Android's answer about Bluetooth") { screen -> answers.any { it in flat(screen) } }
+    }
+
+    /** [screen] with its line breaks out, since the terminal wraps a long line anywhere. */
+    private fun flat(screen: String) = screen.replace("\n", "")
 
     @Test
     fun terminal_writes_capture_to_external_files_when_simulator_runs() {

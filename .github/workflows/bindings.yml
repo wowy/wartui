@@ -259,9 +259,11 @@ jobs:
         run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
 
       # The binary's Android-only code, the terminal app's socket among it, which the workspace's
-      # clippy on a desktop never compiles.
+      # clippy on a desktop never compiles. `--no-deps` keeps it to the binary: on Android it
+      # depends on `wartui-ffi`, where clippy for this target reports a `thread_local!` that is
+      # already `const` (`src/log.rs`) as one that could be.
       - name: Lint the terminal binary
         if: matrix.target == 'aarch64-linux-android'
         run: |
           rustup component add clippy
-          cargo clippy -p wartui --target ${{ matrix.target }} --locked -- -D warnings
+          cargo clippy -p wartui --no-deps --target ${{ matrix.target }} --locked -- -D warnings

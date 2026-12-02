@@ -3,6 +3,7 @@ package racing.deadbear.wartui.terminal
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Bundle
@@ -20,6 +21,7 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import racing.deadbear.wartui.gatt.AndroidStack
 
 /**
  * The terminal: Termux's widget over a session of the shell, with a row of keys under it.
@@ -66,6 +68,11 @@ open class TerminalActivity : Activity() {
         terminal.isFocusable = true
         terminal.isFocusableInTouchMode = true
         terminal.requestFocus()
+
+        // Only an activity can ask for Bluetooth, and the binary asks for the radio from a
+        // socket. So the app asks as it opens, once, and not again on a rotation.
+        val missing = AndroidStack.PERMISSIONS.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (saved == null && missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 0)
     }
 
     /** The text size at which the view's narrowest layout fits this screen's width. */

@@ -93,7 +93,7 @@ impl AppPorts {
                     | Refusal::OpenFailed,
                 text,
             } => Err(TransportError::Enumerate(io::Error::other(text))),
-            Record::UsbOpen { .. } => Err(self.fault("answered UsbOpen with a request")),
+            other => Err(self.fault(format!("answered UsbOpen with type {:#04x}", other.kind()))),
         }
     }
 

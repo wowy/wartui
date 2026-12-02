@@ -6,8 +6,12 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.io.File
 import java.io.IOException
+import racing.deadbear.wartui.gatt.AndroidStack
+import racing.deadbear.wartui.gatt.GattDriver
+import racing.deadbear.wartui.gatt.ThreadSerial
 import racing.deadbear.wartui.socket.AndroidUsb
 import racing.deadbear.wartui.socket.AppSocket
+import racing.deadbear.wartui.socket.ServedRadio
 
 /**
  * The sessions, kept for the life of the process rather than of an activity.
@@ -60,7 +64,15 @@ object TerminalHost {
     private fun serve(application: Context, places: Places) {
         if (socket != null) return
         val usb = AndroidUsb(application)
-        val listening = AppSocket(Environment.socket(places), usb.gate)
+        // One Bluetooth stack and one thread for the app. Each run of the binary gets a driver
+        // of its own, which ends with its connection.
+        val stack = AndroidStack(application)
+        val serial = ThreadSerial("wartui-gatt")
+        val listening = AppSocket(Environment.socket(places), usb.gate) { uuids, sink ->
+            val driver = GattDriver(stack, serial, uuids)
+            driver.attach(sink)
+            ServedRadio(driver, driver::shutdown)
+        }
         try {
             listening.start()
         } catch (e: IOException) {

@@ -20,3 +20,65 @@ app 82 0a008204060064656e696564
 app 82 0f0082050b006f70656e206661696c6564
 # UsbRefused { OpenFailed, "café" }, a text with a non-ASCII character
 app 82 090082050500636166c3a9
+#
+# The radio's records. A `bool` is one byte, 0 or 1; an `opt` is 0 for absent, or 1 and the value;
+# `bytes` is a u16 length and the bytes; a request is a u64. An outcome is a u8 tag (1 Done,
+# 2 Recalled, 3 Known, 4 Connected, 5 Failed) and its fields. A heard device is { peer: str,
+# id: opt<bytes>, name: opt<str>, live: bool }. An error kind is a u8: 1 NoAdapter, 2 NotBonded,
+# 3 Disconnected, 4 NoService, 5 PoweredOff, 6 Unauthorized, 7 PeerForgotBond, 8 Other.
+#
+# RadioHello { version: 1, service: "f2410001-d870-4eb6-a5a0-ed645732a877",
+#   up: "f2410002-d870-4eb6-a5a0-ed645732a877", down: "f2410003-d870-4eb6-a5a0-ed645732a877",
+#   id: 0x5754 }
+wartui 02 76000201240066323431303030312d643837302d346562362d613561302d656436343537333261383737240066323431303030322d643837302d346562362d613561302d656436343537333261383737240066323431303030332d643837302d346562362d613561302d6564363435373332613837375457
+# Recall { request: 1, key: "02:00:5E:10:44:C0" }
+wartui 10 1c00100100000000000000110030323a30303a35453a31303a34343a4330
+# Known { request: 2 }
+wartui 11 0900110200000000000000
+# StartScan { request: 3 }
+wartui 12 0900120300000000000000
+# StopScan
+wartui 13 010013
+# Connect { request: 4, peer: "02:00:5E:10:44:C0" }
+wartui 14 1c00140400000000000000110030323a30303a35453a31303a34343a4330
+# Abandon { peer: "02:00:5E:10:44:C0" }
+wartui 15 140015110030323a30303a35453a31303a34343a4330
+# Discover { request: 0x0102030405060708, peer: "02:00:5E:10:44:C0" }, a request that spells its
+# byte order
+wartui 16 1c00160807060504030201110030323a30303a35453a31303a34343a4330
+# Subscribe { request: 6, peer: "02:00:5E:10:44:C0" }
+wartui 17 1c00170600000000000000110030323a30303a35453a31303a34343a4330
+# Write { request: 7, peer: "02:00:5E:10:44:C0", with_response: true, bytes: [0x00, 0x05, 0xA1] }
+wartui 18 2200180700000000000000110030323a30303a35453a31303a34343a43300103000005a1
+# Write { request: 8, peer: "02:00:5E:10:44:C0", with_response: false, bytes: [0xFF, 0x10] }
+wartui 18 2100180800000000000000110030323a30303a35453a31303a34343a4330000200ff10
+# Close { peer: "02:00:5E:10:44:C0", unsubscribe: true }
+wartui 19 150019110030323a30303a35453a31303a34343a433001
+# Close { peer: "02:00:5E:10:44:C0", unsubscribe: false }
+wartui 19 150019110030323a30303a35453a31303a34343a433000
+# Completed { request: 1, Done }
+app 90 0a0090010000000000000001
+# Completed { request: 2, Recalled { known: true } }
+app 90 0b009002000000000000000201
+# Completed { request: 3, Recalled { known: false } }
+app 90 0b009003000000000000000200
+# Completed { request: 4, Known { count: 0 } }
+app 90 0c00900400000000000000030000
+# Completed { request: 5, Known { count: 2,
+#   { peer: "02:00:5E:10:44:C0", id: [0x44, 0xC0], name: "wartui 44:C0", live: true },
+#   { peer: "02:00:5E:10:A1:B0", id: absent, name: absent, live: false } } }
+app 90 4a00900500000000000000030200110030323a30303a35453a31303a34343a433001020044c0010c007761727475692034343a433001110030323a30303a35453a31303a41313a4230000000
+# Completed { request: 6, Connected { made: true, mtu: 185 } }
+app 90 0d009006000000000000000401b900
+# Completed { request: 7, Connected { made: false, mtu: 23 } }
+app 90 0d0090070000000000000004001700
+# Completed { request: 8, Failed { kind: NoService (4), text: "no wartui service" } }
+app 90 1e00900800000000000000050411006e6f207761727475692073657276696365
+# Heard { peer: "02:00:5E:10:44:C0", id: [0x44, 0xC0], name: "wartui 44:C0", live: true }
+app 91 290091110030323a30303a35453a31303a34343a433001020044c0010c007761727475692034343a433001
+# Heard { peer: "02:00:5E:10:44:C0", id: absent, name: absent, live: false }
+app 91 170091110030323a30303a35453a31303a34343a4330000000
+# Notified { peer: "02:00:5E:10:44:C0", bytes: [0x00, 0x2A, 0xFF] }
+app 92 190092110030323a30303a35453a31303a34343a43300300002aff
+# Dropped { peer: "02:00:5E:10:44:C0", kind: Disconnected (3), text: "the link dropped" }
+app 93 270093110030323a30303a35453a31303a34343a4330031000746865206c696e6b2064726f70706564

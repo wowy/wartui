@@ -237,8 +237,9 @@ the bottom one and a crate of its own.
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
   `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when dispatched by hand. On
-  Android, where `wartui` runs in a terminal, its `radio` is a stub that refuses every call, since
-  a terminal there has no Bluetooth.
+  Android, where `wartui` runs in a terminal, its `radio` is a stub that refuses every call: a
+  terminal there has no Bluetooth of its own, and in the terminal app `wartui` takes its radio
+  from the app instead (`crates/wartui/src/app_socket/radio.rs`).
 - **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
   CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
   terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`), or in the
@@ -263,7 +264,11 @@ the bottom one and a crate of its own.
   `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-fleet`/`flash-bridge`/`ota`/
   `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
-  `sd-log <PATH>... [--verbose]` prints its files as text.
+  `sd-log <PATH>... [--verbose]` prints its files as text. On Android alone it links `wartui-ffi`:
+  in the terminal app its Bluetooth radio is the phone library's own `Radio`, over a `RadioDriver`
+  that crosses the app's socket (`src/app_socket/radio.rs`), so the bench runs the code a phone
+  app loads. CI checks on every PR that a desktop's `wartui` depends on neither `wartui-ffi` nor
+  UniFFI (`.github/workflows/wartui.yml`).
 - **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
   binary, packaged as `libwartui.so` because Android runs a program only from an app's native
   library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its
@@ -275,8 +280,14 @@ the bottom one and a crate of its own.
   the bridge's CH343 and sends its descriptor over that socket (`socket/AppSocket.kt`,
   `UsbGate.kt`), and never claims an interface: the claim is the binary's. The socket's records
   are laid out by hand at both ends, and `crates/wartui/tests/app_socket_records.txt` holds the
-  samples a Rust test and a Kotlin test both read. It is Kotlin on the platform's own views, and
-  it uses nothing of the AAR. → `crates/wartui/README.md` § "Android, in the terminal app"
+  samples a Rust test and a Kotlin test both read. Bluetooth crosses the same socket: package
+  `gatt` holds `GattDriver`, Android's Bluetooth as the library's `RadioDriver`, and
+  `socket/RadioServer.kt` carries its calls and reports as records. `GattDriver` is the part a
+  phone app keeps. It is written to the binding's names (`gatt/Model.kt`), imports nothing from
+  the socket or the terminal, and meets Android only through `gatt/Stack.kt`, so its tests run
+  the adapter contract against a scripted phone (`GattDriverTest`). The app is Kotlin on the
+  platform's own views, and it uses nothing of the AAR.
+  → `crates/wartui/README.md` § "Android, in the terminal app"
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it

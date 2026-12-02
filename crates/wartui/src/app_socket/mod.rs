@@ -8,8 +8,9 @@
 //! wartui behaves as it does in any other terminal.
 //!
 //! A connection's first record names its purpose, and the rest of the connection serves it: a USB
-//! connection opens with `UsbOpen` ([`usb`]). Each purpose is its own connection, so adding one
-//! adds records and reshapes none ([`records`]).
+//! connection opens with `UsbOpen` ([`usb`]), and the Bluetooth radio's with `RadioHello`
+//! ([`radio`]). Each purpose is its own connection, so adding one adds records and reshapes none
+//! ([`records`]).
 //!
 //! This socket is the terminal app's seam, not the phone app's. The phone app links wartui as a
 //! library (`wartui-ffi`) and needs none of it, so the socket and its records go when that app
@@ -18,6 +19,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+pub mod radio;
 pub mod records;
 pub mod usb;
 

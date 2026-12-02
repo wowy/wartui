@@ -3322,6 +3322,7 @@ dependencies = [
  "chrono",
  "clap",
  "colorgrad",
+ "futures-util",
  "md-5",
  "ratatui",
  "rustix",
@@ -3339,6 +3340,7 @@ dependencies = [
  "wartui-bridge",
  "wartui-core",
  "wartui-desktop",
+ "wartui-ffi",
  "wartui-proto",
  "wartui-usb",
 ]

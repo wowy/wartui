@@ -9,6 +9,18 @@
         android:name="android.hardware.usb.host"
         android:required="false" />
 
+    <!--
+        The bridge over Bluetooth. A scan here is for the bridge alone and never for the phone's
+        position, which the capture takes from the bridge's own receiver.
+    -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+
     <application
         android:allowBackup="false"
         android:label="wartui"

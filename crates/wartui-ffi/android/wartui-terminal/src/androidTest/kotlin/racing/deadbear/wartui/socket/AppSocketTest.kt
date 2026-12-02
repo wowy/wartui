@@ -61,7 +61,7 @@ class AppSocketTest {
     /** A socket served over [stack], and a connection to it as the binary makes one. */
     private fun connect(name: String, stack: UsbStack): LocalSocket {
         val path = File(context.cacheDir, name).path
-        AppSocket(path, UsbGate(stack)).start()
+        AppSocket(path, UsbGate(stack)) { _, _ -> error("these connections ask for no radio") }.start()
         return LocalSocket().apply { connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM)) }
     }
 

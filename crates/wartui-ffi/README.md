@@ -138,6 +138,12 @@ the app is built against.
 
 `src/lib.rs` has the threading rules, and each module's `//!` the rules it keeps.
 
+On Android, `GattDriver` keeps to these
+(`android/wartui-terminal/src/main/kotlin/racing/deadbear/wartui/gatt/GattDriver.kt`). The
+terminal app runs it today, and it is written to this binding's names, so an app that loads the
+library takes it by changing its imports. `GattDriverTest` beside it holds each point above as a
+test against a scripted `BluetoothGatt`.
+
 ## Generating the bindings
 
 Build the library and `uniffi-bindgen` (`crates/wartui-bindgen`, on the same `uniffi`), then run
@@ -202,8 +208,8 @@ on a device.
 
 The project has a second module, `wartui-terminal`: the terminal app, the `wartui` binary on a
 terminal widget (`crates/wartui/README.md` § "Android, in the terminal app"). It uses nothing of
-the AAR: it hands the binary the bridge's USB device over a socket, whose records
-`crates/wartui/tests/app_socket_records.txt` pins for both ends. `tools/android/build.sh` builds it, and `./gradlew
+the AAR: it hands the binary the bridge's USB device and the phone's Bluetooth over a socket,
+whose records `crates/wartui/tests/app_socket_records.txt` pins for both ends. `tools/android/build.sh` builds it, and `./gradlew
 :wartui-terminal:connectedDebugAndroidTest` runs the packaged binary on an emulator. Its widget
 is Termux's `terminal-view`, which Termux publishes on JitPack alone, so the project asks JitPack
 for that one group and every other dependency of Google's repository and Maven Central. Termux's
