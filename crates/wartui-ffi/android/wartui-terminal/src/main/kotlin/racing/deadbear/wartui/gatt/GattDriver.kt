@@ -1,0 +1,477 @@
+package racing.deadbear.wartui.gatt
+
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Android's Bluetooth as the link's radio: the `RadioDriver` the library asks of a phone.
+ *
+ * It keeps to `crates/wartui-ffi/README.md` § "What a phone's adapter keeps to":
+ *
+ * - **A request returns at once and is answered once.** Every method hands its work to [serial]
+ *   and returns. Each request's answer goes to the sink exactly once, whatever becomes of its
+ *   link: a link that drops, is closed or is replaced fails the requests waiting on it.
+ * - **It reports for the current link only.** A peer has at most one link here. One closed or
+ *   replaced leaves the table at once, and what Android still says of it reaches nothing but its
+ *   own shutdown. A drop is reported, and then the link is gone, before a later `connect` to the
+ *   same peer is looked at, since both run on the one thread.
+ * - **Calls arrive on any thread**, and so do Android's callbacks. All of them run on [serial],
+ *   in order. `mtu` and `isConnected` answer at once from what that thread last noted.
+ * - **A larger MTU is asked for before `connect` is answered**, so the first `mtu` the library
+ *   reads is the one the link will keep.
+ *
+ * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
+ * a queue, and starts an operation when the one before it has answered.
+ *
+ * Android says that a bonded peer refused the bond apart from the link's end, in a broadcast
+ * that can arrive after it. So the end of a bonded peer's link waits [BOND_WORD_WITHIN_MS] for
+ * that word before it is reported, and is reported at once when the word comes or the library
+ * closes or replaces the link. Requests made in the wait fail with the end's error, and so does
+ * one that arrives after it: the library's next request races the drop to this thread, and a
+ * bare "no link" would hide why.
+ *
+ * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
+ * fails that request as its own security takes a link down, a few milliseconds before it says
+ * the link ended. Answered at once, the connect would succeed on a dead link, and the library's
+ * next request would fail in whichever of three ways the race fell.
+ *
+ * It decides nothing else: no retry and no other timeout. The link driver in `wartui-bridge`
+ * times each call, and closes or abandons what it gives up on.
+ *
+ * Give the sink with [attach] before the first call. In an app that loads the library the sink
+ * is the `Radio` made over this driver.
+ */
+class GattDriver(
+    private val stack: Stack,
+    private val serial: Serial,
+    private val uuids: LinkUuids,
+) : RadioDriver {
+    @Volatile
+    private var sink: RadioSink? = null
+
+    /** Each peer's current link. Read and written on [serial] alone. */
+    private val links = HashMap<String, Held>()
+
+    /** Why each peer's last link ended, when it dropped, until the next connect to the peer. */
+    private val ends = HashMap<String, RadioError>()
+
+    /** The MTU of each link that is up, for the two calls that answer at once. */
+    private val up = ConcurrentHashMap<String, Int>()
+
+    private var scanning = false
+
+    /**
+     * The scan request not answered yet. Android says that a scan did not start only after its
+     * call returns, so the answer waits [SCAN_START_WITHIN_MS] for that word, or for the first
+     * advertisement, which says the scan runs.
+     */
+    private var starting: ULong? = null
+
+    fun attach(sink: RadioSink) {
+        this.sink = sink
+    }
+
+    /** Stop the scan and close every link: what the app does when nothing is left to report to. */
+    fun shutdown() = serial.run {
+        stopScanning()
+        links.keys.toList().forEach { release(it, unsubscribe = false, why = "the radio shut down") }
+    }
+
+    override fun pairsOnConnect(): Boolean = true
+
+    override fun recall(request: ULong, key: String) = serial.run {
+        usable(request) { answer(request, Completion.Recalled(stack.knows(key))) }
+    }
+
+    override fun known(request: ULong) = serial.run {
+        usable(request) {
+            // A listing holds no advertisement, so no id: the library keeps those it knows.
+            val bridges = stack.listed().map { Heard(it.peer, id = null, name = it.name, live = false) }
+            answer(request, Completion.Known(bridges))
+        }
+    }
+
+    override fun startScan(request: ULong) = serial.run {
+        usable(request) {
+            // Android refuses a second scan on the same callback.
+            stopScanning()
+            val failed = stack.startScan(
+                heard = { advert -> serial.run { heard(advert) } },
+                failed = { code -> serial.run { scanFailed(code) } },
+            )
+            if (failed == null) {
+                scanning = true
+                starting = request
+                serial.later(SCAN_START_WITHIN_MS) { if (starting == request) scanStarted() }
+            } else {
+                answer(request, Completion.Failed(failed))
+            }
+        }
+    }
+
+    /** Answer the scan request that waits: the scan runs, or ran until it was stopped. */
+    private fun scanStarted() {
+        val request = starting ?: return
+        starting = null
+        answer(request, Completion.Done)
+    }
+
+    /** Android refused the scan after taking the call. A request still waiting fails with why. */
+    private fun scanFailed(code: Int) {
+        if (!scanning) return
+        scanning = false
+        stack.stopScan()
+        val request = starting ?: return
+        starting = null
+        answer(request, Completion.Failed(Statuses.scan(code)))
+    }
+
+    override fun stopScan() = serial.run { stopScanning() }
+
+    override fun connect(request: ULong, peer: String) = serial.run {
+        usable(request) {
+            // A link left from an earlier try is not this one's: its callbacks would answer for it.
+            release(peer, unsubscribe = false, why = "a new connection replaced it")
+            ends.remove(peer)
+            val held = Held(peer, made = !stack.linked(peer), connecting = request)
+            val link = stack.connect(peer, uuids, held)
+            if (link == null) {
+                answer(request, failed(RadioErrorKind.OTHER, "Android has no device at $peer"))
+            } else {
+                held.link = link
+                links[peer] = held
+            }
+        }
+    }
+
+    // The library gave up on the connect, so no `close` follows: this is the link's only end.
+    override fun abandon(peer: String) = serial.run {
+        release(peer, unsubscribe = false, why = "the connection was abandoned")
+    }
+
+    override fun discover(request: ULong, peer: String) = queue(request, peer, Op.Discover(request))
+
+    override fun subscribe(request: ULong, peer: String) = queue(request, peer, Op.Subscribe(request))
+
+    override fun write(request: ULong, peer: String, bytes: ByteArray, withResponse: Boolean) =
+        queue(request, peer, Op.Write(request, bytes, withResponse))
+
+    override fun mtu(peer: String): UShort = (up[peer] ?: MIN_MTU).toUShort()
+
+    override fun isConnected(peer: String): Boolean = up.containsKey(peer)
+
+    override fun close(peer: String, unsubscribe: Boolean) = serial.run {
+        release(peer, unsubscribe, why = "the link was closed")
+    }
+
+    /** Run [work], or fail [request] when Android's Bluetooth cannot be used. */
+    private fun usable(request: ULong, work: () -> Unit) {
+        val why = stack.unusable()
+        if (why == null) work() else answer(request, Completion.Failed(why))
+    }
+
+    private fun answer(request: ULong, outcome: Completion) {
+        sink?.completed(request, outcome)
+    }
+
+    private fun failed(kind: RadioErrorKind, text: String) = Completion.Failed(RadioError(kind, text))
+
+    private fun heard(advert: Advert) {
+        if (!scanning) return
+        scanStarted()
+        // Only a bridge carries the id, and the library reads its octets from it.
+        val id = advert.serviceData[uuids.id.toInt()] ?: return
+        sink?.heard(Heard(advert.peer, id, advert.name, live = true))
+    }
+
+    private fun stopScanning() {
+        if (!scanning) return
+        scanStarted()
+        scanning = false
+        stack.stopScan()
+    }
+
+    private fun queue(request: ULong, peer: String, op: Op) = serial.run {
+        val held = links[peer]
+        if (held == null || !held.isUp) {
+            val why = ends[peer] ?: RadioError(RadioErrorKind.DISCONNECTED, "no link to $peer is up")
+            answer(request, Completion.Failed(why))
+        } else {
+            // On a link that dropped and has not said so, this waits to fail with its error.
+            held.waiting.addLast(op)
+            held.pump()
+        }
+    }
+
+    /** Take [peer]'s link out of the table, fail what waits on it, and shut it down. */
+    private fun release(peer: String, unsubscribe: Boolean, why: String) {
+        val held = links[peer] ?: return
+        // A link that dropped says so now, before what follows: its end is not this call's doing.
+        if (held.ending) return held.conclude()
+        links.remove(peer)
+        up.remove(peer)
+        // Read before the failure forgets it: Android still owes the operation's answer.
+        val busy = held.busy
+        held.fail(RadioError(RadioErrorKind.DISCONNECTED, why))
+        held.shut(unsubscribe, busy)
+    }
+
+    /** One GATT operation, and the request it answers. */
+    private sealed class Op {
+        /** The MTU request that precedes a connect's answer. */
+        object Mtu : Op()
+
+        class Discover(val request: ULong) : Op()
+
+        class Subscribe(val request: ULong) : Op()
+
+        class Write(val request: ULong, val bytes: ByteArray, val withResponse: Boolean) : Op()
+
+        /** Turning notifications off as a link closes. It answers no request. */
+        object Unsubscribe : Op()
+    }
+
+    /** One link, and what Android says of it. Every member runs on [serial]. */
+    private inner class Held(val peer: String, val made: Boolean, var connecting: ULong?) : LinkEvents {
+        lateinit var link: Link
+        var isUp = false
+        val waiting = ArrayDeque<Op>()
+        private var running: Op? = null
+
+        /** Whether Android owes the answer to an operation. */
+        val busy get() = running != null
+        private var subscribed = false
+        private var keyMissing = false
+
+        /** The MTU Android last reported, which the link has once it is up. */
+        private var size = MIN_MTU
+
+        /** Shutting down: out of the table, and waiting only to let go of Android's client. */
+        private var closing = false
+
+        /** What a closing link does at Android's next answer ([step]). */
+        private var next: (() -> Unit)? = null
+        private var disconnecting = false
+        private var closed = false
+
+        /** Dropped, and waiting on Android's word about the bond before saying so. */
+        var ending = false
+            private set
+        private var endStatus = Statuses.SUCCESS
+
+        private val current get() = links[peer] === this
+
+        /** Start the next operation when none is running. */
+        fun pump() {
+            while (running == null && !ending) {
+                val op = waiting.removeFirstOrNull() ?: return
+                val started = when (op) {
+                    Op.Mtu -> link.requestMtu(WANTED_MTU)
+                    is Op.Discover -> link.discover()
+                    is Op.Subscribe -> link.subscribe(true)
+                    is Op.Write -> link.write(op.bytes, op.withResponse)
+                    Op.Unsubscribe -> link.subscribe(false)
+                }
+                if (started) running = op else finish(op, RadioError(RadioErrorKind.OTHER, "Android would not start ${name(op)}"))
+            }
+        }
+
+        /** Answer [op]'s request: done, or [error]. */
+        private fun finish(op: Op, error: RadioError?) {
+            val outcome = if (error == null) Completion.Done else Completion.Failed(error)
+            when (op) {
+                // The link keeps the smallest MTU when Android would not ask for more.
+                Op.Mtu -> rise()
+                is Op.Discover -> answer(op.request, outcome)
+                is Op.Subscribe -> {
+                    if (error == null) subscribed = true
+                    answer(op.request, outcome)
+                }
+                is Op.Write -> answer(op.request, outcome)
+                Op.Unsubscribe -> {}
+            }
+        }
+
+        /** The connect is answered: the link is up at the MTU noted. */
+        private fun rise() {
+            val request = connecting ?: return
+            connecting = null
+            isUp = true
+            up[peer] = size
+            answer(request, Completion.Connected(made))
+        }
+
+        /** The running operation answered [status], for [expected]. Anything else is not its answer. */
+        private fun answered(expected: Class<out Op>, status: Int, done: (Op) -> RadioError?) {
+            // A closing link waits on an answer at a time: an operation in flight when it
+            // closed, then its unsubscription. Past those it disconnects.
+            if (closing) return (next ?: ::disconnect)()
+            if (!current || ending) return
+            val op = running?.takeIf { expected.isInstance(it) } ?: return
+            running = null
+            val error = if (status == Statuses.SUCCESS) done(op) else Statuses.request(name(op), status, keyMissing)
+            finish(op, error)
+            pump()
+        }
+
+        /** Fail every request waiting on this link. */
+        fun fail(error: RadioError) {
+            connecting?.let { answer(it, Completion.Failed(error)) }
+            connecting = null
+            val ops = listOfNotNull(running) + waiting
+            running = null
+            waiting.clear()
+            ops.forEach { op ->
+                when (op) {
+                    is Op.Discover -> answer(op.request, Completion.Failed(error))
+                    is Op.Subscribe -> answer(op.request, Completion.Failed(error))
+                    is Op.Write -> answer(op.request, Completion.Failed(error))
+                    Op.Mtu, Op.Unsubscribe -> {}
+                }
+            }
+        }
+
+        /**
+         * Let go of the link: notifications off when asked and possible, then the disconnect,
+         * then the client. Android confirms each step, and a step it never confirms is given
+         * [STEP_WITHIN_MS] so the client is not kept. Android runs one operation at a time and
+         * refuses another meanwhile, so when one was in flight ([busy]) its answer is a step too.
+         */
+        fun shut(unsubscribe: Boolean, busy: Boolean) {
+            val wasUp = isUp
+            closing = true
+            isUp = false
+            when {
+                !(wasUp && unsubscribe && subscribed) -> disconnect()
+                busy -> step { unsubscribe() }
+                else -> unsubscribe()
+            }
+        }
+
+        private fun unsubscribe() {
+            if (link.subscribe(false)) step { disconnect() } else disconnect()
+        }
+
+        /** Do [then] at Android's next answer, or after [STEP_WITHIN_MS] without one. */
+        private fun step(then: () -> Unit) {
+            var taken = false
+            val once = {
+                if (!taken) {
+                    taken = true
+                    next = null
+                    then()
+                }
+            }
+            next = once
+            serial.later(STEP_WITHIN_MS, once)
+        }
+
+        private fun disconnect() {
+            if (disconnecting || closed) return
+            disconnecting = true
+            link.disconnect()
+            serial.later(STEP_WITHIN_MS) { end() }
+        }
+
+        private fun end() {
+            if (closed) return
+            closed = true
+            link.close()
+        }
+
+        override fun connected() = serial.run {
+            if (!current || connecting == null) return@run
+            waiting.addFirst(Op.Mtu)
+            pump()
+        }
+
+        override fun disconnected(status: Int) = serial.run {
+            if (closing) return@run end()
+            if (!current || ending) return@run
+            ending = true
+            endStatus = status
+            up.remove(peer)
+            val unexplained = status != Statuses.SUCCESS && !keyMissing && stack.bonded(peer)
+            if (unexplained) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
+        }
+
+        /** Report the link's end, once, and let go of Android's client. */
+        fun conclude() {
+            if (!current || !ending) return
+            links.remove(peer)
+            val wasUp = isUp
+            isUp = false
+            val error = Statuses.end(endStatus, keyMissing)
+            ends[peer] = error
+            // A link that was up dropped. One that never rose only failed its connect.
+            if (wasUp) sink?.dropped(peer, error)
+            fail(error)
+            end()
+        }
+
+        override fun mtu(size: Int, status: Int) = serial.run {
+            if (closing || !current || ending) return@run
+            if (status == Statuses.SUCCESS) this.size = size.coerceAtLeast(MIN_MTU)
+            if (isUp) up[peer] = this.size
+            // Android also reports an MTU the peer asked for, which answers no request of ours.
+            if (running !== Op.Mtu) return@run
+            // A failed request is most often the first word of a link that is ending, so the
+            // connect waits for that end, and rises at the smallest MTU when none comes.
+            if (status == Statuses.SUCCESS) settle() else serial.later(MTU_END_WITHIN_MS) { settle() }
+        }
+
+        /** The MTU request is over: answer the connect, unless the link ended meanwhile. */
+        private fun settle() {
+            if (closing || !current || ending || running !== Op.Mtu) return
+            running = null
+            rise()
+            pump()
+        }
+
+        override fun discovered(status: Int) = serial.run {
+            answered(Op.Discover::class.java, status) {
+                if (link.finds()) null else RadioError(RadioErrorKind.NO_SERVICE, "$peer offers no wartui link service")
+            }
+        }
+
+        override fun subscribed(status: Int) = serial.run { answered(Op.Subscribe::class.java, status) { null } }
+
+        override fun written(status: Int) = serial.run { answered(Op.Write::class.java, status) { null } }
+
+        override fun notified(bytes: ByteArray) = serial.run {
+            if (current && !closing) sink?.notified(peer, bytes)
+        }
+
+        override fun keyMissing() = serial.run {
+            keyMissing = true
+            conclude()
+        }
+
+        private fun name(op: Op) = when (op) {
+            Op.Mtu -> "the MTU request"
+            is Op.Discover -> "service discovery"
+            is Op.Subscribe -> "the subscription to Up"
+            is Op.Write -> "the write to Down"
+            Op.Unsubscribe -> "the end of the subscription"
+        }
+    }
+
+    companion object {
+        /** The smallest ATT MTU, which a link has until Android reports another. */
+        const val MIN_MTU = 23
+
+        /** The largest ATT MTU. Android settles on what both ends take. */
+        const val WANTED_MTU = 517
+
+        /** How long a closing link waits on Android to confirm a step. */
+        const val STEP_WITHIN_MS = 1_000L
+
+        /** How long Android has to refuse a scan it took the call for. */
+        const val SCAN_START_WITHIN_MS = 250L
+
+        /** How long a connect whose MTU request failed waits for the link to end. */
+        const val MTU_END_WITHIN_MS = 500L
+
+        /** How long a bonded peer's dropped link waits on Android's word about the bond. */
+        const val BOND_WORD_WITHIN_MS = 500L
+    }
+}

@@ -59,10 +59,9 @@ esac
 (cd "$root" && cargo build -p wartui-bindgen --locked)
 bindgen=$target/debug/uniffi-bindgen
 
-# Add a Rust target when rustup lacks it.
-rust_target() {
-  rustup target list --installed | grep -x "$1" > /dev/null || rustup target add "$1"
-}
+# The NDK, the Android cargo build and its page check, and `rust_target`, which iOS uses too.
+# shellcheck source=tools/android/ndk.sh
+source "$root/tools/android/ndk.sh"
 
 # Fail when the generated `binding` carries anything from the `testing` feature.
 check_shipped_api() {
@@ -75,47 +74,7 @@ check_shipped_api() {
 
 ## Android
 
-android_project=$ffi/android
 module=$android_project/wartui-core
-catalog=$android_project/gradle/libs.versions.toml
-
-# A version the Gradle build's catalog pins, so the two builds cannot disagree.
-catalog_version() {
-  local value
-  value=$(sed -n "s/^$1 = \"\(.*\)\"$/\1/p" "$catalog")
-  [[ -n $value ]] || fail "$catalog pins no $1"
-  echo "$value"
-}
-
-# The NDK: `ANDROID_NDK_HOME`, else `ANDROID_NDK_LATEST_HOME`, else the newest under the SDK.
-find_ndk() {
-  local ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
-  if [[ -z $ndk ]]; then
-    ndk=$(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null |
-      sort -V | tail -n 1)
-  fi
-  [[ -n $ndk && -d $ndk ]] ||
-    fail "no NDK: set ANDROID_NDK_HOME, or install one under $android_sdk/ndk"
-  echo "$ndk"
-}
-
-# The ABI directory Android loads a triple's library from.
-abi_of() {
-  case "$1" in
-    aarch64-linux-android) echo arm64-v8a ;;
-    x86_64-linux-android) echo x86_64 ;;
-  esac
-}
-
-# Google Play requires every `LOAD` segment aligned to 16 KB pages.
-check_pages() {
-  local library=$1 align aligned=0
-  while read -r align; do
-    ((align >= 16384)) || fail "$library has a LOAD segment aligned to $align, not 16 KB"
-    aligned=1
-  done < <("$ndk_bin/llvm-readelf" -lW "$library" | awk '$1 == "LOAD" { print $NF }')
-  ((aligned)) || fail "llvm-readelf found no LOAD segment in $library"
-}
 
 # Fail a library whose SQLite is not built with `SQLITE_TEMP_STORE=1`, temporary storage in files
 # unless a connection asks otherwise: an export would hold its whole sort in memory
@@ -128,25 +87,11 @@ check_temp_store() {
       "its whole sort in memory"
 }
 
-# Build `libwartui_ffi.so` for `triple`, linked by the minimum API's clang.
+# Build `libwartui_ffi.so` for `triple`. The app names the directory SQLite's temporary files go
+# to (`crates/wartui-ffi/src/temp.rs`).
 build_android() {
   local triple=$1
-  local upper lower clang
-  upper=$(tr 'a-z-' 'A-Z_' <<< "$triple")
-  lower=${triple//-/_}
-  clang=$ndk_bin/$triple$min_sdk-clang
-  [[ -x $clang ]] || fail "the NDK at $ndk has no $triple$min_sdk-clang"
-  rust_target "$triple"
-  # libsqlite3-sys builds SQLite for Android with `SQLITE_TEMP_STORE=3`, temporary storage always
-  # in memory, and appends these flags after its own, so SQLite's default holds: files. The app
-  # names their directory (`crates/wartui-ffi/src/temp.rs`).
-  (cd "$root" && env \
-    "CARGO_TARGET_${upper}_LINKER=$clang" \
-    "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
-    "CC_$lower=$clang" \
-    "AR_$lower=$ndk_bin/llvm-ar" \
-    "LIBSQLITE3_FLAGS=-USQLITE_TEMP_STORE -DSQLITE_TEMP_STORE=1" \
-    cargo build -p wartui-ffi --release --target "$triple" --locked)
+  cargo_android "$triple" build -p wartui-ffi --release
   # Stripped here, with the NDK it was linked by, so the AAR ships it small; the Gradle build
   # leaves it as it is.
   local abi shipped
@@ -160,20 +105,9 @@ build_android() {
 }
 
 android() {
-  local default_sdk host
-  # The SDK's default directory and the NDK's prebuilt tools differ by host OS.
-  case "$(uname -s)" in
-    Darwin) default_sdk=$HOME/Library/Android/sdk host=darwin-x86_64 ;;
-    Linux) default_sdk=$HOME/Android/Sdk host=linux-x86_64 ;;
-    *) fail "the Android build runs on macOS and Linux" ;;
-  esac
-  android_sdk=${ANDROID_HOME:-$default_sdk}
+  find_ndk
   [[ -d $android_sdk ]] || fail "no Android SDK at $android_sdk: set ANDROID_HOME"
   export ANDROID_HOME=$android_sdk
-  ndk=$(find_ndk)
-  echo "using the NDK at $ndk"
-  ndk_bin=$ndk/toolchains/llvm/prebuilt/$host/bin
-  min_sdk=$(catalog_version minSdk)
 
   rm -rf "$module/generated"
   build_android aarch64-linux-android

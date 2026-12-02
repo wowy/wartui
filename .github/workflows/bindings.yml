@@ -136,7 +136,7 @@ jobs:
           if-no-files-found: error
 
   package-android:
-    name: Android AAR and its test on an API 31 emulator
+    name: Android AAR and terminal app, and their tests on an API 31 emulator
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
     runs-on: ubuntu-latest
 
@@ -161,7 +161,21 @@ jobs:
           path: target/phone/android/wartui-core.aar
           if-no-files-found: error
 
-      # API 31 is the minimum the library claims, and x86_64 is what this runner emulates.
+      # The `wartui` binary for a phone and for this runner's emulator, on a terminal widget.
+      - name: Build the terminal app
+        run: tools/android/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wartui-terminal-android
+          path: target/phone/android/wartui-terminal.apk
+          if-no-files-found: error
+
+      - name: Run the terminal app's unit tests
+        working-directory: crates/wartui-ffi/android
+        run: ./gradlew :wartui-terminal:testDebugUnitTest
+
+      # API 31 is the minimum both claim, and x86_64 is what this runner emulates.
       - name: Let the runner user open KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -200,9 +214,9 @@ jobs:
           echo "the emulator did not boot within 10 minutes" >&2
           exit 1
 
-      - name: Run the test on the emulator
+      - name: Run the tests on the emulator
         working-directory: crates/wartui-ffi/android
-        run: ./gradlew :wartui-core:connectedAndroidTest
+        run: ./gradlew :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
 
       - name: Show the emulator's log
         if: failure()
@@ -243,3 +257,13 @@ jobs:
       - name: Check the terminal binary
         if: matrix.target == 'aarch64-linux-android'
         run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
+
+      # The binary's Android-only code, the terminal app's socket among it, which the workspace's
+      # clippy on a desktop never compiles. `--no-deps` keeps it to the binary: on Android it
+      # depends on `wartui-ffi`, where clippy for this target reports a `thread_local!` that is
+      # already `const` (`src/log.rs`) as one that could be.
+      - name: Lint the terminal binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          rustup component add clippy
+          cargo clippy -p wartui --no-deps --target ${{ matrix.target }} --locked -- -D warnings
