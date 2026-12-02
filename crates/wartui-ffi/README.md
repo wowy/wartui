@@ -144,6 +144,12 @@ terminal app runs it today, and it is written to this binding's names, so an app
 library takes it by changing its imports. `GattDriverTest` beside it holds each point above as a
 test against a scripted `BluetoothGatt`.
 
+Android names a peer that forgot the phone in neither the link's status nor the request's. It
+says so in a broadcast beside them, which is why the driver waits half a second on a bonded
+peer's dropped link before it reports `PeerForgotBond` or a plain drop
+([`docs/android-terminal-findings.md`](../../docs/android-terminal-findings.md) § "A bridge that
+forgot the phone").
+
 ## Generating the bindings
 
 Build the library and `uniffi-bindgen` (`crates/wartui-bindgen`, on the same `uniffi`), then run

@@ -2204,6 +2204,9 @@ Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
 
 `wartui-terminal` is an Android app that is a terminal with wartui in it: the same binary, on
 Termux's terminal widget, with no Termux to install. It is a bench tool, not the phone app.
+[`docs/android-terminal-findings.md`](../../docs/android-terminal-findings.md) is its bench on a
+Pixel 8: what Android asks, the link it gives, and what it reports of a bridge that forgot the
+phone.
 
 It reaches the bridge over USB, on the phone's port, and over Bluetooth. Android gives a USB
 device and its Bluetooth to an app, not to a program the app runs. So the app opens the bridge's
@@ -2233,9 +2236,9 @@ wartui run --gps bridge
 wartui export
 ```
 
-Android asks to let wartui use the bridge, once per plug. A command run before you answer says
-that Android is asking, and goes on once you allow it. Refuse, and the next commands say so until
-the bridge is plugged in again. Android keeps its question in a window of its own, which is left
+Android asks to let wartui use the bridge. A command run before you answer says that Android is
+asking, and goes on once you allow it. Refuse, and the next commands say so until the bridge is
+plugged in again. Android keeps its question in a window of its own, which is left
 behind when you switch apps: if a command says Android is asking and nothing is on screen, plug
 the bridge in again. Leave one bridge plugged in: with two, the app picks neither.
 

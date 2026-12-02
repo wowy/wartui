@@ -1,0 +1,237 @@
+# The terminal app on a phone — bench on 9D:6C
+
+Measured on 2026-12-02 on 9D:6C, a carrier-14 bridge with its fourteen nodes on a desk, from a
+Pixel 8 on Android 17 (API 37, 4 KB pages). The bridge ran firmware 1.1.0, its radio 0.1.0 and
+the nodes 0.7.1. The phone ran `wartui-terminal`, the app of
+[the manual's § "Android, in the terminal app"](../crates/wartui/README.md#android-in-the-terminal-app):
+the `wartui` binary on a terminal widget, reaching USB and Bluetooth through the app over a
+socket. The bridge's CH343 was on the phone's port throughout, and the board had its own power.
+
+The binary was built at `ff03aefb`. The bench found two faults in the app, and the app was
+rebuilt with each fix and run again the same day: `85502ba8` and `29d99bb0`. The Rust side did
+not change.
+
+A Mac read the phone over wireless debugging: the app's log lines, Android's own Bluetooth
+record (`dumpsys bluetooth_manager`), and the captures from the app's external files directory.
+Every figure below is from one of those, or from the bridge's status replies in a capture. Where
+it is the operator's word alone, the text says so.
+
+The earlier Bluetooth benches are
+[`ble-host-link-findings.md`](ble-host-link-findings.md), whose § "The phones" ran a Pixel 8
+with nRF Connect, and [`c6-ble-pairing-findings.md`](c6-ble-pairing-findings.md).
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| `wartui ports`, first start, bridge attached | Failed: the USB dialog was behind the app. Fixed, then listed the CH343 |
+| A replug | No second dialog. The next command had the device |
+| `wartui status` twice, `wartui sniff` and an unplug, over USB | As expected, by the operator's report |
+| `wartui run --gps bridge` over USB, 46 s | 14 nodes, 0 batches lost, peak host lag 4 ms |
+| `wartui bluetooth pair`, then `wartui status --link bluetooth` | Paired and bonded on the first try. One pairing, none failed |
+| `wartui run --link bluetooth`, 3 min 44 s | 14 nodes, 0 batches lost, 0 dropped writes, peak host lag 251 ms |
+| The same for 11 min 43 s, the screen off for 10 min 33 s of it | 0 batches lost, no disconnect, peak host lag 273 ms |
+| Four reconnects with the bond held | Subscribed 0.56 to 0.58 s after connecting, with no prompt |
+| `wartui bluetooth forget`, then a command over Bluetooth | Failed with no cause named. Fixed: the error names the bond and the fix |
+| Forget the bridge on the phone, pair again | Paired and bonded on the first try |
+
+## USB
+
+- **Android asked once all day.** The operator allowed the dialog at the start. The grant then
+  held through an unplug and a replug 4.5 s apart, after which a `run` had the device 27 s
+  later with no dialog, and through four installs over the app. `dumpsys usb` listed no grant
+  at any point, so it is no way to read one.
+- **A refusal was not run**, so nothing here says how long one holds. The app treats it as
+  holding until the next plug.
+- **Another app is offered the bridge at each plug.** The phone has an app whose manifest names
+  the CH343, and Android opened its own `Open … to handle USB Single Serial?` 0.1 s after the
+  replug. The operator dismissed it. `wartui-terminal` names no device in its manifest, and
+  Android offers it nothing.
+- **The dialog was lost on the first start.** The app asked for the USB device and for Nearby
+  devices in the same instant. Android opens its USB dialog in a task of its own, and the
+  Bluetooth prompt opened in the app's task 11 ms later, in front of it. Allowing Bluetooth
+  returned to the terminal with the USB dialog alive behind the app and out of reach. Every
+  command then said `Android is asking to let wartui use the bridge` with nothing on screen. A
+  replug recovers it. The app now keeps the USB dialog back until the Bluetooth prompt is
+  answered (`85502ba8`). On the next first start Android opened the prompt, and the USB dialog
+  5.0 s later, as the operator allowed the first.
+- **The same loss remains when the operator leaves the app with the dialog up.** The dialog's
+  task does not come back with the app. The manual says to plug the bridge in again.
+- **A run over USB lost nothing.** 46 s, fourteen nodes joined, 10 or 11 heartbeats from each,
+  95 observations, no batch gap, no garbled or undecodable frame. The host's lag peaked at 4 ms
+  and its slowest store commit took 9 ms, on the phone's shared storage. `wartui export` wrote
+  the CSV beside the capture.
+- **`status` twice and `sniff` through an unplug** went as on a desktop, by the operator's
+  report: the uptime counted on between the two, and `sniff` reported the link down when the
+  cable came out. No log was kept of either.
+
+## Pairing
+
+`wartui bluetooth pair` opened the bridge's window over USB, and `wartui status --link
+bluetooth` connected inside it.
+
+| Step | After the connection |
+| --- | --- |
+| MTU settled, at 182 | 0.25 s |
+| Services read | 1.15 s |
+| Encrypted, once the operator accepted Android's request | 7.25 s |
+| Subscription answered, GATT status 0 | 7.43 s |
+
+- **Android holds the subscription's write through the pairing.** The driver wrote the
+  descriptor before any bond existed. Android raised its pairing request, and answered the write
+  with status 0 once the link was encrypted, 6.3 s after it was written. No status 5 or 15
+  reached the app, so nothing retried. The operator's answer is most of that time: the second
+  pairing of the day took 4.3 s.
+- **It fits the bridge's deadline with room.** The C6 gives a central inside the window 30 s
+  ([`PAIR_WITHIN`](../crates/wartui-bridge/src/ble.rs)).
+- **The bridge counted one pairing and none failed**, no unbonded kick, and two bonds after it:
+  the phone's and the one it held before.
+
+## The link
+
+- **MTU 182, 1M PHY, a 45 ms interval**, encrypted and bonded in every status reply. 182 is
+  what the C6 serves
+  ([`ble-host-link-findings.md`](ble-host-link-findings.md#the-c6-serves-an-att-mtu-of-182)). The
+  driver asks Android for 517 and for no PHY or connection priority, so the PHY and the interval
+  are Android's defaults. nRF Connect on this phone ran 2M in November.
+- **A bonded reconnect subscribes in under 0.6 s.** Four of them: 0.57, 0.57, 0.58 and 0.56 s
+  from the connection to the subscription's answer, each at MTU 182, none with a prompt.
+- **A remembered bridge is connected without a scan.** The first run searched for 2.0 s. Each
+  run after it asked to connect 6 to 14 ms after the process started, and was subscribed 0.85
+  to 0.90 s later.
+- **3 min 44 s of `run` lost nothing.** Fourteen nodes joined within 0.5 s of the subscription,
+  45 heartbeats from each, 146 observations, no batch gap, no duplicate, no garbled or
+  undecodable frame. The bridge counted 0 dropped writes and 0 resynced bytes. The log holds no
+  warning.
+- **The host's lag peaks near a quarter second over Bluetooth**, against 4 ms over USB: 251 ms
+  in that run and 273 ms in the long one, with an average of 60 ms across the long one's 142
+  status periods. The store dropped nothing behind it. No run measured where the time goes.
+- **A clean close ends the link with status 0.** The driver turns notifications off, Android
+  confirms the write, and the disconnect follows 9 to 19 ms later.
+
+## The screen off
+
+A `run` of 11 min 43 s, on one connection, with the screen off from 59 s in until 11 s before
+the end: 10 min 33 s.
+
+| | Screen on, first 59 s | Screen off | Screen on, last 11 s |
+| --- | --- | --- | --- |
+| Average host lag | 74 ms | 58 ms | 89 ms |
+| Peak host lag | 273 ms | 229 ms | 139 ms |
+
+- **Nothing was lost and nothing slowed.** 141 or 142 heartbeats from each node, never more
+  than 5.7 s apart on a 5 s period. No batch gap, no dropped write, the interval still 45 ms.
+- **The app has no foreground service**, and Android let the process and its link run for those
+  ten minutes all the same.
+- **It is not a pocket.** The phone had wireless debugging on and a USB device attached, either
+  of which may keep it more awake, and ten minutes does not reach Android's deep doze.
+
+## A bridge that forgot the phone
+
+`wartui bluetooth forget` cleared the bridge's bonds, and the phone kept its own. The command
+went over Bluetooth, the link `wartui.toml` remembered from the runs. The bridge cleared the
+bonds and ended that link itself.
+
+A command over Bluetooth then failed after four tries in 15 s, each try the same:
+
+| What Android did | When |
+| --- | --- |
+| Connected | 0 |
+| Tried to encrypt with its bond, and failed with status 5 | 0.26 s |
+| Ended the link itself, with the controller's reason 5 | 0.27 s |
+
+The app heard of it in three places, inside 20 ms and in no fixed order:
+
+- **The MTU request failed with GATT status 133.**
+- **The link ended with GATT status 257.** Android 17 gives 257 for this end and for a link the
+  bridge ended with reason `0x13`, so the status names neither. Only a close the app asked for
+  differs, at 0.
+- **An `ACTION_ENCRYPTION_CHANGE` broadcast said the encryption failed, with status 5.** Over
+  twelve tries it arrived from 16 ms before the link's end to 5 ms after it.
+
+**Android sent no `ACTION_KEY_MISSING`**, the broadcast Android 16 added for a peer that holds
+no bond. Its history of broadcasts held none after the first four tries, and the app's receiver
+heard none in the sixteen after them.
+
+At `ff03aefb` the driver listened only for that one, through a receiver registered as not
+exported. Android's documentation says such a receiver gets nothing from the Bluetooth stack,
+whose process is not the system's. The bench did not test that, since the receiver that heard
+the encryption change is exported. So the driver knew nothing of the bond, answered the connect
+as made when the MTU request failed, and left the next request to fail by the race. The
+operator read one of three errors, by turn: `the link ended: GATT status 257`, `no link … is up`
+and `Android would not start service discovery`.
+
+The driver at `29d99bb0`:
+
+- **hears both broadcasts through an exported receiver**, and takes a failed encryption change
+  against a bond the phone holds as the peer having forgotten it;
+- **waits 0.5 s for that word** when a bonded peer's link ends without a cause, and ends the
+  wait when the word comes;
+- **holds a connect whose MTU request failed for 0.5 s**, so a link that is ending fails the
+  connect and is never reported as made;
+- **fails a request that arrives after a drop with the drop's error.**
+
+The same command then failed its connect on every try with one error, which carries the fix as
+the errors for Bluetooth off and not allowed do: `could not connect to 9D:6C: the bridge holds
+no bond for this phone: remove the bridge in Android's Bluetooth settings, then pair again
+inside the bridge's pairing window`. The operator did that, and the phone paired on the first
+try.
+
+An app has no call to remove a bond, so the operator's trip to Settings stays.
+
+## Every GATT status seen
+
+| Status | Where | Meaning here |
+| --- | --- | --- |
+| 0 | Every connection, MTU, discovery and descriptor write of a working link | Success |
+| 0 | The end of a link the app closed | This phone asked for it |
+| 133 | The MTU request, up to 14 ms before the end of a link Android was ending | The stack's general error |
+| 257 | The end of a link the bridge ended, and of one Android's security ended | No reason given |
+
+Android's own record names the controller's reason for each end: `0x16` for the app's close,
+`0x13` for the bridge's, `0x05` for the failed encryption. None of the three reaches
+`onConnectionStateChange`.
+
+## The page-size dialog
+
+Android shows `Android App Compatibility` at each start of the app, on a phone with 4 KB pages,
+because the build is debuggable. The operator dismissed it each time. It names two libraries:
+
+- **`libtermux.so`: `LOAD segment not aligned`.** The library is Termux's, as published, and is
+  4 KB-aligned. The dialog is the whole cost on this phone.
+- **`libwartui.so`: `Unknown error`.** It is the `wartui` executable under a library's name,
+  so that Android unpacks it. Its segments are 16 KB-aligned, which the build checks.
+
+## Size
+
+The APK is 13.4 MB (13,430,074 bytes) for arm64, debug-built. `libwartui.so` is 10.3 MB in it
+(10,318,096 bytes, stripped) and 5.2 MB compressed. That binary links `wartui-ffi`, which the
+desktop binary does not.
+
+## What this settles
+
+- **The app does what Termux does over USB**, with one dialog and no `termux-usb`.
+- **The socket carries the radio.** The link driver in `wartui-bridge` ran unchanged over
+  records to the app, through pairing, four reconnects and a quarter hour of capture, and lost
+  nothing.
+- **`GattDriver` keeps the adapter contract on a real phone**, and Android 17's way of
+  reporting a forgotten bond is in it and in its tests.
+- **Android pairs inside the subscription**, as `pairs_on_connect` says of it, with no retry
+  from the driver.
+
+## What this does not settle
+
+- **A phone in a pocket.** No run was made with wireless debugging off, the port empty and the
+  phone still for longer than ten minutes.
+- **A link lost to range, or to a bridge reset.** Every link here ended at a close or at the
+  bridge's own disconnect.
+- **A scan with the screen off.** Each search started with the screen on.
+- **A forgotten bond on Android 12 to 15.** Neither broadcast exists there. Such a phone reads
+  the link's end with no cause, as this one did before the fix. CI's emulator at API 31 has no
+  bridge to forget it.
+- **Whether a missing key always fails with status 5.** The driver takes any failed encryption
+  against a held bond as the bond forgotten, and one bridge on one phone showed one status.
+- **A refused USB dialog, and a second bridge.** Neither was run.
+- **Throughput.** A real fleet on a desk sends under 3 KB/s. No load ran, and 2M PHY and a
+  shorter interval were not asked for.
+- **`ota` and `flash-bridge` from the app**, over either link.
