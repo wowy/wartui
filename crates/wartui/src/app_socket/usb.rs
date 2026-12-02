@@ -322,7 +322,7 @@ mod tests {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
-        let frame = Record::UsbGranted.encode();
+        let frame = Record::UsbGranted.encode().unwrap();
         let sent =
             sendmsg(stream, &[IoSlice::new(&frame)], &mut control, SendFlags::empty()).unwrap();
         assert_eq!(sent, frame.len());

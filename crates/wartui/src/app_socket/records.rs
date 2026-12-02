@@ -7,6 +7,10 @@
 //! the app's from `0x80` up, so each end reads the other end's half and a new record is a new type
 //! and a new [`Record`] arm, with nothing reshaped.
 //!
+//! An encoder refuses a record whose type and body pass what the length field counts, rather than
+//! clamp the length: a frame that undercounts itself leaves the reader misreading every record
+//! after it. The terminal app's encoder refuses the same records.
+//!
 //! A decoder refuses an unknown type, tag or enum value, a `bool` other than `0` or `1`, a short
 //! body and bytes left after the body, so the two ends never half-read each other.
 //! `tests/app_socket_records.txt` pins every record's bytes, and the terminal app's Kotlin test
@@ -240,6 +244,8 @@ pub enum RecordError {
     Trailing(usize),
     /// A text is not UTF-8.
     NotUtf8,
+    /// A record's type and body, this many bytes, pass what a frame's length counts.
+    TooLong(usize),
 }
 
 impl fmt::Display for RecordError {
@@ -254,6 +260,7 @@ impl fmt::Display for RecordError {
             Self::NotOpt(byte) => write!(f, "{byte} is not an option's tag"),
             Self::Trailing(extra) => write!(f, "{extra} bytes follow the record's body"),
             Self::NotUtf8 => f.write_str("the record's text is not UTF-8"),
+            Self::TooLong(size) => write!(f, "a record of {size} bytes fits no frame"),
         }
     }
 }
@@ -287,10 +294,13 @@ impl Record {
     }
 
     /// The whole frame, its length included. A `str` or `bytes` longer than its length holds is
-    /// cut, a text at a character boundary. wartui's own records stay far inside a frame: the
-    /// longest is a write, at most an MTU.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// cut, a text at a character boundary, and a refusal's text is cut to what the frame leaves,
+    /// so a refusal always fits. wartui's own records stay far inside a frame: the longest is a
+    /// write, at most an MTU.
+    ///
+    /// # Errors
+    /// [`RecordError::TooLong`] when the record still fits no frame.
+    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut frame = vec![0; LENGTH_BYTES];
         frame.push(self.kind());
         match self {
@@ -350,9 +360,10 @@ impl Record {
                 put_str(&mut frame, text, FIELD_MAX);
             }
         }
-        let length = u16::try_from(frame.len() - LENGTH_BYTES).unwrap_or(u16::MAX);
+        let size = frame.len() - LENGTH_BYTES;
+        let length = u16::try_from(size).map_err(|_| RecordError::TooLong(size))?;
         frame[..LENGTH_BYTES].copy_from_slice(&length.to_le_bytes());
-        frame
+        Ok(frame)
     }
 
     /// The record in `frame`, which is the whole frame, its length included.
@@ -428,9 +439,11 @@ pub fn read_record(reader: &mut impl Read) -> io::Result<Record> {
 /// Write `record` to `writer` as one frame.
 ///
 /// # Errors
-/// The writer's.
+/// `InvalidInput` carrying the [`RecordError`] when the record fits no frame, with nothing
+/// written, else the writer's.
 pub fn write_record(writer: &mut impl Write, record: &Record) -> io::Result<()> {
-    writer.write_all(&record.encode())?;
+    let frame = record.encode().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    writer.write_all(&frame)?;
     writer.flush()
 }
 
@@ -592,7 +605,7 @@ mod tests {
 
     use super::{
         Device, Outcome, RADIO_VERSION, Record, RecordError, Refusal, kind_byte, kind_from_byte,
-        read_record,
+        read_record, write_record,
     };
 
     const FIXTURE: &str = include_str!("../../tests/app_socket_records.txt");
@@ -747,7 +760,7 @@ mod tests {
         let samples = samples();
         assert_eq!(lines.len(), samples.len());
         for (line, sample) in lines.iter().zip(&samples) {
-            let frame = sample.encode();
+            let frame = sample.encode().unwrap();
             assert_eq!(frame, line.frame, "{sample:?}");
             assert_eq!(line.sender, sender(sample), "{sample:?}");
             // The app's types are from 0x80 up.
@@ -781,10 +794,10 @@ mod tests {
             assert_eq!(kind_byte(kind), byte, "{kind:?}");
             assert_eq!(kind_from_byte(byte), Some(kind));
             let dropped = Record::Dropped { peer: PEER.to_string(), kind, text: String::new() };
-            assert_eq!(Record::decode(&dropped.encode()), Ok(dropped));
+            assert_eq!(Record::decode(&dropped.encode().unwrap()), Ok(dropped));
             let failed = Outcome::Failed { kind, text: "no".to_string() };
             let completed = Record::Completed { request: 9, outcome: failed };
-            assert_eq!(Record::decode(&completed.encode()), Ok(completed));
+            assert_eq!(Record::decode(&completed.encode().unwrap()), Ok(completed));
         }
     }
 
@@ -861,11 +874,61 @@ mod tests {
     #[test]
     fn app_records_read_one_record_when_stream_holds_several() {
         let samples = samples();
-        let stream: Vec<u8> = samples.iter().flat_map(Record::encode).collect();
+        let stream: Vec<u8> = samples.iter().flat_map(|sample| sample.encode().unwrap()).collect();
         let mut reader = stream.as_slice();
         for sample in samples {
             assert_eq!(read_record(&mut reader).unwrap(), sample);
         }
         assert!(reader.is_empty());
+    }
+
+    /// A notification whose type and body come to `size` bytes: the type, the peer `"p"` as a
+    /// `str` (3) and its bytes' length (2) leave `size - 6` for the bytes.
+    fn notified_of_size(size: usize) -> Record {
+        Record::Notified { peer: "p".to_string(), bytes: vec![0xA5; size - 6] }
+    }
+
+    #[test]
+    fn app_records_refuse_write_when_bytes_leave_no_room_for_frame() {
+        let write = Record::Write {
+            request: 1,
+            peer: PEER.to_string(),
+            with_response: false,
+            bytes: vec![0; 65_535],
+        };
+        // The type, the request, the peer's `str`, the bool and the bytes' `bytes`.
+        let size = 1 + 8 + 2 + PEER.len() + 1 + 2 + 65_535;
+        assert_eq!(write.encode(), Err(RecordError::TooLong(size)));
+    }
+
+    #[test]
+    fn app_records_round_trip_record_when_it_fills_frame_exactly() {
+        let largest = notified_of_size(65_535);
+        let frame = largest.encode().unwrap();
+        assert_eq!(frame.len(), 2 + 65_535);
+        assert_eq!(frame[..2], [0xFF, 0xFF]);
+        assert_eq!(Record::decode(&frame), Ok(largest));
+        assert_eq!(notified_of_size(65_536).encode(), Err(RecordError::TooLong(65_536)));
+    }
+
+    #[test]
+    fn app_records_write_nothing_when_record_fits_no_frame() {
+        let mut written = Vec::new();
+        let error = write_record(&mut written, &notified_of_size(65_536)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("fits no frame"), "{error}");
+        assert!(written.is_empty());
+    }
+
+    #[test]
+    fn app_records_cut_refusal_text_when_it_passes_frame() {
+        let refused = Record::UsbRefused { why: Refusal::OpenFailed, text: "x".repeat(70_000) };
+        let frame = refused.encode().unwrap();
+        assert_eq!(frame.len(), 2 + 65_535);
+        let Ok(Record::UsbRefused { why: Refusal::OpenFailed, text }) = Record::decode(&frame)
+        else {
+            panic!("not a refusal")
+        };
+        assert_eq!(text, "x".repeat(65_531));
     }
 }
