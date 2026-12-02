@@ -9,7 +9,9 @@ socket. The bridge's CH343 was on the phone's port throughout, and the board had
 
 The binary was built at `ff03aefb`. The bench found two faults in the app, and the app was
 rebuilt with each fix and run again the same day: `85502ba8` and `29d99bb0`. The Rust side did
-not change.
+not change. A review after the bench found a third, in both halves, which no check here had
+reached: a `run` that lost the cable. It was fixed in `8b36bd53`, and that one check was run on
+a build at `a104637e`.
 
 A Mac read the phone over wireless debugging: the app's log lines, Android's own Bluetooth
 record (`dumpsys bluetooth_manager`), and the captures from the app's external files directory.
@@ -28,6 +30,7 @@ with nRF Connect, and [`c6-ble-pairing-findings.md`](c6-ble-pairing-findings.md)
 | A replug | No second dialog. The next command had the device |
 | `wartui status` twice, `wartui sniff` and an unplug, over USB | As expected, by the operator's report |
 | `wartui run --gps bridge` over USB, 46 s | 14 nodes, 0 batches lost, peak host lag 4 ms |
+| The cable out and in again during a `run` over USB | The run had the bridge again 6.1 s after the unplug |
 | `wartui bluetooth pair`, then `wartui status --link bluetooth` | Paired and bonded on the first try. One pairing, none failed |
 | `wartui run --link bluetooth`, 3 min 44 s | 14 nodes, 0 batches lost, 0 dropped writes, peak host lag 251 ms |
 | The same for 11 min 43 s, the screen off for 10 min 33 s of it | 0 batches lost, no disconnect, peak host lag 273 ms |
@@ -61,6 +64,15 @@ with nRF Connect, and [`c6-ble-pairing-findings.md`](c6-ble-pairing-findings.md)
   95 observations, no batch gap, no garbled or undecodable frame. The host's lag peaked at 4 ms
   and its slowest store commit took 9 ms, on the phone's shared storage. `wartui export` wrote
   the CSV beside the capture.
+- **A run finds the bridge again after a replug.** The binary kept the descriptor Android
+  granted for as long as it ran, and a device plugged in again is another to Android, so by a
+  review's reading a `run` that lost the cable stayed disconnected until it was quit. The bench
+  had not tried it. The app now ends the granted connection when Android reports the device
+  detached, and the binary asks again at that end (`8b36bd53`). With that, the app let the
+  device go 3.5 s after the bridge's last status reply, and the next reply arrived 6.1 s later,
+  the cable's time out included. The next round of heartbeats had all fourteen nodes. The
+  bridge kept its own power, and its uptime counted through. By the operator's report Android
+  asked nothing for wartui at the replug, and offered the bridge to the other app as before.
 - **`status` twice and `sniff` through an unplug** went as on a desktop, by the operator's
   report: the uptime counted on between the two, and `sniff` reported the link down when the
   cable came out. No log was kept of either.
@@ -233,6 +245,9 @@ desktop binary does not. The binary of the app's first cut, with no socket in it
 - **Whether a missing key always fails with status 5.** The driver takes any failed encryption
   against a held bond as the bond forgotten, and one bridge on one phone showed one status.
 - **A refused USB dialog, and a second bridge.** Neither was run.
+- **A scan Android refuses.** Android limits an app to five scan starts in 30 seconds, and the
+  driver reports a scan refused after Android took the call. No scan here was refused, so
+  nothing shows how Android 17 says it.
 - **Throughput.** A real fleet on a desk sends under 3 KB/s. No load ran, and 2M PHY and a
   shorter interval were not asked for.
 - **`ota` and `flash-bridge` from the app**, over either link.
