@@ -248,13 +248,11 @@ fn stopped_text(label: &str) -> String {
 pub(super) async fn open_usb(label: &str, path: &str) -> Result<(LinkHandle, BridgeCore)> {
     // By path: the probe that chose it has already asked, and the reboot leaves the CH343 where
     // it is.
-    let mut link = SerialTransport::with_spec(
-        wartui_desktop::serial_ports(),
-        BridgeSpec::Path(path.to_owned()),
-    )
-    .remember_in(BridgeMemory::none())
-    .start()
-    .context("opening the link")?;
+    let mut link =
+        SerialTransport::with_spec(crate::ports::attached(), BridgeSpec::Path(path.to_owned()))
+            .remember_in(BridgeMemory::none())
+            .start()
+            .context("opening the link")?;
     let waited = crate::status::wait_for_ready_or_why(&mut link, Link::Usb, READY_WAIT).await;
     match waited.ready {
         Ok(Some(info)) => Ok((link, info.core())),

@@ -242,4 +242,4 @@ jobs:
       # not build for iOS.
       - name: Check the terminal binary
         if: matrix.target == 'aarch64-linux-android'
-        run: cargo check -p wartui -p wartui-desktop --target ${{ matrix.target }} --locked
+        run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked

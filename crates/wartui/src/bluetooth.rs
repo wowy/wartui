@@ -291,7 +291,7 @@ fn fresh_hint(octets: [u8; 2]) -> String {
 
 /// Open the pairing window of the bridge on USB, if one answers there.
 async fn open_window(named: Option<&BridgeSpec>, remembered: Option<Mac>) -> Window {
-    let ports = wartui_desktop::serial_ports();
+    let ports = crate::ports::attached();
     let attached = serial::discover_bridges(ports.as_ref()).unwrap_or_default();
     if attached.is_empty() {
         return Window::NotOnUsb;

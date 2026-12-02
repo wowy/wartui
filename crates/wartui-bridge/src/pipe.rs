@@ -5,7 +5,8 @@
 //! is the OS: how a port is listed, opened and read, or how a radio scans, connects and
 //! subscribes. The two meet here, so each driver is the same code whatever is under it, and is
 //! tested against a fake rather than a board. `wartui-desktop` holds the desktop's adapters, built
-//! on the `serialport` and `btleplug` crates: `SerialPorts` and `BleRadio`.
+//! on the `serialport` and `btleplug` crates: `SerialPorts` and `BleRadio`. `wartui-usb` holds a
+//! [`Ports`] over a USB descriptor, for a host with no serial ports: `FdPorts`.
 //!
 //! **What a [`Ports`] adapter owes the driver**, which relies on each point:
 //!

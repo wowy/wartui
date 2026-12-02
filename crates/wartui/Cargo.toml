@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.7", features = ["derive", "env"] }
 # Must match the colorgrad `tui-bar-graph` depends on; see `.github/dependabot.yml`.
 colorgrad = { version = "0.8", default-features = false, features = ["preset"] }
 md-5 = "0.11"
@@ -36,6 +36,10 @@ wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-desktop = { path = "../wartui-desktop" }
 wartui-proto = { path = "../wartui-proto" }
+
+# `--usb-fd`, which only Linux and Android hand a program.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wartui-usb = { path = "../wartui-usb" }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["test-util"] }

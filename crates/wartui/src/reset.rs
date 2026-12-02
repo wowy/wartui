@@ -38,7 +38,6 @@ use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::{self, Probed, discover_bridges, probe_all};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkEvent, TransportError};
-use wartui_desktop::serial_ports;
 use wartui_proto::link::{BRIDGE_VERSION, HostToBridge};
 use wartui_proto::mac;
 
@@ -89,7 +88,7 @@ pub async fn run(args: Args) -> Result<()> {
     if super::link_for(args.link_flag.link, named, remembered.link)? == Link::Bluetooth {
         return over_bluetooth(named, &remembered).await;
     }
-    let ports = serial_ports();
+    let ports = crate::ports::attached();
     let board = board_to_reset(
         named,
         &remembered,
