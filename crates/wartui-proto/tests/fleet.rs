@@ -977,6 +977,73 @@ fn fleet_recuts_at_once_when_pool_changes_with_regroup_open() {
     assert_regroup_closed(&mut rig, window);
 }
 
+#[test]
+fn fleet_sends_one_assign_and_no_stop_when_member_returns_within_regroup() {
+    let mut rig = settled(3);
+    let held = rig.node(2).epoch;
+    assert_ne!(held, 0);
+    rig.unplug(2);
+    // The same node is back inside the window, still scanning its old share.
+    rig.now += 100;
+    rig.plug_holding(2, 3, held);
+    let mut sent = rig.beat(2);
+    assert!(sent.is_empty(), "nothing before the window closes");
+    sent.extend(rig.regroup());
+    assert!(stops(&sent).is_empty(), "no Stop idles it until the cut");
+    let sent = assigns(&sent);
+    assert_eq!(sent.len(), 1, "one Assign");
+    assert_eq!(sent[0].0, 2);
+    assert_ne!(sent[0].1.epoch, held);
+    assert_partition(&rig.report());
+}
+
+#[test]
+fn fleet_stops_joiner_at_once_when_stopped_with_regroup_open() {
+    let mut rig = settled(3);
+    rig.fleet.stop(rig.now);
+    let stop = rig.drain();
+    rig.deliver(&stop);
+    rig.unplug(2);
+    assert!(rig.fleet.next_deadline_ms().is_some(), "the window is open");
+    // A node still scanning from the P4's last life joins inside the window.
+    rig.plug_holding(5, 6, 7);
+    let sent = rig.beat(5);
+    assert_eq!(stops(&sent), [5]);
+    assert!(assigns(&sent).is_empty());
+    rig.deliver(&sent);
+    assert!(rig.regroup().is_empty());
+}
+
+/// The whole channel set to the first share, and nothing to the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FirstOnly;
+
+impl Dealer for FirstOnly {
+    fn deal(&self, channels: ChannelSet, shares: &mut [ChannelSet]) {
+        if let Some(first) = shares.first_mut() {
+            *first = channels;
+        }
+    }
+}
+
+#[test]
+fn fleet_stops_joiner_at_cut_when_scanning_cut_leaves_it_idle() {
+    let mut rig = Rig::with_dealer(FirstOnly);
+    rig.fleet.start(false, rig.now);
+    rig.plug(0, 1);
+    rig.plug(1, 2);
+    rig.settle();
+    // A node still scanning from the P4's last life joins, opening the window, and the cut
+    // gives it nothing.
+    rig.plug_holding(5, 6, 7);
+    assert!(rig.beat(5).is_empty(), "nothing before the window closes");
+    let sent = rig.regroup();
+    assert_eq!(stops(&sent), [5]);
+    assert!(assigns(&sent).is_empty());
+    rig.deliver(&sent);
+    assert!(rig.beat(5).is_empty(), "idle at epoch 0");
+}
+
 // ---- delivery ----
 
 #[test]

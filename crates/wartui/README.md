@@ -98,7 +98,8 @@ also keeps the bridge's own health: the P4's die temperature, and the C6's die t
 and heap from its latest report, each NULL with no reading. Its `supply_*` columns keep the
 carrier's node supply as the bridge takes it to be: `supply_lost`, the losses since the bridge
 booted; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
-`uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL with no carrier.
+`uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL with no carrier, or
+with node power out of reach.
 
 The initial metadata is committed with capture creation. Runtime settings use zero-padded sequence
 keys, so repeated or reversed timestamps cannot overwrite a change. They share the bounded store
@@ -908,8 +909,9 @@ When the bridge takes the node supply to be lost, it switches every node off and
 one at a time
 ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
 power-cycles a node on its own. Once it has, `wartui status` prints a `supply` line after `fan`:
-`supply     lost 2 times, last 1h 3m ago, back after 2.1 s`, or `out now` in place of the return
-while no node has answered. The supply is back once a node answers.
+`supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
+no node has answered. The supply is back once a node answers. A loss from before the radio last
+restarted has no time on the radio's clock, so the line says `last before radio restart` instead.
 
 The bridge answers once the node is powered again, or says why not:
 

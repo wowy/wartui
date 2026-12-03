@@ -33,7 +33,10 @@
 //!   steady trickle still cuts every [`REGROUP_MS`]. A pick that moves only because membership did
 //!   waits with it. Every other input cuts at once, closing the window: a start or stop is never
 //!   delayed. While it waits, the remaining members keep their shares, a departed slot's entry is
-//!   already cleared, so nothing goes to it, and [`Fleet::members`] leaves it out.
+//!   already cleared, so nothing goes to it, and [`Fleet::members`] leaves it out. A scanning
+//!   fleet sends nothing in the window to a slot with no want, even one whose heartbeat reports an
+//!   epoch: the cut that closes the window sends its share, or its Stop. A Stop sooner would idle
+//!   a node that returns within the window until that cut. A stopped fleet sends that Stop at once.
 //! - **A phone's channel list** ([`Fleet::set_channels`]) is the third input, beside the pool and
 //!   the mode, and outranks the pool: with a list the cut deals the list's tunable channels and
 //!   the pool is not consulted; with none, or one naming no tunable channel, it deals the pool.
@@ -377,8 +380,15 @@ impl<D: Dealer + PartialEq> Fleet<D> {
             None => entry.drivable = false,
         }
         self.settle(now_ms);
+        // A slot with no want while a window is open waits for the cut that closes it, which
+        // decides its share or its idle: a Stop now would only idle it until then.
+        let waits = self.regroup_at.is_some() && self.mode != ScanMode::Stopped;
         let entry = &mut self.entries[index];
-        if entry.sendable() && entry.in_flight.is_none() && entry.held != entry.target() {
+        if entry.sendable()
+            && entry.in_flight.is_none()
+            && entry.held != entry.target()
+            && !(waits && entry.want.is_none())
+        {
             entry.owed = true;
         }
     }
@@ -515,6 +525,9 @@ impl<D: Dealer + PartialEq> Fleet<D> {
 
     /// The members the plan was last cut for, in ascending slot order, less any that left or
     /// stopped speaking this build's version since.
+    ///
+    /// A member whose heartbeat stops decoding leaves this list at once, while its share stays in
+    /// [`Fleet::report`] until the cut [`REGROUP_MS`] later.
     #[must_use]
     pub fn members(&self) -> heapless::Vec<Member, MAX_SLOTS> {
         let mut members = heapless::Vec::new();
@@ -595,11 +608,11 @@ impl<D: Dealer + PartialEq> Fleet<D> {
             }
         }
         self.recut = false;
-        self.regroup_at = None;
+        let regrouped = self.regroup_at.take().is_some();
         self.changed |= core::mem::take(&mut self.withdrawn);
         self.members = members;
         self.bluetooth = pick;
-        self.cut();
+        self.cut(regrouped);
     }
 
     /// The channels the cut deals: the list's tunable ones, or the pool's when there is no list
@@ -612,7 +625,8 @@ impl<D: Dealer + PartialEq> Fleet<D> {
     }
 
     /// Deal the channels to the members through the dealer and give each slot its want.
-    fn cut(&mut self) {
+    /// `regrouped` when the cut closes a window, whose idle slots' heartbeats waited for it.
+    fn cut(&mut self, regrouped: bool) {
         let mut jobs = [Job::Wifi; MAX_SLOTS];
         let mut count = 0;
         for (index, job) in slots_of(self.members).zip(jobs.iter_mut()) {
@@ -641,15 +655,20 @@ impl<D: Dealer + PartialEq> Fleet<D> {
                 member += 1;
                 plan.and_then(|plan| plan.assign_for(member - 1, 0, Assign::flags_for(ble)))
             };
-            self.deal(index, want);
+            self.deal(index, want, regrouped);
         }
     }
 
-    /// Give slot `index` the want `next`, whose epoch is not yet chosen.
-    fn deal(&mut self, index: usize, next: Option<Assign>) {
+    /// Give slot `index` the want `next`, whose epoch is not yet chosen. `regrouped` owes a Stop
+    /// to an idle slot still holding an epoch, since its heartbeat in the window sent none.
+    fn deal(&mut self, index: usize, next: Option<Assign>, regrouped: bool) {
         let entry = &mut self.entries[index];
         match (entry.want, next) {
-            (None, None) => {}
+            (None, None) => {
+                if regrouped && entry.sendable() && entry.in_flight.is_none() && entry.held != 0 {
+                    entry.owed = true;
+                }
+            }
             (Some(old), Some(new)) if old.flags == new.flags && old.channels == new.channels => {}
             (_, Some(mut new)) => {
                 new.epoch = wire_epoch(next_epoch(&mut self.last_epoch, Some(entry.held)));

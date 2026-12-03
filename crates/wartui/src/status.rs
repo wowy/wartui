@@ -14,15 +14,17 @@
 //!
 //! `fan` is the carrier's lid fan: the duty the bridge runs and keeps, and its speed. `supply`,
 //! shown only once the bridge has taken the node supply as lost since it booted, counts the losses
-//! and says when the last began and how long it lasted, or that it lasts still. `sd card` is the
-//! bridge's microSD card: its size and free space, `not FAT32` for a card `wartui sd format`
-//! has to format first, `no card`, or `no slot` for a bridge that drives none. `sd log` is the
-//! bridge's log on that card: the setting, then what its writer is doing. `pool` is
-//! the channel pool the bridge holds, which its planner deals, and `planner` the deal it uses and
-//! the sparse node count the weighted deal takes. `slots` names the slots the
-//! bridge counts a node in, as the operator reads them on its board. `scan`, `bluetooth` and the
-//! `share` lines are the planner's: its mode, the node it picked for Bluetooth, and each node's
-//! share, from the `Fleet` report the bridge sends behind every `Status`.
+//! and says when the last began and how long it lasted, or that it lasts still. A loss from before
+//! the radio's last restart has no time on the radio's clock, so it says only that. The line fits
+//! 58 columns, the Linux handheld's width. `sd card` is the bridge's microSD card: its size and
+//! free space, `not FAT32` for a card `wartui sd format` has to format first, `no card`, or
+//! `no slot` for a bridge that drives none. `sd log` is the bridge's log on that card: the
+//! setting, then what its writer is doing. `pool` is the channel pool the bridge holds, which its
+//! planner deals, and `planner` the deal it uses and the sparse node count the weighted deal
+//! takes. `slots` names the slots the bridge counts a node in, as the operator reads them on its
+//! board. `scan`, `bluetooth` and the `share` lines are the planner's: its mode, the node it
+//! picked for Bluetooth, and each node's share, from the `Fleet` report the bridge sends behind
+//! every `Status`.
 //!
 //! `host` and `pairing` are the Bluetooth host link, labeled apart from `bluetooth`, which is the
 //! node scanning Bluetooth. `host` is who the bridge serves, USB or a Bluetooth host, and the
@@ -190,22 +192,31 @@ pub(crate) fn fan_text(fan: Option<FanStats>) -> String {
 }
 
 /// The node supply's losses since the bridge booted, the last one's age and how long it lasted:
-/// `lost 2 times, last 1h 3m ago, back after 2.1 s`. `None` with none lost, or no carrier.
+/// `lost 2×, last 1h 3m ago, for 2.1 s`. `None` with none lost, or no carrier.
+///
+/// A loss stamped 0 came before the radio's current life, so its age and length are unknown:
+/// `lost 2×, last before radio restart`. Every form fits 58 columns behind the label.
 pub(crate) fn supply_text(supply: Option<SupplyStats>, uptime_ms: u32) -> Option<String> {
     let supply = supply.filter(|supply| supply.lost > 0)?;
     let mut text = match supply.lost {
         1 => "lost once".to_owned(),
-        n => format!("lost {n} times"),
+        n => format!("lost {n}×"),
     };
-    if let Some(lost_at) = supply.lost_at_ms {
-        text.push_str(&format!(", last {} ago", human_uptime(uptime_ms.saturating_sub(lost_at))));
+    let lost_at = supply.lost_at_ms;
+    match lost_at {
+        Some(0) => text.push_str(", last before radio restart"),
+        Some(lost_at) => text
+            .push_str(&format!(", last {} ago", human_uptime(uptime_ms.saturating_sub(lost_at)))),
+        None => {}
     }
     if supply.out {
         text.push_str(", out now");
-    } else if let Some(back) =
-        supply.lost_at_ms.zip(supply.back_at_ms).and_then(|(lost, back)| back.checked_sub(lost))
+    } else if let Some(back) = lost_at
+        .filter(|lost| *lost != 0)
+        .zip(supply.back_at_ms)
+        .and_then(|(lost, back)| back.checked_sub(lost))
     {
-        text.push_str(&format!(", back after {}", outage_text(back)));
+        text.push_str(&format!(", for {}", outage_text(back)));
     }
     Some(text)
 }
@@ -770,12 +781,12 @@ mod tests {
             SupplyStats { lost: 2, lost_at_ms: Some(60_000), back_at_ms: Some(62_100), out: false };
         assert_eq!(
             supply_text(Some(supply), 60_000 + 3_780_000).as_deref(),
-            Some("lost 2 times, last 1h 3m ago, back after 2.1 s")
+            Some("lost 2×, last 1h 3m ago, for 2.1 s")
         );
         let long = SupplyStats { lost: 1, back_at_ms: Some(60_000 + 95_000), ..supply };
         assert_eq!(
             supply_text(Some(long), 200_000).as_deref(),
-            Some("lost once, last 2m 20s ago, back after 1m 35s")
+            Some("lost once, last 2m 20s ago, for 1m 35s")
         );
     }
 
@@ -786,8 +797,60 @@ mod tests {
             SupplyStats { lost: 3, lost_at_ms: Some(90_000), back_at_ms: Some(62_100), out: true };
         assert_eq!(
             supply_text(Some(supply), 102_000).as_deref(),
-            Some("lost 3 times, last 12s ago, out now")
+            Some("lost 3×, last 12s ago, out now")
         );
+    }
+
+    #[test]
+    fn status_prints_loss_before_radio_restart_when_loss_stamped_zero() {
+        // Lost at P4 50 ms and back at P4 2000 ms, then the radio restarted: both stamps read 0.
+        let supply = SupplyStats { lost: 1, lost_at_ms: Some(0), back_at_ms: Some(0), out: false };
+        assert_eq!(
+            supply_text(Some(supply), 600_000).as_deref(),
+            Some("lost once, last before radio restart")
+        );
+        // The return came in this life, but the loss did not: its length is unknown too.
+        let back = SupplyStats { lost: 2, back_at_ms: Some(1_500), ..supply };
+        assert_eq!(
+            supply_text(Some(back), 600_000).as_deref(),
+            Some("lost 2×, last before radio restart")
+        );
+        let out = SupplyStats { lost: 2, out: true, ..supply };
+        assert_eq!(
+            supply_text(Some(out), 600_000).as_deref(),
+            Some("lost 2×, last before radio restart, out now")
+        );
+    }
+
+    #[test]
+    fn status_omits_supply_outage_when_return_stamped_zero_after_loss() {
+        // A return from before the radio's life reads 0, which predates this life's loss.
+        let supply =
+            SupplyStats { lost: 2, lost_at_ms: Some(30_000), back_at_ms: Some(0), out: false };
+        assert_eq!(supply_text(Some(supply), 90_000).as_deref(), Some("lost 2×, last 1m 0s ago"));
+    }
+
+    #[test]
+    fn status_fits_supply_line_in_58_columns_when_every_field_is_widest() {
+        // A u32 of milliseconds holds 1193h 2m, so the widest age and return read `1192h 59m`.
+        let widest_ms = (1192 * 3600 + 59 * 60) * 1000;
+        let lines = [
+            SupplyStats {
+                lost: u16::MAX,
+                lost_at_ms: Some(1),
+                back_at_ms: Some(1 + widest_ms - 60_000),
+                out: false,
+            },
+            SupplyStats { lost: u16::MAX, lost_at_ms: Some(1), back_at_ms: None, out: true },
+            SupplyStats { lost: u16::MAX, lost_at_ms: Some(0), back_at_ms: None, out: true },
+        ]
+        .map(|supply| {
+            format!("supply     {}", supply_text(Some(supply), 1 + widest_ms).expect("a loss"))
+        });
+        assert_eq!(lines[0], "supply     lost 65535×, last 1192h 59m ago, for 1192h 58m");
+        for line in lines {
+            assert!(line.chars().count() <= 58, "{line:?} is {} columns", line.chars().count());
+        }
     }
 
     #[test]

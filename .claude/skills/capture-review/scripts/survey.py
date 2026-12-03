@@ -1062,9 +1062,12 @@ def supply_losses(db):
 
     The `supply_*` columns are the P4's since its boot, NULL with no carrier. A loss is a row whose
     `supply_lost` rose over the row before, or one counted in the first row, before the capture
-    (`before`). Its times are on `uptime_ms`'s clock, so a row dates one as
-    `rx_at - (uptime_ms - supply_lost_at_ms)`. Its return is the first row from then on that
-    carries a `supply_back_at_ms` at or after that loss and no longer counts the supply out.
+    (`before`). A fall is a P4 reboot restarting its count: a new baseline, not a loss. Its times
+    are on `uptime_ms`'s clock, so a row dates one as `rx_at - (uptime_ms - supply_lost_at_ms)`,
+    and a C6 restart re-dates them, reading 0 for a stamp from before its life. Its return is the
+    first row from then on, while `supply_lost` holds, that no longer counts the supply out. That
+    row's `supply_back_at_ms` dates the return when it is non-zero and on the row's clock (`back`);
+    otherwise the return came by that row (`back_by`).
     `firmware/p4-bridge/src/carrier.rs` says when the P4 takes the supply as lost and back.
     """
     rows = db.q(
@@ -1078,20 +1081,28 @@ def supply_losses(db):
             count, before = lost, True
         else:
             # A C6 restart drops `uptime_ms` and keeps the P4's count, so only a fall says the P4
-            # restarted.
-            count, before = since_boot_delta(lost, prev[3], False), False
+            # restarted, and it starts a new baseline.
+            count, before = max(lost - prev[3], 0), False
         if not count or lost_at is None:
             continue
         loss = {"id": row_id, "prev_id": prev[0] if prev else row_id, "count": count,
-                "before": before, "lost": at - (up - lost_at), "back": None, "back_id": None,
-                "ms": None}
+                "before": before, "lost": at - (up - lost_at), "back": None, "back_by": None,
+                "back_id": None, "ms": None}
         for later in rows[i:]:
             l_id, l_at, l_up, l_lost, l_lost_at, l_back, l_out = later
-            if l_lost != lost or l_lost_at != lost_at:
-                break  # another loss, or another bridge life, before a return
-            if l_back is not None and l_back >= l_lost_at and not l_out:
-                loss.update(back=l_at - (l_up - l_back), back_id=l_id, ms=l_back - l_lost_at)
-                break
+            if l_lost != lost:
+                break  # another loss, or a P4 reboot, before a return
+            if l_out:
+                continue
+            loss["back_id"] = l_id
+            if l_back and l_back <= l_up and l_back >= (l_lost_at or 0):
+                loss["back"] = l_at - (l_up - l_back)
+                # The P4's stamps time it exactly while both are on one C6 life's clock.
+                same = l_lost_at == lost_at and lost_at != 0
+                loss["ms"] = l_back - l_lost_at if same else loss["back"] - loss["lost"]
+            else:
+                loss["back_by"] = l_at  # a C6 restart since the return cleared its stamp
+            break
         losses.append(loss)
     return losses
 
@@ -1099,7 +1110,7 @@ def supply_losses(db):
 def supply_loss_near(losses, at):
     """The reported loss whose outage `at` falls in or within SUPPLY_NEAR_MS of, or None."""
     for loss in losses:
-        end = loss["back"] if loss["back"] is not None else loss["lost"]
+        end = next((t for t in (loss["back"], loss["back_by"]) if t is not None), loss["lost"])
         if loss["lost"] - SUPPLY_NEAR_MS <= at <= end + SUPPLY_NEAR_MS:
             return loss
     return None
@@ -1122,13 +1133,20 @@ def bridge_supply(ctx):
         when = "before the capture, " if loss["before"] else ""
         if loss["back"] is not None:
             span = f"back at {rel(loss['back'])} after {loss['ms'] / 1000:.1f} s"
+        elif loss["back_by"] is not None:
+            span = f"back by {rel(loss['back_by'])}"
         else:
             span = "not back by the end"
         print(f"  node supply  {times} {when}at {rel(loss['lost'])}, {span}")
         if loss["before"]:
             continue
         last = loss["back_id"] or loss["id"]
-        length = f"for {loss['ms'] / 1000:.1f} s" if loss["ms"] is not None else "until the end"
+        if loss["ms"] is not None:
+            length = f"for {loss['ms'] / 1000:.1f} s"
+        elif loss["back_by"] is not None:
+            length = f"until {rel(loss['back_by'])} at the latest"
+        else:
+            length = "until the end"
         flag("WARN", "bridge",
              f"node supply lost at {rel(loss['lost'])} {length} (reported by the bridge)"
              + (f", {loss['count']} times since the row before" if loss["count"] > 1 else ""),
