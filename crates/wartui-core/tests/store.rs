@@ -29,7 +29,7 @@ use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, Central, HostOwner, PairWindow, QueueId, QueueStat,
-    RadioLinkStats,
+    RadioLinkStats, SupplyStats,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
@@ -667,12 +667,22 @@ fn bridge_status_with_fan(
         radio_link,
         host_uart_errors: 4_000_000_003,
         fan,
+        // Out now, after a loss and a return, each time past `i32::MAX`.
+        supply: Some(SUPPLY),
         // A1, A3 and B3, and the top bit, so the column holds the whole u32.
         slots_present: 0x8000_0205,
         bluetooth: BLUETOOTH,
         health: HEALTH,
     })
 }
+
+/// A node supply lost 7 times, back once and out again.
+const SUPPLY: SupplyStats = SupplyStats {
+    lost: 7,
+    lost_at_ms: Some(4_000_000_009),
+    back_at_ms: Some(4_000_000_007),
+    out: true,
+};
 
 /// Both chips' readings, every figure distinct.
 const HEALTH: BridgeHealth = BridgeHealth {
@@ -764,6 +774,15 @@ fn store_round_trips_every_column_when_bridge_status_written() {
         })
         .unwrap();
     assert_eq!(fan, (Some(40), Some(1830)));
+    let supply: (i64, i64, i64, bool) = conn
+        .query_row(
+            "SELECT supply_lost, supply_lost_at_ms, supply_back_at_ms, supply_out
+             FROM bridge_status",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(supply, (7, 4_000_000_009, 4_000_000_007, true));
     let present: i64 =
         conn.query_row("SELECT slots_present FROM bridge_status", [], |r| r.get(0)).unwrap();
     assert_eq!(present, 0x8000_0205);
@@ -827,6 +846,31 @@ fn store_writes_null_fan_columns_when_bridge_has_no_carrier_or_no_reading_yet() 
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(rows, [(None, None), (Some(100), None)]);
+}
+
+#[test]
+fn store_writes_null_supply_columns_when_bridge_has_no_carrier_or_no_return_yet() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut none = bridge_status(&[], RADIO_LINK);
+    let Record::BridgeStatus(seen) = &mut none else { unreachable!() };
+    seen.supply = None;
+    let mut out = bridge_status(&[], RADIO_LINK);
+    let Record::BridgeStatus(seen) = &mut out else { unreachable!() };
+    seen.supply =
+        Some(SupplyStats { lost: 1, lost_at_ms: Some(60_000), back_at_ms: None, out: true });
+    let conn = write(&dir, vec![none, out]);
+    type Row = (Option<i64>, Option<i64>, Option<i64>, Option<bool>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT supply_lost, supply_lost_at_ms, supply_back_at_ms, supply_out
+             FROM bridge_status ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, [(None, None, None, None), (Some(1), Some(60_000), None, Some(true))]);
 }
 
 #[test]

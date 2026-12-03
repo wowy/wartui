@@ -66,6 +66,7 @@ fn read_status(at_s: i64, rx_count: u32, dropped_tx: u32, uptime_ms: u32, host: 
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         slots_present: 0,
         bluetooth: BluetoothStatus::default(),
         health: Default::default(),

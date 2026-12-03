@@ -633,6 +633,7 @@ mod tests {
             radio_link: wartui_proto::link::RadioLinkStats::default(),
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             pool,
             planner,
             scan: wartui_proto::fleet::ScanMode::Stopped,

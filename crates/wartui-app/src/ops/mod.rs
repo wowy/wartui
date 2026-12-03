@@ -33,7 +33,7 @@ use wartui_proto::fleet::{Member, Report, ScanMode};
 use wartui_proto::heapless;
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, HostToBridge, PowerOutcome, QueueStats,
-    RadioLinkStats, SdFormatOutcome, SdStatus,
+    RadioLinkStats, SdFormatOutcome, SdStatus, SupplyStats,
 };
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
@@ -141,6 +141,7 @@ pub struct Status {
     pub radio_link: RadioLinkStats,
     pub host_uart_errors: u32,
     pub fan: Option<FanStats>,
+    pub supply: Option<SupplyStats>,
     pub pool: ChannelPool,
     pub planner: PlanSettings,
     pub scan: ScanMode,
@@ -166,6 +167,7 @@ impl Status {
                 radio_link,
                 host_uart_errors,
                 fan,
+                supply,
                 pool,
                 planner,
                 scan,
@@ -184,6 +186,7 @@ impl Status {
                 radio_link,
                 host_uart_errors,
                 fan,
+                supply,
                 pool,
                 planner,
                 scan,

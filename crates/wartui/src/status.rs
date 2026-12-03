@@ -12,8 +12,10 @@
 //! `oversize` counts node records the bridge dropped for being longer than any node of
 //! this build sends: a node on another build.
 //!
-//! `fan` is the carrier's lid fan: the duty the bridge runs and keeps, and its speed. `sd card` is
-//! the bridge's microSD card: its size and free space, `not FAT32` for a card `wartui sd format`
+//! `fan` is the carrier's lid fan: the duty the bridge runs and keeps, and its speed. `supply`,
+//! shown only once the bridge has taken the node supply as lost since it booted, counts the losses
+//! and says when the last began and how long it lasted, or that it lasts still. `sd card` is the
+//! bridge's microSD card: its size and free space, `not FAT32` for a card `wartui sd format`
 //! has to format first, `no card`, or `no slot` for a bridge that drives none. `sd log` is the
 //! bridge's log on that card: the setting, then what its writer is doing. `pool` is
 //! the channel pool the bridge holds, which its planner deals, and `planner` the deal it uses and
@@ -39,7 +41,7 @@ use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::{Report, ScanMode};
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, Central, HOST_SILENCE_SECS, HostOwner,
-    PairWindow, QueueStat, QueueStats, RadioInfo, RadioLinkStats, Standing,
+    PairWindow, QueueStat, QueueStats, RadioInfo, RadioLinkStats, Standing, SupplyStats,
 };
 use wartui_proto::mac;
 use wartui_proto::plan::PlanSettings;
@@ -116,6 +118,7 @@ pub async fn run(args: Args) -> Result<()> {
         radio_link,
         host_uart_errors,
         fan,
+        supply,
         pool,
         planner,
         scan,
@@ -133,6 +136,9 @@ pub async fn run(args: Args) -> Result<()> {
     println!("oversize   {rx_oversize} records");
     println!("uptime     {}", human_uptime(uptime_ms));
     println!("fan        {}", fan_text(fan));
+    if let Some(text) = supply_text(supply, uptime_ms) {
+        println!("supply     {text}");
+    }
     println!("die temp   {}", die_text(&health));
     println!("radio rail {}", radio_health_text(&health));
     println!("sd card    {}", sd_text(sd, SdForm::Line));
@@ -181,6 +187,32 @@ pub(crate) fn fan_text(fan: Option<FanStats>) -> String {
         Some(FanStats { duty, rpm: None }) => format!("{duty}, rpm not read yet"),
         None => "no carrier, so no fan".to_owned(),
     }
+}
+
+/// The node supply's losses since the bridge booted, the last one's age and how long it lasted:
+/// `lost 2 times, last 1h 3m ago, back after 2.1 s`. `None` with none lost, or no carrier.
+pub(crate) fn supply_text(supply: Option<SupplyStats>, uptime_ms: u32) -> Option<String> {
+    let supply = supply.filter(|supply| supply.lost > 0)?;
+    let mut text = match supply.lost {
+        1 => "lost once".to_owned(),
+        n => format!("lost {n} times"),
+    };
+    if let Some(lost_at) = supply.lost_at_ms {
+        text.push_str(&format!(", last {} ago", human_uptime(uptime_ms.saturating_sub(lost_at))));
+    }
+    if supply.out {
+        text.push_str(", out now");
+    } else if let Some(back) =
+        supply.lost_at_ms.zip(supply.back_at_ms).and_then(|(lost, back)| back.checked_sub(lost))
+    {
+        text.push_str(&format!(", back after {}", outage_text(back)));
+    }
+    Some(text)
+}
+
+/// How long an outage lasted: tenths of a second under a minute, else as an uptime reads.
+fn outage_text(ms: u32) -> String {
+    if ms < 60_000 { format!("{:.1} s", f64::from(ms) / 1000.0) } else { human_uptime(ms) }
 }
 
 /// The die temperature of each chip on the bridge: `P4 48 °C · radio 45 °C`. The radio's waits
@@ -529,7 +561,7 @@ mod tests {
         LinkError, NO_STATUS, NotReady, Report, Request, ScanMode, ble_text, board_line,
         counters_line, diagnostic_lines, die_text, fan_text, host_text, human_uptime, link_error,
         not_ready_text, pairing_text, plan_lines, planner_text, radio_health_text, radio_line,
-        scan_text, silence_note, slots_text, wardrive_esp_text,
+        scan_text, silence_note, slots_text, supply_text, wardrive_esp_text,
     };
     use std::time::Duration;
 
@@ -539,7 +571,9 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::fan::{FanDuty, FanStats};
     use wartui_proto::fleet::Share;
-    use wartui_proto::link::{BluetoothStatus, BridgeHealth, Central, HostOwner, PairWindow};
+    use wartui_proto::link::{
+        BluetoothStatus, BridgeHealth, Central, HostOwner, PairWindow, SupplyStats,
+    };
     use wartui_proto::link::{
         LoopPhase, QueueId, QueueStat, QueueStats, RadioInfo, RadioLinkStats,
     };
@@ -728,6 +762,39 @@ mod tests {
         let duty = FanDuty::new(40).expect("in range");
         assert_eq!(fan_text(Some(FanStats { duty, rpm: Some(1830) })), "40%, 1830 rpm");
         assert_eq!(fan_text(Some(FanStats { duty, rpm: None })), "40%, rpm not read yet");
+    }
+
+    #[test]
+    fn status_prints_supply_losses_and_outage_when_supply_came_back() {
+        let supply =
+            SupplyStats { lost: 2, lost_at_ms: Some(60_000), back_at_ms: Some(62_100), out: false };
+        assert_eq!(
+            supply_text(Some(supply), 60_000 + 3_780_000).as_deref(),
+            Some("lost 2 times, last 1h 3m ago, back after 2.1 s")
+        );
+        let long = SupplyStats { lost: 1, back_at_ms: Some(60_000 + 95_000), ..supply };
+        assert_eq!(
+            supply_text(Some(long), 200_000).as_deref(),
+            Some("lost once, last 2m 20s ago, back after 1m 35s")
+        );
+    }
+
+    #[test]
+    fn status_prints_supply_out_now_when_bridge_takes_it_as_out() {
+        // The last return predates the last loss, so it says nothing of this one.
+        let supply =
+            SupplyStats { lost: 3, lost_at_ms: Some(90_000), back_at_ms: Some(62_100), out: true };
+        assert_eq!(
+            supply_text(Some(supply), 102_000).as_deref(),
+            Some("lost 3 times, last 12s ago, out now")
+        );
+    }
+
+    #[test]
+    fn status_omits_supply_when_none_lost_or_no_carrier() {
+        let never = SupplyStats { lost: 0, lost_at_ms: None, back_at_ms: None, out: false };
+        assert_eq!(supply_text(Some(never), 5_000), None);
+        assert_eq!(supply_text(None, 5_000), None);
     }
 
     #[test]

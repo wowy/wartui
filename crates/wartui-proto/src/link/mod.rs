@@ -525,6 +525,8 @@ pub enum BridgeToHost {
         host_uart_errors: u32,
         /// The carrier's lid fan, or `None` with no carrier.
         fan: Option<FanStats>,
+        /// The carrier's node supply, or `None` with no carrier or with node power out of reach.
+        supply: Option<SupplyStats>,
         /// The channel pool the bridge holds and its planner cuts.
         pool: ChannelPool,
         /// The planner the bridge deals with, and its sparse node count.
@@ -730,6 +732,22 @@ pub struct BridgeHealth {
     /// The C6's latest [`crate::radio_link::Up::Health`], or `None` until this C6 life has sent
     /// one.
     pub radio: Option<RadioHealth>,
+}
+
+/// The carrier's node supply, as the P4 takes it to be (`firmware/p4-bridge/src/carrier.rs`).
+/// The P4 cannot sense the supply, so these are its inferences. Times are on the clock of
+/// [`BridgeToHost::Status`]'s `uptime_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct SupplyStats {
+    /// Times since boot the P4 took the node supply as out: every present node dropping at once,
+    /// or none answering after a power-up that raised every port.
+    pub lost: u16,
+    /// Bridge uptime at the last loss, or `None` before any.
+    pub lost_at_ms: Option<u32>,
+    /// Bridge uptime when a node last answered after a loss, ending it, or `None` before any.
+    pub back_at_ms: Option<u32>,
+    /// Whether the P4 takes the supply as out now.
+    pub out: bool,
 }
 
 /// Which host the P4's host queue serves.

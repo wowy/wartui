@@ -35,7 +35,7 @@ use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
     GPS_RECEIVER_ANSWERED, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase, NO_GPS_RECEIVER,
     PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats, SdFormatOutcome,
-    SdLog, SdLogState, SdState, SdStatus, Standing, USB_TOOK_BRIDGE,
+    SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
@@ -125,6 +125,7 @@ fn status_naming(pool: ChannelPool, present: u32, members: &[Member]) -> Event {
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool,
         planner: BRIDGE_PLANNER.get(),
         scan: BRIDGE_SCAN.get(),
@@ -2309,6 +2310,7 @@ fn engine_counts_bridge_drops_since_attach_when_status_arrives() {
             radio_link: RadioLinkStats::default(),
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             pool: ChannelPool::All,
             planner: wartui_proto::plan::PlanSettings::DEFAULT,
             scan: ScanMode::Stopped,
@@ -2360,7 +2362,13 @@ fn engine_records_bridge_status_when_reply_arrives() {
         radio_uart_errors: 0,
     };
     let fan = Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(1830) });
-    let status = |dropped_tx, uptime_ms, queues: &QueueStats, radio_link, fan| {
+    let supply = Some(SupplyStats {
+        lost: 2,
+        lost_at_ms: Some(3_100_000),
+        back_at_ms: Some(3_102_100),
+        out: false,
+    });
+    let status = |dropped_tx, uptime_ms, queues: &QueueStats, radio_link, fan, supply| {
         Event::Link(LinkEvent::Message(BridgeToHost::Status {
             rx_count: 1363,
             dropped_tx,
@@ -2370,6 +2378,7 @@ fn engine_records_bridge_status_when_reply_arrives() {
             radio_link,
             host_uart_errors: 0,
             fan,
+            supply,
             pool: ChannelPool::All,
             planner: wartui_proto::plan::PlanSettings::DEFAULT,
             scan: ScanMode::Stopped,
@@ -2393,10 +2402,12 @@ fn engine_records_bridge_status_when_reply_arrives() {
     };
 
     engine.handle(connected(), clock.at(1));
-    let first = engine.handle(status(1300, 3_240_000, &queues, radio_link, fan), clock.at(2));
+    let first =
+        engine.handle(status(1300, 3_240_000, &queues, radio_link, fan, supply), clock.at(2));
     // Lower than before: the bridge rebooted, and the row keeps what it said.
     let rebooted = RadioLinkStats::default();
-    let second = engine.handle(status(2, 4_000, &QueueStats::new(), rebooted, None), clock.at(7));
+    let second =
+        engine.handle(status(2, 4_000, &QueueStats::new(), rebooted, None, None), clock.at(7));
 
     assert_eq!(
         statuses(&first),
@@ -2411,6 +2422,7 @@ fn engine_records_bridge_status_when_reply_arrives() {
             radio_link,
             host_uart_errors: 0,
             fan,
+            supply,
             slots_present: ALL_PRESENT,
             bluetooth: BluetoothStatus::default(),
             health: Default::default(),
@@ -2429,6 +2441,7 @@ fn engine_records_bridge_status_when_reply_arrives() {
             radio_link: rebooted,
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             slots_present: ALL_PRESENT,
             bluetooth: BluetoothStatus::default(),
             health: Default::default(),
@@ -2473,6 +2486,7 @@ fn engine_passes_bluetooth_section_to_store_and_view_when_status_arrives() {
             radio_link: RadioLinkStats::default(),
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             pool: ChannelPool::All,
             planner: wartui_proto::plan::PlanSettings::DEFAULT,
             scan: ScanMode::Stopped,
@@ -2604,6 +2618,7 @@ fn engine_records_host_frames_when_status_reply_arrives() {
             radio_link: RadioLinkStats::default(),
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             pool: ChannelPool::All,
             planner: wartui_proto::plan::PlanSettings::DEFAULT,
             scan: ScanMode::Stopped,

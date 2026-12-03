@@ -8,7 +8,7 @@ use wartui_proto::fleet::{Member, ScanMode};
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, Central, HostOwner, LoopPhase,
     QueueId, QueueStat, RADIO_UPDATING, RadioLinkStats, Ready, SdLog, SdLogState, SdState,
-    SdStatus, Trial,
+    SdStatus, SupplyStats, Trial,
 };
 use wartui_proto::ota::TRIAL_BOOTS;
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
@@ -169,6 +169,7 @@ fn pair_status_sums_host_and_radio_drops() {
         rx_count: 40,
         rx_oversize: 2,
         fan: Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(1830) }),
+        supply: None,
         pool: ChannelPool::Eu,
         planner: weighted_two(),
         scan: ScanMode::WifiBluetooth,
@@ -195,6 +196,7 @@ fn pair_status_sums_host_and_radio_drops() {
             radio_link,
             host_uart_errors,
             fan,
+            supply,
             pool,
             planner,
             scan,
@@ -223,6 +225,7 @@ fn pair_status_sums_host_and_radio_drops() {
             assert_eq!(members, sent, "passed through");
             assert_eq!(host_uart_errors, 9);
             assert_eq!(fan.and_then(|fan| fan.rpm), Some(1830), "passed through");
+            assert_eq!(supply, None, "passed through");
             assert_eq!(pool, ChannelPool::Eu, "passed through");
             assert_eq!(planner, weighted_two(), "passed through");
             assert_eq!(scan, ScanMode::WifiBluetooth, "passed through");
@@ -272,6 +275,38 @@ fn pair_status_carries_sd_when_p4_reports_a_card_or_none() {
         };
         assert_eq!(reported, sd);
     }
+}
+
+#[test]
+fn pair_status_moves_supply_times_to_bridge_uptime_when_p4_reports_a_loss() {
+    // The C6 said hello at uptime 900 on the P4's 1 000, so the bridge's uptime runs 100 behind
+    // the P4's clock, and a host subtracts the supply's times from `uptime_ms`.
+    let pair = up_pair();
+    let supply =
+        Some(SupplyStats { lost: 2, lost_at_ms: Some(2_000), back_at_ms: Some(2_500), out: false });
+    let BridgeToHost::Status { uptime_ms, supply: reported, .. } =
+        pair.status(3_000, P4Counters { supply, ..p4_zero() })
+    else {
+        panic!("not a Status");
+    };
+    assert_eq!(uptime_ms, 2_900);
+    let expected =
+        SupplyStats { lost: 2, lost_at_ms: Some(1_900), back_at_ms: Some(2_400), out: false };
+    assert_eq!(reported, Some(expected));
+}
+
+#[test]
+fn pair_status_reads_supply_time_as_zero_when_loss_predates_radio_life() {
+    // A loss at the P4's 50 came before this C6 life's uptime 0, on the P4's 100.
+    let pair = up_pair();
+    let supply = Some(SupplyStats { lost: 1, lost_at_ms: Some(50), back_at_ms: None, out: true });
+    let BridgeToHost::Status { supply: reported, .. } =
+        pair.status(3_000, P4Counters { supply, ..p4_zero() })
+    else {
+        panic!("not a Status");
+    };
+    let expected = SupplyStats { lost: 1, lost_at_ms: Some(0), back_at_ms: None, out: true };
+    assert_eq!(reported, Some(expected));
 }
 
 #[test]
@@ -533,6 +568,7 @@ fn p4_zero() -> P4Counters {
         rx_count: 0,
         rx_oversize: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,

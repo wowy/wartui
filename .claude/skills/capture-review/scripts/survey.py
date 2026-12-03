@@ -32,7 +32,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -50,6 +50,9 @@ BOARD_PER_BUS = {"carrier-6": 3, "carrier-10": 5, "carrier-14": 7}
 
 # Mirrors EngineConfig::status_interval in crates/wartui-core/src/engine/config.rs.
 STATUS_INTERVAL_MS = 5000
+
+# How near a reported node supply loss a fleet-wide restart has to fall to be named its cause.
+SUPPLY_NEAR_MS = 15_000
 
 # The HCI disconnect reasons a C6 reports in `bridge_bluetooth.last_disconnect`, from the Bluetooth
 # Core specification (Vol 1, Part F), as the C6 sees them: "local" is the C6, "remote" the central.
@@ -624,12 +627,19 @@ def heartbeats(db, ctx):
         causes = sorted({f"{name(r[1])} {r[5]}" for r in g if r[5] is not None})
         print(f"  restart near {rel(at)}: {', '.join(macs)}  (longest silence {dur(silent)})"
               + (f"  reset {', '.join(causes)}" if causes else ""))
-        who = (f"all {fleet} nodes restarted together" if len(macs) == fleet and fleet > 1
+        together = len(macs) == fleet and fleet > 1
+        who = (f"all {fleet} nodes restarted together" if together
                else f"{', '.join(macs)} restarted")
+        loss = supply_loss_near(ctx.get("supply_losses", []), at) if together else None
+        if loss is not None:
+            cause = (f"; the bridge reported the node supply lost at {rel(loss['lost'])}, "
+                     "which is the cause")
+        elif len(macs) > 1:
+            cause = "; a shared cause (power, bridge, host) is more likely than node firmware"
+        else:
+            cause = ""
         flag("WARN", "node",
-             f"{who} near {rel(at)} ({utc(at)}); longest heartbeat silence {dur(silent)}"
-             + ("; a shared cause (power, bridge, host) is more likely than node firmware"
-                if len(macs) > 1 else ""),
+             f"{who} near {rel(at)} ({utc(at)}); longest heartbeat silence {dur(silent)}{cause}",
              f"-- {detail}\nSELECT id, node_mac, rx_at, counter, epoch FROM heartbeat WHERE rx_at "
              f"BETWEEN {at - 60000} AND {at + 30000} ORDER BY id")
     end = ctx.get("end")
@@ -837,6 +847,7 @@ def bridge(db, ctx):
     bridge_fan(db)
     bridge_health(db)
     bridge_slots(db)
+    bridge_supply(ctx)
     bridge_bluetooth(db, ctx, lives)
 
 
@@ -1044,6 +1055,86 @@ def bridge_slots(db):
     for i in sorted(restart_spells):
         print(f"  bridge restart at {rel(rows[i][0])}: all slots absent until their nodes "
               "answered")
+
+
+def supply_losses(db):
+    """Each node supply loss the bridge reported, in capture time, as a list of dicts.
+
+    The `supply_*` columns are the P4's since its boot, NULL with no carrier. A loss is a row whose
+    `supply_lost` rose over the row before, or one counted in the first row, before the capture
+    (`before`). Its times are on `uptime_ms`'s clock, so a row dates one as
+    `rx_at - (uptime_ms - supply_lost_at_ms)`. Its return is the first row from then on that
+    carries a `supply_back_at_ms` at or after that loss and no longer counts the supply out.
+    `firmware/p4-bridge/src/carrier.rs` says when the P4 takes the supply as lost and back.
+    """
+    rows = db.q(
+        "SELECT id, rx_at, uptime_ms, supply_lost, supply_lost_at_ms, supply_back_at_ms, "
+        "supply_out FROM bridge_status WHERE supply_lost IS NOT NULL ORDER BY id"
+    )
+    losses = []
+    for i, (row_id, at, up, lost, lost_at, _, _) in enumerate(rows):
+        prev = rows[i - 1] if i else None
+        if prev is None:
+            count, before = lost, True
+        else:
+            # A C6 restart drops `uptime_ms` and keeps the P4's count, so only a fall says the P4
+            # restarted.
+            count, before = since_boot_delta(lost, prev[3], False), False
+        if not count or lost_at is None:
+            continue
+        loss = {"id": row_id, "prev_id": prev[0] if prev else row_id, "count": count,
+                "before": before, "lost": at - (up - lost_at), "back": None, "back_id": None,
+                "ms": None}
+        for later in rows[i:]:
+            l_id, l_at, l_up, l_lost, l_lost_at, l_back, l_out = later
+            if l_lost != lost or l_lost_at != lost_at:
+                break  # another loss, or another bridge life, before a return
+            if l_back is not None and l_back >= l_lost_at and not l_out:
+                loss.update(back=l_at - (l_up - l_back), back_id=l_id, ms=l_back - l_lost_at)
+                break
+        losses.append(loss)
+    return losses
+
+
+def supply_loss_near(losses, at):
+    """The reported loss whose outage `at` falls in or within SUPPLY_NEAR_MS of, or None."""
+    for loss in losses:
+        end = loss["back"] if loss["back"] is not None else loss["lost"]
+        if loss["lost"] - SUPPLY_NEAR_MS <= at <= end + SUPPLY_NEAR_MS:
+            return loss
+    return None
+
+
+def bridge_supply(ctx):
+    """The node supply losses the bridge reported: when each began, when it came back and how
+    long it lasted. `main` reads them before the nodes section, which names a loss as the cause
+    of a fleet-wide restart.
+    """
+    losses = ctx.get("supply_losses", [])
+    if not ctx.get("supply_reported"):
+        print("  node supply  none reported (no carrier, or node power out of reach)")
+        return
+    if not losses:
+        print("  node supply  never lost")
+        return
+    for loss in losses:
+        times = f"{loss['count']} losses, the last" if loss["count"] > 1 else "lost"
+        when = "before the capture, " if loss["before"] else ""
+        if loss["back"] is not None:
+            span = f"back at {rel(loss['back'])} after {loss['ms'] / 1000:.1f} s"
+        else:
+            span = "not back by the end"
+        print(f"  node supply  {times} {when}at {rel(loss['lost'])}, {span}")
+        if loss["before"]:
+            continue
+        last = loss["back_id"] or loss["id"]
+        length = f"for {loss['ms'] / 1000:.1f} s" if loss["ms"] is not None else "until the end"
+        flag("WARN", "bridge",
+             f"node supply lost at {rel(loss['lost'])} {length} (reported by the bridge)"
+             + (f", {loss['count']} times since the row before" if loss["count"] > 1 else ""),
+             "SELECT id, rx_at, uptime_ms, supply_lost, supply_lost_at_ms, supply_back_at_ms, "
+             f"supply_out FROM bridge_status WHERE id BETWEEN {loss['prev_id']} AND {last} "
+             "ORDER BY id")
 
 
 BLUETOOTH_COUNTERS = ("pairings", "failed_pairings", "unbonded_kicks", "resynced_bytes",
@@ -1673,6 +1764,10 @@ def main():
     provenance(db, ctx)
     # The Bluetooth node, read early so nodes() and heartbeats() can tell it from the sweepers.
     ctx["ble_nodes"] = {r[3] for r in share_rows(db) if r[6] and r[3] is not None}
+    # The node supply's losses, read early so heartbeats() can name one as a restart's cause.
+    ctx["supply_losses"] = supply_losses(db)
+    ctx["supply_reported"] = bool(
+        db.one("SELECT COUNT(*) FROM bridge_status WHERE supply_lost IS NOT NULL"))
     nodes(db, ctx)
     heartbeats(db, ctx)
     assignments(db, ctx)

@@ -43,7 +43,7 @@ pub const READY_CORE_LEN: usize = 46;
 /// Mirrors `version` in `firmware/p4-bridge/Cargo.toml`; `crates/wartui-proto/tests/version.rs`
 /// fails when the two differ. It follows semantic versioning for the link's unfrozen messages
 /// (`crate::link` `//!`): a changed message is a major, a new one a minor.
-pub const BRIDGE_VERSION: Version = Version::new(1, 1, 0);
+pub const BRIDGE_VERSION: Version = Version::new(2, 0, 0);
 
 const MAC: usize = 1;
 const IMAGE: usize = MAC + 6;

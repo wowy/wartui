@@ -21,9 +21,9 @@ use wartui_proto::link::{
     MAX_HOST_FRAME, MAX_NODE_DOWN, MAX_NODE_PAYLOAD, PairWindow, PowerOutcome, QueueId, QueueStat,
     QueueStats, RadioInfo, RadioLinkStats, Reads, Ready, ReadyCore, ReadyRest, SD_DATA_MAX,
     SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome, SdFormatOutcome, SdLog,
-    SdLogState, SdState, SdStatus, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateOp,
-    UpdateStatusBytes, cache_chunk_body, crc16, decode_frame, decode_host_frame, encode_frame,
-    encode_host_frame, image_tag,
+    SdLogState, SdState, SdStatus, SupplyStats, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered,
+    UpdateOp, UpdateStatusBytes, cache_chunk_body, crc16, decode_frame, decode_host_frame,
+    encode_frame, encode_host_frame, image_tag,
 };
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::update::{OP_MAX, Op};
@@ -265,6 +265,12 @@ fn sample_events() -> Vec<BridgeToHost, 48> {
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(1830) }),
+        supply: Some(SupplyStats {
+            lost: 2,
+            lost_at_ms: Some(41_000),
+            back_at_ms: Some(43_100),
+            out: false,
+        }),
         pool: ChannelPool::Us,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::WifiBluetooth,
@@ -867,6 +873,7 @@ fn link_round_trips_status_when_rx_oversize_is_set() {
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::Eu,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
@@ -953,6 +960,7 @@ fn link_round_trips_status_with_queues_and_radio_link() {
         },
         host_uart_errors: 9,
         fan: Some(FanStats { duty: FanDuty::FULL, rpm: None }),
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
@@ -964,6 +972,21 @@ fn link_round_trips_status_with_queues_and_radio_link() {
         health: BridgeHealth::default(),
     };
     assert_eq!(round_trip(&status), status);
+}
+
+#[test]
+fn link_round_trips_status_supply_when_out_back_or_unknown() {
+    let out_now = SupplyStats { lost: 1, lost_at_ms: Some(7_000), back_at_ms: None, out: true };
+    let back =
+        SupplyStats { lost: 3, lost_at_ms: Some(90_000), back_at_ms: Some(92_100), out: false };
+    let never = SupplyStats { lost: 0, lost_at_ms: None, back_at_ms: None, out: false };
+    for value in [None, Some(out_now), Some(back), Some(never)] {
+        let mut status = largest_status();
+        if let BridgeToHost::Status { supply, .. } = &mut status {
+            *supply = value;
+        }
+        assert_eq!(round_trip(&status), status, "{value:?}");
+    }
 }
 
 #[test]
@@ -1052,9 +1075,10 @@ fn link_refuses_set_fan_when_duty_is_over_100() {
 }
 
 #[test]
-fn link_codec_pins_fan_pool_planner_scan_ble_present_and_members_bytes_at_end_of_status_when_bridge_reports_them()
+fn link_codec_pins_fan_supply_pool_planner_scan_ble_present_and_members_bytes_at_end_of_status_when_bridge_reports_them()
  {
     // `fan`: `None` is one tag byte; `Some` is the tag, the duty, then `rpm`'s tag and varint.
+    // `supply`: the same tag, then `lost` as a varint, each time's tag and varint, and `out`.
     // `pool` and `scan`: postcard's variant indices. `planner`: its planner's variant index, then
     // the sparse node byte. `ble`: an option's tag, then the slot's byte. `present`: a varint.
     // `members`: a count, then each member's slot byte and MAC, last.
@@ -1068,6 +1092,7 @@ fn link_codec_pins_fan_pool_planner_scan_ble_present_and_members_bytes_at_end_of
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
@@ -1081,11 +1106,13 @@ fn link_codec_pins_fan_pool_planner_scan_ble_present_and_members_bytes_at_end_of
     let n = encode_frame(&status, &mut out).expect("encodes");
     // `sd` and `bluetooth` follow `members`, each pinned in its own test.
     let none = without_sd_and_bluetooth(frame_body(&out[..n]));
-    assert_eq!(none[none.len() - 8..], [0, 2, 0, 0, 0, 0, 0, 0]);
-    if let BridgeToHost::Status { fan, pool, planner, scan, ble, present, members, .. } =
-        &mut status
+    assert_eq!(none[none.len() - 9..], [0, 0, 2, 0, 0, 0, 0, 0, 0]);
+    if let BridgeToHost::Status {
+        fan, supply, pool, planner, scan, ble, present, members, ..
+    } = &mut status
     {
         *fan = Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(300) });
+        *supply = Some(SupplyStats { lost: 2, lost_at_ms: Some(300), back_at_ms: None, out: true });
         *pool = ChannelPool::Us;
         *planner = weighted(3);
         *scan = ScanMode::WifiBluetooth;
@@ -1103,12 +1130,12 @@ fn link_codec_pins_fan_pool_planner_scan_ble_present_and_members_bytes_at_end_of
     }
     let n = encode_frame(&status, &mut out).expect("encodes");
     let some = without_sd_and_bluetooth(frame_body(&out[..n]));
-    assert_eq!(some[..none.len() - 8], none[..none.len() - 8]);
+    assert_eq!(some[..none.len() - 9], none[..none.len() - 9]);
     assert_eq!(
-        some[none.len() - 8..],
+        some[none.len() - 9..],
         [
-            1, 40, 1, 0xAC, 0x02, 0, 1, 3, 2, 1, 9, 0x85, 0x04, 2, 2, 0x02, 0, 0, 0, 0, 0x03, 9,
-            0x02, 0, 0, 0, 0, 0x0B
+            1, 40, 1, 0xAC, 0x02, 1, 2, 1, 0xAC, 0x02, 0, 1, 0, 1, 3, 2, 1, 9, 0x85, 0x04, 2, 2,
+            0x02, 0, 0, 0, 0, 0x03, 9, 0x02, 0, 0, 0, 0, 0x0B
         ]
     );
     assert_eq!(round_trip(&status), status);
@@ -1128,6 +1155,7 @@ fn link_codec_pins_bluetooth_bytes_at_end_of_status_when_bridge_reports_a_centra
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
@@ -1216,6 +1244,7 @@ fn link_codec_pins_health_bytes_at_end_of_status_when_bridge_reports_both_chips(
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
@@ -1272,6 +1301,7 @@ fn link_codec_pins_sd_bytes_ahead_of_bluetooth_in_status_when_bridge_reports_a_c
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool: ChannelPool::All,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,

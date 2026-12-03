@@ -384,7 +384,8 @@ exists. `export` (WiGLE CSV) is a view over the store, re-runnable against a fin
 still-running capture. Each bridge status is a `bridge_status` row, with a `bridge_queue` row per
 queue and a `bridge_bluetooth` row for its Bluetooth host link: owner, bonds, pairing window,
 central and the C6's counters, kept over either link. The `bridge_status` row also keeps the
-bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap.
+bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap, and the
+carrier's node supply as the P4 takes it to be.
 `capture.link` is the link the host used,
 written once at creation (`store.rs` `//!`). `SCHEMA` changes shape as freely as the work needs.
 Each change bumps `store::SCHEMA_VERSION`, and a capture stamped anything else is refused rather

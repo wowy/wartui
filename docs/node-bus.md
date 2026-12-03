@@ -133,6 +133,9 @@ Driving a port high powers its node:
 - **A node powered over its own USB keeps the P4 from seeing a lost node supply**, since it stays
   present, and a returning supply starts the other nodes together. Unplug it, or power the carrier
   first.
+- **`Status` reports the node supply** as the P4 takes it to be: the losses since boot, when the
+  last began, when a node last answered after one, and whether it is out now
+  (`link::SupplyStats`). The supply is back once a node answers.
 - **IRQ is active low**, as [Pin behavior](#pin-behavior) says, and the carrier pulls it up.
 - **GPIO25 and GPIO24 are the 14-node carrier's slot 7 CS lines.** They are the P4's
   USB-Serial-JTAG pads, so only the 14 takes them from it. The carrier's CS pull-ups hold both high
