@@ -66,6 +66,11 @@ kotlin {
     }
 }
 
+// The packaging scripts write `generated/`, so clean removes it with `build/`.
+tasks.named<Delete>("clean") {
+    delete(layout.projectDirectory.dir("generated"))
+}
+
 dependencies {
     // Brings `terminal-emulator`, the session and its pty, with it.
     implementation(libs.terminal.view)

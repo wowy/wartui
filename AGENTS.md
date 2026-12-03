@@ -48,7 +48,7 @@ crates/wartui-ffi/smoke/run.sh                             # both bindings, end 
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
 tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 tools/android/build.sh [arm64-v8a|x86_64|all]              # the terminal app's APK; says how to install it
-./clean.sh                                                 # cargo clean every target/: host workspace and firmware crates
+./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree
 
 cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator: the AAR's test and the terminal app's
 cd crates/wartui-ffi/android && ./gradlew :wartui-terminal:testDebugUnitTest
