@@ -147,6 +147,11 @@ binaries and creates the release.
    so a kept rc is never a final release's base.
 3. Push `vX.Y.Z`, review the draft and publish it.
 
+A final release's notes are generated from the PRs merged since the previous final release,
+grouped by the area labels `.github/workflows/labeler.yml` applies from `.github/labeler.yml`, in
+the order `.github/release.yml` sets. The release job generates them when it runs, so fix a PR's
+labels before pushing the tag. The release PR itself carries `skip-changelog`.
+
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
 workflow's `verify` job fails a release when anything the node image builds from
 (`firmware/node`, `firmware/common`, `crates/wartui-proto`) changed since the previous release and

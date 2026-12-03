@@ -1,0 +1,23 @@
+name: Labeler
+
+# Labels each pull request by the paths it touches, from the rules in `.github/labeler.yml`.
+# `.github/release.yml` groups the generated release notes by those labels. Labels are only added,
+# never removed (`sync-labels` defaults to false), so a label fixed by hand stays.
+#
+# `pull_request_target` runs in the base repository with a token that can label a fork's PR. It
+# is safe here because the job never checks out the PR's code: the labeler reads only the list of
+# changed files from the API.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@v7

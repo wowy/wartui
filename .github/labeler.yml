@@ -1,0 +1,25 @@
+# Area labels for `.github/workflows/labeler.yml`, which `.github/release.yml` groups the generated
+# release notes by. `all-globs-to-any-file` needs one changed file to match every glob, so a `!`
+# glob excludes. Markdown never earns an area label, as in `release.yml`'s `verify`, where markdown
+# does not count. The root `Cargo.toml` and `Cargo.lock` are left out, so a Dependabot lock bump
+# carries only `dependencies`. `bindings` is never applied here: it is the manual opt-in for the
+# costly phone CI jobs in `bindings.yml`.
+
+terminal-app:
+  - changed-files:
+      - all-globs-to-any-file: ['{crates,tools}/**', '!crates/{wartui-ffi,wartui-bindgen}/**', '!**/*.md']
+mobile-apps:
+  - changed-files:
+      - all-globs-to-any-file: ['crates/{wartui-ffi,wartui-bindgen}/**', '!**/*.md']
+node-firmware:
+  - changed-files:
+      - all-globs-to-any-file: ['firmware/{node,common}/**', '!**/*.md']
+bridge-firmware:
+  - changed-files:
+      - all-globs-to-any-file: ['firmware/{p4-bridge,p4-radio,radio-image,p4-c6-loader,c6-loader,common}/**', '!**/*.md']
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.md', 'docs/**']
+tooling:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', '.claude/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml']

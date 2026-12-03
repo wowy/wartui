@@ -1,0 +1,24 @@
+# Groups the release notes `gh release create --generate-notes` writes, by the area labels
+# `.github/workflows/labeler.yml` applies. GitHub lists a PR once, under the first category it
+# matches, so the order below is precedence. A PR that touches both `crates/` and a firmware lists
+# under Terminal app; the release's hand-written Upgrade block names the firmware versions to
+# flash.
+
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Terminal app
+      labels: [terminal-app]
+    - title: Mobile Apps (shared)
+      labels: [mobile-apps]
+    - title: Node firmware
+      labels: [node-firmware]
+    - title: Bridge firmware
+      labels: [bridge-firmware]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Docs and tooling
+      labels: [documentation, tooling]
+    - title: Other changes
+      labels: ["*"]
