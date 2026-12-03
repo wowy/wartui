@@ -55,6 +55,12 @@
 //! the supply as on: a lost supply is not seen, and a returning one starts the other nodes
 //! together.
 //!
+//! **`Status` reports what the P4 takes the supply to be** ([`Power::stats`]): the losses since
+//! boot, when the last began and when a node last answered after one, and whether the supply is
+//! out now. A loss is counted where it is logged, except a power-up no node answers while the
+//! supply is already taken as out, as after a request ended the scouting: that is the same
+//! outage. The supply is back only once a node answers: a scout, or any node after a request.
+//!
 //! **I2C0 is shared with the GPS reader.** [`run`] locks the bus for each transaction and never
 //! across a timer, so the receiver's polls go on between the steps of a power-up or a cycle.
 
@@ -74,7 +80,7 @@ use wartui_proto::carrier::{
     ADDRESS, ALL_INPUTS, Decision, DropWatch, REG_CONFIG, REG_INPUT, REG_OUTPUT, decide, port,
     ports, warm_board,
 };
-use wartui_proto::link::{BridgeToHost, LogStr, PowerOutcome};
+use wartui_proto::link::{BridgeToHost, LogStr, PowerOutcome, SupplyStats};
 
 use crate::{I2cBus, Shared, now_ms};
 
@@ -255,6 +261,8 @@ pub struct Power {
     fault: Cell<Option<&'static str>>,
     /// The nodes a carrier that came up powers at boot, and those it found on.
     boot: Option<(u8, u8)>,
+    /// What `Status` reports of the node supply, its times on the P4's clock.
+    supply: Cell<SupplyStats>,
 }
 
 impl Power {
@@ -275,8 +283,44 @@ impl Power {
             presence: Signal::new(),
             fault: Cell::new(carrier.fault),
             boot,
+            supply: Cell::new(SupplyStats {
+                lost: 0,
+                lost_at_ms: None,
+                back_at_ms: None,
+                out: false,
+            }),
         }
     }
+
+    /// The node supply as `Status` reports it, its times on the P4's clock, or `None` with no
+    /// carrier or with node power out of reach.
+    pub fn stats(&self) -> Option<SupplyStats> {
+        (self.board.is_carrier() && self.control).then(|| self.supply.get())
+    }
+
+    /// Take the node supply as out from now, and count the loss.
+    fn note_lost(&self) {
+        let supply = self.supply.get();
+        self.supply.set(SupplyStats {
+            lost: supply.lost.saturating_add(1),
+            lost_at_ms: Some(clock_ms()),
+            out: true,
+            ..supply
+        });
+    }
+
+    /// Take the node supply as back now that a node answered, when it was taken as out.
+    fn note_back(&self) {
+        let supply = self.supply.get();
+        if supply.out {
+            self.supply.set(SupplyStats { back_at_ms: Some(clock_ms()), out: false, ..supply });
+        }
+    }
+}
+
+/// The P4's clock, in the `u32` milliseconds `Status` carries.
+fn clock_ms() -> u32 {
+    u32::try_from(now_ms()).unwrap_or(u32::MAX)
 }
 
 fn request_bit(slot: Slot) -> u16 {
@@ -380,6 +424,8 @@ pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared
         if lost != 0 {
             let why = "every node dropped at once, so the node supply was likely lost";
             log(shared, format_args!("{board}: {why}"));
+            // Nodes were present, so this is a fresh loss even if one was taken as out.
+            power.note_lost();
             supply = recover(i2c, shared, board, output, lost).await;
             continue;
         }
@@ -430,6 +476,8 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
     let wait = async {
         loop {
             if shared.nodes.present() != 0 {
+                // After a request ended the scouting, this is the supply coming back.
+                power.note_back();
                 return Supply::On;
             }
             if power.requests.get() != 0 {
@@ -444,6 +492,10 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
     }
     let why = "no node answered after power-up, so the node supply may be out";
     log(shared, format_args!("{board}: {why}"));
+    // Still out after a request ended the scouting is the loss already counted.
+    if !power.supply.get().out {
+        power.note_lost();
+    }
     Supply::Out(lost)
 }
 
@@ -492,6 +544,9 @@ async fn recover(
             }
         }
     };
+    if ended == Scouted::Answered {
+        shared.power.note_back();
+    }
     let mut on = off | port(scout);
     let mut powered = 1;
     for slot in stagger(board).filter(|&slot| slot != scout && output & port(slot) != 0) {

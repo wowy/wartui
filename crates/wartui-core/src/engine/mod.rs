@@ -517,6 +517,7 @@ impl FleetEngine {
                 radio_link,
                 host_uart_errors,
                 fan,
+                supply,
                 pool,
                 planner,
                 scan,
@@ -554,6 +555,7 @@ impl FleetEngine {
                     radio_link: *radio_link,
                     host_uart_errors: *host_uart_errors,
                     fan: *fan,
+                    supply: *supply,
                     slots_present: *present,
                     // As reported: the engine reads nothing in it, and the view and the store do.
                     bluetooth: *bluetooth,

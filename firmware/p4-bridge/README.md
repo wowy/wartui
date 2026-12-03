@@ -77,6 +77,9 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   power-cycle request is served at once, also during those 5 s, and the 5 s start again after it.
 - **A node powered over its own USB** keeps the P4 from seeing a lost node supply; unplug it, or
   power the carrier first.
+- **`Status` reports the node supply**: the losses since boot, when the last began, when a node
+  last answered after one, and whether the supply is out now. `wartui status` prints it, and a
+  capture keeps it in each `bridge_status` row. The supply is back once a node answers.
 - **An expander that fails, or reads as no carrier,** is an error in every announcement. With
   power out of reach, a power-cycle answers `Failed`. When the registers named no board, the
   bridge reports the fourteen-node carrier and drives no slot, and the fan still runs.

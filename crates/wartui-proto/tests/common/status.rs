@@ -7,7 +7,7 @@ use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Member, ScanMode};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, HostOwner, PairWindow, QueueId,
-    QueueStat, QueueStats, RadioLinkStats, SdLog, SdLogState, SdState, SdStatus,
+    QueueStat, QueueStats, RadioLinkStats, SdLog, SdLogState, SdState, SdStatus, SupplyStats,
 };
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
@@ -49,6 +49,12 @@ pub fn largest_status() -> BridgeToHost {
         },
         host_uart_errors: u32::MAX,
         fan: Some(FanStats { duty: FanDuty::FULL, rpm: Some(u16::MAX) }),
+        supply: Some(SupplyStats {
+            lost: u16::MAX,
+            lost_at_ms: Some(u32::MAX),
+            back_at_ms: Some(u32::MAX),
+            out: true,
+        }),
         pool: ChannelPool::All,
         planner: PlanSettings {
             planner: Planner::Weighted,

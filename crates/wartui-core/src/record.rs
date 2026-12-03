@@ -11,7 +11,9 @@ use wartui_proto::beacon::visible_ssid;
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::ScanMode;
-use wartui_proto::link::{BluetoothStatus, BridgeHealth, HostOwner, QueueStats, RadioLinkStats};
+use wartui_proto::link::{
+    BluetoothStatus, BridgeHealth, HostOwner, QueueStats, RadioLinkStats, SupplyStats,
+};
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings};
 use wartui_proto::reset::ResetCause;
@@ -118,6 +120,10 @@ pub struct BridgeStatusSeen {
     pub host_uart_errors: u32,
     /// Its lid fan: the duty in force and the last tach reading. `None` with no carrier.
     pub fan: Option<FanStats>,
+    /// Its node supply as the P4 takes it to be: losses since its boot, when the last began and
+    /// ended on `uptime_ms`'s clock, and whether it is out. `None` with no carrier, or with node
+    /// power out of reach.
+    pub supply: Option<SupplyStats>,
     /// The slots it counted present, bit n for `Slot` byte n.
     pub slots_present: u32,
     /// Its Bluetooth host link: who held the host queue, the bonds and pairing window, the

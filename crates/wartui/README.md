@@ -95,7 +95,11 @@ Every bridge status keeps a `bridge_bluetooth` row beside its `bridge_status` ro
 link: who the bridge served, its bonds and pairing window, the connected Bluetooth host's link,
 and the C6's counters, as `status` prints them (§ "The Bluetooth link"). The `bridge_status` row
 also keeps the bridge's own health: the P4's die temperature, and the C6's die temperature, rail
-and heap from its latest report, each NULL with no reading.
+and heap from its latest report, each NULL with no reading. Its `supply_*` columns keep the
+carrier's node supply as the bridge takes it to be: `supply_lost`, the losses since the bridge
+booted; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
+`uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL with no carrier, or
+with node power out of reach.
 
 The initial metadata is committed with capture creation. Runtime settings use zero-padded sequence
 keys, so repeated or reversed timestamps cannot overwrite a change. They share the bounded store
@@ -904,7 +908,10 @@ refused before anything is sent. A node with its own USB plugged in stays powere
 When the bridge takes the node supply to be lost, it switches every node off and powers them again
 one at a time
 ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
-power-cycles a node on its own.
+power-cycles a node on its own. Once it has, `wartui status` prints a `supply` line after `fan`:
+`supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
+no node has answered. The supply is back once a node answers. A loss from before the radio last
+restarted has no time on the radio's clock, so the line says `last before radio restart` instead.
 
 The bridge answers once the node is powered again, or says why not:
 
@@ -1355,8 +1362,9 @@ changes, and its next heartbeat shows the share held.
 **The bridge's planner cuts the pool, and nothing else does.** It deals the pool across every
 heartbeating, sniffing node, sends each its share, and reports the plan to the host, which shows
 it. It re-cuts when that set changes, the Bluetooth scan moves (§ "Bluetooth"), or the pool, the
-planner or its sparse node count changes (§ "Channel pools"). The header shows `4 of 5`: four of
-the five nodes heard hold a share.
+planner or its sparse node count changes (§ "Channel pools"). A change to the set waits half a
+second for the rest of its group, so nodes that drop off or return together cost one re-cut. The
+header shows `4 of 5`: four of the five nodes heard hold a share.
 
 **`run` starts the scan, and a clean quit stops it.** A bridge found stopped starts on Wi-Fi. A
 `run` that is killed leaves the fleet scanning. One found scanning, left so by such a run or by

@@ -49,7 +49,8 @@
 //! [`SimConfig::pool`], and a `SetPlanner` the planner it deals with, which starts at
 //! [`SimConfig::planner`]. A `SetWardriveEsp` sets the setting `Status` reports, off at the start;
 //! no phone links. It has no flash, and connects once and never reboots, so all four last the
-//! simulator's life, and the duty starts at full.
+//! simulator's life, and the duty starts at full. Its node supply never fails, so `Status` reports
+//! none lost.
 //!
 //! Its microSD slot holds a 32 GB card with no FAT32 volume. A `FormatSd` shows it formatting
 //! for [`SD_FORMAT`], about as long as a real card takes, then ready with the free space
@@ -86,8 +87,8 @@ use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, FromNodeBody, HostOwner,
     HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PowerOutcome, RadioInfo,
     RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome,
-    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr, Trial, UPDATE_STATUS_MAX,
-    Undelivered, UpdateStatusBytes, cache_chunk_body,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr, SupplyStats, Trial,
+    UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
@@ -896,6 +897,12 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     radio_link: RadioLinkStats::default(),
                     host_uart_errors: 0,
                     fan: Some(FanStats { duty: fan_duty, rpm: Some(sim_fan_rpm(fan_duty)) }),
+                    supply: Some(SupplyStats {
+                        lost: 0,
+                        lost_at_ms: None,
+                        back_at_ms: None,
+                        out: false,
+                    }),
                     pool: core.pool(),
                     planner: *core.dealer(),
                     scan: core.mode(),

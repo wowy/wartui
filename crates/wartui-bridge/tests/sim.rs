@@ -17,7 +17,7 @@ use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
     BridgeToHost, HostToBridge, PowerOutcome, SD_READ_MAX, SdFileOutcome, SdFormatOutcome, SdLog,
-    SdLogState, SdState, SdStatus, ToNodeBody, Undelivered,
+    SdLogState, SdState, SdStatus, SupplyStats, ToNodeBody, Undelivered,
 };
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
 use wartui_proto::plan::{
@@ -827,6 +827,22 @@ async fn sim_bridge_answers_status_request_when_queried() {
     loop {
         if let LinkEvent::Message(BridgeToHost::Status { .. }) = link.recv().await.expect("running")
         {
+            return;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_reports_no_supply_lost_when_queried() {
+    // A carrier's node supply, which the simulator never loses.
+    let mut link = SimTransport::new(SimConfig::default()).start().expect("starts");
+    link.send_bulk(HostToBridge::GetStatus).expect("queued");
+    loop {
+        if let LinkEvent::Message(BridgeToHost::Status { supply, .. }) =
+            link.recv().await.expect("running")
+        {
+            let never = SupplyStats { lost: 0, lost_at_ms: None, back_at_ms: None, out: false };
+            assert_eq!(supply, Some(never));
             return;
         }
     }

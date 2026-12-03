@@ -59,7 +59,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 8;
+pub const SCHEMA_VERSION: i32 = 9;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -203,8 +203,13 @@ CREATE TABLE IF NOT EXISTS observation (
 -- UART the host's frames arrive over, plus the restarts of that receive's DMA: host bytes lost or
 -- corrupted. `fan_duty` is the carrier's lid fan duty in force, in percent, and `fan_rpm` its speed
 -- over the bridge's last whole tach window: both NULL with no carrier, and `fan_rpm` NULL before
--- the bridge's first window since boot. `slots_present` is the slots the bridge counted holding a
--- node, bit n set for the slot whose byte is n (`A1` is 0, `B1` is 7). The rest are the bridge's
+-- the bridge's first window since boot. The `supply_*` columns are the carrier's node supply as the
+-- P4 takes it to be, all NULL with no carrier or with node power out of reach: `supply_lost` the
+-- times since the P4 booted that it took the supply as out, `supply_lost_at_ms` the bridge uptime
+-- at the last loss and `supply_back_at_ms` when a node last answered after one, each on
+-- `uptime_ms`'s clock and NULL before any, and `supply_out` 1 while it takes the supply as out
+-- now. `slots_present` is the slots the bridge counted holding a node, bit n set for the slot
+-- whose byte is n (`A1` is 0, `B1` is 7). The rest are the bridge's
 -- own chips: `p4_die_temp_c` is the P4's die temperature in whole degrees Celsius, calibrated,
 -- read for the reply, NULL when the read failed. The `c6_*` columns are the C6's latest health
 -- report, all NULL before this C6 life has sent one: its die temperature in whole degrees Celsius,
@@ -230,6 +235,10 @@ CREATE TABLE IF NOT EXISTS bridge_status (
   host_uart_errors INTEGER NOT NULL,
   fan_duty INTEGER,
   fan_rpm INTEGER,
+  supply_lost INTEGER,
+  supply_lost_at_ms INTEGER,
+  supply_back_at_ms INTEGER,
+  supply_out INTEGER,
   slots_present INTEGER NOT NULL,
   p4_die_temp_c INTEGER,
   c6_die_temp_c INTEGER,
@@ -1375,10 +1384,11 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                         radio_link_bad_magic, radio_link_seq_gap, radio_link_uart_errors,
                         radio_link_radio_crc_fail, radio_link_radio_bad_magic,
                         radio_link_radio_seq_gap, radio_link_radio_uart_errors, host_uart_errors,
-                        fan_duty, fan_rpm, slots_present, p4_die_temp_c, c6_die_temp_c,
+                        fan_duty, fan_rpm, supply_lost, supply_lost_at_ms, supply_back_at_ms,
+                        supply_out, slots_present, p4_die_temp_c, c6_die_temp_c,
                         c6_vdd_mv, c6_heap_used, c6_heap_free, c6_heap_high_water)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,
-                             ?20,?21,?22,?23,?24,?25)",
+                             ?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
                 )?
                 .execute(params![
                     status.rx_at_ms,
@@ -1399,6 +1409,10 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     status.host_uart_errors,
                     status.fan.map(|fan| fan.duty.get()),
                     status.fan.and_then(|fan| fan.rpm),
+                    status.supply.map(|supply| supply.lost),
+                    status.supply.and_then(|supply| supply.lost_at_ms),
+                    status.supply.and_then(|supply| supply.back_at_ms),
+                    status.supply.map(|supply| supply.out),
                     status.slots_present,
                     status.health.p4_die_temp.c(),
                     radio.and_then(|radio| radio.die_temp.c()),
@@ -1541,6 +1555,7 @@ mod tests {
             radio_link: Default::default(),
             host_uart_errors: 0,
             fan: None,
+            supply: None,
             slots_present: 0,
             bluetooth: Default::default(),
             health: Default::default(),

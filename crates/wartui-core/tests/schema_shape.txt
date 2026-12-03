@@ -1,4 +1,4 @@
-SCHEMA_VERSION 8
+SCHEMA_VERSION 9
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -67,6 +67,10 @@ CREATE TABLE bridge_status (
   host_uart_errors INTEGER NOT NULL,
   fan_duty INTEGER,
   fan_rpm INTEGER,
+  supply_lost INTEGER,
+  supply_lost_at_ms INTEGER,
+  supply_back_at_ms INTEGER,
+  supply_out INTEGER,
   slots_present INTEGER NOT NULL,
   p4_die_temp_c INTEGER,
   c6_die_temp_c INTEGER,

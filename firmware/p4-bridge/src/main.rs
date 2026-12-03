@@ -609,6 +609,7 @@ impl Shared {
             rx_count,
             rx_oversize,
             fan: self.fan.map(fan::Fan::stats),
+            supply: self.power.stats(),
             pool: fleet.pool(),
             planner: *fleet.dealer(),
             scan: fleet.mode(),

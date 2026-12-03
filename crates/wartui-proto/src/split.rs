@@ -41,6 +41,9 @@
 //!   have their own faults, and an install has its resets.
 //! - **`Status.health.radio` is this C6 life's latest `Up::Health`.** A new life clears it with
 //!   the counters, so a restarted C6 reads as no reading until it sends one.
+//! - **`Status.supply`'s times are on `Status.uptime_ms`'s clock**, so a host subtracts one from
+//!   the other. The P4 stamps them on its own clock, and [`Pair::status`] moves them across. A
+//!   stamp from before the C6's current life reads 0.
 
 use core::fmt::Write;
 
@@ -48,7 +51,8 @@ use crate::bus::{DieTemp, MAX_SLOTS, NodeBoard};
 use crate::fan::FanStats;
 use crate::link::{
     BRIDGE_VERSION, BridgeHealth, BridgeToHost, LogStr, LoopPhase, QueueStat, QueueStats,
-    RADIO_UPDATING, RadioInfo, RadioLinkStats, Ready, ReadyCore, ReadyRest, ShortStr, Trial,
+    RADIO_UPDATING, RadioInfo, RadioLinkStats, Ready, ReadyCore, ReadyRest, ShortStr, SupplyStats,
+    Trial,
 };
 use crate::mac::Mac;
 use crate::ota::TRIAL_BOOTS;
@@ -129,6 +133,9 @@ pub struct P4Counters {
     pub rx_oversize: u32,
     /// The carrier's lid fan, or `None` with no carrier.
     pub fan: Option<FanStats>,
+    /// The carrier's node supply, or `None` with no carrier or with node power out of reach. Its
+    /// times are on the P4's clock, and [`Pair::status`] moves them to the bridge uptime's.
+    pub supply: Option<SupplyStats>,
     /// The channel pool in force.
     pub pool: ChannelPool,
     /// The planner in force and its sparse node count.
@@ -544,6 +551,7 @@ impl Pair {
             rx_count,
             rx_oversize,
             fan,
+            supply,
             pool,
             planner,
             scan,
@@ -554,6 +562,15 @@ impl Pair {
             mut bluetooth,
             p4_die_temp,
         } = p4;
+        let uptime_ms = self.uptime_ms(now_ms);
+        // The bridge uptime that stood `now_ms - at` ago.
+        let rebase =
+            |at: u32| uptime_ms.saturating_sub(clamp_u32(now_ms.saturating_sub(at.into())));
+        let supply = supply.map(|supply| SupplyStats {
+            lost_at_ms: supply.lost_at_ms.map(rebase),
+            back_at_ms: supply.back_at_ms.map(rebase),
+            ..supply
+        });
         let mut queues = QueueStats::new();
         let mut radio_up_drops = 0u32;
         if let Some(status) = &self.status {
@@ -582,12 +599,13 @@ impl Pair {
         BridgeToHost::Status {
             rx_count,
             dropped_tx: host_dropped.saturating_add(radio_up_drops),
-            uptime_ms: self.uptime_ms(now_ms),
+            uptime_ms,
             rx_oversize,
             queues,
             radio_link,
             host_uart_errors,
             fan,
+            supply,
             pool,
             planner,
             scan,

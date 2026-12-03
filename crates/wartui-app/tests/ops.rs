@@ -44,6 +44,7 @@ fn status_message(pool: ChannelPool) -> BridgeToHost {
         radio_link: RadioLinkStats::default(),
         host_uart_errors: 0,
         fan: None,
+        supply: None,
         pool,
         planner: PlanSettings::DEFAULT,
         scan: ScanMode::Stopped,
