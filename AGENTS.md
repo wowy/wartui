@@ -140,18 +140,23 @@ binaries and creates the release.
 
 1. The release PR bumps `[workspace.package] version` in the root `Cargo.toml`, and `cargo check`
    updates `Cargo.lock` to match. `wartui-proto` keeps a version of its own, not the workspace's:
-   the firmware lockfiles pin it, and a bump would break their `--locked` release builds.
-2. Push `vX.Y.Z-rc.N` for a dry run, which publishes a pre-release: a draft's assets are not served
-   at the URL a release binary fetches from. On the bench, check that the rc binary's
-   `flash-fleet`, `ota` and `flash-bridge` fetch the rc's own assets. The rc stays as a
-   pre-release: it is history, and `verify` skips `*-*` tags when it finds the previous release,
-   so a kept rc is never a final release's base.
+   the firmware lockfiles pin it, and a bump would break their `--locked` release builds. Label
+   the PR `bindings` as well as `skip-changelog`: the version bump changes every crate,
+   `wartui-ffi` included, and the phone jobs run only on a PR that carries the label.
+2. Before pushing `vX.Y.Z-rc.N`, check that `main`'s CI, Bindings included, is green on the commit
+   being tagged. A cancelled run counts as not green; dispatch another with
+   `gh workflow run bindings.yml --ref main`. Then push `vX.Y.Z-rc.N` for a dry run, which
+   publishes a pre-release: a draft's assets are not served at the URL a release binary fetches
+   from. On the bench, check that the rc binary's `flash-fleet`, `ota` and `flash-bridge` fetch the
+   rc's own assets. The rc stays as a pre-release: it is history, and `verify` skips `*-*` tags
+   when it finds the previous release, so a kept rc is never a final release's base.
 3. Push `vX.Y.Z`, review the draft and publish it.
 
 A final release's notes are generated from the PRs merged since the previous final release,
 grouped by the area labels `.github/workflows/labeler.yml` applies from `.github/labeler.yml`, in
 the order `.github/release.yml` sets. The release job generates them when it runs, so fix a PR's
-labels before pushing the tag. The release PR itself carries `skip-changelog`.
+labels before pushing the tag. The labeler skips fork and Dependabot PRs, so label a fork PR's area
+by hand before the tag. The release PR itself carries `skip-changelog`.
 
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
 workflow's `verify` job fails a release when anything the node image builds from

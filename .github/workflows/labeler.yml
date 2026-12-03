@@ -4,12 +4,13 @@ name: Labeler
 # `.github/release.yml` groups the generated release notes by those labels. Labels are only added,
 # never removed (`sync-labels` defaults to false), so a label fixed by hand stays.
 #
-# `pull_request_target` runs in the base repository with a token that can label a fork's PR. It
-# is safe here because the job never checks out the PR's code: the labeler reads only the list of
-# changed files from the API.
+# The workflow runs on `pull_request` because GitHub restricts `pull_request_target` on public
+# repositories by default. Under `pull_request`, a fork's or Dependabot's PR gets a read-only token
+# and the labeler would fail, so the job skips them. A Dependabot PR already carries
+# `dependencies`, which the notes group by, and a fork's PR is labeled by hand before a release.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -18,6 +19,9 @@ permissions:
 
 jobs:
   label:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@v7
