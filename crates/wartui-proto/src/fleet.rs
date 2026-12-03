@@ -20,12 +20,20 @@
 //!   [`Fleet::on_heartbeat`] sets the slot's bit and only [`Fleet::on_presence`] clears it. A
 //!   heartbeat from another MAC than the slot's last starts the entry afresh, and an absent slot's
 //!   entry is cleared. A body that does not decode is read for its MAC alone, so a node that moved
-//!   to another layout leaves the plan at once rather than after the timeout. Every `Status`
+//!   to another layout leaves the members at once rather than after the timeout. Every `Status`
 //!   lists the members and their MACs ([`Fleet::members`]).
 //! - **The plan** is [`plan_with`] over the members in ascending slot order, through the fleet's
 //!   [`Dealer`]: a member's index is the number of members below it. It is cut again only when
 //!   membership, the mode, the Bluetooth pick, the pool, a phone's list or the dealer changes, so
 //!   a heartbeat that changes none of them costs nothing.
+//! - **A membership change waits up to [`REGROUP_MS`]** for the rest of its group, so a group of
+//!   joins or leaves costs one cut. When the carrier's node supply drops, every node leaves within
+//!   a few hundred milliseconds, and a cut per departure deals the whole pool to fewer and fewer
+//!   nodes, each about to go too. The window opens on the first change and does not stretch, so a
+//!   steady trickle still cuts every [`REGROUP_MS`]. A pick that moves only because membership did
+//!   waits with it. Every other input cuts at once, closing the window: a start or stop is never
+//!   delayed. While it waits, the remaining members keep their shares, a departed slot's entry is
+//!   already cleared, so nothing goes to it, and [`Fleet::members`] leaves it out.
 //! - **A phone's channel list** ([`Fleet::set_channels`]) is the third input, beside the pool and
 //!   the mode, and outranks the pool: with a list the cut deals the list's tunable channels and
 //!   the pool is not consulted; with none, or one naming no tunable channel, it deals the pool.
@@ -66,6 +74,12 @@ use crate::plan::{ChannelPool, ChannelSet, Dealer, Job, PlanSettings, plan_with}
 
 /// How long a slot stays a member after its last heartbeat.
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 20_000;
+
+/// How long a membership change waits for the rest of its group before the plan is cut.
+///
+/// Both buses lose every node within about 300 ms when the node supply drops, so one window takes
+/// in the whole departure.
+pub const REGROUP_MS: u64 = 500;
 
 /// The high bit every id the core sends under carries. The host's ids stay below it.
 pub const BRIDGE_ID: u16 = 0x8000;
@@ -234,8 +248,13 @@ pub struct Fleet<D = PlanSettings> {
     members: u32,
     /// The slot scanning Bluetooth in the current plan.
     bluetooth: Option<Slot>,
-    /// The mode, pool, list or dealer changed, or an entry lost its want, since the last cut.
+    /// The mode, pool, list or dealer changed, or a non-member lost its want, since the last
+    /// cut.
     recut: bool,
+    /// When the plan is cut for a membership change that is waiting for the rest of its group.
+    regroup_at: Option<u64>,
+    /// A member's entry was cleared with its want since the last cut, which reports it.
+    withdrawn: bool,
     unreachable: ChannelSet,
     /// The epoch counter, narrowed by [`wire_epoch`].
     last_epoch: u64,
@@ -268,6 +287,8 @@ impl<D: Dealer + PartialEq> Fleet<D> {
             members: 0,
             bluetooth: None,
             recut: false,
+            regroup_at: None,
+            withdrawn: false,
             unreachable: ChannelSet::empty(),
             last_epoch: 0,
             next_id: 0,
@@ -338,7 +359,7 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         self.present |= slot.bit();
         let index = usize::from(slot.as_u8());
         if self.entries[index].mac != Some(mac) {
-            self.clear(index);
+            self.clear(index, now_ms);
             self.entries[index].mac = Some(mac);
         }
         let entry = &mut self.entries[index];
@@ -368,17 +389,24 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         self.present = present;
         for index in 0..MAX_SLOTS {
             if gone & (1 << index) != 0 {
-                self.clear(index);
+                self.clear(index, now_ms);
             }
         }
         self.settle(now_ms);
     }
 
-    /// Forget what a slot held. A want it loses is a change the next cut must see.
-    fn clear(&mut self, index: usize) {
+    /// Forget what a slot held. A want it loses is a change the next cut must see. A member's
+    /// waits for the rest of its group, and its window opens here: a slot that changes node keeps
+    /// its member bit, so [`Fleet::settle`] sees no change in membership.
+    fn clear(&mut self, index: usize, now_ms: u64) {
         if self.entries[index].want.is_some() {
-            self.recut = true;
-            self.changed = true;
+            if self.members & (1 << index) != 0 {
+                self.regroup_at.get_or_insert(now_ms + REGROUP_MS);
+                self.withdrawn = true;
+            } else {
+                self.recut = true;
+                self.changed = true;
+            }
         }
         self.entries[index] = Entry::EMPTY;
     }
@@ -410,18 +438,24 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         self.entries.iter_mut().find(|entry| entry.in_flight == Some(id))
     }
 
-    /// The P4 clock reached `now_ms`: drop members silent past [`HEARTBEAT_TIMEOUT_MS`].
+    /// The P4 clock reached `now_ms`: drop members silent past [`HEARTBEAT_TIMEOUT_MS`], and cut
+    /// for a membership change whose [`REGROUP_MS`] is up.
     pub fn on_tick(&mut self, now_ms: u64) {
         self.settle(now_ms);
     }
 
     /// The earliest P4 time at which [`Fleet::on_tick`] acts, or `None` while nothing waits on
     /// the clock. A caller sleeps until then instead of polling.
+    ///
+    /// While a membership change waits, that is when it cuts: no tick acts before then, and a
+    /// departed or silent member's timeout is already past, so it would only spin the caller.
     #[must_use]
     pub fn next_deadline_ms(&self) -> Option<u64> {
-        slots_of(self.members)
-            .map(|index| self.entries[index].heard_ms + HEARTBEAT_TIMEOUT_MS)
-            .min()
+        self.regroup_at.or_else(|| {
+            slots_of(self.members)
+                .map(|index| self.entries[index].heard_ms + HEARTBEAT_TIMEOUT_MS)
+                .min()
+        })
     }
 
     /// The next record to send, lowest slot first, or `None` when nothing is owed. A caller
@@ -479,13 +513,16 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         Report { mode: self.mode, pool: self.pool, shares, unreachable: self.unreachable }
     }
 
-    /// The members the plan was last cut for, in ascending slot order.
+    /// The members the plan was last cut for, in ascending slot order, less any that left or
+    /// stopped speaking this build's version since.
     #[must_use]
     pub fn members(&self) -> heapless::Vec<Member, MAX_SLOTS> {
         let mut members = heapless::Vec::new();
         for index in slots_of(self.members) {
+            let entry = &self.entries[index];
             #[allow(clippy::cast_possible_truncation)]
-            if let Some(mac) = self.entries[index].mac
+            if let Some(mac) = entry.mac
+                && entry.drivable
                 && let Some(slot) = Slot::from_u8(index as u8)
             {
                 // One per slot, and there are `MAX_SLOTS`.
@@ -513,7 +550,7 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         self.pool
     }
 
-    /// The slot scanning Bluetooth, if any.
+    /// The slot the plan last cut gives the Bluetooth scan, if any.
     #[must_use]
     pub const fn bluetooth(&self) -> Option<Slot> {
         self.bluetooth
@@ -540,18 +577,26 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         mask
     }
 
-    /// Cut again if membership, the mode, the Bluetooth pick, the pool, the list or the dealer
-    /// changed.
+    /// Cut again if the mode, the pool, the list or the dealer changed, or once [`REGROUP_MS`]
+    /// has passed since membership or the Bluetooth pick did.
     fn settle(&mut self, now_ms: u64) {
         let members = self.member_mask(now_ms);
         let pick = match self.mode {
             ScanMode::WifiBluetooth => pick_bluetooth(self.bluetooth, members),
             ScanMode::Wifi | ScanMode::Stopped => None,
         };
-        if !self.recut && members == self.members && pick == self.bluetooth {
-            return;
+        if !self.recut {
+            if members == self.members && pick == self.bluetooth && self.regroup_at.is_none() {
+                return;
+            }
+            // The pick moves only with membership, so it waits with it.
+            if now_ms < *self.regroup_at.get_or_insert(now_ms + REGROUP_MS) {
+                return;
+            }
         }
         self.recut = false;
+        self.regroup_at = None;
+        self.changed |= core::mem::take(&mut self.withdrawn);
         self.members = members;
         self.bluetooth = pick;
         self.cut();

@@ -1355,8 +1355,9 @@ changes, and its next heartbeat shows the share held.
 **The bridge's planner cuts the pool, and nothing else does.** It deals the pool across every
 heartbeating, sniffing node, sends each its share, and reports the plan to the host, which shows
 it. It re-cuts when that set changes, the Bluetooth scan moves (§ "Bluetooth"), or the pool, the
-planner or its sparse node count changes (§ "Channel pools"). The header shows `4 of 5`: four of
-the five nodes heard hold a share.
+planner or its sparse node count changes (§ "Channel pools"). A change to the set waits half a
+second for the rest of its group, so nodes that drop off or return together cost one re-cut. The
+header shows `4 of 5`: four of the five nodes heard hold a share.
 
 **`run` starts the scan, and a clean quit stops it.** A bridge found stopped starts on Wi-Fi. A
 `run` that is killed leaves the fleet scanning. One found scanning, left so by such a run or by

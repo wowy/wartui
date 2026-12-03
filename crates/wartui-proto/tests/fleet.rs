@@ -10,8 +10,8 @@ use wartui_proto::bus::{
     Vdd, Version,
 };
 use wartui_proto::fleet::{
-    BRIDGE_ID, Fleet, HEARTBEAT_TIMEOUT_MS, Report, ScanMode, SlotMsg, ToSlot, next_epoch,
-    pick_bluetooth,
+    BRIDGE_ID, Fleet, HEARTBEAT_TIMEOUT_MS, REGROUP_MS, Report, ScanMode, SlotMsg, ToSlot,
+    next_epoch, pick_bluetooth,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{
@@ -137,11 +137,30 @@ impl<D: Dealer + PartialEq> Rig<D> {
         all
     }
 
-    /// Rounds until the fleet sends nothing, returning everything sent.
+    /// One heartbeat from the node at `byte`, then its membership change's regroup, returning
+    /// everything sent.
+    fn join(&mut self, byte: u8) -> Vec<ToSlot> {
+        let mut sends = self.beat(byte);
+        sends.extend(self.regroup());
+        sends
+    }
+
+    /// Let a membership change's window run out, tick, and return what the core sends.
+    fn regroup(&mut self) -> Vec<ToSlot> {
+        self.now += REGROUP_MS;
+        self.fleet.on_tick(self.now);
+        self.drain()
+    }
+
+    /// Rounds, each followed by a regroup, until the fleet sends nothing, returning everything
+    /// sent.
     fn settle(&mut self) -> Vec<ToSlot> {
         let mut all = Vec::new();
         for _ in 0..5 {
-            let sends = self.round();
+            let mut sends = self.round();
+            let regrouped = self.regroup();
+            self.deliver(&regrouped);
+            sends.extend(regrouped);
             if sends.is_empty() {
                 return all;
             }
@@ -236,7 +255,7 @@ fn fleet_next_epoch_skips_counter_when_its_wire_epoch_is_held() {
 fn fleet_skips_held_epoch_when_dealing_first_assignment() {
     let mut rig = Rig::started(false);
     rig.plug_holding(0, 1, 1);
-    let sends = rig.beat(0);
+    let sends = rig.join(0);
     let sent = assigns(&sends);
     assert_eq!(sent.len(), 1);
     assert_ne!(sent[0].1.epoch, 1, "the node discards the epoch it holds");
@@ -261,10 +280,10 @@ fn fleet_partitions_whole_pool_when_nodes_join() {
 }
 
 #[test]
-fn fleet_sends_assign_at_once_when_member_joins() {
+fn fleet_sends_assign_when_member_joins() {
     let mut rig = Rig::started(false);
     rig.plug(2, 1);
-    let sends = rig.beat(2);
+    let sends = rig.join(2);
     assert_eq!(assigns(&sends).len(), 1);
     assert_eq!(sends[0].slot, slot(2));
     match sends[0].msg {
@@ -312,7 +331,7 @@ fn fleet_redeals_share_when_presence_shows_slot_absent() {
     rig.plug(4, 2);
     rig.settle();
     rig.unplug(4);
-    let sends = rig.drain();
+    let sends = rig.regroup();
     assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
     assert!(sends.iter().all(|send| send.slot == slot(0)), "nothing to the absent slot");
     assert_eq!(assigns(&sends).len(), 1);
@@ -330,7 +349,7 @@ fn fleet_keeps_slot_out_of_plan_when_present_without_heartbeat() {
     assert!(rig.report().shares.is_empty());
     // A heartbeat brings it back.
     rig.plug(0, 1);
-    assert_eq!(assigns(&rig.beat(0)).len(), 1);
+    assert_eq!(assigns(&rig.join(0)).len(), 1);
 }
 
 #[test]
@@ -346,7 +365,7 @@ fn fleet_drops_member_when_heartbeat_times_out() {
     assert_eq!(rig.report().shares.len(), 2, "inside the timeout");
     rig.now = heard + HEARTBEAT_TIMEOUT_MS;
     rig.fleet.on_tick(rig.now);
-    let sends = rig.drain();
+    let sends = rig.regroup();
     assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
     assert_eq!(assigns(&sends).iter().map(|(byte, _)| *byte).collect::<Vec<_>>(), [0]);
     // The silent node still answers the bus, so it is told to idle.
@@ -702,7 +721,7 @@ fn fleet_moves_bluetooth_pick_when_picked_node_leaves() {
     rig.settle();
     assert_eq!(rig.fleet.bluetooth(), Some(slot(6)));
     rig.unplug(6);
-    let sends = rig.drain();
+    let sends = rig.regroup();
     assert_eq!(rig.fleet.bluetooth(), Some(slot(1)), "the highest left");
     // Both ends of the move are re-cut: slot 1 to the scan, slot 0 to the whole pool.
     let sent = assigns(&sends);
@@ -718,7 +737,7 @@ fn fleet_returns_lone_node_to_wifi_when_other_node_leaves() {
     rig.plug(1, 2);
     rig.settle();
     rig.unplug(0);
-    let sends = rig.drain();
+    let sends = rig.regroup();
     assert_eq!(rig.fleet.bluetooth(), None);
     let sent = assigns(&sends);
     assert_eq!(sent.len(), 1);
@@ -774,7 +793,8 @@ fn fleet_withdraws_member_at_once_when_heartbeat_names_another_minor() {
     let newer = Version::new(NODE_VERSION.major, NODE_VERSION.minor + 1, 0);
     let node = rig.node(1);
     rig.fleet.on_heartbeat(slot(1), &beat_body(node.mac, newer, 9, node.epoch), rig.now);
-    let sends = rig.drain();
+    let mut sends = rig.drain();
+    sends.extend(rig.regroup());
     assert!(sends.iter().all(|send| send.slot == slot(0)), "nothing to the undrivable node");
     assert_eq!(rig.fleet.bluetooth(), None);
     assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
@@ -788,7 +808,7 @@ fn fleet_reassigns_slot_when_another_mac_heartbeats_from_it() {
     let epoch = rig.node(0).epoch;
     // Another node, holding by chance the epoch the slot's share carries.
     rig.plug_holding(0, 2, epoch);
-    let sends = rig.beat(0);
+    let sends = rig.join(0);
     let sent = assigns(&sends);
     assert_eq!(sent.len(), 1, "the newcomer is told its share");
     assert_ne!(sent[0].1.epoch, epoch);
@@ -800,7 +820,161 @@ fn fleet_counts_heartbeat_as_presence_when_slot_not_yet_reported() {
     let mut rig = Rig::started(false);
     rig.fleet.on_presence(0, rig.now);
     rig.plug(4, 1);
-    assert_eq!(assigns(&rig.beat(4)).len(), 1);
+    assert_eq!(assigns(&rig.join(4)).len(), 1);
+}
+
+// ---- regrouping ----
+
+/// Unplug every slot in `bytes`, `gap_ms` apart, as the driver does: drain and take the report
+/// after each. Returns what was sent and how many reports were taken.
+fn leave_apart(rig: &mut Rig, bytes: &[u8], gap_ms: u64) -> (Vec<ToSlot>, usize) {
+    let mut sent = Vec::new();
+    let mut reports = 0;
+    for &byte in bytes {
+        rig.now += gap_ms;
+        rig.unplug(byte);
+        sent.extend(rig.drain());
+        reports += usize::from(rig.fleet.take_report().is_some());
+    }
+    (sent, reports)
+}
+
+#[test]
+fn fleet_cuts_once_when_every_member_leaves_within_regroup() {
+    let mut rig = settled(14);
+    rig.fleet.take_report();
+    let bytes: Vec<u8> = (0..14).collect();
+    // The node supply drops: both buses empty within 280 ms.
+    let (mut sent, mut reports) = leave_apart(&mut rig, &bytes, 20);
+    sent.extend(rig.regroup());
+    reports += usize::from(rig.fleet.take_report().is_some());
+    assert!(sent.is_empty(), "no node is dealt a share it is about to drop");
+    assert_eq!(reports, 1);
+    assert!(rig.report().shares.is_empty());
+}
+
+#[test]
+fn fleet_sends_survivor_one_assign_when_rest_leave_within_regroup() {
+    let mut rig = settled(14);
+    rig.fleet.take_report();
+    let bytes: Vec<u8> = (1..14).collect();
+    let (mut sent, mut reports) = leave_apart(&mut rig, &bytes, 20);
+    assert!(sent.is_empty(), "nothing before the window closes");
+    sent.extend(rig.regroup());
+    reports += usize::from(rig.fleet.take_report().is_some());
+    let sent = assigns(&sent);
+    assert_eq!(sent.len(), 1, "one cut");
+    assert_eq!(sent[0].0, 0, "nothing to a leaving slot");
+    assert_eq!(sent[0].1.channels, ChannelPool::All.channels());
+    assert_eq!(reports, 1);
+    assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
+}
+
+#[test]
+fn fleet_waits_regroup_before_cutting_when_member_leaves() {
+    let mut rig = settled(3);
+    let before = shares(&rig.report());
+    let left = rig.now;
+    rig.unplug(2);
+    assert!(rig.drain().is_empty());
+    rig.now = left + REGROUP_MS - 1;
+    rig.fleet.on_tick(rig.now);
+    assert!(rig.drain().is_empty(), "inside the window");
+    assert_eq!(shares(&rig.report()), before[..2], "the rest keep their shares");
+    rig.now = left + REGROUP_MS;
+    rig.fleet.on_tick(rig.now);
+    let sent: Vec<u8> = assigns(&rig.drain()).iter().map(|(byte, _)| *byte).collect();
+    assert_eq!(sent, [0, 1]);
+    assert_partition(&rig.report());
+}
+
+#[test]
+fn fleet_cuts_once_when_nodes_return_within_regroup() {
+    let mut rig = Rig::started(false);
+    rig.fleet.take_report();
+    let first = rig.now;
+    let mut sent = Vec::new();
+    let mut reports = 0;
+    for byte in 0..7 {
+        rig.now = first + u64::from(byte) * 60;
+        rig.plug(byte, byte + 1);
+        sent.extend(rig.beat(byte));
+        reports += usize::from(rig.fleet.take_report().is_some());
+    }
+    assert!(sent.is_empty(), "nothing before the window closes");
+    assert_eq!(reports, 0);
+    rig.now = first + REGROUP_MS;
+    rig.fleet.on_tick(rig.now);
+    let sent: Vec<u8> = assigns(&rig.drain()).iter().map(|(byte, _)| *byte).collect();
+    assert_eq!(sent, (0..7).collect::<Vec<u8>>(), "one Assign each");
+    assert!(rig.fleet.take_report().is_some());
+    assert_partition(&rig.report());
+}
+
+#[test]
+fn fleet_reports_regroup_deadline_when_window_open() {
+    let mut rig = settled(3);
+    let left = rig.now;
+    rig.unplug(2);
+    assert_eq!(rig.fleet.next_deadline_ms(), Some(left + REGROUP_MS));
+    // A later change joins the window rather than stretching it.
+    rig.now += 100;
+    rig.unplug(1);
+    assert_eq!(rig.fleet.next_deadline_ms(), Some(left + REGROUP_MS));
+}
+
+/// A settled fleet of three whose slot 2 has just left, with the window open.
+fn regrouping() -> (Rig, u64) {
+    let mut rig = settled(3);
+    rig.unplug(2);
+    let window = rig.now + REGROUP_MS;
+    assert_eq!(rig.fleet.next_deadline_ms(), Some(window));
+    (rig, window)
+}
+
+/// The window is closed: the deadline is a heartbeat timeout, and its time cuts nothing more.
+fn assert_regroup_closed(rig: &mut Rig, window: u64) {
+    let deadline = rig.fleet.next_deadline_ms().expect("members");
+    assert!(deadline > window, "the deadline is a member's timeout");
+    rig.now = window;
+    rig.fleet.on_tick(rig.now);
+    assert!(rig.drain().is_empty());
+}
+
+#[test]
+fn fleet_stops_at_once_when_stopped_with_regroup_open() {
+    let (mut rig, window) = regrouping();
+    rig.fleet.stop(rig.now);
+    assert_eq!(stops(&rig.drain()), [0, 1]);
+    assert_regroup_closed(&mut rig, window);
+}
+
+#[test]
+fn fleet_starts_at_once_when_started_with_regroup_open() {
+    let mut rig = settled(3);
+    rig.fleet.stop(rig.now);
+    let stop = rig.drain();
+    rig.deliver(&stop);
+    // A node leaves while stopped, and a start follows inside its window.
+    rig.unplug(2);
+    let window = rig.now + REGROUP_MS;
+    assert_eq!(rig.fleet.next_deadline_ms(), Some(window));
+    rig.fleet.start(false, rig.now);
+    let sent: Vec<u8> = assigns(&rig.drain()).iter().map(|(byte, _)| *byte).collect();
+    assert_eq!(sent, [0, 1]);
+    assert_partition(&rig.report());
+    assert_regroup_closed(&mut rig, window);
+}
+
+#[test]
+fn fleet_recuts_at_once_when_pool_changes_with_regroup_open() {
+    let (mut rig, window) = regrouping();
+    rig.fleet.set_pool(ChannelPool::Us, rig.now);
+    let sent: Vec<u8> = assigns(&rig.drain()).iter().map(|(byte, _)| *byte).collect();
+    assert_eq!(sent, [0, 1]);
+    assert_partition(&rig.report());
+    assert_eq!(rig.report().pool, ChannelPool::Us);
+    assert_regroup_closed(&mut rig, window);
 }
 
 // ---- delivery ----
@@ -809,7 +983,7 @@ fn fleet_counts_heartbeat_as_presence_when_slot_not_yet_reported() {
 fn fleet_sends_one_assignment_when_node_beats_twice_unanswered() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    assert_eq!(rig.beat(0).len(), 1);
+    assert_eq!(rig.join(0).len(), 1);
     assert!(rig.beat(0).is_empty(), "one send in flight");
 }
 
@@ -817,7 +991,7 @@ fn fleet_sends_one_assignment_when_node_beats_twice_unanswered() {
 fn fleet_resends_same_epoch_when_undelivered() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let first = rig.beat(0);
+    let first = rig.join(0);
     rig.fleet.on_undelivered(first[0].id, rig.now);
     let again = rig.beat(0);
     assert_eq!(assigns(&again), assigns(&first));
@@ -828,7 +1002,7 @@ fn fleet_resends_same_epoch_when_undelivered() {
 fn fleet_queues_nothing_more_when_send_unanswered_long_after() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let first = rig.beat(0);
+    let first = rig.join(0);
     // A backed-up downlink still holds it: a minute of heartbeats and ticks adds no duplicate.
     for _ in 0..60 {
         rig.now += 1_000;
@@ -844,7 +1018,7 @@ fn fleet_queues_nothing_more_when_send_unanswered_long_after() {
 fn fleet_resends_when_delivered_epoch_not_adopted() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let first = rig.beat(0);
+    let first = rig.join(0);
     // Delivered, but the node never took it.
     rig.fleet.on_delivered(first[0].id, rig.now);
     assert_eq!(assigns(&rig.beat(0)), assigns(&first));
@@ -854,7 +1028,7 @@ fn fleet_resends_when_delivered_epoch_not_adopted() {
 fn fleet_ignores_outcome_when_id_is_not_in_flight() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let first = rig.beat(0);
+    let first = rig.join(0);
     rig.fleet.on_delivered(first[0].id ^ 1, rig.now);
     rig.fleet.on_undelivered(first[0].id.wrapping_add(7), rig.now);
     assert!(rig.beat(0).is_empty(), "the real send is still in flight");
@@ -906,7 +1080,7 @@ fn fleet_reissues_under_new_epoch_when_rebooted_node_rejoins() {
     let first = assigns(&rig.settle())[0].1;
     rig.unplug(0);
     rig.plug(0, 1);
-    let again = assigns(&rig.beat(0));
+    let again = assigns(&rig.join(0));
     assert_eq!(again.len(), 1);
     assert_ne!(again[0].1.epoch, first.epoch, "a departure ends the want");
     assert_eq!(again[0].1.channels, first.channels);
@@ -968,7 +1142,8 @@ fn fleet_idles_every_node_when_stopped() {
 fn fleet_sends_stop_when_stopped_with_assign_in_flight() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let assign = rig.beat(0);
+    let heard = rig.now;
+    let assign = rig.join(0);
     rig.fleet.stop(rig.now);
     let stop = rig.drain();
     assert_eq!(stops(&stop), [0], "delivery is in order, so the Stop lands last");
@@ -976,7 +1151,7 @@ fn fleet_sends_stop_when_stopped_with_assign_in_flight() {
     // The Assign's late answer is not the Stop's.
     rig.fleet.on_delivered(assign[0].id, rig.now);
     rig.fleet.on_undelivered(assign[0].id, rig.now);
-    assert_eq!(rig.fleet.next_deadline_ms(), Some(rig.now + HEARTBEAT_TIMEOUT_MS));
+    assert_eq!(rig.fleet.next_deadline_ms(), Some(heard + HEARTBEAT_TIMEOUT_MS));
     // The node took the Assign before the Stop: its heartbeat now shows the epoch, and the Stop
     // is still in flight, so nothing more goes.
     rig.deliver(&assign);
@@ -989,7 +1164,7 @@ fn fleet_sends_stop_when_stopped_with_assign_in_flight() {
 fn fleet_sends_stop_when_stopped_after_delivery_before_next_heartbeat() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    let assign = rig.beat(0);
+    let assign = rig.join(0);
     rig.deliver(&assign);
     // The last heartbeat still said epoch 0, but the node holds what was delivered. A stop that
     // waited for the next heartbeat would let a start right behind it skip the flush.
@@ -1041,7 +1216,7 @@ fn fleet_takes_report_once_when_state_changes() {
     assert!(rig.fleet.take_report().is_none());
 
     rig.plug(0, 1);
-    rig.beat(0);
+    rig.join(0);
     let report = rig.fleet.take_report().expect("a share");
     assert_eq!(report, rig.report());
     assert_eq!(report.shares.len(), 1);
@@ -1084,7 +1259,7 @@ fn fleet_reports_deadline_when_member_heartbeats() {
     assert_eq!(rig.fleet.next_deadline_ms(), None, "nothing pending");
     rig.plug(0, 1);
     let heard = rig.now;
-    let sends = rig.beat(0);
+    let sends = rig.join(0);
     // A send in flight waits on its answer, not on the clock.
     assert_eq!(rig.fleet.next_deadline_ms(), Some(heard + HEARTBEAT_TIMEOUT_MS));
     rig.deliver(&sends);
@@ -1093,6 +1268,7 @@ fn fleet_reports_deadline_when_member_heartbeats() {
     rig.beat(0);
     assert_eq!(rig.fleet.next_deadline_ms(), Some(rig.now + HEARTBEAT_TIMEOUT_MS));
     rig.unplug(0);
+    rig.regroup();
     assert_eq!(rig.fleet.next_deadline_ms(), None);
 }
 
@@ -1123,7 +1299,7 @@ fn fleet_lists_no_members_when_no_heartbeat_arrived() {
 fn fleet_lists_member_with_mac_when_slot_heartbeats() {
     let mut rig = Rig::started(false);
     rig.plug(3, 7);
-    rig.beat(3);
+    rig.join(3);
     assert_eq!(members(&rig), [(3, mac(7))]);
 }
 
@@ -1132,7 +1308,7 @@ fn fleet_lists_members_when_stopped() {
     // The host files them before it starts the scan.
     let mut rig = Rig::new();
     rig.plug(0, 1);
-    rig.beat(0);
+    rig.join(0);
     assert_eq!(rig.fleet.mode(), ScanMode::Stopped);
     assert_eq!(members(&rig), [(0, mac(1))]);
 }
@@ -1142,7 +1318,7 @@ fn fleet_lists_members_in_slot_order_when_nodes_join_out_of_order() {
     let mut rig = Rig::started(false);
     for (byte, n) in [(9, 1), (2, 2), (13, 3), (0, 4)] {
         rig.plug(byte, n);
-        rig.beat(byte);
+        rig.join(byte);
     }
     assert_eq!(members(&rig), [(0, mac(4)), (2, mac(2)), (9, mac(1)), (13, mac(3))]);
 }
@@ -1152,7 +1328,7 @@ fn fleet_lists_every_slot_when_fourteen_nodes_heartbeat() {
     let mut rig = Rig::started(false);
     for byte in 0..14 {
         rig.plug(byte, byte);
-        rig.beat(byte);
+        rig.join(byte);
     }
     assert_eq!(rig.fleet.members().len(), 14);
 }
@@ -1171,12 +1347,14 @@ fn fleet_unlists_member_when_presence_shows_slot_absent() {
 fn fleet_unlists_member_when_heartbeat_times_out() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    rig.beat(0);
-    rig.now += HEARTBEAT_TIMEOUT_MS - 1;
+    let heard = rig.now;
+    rig.join(0);
+    rig.now = heard + HEARTBEAT_TIMEOUT_MS - 1;
     rig.fleet.on_tick(rig.now);
     assert_eq!(members(&rig), [(0, mac(1))], "inside the timeout");
-    rig.now += 1;
+    rig.now = heard + HEARTBEAT_TIMEOUT_MS;
     rig.fleet.on_tick(rig.now);
+    rig.regroup();
     assert!(members(&rig).is_empty());
 }
 
@@ -1184,7 +1362,7 @@ fn fleet_unlists_member_when_heartbeat_times_out() {
 fn fleet_unlists_member_when_heartbeat_names_another_minor() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
-    rig.beat(0);
+    rig.join(0);
     let newer = Version::new(NODE_VERSION.major, NODE_VERSION.minor + 1, 0);
     rig.fleet.on_heartbeat(slot(0), &beat_body(mac(1), newer, 9, 0), rig.now);
     assert!(members(&rig).is_empty());
@@ -1205,7 +1383,7 @@ fn fleet_reports_member_when_slot_heartbeats() {
     let mut rig = Rig::started(false);
     rig.plug(3, 1);
     assert!(!rig.fleet.is_member(slot(3)));
-    rig.beat(3);
+    rig.join(3);
     assert!(rig.fleet.is_member(slot(3)));
 }
 
@@ -1214,11 +1392,13 @@ fn fleet_reports_no_member_when_slot_is_silent() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
     rig.plug(4, 2);
-    rig.beat(0);
+    let heard = rig.now;
+    rig.join(0);
     // Slot 4 holds a node that has not heartbeated, and slot 5 holds none.
     assert!(!rig.fleet.is_member(slot(4)));
     assert!(!rig.fleet.is_member(slot(5)));
-    rig.now += HEARTBEAT_TIMEOUT_MS;
+    rig.now = heard + HEARTBEAT_TIMEOUT_MS;
     rig.fleet.on_tick(rig.now);
+    rig.regroup();
     assert!(!rig.fleet.is_member(slot(0)));
 }
