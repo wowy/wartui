@@ -1,7 +1,8 @@
 # 32-bit MIPS builds go through Zig (`cargo zigbuild`), whose static-pie output is broken there. A
 # stripped static-pie link fails on undefined symbols in Zig's own libc. An unstripped one links,
 # but a function pointer the startup code should relocate is left pointing at the image base, so
-# the first thread start dies with SIGILL. Link a plain static executable instead. A RUSTFLAGS in
+# the first thread start dies with SIGILL. Zig 0.16 and 0.17.1 both do this
+# (`docs/mips-build-findings.md`). Link a plain static executable instead. A RUSTFLAGS in
 # the environment replaces this rather than adding to it.
 [target.'cfg(target_arch = "mips")']
 rustflags = ["-C", "relocation-model=static"]

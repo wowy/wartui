@@ -2132,10 +2132,14 @@ The workspace adapts to the target on its own:
 | ------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | libdbus                   | `wartui-desktop` turns on `libdbus-sys`'s `vendored`        | The target has no libdbus to link, so it builds from source                                                                   |
 | 64-bit atomics            | `wartui-bridge` and `wartui-core` use `portable-atomic`     | 32-bit MIPS has no `AtomicU64` in std; portable-atomic's is lock-based there                                                  |
-| A plain static executable | `.cargo/config.toml` sets `-C relocation-model=static`      | Zig 0.16's static-pie fails to link on MIPS when stripped, and unstripped dies with SIGILL at the first thread start          |
+| A plain static executable | `.cargo/config.toml` sets `-C relocation-model=static`      | Zig's static-pie fails to link on MIPS when stripped, and unstripped dies with SIGILL at the first thread start               |
 
 A `RUSTFLAGS` in the environment replaces the config's flags rather than adding to them. Include
 `-C relocation-model=static` in it.
+
+Zig 0.16 and 0.17.1 both have the static-pie fault.
+[`docs/mips-build-findings.md`](../../docs/mips-build-findings.md) has the builds tried on a 24KEc
+and what each did, wartui's own included.
 
 ## Android, in Termux
 
