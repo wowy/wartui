@@ -43,6 +43,11 @@ kotlin {
     }
 }
 
+// The packaging scripts write `generated/`, so clean removes it with `build/`.
+tasks.named<Delete>("clean") {
+    delete(layout.projectDirectory.dir("generated"))
+}
+
 dependencies {
     // An app calls the binding through both, so they come with it.
     api(libs.jna) { artifact { type = "aar" } }

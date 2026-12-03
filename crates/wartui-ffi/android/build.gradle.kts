@@ -14,3 +14,8 @@ plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.junit) apply false
 }
+
+// With no plugin applied here, the root project has no clean task of its own.
+tasks.register<Delete>("clean") {
+    delete(layout.buildDirectory)
+}
