@@ -155,7 +155,8 @@ binaries and creates the release.
 A final release's notes are generated from the PRs merged since the previous final release,
 grouped by the area labels `.github/workflows/labeler.yml` applies from `.github/labeler.yml`, in
 the order `.github/release.yml` sets. The release job generates them when it runs, so fix a PR's
-labels before pushing the tag. The release PR itself carries `skip-changelog`.
+labels before pushing the tag. The labeler skips fork and Dependabot PRs, so label a fork PR's area
+by hand before the tag. The release PR itself carries `skip-changelog`.
 
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
 workflow's `verify` job fails a release when anything the node image builds from
