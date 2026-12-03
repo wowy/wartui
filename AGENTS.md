@@ -139,7 +139,8 @@ A pushed `v*` tag runs `.github/workflows/release.yml`, which builds the firmwar
 binaries and creates the release.
 
 1. The release PR bumps `[workspace.package] version` in the root `Cargo.toml`, and `cargo check`
-   updates `Cargo.lock` to match.
+   updates `Cargo.lock` to match. `wartui-proto` keeps a version of its own, not the workspace's:
+   the firmware lockfiles pin it, and a bump would break their `--locked` release builds.
 2. Push `vX.Y.Z-rc.N` for a dry run, which publishes a pre-release: a draft's assets are not served
    at the URL a release binary fetches from. On the bench, check that the rc binary's
    `flash-fleet`, `ota` and `flash-bridge` fetch the rc's own assets. The rc stays as a
