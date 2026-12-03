@@ -1,16 +1,19 @@
 # 32-bit MIPS builds with Zig 0.17.1 — bench on a 24KEc
 
-Measured on 2026-12-02 on a MIPS 24KEc V5.5 (`/proc/cpuinfo`) running musl Linux. Every build was
-linked on macOS with rustc 1.102.0-nightly (`75a3786af 2026-11-30`), cargo-zigbuild 0.24.1 and
-Zig 0.17.1, using the command in
+Measured on 2026-12-02 on a WiFi Pineapple Pager, a MIPS 24KEc V5.5 (`/proc/cpuinfo`) running
+musl Linux. Every build was linked on macOS with rustc 1.102.0-nightly (`75a3786af 2026-11-30`),
+cargo-zigbuild 0.24.1 and Zig 0.17.1, using the command in
 [the manual's § "Building for 32-bit MIPS"](../crates/wartui/README.md#building-for-32-bit-mips).
 
 ## The static-pie fault
 
-The reproducer is a minimal Rust binary, not wartui. It prints a few lines, then starts one thread
-and joins it. This is the order in which the fault showed on Zig 0.16. Each build changes one thing
-from the documented command: the relocation model (`RUSTFLAGS="-C relocation-model=pic"` gives
-static-pie) or the strip (`--config profile.release.strip=false`).
+The reproducer is
+[`mips-smoke`](https://github.com/wowy/pagerctl-rs/blob/f6bae55fc1ca4f1f1b782145544d5c46828e11ea/crates/mips-smoke/src/main.rs)
+from [pagerctl-rs](https://github.com/wowy/pagerctl-rs), the Pager's graphics and input library in
+Rust. It is a minimal binary, not wartui. It prints a few lines, then starts one thread and joins
+it. This is the order in which the fault showed on Zig 0.16. Each build changes one thing from the
+documented command: the relocation model (`RUSTFLAGS="-C relocation-model=pic"` gives static-pie)
+or the strip (`--config profile.release.strip=false`).
 
 | Relocation model | Strip | Link | On the 24KEc |
 | --- | --- | --- | --- |
