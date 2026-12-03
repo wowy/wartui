@@ -11,21 +11,32 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}${{
+    (github.event_name == 'pull_request' && (github.event.pull_request.state != 'open' ||
+    (github.event.action == 'labeled' && github.event.label.name != 'bindings')))
+    && format('-skip-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
-# On a pull request these jobs run only when it carries the `bindings` label
-# (`gh pr edit --add-label bindings`), and adding the label starts a run. They always run on `main`
-# and when dispatched (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether
-# the label is present, so a PR without it skips on every run and a PR with it runs on every push.
+# On a pull request these jobs run only when it is open and carries the `bindings` label
+# (`gh pr edit --add-label bindings`). They always run on `main` and when dispatched
+# (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether the label is present,
+# so a PR without it skips on every run and a PR with it runs on every push. Adding `bindings`
+# starts a run; adding any other label does not, so labeling a PR for its area never rebuilds it.
+# A closed PR never runs, so relabeling a merged PR does not rebuild it either. Either run takes a
+# concurrency group of its own, because a run that skips must not cancel the run doing the work.
 # Removing the label opts the PR out, and later runs skip.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.state == 'open' &&
+        contains(github.event.pull_request.labels.*.name, 'bindings') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
 
@@ -49,7 +60,11 @@ jobs:
   # a fresh runner take about a quarter of an hour of macOS runner time.
   package-ios:
     name: Swift package and its test in an iOS simulator
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.state == 'open' &&
+        contains(github.event.pull_request.labels.*.name, 'bindings') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     runs-on: xcode-27
 
     steps:
@@ -137,7 +152,11 @@ jobs:
 
   package-android:
     name: Android AAR and terminal app, and their tests on an API 31 emulator
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.state == 'open' &&
+        contains(github.event.pull_request.labels.*.name, 'bindings') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     runs-on: ubuntu-latest
 
     steps:
@@ -224,7 +243,11 @@ jobs:
 
   bindings:
     name: Phone bindings
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'bindings')
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.state == 'open' &&
+        contains(github.event.pull_request.labels.*.name, 'bindings') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
