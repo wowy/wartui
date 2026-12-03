@@ -295,6 +295,13 @@ where
     Cli::from_arg_matches(&matches)
 }
 
+/// The filter a log file gets when `RUST_LOG` is unset.
+///
+/// Android refuses nusb's usbfs mmap, so nusb copies each transfer's buffer instead and warns for
+/// every buffer it allocates. No frame is lost, so that module logs at `error`; the rest of nusb
+/// keeps `info`, since its timeouts are worth reading.
+const DEFAULT_LOG_FILTER: &str = "info,nusb::platform::linux_usbfs::device=error";
+
 /// Send `tracing` output to `path`, if one was given.
 ///
 /// Non-blocking, because the engine is on the other end of some of these
@@ -311,7 +318,7 @@ fn logging(
         .with_context(|| format!("opening the log file {}", path.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(file);
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         // A log file is read with `tail`, and escape codes in one are noise.
@@ -899,8 +906,9 @@ mod tests {
     use wartui_bridge::{DisconnectCause, LinkEvent};
 
     use super::{
-        BridgeInfo, BridgeSpec, Command, Link, Listing, bluetooth_silence_text, connect_wait,
-        describe, last_reset_line, link_for, no_boards_notice, parse, silence_notice, spec,
+        BridgeInfo, BridgeSpec, Command, DEFAULT_LOG_FILTER, Link, Listing, bluetooth_silence_text,
+        connect_wait, describe, last_reset_line, link_for, no_boards_notice, parse, silence_notice,
+        spec,
     };
     use wartui_proto::link::LoopPhase;
     use wartui_proto::reset::ResetCause;
@@ -908,6 +916,11 @@ mod tests {
     /// A P4 bridge's CH343 as the OS lists it.
     fn p4_bridge(device: &str) -> PortCandidate {
         candidate(device, Some(CH343_VID), Some(CH343_PID), Some("AAAAAAAAAA"))
+    }
+
+    #[test]
+    fn logging_parses_default_filter_when_rust_log_unset() {
+        assert!(tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_FILTER).is_ok());
     }
 
     #[test]
