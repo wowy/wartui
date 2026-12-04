@@ -126,8 +126,6 @@ pub async fn run(args: Args) -> Result<()> {
         scan,
         ble,
         present,
-        // The plan below names each share's slot.
-        members: _,
         sd,
         bluetooth,
         health,

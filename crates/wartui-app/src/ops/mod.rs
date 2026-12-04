@@ -27,10 +27,9 @@ use std::time::Duration;
 
 use tokio::time::error::Elapsed;
 use wartui_bridge::{BridgeCore, LinkEvent, LinkHandle, SendError};
-use wartui_proto::bus::{MAX_SLOTS, Slot};
+use wartui_proto::bus::Slot;
 use wartui_proto::fan::{FanDuty, FanStats, TACH_WINDOW_MS};
-use wartui_proto::fleet::{Member, Report, ScanMode};
-use wartui_proto::heapless;
+use wartui_proto::fleet::{Report, ScanMode};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, HostToBridge, PowerOutcome, QueueStats,
     RadioLinkStats, SdFormatOutcome, SdStatus, SupplyStats,
@@ -147,7 +146,6 @@ pub struct Status {
     pub scan: ScanMode,
     pub ble: Option<Slot>,
     pub present: u32,
-    pub members: heapless::Vec<Member, MAX_SLOTS>,
     pub sd: Option<SdStatus>,
     pub bluetooth: BluetoothStatus,
     pub health: BridgeHealth,
@@ -173,7 +171,6 @@ impl Status {
                 scan,
                 ble,
                 present,
-                members,
                 sd,
                 bluetooth,
                 health,
@@ -192,7 +189,6 @@ impl Status {
                 scan,
                 ble,
                 present,
-                members,
                 sd,
                 bluetooth,
                 health,

@@ -1,10 +1,9 @@
 //! The largest `Status` a bridge sends, shared by the test binaries that check what fits.
 
-use heapless::Vec;
 use wartui_proto::ChannelPool;
 use wartui_proto::bus::{DieTemp, Slot, Vdd};
 use wartui_proto::fan::{FanDuty, FanStats};
-use wartui_proto::fleet::{Member, ScanMode};
+use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, HostOwner, PairWindow, QueueId,
     QueueStat, QueueStats, RadioLinkStats, SdLog, SdLogState, SdState, SdStatus, SupplyStats,
@@ -13,17 +12,7 @@ use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::sd::SdSpeed;
 
-/// A member in every slot, each with a locally administered MAC.
-pub fn full_members() -> Vec<Member, 14> {
-    (0..14)
-        .map(|byte| Member {
-            slot: Slot::from_u8(byte).expect("a slot"),
-            mac: [0x02, 0xFF, 0xFF, 0xFF, 0xFF, byte],
-        })
-        .collect()
-}
-
-/// A `Status` with every varint at its longest, every queue reported and a member in every slot.
+/// A `Status` with every varint at its longest and every queue reported.
 pub fn largest_status() -> BridgeToHost {
     let mut queues = QueueStats::new();
     for queue in QueueId::ALL.into_iter().cycle().take(8) {
@@ -63,7 +52,6 @@ pub fn largest_status() -> BridgeToHost {
         scan: ScanMode::WifiBluetooth,
         ble: Slot::from_u8(13),
         present: u32::MAX,
-        members: full_members(),
         sd: Some(SdStatus {
             state: SdState::Failed,
             card_mb: u32::MAX,

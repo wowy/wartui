@@ -47,7 +47,7 @@
 
 use core::fmt::Write;
 
-use crate::bus::{DieTemp, MAX_SLOTS, NodeBoard};
+use crate::bus::{DieTemp, NodeBoard};
 use crate::fan::FanStats;
 use crate::link::{
     BRIDGE_VERSION, BridgeHealth, BridgeToHost, LogStr, LoopPhase, QueueStat, QueueStats,
@@ -146,8 +146,6 @@ pub struct P4Counters {
     pub ble: Option<crate::bus::Slot>,
     /// The slots that hold a node, bit n for [`crate::bus::Slot`] byte n.
     pub present: u32,
-    /// The fleet planner's members ([`crate::fleet::Fleet::members`]).
-    pub members: heapless::Vec<crate::fleet::Member, MAX_SLOTS>,
     /// The microSD card, or `None` when the P4 does not drive one.
     pub sd: Option<crate::link::SdStatus>,
     /// The Bluetooth host link as the P4 sees it. [`Pair::status`] replaces its `counters`, and
@@ -557,7 +555,6 @@ impl Pair {
             scan,
             ble,
             present,
-            members,
             sd,
             mut bluetooth,
             p4_die_temp,
@@ -611,7 +608,6 @@ impl Pair {
             scan,
             ble,
             present,
-            members,
             sd,
             bluetooth,
             health: BridgeHealth { p4_die_temp, radio: self.health },

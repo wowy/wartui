@@ -4,7 +4,7 @@ use heapless::Vec;
 use wartui_proto::ChannelPool;
 use wartui_proto::bus::{DieTemp, NodeBoard, Slot, Vdd};
 use wartui_proto::fan::{FanDuty, FanStats};
-use wartui_proto::fleet::{Member, ScanMode};
+use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, Central, HostOwner, LoopPhase,
     QueueId, QueueStat, RADIO_UPDATING, RadioLinkStats, Ready, SdLog, SdLogState, SdState,
@@ -175,17 +175,10 @@ fn pair_status_sums_host_and_radio_drops() {
         scan: ScanMode::WifiBluetooth,
         ble: Slot::new(0, 1),
         present: 0b101,
-        members: [
-            Member { slot: Slot::new(0, 0).expect("A1"), mac: [0x02, 0, 0, 0, 0, 1] },
-            Member { slot: Slot::new(0, 2).expect("A3"), mac: [0x02, 0, 0, 0, 0, 3] },
-        ]
-        .into_iter()
-        .collect(),
         sd: Some(SdStatus::card(SdState::Ready, 60_350, Some(60_340))),
         bluetooth: usb_bluetooth(),
         p4_die_temp: DieTemp::from_c(45),
     };
-    let sent = p4.members.clone();
     match pair.status(3_000, p4) {
         BridgeToHost::Status {
             rx_count,
@@ -202,7 +195,6 @@ fn pair_status_sums_host_and_radio_drops() {
             scan,
             ble,
             present,
-            members,
             sd,
             bluetooth,
             health,
@@ -222,7 +214,6 @@ fn pair_status_sums_host_and_radio_drops() {
             // The counters are the C6's.
             assert_eq!((bluetooth.counters.pairings, bluetooth.counters.resynced_bytes), (2, 300));
             assert_eq!(present, 0b101, "passed through");
-            assert_eq!(members, sent, "passed through");
             assert_eq!(host_uart_errors, 9);
             assert_eq!(fan.and_then(|fan| fan.rpm), Some(1830), "passed through");
             assert_eq!(supply, None, "passed through");
@@ -574,7 +565,6 @@ fn p4_zero() -> P4Counters {
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         p4_die_temp: DieTemp::NONE,

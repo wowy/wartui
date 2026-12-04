@@ -615,7 +615,6 @@ impl Shared {
             scan: fleet.mode(),
             ble: fleet.bluetooth(),
             present: self.nodes.present(),
-            members: fleet.members(),
             sd: sd::status(self),
             bluetooth: self.bluetooth(now),
             p4_die_temp: self.tsens.read(),

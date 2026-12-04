@@ -1348,101 +1348,76 @@ fn fleet_starts_stopped_when_new() {
     assert!(FLEET.report().shares.is_empty());
 }
 
-// ---- members ----
-
-/// The members `rig` lists now, as `(slot byte, mac)`.
-fn members(rig: &Rig) -> Vec<(u8, Mac)> {
-    rig.fleet.members().iter().map(|member| (member.slot.as_u8(), member.mac)).collect()
-}
+// ---- member count ----
 
 #[test]
-fn fleet_lists_no_members_when_no_heartbeat_arrived() {
+fn fleet_counts_no_members_when_no_heartbeat_arrived() {
     let mut rig = Rig::started(false);
     rig.fleet.on_presence(0b11, rig.now);
-    assert!(members(&rig).is_empty());
+    assert_eq!(rig.fleet.member_count(), 0);
 }
 
 #[test]
-fn fleet_lists_member_with_mac_when_slot_heartbeats() {
+fn fleet_counts_member_when_slot_heartbeats() {
     let mut rig = Rig::started(false);
     rig.plug(3, 7);
     rig.join(3);
-    assert_eq!(members(&rig), [(3, mac(7))]);
+    assert_eq!(rig.fleet.member_count(), 1);
 }
 
 #[test]
-fn fleet_lists_members_when_stopped() {
-    // The host files them before it starts the scan.
+fn fleet_counts_members_when_stopped() {
+    // A phone reads the count before it starts the scan.
     let mut rig = Rig::new();
     rig.plug(0, 1);
     rig.join(0);
     assert_eq!(rig.fleet.mode(), ScanMode::Stopped);
-    assert_eq!(members(&rig), [(0, mac(1))]);
+    assert_eq!(rig.fleet.member_count(), 1);
 }
 
 #[test]
-fn fleet_lists_members_in_slot_order_when_nodes_join_out_of_order() {
-    let mut rig = Rig::started(false);
-    for (byte, n) in [(9, 1), (2, 2), (13, 3), (0, 4)] {
-        rig.plug(byte, n);
-        rig.join(byte);
-    }
-    assert_eq!(members(&rig), [(0, mac(4)), (2, mac(2)), (9, mac(1)), (13, mac(3))]);
-}
-
-#[test]
-fn fleet_lists_every_slot_when_fourteen_nodes_heartbeat() {
+fn fleet_counts_every_slot_when_fourteen_nodes_heartbeat() {
     let mut rig = Rig::started(false);
     for byte in 0..14 {
         rig.plug(byte, byte);
         rig.join(byte);
     }
-    assert_eq!(rig.fleet.members().len(), 14);
+    assert_eq!(rig.fleet.member_count(), 14);
 }
 
 #[test]
-fn fleet_unlists_member_when_presence_shows_slot_absent() {
+fn fleet_stops_counting_member_when_presence_shows_slot_absent() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
     rig.plug(1, 2);
     rig.settle();
     rig.unplug(1);
-    assert_eq!(members(&rig), [(0, mac(1))]);
+    assert_eq!(rig.fleet.member_count(), 1);
 }
 
 #[test]
-fn fleet_unlists_member_when_heartbeat_times_out() {
+fn fleet_stops_counting_member_when_heartbeat_times_out() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
     let heard = rig.now;
     rig.join(0);
     rig.now = heard + HEARTBEAT_TIMEOUT_MS - 1;
     rig.fleet.on_tick(rig.now);
-    assert_eq!(members(&rig), [(0, mac(1))], "inside the timeout");
+    assert_eq!(rig.fleet.member_count(), 1, "inside the timeout");
     rig.now = heard + HEARTBEAT_TIMEOUT_MS;
     rig.fleet.on_tick(rig.now);
     rig.regroup();
-    assert!(members(&rig).is_empty());
+    assert_eq!(rig.fleet.member_count(), 0);
 }
 
 #[test]
-fn fleet_unlists_member_when_heartbeat_names_another_minor() {
+fn fleet_stops_counting_member_when_heartbeat_names_another_minor() {
     let mut rig = Rig::started(false);
     rig.plug(0, 1);
     rig.join(0);
     let newer = Version::new(NODE_VERSION.major, NODE_VERSION.minor + 1, 0);
     rig.fleet.on_heartbeat(slot(0), &beat_body(mac(1), newer, 9, 0), rig.now);
-    assert!(members(&rig).is_empty());
-}
-
-#[test]
-fn fleet_lists_new_mac_when_another_node_heartbeats_from_slot() {
-    let mut rig = Rig::started(false);
-    rig.plug(0, 1);
-    rig.settle();
-    rig.plug(0, 2);
-    rig.beat(0);
-    assert_eq!(members(&rig), [(0, mac(2))]);
+    assert_eq!(rig.fleet.member_count(), 0);
 }
 
 #[test]

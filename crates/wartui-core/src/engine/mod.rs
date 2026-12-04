@@ -526,7 +526,6 @@ impl FleetEngine {
                 scan,
                 ble,
                 present,
-                members: _,
                 sd,
                 bluetooth,
                 health,

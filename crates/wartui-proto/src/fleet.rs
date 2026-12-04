@@ -20,8 +20,8 @@
 //!   [`Fleet::on_heartbeat`] sets the slot's bit and only [`Fleet::on_presence`] clears it. A
 //!   heartbeat from another MAC than the slot's last starts the entry afresh, and an absent slot's
 //!   entry is cleared. A body that does not decode is read for its MAC alone, so a node that moved
-//!   to another layout leaves the members at once rather than after the timeout. Every `Status`
-//!   lists the members and their MACs ([`Fleet::members`]).
+//!   to another layout leaves the members at once rather than after the timeout. The phone
+//!   session's node count reads [`Fleet::member_count`].
 //! - **The plan** is [`plan_with`] over the members in ascending slot order, through the fleet's
 //!   [`Dealer`]: a member's index is the number of members below it. It is cut again only when
 //!   membership, the mode, the Bluetooth pick, the pool, a phone's list or the dealer changes, so
@@ -33,10 +33,11 @@
 //!   steady trickle still cuts every [`REGROUP_MS`]. A pick that moves only because membership did
 //!   waits with it. Every other input cuts at once, closing the window: a start or stop is never
 //!   delayed. While it waits, the remaining members keep their shares, a departed slot's entry is
-//!   already cleared, so nothing goes to it, and [`Fleet::members`] leaves it out. A scanning
-//!   fleet sends nothing in the window to a slot with no want, even one whose heartbeat reports an
-//!   epoch: the cut that closes the window sends its share, or its Stop. A Stop sooner would idle
-//!   a node that returns within the window until that cut. A stopped fleet sends that Stop at once.
+//!   already cleared, so nothing goes to it, and [`Fleet::member_count`] does not count it. A
+//!   scanning fleet sends nothing in the window to a slot with no want, even one whose heartbeat
+//!   reports an epoch: the cut that closes the window sends its share, or its Stop. A Stop sooner
+//!   would idle a node that returns within the window until that cut. A stopped fleet sends that
+//!   Stop at once.
 //! - **A phone's channel list** ([`Fleet::set_channels`]) is the third input, beside the pool and
 //!   the mode, and outranks the pool: with a list the cut deals the list's tunable channels and
 //!   the pool is not consulted; with none, or one naming no tunable channel, it deals the pool.
@@ -113,15 +114,6 @@ pub struct Share {
     pub ble: bool,
     /// Its channels.
     pub channels: ChannelSet,
-}
-
-/// A member and the MAC its heartbeat named, as a `Status` lists it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Member {
-    /// Where the member sits.
-    pub slot: Slot,
-    /// The MAC its last heartbeat named.
-    pub mac: Mac,
 }
 
 /// What the fleet is doing, for the host to mirror.
@@ -523,26 +515,19 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         Report { mode: self.mode, pool: self.pool, shares, unreachable: self.unreachable }
     }
 
-    /// The members the plan was last cut for, in ascending slot order, less any that left or
-    /// stopped speaking this build's version since.
+    /// How many members the plan was last cut for, less any that left or stopped speaking this
+    /// build's version since.
     ///
-    /// A member whose heartbeat stops decoding leaves this list at once, while its share stays in
+    /// A member whose heartbeat stops decoding stops counting at once, while its share stays in
     /// [`Fleet::report`] until the cut [`REGROUP_MS`] later.
     #[must_use]
-    pub fn members(&self) -> heapless::Vec<Member, MAX_SLOTS> {
-        let mut members = heapless::Vec::new();
-        for index in slots_of(self.members) {
-            let entry = &self.entries[index];
-            #[allow(clippy::cast_possible_truncation)]
-            if let Some(mac) = entry.mac
-                && entry.drivable
-                && let Some(slot) = Slot::from_u8(index as u8)
-            {
-                // One per slot, and there are `MAX_SLOTS`.
-                let _ = members.push(Member { slot, mac });
-            }
-        }
-        members
+    pub fn member_count(&self) -> usize {
+        slots_of(self.members)
+            .filter(|&index| {
+                let entry = &self.entries[index];
+                entry.mac.is_some() && entry.drivable
+            })
+            .count()
     }
 
     /// Whether the plan was last cut with `slot` among its members.
