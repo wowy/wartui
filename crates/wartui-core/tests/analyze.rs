@@ -999,6 +999,23 @@ fn analyze_skips_heartbeat_when_slot_is_not_text() {
     assert!(boards.is_empty(), "{boards:?}");
 }
 
+#[test]
+fn analyze_skips_node_row_when_mac_is_not_an_address() {
+    // One bad row must not cost the report its labels: the carrier and every other slot's
+    // board still read.
+    let (dir, conn) = capture(vec![
+        bridge_on(NodeBoard::Carrier14),
+        seen(NODE, board_in(NODE), 0),
+        seen(OTHER, board_in(OTHER), 0),
+    ]);
+    let rw = Connection::open(dir.path().join("wartui.db")).expect("opening to write");
+    rw.execute("UPDATE node SET mac = x'FF' WHERE slot = ?1", [NODE.to_string()])
+        .expect("writing a mac of the wrong length");
+    let boards = slot_boards(&conn).expect("a bad mac does not fail the boards");
+    let expected = BTreeMap::from([(OTHER, board_in(OTHER))]);
+    assert_eq!(boards, (NodeBoard::Carrier14, expected));
+}
+
 /// A node's capture holding one heartbeat per reading, then whether it reports a supply drop.
 fn supply_drop_over(readings: &[Option<u16>]) -> bool {
     let records = readings.iter().zip(1..).map(|(&vdd_mv, n)| reading(NODE, n, vdd_mv)).collect();

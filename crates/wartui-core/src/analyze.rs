@@ -355,7 +355,7 @@ pub fn losses(conn: &Connection) -> rusqlite::Result<LossSummary> {
 }
 
 /// What carried the capture's nodes, and the board each slot held last: its `node` row with the
-/// highest `rowid`. A slot this build cannot read is left out.
+/// highest `rowid`. A row whose slot or address this build cannot read is left out.
 pub fn slot_boards(conn: &Connection) -> rusqlite::Result<(NodeBoard, BTreeMap<Slot, Mac>)> {
     let board = node_board(conn)?;
     // SQLite takes a bare column beside `MAX` from the row holding the maximum: the latest board.
@@ -363,8 +363,8 @@ pub fn slot_boards(conn: &Connection) -> rusqlite::Result<(NodeBoard, BTreeMap<S
     let mut rows = stmt.query([])?;
     let mut boards = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        if let Some(slot) = read_slot(row.get_ref(0)?) {
-            boards.insert(slot, row.get(1)?);
+        if let (Some(slot), Some(mac)) = (read_slot(row.get_ref(0)?), read_mac(row.get_ref(1)?)) {
+            boards.insert(slot, mac);
         }
     }
     Ok((board, boards))
@@ -373,6 +373,11 @@ pub fn slot_boards(conn: &Connection) -> rusqlite::Result<(NodeBoard, BTreeMap<S
 /// The slot a `slot` column names, or `None` for a name this build cannot read.
 fn read_slot(column: rusqlite::types::ValueRef<'_>) -> Option<Slot> {
     column.as_str().ok().and_then(Slot::parse)
+}
+
+/// The address a `mac` column holds, or `None` for anything but a six-byte blob.
+fn read_mac(column: rusqlite::types::ValueRef<'_>) -> Option<Mac> {
+    <Mac as rusqlite::types::FromSql>::column_result(column).ok()
 }
 
 /// What carried the capture's nodes: no carrier for a capture whose bridge never announced itself
