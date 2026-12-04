@@ -49,6 +49,9 @@ updates:
       - "/firmware/p4-radio"
       - "/firmware/p4-bridge"
       - "/firmware/common"
+      - "/firmware/c6-loader"
+      # Builds p4-radio's images for both bundlers. It names none of the held crates.
+      - "/firmware/radio-image"
     schedule:
       interval: "daily"
     # Minor and major only, which for a 0.x crate is the whole of what is
