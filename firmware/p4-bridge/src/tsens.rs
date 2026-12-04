@@ -1,6 +1,6 @@
 //! The P4's die temperature, from its on-die temperature sensor, for `Status`.
 //!
-//! esp-hal 1.2.2 has no temperature-sensor driver for the P4: its `tsens` covers the C3 and C6,
+//! esp-hal 1.2.3 has no temperature-sensor driver for the P4: its `tsens` covers the C3 and C6,
 //! it names no `LP_TSENS` singleton, and its PAC is private to it. So this follows ESP-IDF
 //! 5.5.4's driver by hand: `hal/esp32p4/include/hal/temperature_sensor_ll.h`,
 //! `hal/esp32p4/include/hal/regi2c_ctrl_ll.h` (`regi2c_ctrl_ll_i2c_sar_periph_enable`),

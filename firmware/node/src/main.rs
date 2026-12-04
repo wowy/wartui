@@ -120,7 +120,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 
 // There is no watchdog here, having built one and measured that it cannot work.
 // `esp_hal::init` disables every watchdog on the chip
-// (`esp-hal-1.2.2/src/lib.rs:768-778`), and the RWDT that would close the gap
+// (`esp-hal-1.2.3/src/lib.rs:768-778`), and the RWDT that would close the gap
 // provably never resets these parts: it counts, unfed, and `WDT_PROCPU_RESET_EN`
 // is the one enable that will not be written (`docs/phase-3-findings.md` has the
 // register dumps, taken on esp-hal 1.1.2).

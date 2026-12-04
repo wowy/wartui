@@ -7,7 +7,7 @@
 //! full descriptor closes too. Every [`RX_POLL`] the reader takes the closed descriptors in order
 //! and links each back on after the tail, so DMA keeps landing while the P4's one core works
 //! elsewhere. It is never re-armed between frames, because arming resets the receive channel
-//! (esp-hal 1.2.2 `ChannelRx::do_prepare`): frames that arrive between one read's end and the next
+//! (esp-hal 1.2.3 `ChannelRx::do_prepare`): frames that arrive between one read's end and the next
 //! arm are lost with no line error (`docs/p4-host-uart-findings.md`).
 //!
 //! **The ring is ours, not esp-hal's `DmaRxStreamBuf`, because that buffer races the DMA on the
