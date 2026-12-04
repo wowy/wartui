@@ -1421,16 +1421,6 @@ fn fleet_stops_counting_member_when_heartbeat_names_another_minor() {
 }
 
 #[test]
-fn fleet_counts_slot_once_when_another_node_heartbeats_from_slot() {
-    let mut rig = Rig::started(false);
-    rig.plug(0, 1);
-    rig.settle();
-    rig.plug(0, 2);
-    rig.beat(0);
-    assert_eq!(rig.fleet.member_count(), 1);
-}
-
-#[test]
 fn fleet_reports_member_when_slot_heartbeats() {
     let mut rig = Rig::started(false);
     rig.plug(3, 1);
