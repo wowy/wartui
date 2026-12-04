@@ -186,7 +186,7 @@ fn node_block(node: &NodeRow, selected: bool, look: Look, width: u16) -> Paragra
     let block = Block::bordered()
         .border_type(if selected { BorderType::Double } else { BorderType::Plain })
         .border_style(border)
-        .title(Span::styled(format!(" {} ", slot_label(node)), title_style))
+        .title(Span::styled(format!(" {} ", node.name()), title_style))
         .padding(Padding::left(1));
     // Two borders and the left padding, then one column clear of the right border.
     let text = usize::from(width.saturating_sub(4));
@@ -277,11 +277,6 @@ fn marker(pending: bool) -> &'static str {
     if pending { "…" } else { "" }
 }
 
-/// The node's slot by its board's label, `N7`, or `—` with no slot.
-fn slot_label(node: &NodeRow) -> &str {
-    node.slot.as_ref().map_or("—", |slot| &slot.label)
-}
-
 /// The border's color: the state's when it asks anything of the operator, else blue for the
 /// node whose assignment carries the Bluetooth scan and green for the rest.
 fn border_style(node: &NodeRow) -> Style {
@@ -305,7 +300,7 @@ const fn severity_style(severity: Severity) -> Style {
     })
 }
 
-/// The selected node's address, firmware and latest die reading, `—` for none, in the warning
+/// The selected node's address tail, firmware and latest die reading, `—` for none, in the warning
 /// style when hot: `N7 C5 57:84  v0.1.0  41 °C  lost 3`. `supply drop` follows, in the warning
 /// style, while `NodeState::supply_dropped` holds, then `lost N`, in the warning style, once the
 /// node has lost a batch. The rail reading itself never shows: its per-chip
@@ -317,7 +312,7 @@ fn health_line(node: &NodeRow) -> Line<'static> {
         Span::raw(format!(
             "{} {}  {}  ",
             node_label(node).trim_start(),
-            node.mac_tail,
+            node.mac_tail.as_deref().unwrap_or("—"),
             version_label(node.firmware.as_ref())
         )),
         Span::styled(die_temp(node), if node.hot { warning } else { Style::new() }),
@@ -360,10 +355,10 @@ fn share_span(share: &ShareShown, width: usize) -> Span<'static> {
     Span::styled(text, share_style(share))
 }
 
-/// The node's slot label and chip, `" N7 C5"`: the slot right-aligned to three columns, so `N1`,
-/// `N14` and `—` (no slot) line up with the chip beside them.
+/// The node's slot label and chip, `" N7 C5"`: the slot right-aligned to three columns, so `N1`
+/// and `N14` line up with the chip beside them.
 fn node_label(node: &NodeRow) -> String {
-    format!("{:>3} {}", slot_label(node), chip(node.board))
+    format!("{:>3} {}", node.name(), chip(node.board))
 }
 
 /// The node's chip, from the board its heartbeats announce. A node heard only through sightings
@@ -388,10 +383,6 @@ fn version_label(firmware: Option<&FirmwareShown>) -> String {
     }
 }
 
-/// Why a heartbeating node has no slot, the notice when a key that needs one is refused.
-pub(super) const LOST_SLOT: &str =
-    "lost its bus slot to another node's heartbeat, so it cannot be reached";
-
 /// The state line: what the operator most needs to know about a node.
 ///
 /// `stale`: sightings arrive, heartbeats do not. The bridge deals it no share. This
@@ -404,7 +395,6 @@ fn status_word(status: NodeStatus) -> String {
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "off bus".to_owned(),
-        NodeStatus::NoSlot => "no slot".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
@@ -562,17 +552,15 @@ mod tests {
 
     #[test]
     fn blocks_title_node_by_slot_when_rendering_nodes() {
-        // `busy` is a carrier-14: byte 0x84 is A7, `N7`, and 0x86 is B2, `N9`.
-        let mut slotless = node(0x88, 0, true);
-        slotless.state.slot = None;
+        // `busy` is a carrier-14: byte 0x84 is A7, `N7`, 0x86 is B2, `N9`, and 0x88 is B4, `N11`.
         let snapshot = Snapshot {
-            nodes: vec![node(0x84, 0, true), unannounced(0x86), slotless],
+            nodes: vec![node(0x84, 0, true), unannounced(0x86), node(0x88, 0, true)],
             tail: Vec::new(),
             ..busy()
         };
         let terminal = terminal(&snapshot, &mut idle(), 200, 40);
         let buffer = terminal.backend().buffer();
-        for title in [" N7 ", " N9 ", " — "] {
+        for title in [" N7 ", " N9 ", " N11 "] {
             let (_, lines) = block(buffer, title).unwrap_or_else(|| panic!("{title}"));
             assert!(lines.iter().all(|line| !line.contains("57:")), "no block shows an address");
         }
@@ -582,7 +570,7 @@ mod tests {
     fn blocks_title_slot_by_silk_when_bridge_is_on_a_carrier() {
         // Byte 7 is B1, the first slot of bus B.
         let b1 = node(0x85, 0, true);
-        assert_eq!(b1.state.slot, Slot::new(1, 0));
+        assert_eq!(Some(b1.state.slot), Slot::new(1, 0));
         let carrier = Snapshot { nodes: vec![b1.clone()], ..on_board(NodeBoard::Carrier14) };
         let bare = Snapshot { nodes: vec![b1], ..on_board(NodeBoard::NoCarrier) };
         assert!(!block_lines(&carrier, " N8 ").is_empty(), "{}", rendered(&carrier));
@@ -775,6 +763,13 @@ mod tests {
     }
 
     #[test]
+    fn blocks_draw_dash_for_address_when_slot_has_not_heartbeated() {
+        let snapshot = Snapshot { nodes: vec![unannounced(0x84)], tail: Vec::new(), ..busy() };
+        let screen = rendered(&snapshot);
+        assert!(screen.contains("N7 — —  —  —"), "{screen}");
+    }
+
+    #[test]
     fn blocks_show_detail_line_for_selected_node() {
         let mut reading = node(0x84, 0, true);
         reading.state.vdd_baseline = Vdd::from_mv(3304);
@@ -804,7 +799,7 @@ mod tests {
         // Adopted: the node's heartbeat says it holds the Bluetooth share.
         give(&mut snapshot.nodes[0], 2, ChannelSet::empty());
         adopt(&mut snapshot.nodes[0]);
-        snapshot.ble_slot = snapshot.nodes[0].state.slot;
+        snapshot.ble_slot = Some(snapshot.nodes[0].state.slot);
 
         // In the plan, not yet adopted.
         give(&mut snapshot.nodes[3], 3, ChannelSet::empty());
@@ -910,13 +905,6 @@ mod tests {
             "bluetooth…",
             "and says so while it waits"
         );
-    }
-
-    #[test]
-    fn node_state_returns_no_slot_label_when_another_node_took_its_slot() {
-        let view = unslotted(0x21);
-        let (label, _) = node_state(&view);
-        assert_eq!(label, "no slot");
     }
 
     #[test]
@@ -1046,10 +1034,10 @@ mod tests {
     }
 
     #[test]
-    fn node_label_aligns_slot_when_slot_is_two_digits_or_none() {
+    fn node_label_aligns_slot_when_slot_is_two_digits() {
         // Byte 0x8B is B7, `N14`.
         assert_eq!(node_label(&row(node(0x8B, 0, true))), "N14 C5");
-        assert_eq!(node_label(&row(unslotted(0x84))), "  — C5");
+        assert_eq!(node_label(&row(node(0x84, 0, true))), " N7 C5");
     }
 
     #[test]

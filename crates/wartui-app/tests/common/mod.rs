@@ -133,10 +133,11 @@ pub fn status() -> BridgeStatus {
 /// `N7` on a 14-node carrier.
 pub fn node(last: u8) -> NodeView {
     let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
-    let mut state = NodeState::new([0x02, 0x00, 0x5E, 0x10, 0x57, last], now);
+    let slot = wartui_proto::bus::Slot::from_u8(last % MAX_SLOTS as u8).expect("a slot");
+    let mut state = NodeState::new(slot, now);
+    state.mac = Some([0x02, 0x00, 0x5E, 0x10, 0x57, last]);
     state.last_heartbeat = Some(now.mono);
     state.observations = 340;
-    state.slot = wartui_proto::bus::Slot::from_u8(last % MAX_SLOTS as u8);
     state.capabilities = Some(Capabilities::here(Board::Esp32c5));
     NodeView {
         state,

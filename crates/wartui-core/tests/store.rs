@@ -41,6 +41,8 @@ const OTHER: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x85];
 const EPOCH_MS: i64 = 1_777_642_477_000;
 /// The node-bus slot `NODE` sits in, `A2`.
 const SLOT: Slot = Slot::new(0, 1).unwrap();
+/// The node-bus slot `OTHER` sits in, `A3`.
+const OTHER_SLOT: Slot = Slot::new(0, 2).unwrap();
 
 fn fixed(lat: f64, lon: f64) -> Fix {
     Fix {
@@ -68,11 +70,10 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn observation(node: Mac, bssid: [u8; 6], rssi: i16, at_ms: i64, fix: Fix) -> Record {
+fn observation(slot: Slot, bssid: [u8; 6], rssi: i16, at_ms: i64, fix: Fix) -> Record {
     Record::Observation(Observation {
-        node_mac: node,
         rx_at_ms: at_ms,
-        slot: SLOT,
+        slot,
         bssid,
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
@@ -87,8 +88,8 @@ fn observation(node: Mac, bssid: [u8; 6], rssi: i16, at_ms: i64, fix: Fix) -> Re
 }
 
 /// A Bluetooth sighting, otherwise as [`observation`].
-fn ble_observation(node: Mac, bssid: [u8; 6], at_ms: i64, fix: Fix) -> Record {
-    let mut record = observation(node, bssid, -60, at_ms, fix);
+fn ble_observation(slot: Slot, bssid: [u8; 6], at_ms: i64, fix: Fix) -> Record {
+    let mut record = observation(slot, bssid, -60, at_ms, fix);
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
@@ -97,7 +98,7 @@ fn ble_observation(node: Mac, bssid: [u8; 6], at_ms: i64, fix: Fix) -> Record {
 
 /// A Wi-Fi sighting on `channel`, otherwise as [`observation`].
 fn on_channel(bssid: [u8; 6], channel: u16, at_ms: i64) -> Record {
-    let mut record = observation(NODE, bssid, -60, at_ms, fixed(37.0, -122.0));
+    let mut record = observation(SLOT, bssid, -60, at_ms, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.channel = channel;
     record
@@ -421,13 +422,14 @@ fn store_round_trips_record_when_each_type_written() {
         &dir,
         vec![
             Record::Node(NodeSeen {
+                slot: SLOT,
                 mac: NODE,
                 first_seen_ms: EPOCH_MS,
                 last_seen_ms: EPOCH_MS,
-                capabilities: Some("0.1.0;5g".to_owned()),
+                capabilities: "0.1.0;5g".to_owned(),
             }),
             Record::Heartbeat(Heartbeat { live: false, ..heartbeat() }),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.7749, -122.4194)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.7749, -122.4194)),
         ],
     );
 
@@ -449,20 +451,21 @@ fn store_round_trips_record_when_each_type_written() {
     let live: bool = conn.query_row("SELECT live FROM heartbeat", [], |r| r.get(0)).unwrap();
     assert!(!live, "replayed from the bridge's backlog");
 
-    let (mac, source): (Vec<u8>, String) = conn
-        .query_row("SELECT node_mac, pos_source FROM observation", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .unwrap();
+    let mac: Vec<u8> = conn.query_row("SELECT mac FROM node", [], |r| r.get(0)).unwrap();
     assert_eq!(mac, NODE.to_vec(), "MACs are stored as six raw bytes, never as text");
+    let source: String =
+        conn.query_row("SELECT pos_source FROM observation", [], |r| r.get(0)).unwrap();
     assert_eq!(source, "static");
 
-    let slots: (String, String) = conn
-        .query_row("SELECT heartbeat.slot, observation.slot FROM heartbeat, observation", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+    let slots: (String, String, String) = conn
+        .query_row(
+            "SELECT node.slot, heartbeat.slot, observation.slot FROM node, heartbeat, observation",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .unwrap();
-    assert_eq!(slots, ("A2".to_owned(), "A2".to_owned()), "slots are stored by their text form");
+    let a2 = "A2".to_owned();
+    assert_eq!(slots, (a2.clone(), a2.clone(), a2), "slots are stored by their text form");
 }
 
 /// Asserts that the one row in `table` has no NULL column and that no column declares a default.
@@ -609,15 +612,16 @@ fn store_writes_each_bus_counter_to_its_column_when_heartbeat_recorded() {
 #[test]
 fn store_writes_every_node_column_when_node_recorded() {
     // The record sets every field, so any column the insert omits shows up as NULL or as a
-    // default. `capabilities` is NULL for a node heard only by observation, so the record sets it.
+    // default.
     let dir = tempfile::tempdir().expect("temp dir");
     let conn = write(
         &dir,
         vec![Record::Node(NodeSeen {
+            slot: SLOT,
             mac: NODE,
             first_seen_ms: EPOCH_MS,
             last_seen_ms: EPOCH_MS,
-            capabilities: Some("0.1.0;5g".to_owned()),
+            capabilities: "0.1.0;5g".to_owned(),
         })],
     );
     assert_insert_names_every_column(&conn, "node");
@@ -1076,7 +1080,7 @@ fn store_round_trips_every_column_when_batch_gap_written() {
     let conn = write(
         &dir,
         vec![Record::BatchGap(BatchGap {
-            node_mac: NODE,
+            slot: SLOT,
             rx_at_ms: EPOCH_MS + 7_000,
             after_seq: 65535,
             seq: 2,
@@ -1084,12 +1088,12 @@ fn store_round_trips_every_column_when_batch_gap_written() {
         })],
     );
 
-    let row: (Vec<u8>, i64, i64, i64, i64) = conn
-        .query_row("SELECT node_mac, rx_at, after_seq, seq, lost FROM batch_gap", [], |r| {
+    let row: (String, i64, i64, i64, i64) = conn
+        .query_row("SELECT slot, rx_at, after_seq, seq, lost FROM batch_gap", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .unwrap();
-    assert_eq!(row, (NODE.to_vec(), EPOCH_MS + 7_000, 65535, 2, 2));
+    assert_eq!(row, ("A2".to_owned(), EPOCH_MS + 7_000, 65535, 2, 2));
 }
 
 #[test]
@@ -1127,36 +1131,65 @@ fn store_round_trips_every_column_when_node_panic_written() {
     assert_eq!(rows, [row(Some(ResetCause::Software.as_str())), row(None)]);
 }
 
+/// A heartbeat's `node` record for `mac` in `SLOT`.
+fn node_seen(mac: Mac, first_seen_ms: i64, last_seen_ms: i64, capabilities: &str) -> Record {
+    Record::Node(NodeSeen {
+        slot: SLOT,
+        mac,
+        first_seen_ms,
+        last_seen_ms,
+        capabilities: capabilities.to_owned(),
+    })
+}
+
+/// Every `node` row in `rowid` order: slot, MAC, first and last seen, capabilities.
+fn node_rows(conn: &Connection) -> Vec<(String, Vec<u8>, i64, i64, String)> {
+    conn.prepare("SELECT slot, mac, first_seen, last_seen, capabilities FROM node ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 #[test]
-fn store_keeps_first_seen_and_token_when_node_seen_again() {
+fn store_updates_node_row_when_same_board_heartbeats_again() {
+    // A board reflashed mid-run says so in its next heartbeat, and the row follows it.
     let dir = tempfile::tempdir().expect("temp dir");
     let conn = write(
         &dir,
         vec![
-            Record::Node(NodeSeen {
-                mac: NODE,
-                first_seen_ms: EPOCH_MS,
-                last_seen_ms: EPOCH_MS,
-                capabilities: Some("0.1.0;5g".to_owned()),
-            }),
-            // The row that would erase the identity if the upsert wrote
-            // `excluded.capabilities` straight in.
-            Record::Node(NodeSeen {
-                mac: NODE,
-                first_seen_ms: EPOCH_MS,
-                last_seen_ms: EPOCH_MS + 60_000,
-                capabilities: None,
-            }),
+            node_seen(NODE, EPOCH_MS, EPOCH_MS, "0.1.0;5g"),
+            // A `first_seen` the upsert must not take.
+            node_seen(NODE, EPOCH_MS + 30_000, EPOCH_MS + 60_000, "0.2.0;5g"),
         ],
     );
+    let a2 = "A2".to_owned();
+    assert_eq!(
+        node_rows(&conn),
+        [(a2, NODE.to_vec(), EPOCH_MS, EPOCH_MS + 60_000, "0.2.0;5g".to_owned())],
+        "one row, its first_seen kept"
+    );
+}
 
-    let (first, last, caps): (i64, i64, Option<String>) = conn
-        .query_row("SELECT first_seen, last_seen, capabilities FROM node", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+#[test]
+fn store_adds_node_row_when_another_board_heartbeats_from_slot() {
+    // Another board in a slot is another chip after a carrier power cycle: its own row, and the
+    // later row names the slot's latest board.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            node_seen(NODE, EPOCH_MS, EPOCH_MS, "0.1.0;5g"),
+            node_seen(OTHER, EPOCH_MS + 60_000, EPOCH_MS + 60_000, "0.1.0"),
+        ],
+    );
+    let macs: Vec<Vec<u8>> = node_rows(&conn).into_iter().map(|row| row.1).collect();
+    assert_eq!(macs, [NODE.to_vec(), OTHER.to_vec()], "in rowid order");
+    let latest: Vec<u8> = conn
+        .query_row("SELECT mac, MAX(rowid) FROM node WHERE slot = 'A2'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!((first, last), (EPOCH_MS, EPOCH_MS + 60_000));
-    assert_eq!(caps.as_deref(), Some("0.1.0;5g"), "what it last said it was, kept");
+    assert_eq!(latest, OTHER.to_vec());
 }
 
 #[test]
@@ -1166,8 +1199,8 @@ fn store_keeps_every_sighting_when_bssid_repeats() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(OTHER, [0xAA; 6], -50, EPOCH_MS + 1000, fixed(38.0, -123.0)),
+            observation(SLOT, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0xAA; 6], -50, EPOCH_MS + 1000, fixed(38.0, -123.0)),
         ],
     );
 
@@ -1183,8 +1216,8 @@ fn wigle_csv_takes_strongest_sighting_and_earliest_first_seen_when_heard_twice()
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(OTHER, [0xAA; 6], -50, EPOCH_MS + 60_000, fixed(38.5, -123.5)),
+            observation(SLOT, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0xAA; 6], -50, EPOCH_MS + 60_000, fixed(38.5, -123.5)),
         ],
     );
 
@@ -1223,8 +1256,8 @@ fn wigle_csv_counts_unpositioned_when_no_fix() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS, Fix::none()),
         ],
     );
 
@@ -1241,8 +1274,8 @@ fn wigle_csv_prefers_positioned_sighting_when_stronger_one_unfixed() {
         vec![
             // The strongest sighting has no position, so it cannot be the one
             // submitted; the weaker positioned one still can.
-            observation(NODE, [0xAA; 6], -40, EPOCH_MS, Fix::none()),
-            observation(NODE, [0xAA; 6], -80, EPOCH_MS + 1000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -40, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -80, EPOCH_MS + 1000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -1256,7 +1289,7 @@ fn wigle_csv_quotes_ssid_when_it_holds_comma_or_quote() {
     // The node firmware replaces commas in SSIDs, but the export must not depend on
     // that: the store also holds text from older captures.
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut awkward = observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+    let mut awkward = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut awkward else { unreachable!() };
     obs.ssid = br#"cafe, "the" one"#.to_vec();
     let conn = write(&dir, vec![awkward]);
@@ -1280,8 +1313,8 @@ fn wigle_csv_writes_accuracy_without_float_noise() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, first),
-            observation(NODE, [0xCC; 6], -60, EPOCH_MS, second),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, first),
+            observation(SLOT, [0xCC; 6], -60, EPOCH_MS, second),
         ],
     );
 
@@ -1303,7 +1336,7 @@ fn wigle_csv_writes_coordinates_to_seven_decimals_when_fix_from_nmea_minutes() {
     let conn = write(
         &dir,
         vec![observation(
-            NODE,
+            SLOT,
             [0xAA; 6],
             -60,
             EPOCH_MS,
@@ -1324,7 +1357,7 @@ fn wigle_csv_strips_padding_when_stored_ssid_cloaked() {
     // What a node flashed before `beacon::visible_ssid` existed put in the file: the
     // name's real length, every byte zero.
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut cloaked = observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+    let mut cloaked = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut cloaked else { unreachable!() };
     obs.ssid = vec![0u8; 8];
     let conn = write(&dir, vec![cloaked]);
@@ -1338,7 +1371,7 @@ fn wigle_csv_strips_padding_when_stored_ssid_cloaked() {
 #[test]
 fn wigle_csv_writes_blank_frequency_when_sighting_ble() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut ble = observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+    let mut ble = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut ble else { unreachable!() };
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
@@ -1367,7 +1400,7 @@ const OPEN_ROAMING: [u8; 17] = [
 #[test]
 fn wigle_csv_writes_rcois_when_access_point_is_passpoint() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut passpoint = observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+    let mut passpoint = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut passpoint else { unreachable!() };
     obs.rcoi = Some(OPEN_ROAMING.to_vec());
     let conn = write(&dir, vec![passpoint]);
@@ -1386,10 +1419,10 @@ fn wigle_csv_keeps_rcois_when_strongest_lacks_them() {
     // position and signal are the strong sighting's; its identifiers are the
     // window's.
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut weak = observation(NODE, [0xAA; 6], -80, EPOCH_MS, fixed(37.0, -122.0));
+    let mut weak = observation(SLOT, [0xAA; 6], -80, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut weak else { unreachable!() };
     obs.rcoi = Some(OPEN_ROAMING.to_vec());
-    let strong = observation(OTHER, [0xAA; 6], -40, EPOCH_MS + 1000, fixed(38.0, -123.0));
+    let strong = observation(OTHER_SLOT, [0xAA; 6], -40, EPOCH_MS + 1000, fixed(38.0, -123.0));
     let conn = write(&dir, vec![weak, strong]);
 
     let (csv, summary) = export(&conn);
@@ -1404,7 +1437,7 @@ fn wigle_csv_keeps_rcois_when_strongest_lacks_them() {
 
 /// A sighting of `[0xAA; 6]` with `rssi` and `ssid`, otherwise as [`observation`].
 fn hidden_ap(rssi: i16, at_ms: i64, fix: Fix, ssid: &[u8]) -> Record {
-    let mut record = observation(NODE, [0xAA; 6], rssi, at_ms, fix);
+    let mut record = observation(SLOT, [0xAA; 6], rssi, at_ms, fix);
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.ssid = ssid.to_vec();
     record
@@ -1512,8 +1545,8 @@ fn wigle_csv_keeps_mfgr_id_when_only_weaker_later_sighting_carries_it() {
     // The other order: the best sighting is already held when a weaker
     // advertisement with the manufacturer data arrives.
     let dir = tempfile::tempdir().expect("temp dir");
-    let ble = |node, rssi, at_ms, mfgr_id| {
-        let mut record = observation(node, [0xAA; 6], rssi, at_ms, fixed(37.0, -122.0));
+    let ble = |slot, rssi, at_ms, mfgr_id| {
+        let mut record = observation(slot, [0xAA; 6], rssi, at_ms, fixed(37.0, -122.0));
         let Record::Observation(obs) = &mut record else { unreachable!() };
         obs.kind = RecordKind::Ble;
         obs.channel = 0;
@@ -1524,7 +1557,7 @@ fn wigle_csv_keeps_mfgr_id_when_only_weaker_later_sighting_carries_it() {
     };
     let conn = write(
         &dir,
-        vec![ble(NODE, -40, EPOCH_MS, None), ble(OTHER, -80, EPOCH_MS + 1000, Some(76))],
+        vec![ble(SLOT, -40, EPOCH_MS, None), ble(OTHER_SLOT, -80, EPOCH_MS + 1000, Some(76))],
     );
 
     let (csv, summary) = export(&conn);
@@ -1535,7 +1568,7 @@ fn wigle_csv_keeps_mfgr_id_when_only_weaker_later_sighting_carries_it() {
 #[test]
 fn wigle_csv_writes_mfgr_id_when_ble_advertiser_carries_one() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut ble = observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+    let mut ble = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut ble else { unreachable!() };
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
@@ -1555,7 +1588,7 @@ fn wigle_csv_writes_mfgr_id_when_ble_advertiser_carries_one() {
 fn wigle_csv_writes_ble_name_in_ssid_column_when_advertiser_sent_one() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut ble =
-        as_ble(observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)), Some(76));
+        as_ble(observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)), Some(76));
     let Record::Observation(obs) = &mut ble else { unreachable!() };
     obs.ssid = b"Kitchen, left".to_vec();
     let conn = write(&dir, vec![ble]);
@@ -1585,8 +1618,8 @@ fn wigle_csv_writes_row_per_kind_when_address_is_both() {
     // One address can be a Wi-Fi network and a BLE advertiser at once; WiGLE
     // records each, so neither may win the other's window.
     let dir = tempfile::tempdir().expect("temp dir");
-    let wifi = observation(NODE, [0xAA; 6], -50, EPOCH_MS, fixed(37.0, -122.0));
-    let ble = as_ble(observation(NODE, [0xAA; 6], -70, EPOCH_MS + 3000, fixed(37.0, -122.0)), None);
+    let wifi = observation(SLOT, [0xAA; 6], -50, EPOCH_MS, fixed(37.0, -122.0));
+    let ble = as_ble(observation(SLOT, [0xAA; 6], -70, EPOCH_MS + 3000, fixed(37.0, -122.0)), None);
     let conn = write(&dir, vec![wifi, ble]);
 
     let (csv, summary) = export(&conn);
@@ -1600,9 +1633,9 @@ fn wigle_csv_writes_row_per_kind_when_address_is_both() {
 #[test]
 fn wigle_csv_keeps_identifiers_within_kind_when_address_is_both() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let wifi = observation(NODE, [0xAA; 6], -50, EPOCH_MS, fixed(37.0, -122.0));
+    let wifi = observation(SLOT, [0xAA; 6], -50, EPOCH_MS, fixed(37.0, -122.0));
     let ble =
-        as_ble(observation(NODE, [0xAA; 6], -70, EPOCH_MS + 3000, fixed(37.0, -122.0)), Some(76));
+        as_ble(observation(SLOT, [0xAA; 6], -70, EPOCH_MS + 3000, fixed(37.0, -122.0)), Some(76));
     let conn = write(&dir, vec![wifi, ble]);
 
     let (csv, _) = export(&conn);
@@ -1626,7 +1659,7 @@ fn store_drops_without_blocking_when_queue_full() {
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let flood: Vec<Record> =
-        (0..2048).map(|n| observation(NODE, [n as u8; 6], -60, EPOCH_MS, Fix::none())).collect();
+        (0..2048).map(|n| observation(SLOT, [n as u8; 6], -60, EPOCH_MS, Fix::none())).collect();
     let dropped = store.submit(flood);
 
     assert!(dropped > 0, "a depth-1 queue and no draining should overflow");
@@ -1640,7 +1673,7 @@ fn store_reports_and_resets_peaks_when_taken() {
     assert_eq!(store.take_peaks(), StorePeaks::default(), "nothing queued or written yet");
 
     let flood: Vec<Record> =
-        (0..512).map(|n| observation(NODE, [n as u8; 6], -60, EPOCH_MS, Fix::none())).collect();
+        (0..512).map(|n| observation(SLOT, [n as u8; 6], -60, EPOCH_MS, Fix::none())).collect();
     assert_eq!(store.submit(flood), 0);
     wait_for("every row to be written", || store.stats().written == 512);
 
@@ -1666,7 +1699,7 @@ fn store_reports_batch_timings_on_close_when_asked() {
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let rows: Vec<Record> = (0..20u8)
-        .map(|n| observation(NODE, [0x02, 0, 0, 0, 0, n], -60, EPOCH_MS, Fix::none()))
+        .map(|n| observation(SLOT, [0x02, 0, 0, 0, 0, n], -60, EPOCH_MS, Fix::none()))
         .collect();
     assert_eq!(store.submit(rows), 0);
     let report = store.close();
@@ -1690,7 +1723,7 @@ fn store_omits_batch_timings_when_not_asked() {
     // The list grows per commit for as long as a capture runs.
     let dir = tempfile::tempdir().expect("temp dir");
     let store = store(&dir);
-    assert_eq!(store.submit(vec![observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
+    assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     let report = store.close();
     assert_eq!(report.written, 1);
     assert!(report.batches.is_empty());
@@ -1711,7 +1744,7 @@ fn store_copies_and_truncates_wal_when_checkpoint_background() {
 
     for n in 0..20u8 {
         let rows: Vec<Record> = (0..10u8)
-            .map(|m| observation(NODE, [0x02, 0, 0, 0, n, m], -60, EPOCH_MS, Fix::none()))
+            .map(|m| observation(SLOT, [0x02, 0, 0, 0, n, m], -60, EPOCH_MS, Fix::none()))
             .collect();
         assert_eq!(store.submit(rows), 0);
         std::thread::sleep(Duration::from_millis(2));
@@ -1748,7 +1781,7 @@ fn store_counts_caught_up_passes_when_checkpoint_background() {
     for n in 0..3u64 {
         let caught_up = store.checkpoints_caught_up();
         let rows: Vec<Record> = (0..10u8)
-            .map(|m| observation(NODE, [0x02, 0, 0, 2, n as u8, m], -60, EPOCH_MS, Fix::none()))
+            .map(|m| observation(SLOT, [0x02, 0, 0, 2, n as u8, m], -60, EPOCH_MS, Fix::none()))
             .collect();
         assert_eq!(store.submit(rows), 0);
         // Sampled before the submit, not after it: one commit means one pass, and that
@@ -1771,7 +1804,7 @@ fn store_counts_no_caught_up_passes_when_checkpoint_inline() {
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let rows: Vec<Record> = (0..10u8)
-        .map(|m| observation(NODE, [0x02, 0, 0, 3, 0, m], -60, EPOCH_MS, Fix::none()))
+        .map(|m| observation(SLOT, [0x02, 0, 0, 3, 0, m], -60, EPOCH_MS, Fix::none()))
         .collect();
     assert_eq!(store.submit(rows), 0);
     wait_for("the batch to commit", || store.stats().written >= 10);
@@ -1809,7 +1842,7 @@ fn wal_after_settled_commits(checkpoint: Checkpoint) -> u64 {
     for n in 0..20u64 {
         let caught_up = store.checkpoints_caught_up();
         let rows: Vec<Record> = (0..50u8)
-            .map(|m| observation(NODE, [0x02, 0, 0, 1, n as u8, m], -60, EPOCH_MS, Fix::none()))
+            .map(|m| observation(SLOT, [0x02, 0, 0, 1, n as u8, m], -60, EPOCH_MS, Fix::none()))
             .collect();
         assert_eq!(store.submit(rows), 0);
         wait_for("the batch to commit", || store.stats().written >= (n + 1) * 50);
@@ -1854,9 +1887,9 @@ fn store_background_checkpoint_runs_owed_pass_when_fleet_quiet() {
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     // Two commits well inside one interval, then nothing.
-    assert_eq!(store.submit(vec![observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
+    assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(store.submit(vec![observation(NODE, [0xBB; 6], -60, EPOCH_MS, Fix::none())]), 0);
+    assert_eq!(store.submit(vec![observation(SLOT, [0xBB; 6], -60, EPOCH_MS, Fix::none())]), 0);
     std::thread::sleep(Duration::from_millis(500));
 
     let closing = std::time::Instant::now();
@@ -1883,7 +1916,7 @@ fn store_defaults_to_background_checkpoint_when_config_new() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let store = store(&dir);
-    assert_eq!(store.submit(vec![observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
+    assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     let report = store.close();
     assert!(!report.checkpoints.passes.is_empty(), "{report:?}");
 }
@@ -1896,7 +1929,7 @@ fn store_reports_no_passes_on_close_when_checkpoint_inline() {
     config.checkpoint = Checkpoint::Inline;
     let info = CaptureInfo { notes: None, simulated: false, link: None };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
-    assert_eq!(store.submit(vec![observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
+    assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     let report = store.close();
     assert!(report.checkpoints.passes.is_empty() && report.checkpoints.truncations.is_empty());
 }
@@ -1921,9 +1954,9 @@ fn store_exports_every_network_when_bssid_unindexed() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(OTHER, [0xAA; 6], -50, EPOCH_MS + 1_000, fixed(37.1, -122.1)),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0xAA; 6], -50, EPOCH_MS + 1_000, fixed(37.1, -122.1)),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
         ],
     );
     assert!(!has_bssid_index(&dir.path().join("wartui.db")));
@@ -1960,8 +1993,8 @@ fn wigle_csv_takes_first_seen_from_unpositioned_when_window_zero() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none()),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS + 10_800_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 10_800_000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -1983,8 +2016,8 @@ fn wigle_csv_takes_first_seen_from_window_start_when_unpositioned() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, Fix::none()),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS + 10_800_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 10_800_000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2006,8 +2039,8 @@ fn wigle_csv_opens_new_row_when_sighting_past_recapture_window() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -55, EPOCH_MS + 3_601_000, fixed(37.1, -122.1)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -55, EPOCH_MS + 3_601_000, fixed(37.1, -122.1)),
         ],
     );
 
@@ -2032,8 +2065,8 @@ fn wigle_csv_keeps_sighting_in_window_when_exactly_one_hour_later() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -50, EPOCH_MS + 3_600_000, fixed(37.5, -122.5)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -50, EPOCH_MS + 3_600_000, fixed(37.5, -122.5)),
         ],
     );
 
@@ -2051,8 +2084,8 @@ fn wigle_csv_orders_rows_by_window_start_when_stored_out_of_order() {
     let conn = write(
         &dir,
         vec![
-            observation(OTHER, [0xBA; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0xBA; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2070,9 +2103,9 @@ fn wigle_csv_interleaves_networks_by_window_start_when_windows_alternate() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS + 1_800_000, fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS + 7_200_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS + 1_800_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 7_200_000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2090,8 +2123,8 @@ fn wigle_csv_writes_identical_file_when_run_twice_on_one_connection() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2581,10 +2614,10 @@ fn wigle_csv_counts_network_once_when_heard_repeatedly() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, at(0), fixed(37.0, -122.0)),
-            observation(NODE, [0xBA; 6], -60, at(1), fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -60, at(2), fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -60, at(3), fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, at(0), fixed(37.0, -122.0)),
+            observation(SLOT, [0xBA; 6], -60, at(1), fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, at(2), fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, at(3), fixed(37.0, -122.0)),
         ],
     );
 
@@ -2601,12 +2634,12 @@ fn wigle_csv_skips_invalid_wifi_addresses_when_capture_preserves_them() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0x02; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            ble_observation(OTHER, [0xC3; 6], EPOCH_MS + 1000, fixed(37.0, -122.0)),
-            observation(NODE, [0; 6], -20, EPOCH_MS - 1000, fixed(37.0, -122.0)),
-            observation(NODE, [0xFF; 6], -20, EPOCH_MS + 3000, fixed(37.0, -122.0)),
-            observation(OTHER, [0x01; 6], -20, EPOCH_MS + 4000, Fix::none()),
-            observation(NODE, [0x01; 6], -20, EPOCH_MS + 5000, fixed(37.0, -122.0)),
+            observation(SLOT, [0x02; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            ble_observation(OTHER_SLOT, [0xC3; 6], EPOCH_MS + 1000, fixed(37.0, -122.0)),
+            observation(SLOT, [0; 6], -20, EPOCH_MS - 1000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xFF; 6], -20, EPOCH_MS + 3000, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0x01; 6], -20, EPOCH_MS + 4000, Fix::none()),
+            observation(SLOT, [0x01; 6], -20, EPOCH_MS + 5000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2624,8 +2657,8 @@ fn wigle_csv_skips_invalid_wifi_addresses_when_capture_preserves_them() {
     assert_eq!(summary.invalid_address, 4);
     assert_eq!(summary.wifi_channel_zero, 0);
     assert_eq!(
-        summary.nodes.iter().map(|n| (n.mac, n.wifi, n.ble)).collect::<Vec<_>>(),
-        [(NODE, 1, 0), (OTHER, 0, 1)]
+        summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect::<Vec<_>>(),
+        [(SLOT, 1, 0), (OTHER_SLOT, 0, 1)]
     );
     assert_eq!((summary.first_rx, summary.last_rx), (Some(EPOCH_MS), Some(EPOCH_MS + 1000)));
     assert_eq!(summary.last_id, Some(6));
@@ -2658,7 +2691,7 @@ fn wigle_csv_preserves_channels_when_wifi_is_zero_or_off_pool() {
             on_channel([0x04; 6], 13, EPOCH_MS + 1000),
             on_channel([0x06; 6], 14, EPOCH_MS + 2000),
             on_channel([0x08; 6], 169, EPOCH_MS + 3000),
-            ble_observation(NODE, [0xC3; 6], EPOCH_MS + 4000, fixed(37.0, -122.0)),
+            ble_observation(SLOT, [0xC3; 6], EPOCH_MS + 4000, fixed(37.0, -122.0)),
             on_channel([0; 6], 0, EPOCH_MS + 5000),
             on_channel([0x02; 6], 0, EPOCH_MS + 6000),
         ],
@@ -2683,7 +2716,7 @@ fn wigle_csv_counts_only_quality_and_cutoff_when_all_wifi_addresses_invalid() {
         &dir,
         vec![
             on_channel([0; 6], 0, EPOCH_MS),
-            observation(NODE, [0xFF; 6], -60, EPOCH_MS + 1000, Fix::none()),
+            observation(SLOT, [0xFF; 6], -60, EPOCH_MS + 1000, Fix::none()),
             on_channel([0x01; 6], 0, EPOCH_MS + 2000),
         ],
     );
@@ -2707,11 +2740,11 @@ fn wigle_csv_counts_wifi_and_ble_apart_when_capture_holds_both() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            ble_observation(NODE, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
-            ble_observation(NODE, [0xCC; 6], EPOCH_MS + 1000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            ble_observation(SLOT, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
+            ble_observation(SLOT, [0xCC; 6], EPOCH_MS + 1000, fixed(37.0, -122.0)),
             // One address heard as both kinds is a network of each.
-            ble_observation(NODE, [0xAA; 6], EPOCH_MS + 2000, fixed(37.0, -122.0)),
+            ble_observation(SLOT, [0xAA; 6], EPOCH_MS + 2000, fixed(37.0, -122.0)),
         ],
     );
 
@@ -2727,8 +2760,8 @@ fn wigle_csv_skips_sighting_when_kind_is_neither_wifi_nor_ble() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            ble_observation(NODE, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            ble_observation(SLOT, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
         ],
     );
     let (before_csv, before) = export(&conn);
@@ -2736,10 +2769,9 @@ fn wigle_csv_skips_sighting_when_kind_is_neither_wifi_nor_ble() {
     // No build writes this kind, so only an edited file holds one.
     let rw = Connection::open(dir.path().join("wartui.db")).expect("opening for writing");
     rw.execute(
-        "INSERT INTO observation (node_mac, rx_at, slot, bssid, ssid, security, channel, rssi,
-                                  kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
-                                  raw_body)
-         SELECT node_mac, rx_at + 500, slot, X'DDDDDDDDDDDD', ssid, security, channel, rssi,
+        "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
+                                  mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
+         SELECT rx_at + 500, slot, X'DDDDDDDDDDDD', ssid, security, channel, rssi,
                 'zigbee', rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
          FROM observation WHERE bssid = X'AAAAAAAAAAAA'",
         [],
@@ -2758,22 +2790,50 @@ fn wigle_csv_skips_sighting_when_kind_is_neither_wifi_nor_ble() {
 }
 
 #[test]
-fn wigle_csv_counts_sightings_per_node_when_two_nodes_report() {
+fn wigle_csv_counts_sightings_per_slot_when_two_slots_report() {
     let dir = tempfile::tempdir().expect("temp dir");
     let conn = write(
         &dir,
         vec![
-            observation(OTHER, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS + 1000, fixed(37.0, -122.0)),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            ble_observation(OTHER, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
+            observation(OTHER_SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 1000, fixed(37.0, -122.0)),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            ble_observation(OTHER_SLOT, [0xCC; 6], EPOCH_MS, fixed(37.0, -122.0)),
         ],
     );
 
     let (_, summary) = export(&conn);
-    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.mac.as_slice(), n.wifi, n.ble)).collect();
-    // Sorted by address, whatever order the sightings came in.
-    assert_eq!(nodes, [(&NODE[..], 2, 0), (&OTHER[..], 1, 1)]);
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    // Sorted by slot, whatever order the sightings came in.
+    assert_eq!(nodes, [(SLOT, 2, 0), (OTHER_SLOT, 1, 1)]);
+}
+
+#[test]
+fn wigle_csv_counts_no_slot_when_slot_is_not_text() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(&dir, vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0))]);
+    // No build writes these, so only an edited file holds them: the slot's text as a blob, and a
+    // name that is no slot. Each still counts in the totals.
+    let rw = Connection::open(dir.path().join("wartui.db")).expect("opening for writing");
+    for slot in ["X'4132'", "'C9'"] {
+        rw.execute(
+            &format!(
+                "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind,
+                                          rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
+                                          pos_at, raw_body)
+                 SELECT rx_at, {slot}, X'BABABABABABA', ssid, security, channel, rssi, kind, rcoi,
+                        mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+                 FROM observation WHERE bssid = X'AAAAAAAAAAAA'"
+            ),
+            [],
+        )
+        .expect("inserting the edited row");
+    }
+
+    let (_, summary) = export(&conn);
+    assert_eq!(summary.wifi.sightings, 3);
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    assert_eq!(nodes, [(SLOT, 1, 0)]);
 }
 
 #[test]
@@ -2802,10 +2862,10 @@ fn wigle_csv_tallies_position_sources_when_fix_source_varies() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS, gps),
-            observation(NODE, [0xAA; 6], -60, EPOCH_MS + 1000, gps),
-            observation(NODE, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xCC; 6], -60, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, gps),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 1000, gps),
+            observation(SLOT, [0xBA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xCC; 6], -60, EPOCH_MS, Fix::none()),
         ],
     );
 
@@ -2821,7 +2881,7 @@ fn wigle_csv_counts_platform_sighting_when_a_phone_placed_it() {
     let dir = tempfile::tempdir().expect("temp dir");
     let platform =
         Fix { source: PositionSource::Platform, at_ms: Some(EPOCH_MS), ..fixed(37.0, -122.0) };
-    let conn = write(&dir, vec![observation(NODE, [0xAA; 6], -60, EPOCH_MS, platform)]);
+    let conn = write(&dir, vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, platform)]);
 
     let (csv, summary) = export(&conn);
     let positions = wartui_core::export::Positions { gps: 0, platform: 1, fixed: 0, none: 0 };
@@ -2834,9 +2894,9 @@ fn wigle_csv_counts_platform_sighting_when_a_phone_placed_it() {
 /// between any two of them.
 fn three_sightings() -> Vec<Record> {
     vec![
-        observation(NODE, [0xA0; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-        observation(NODE, [0xA2; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
-        observation(NODE, [0xA4; 6], -60, EPOCH_MS + 120_000, fixed(37.0, -122.0)),
+        observation(SLOT, [0xA0; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+        observation(SLOT, [0xA2; 6], -60, EPOCH_MS + 60_000, fixed(37.0, -122.0)),
+        observation(SLOT, [0xA4; 6], -60, EPOCH_MS + 120_000, fixed(37.0, -122.0)),
     ]
 }
 
@@ -2857,7 +2917,7 @@ fn excluding(ssid: &[u8]) -> ExportFilter {
 
 /// A Wi-Fi sighting of `ssid`, otherwise as [`observation`].
 fn named(bssid: [u8; 6], ssid: &[u8], at_ms: i64) -> Record {
-    let mut record = observation(NODE, bssid, -60, at_ms, fixed(37.0, -122.0));
+    let mut record = observation(SLOT, bssid, -60, at_ms, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.ssid = ssid.to_vec();
     record
@@ -2890,7 +2950,7 @@ fn wigle_csv_leaves_out_wifi_sightings_when_ssid_is_excluded() {
 #[test]
 fn wigle_csv_keeps_ble_sighting_when_name_matches_excluded_ssid() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let conn = write(&dir, vec![ble_observation(NODE, [0xC3; 6], EPOCH_MS, fixed(37.0, -122.0))]);
+    let conn = write(&dir, vec![ble_observation(SLOT, [0xC3; 6], EPOCH_MS, fixed(37.0, -122.0))]);
 
     // `ble_observation` stores the name `example`, and the exclusion is for Wi-Fi only.
     let (csv, summary) = export_with(&conn, &excluding(b"example"));
@@ -2979,8 +3039,8 @@ fn wigle_csv_includes_row_when_stored_after_upload_at_cutoff_time() {
     let conn = write(
         &dir,
         vec![
-            observation(NODE, [0xA0; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
-            observation(NODE, [0xA2; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xA0; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xA2; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
         ],
     );
     let rw = open_readwrite(&dir.path().join("wartui.db")).expect("opening read-write");

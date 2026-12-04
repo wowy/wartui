@@ -3,6 +3,10 @@
 //! SQLite is the system of record and the WiGLE CSV an export from it. A CSV-only capture cannot be
 //! re-exported after a decoder fix, queried mid-run, or asked which node saw a network.
 //!
+//! Sightings and batch gaps are filed by the node-bus slot they came from, since a node's frames
+//! carry their slot and only its heartbeat carries its MAC. The `node` table pairs the two: one
+//! row per slot and the board whose heartbeats came from it.
+//!
 //! One thread owns the connection: SQLite serializes writes anyway, so sharing one buys contention,
 //! not throughput. Writes are batched to [`StoreConfig::batch_rows`] or
 //! [`StoreConfig::batch_interval`], whichever comes first. A commit per row is an fsync per row, a
@@ -59,7 +63,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 9;
+pub const SCHEMA_VERSION: i32 = 10;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -82,14 +86,18 @@ CREATE TABLE IF NOT EXISTS capture (
   simulated INTEGER NOT NULL
 );
 
--- `capabilities` is the node's most recent heartbeat, as firmware version and
--- flags (`0.1.0;5g`). Null means only that nothing but an observation
--- has been heard yet; see `record::NodeSeen`.
+-- One row per slot and the board its heartbeats named, written on each heartbeat. `slot` is the
+-- bus name, as in `heartbeat`. `first_seen` is when the host first heard from the slot holding
+-- this board, `last_seen` the board's latest heartbeat from it, and `capabilities` that
+-- heartbeat's firmware version and flags (`0.1.0;5g`). A slot holds another board only after a
+-- carrier power cycle; its latest board is its row with the highest `rowid`.
 CREATE TABLE IF NOT EXISTS node (
-  mac BLOB PRIMARY KEY,
+  slot TEXT NOT NULL,
+  mac BLOB NOT NULL,
   first_seen INTEGER NOT NULL,
   last_seen INTEGER NOT NULL,
-  capabilities TEXT
+  capabilities TEXT NOT NULL,
+  PRIMARY KEY (slot, mac)
 );
 
 -- `slot` is the node-bus slot the heartbeat came from, by its bus name (`A1` to `B7`) on
@@ -166,7 +174,6 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS observation (
   id INTEGER PRIMARY KEY,
-  node_mac BLOB NOT NULL,
   rx_at INTEGER NOT NULL,
   slot TEXT NOT NULL,
   bssid BLOB NOT NULL,
@@ -182,7 +189,7 @@ CREATE TABLE IF NOT EXISTS observation (
   pos_at INTEGER,
   raw_body BLOB
 );
--- Deliberately no unique constraint on bssid: every sighting is kept, with the node
+-- Deliberately no unique constraint on bssid: every sighting is kept, with the slot
 -- that made it and the signal it saw. Deduplicating at ingest would throw away the
 -- coverage data. Nor does the table have an index of any kind, though export groups by
 -- bssid: `docs/store-io-findings.md` has the measurements that took both of them out.
@@ -318,13 +325,14 @@ CREATE TABLE IF NOT EXISTS host_status (
   battery_ma INTEGER
 );
 
--- One row per gap in a node's batch `seq`. `rx_at` is when the batch after the gap
+-- One row per gap in a slot's batch `seq`. `slot` is the bus name, as in `heartbeat`.
+-- `rx_at` is when the batch after the gap
 -- arrived, not when the lost batches were sent. `lost` is `seq - after_seq - 1`
 -- modulo 2^16, and only gaps under 1024 are recorded, the rule the live count
 -- follows. Summing `lost` gives the footer's `lost` total.
 CREATE TABLE IF NOT EXISTS batch_gap (
   id INTEGER PRIMARY KEY,
-  node_mac BLOB NOT NULL,
+  slot TEXT NOT NULL,
   rx_at INTEGER NOT NULL,
   after_seq INTEGER NOT NULL,
   seq INTEGER NOT NULL,
@@ -1253,17 +1261,14 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
         match record {
             Record::Node(node) => {
                 tx.prepare_cached(
-                    "INSERT INTO node (mac, first_seen, last_seen, capabilities)
-                       VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(mac) DO UPDATE SET
+                    "INSERT INTO node (slot, mac, first_seen, last_seen, capabilities)
+                       VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(slot, mac) DO UPDATE SET
                        last_seen = excluded.last_seen,
-                       -- Most frames are observations with no token, so writing `excluded` would
-                       -- erase the last heartbeat's token at once. The column is the last token
-                       -- ever seen: a board reflashed to stock keeps it here all capture, while the
-                       -- engine, re-reading each heartbeat, stops believing it.
-                       capabilities = coalesce(excluded.capabilities, node.capabilities)",
+                       capabilities = excluded.capabilities",
                 )?
                 .execute(params![
+                    node.slot.to_string(),
                     &node.mac[..],
                     node.first_seen_ms,
                     node.last_seen_ms,
@@ -1322,13 +1327,11 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
             Record::Observation(obs) => {
                 tx.prepare_cached(
                     "INSERT INTO observation
-                       (node_mac, rx_at, slot, bssid, ssid, security, channel, rssi,
-                        kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
-                        raw_body)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                       (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
+                        mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                 )?
                 .execute(params![
-                    &obs.node_mac[..],
                     obs.rx_at_ms,
                     obs.slot.to_string(),
                     &obs.bssid[..],
@@ -1496,11 +1499,11 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
             }
             Record::BatchGap(gap) => {
                 tx.prepare_cached(
-                    "INSERT INTO batch_gap (node_mac, rx_at, after_seq, seq, lost)
+                    "INSERT INTO batch_gap (slot, rx_at, after_seq, seq, lost)
                      VALUES (?1,?2,?3,?4,?5)",
                 )?
                 .execute(params![
-                    &gap.node_mac[..],
+                    gap.slot.to_string(),
                     gap.rx_at_ms,
                     gap.after_seq,
                     gap.seq,

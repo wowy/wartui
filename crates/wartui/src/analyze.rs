@@ -5,8 +5,7 @@
 //! the peak arrival rates and the third the losses, both from `wartui_core::analyze`, whose `//!`
 //! says how each figure is counted. Standard output, because nothing else is written there.
 //!
-//! Nodes go by slot label, as on the main screen, and by address tail with no slot. Two nodes whose
-//! last heartbeats name one slot each get their tail after the label, wherever they appear in the
+//! Nodes go by slot label, as on the main screen, one line per slot wherever they appear in the
 //! report.
 
 use crate::export::{
@@ -37,8 +36,8 @@ pub fn run(args: Args) -> Result<()> {
     let filter = args.selection.filter(&config);
     let summary = wigle_csv(&conn, &filter, &mut std::io::sink(), env!("CARGO_PKG_VERSION"))?;
     let loss = losses(&conn).context("reading what the capture lost")?;
-    let peak = peaks(&conn, &loss.slots()).context("reading how fast sightings arrived")?;
-    let names = NodeNames::new(loss.board, &loss.slots());
+    let peak = peaks(&conn).context("reading how fast sightings arrived")?;
+    let names = NodeNames::of(&conn);
     print!(
         "{} rows to export\n{}{}{}",
         thousands(summary.rows),
@@ -87,7 +86,7 @@ fn peaks_text(peak: &PeakSummary, names: &NodeNames) -> String {
         }
     }
     let _ = writeln!(text, "  peak by node");
-    let column = name_column(peak.nodes.iter().map(|n| names.name(&n.mac)).collect());
+    let column = name_column(peak.nodes.iter().map(|n| names.name(n.slot)).collect());
     for (name, node) in column.iter().zip(&peak.nodes) {
         let _ = writeln!(text, "    {name}  {}", rate(&node.peak));
     }
@@ -167,7 +166,7 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
     }
 
     let _ = writeln!(text, "  loss by node");
-    let column = name_column(loss.nodes.iter().map(|n| names.name(&n.mac)).collect());
+    let column = name_column(loss.nodes.iter().map(|n| names.name(n.slot)).collect());
     for (name, node) in column.iter().zip(&loss.nodes) {
         let mut line = format!("    {name}  batches {}", thousands(node.batches_lost));
         if node.heartbeats > 0 {
@@ -323,41 +322,45 @@ mod tests {
     use wartui_core::record::HostLink;
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::link::QueueId;
-    use wartui_proto::mac::Mac;
 
     use super::{losses_text, peaks_text};
     use wartui_app::export::NodeNames;
 
-    const NODE_1C: Mac = [0x02, 0, 0x5E, 0x10, 0x1C, 0x5A];
-    const NODE_57: Mac = [0x02, 0, 0x5E, 0x10, 0x57, 0x84];
-    const NODE_90: Mac = [0x02, 0, 0x5E, 0x10, 0x90, 0x01];
-
     /// Bus A's first three sockets, which are `N1` to `N3` on any carrier.
-    const fn a(index: u8) -> Option<Slot> {
-        Slot::new(0, index)
+    fn a(index: u8) -> Slot {
+        Slot::new(0, index).expect("a bus A slot")
     }
 
     /// `B7`, which is `N14` on the fourteen-node carrier.
-    const B7: Option<Slot> = Slot::new(1, 6);
+    fn b7() -> Slot {
+        Slot::new(1, 6).expect("B7")
+    }
 
-    /// Names for a capture with no node on a slot, so every node goes by its tail.
-    fn tails() -> NodeNames {
+    /// Names for a capture on the fourteen-node carrier. The boards in its slots do not name them.
+    fn labels() -> NodeNames {
         NodeNames::new(NodeBoard::Carrier14, &BTreeMap::new())
     }
 
-    /// `losses_text` with the names of a capture with no node on a slot.
+    /// `losses_text` with the names of a capture on the fourteen-node carrier.
     fn loss_text(loss: &LossSummary) -> String {
-        losses_text(loss, &tails())
+        losses_text(loss, &labels())
     }
 
-    /// `peaks_text` with the names of a capture with no node on a slot.
+    /// `peaks_text` with the names of a capture on the fourteen-node carrier.
     fn peak_text(peak: &PeakSummary) -> String {
-        peaks_text(peak, &tails())
+        peaks_text(peak, &labels())
     }
 
     /// A loss row with one batch lost.
-    fn lost(mac: Mac, slot: Option<Slot>) -> NodeLoss {
-        NodeLoss { mac, slot, batches_lost: 1, ..Default::default() }
+    fn lost(slot: Slot) -> NodeLoss {
+        NodeLoss {
+            slot,
+            batches_lost: 1,
+            heartbeats: 0,
+            wifi_refused: 0,
+            ble_refused: 0,
+            supply_drop: false,
+        }
     }
 
     /// A summary of `nodes` alone.
@@ -387,8 +390,7 @@ mod tests {
             }),
             nodes: vec![
                 NodeLoss {
-                    mac: NODE_1C,
-                    slot: None,
+                    slot: a(0),
                     batches_lost: 12,
                     heartbeats: 699,
                     wifi_refused: 0,
@@ -396,8 +398,7 @@ mod tests {
                     supply_drop: false,
                 },
                 NodeLoss {
-                    mac: NODE_57,
-                    slot: None,
+                    slot: a(1),
                     batches_lost: 200,
                     heartbeats: 2_757,
                     wifi_refused: 18_220,
@@ -453,8 +454,8 @@ mod tests {
             wifi: peak(1_790, 39_880),
             ble: peak(120, 2_310),
             nodes: vec![
-                NodePeak { mac: NODE_1C, slot: None, peak: peak(120, 2_310) },
-                NodePeak { mac: NODE_57, slot: None, peak: peak(1_790, 39_880) },
+                NodePeak { slot: a(0), peak: peak(120, 2_310) },
+                NodePeak { slot: a(1), peak: peak(1_790, 39_880) },
             ],
             clock_reversals: 0,
         }
@@ -468,8 +469,8 @@ mod tests {
              \x20 peak wifi  1,790/s  39,880/min\n\
              \x20 peak ble   120/s  2,310/min\n\
              \x20 peak by node\n\
-             \x20   1C:5A  120/s  2,310/min\n\
-             \x20   57:84  1,790/s  39,880/min\n"
+             \x20   N1  120/s  2,310/min\n\
+             \x20   N2  1,790/s  39,880/min\n"
         );
     }
 
@@ -502,11 +503,11 @@ mod tests {
     fn analyze_report_lists_node_lines_when_nodes_present() {
         let text = loss_text(&evening());
         assert!(
-            text.contains("\n    1C:5A  batches 12  heartbeats 699  buffer full ble 1,203\n"),
+            text.contains("\n    N1  batches 12  heartbeats 699  buffer full ble 1,203\n"),
             "{text}"
         );
         assert!(
-            text.contains("\n    57:84  batches 200  heartbeats 2,757  buffer full wifi 18,220\n"),
+            text.contains("\n    N2  batches 200  heartbeats 2,757  buffer full wifi 18,220\n"),
             "{text}"
         );
         assert!(text.contains("  batches    212 lost between node and host\n"), "{text}");
@@ -749,7 +750,7 @@ mod tests {
         }
         let text = loss_text(&loss);
         assert!(!text.contains("buffer full"), "{text}");
-        assert!(text.contains("\n    1C:5A  batches 12  heartbeats 699\n"), "{text}");
+        assert!(text.contains("\n    N1  batches 12  heartbeats 699\n"), "{text}");
 
         let text = loss_text(&evening());
         assert!(text.contains("  buffer full wifi 18,220  ble 1,203\n"), "{text}");
@@ -829,30 +830,18 @@ mod tests {
 
     #[test]
     fn analyze_report_names_nodes_by_label_when_on_a_carrier() {
-        let loss = node_losses(vec![lost(NODE_57, a(0)), lost(NODE_1C, a(1))]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
+        let loss = node_losses(vec![lost(a(0)), lost(a(1))]);
         assert_eq!(
-            rows(&losses_text(&loss, &names), "  loss by node"),
+            rows(&loss_text(&loss), "  loss by node"),
             ["    N1  batches 1", "    N2  batches 1"]
         );
     }
 
     #[test]
-    fn analyze_report_names_node_by_tail_when_it_has_no_slot() {
-        let loss = node_losses(vec![lost(NODE_57, a(0)), lost(NODE_1C, None)]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
-        assert_eq!(
-            rows(&losses_text(&loss, &names), "  loss by node"),
-            ["    N1     batches 1", "    1C:5A  batches 1"]
-        );
-    }
-
-    #[test]
     fn analyze_report_marks_only_the_dropped_node_when_a_supply_drop_is_recorded() {
-        let dropped = NodeLoss { supply_drop: true, ..lost(NODE_1C, a(1)) };
-        let loss = node_losses(vec![lost(NODE_57, a(0)), dropped]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
-        let text = losses_text(&loss, &names);
+        let dropped = NodeLoss { supply_drop: true, ..lost(a(1)) };
+        let loss = node_losses(vec![lost(a(0)), dropped]);
+        let text = loss_text(&loss);
         assert_eq!(
             rows(&text, "  loss by node"),
             ["    N1  batches 1", "    N2  batches 1  supply drop"]
@@ -862,41 +851,10 @@ mod tests {
 
     #[test]
     fn analyze_report_keeps_columns_aligned_when_label_widths_differ() {
-        let loss = node_losses(vec![lost(NODE_57, a(0)), lost(NODE_1C, B7)]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
+        let loss = node_losses(vec![lost(a(0)), lost(b7())]);
         assert_eq!(
-            rows(&losses_text(&loss, &names), "  loss by node"),
+            rows(&loss_text(&loss), "  loss by node"),
             ["    N1   batches 1", "    N14  batches 1"]
-        );
-    }
-
-    #[test]
-    fn analyze_report_adds_tail_only_to_rows_sharing_a_slot_when_another_node_took_it() {
-        let loss = node_losses(vec![lost(NODE_1C, a(2)), lost(NODE_57, a(2)), lost(NODE_90, B7)]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
-        assert_eq!(
-            rows(&losses_text(&loss, &names), "  loss by node"),
-            ["    N3 1C:5A  batches 1", "    N3 57:84  batches 1", "    N14       batches 1"]
-        );
-    }
-
-    #[test]
-    fn analyze_report_adds_tail_in_peak_rows_when_slot_is_shared_with_a_node_without_sightings() {
-        // The other node has no peak row, and the two sections should still name this one alike.
-        let loss = node_losses(vec![lost(NODE_1C, a(2)), lost(NODE_57, a(2))]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &loss.slots());
-        let peak = PeakSummary {
-            sightings: 1,
-            nodes: vec![NodePeak {
-                mac: NODE_57,
-                slot: a(2),
-                peak: Peak { per_second: 1, per_minute: 1 },
-            }],
-            ..Default::default()
-        };
-        assert_eq!(
-            rows(&peaks_text(&peak, &names), "  peak by node"),
-            ["    N3 57:84  1/s  1/min"]
         );
     }
 }

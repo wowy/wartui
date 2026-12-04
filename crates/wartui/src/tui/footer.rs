@@ -833,15 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn footer_names_node_by_address_when_node_has_no_slot() {
-        let mut snapshot = quiet();
-        snapshot.nodes[2].state.slot = None;
-        snapshot.nodes[2].state.fault_restart = Some(ResetCause::Brownout);
-        snapshot.nodes[2].state.fault_restarts = 1;
-        assert_eq!(faults(&snapshot), ["57:86 restarted: brownout"]);
-    }
-
-    #[test]
     fn footer_reports_no_node_fault_when_fleet_clean() {
         assert!(faults(&quiet()).is_empty(), "{:?}", faults(&quiet()));
         let screen = rendered(&quiet());

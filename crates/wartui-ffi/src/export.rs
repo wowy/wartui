@@ -37,13 +37,13 @@ pub struct ExportOptions {
     pub recapture_secs: Option<u32>,
 }
 
-/// One node's share of an export.
+/// One slot's share of an export.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExportedNode {
-    /// Its whole address.
-    pub mac: String,
-    /// What a report calls it: its slot's label, or its address's tail.
+    /// What a report calls it: its slot's label, `N2` on a carrier.
     pub name: String,
+    /// The whole address of the board the slot held last. `None` when none heartbeated from it.
+    pub mac: Option<String>,
     /// Wi-Fi sightings it reported.
     pub wifi: u64,
     /// Bluetooth sightings it reported.
@@ -91,7 +91,7 @@ pub struct Exported {
     pub placed_by_fixed: u64,
     /// Sightings with no position.
     pub placed_nowhere: u64,
-    /// Each node's sightings, sorted by address.
+    /// Each slot's sightings, sorted by slot.
     pub nodes: Vec<ExportedNode>,
     /// The earliest sighting's receive time, in Unix milliseconds.
     pub first_rx_ms: Option<i64>,
@@ -128,9 +128,9 @@ impl From<app::Exported> for Exported {
         let Positions { gps, platform, fixed, none } = positions;
         let nodes = nodes
             .into_iter()
-            .map(|NodeStats { mac, wifi, ble }| ExportedNode {
-                mac: mac::full(&mac).to_string(),
-                name: names.name(&mac),
+            .map(|NodeStats { slot, wifi, ble }| ExportedNode {
+                name: names.name(slot),
+                mac: names.mac(slot).map(|mac| mac::full(&mac).to_string()),
                 wifi,
                 ble,
             })

@@ -298,11 +298,9 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
         heard.push(format!("{heard_ble} heard Bluetooth"));
     }
     let _ = writeln!(text, "  {:<11}{}", "nodes", heard.join(", "));
-    let mut nodes: Vec<_> = summary.nodes.iter().collect();
-    nodes.sort_by_key(|node| names.order(&node.mac));
-    let labels: Vec<String> = nodes.iter().map(|node| names.name(&node.mac)).collect();
+    let labels: Vec<String> = summary.nodes.iter().map(|node| names.name(node.slot)).collect();
     let width = labels.iter().map(String::len).max().unwrap_or(0);
-    for (node, label) in nodes.iter().zip(labels) {
+    for (node, label) in summary.nodes.iter().zip(labels) {
         let mut line = format!("    {label:<width$}");
         if node.wifi > 0 {
             let _ = write!(line, "  wifi {}", thousands(node.wifi));
@@ -397,7 +395,6 @@ mod tests {
     use wartui_app::export::{NodeNames, OutName};
     use wartui_core::export::{Bands, ExportSummary, KindStats, NodeStats, Positions};
     use wartui_proto::bus::{NodeBoard, Slot};
-    use wartui_proto::mac::Mac;
 
     use super::{
         Args, Selection, into_csv, is_the_capture, quality_warnings, report, test_data_note,
@@ -405,9 +402,14 @@ mod tests {
     };
     use wartui_app::upload::testing::{EPOCH_MS, capture, capture_simulated, sighting};
 
-    /// Names for a capture with no node on a slot, so every node goes by its tail.
-    fn tails() -> NodeNames {
-        NodeNames::new(NodeBoard::NoCarrier, &BTreeMap::new())
+    /// Names for a capture with no carrier, so every slot goes by its bus name.
+    fn bus_names() -> NodeNames {
+        NodeNames::by_bus_name()
+    }
+
+    /// The slot on bus `bus` at `index`.
+    fn slot(bus: u8, index: u8) -> Slot {
+        Slot::new(bus, index).expect("a slot")
     }
 
     /// A capture of two nodes, one on each kind, with sightings over an evening.
@@ -420,8 +422,8 @@ mod tests {
             wifi_bands: Bands { ghz2_4: 30_100, ghz5: 9_804, other: 0 },
             positions: Positions { gps: 3_896_000, platform: 0, fixed: 0, none: 116_345 },
             nodes: vec![
-                NodeStats { mac: [0x02, 0, 0x5E, 0x10, 0x1C, 0x5A], wifi: 0, ble: 112_233 },
-                NodeStats { mac: [0x02, 0, 0x5E, 0x10, 0x57, 0x84], wifi: 3_900_112, ble: 0 },
+                NodeStats { slot: slot(0, 0), wifi: 0, ble: 112_233 },
+                NodeStats { slot: slot(0, 1), wifi: 3_900_112, ble: 0 },
             ],
             // 2026-09-30 19:02 to 23:48 UTC.
             first_rx: Some(1_790_794_920_000),
@@ -459,36 +461,28 @@ mod tests {
     }
 
     #[test]
-    fn export_report_lists_nodes_by_last_two_octets_when_nodes_present() {
-        let text = report(&evening(), Some(Path::new("wartui-2026-09-30-19-02-11.csv")), &tails());
-        assert!(text.contains("\n    1C:5A  ble 112,233\n"), "{text}");
-        assert!(text.contains("\n    57:84  wifi 3,900,112\n"), "{text}");
+    fn export_report_lists_nodes_by_bus_name_when_bridge_has_no_carrier() {
+        let text =
+            report(&evening(), Some(Path::new("wartui-2026-09-30-19-02-11.csv")), &bus_names());
+        assert!(text.contains("\n    A1  ble 112,233\n"), "{text}");
+        assert!(text.contains("\n    A2  wifi 3,900,112\n"), "{text}");
         assert!(text.contains("1 heard Wi-Fi, 1 heard Bluetooth"), "{text}");
         assert!(text.contains("2026-09-30 19:02 – 23:48 UTC (4h 46m)"), "{text}");
     }
 
     #[test]
-    fn export_report_lists_nodes_by_slot_label_in_slot_order_when_on_a_carrier() {
-        const NODE_1C: Mac = [0x02, 0, 0x5E, 0x10, 0x1C, 0x5A];
-        const NODE_57: Mac = [0x02, 0, 0x5E, 0x10, 0x57, 0x84];
-        const NODE_90: Mac = [0x02, 0, 0x5E, 0x10, 0x90, 0x01];
+    fn export_report_lists_nodes_by_slot_label_when_on_a_carrier() {
         let mut summary = evening();
-        // In address order, as the export fold meets them; slots run the other way.
         summary.nodes = vec![
-            NodeStats { mac: NODE_1C, wifi: 20, ble: 0 },
-            NodeStats { mac: NODE_57, wifi: 10, ble: 0 },
-            NodeStats { mac: NODE_90, wifi: 0, ble: 30 },
+            NodeStats { slot: slot(0, 0), wifi: 10, ble: 0 },
+            NodeStats { slot: slot(0, 1), wifi: 20, ble: 0 },
+            NodeStats { slot: slot(1, 6), wifi: 0, ble: 30 },
         ];
-        let slots = BTreeMap::from([
-            (NODE_1C, Slot::new(0, 1).expect("A2")),
-            (NODE_57, Slot::new(0, 0).expect("A1")),
-        ]);
-        let names = NodeNames::new(NodeBoard::Carrier14, &slots);
+        // The board in a slot does not change its name.
+        let boards = BTreeMap::from([(slot(0, 0), [0x02, 0, 0x5E, 0x10, 0x57, 0x84])]);
+        let names = NodeNames::new(NodeBoard::Carrier14, &boards);
         let text = report(&summary, None, &names);
-        assert!(
-            text.contains("\n    N1     wifi 10\n    N2     wifi 20\n    90:01  ble 30\n"),
-            "{text}"
-        );
+        assert!(text.contains("\n    N1   wifi 10\n    N2   wifi 20\n    N14  ble 30\n"), "{text}");
     }
 
     #[test]
@@ -496,7 +490,7 @@ mod tests {
         let mut summary = evening();
         summary.positions =
             Positions { gps: 3_000_000, platform: 896_000, fixed: 0, none: 116_345 };
-        let text = report(&summary, None, &tails());
+        let text = report(&summary, None, &bus_names());
         assert!(
             text.contains(
                 "  positions  gps 74.8%  static 0.0%  none 2.9%\n             platform 22.3%\n"
@@ -507,7 +501,7 @@ mod tests {
 
     #[test]
     fn export_report_omits_platform_share_when_no_sighting_was_placed_by_a_phone() {
-        let text = report(&evening(), None, &tails());
+        let text = report(&evening(), None, &bus_names());
         assert!(text.contains("  positions  gps 97.1%  static 0.0%  none 2.9%\n"), "{text}");
         assert!(!text.contains("platform"), "{text}");
     }
@@ -517,7 +511,7 @@ mod tests {
         let mut summary = evening();
         summary.ble = KindStats::default();
         summary.nodes.retain(|n| n.wifi > 0);
-        let text = report(&summary, None, &tails());
+        let text = report(&summary, None, &bus_names());
         assert!(text.starts_with("47,952 rows written to standard output\n"), "{text}");
         assert!(!text.contains("BLE"), "{text}");
         assert!(!text.contains("Bluetooth"), "{text}");
@@ -529,7 +523,7 @@ mod tests {
         summary.wifi = KindStats::default();
         summary.wifi_bands = Bands::default();
         summary.nodes.retain(|n| n.ble > 0);
-        let text = report(&summary, None, &tails());
+        let text = report(&summary, None, &bus_names());
         assert!(!text.contains("Wi-Fi"), "{text}");
         assert!(text.contains("  BLE "), "{text}");
     }
@@ -541,13 +535,13 @@ mod tests {
         // the minutes shown.
         summary.first_rx = Some(1_790_794_979_000);
         summary.last_rx = Some(1_790_798_521_000);
-        let text = report(&summary, None, &tails());
+        let text = report(&summary, None, &bus_names());
         assert!(text.contains("2026-09-30 19:02 – 20:02 UTC (1h 0m)"), "{text}");
     }
 
     #[test]
     fn export_report_formats_thousands_when_counts_are_large() {
-        let text = report(&evening(), Some(Path::new("out.csv")), &tails());
+        let text = report(&evening(), Some(Path::new("out.csv")), &bus_names());
         assert!(text.starts_with("47,952 rows written to out.csv\n"), "{text}");
         assert!(
             text.contains(

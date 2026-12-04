@@ -544,16 +544,16 @@ fn exported(summary: wartui_core::export::ExportSummary, names: &NodeNames) -> E
 
 /// What the summaries of `outcomes` call the nodes of the capture at `db`, read once. With no
 /// summary among them the capture is not opened: it may not exist. One that cannot be opened
-/// names every node by its address tail, as the terminal does.
+/// names every slot by its bus name, as the terminal does.
 fn names(db: &Path, outcomes: &[(UploadSite, Prepare)]) -> NodeNames {
     if outcomes.iter().all(|(_, outcome)| matches!(outcome, Prepare::Refused(_))) {
-        return NodeNames::by_address();
+        return NodeNames::by_bus_name();
     }
     match open_readonly(db) {
         Ok(conn) => NodeNames::of(&conn),
         Err(error) => {
-            tracing::warn!(%error, "cannot open the capture for its node slots");
-            NodeNames::by_address()
+            tracing::warn!(%error, "cannot open the capture for its node boards");
+            NodeNames::by_bus_name()
         }
     }
 }

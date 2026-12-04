@@ -152,7 +152,7 @@ impl Upload {
             let outcomes = prepare(&keys, &db, &options);
             let names = match &outcomes {
                 Ok(outcomes) => names(&db, outcomes),
-                Err(_) => NodeNames::by_address(),
+                Err(_) => NodeNames::by_bus_name(),
             };
             let _ = tx.send(Found { outcomes, names, db, config });
         });

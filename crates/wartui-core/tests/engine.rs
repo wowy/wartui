@@ -13,15 +13,15 @@ use wartui_bridge::sim::minor_behind;
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
 use wartui_core::ActionBatch;
 use wartui_core::engine::{
-    Command, Counters, EngineConfig, Event, FleetEngine, HostSample, NodeView, Now, StorePeaks,
-    StoreStats, power_cycled_text, sd_formatted_text,
+    Command, Counters, EngineConfig, Event, FleetEngine, HostSample, NodeState, NodeView, Now,
+    StorePeaks, StoreStats, power_cycled_text, sd_formatted_text,
 };
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, HostLink, HostStatus, NodePanic, Record, ShareChange,
+    BatchGap, BridgeStatusSeen, HostLink, HostStatus, NodePanic, NodeSeen, Record, ShareChange,
 };
 use wartui_core::ubx::{DEFAULT_RATE_HZ, valset_rate};
 use wartui_proto::bus::{
@@ -30,7 +30,7 @@ use wartui_proto::bus::{
     UpType, UpdateState, UpdateStatus, Vdd, Version,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
-use wartui_proto::fleet::{Member, Report, ScanMode, Share};
+use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
     GPS_RECEIVER_ANSWERED, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase, NO_GPS_RECEIVER,
@@ -101,21 +101,6 @@ fn pool_status(pool: ChannelPool) -> Event {
 
 /// [`pool_status`] showing only the slots in `present`.
 fn slots_status(pool: ChannelPool, present: u32) -> Event {
-    status_naming(pool, present, &[])
-}
-
-/// A `Status` on the default pool with every slot present, whose planner counts `members`.
-fn members_status(members: &[Member]) -> Event {
-    status_naming(ChannelPool::default(), ALL_PRESENT, members)
-}
-
-/// `mac` as a member of the bridge's planner, in its slot.
-fn member(mac: Mac) -> Member {
-    Member { slot: slot_of(mac), mac }
-}
-
-/// [`slots_status`] whose planner counts `members`.
-fn status_naming(pool: ChannelPool, present: u32, members: &[Member]) -> Event {
     Event::Link(LinkEvent::Message(BridgeToHost::Status {
         rx_count: 0,
         dropped_tx: 0,
@@ -131,7 +116,7 @@ fn status_naming(pool: ChannelPool, present: u32, members: &[Member]) -> Event {
         scan: BRIDGE_SCAN.get(),
         ble: BRIDGE_BLE.get(),
         present,
-        members: members.iter().copied().collect(),
+        members: Default::default(),
         sd: None,
         bluetooth: Default::default(),
         health: Default::default(),
@@ -275,7 +260,7 @@ fn heartbeat_refusing(src: Mac, counter: u32, wifi_refused: u16, ble_refused: u1
     beat(HeartbeatMsg { wifi_refused, ble_refused, ..beat_msg(src, counter) }, 0)
 }
 
-/// Make `src` known to the engine: one heartbeat, at the start, so its slot names it.
+/// Make `src` known to the engine: one heartbeat, at the start, so its slot's row names it.
 fn introduce(engine: &mut FleetEngine, clock: &Clock, src: Mac) {
     engine.handle(heartbeat(src, 1), clock.at(0));
 }
@@ -366,22 +351,21 @@ fn counters(engine: &FleetEngine) -> Counters {
 }
 
 #[test]
-fn engine_records_node_and_observation_when_sighting_arrives() {
+fn engine_records_observation_when_sighting_arrives() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     introduce(&mut engine, &clock, NODE);
 
     let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
 
-    assert_eq!(batch.records.len(), 2, "one node touch and one observation");
-    assert!(matches!(batch.records[0], Record::Node(_)));
-    let Record::Observation(obs) = &batch.records[1] else { panic!("expected an observation") };
+    // A batch writes no node row: only a heartbeat does.
+    assert_eq!(batch.records.len(), 1, "one observation");
+    let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
     assert_eq!(obs.bssid, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
     assert_eq!(obs.rssi, -60);
     assert_eq!(obs.security, "[WPA2_PSK]");
     assert_eq!(obs.rx_at_ms, EPOCH_MS + 1000);
-    assert_eq!(obs.node_mac, NODE, "filed under the node its slot's heartbeat named");
-    assert_eq!(obs.slot, slot_of(NODE));
+    assert_eq!(obs.slot, slot_of(NODE), "filed under the slot it came from");
     assert_eq!(counters(&engine).observations, 1);
 }
 
@@ -430,7 +414,7 @@ fn engine_keeps_record_bytes_in_raw_body_when_sighting_recorded() {
     introduce(&mut engine, &clock, NODE);
 
     let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
-    let Record::Observation(obs) = &batch.records[1] else { panic!("expected an observation") };
+    let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
 
     // The record's own bytes, not the batch's shared header, which a re-parse
     // does not need. The whole batch is kept separately under `--record-raw`.
@@ -463,8 +447,8 @@ fn engine_drops_wifi_sighting_when_ssid_is_excluded() {
     let batch =
         engine.handle(named_observation(NODE, "AA:BB:CC:DD:EE:FF", -60, b"HomeNet"), clock.at(1));
 
-    assert_eq!(observations(&batch), 0, "nothing reaches the store");
-    assert!(matches!(batch.records[..], [Record::Node(_)]), "the node is still heard");
+    assert!(batch.records.is_empty(), "nothing reaches the store");
+    assert_eq!(node_at(&engine, NODE).last_seen_ms, clock.at(1).unix_ms, "the node is still heard");
     assert_eq!(counters(&engine).observations, 0);
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
     assert!(snapshot.tail.is_empty(), "nothing reaches the live stream");
@@ -530,7 +514,7 @@ fn engine_records_ble_name_and_mfgr_id_when_record_carries_them() {
 
     let batch = engine.handle(sightings(NODE, &batch(1, &[msg])), clock.at(1));
 
-    let Record::Observation(obs) = &batch.records[1] else { panic!("expected an observation") };
+    let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
     assert_eq!(obs.kind, RecordKind::Ble);
     assert_eq!(obs.ssid, b"Tag", "the advertised name rides in the SSID");
     assert_eq!(obs.mfgr_id, Some(0x004C));
@@ -548,7 +532,7 @@ fn engine_records_ble_sighting_without_mfgr_id_when_trailer_does_not_decode() {
 
     let batch = engine.handle(sightings(NODE, &batch(1, &[msg])), clock.at(1));
 
-    let Record::Observation(obs) = &batch.records[1] else { panic!("expected an observation") };
+    let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
     assert_eq!(obs.mfgr_id, None);
     assert_eq!(obs.ssid, b"Tag");
     assert_eq!(counters(&engine).ble_observations, 1);
@@ -641,7 +625,7 @@ fn engine_drops_sighting_when_ssid_excluded_mid_run_by_command() {
 }
 
 #[test]
-fn engine_records_one_node_and_each_observation_when_batch_arrives() {
+fn engine_records_each_observation_when_batch_arrives() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     introduce(&mut engine, &clock, NODE);
@@ -678,10 +662,10 @@ fn engine_records_one_node_and_each_observation_when_batch_arrives() {
     let frame = batch(1, &msgs);
     let result = engine.handle(sightings(NODE, &frame), clock.at(1));
 
-    // One touch for the whole batch, not one per record.
-    assert_eq!(result.records.len(), 4, "one node touch and three observations");
-    assert!(matches!(result.records[0], Record::Node(_)));
-    let observations: Vec<_> = result.records[1..]
+    // A batch writes no node row, only its observations.
+    assert_eq!(result.records.len(), 3, "three observations");
+    let observations: Vec<_> = result
+        .records
         .iter()
         .map(|r| match r {
             Record::Observation(obs) => obs,
@@ -719,7 +703,7 @@ fn engine_counts_batches_lost_when_seq_skips_two() {
     engine.handle(sightings(NODE, &batch(1, &[msg])), clock.at(1));
     engine.handle(sightings(NODE, &batch(4, &[msg])), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.batches_lost, 2, "batches 2 and 3 never arrived");
     assert_eq!(counters(&engine).batches_lost, 2);
 }
@@ -748,7 +732,7 @@ fn engine_counts_no_loss_when_seq_repeats_with_new_bytes() {
     engine.handle(sightings(NODE, &batch(1, &[other])), clock.at(2));
     engine.handle(sightings(NODE, &batch(2, &[msg])), clock.at(3));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.batches_lost, 0, "a repeated seq with new bytes is not a gap");
     assert_eq!(counters(&engine).batches_lost, 0);
     assert_eq!(counters(&engine).duplicate_batches, 0, "different bytes, not a retransmission");
@@ -783,7 +767,7 @@ fn seq_batch(seq: u16, bssid_tail: u8) -> Vec<u8> {
 }
 
 #[test]
-fn engine_records_batch_gap_when_seq_jumps() {
+fn engine_records_batch_gap_with_slot_when_seq_jumps() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     caught_up(&mut engine, &clock);
@@ -795,7 +779,7 @@ fn engine_records_batch_gap_when_seq_jumps() {
     assert_eq!(
         found,
         vec![BatchGap {
-            node_mac: NODE,
+            slot: slot_of(NODE),
             rx_at_ms: clock.at(2).unix_ms,
             after_seq: 5,
             seq: 8,
@@ -820,7 +804,7 @@ fn engine_ignores_batch_gap_when_previous_batch_replayed() {
 
     assert!(gaps(&replayed).is_empty());
     assert!(gaps(&live).is_empty(), "the gap starts at a replayed batch");
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.batches_lost, 0);
     assert_eq!(counters(&engine).batches_lost, 0);
     assert_eq!(node.last_seq, Some(84), "the baseline still moves");
@@ -911,7 +895,7 @@ fn engine_drops_batch_when_seq_and_bytes_repeat() {
     // A copy a few ms later by the bridge's own clock.
     engine.handle(sightings_at(NODE, &frame, 4_000), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(counters(&engine).observations, 1, "the duplicate's record is not recorded twice");
     assert_eq!(counters(&engine).duplicate_batches, 1);
     assert_eq!(counters(&engine).batches_lost, 0);
@@ -943,7 +927,7 @@ fn engine_drops_batch_when_repeat_inside_window() {
     engine.handle(sightings_at(NODE, &frame, 0), clock.at(1));
     engine.handle(sightings_at(NODE, &frame, 1_000_000), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(counters(&engine).observations, 1, "the duplicate's record is not recorded twice");
     assert_eq!(counters(&engine).duplicate_batches, 1);
     assert_eq!(counters(&engine).batches_lost, 0);
@@ -1001,7 +985,7 @@ fn engine_records_batch_when_repeat_after_window() {
     // The window is 2 s, compared with a strict `<`.
     engine.handle(sightings_at(NODE, &frame, 2_000_000), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(counters(&engine).observations, 2, "both batches are recorded");
     assert_eq!(counters(&engine).duplicate_batches, 0);
     assert_eq!(node.duplicate_batches, 0);
@@ -1055,7 +1039,7 @@ fn engine_resets_seq_baseline_when_node_reboots() {
     engine.handle(heartbeat(NODE, 1), clock.at(3));
     engine.handle(sightings(NODE, &batch(0, &[msg])), clock.at(4));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.batches_lost, 0, "the gap across a reboot is history, not a loss");
     assert_eq!(node.last_seq, Some(0));
 }
@@ -1305,7 +1289,7 @@ fn engine_records_health_readings_when_heartbeat_carries_them() {
         .handle(heartbeat_reading(NODE, 1, Vdd::from_mv(3304), DieTemp::from_c(41)), clock.at(1));
 
     assert_eq!(recorded_health(&batch), [(Some(3304), Some(41))]);
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!((node.vdd, node.die_temp), (Vdd::from_mv(3304), DieTemp::from_c(41)));
 }
 
@@ -1318,7 +1302,7 @@ fn engine_clears_health_readings_when_later_heartbeat_carries_none() {
     let batch = engine.handle(heartbeat_reading(NODE, 2, Vdd::NONE, DieTemp::NONE), clock.at(2));
 
     assert_eq!(recorded_health(&batch), [(None, None)]);
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!((node.vdd, node.die_temp), (Vdd::NONE, DieTemp::NONE));
 }
 
@@ -1332,7 +1316,7 @@ fn supply_dropped_after(readings: &[u16]) -> bool {
         let beat = heartbeat_reading(NODE, n, Vdd::from_mv(mv), DieTemp::NONE);
         engine.handle(beat, clock.at(u64::from(n)));
     }
-    engine.nodes().find(|n| n.mac == NODE).expect("the node").supply_dropped()
+    engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node").supply_dropped()
 }
 
 #[test]
@@ -1365,7 +1349,7 @@ fn engine_keeps_supply_baseline_when_node_restarts() {
     // The counter falls, so this is a restart, and its low reading still compares with the first.
     engine.handle(heartbeat_reading(NODE, 1, Vdd::from_mv(3148), DieTemp::NONE), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.reboots, 1);
     assert_eq!(node.vdd_baseline, Vdd::from_mv(3304));
     assert!(node.supply_dropped());
@@ -1378,7 +1362,7 @@ fn engine_skips_missing_reading_when_setting_supply_baseline() {
     engine.handle(heartbeat_reading(NODE, 1, Vdd::NONE, DieTemp::NONE), clock.at(1));
     engine.handle(heartbeat_reading(NODE, 2, Vdd::from_mv(3148), DieTemp::NONE), clock.at(2));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert_eq!(node.vdd_baseline, Vdd::from_mv(3148));
     assert!(!node.supply_dropped());
 }
@@ -1415,7 +1399,7 @@ fn engine_files_node_as_unassignable_when_heartbeat_names_another_minor() {
     assert!(batch.urgent.is_empty(), "nothing is sent to a node that needs an update");
     assert_eq!(counters(&engine).incompatible, 0, "a named node, not an anonymous record");
     assert_eq!(counters(&engine).heartbeats, 0);
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node is filed");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node is filed");
     assert_eq!(node.capabilities, Some(outdated_capabilities()));
     assert!(!engine.is_assignable(node, clock.at(1)));
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
@@ -1435,12 +1419,12 @@ fn engine_files_node_from_prefix_when_heartbeat_of_another_minor_has_another_len
 
     assert_eq!(counters(&engine).incompatible, 0);
     assert_eq!(counters(&engine).undecodable, 0);
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node is filed");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node is filed");
     assert_eq!(node.capabilities, Some(caps));
-    assert_eq!(node.slot, Some(slot_of(NODE)), "where an update reaches it");
+    assert_eq!(node.mac, Some(NODE), "the board an update reaches");
     assert!(!engine.is_assignable(node, clock.at(1)));
     let filed = batch.records.iter().find_map(|record| match record {
-        Record::Node(seen) => seen.capabilities.clone(),
+        Record::Node(seen) => Some(seen.capabilities.clone()),
         _ => None,
     });
     assert_eq!(filed, Some(caps.to_string()), "the store names its version");
@@ -1468,7 +1452,7 @@ fn engine_assigns_node_when_its_patch_differs() {
     let caps = Capabilities { version, ..Capabilities::here(Board::Esp32c5) };
     engine.handle(beat_at(NODE, 1, 0, caps, 0), clock.at(1));
 
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node");
     assert!(engine.is_assignable(node, clock.at(1)));
 }
 
@@ -1482,7 +1466,7 @@ fn engine_files_node_as_unassignable_when_heartbeat_names_a_newer_minor() {
 
     assert!(batch.urgent.is_empty());
     assert_eq!(counters(&engine).incompatible, 0);
-    let node = engine.nodes().find(|n| n.mac == NODE).expect("the node is filed");
+    let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node is filed");
     assert_eq!(node.capabilities, Some(ahead_capabilities()));
     assert!(!engine.is_assignable(node, clock.at(1)));
 }
@@ -1506,32 +1490,6 @@ fn engine_drops_sightings_when_node_runs_another_minor() {
     assert_eq!(counters(&engine).incompatible, 2);
 }
 
-#[test]
-fn engine_drops_sightings_when_nothing_has_named_slot() {
-    // A batch carries no address, and neither a heartbeat nor a `Status` has said whose slot it
-    // came from.
-    let clock = Clock::new();
-    let mut engine = engine(EngineConfig { record_raw: true, ..Default::default() }, &clock);
-    let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
-
-    assert_eq!(counters(&engine).unknown_slot, 1);
-    assert_eq!(counters(&engine).observations, 0);
-    assert_eq!((counters(&engine).undecodable, counters(&engine).incompatible), (0, 0));
-    assert_eq!(observations(&batch), 0, "nothing reaches the store");
-    assert!(
-        batch.records.iter().all(|r| matches!(r, Record::Raw(_))),
-        "and no node row, only the raw record: {:?}",
-        batch.records
-    );
-    assert_eq!(engine.nodes().count(), 0, "nobody to file it under");
-
-    // Once a heartbeat names the slot, its batches are that node's.
-    engine.handle(heartbeat(NODE, 1), clock.at(2));
-    engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(3));
-    assert_eq!(counters(&engine).observations, 1);
-    assert_eq!(counters(&engine).unknown_slot, 1);
-}
-
 /// The observation records in `batch`.
 fn observation_records(batch: &ActionBatch) -> Vec<&wartui_core::record::Observation> {
     batch
@@ -1544,87 +1502,166 @@ fn observation_records(batch: &ActionBatch) -> Vec<&wartui_core::record::Observa
         .collect()
 }
 
+/// The engine's row for `mac`'s slot.
+fn node_at(engine: &FleetEngine, mac: Mac) -> &NodeState {
+    engine.nodes().find(|node| node.slot == slot_of(mac)).expect("the slot's row")
+}
+
 #[test]
-fn engine_records_sightings_when_status_named_slot_before_any_heartbeat() {
-    // A run's first `Status` finds the bridge stopped and starts it. Nodes report their whole
-    // neighborhood within a second and heartbeat seconds later, and the bridge has acknowledged
+fn engine_records_sightings_when_slot_has_not_heartbeated() {
+    // A batch carries its slot, so it is filed on arrival. Nodes report their whole neighborhood
+    // within a second of a start and heartbeat seconds later, and the bridge has acknowledged
     // every batch, so one dropped here is never sent again.
     let clock = Clock::new();
-    let mut engine = capture(&clock);
-
-    BRIDGE_SCAN.set(ScanMode::Stopped);
-    let batch = engine.handle(members_status(&[member(NODE)]), clock.at(1));
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
+    let mut engine = engine(EngineConfig::default(), &clock);
 
     let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
+
     let records = observation_records(&batch);
     assert_eq!(records.len(), 1);
-    assert_eq!((records[0].node_mac, records[0].slot), (NODE, slot_of(NODE)));
-    assert_eq!(counters(&engine).unknown_slot, 0);
-    let node = engine.nodes().next().expect("the node");
-    assert_eq!(node.slot, Some(slot_of(NODE)));
-    assert_eq!(node.heartbeats, 0);
+    assert_eq!(records[0].slot, slot_of(NODE));
+    assert_eq!(counters(&engine).observations, 1);
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.mac, node.heartbeats, node.observations), (None, 0, 1));
 }
 
 #[test]
-fn engine_drops_sightings_when_status_names_only_other_slots() {
-    // A `Status` naming other members says nothing about this slot.
+fn engine_records_no_node_row_when_only_sightings_arrive() {
+    // A `node` row pairs a slot with a board, and only a heartbeat names the board.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
-    engine.handle(members_status(&[member(NODE)]), clock.at(1));
 
-    let batch = engine.handle(observation(OTHER, "AA:BB:CC:DD:EE:FF", -60), clock.at(2));
+    let first = engine.handle(sightings(NODE, &seq_batch(1, 1)), clock.at(1));
+    let second = engine.handle(sightings(NODE, &seq_batch(2, 2)), clock.at(2));
 
-    assert_eq!(observations(&batch), 0);
-    assert_eq!(counters(&engine).unknown_slot, 1);
-    assert_eq!(engine.nodes().count(), 0, "nobody to file it under");
+    for batch in [first, second] {
+        assert_eq!(batch.records.len(), 1, "{:?}", batch.records);
+        assert!(matches!(batch.records[0], Record::Observation(_)));
+    }
 }
 
 #[test]
-fn engine_keeps_one_node_when_heartbeat_follows_status_naming_it() {
+fn engine_records_node_row_when_slot_heartbeats() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
-    engine.handle(members_status(&[member(NODE)]), clock.at(1));
     engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
-    assert!(!engine.is_assignable(engine.nodes().next().expect("the node"), clock.at(1)));
+
+    let batch = engine.handle(heartbeat(NODE, 1), clock.at(2));
+
+    // The node row first, then the heartbeat. `first_seen` is the slot's first record, the batch.
+    assert_eq!(batch.records.len(), 2);
+    assert_eq!(
+        batch.records[0],
+        Record::Node(NodeSeen {
+            slot: slot_of(NODE),
+            mac: NODE,
+            first_seen_ms: clock.at(1).unix_ms,
+            last_seen_ms: clock.at(2).unix_ms,
+            capabilities: Capabilities::here(Board::Esp32c5).to_string(),
+        })
+    );
+    assert!(matches!(batch.records[1], Record::Heartbeat(_)));
+}
+
+#[test]
+fn engine_records_node_row_when_outdated_node_heartbeats() {
+    // No `heartbeat` row is written for a board on another minor, so its `node` row is the only
+    // stored trace of it.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+
+    let batch = engine.handle(beat_at(NODE, 1, 0, outdated_capabilities(), 0), clock.at(1));
+
+    assert_eq!(
+        batch.records,
+        [Record::Node(NodeSeen {
+            slot: slot_of(NODE),
+            mac: NODE,
+            first_seen_ms: clock.at(1).unix_ms,
+            last_seen_ms: clock.at(1).unix_ms,
+            capabilities: outdated_capabilities().to_string(),
+        })]
+    );
+}
+
+#[test]
+fn engine_keeps_counts_when_first_heartbeat_names_slot_mac() {
+    // The first heartbeat names the board whose batches came before it, so the row keeps all it
+    // gathered: one row, its counts and its sequence.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    caught_up(&mut engine, &clock);
+    engine.handle(sightings(NODE, &seq_batch(1, 1)), clock.at(1));
+    engine.handle(sightings(NODE, &seq_batch(2, 2)), clock.at(1));
+    assert!(!engine.is_assignable(node_at(&engine, NODE), clock.at(1)), "not said what it is");
 
     engine.handle(heartbeat(NODE, 1), clock.at(2));
-    engine.handle(members_status(&[member(NODE)]), clock.at(3));
 
-    assert_eq!(engine.nodes().count(), 1, "one node, not two");
-    let node = engine.nodes().next().expect("the node");
-    assert_eq!(node.slot, Some(slot_of(NODE)));
-    assert_eq!((node.heartbeats, node.observations), (1, 1));
-    assert!(engine.is_assignable(node, clock.at(3)));
-    let c = counters(&engine);
-    assert_eq!((c.heartbeats, c.observations, c.unknown_slot), (1, 1, 0));
+    assert_eq!(engine.nodes().count(), 1, "one row, not two");
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.mac, Some(NODE));
+    assert_eq!((node.heartbeats, node.observations, node.last_seq), (1, 2, Some(2)));
+    assert_eq!(node.first_seen_ms, clock.at(1).unix_ms);
+    assert!(engine.is_assignable(node, clock.at(2)));
+    // The sequence carries on from the batches before the heartbeat.
+    engine.handle(sightings(NODE, &seq_batch(5, 3)), clock.at(3));
+    assert_eq!(counters(&engine).batches_lost, 2);
 }
 
 #[test]
-fn engine_keeps_slot_when_status_names_another_node() {
-    // A `Status` can overtake the batches queued before it, so a heartbeat's naming stands.
+fn engine_starts_slot_afresh_when_heartbeat_names_another_mac() {
+    // Nodes do not move while powered, so another MAC from a slot is another board after a
+    // carrier power cycle. Nothing of the board before carries over, and its first heartbeat is
+    // a join: its lower counter is no restart, and its refusals are a baseline.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
-    introduce(&mut engine, &clock, NODE);
+    caught_up(&mut engine, &clock);
     let slot = slot_of(NODE);
+    engine.handle(heartbeat_refusing(NODE, 5, 3, 0), clock.at(1));
+    engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
 
-    engine.handle(members_status(&[Member { slot, mac: OTHER }]), clock.at(1));
-    let batch =
-        engine.handle(from_slot(slot, UpType::Sightings.as_u8(), &seq_batch(1, 1), 0), clock.at(2));
+    let swapped = HeartbeatMsg { wifi_refused: 7, ..beat_msg(OTHER, 1) };
+    engine.handle(from_slot(slot, UpType::Heartbeat.as_u8(), &swapped.encode(), 0), clock.at(2));
 
-    let records = observation_records(&batch);
-    assert_eq!(records.len(), 1);
-    assert_eq!((records[0].node_mac, records[0].slot), (NODE, slot));
-    let node = engine.nodes().find(|node| node.mac == NODE).expect("the node");
-    assert_eq!(node.slot, Some(slot));
-    assert!(engine.nodes().all(|node| node.mac != OTHER), "no row for the other node");
+    assert_eq!(engine.nodes().count(), 1, "one row for the slot");
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.mac, Some(OTHER));
+    assert_eq!((node.heartbeats, node.observations, node.reboots), (1, 0, 0));
+    assert_eq!((node.counter, node.last_seq), (Some(1), None));
+    assert_eq!(node.first_seen_ms, clock.at(2).unix_ms);
+    let c = counters(&engine);
+    assert_eq!(
+        (c.heartbeats, c.observations, c.wifi_refused),
+        (2, 1, 0),
+        "engine-wide counts stand"
+    );
+}
+
+#[test]
+fn engine_starts_slot_afresh_when_outdated_heartbeat_names_another_mac() {
+    // Another board, on another minor: the row is its, not drivable, and not the board's before.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let slot = slot_of(NODE);
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+    assert!(engine.is_assignable(node_at(&engine, NODE), clock.at(1)));
+
+    let body = beat_body(OTHER, outdated_capabilities());
+    engine.handle(from_slot(slot, UpType::Heartbeat.as_u8(), &body, 0), clock.at(2));
+
+    assert_eq!(engine.nodes().count(), 1);
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.mac, Some(OTHER));
+    assert_eq!(node.capabilities, Some(outdated_capabilities()));
+    assert_eq!((node.heartbeats, node.last_heartbeat), (1, None));
+    assert!(!engine.is_alive(node, clock.at(2)), "an outdated heartbeat is no liveness");
+    assert!(!engine.is_assignable(node, clock.at(2)));
 }
 
 #[test]
 fn engine_marks_node_starting_when_unannounced_inside_two_beats() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
-    engine.handle(members_status(&[member(NODE)]), clock.at(0));
     engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(0));
 
     let last_ms = 2 * u64::from(ASSIGNED_BEAT_MS) - 1;
@@ -1635,81 +1672,14 @@ fn engine_marks_node_starting_when_unannounced_inside_two_beats() {
 fn engine_stops_marking_node_starting_when_unannounced_past_two_beats() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
-    engine.handle(members_status(&[member(NODE)]), clock.at(0));
     engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(0));
 
     assert!(!view_of(&engine, NODE, clock.at_ms(2 * u64::from(ASSIGNED_BEAT_MS))).starting);
 }
 
 #[test]
-fn engine_files_members_when_auto_start_is_off() {
-    // `sniff` and `status` start nothing, and still name the slots a `Status` names.
-    let clock = Clock::new();
-    let mut engine = engine(EngineConfig::default(), &clock);
-    engine.handle(connected(), clock.at(0));
-    let batch = engine.handle(members_status(&[member(NODE)]), clock.at(1));
-    assert!(scans(&batch).is_empty());
-
-    let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(2));
-
-    assert_eq!(observations(&batch), 1);
-    assert_eq!(counters(&engine).unknown_slot, 0);
-}
-
-#[test]
-fn engine_moves_node_when_heartbeat_arrives_from_another_slot() {
-    // The MAC is the identity: unplugged and plugged in elsewhere, it is the same node.
-    let clock = Clock::new();
-    let mut engine = engine(EngineConfig::default(), &clock);
-    caught_up(&mut engine, &clock);
-    let first = slot_of(NODE);
-    engine.handle(heartbeat(NODE, 1), clock.at(1));
-
-    let moved = Slot::new(1, 2).expect("B3");
-    engine.handle(
-        from_slot(moved, UpType::Heartbeat.as_u8(), &beat_msg(NODE, 2).encode(), 0),
-        clock.at(2),
-    );
-
-    assert_eq!(engine.nodes().count(), 1, "one node, not two");
-    let node = engine.nodes().next().expect("the node");
-    assert_eq!(node.slot, Some(moved));
-    assert_eq!(node.heartbeats, 2);
-
-    // The slot it left names nobody now.
-    engine.handle(from_slot(first, UpType::Sightings.as_u8(), &seq_batch(1, 1), 0), clock.at(3));
-    assert_eq!(counters(&engine).unknown_slot, 1);
-    assert_eq!(counters(&engine).observations, 0);
-}
-
-#[test]
-fn engine_remaps_slot_when_heartbeat_names_another_node() {
-    // A node swapped for another in the same slot: the slot is the newcomer's, and the
-    // node that left keeps its row without a slot, so nothing meant for one reaches the other.
-    let clock = Clock::new();
-    let mut engine = engine(EngineConfig::default(), &clock);
-    caught_up(&mut engine, &clock);
-    let slot = slot_of(NODE);
-    engine.handle(heartbeat(NODE, 1), clock.at(1));
-
-    engine.handle(
-        from_slot(slot, UpType::Heartbeat.as_u8(), &beat_msg(OTHER, 1).encode(), 0),
-        clock.at(2),
-    );
-
-    let gone = engine.nodes().find(|n| n.mac == NODE).expect("still in the table");
-    assert_eq!(gone.slot, None);
-    let newcomer = engine.nodes().find(|n| n.mac == OTHER).expect("filed");
-    assert_eq!(newcomer.slot, Some(slot));
-
-    engine.handle(from_slot(slot, UpType::Sightings.as_u8(), &seq_batch(1, 1), 0), clock.at(3));
-    assert_eq!(engine.nodes().find(|n| n.mac == OTHER).expect("filed").observations, 1);
-    assert_eq!(engine.nodes().find(|n| n.mac == NODE).expect("in the table").observations, 0);
-}
-
-#[test]
 fn engine_orders_snapshot_by_slot_when_mac_order_disagrees() {
-    // The table follows the carrier: slots in bus order, then the nodes left without one.
+    // The table follows the carrier: slots in bus order, whatever the boards' MACs.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     let lowest: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x80];
@@ -1718,38 +1688,14 @@ fn engine_orders_snapshot_by_slot_when_mac_order_disagrees() {
     let beat_from = |slot: Slot, mac: Mac| {
         from_slot(slot, UpType::Heartbeat.as_u8(), &beat_msg(mac, 1).encode(), 0)
     };
+    engine.handle(beat_from(b1, lowest), clock.at(1));
     engine.handle(beat_from(a3, NODE), clock.at(1));
     engine.handle(beat_from(a1, OTHER), clock.at(1));
-    engine.handle(beat_from(b1, lowest), clock.at(1));
-    // Displaced from its slot, the lowest MAC keeps its row with no slot.
-    engine.handle(beat_from(b1, THIRD), clock.at(2));
 
     let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
-    let order: Vec<(Option<Slot>, Mac)> =
+    let order: Vec<(Slot, Option<Mac>)> =
         snapshot.nodes.iter().map(|n| (n.state.slot, n.state.mac)).collect();
-    assert_eq!(order, [(Some(a1), OTHER), (Some(a3), NODE), (Some(b1), THIRD), (None, lowest)]);
-}
-
-#[test]
-fn engine_marks_node_unassignable_when_another_node_takes_its_slot() {
-    let clock = Clock::new();
-    let mut engine = engine_on(ChannelPool::Us, EngineConfig::default(), &clock);
-    caught_up(&mut engine, &clock);
-    let slot = slot_of(NODE);
-    engine.handle(heartbeat(NODE, 1), clock.at(1));
-    engine.handle(
-        from_slot(slot, UpType::Heartbeat.as_u8(), &beat_msg(OTHER, 1).encode(), 0),
-        clock.at(2),
-    );
-    engine.handle(Event::Tick, clock.at(3));
-
-    // Heartbeating inside the timeout, but unreachable, as the bridge's plan reads the slot too.
-    let unslotted = engine.nodes().find(|n| n.mac == NODE).expect("still in the table");
-    assert!(engine.is_alive(unslotted, clock.at(3)));
-    assert!(!engine.is_assignable(unslotted, clock.at(3)));
-    let snapshot = engine.snapshot(clock.at(3), StoreStats::default());
-    assert_eq!(snapshot.assignable, 1);
-    assert!(view_of(&engine, OTHER, clock.at(3)).assignable);
+    assert_eq!(order, [(a1, Some(OTHER)), (a3, Some(NODE)), (b1, Some(lowest))]);
 }
 
 #[test]
@@ -2182,7 +2128,7 @@ fn engine_attaches_position_when_sighting_arrives() {
     introduce(&mut engine, &clock, NODE);
 
     let batch = engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
-    let Record::Observation(obs) = &batch.records[1] else { panic!("expected an observation") };
+    let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
 
     assert_eq!(obs.fix.source, PositionSource::Static);
     assert_eq!(obs.fix.lat, Some(37.7749));
@@ -2527,8 +2473,7 @@ fn engine_passes_health_to_store_and_view_when_status_arrives() {
             heap_high_water: 101_000,
         }),
     };
-    let Event::Link(LinkEvent::Message(mut status)) = status_naming(ChannelPool::All, 0, &[])
-    else {
+    let Event::Link(LinkEvent::Message(mut status)) = slots_status(ChannelPool::All, 0) else {
         unreachable!()
     };
     if let BridgeToHost::Status { health: field, .. } = &mut status {
@@ -3288,6 +3233,20 @@ fn engine_records_bluetooth_slot_and_node_when_status_reports_pick() {
     );
 }
 
+#[test]
+fn engine_reports_no_bluetooth_node_when_bluetooth_slot_has_not_heartbeated() {
+    // The slot's batches give it a row, but only a heartbeat names the board in it.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(observation(OTHER, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
+
+    BRIDGE_BLE.set(Some(slot_of(OTHER)));
+    engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(2));
+
+    let settings = engine.capture_settings();
+    assert_eq!((settings.ble_slot, settings.ble_node), (Some(slot_of(OTHER)), None));
+}
+
 /// The share rows a batch records.
 fn share_rows(batch: &ActionBatch) -> Vec<ShareChange> {
     batch
@@ -3396,7 +3355,7 @@ fn timeout_s() -> u64 {
 
 /// Whether the engine has marked `mac` as gone from the fleet.
 fn departed(engine: &FleetEngine, mac: Mac) -> bool {
-    engine.nodes().find(|node| node.mac == mac).expect("the node").departed
+    engine.nodes().find(|node| node.slot == slot_of(mac)).expect("the node").departed
 }
 
 #[test]
@@ -3420,7 +3379,7 @@ fn engine_marks_node_departed_when_silent_past_topology_timeout() {
 /// The snapshot's row for `mac`.
 fn view_of(engine: &FleetEngine, mac: Mac, now: Now) -> NodeView {
     let snapshot = engine.snapshot(now, StoreStats::default());
-    snapshot.nodes.into_iter().find(|view| view.state.mac == mac).expect("the node")
+    snapshot.nodes.into_iter().find(|view| view.state.slot == slot_of(mac)).expect("the node")
 }
 
 #[test]
@@ -4675,25 +4634,6 @@ fn engine_logs_slot_label_when_node_restarts_on_a_carrier() {
 }
 
 #[test]
-fn engine_omits_slot_from_node_left_when_another_node_took_its_slot() {
-    let clock = Clock::new();
-    let mut engine = engine_on(ChannelPool::Us, EngineConfig::default(), &clock);
-    caught_up(&mut engine, &clock);
-    engine.handle(heartbeat(NODE, 1), clock.at(1));
-    let body = beat_msg(OTHER, 1).encode();
-    engine.handle(from_slot(slot_of(NODE), UpType::Heartbeat.as_u8(), &body, 0), clock.at(2));
-
-    let lines = Logs::during(|| {
-        engine.handle(Event::Tick, clock.at(3 + timeout_s()));
-    });
-
-    let mac = wartui_proto::mac::full(&NODE).to_string();
-    let left = lines.iter().find(|line| line.contains(&mac)).expect("NODE left");
-    assert!(left.contains("message=node left the fleet"), "{left}");
-    assert!(!left.contains("slot="), "{left}");
-}
-
-#[test]
 fn engine_logs_slot_when_heartbeat_names_another_version() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
@@ -4784,6 +4724,26 @@ fn engine_records_panic_without_reset_cause_when_no_heartbeat_came_first() {
     let got = panics(&batch);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!((got[0].node_mac, got[0].reset_cause), (NODE, None));
+}
+
+#[test]
+fn engine_records_panic_without_reset_cause_when_slot_holds_another_mac() {
+    // The slot's heartbeat said why its board booted, and the panic names another board: that
+    // cause is not this panic's. A panic names no board for the slot either.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(booted_beat(NODE, 1, ResetCause::Software), clock.at(1));
+
+    let mut body = [0; PANIC_MAX];
+    let len = PanicMsg { mac: OTHER, text: "" }.encode_into(&mut body).expect("fits");
+    let panic = from_slot(slot_of(NODE), UpType::Panic.as_u8(), &body[..len], 0);
+    let batch = engine.handle(panic, clock.at(2));
+
+    let got = panics(&batch);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].node_mac, got[0].slot, got[0].reset_cause), (OTHER, slot_of(NODE), None));
+    assert_eq!(engine.nodes().count(), 1);
+    assert_eq!(node_at(&engine, NODE).mac, Some(NODE));
 }
 
 #[test]

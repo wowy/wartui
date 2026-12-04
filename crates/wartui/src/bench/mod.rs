@@ -49,9 +49,9 @@ use wartui_core::export::{ExportFilter, wigle_csv};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
 use wartui_core::store::{Checkpoint, CheckpointPass, StoreConfig, open_readonly};
 use wartui_core::ubx;
+use wartui_proto::bus::Slot;
 use wartui_proto::dedup::DEDUP_RING;
 use wartui_proto::fleet::ScanMode;
-use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, MAX_NODES, NUM_SCAN_CHANNELS};
 
 use self::timeline::{Mark, Slice, Timeline};
@@ -330,7 +330,7 @@ pub async fn run(args: Args) -> Result<()> {
         .nodes
         .iter()
         .find(|node| node.share.is_some_and(|share| share.ble))
-        .map(|node| node.state.mac);
+        .map(|node| node.state.slot);
 
     // Everything from here is the measured window.
     let measured_from = Instant::now();
@@ -648,18 +648,18 @@ struct Busy {
 async fn watch_the_fleet(
     snapshots: &watch::Receiver<Arc<Snapshot>>,
     start: Mark,
-    ble_node: Option<Mac>,
+    ble_node: Option<Slot>,
     (device, wal): (Option<&io::Device>, &Path),
     measured_from: Instant,
     every: Duration,
     duration: Duration,
 ) -> (Busy, Vec<Slice>) {
-    let counts = |snapshot: &Snapshot| -> HashMap<Mac, u64> {
+    let counts = |snapshot: &Snapshot| -> HashMap<Slot, u64> {
         snapshot
             .nodes
             .iter()
-            .filter(|node| Some(node.state.mac) != ble_node)
-            .map(|node| (node.state.mac, node.state.observations))
+            .filter(|node| Some(node.state.slot) != ble_node)
+            .map(|node| (node.state.slot, node.state.observations))
             .collect()
     };
     let first = counts(&snapshots.borrow());

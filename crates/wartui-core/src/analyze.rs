@@ -1,7 +1,7 @@
 //! What a capture lost on the way in, and how fast it arrived, read back from the tables the
 //! store already writes.
 //!
-//! Heartbeats are counted per node, in arrival order (`id`, since the store has one writer), not
+//! Heartbeats are counted per slot, in arrival order (`id`, since the store has one writer), not
 //! by `rx_at`, which the wall clock can step back. A heartbeat carries no sequence of its own, so
 //! a lost one is not counted: the node bus does not resend a heartbeat, and a newer one replaces
 //! one the bridge has not yet clocked. A restart is `counter` (u32 sweeps) falling by half its
@@ -51,8 +51,8 @@
 //! That line is the capture link's (`engine::behind_us`), wider over Bluetooth than over USB.
 //!
 //! Every since-boot count is rebased by the engine's `advance_since_boot`, and the first row is a
-//! baseline only (per node, for heartbeats): what was dropped before the capture is not the
-//! capture's. Analyze infers restarts from `counter`. Live, the engine also reads a heartbeat's
+//! baseline only (per slot and board, for heartbeats): what was dropped before the capture is not
+//! the capture's. Analyze infers restarts from `counter`. Live, the engine also reads a heartbeat's
 //! epoch falling back to 0, so the two can disagree after a restart the counter misses.
 //!
 //! Arrival rate is [`peaks`]: the most sightings in any one second and any one minute. Windows
@@ -62,16 +62,17 @@
 //! link. Rows are walked by `id`, like the heartbeats, and every window restarts where `rx_at`
 //! steps back: sorting would merge two real intervals into one and invent a peak.
 //!
-//! Per-node figures name each node's slot, the one its latest heartbeat (by `id`) came from, and
-//! list nodes in slot order, which on a carrier is `N1` up. A node that moved so appears once, and
-//! two nodes end on one slot when one stopped heartbeating and another later heartbeated from it.
-//! `heartbeat.slot` means something to the operator only through `capture.node_board`, so with no
-//! carrier, or none known, no node has a slot. [`losses`] reads the slots with the heartbeats, and
-//! [`peaks`] takes them from it.
+//! Per-node figures are per slot, since every record a node sends carries its slot and only a
+//! heartbeat carries its MAC, and they list slots in order, which on a carrier is `N1` up. A slot
+//! means something to the operator only through `capture.node_board`, which [`slot_boards`] reads
+//! beside each slot's latest board. A stored slot this build cannot read is left out of the
+//! per-slot figures rather than failing the report.
 //!
 //! A node's rail reading has a per-chip offset, so `supply_drop` applies the engine's rule against
-//! that node's first reading in the capture. The live warning follows the latest reading. This one
-//! stays set once tripped, because the report summarizes the whole capture.
+//! the first reading of the slot's board in the capture. That baseline belongs to one chip, so it
+//! restarts when the slot's board changes, as does the refusal baseline. The live warning follows
+//! the latest reading. This one stays set once tripped, because the report summarizes the whole
+//! capture.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -85,40 +86,16 @@ use crate::record::HostLink;
 use crate::store::{capture_link, parse_kind};
 
 /// What a capture lost.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LossSummary {
-    /// What carried the capture's nodes. No carrier for a capture whose bridge never announced
-    /// itself or named a board this build does not know.
-    pub board: NodeBoard,
     /// The link the host reached the bridge over, or `None` under `--sim`.
     pub link: Option<HostLink>,
     /// The bridge's own counts, or `None` when the capture holds no status reply.
     pub bridge: Option<BridgeLoss>,
-    /// One entry per node that sent a heartbeat or lost a batch: by slot, then slotless nodes by
-    /// address.
+    /// One entry per slot that sent a heartbeat or lost a batch, in slot order.
     pub nodes: Vec<NodeLoss>,
     /// The host's own figures, or `None` when the capture holds no `host_status` row.
     pub host: Option<HostLoss>,
-}
-
-impl Default for LossSummary {
-    fn default() -> Self {
-        Self {
-            board: NodeBoard::NoCarrier,
-            link: None,
-            bridge: None,
-            nodes: Vec::new(),
-            host: None,
-        }
-    }
-}
-
-impl LossSummary {
-    /// Each node's slot, for [`peaks`].
-    #[must_use]
-    pub fn slots(&self) -> BTreeMap<Mac, Slot> {
-        self.nodes.iter().filter_map(|node| Some((node.mac, node.slot?))).collect()
-    }
 }
 
 /// What the bridge received and dropped during the capture. Exact but for `link_lost`.
@@ -296,13 +273,11 @@ pub struct HostLoss {
     pub battery_min_mv: Option<i32>,
 }
 
-/// What one node lost during the capture.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What the node in one slot lost during the capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeLoss {
-    /// The node's address.
-    pub mac: Mac,
-    /// The slot its latest heartbeat came from. `None` with no heartbeat or no carrier.
-    pub slot: Option<Slot>,
+    /// The node-bus slot.
+    pub slot: Slot,
     /// Sighting batches lost between the node and the host. Exact, from `batch_gap`.
     pub batches_lost: u64,
     /// Heartbeats the capture holds.
@@ -311,9 +286,23 @@ pub struct NodeLoss {
     pub wifi_refused: u64,
     /// Advertisers the node's pending buffer refused.
     pub ble_refused: u64,
-    /// A rail reading fell far enough below the node's first in the capture to count as a drop,
-    /// even if it later recovered.
+    /// A rail reading fell far enough below the first of its board in the capture to count as a
+    /// drop, even if it later recovered.
     pub supply_drop: bool,
+}
+
+impl NodeLoss {
+    /// A slot with nothing counted yet.
+    const fn empty(slot: Slot) -> Self {
+        Self {
+            slot,
+            batches_lost: 0,
+            heartbeats: 0,
+            wifi_refused: 0,
+            ble_refused: 0,
+            supply_drop: false,
+        }
+    }
 }
 
 /// How fast sightings arrived.
@@ -325,9 +314,10 @@ pub struct PeakSummary {
     pub total: Peak,
     /// Wi-Fi sightings alone.
     pub wifi: Peak,
-    /// BLE sightings alone. A kind this build does not know counts in `total` and its node only.
+    /// BLE sightings alone. A kind this build does not know counts in `total` and its slot only.
     pub ble: Peak,
-    /// One entry per node that stored a sighting: by slot, then slotless nodes by address.
+    /// One entry per slot that stored a sighting, in slot order. A sighting whose stored slot this
+    /// build cannot read counts in the totals only.
     pub nodes: Vec<NodePeak>,
     /// Times `rx_at` fell between consecutive rows. Every window restarts there, so a peak
     /// around a step is a lower bound.
@@ -343,13 +333,11 @@ pub struct Peak {
     pub per_minute: u64,
 }
 
-/// One node's peak arrival rate.
+/// One slot's peak arrival rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodePeak {
-    /// The node's address.
-    pub mac: Mac,
-    /// The slot its latest heartbeat came from. `None` with no heartbeat or no carrier.
-    pub slot: Option<Slot>,
+    /// The node-bus slot.
+    pub slot: Slot,
     /// Its sightings' peaks.
     pub peak: Peak,
 }
@@ -357,41 +345,38 @@ pub struct NodePeak {
 /// What the capture lost. Missed heartbeats follow the module's modulo assumptions;
 /// the bridge's `link_lost` is approximate.
 pub fn losses(conn: &Connection) -> rusqlite::Result<LossSummary> {
-    let board = node_board(conn)?;
     let link = capture_link(conn)?;
     let bridge = bridge(conn)?;
-    let mut nodes: BTreeMap<Mac, NodeLoss> = BTreeMap::new();
-    heartbeats(conn, board, &mut nodes)?;
+    let mut nodes: BTreeMap<Slot, NodeLoss> = BTreeMap::new();
+    heartbeats(conn, &mut nodes)?;
     batches(conn, &mut nodes)?;
-    let mut nodes: Vec<NodeLoss> = nodes.into_values().collect();
-    nodes.sort_by_key(|node| slot_order(node.slot, node.mac));
-    Ok(LossSummary { board, link, bridge, nodes, host: host(conn, link)? })
+    let nodes = nodes.into_values().collect();
+    Ok(LossSummary { link, bridge, nodes, host: host(conn, link)? })
 }
 
-/// What carried the capture's nodes, and each node's slot, as [`LossSummary::board`] and
-/// [`LossSummary::slots`] give them, without walking the losses: for the summary's node list.
-pub fn node_slots(conn: &Connection) -> rusqlite::Result<(NodeBoard, BTreeMap<Mac, Slot>)> {
+/// What carried the capture's nodes, and the board each slot held last: its `node` row with the
+/// highest `rowid`. A slot this build cannot read is left out.
+pub fn slot_boards(conn: &Connection) -> rusqlite::Result<(NodeBoard, BTreeMap<Slot, Mac>)> {
     let board = node_board(conn)?;
-    // SQLite takes a bare column beside `MAX` from the row holding the maximum: the latest beat.
-    let mut stmt =
-        conn.prepare("SELECT node_mac, slot, MAX(id) FROM heartbeat GROUP BY node_mac")?;
+    // SQLite takes a bare column beside `MAX` from the row holding the maximum: the latest board.
+    let mut stmt = conn.prepare("SELECT slot, mac, MAX(rowid) FROM node GROUP BY slot")?;
     let mut rows = stmt.query([])?;
-    let mut slots = BTreeMap::new();
+    let mut boards = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        if let Some(slot) = beat_slot(row.get_ref(1)?, board) {
-            slots.insert(row.get(0)?, slot);
+        if let Some(slot) = read_slot(row.get_ref(0)?) {
+            boards.insert(slot, row.get(1)?);
         }
     }
-    Ok((board, slots))
+    Ok((board, boards))
 }
 
-/// The slot a heartbeat row's `slot` column names on `board`: none on no carrier, and none for a
-/// name this build cannot read, which is left out rather than failing the report.
-fn beat_slot(column: rusqlite::types::ValueRef<'_>, board: NodeBoard) -> Option<Slot> {
-    column.as_str().ok().and_then(Slot::parse).filter(|_| board.is_carrier())
+/// The slot a `slot` column names, or `None` for a name this build cannot read.
+fn read_slot(column: rusqlite::types::ValueRef<'_>) -> Option<Slot> {
+    column.as_str().ok().and_then(Slot::parse)
 }
 
-/// What carried the capture's nodes, as [`LossSummary::board`] says.
+/// What carried the capture's nodes: no carrier for a capture whose bridge never announced itself
+/// or named a board this build does not know.
 fn node_board(conn: &Connection) -> rusqlite::Result<NodeBoard> {
     let name: Option<String> = conn
         .query_row("SELECT node_board FROM capture", [], |row| row.get(0))
@@ -401,24 +386,18 @@ fn node_board(conn: &Connection) -> rusqlite::Result<NodeBoard> {
     Ok(known.unwrap_or(NodeBoard::NoCarrier))
 }
 
-/// Sorts by slot, with slotless nodes after and ties by address.
-fn slot_order(slot: Option<Slot>, mac: Mac) -> (bool, Option<Slot>, Mac) {
-    (slot.is_none(), slot, mac)
-}
-
 /// The most sightings that came over the link in any one second and any one minute, from every
-/// `observation` row, with each node's slot from `slots` ([`LossSummary::slots`]). The module doc
-/// says how the windows are counted.
-pub fn peaks(conn: &Connection, slots: &BTreeMap<Mac, Slot>) -> rusqlite::Result<PeakSummary> {
-    let mut stmt = conn.prepare("SELECT rx_at, node_mac, kind FROM observation ORDER BY id")?;
+/// `observation` row, in total and per slot. The module doc says how the windows are counted.
+pub fn peaks(conn: &Connection) -> rusqlite::Result<PeakSummary> {
+    let mut stmt = conn.prepare("SELECT rx_at, slot, kind FROM observation ORDER BY id")?;
     let mut rows = stmt.query([])?;
     let mut summary = PeakSummary::default();
     let (mut total, mut wifi, mut ble) = (Rate::new(), Rate::new(), Rate::new());
-    let mut nodes: BTreeMap<Mac, Rate> = BTreeMap::new();
+    let mut nodes: BTreeMap<Slot, Rate> = BTreeMap::new();
     let mut prev_at: Option<i64> = None;
     while let Some(row) = rows.next()? {
         let at_ms: i64 = row.get(0)?;
-        let mac: Mac = row.get(1)?;
+        let slot = read_slot(row.get_ref(1)?);
         let kind = parse_kind(row.get_ref(2)?.as_str()?);
         summary.sightings += 1;
         if prev_at.is_some_and(|prev| at_ms < prev) {
@@ -429,7 +408,9 @@ pub fn peaks(conn: &Connection, slots: &BTreeMap<Mac, Slot>) -> rusqlite::Result
         }
         prev_at = Some(at_ms);
         total.push(at_ms);
-        nodes.entry(mac).or_insert_with(Rate::new).push(at_ms);
+        if let Some(slot) = slot {
+            nodes.entry(slot).or_insert_with(Rate::new).push(at_ms);
+        }
         match kind {
             Some(RecordKind::Wifi) => wifi.push(at_ms),
             Some(RecordKind::Ble) => ble.push(at_ms),
@@ -439,11 +420,8 @@ pub fn peaks(conn: &Connection, slots: &BTreeMap<Mac, Slot>) -> rusqlite::Result
     summary.total = total.peak();
     summary.wifi = wifi.peak();
     summary.ble = ble.peak();
-    summary.nodes = nodes
-        .into_iter()
-        .map(|(mac, rate)| NodePeak { mac, slot: slots.get(&mac).copied(), peak: rate.peak() })
-        .collect();
-    summary.nodes.sort_by_key(|node| slot_order(node.slot, node.mac));
+    summary.nodes =
+        nodes.into_iter().map(|(slot, rate)| NodePeak { slot, peak: rate.peak() }).collect();
     Ok(summary)
 }
 
@@ -689,50 +667,46 @@ fn host(conn: &Connection, link: Option<HostLink>) -> rusqlite::Result<Option<Ho
 
 /// One heartbeat row, as the walk needs it.
 struct Beat {
+    slot: Slot,
     mac: Mac,
     counter: u32,
     wifi: u64,
     ble: u64,
 }
 
-fn heartbeats(
-    conn: &Connection,
-    board: NodeBoard,
-    nodes: &mut BTreeMap<Mac, NodeLoss>,
-) -> rusqlite::Result<()> {
+fn heartbeats(conn: &Connection, nodes: &mut BTreeMap<Slot, NodeLoss>) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT node_mac, counter, wifi_refused, ble_refused, slot, vdd_mv
+        "SELECT slot, node_mac, counter, wifi_refused, ble_refused, vdd_mv
          FROM heartbeat
-         ORDER BY node_mac, id",
+         ORDER BY slot, id",
     )?;
     let mut rows = stmt.query([])?;
     let mut prev: Option<Beat> = None;
     let mut vdd_baseline: Option<u16> = None;
     while let Some(row) = rows.next()? {
+        let Some(slot) = read_slot(row.get_ref(0)?) else { continue };
         let beat = Beat {
-            mac: row.get(0)?,
-            counter: row.get(1)?,
-            wifi: count(row.get(2)?),
-            ble: count(row.get(3)?),
+            slot,
+            mac: row.get(1)?,
+            counter: row.get(2)?,
+            wifi: count(row.get(3)?),
+            ble: count(row.get(4)?),
         };
-        // Rows are grouped by node, so a new address starts a new baseline.
-        if prev.as_ref().map(|prev| prev.mac) != Some(beat.mac) {
+        // Rows are grouped by slot, so a new slot, or another board in one, starts new baselines:
+        // the rail's offset is the chip's, and the board's first refusal counts are its boot's.
+        let same_board = prev.as_ref().filter(|prev| prev.slot == slot && prev.mac == beat.mac);
+        if same_board.is_none() {
             vdd_baseline = None;
         }
-        let node = nodes
-            .entry(beat.mac)
-            .or_insert_with(|| NodeLoss { mac: beat.mac, ..Default::default() });
+        let node = nodes.entry(slot).or_insert_with(|| NodeLoss::empty(slot));
         node.heartbeats += 1;
-        // Rows run oldest first, so the latest heartbeat's slot stands, even one this build
-        // cannot read ([`node_slots`] keeps the same rule).
-        node.slot = beat_slot(row.get_ref(4)?, board);
-        // A reading this build cannot read is no reading, likewise.
+        // A reading this build cannot read is no reading.
         if let Some(mv) = row.get_ref(5)?.as_i64().ok().and_then(|mv| u16::try_from(mv).ok()) {
             let baseline = *vdd_baseline.get_or_insert(mv);
             node.supply_drop |= supply_dropped_from(baseline, mv);
         }
-        // A node's first heartbeat is a baseline only.
-        if let Some(prev) = prev.as_ref().filter(|prev| prev.mac == beat.mac) {
+        // A board's first heartbeat is a baseline only, never a reboot.
+        if let Some(prev) = same_board {
             let rebooted = beat.counter.wrapping_sub(prev.counter) >= 0x8000_0000;
             node.wifi_refused += advance_since_boot(beat.wifi, Some(prev.wifi), rebooted);
             node.ble_refused += advance_since_boot(beat.ble, Some(prev.ble), rebooted);
@@ -742,14 +716,13 @@ fn heartbeats(
     Ok(())
 }
 
-fn batches(conn: &Connection, nodes: &mut BTreeMap<Mac, NodeLoss>) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare("SELECT node_mac, SUM(lost) FROM batch_gap GROUP BY node_mac")?;
+fn batches(conn: &Connection, nodes: &mut BTreeMap<Slot, NodeLoss>) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT slot, SUM(lost) FROM batch_gap GROUP BY slot")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let mac: Mac = row.get(0)?;
+        let Some(slot) = read_slot(row.get_ref(0)?) else { continue };
         let lost = count(row.get(1)?);
-        let node = nodes.entry(mac).or_insert_with(|| NodeLoss { mac, ..Default::default() });
-        node.batches_lost += lost;
+        nodes.entry(slot).or_insert_with(|| NodeLoss::empty(slot)).batches_lost += lost;
     }
     Ok(())
 }

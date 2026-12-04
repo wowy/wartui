@@ -17,11 +17,10 @@ use super::{Credentials, Prepare, Prepared};
 /// The capture's start, and the time the sightings are stamped from.
 pub const EPOCH_MS: i64 = 1_777_642_477_000;
 
-/// One Wi-Fi sighting of `bssid`, positioned when `lat` is given.
+/// One Wi-Fi sighting of `bssid` from slot A1, positioned when `lat` is given.
 #[must_use]
 pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
     Record::Observation(Observation {
-        node_mac: [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84],
         rx_at_ms: at_ms,
         slot: Slot::new(0, 0).expect("A1"),
         bssid,

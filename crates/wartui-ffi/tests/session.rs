@@ -379,8 +379,8 @@ async fn session_apply_refuses_edit_when_an_ssid_is_listed_twice() {
 async fn session_power_cycle_answers_in_the_view_when_slot_is_named() {
     let dir = tempfile::tempdir().expect("temp dir");
     let session = start(&dir.path().join("capture.db"), &Link::simulated(3)).await;
-    let shown = until(&session, |view| view.nodes.first().is_some_and(|n| n.slot.is_some())).await;
-    let slot = shown.view.nodes[0].slot.clone().expect("a slot");
+    let shown = until(&session, |view| !view.nodes.is_empty()).await;
+    let slot = shown.view.nodes[0].slot.clone();
 
     session.power_cycle(slot.index).expect("taken");
     let answered = until(&session, |view| view.answers.power.is_some()).await;

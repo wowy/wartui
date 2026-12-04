@@ -37,25 +37,24 @@ pub fn ssid_text(bytes: &[u8]) -> String {
     }
 }
 
-/// A node was heard from, which is enough to keep its row current.
+/// A heartbeat from a slot, naming the board that sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSeen {
-    /// The node's full six-byte MAC. A shorter suffix collides in a large enough fleet and merges
-    /// two nodes' data.
+    /// The node-bus slot the heartbeat came from.
+    pub slot: Slot,
+    /// The board's full six-byte MAC, as its heartbeat named it. A shorter suffix collides in a
+    /// large enough fleet and merges two boards' data.
     pub mac: Mac,
-    /// Unix milliseconds when this host first saw the node in this capture.
+    /// Unix milliseconds when this host first heard from the slot holding this board.
     pub first_seen_ms: i64,
-    /// Unix milliseconds of the most recent frame of any kind.
+    /// Unix milliseconds of this heartbeat.
     pub last_seen_ms: i64,
-    /// The capability token from this node's most recent heartbeat, verbatim, or `None` for a frame
-    /// without one.
+    /// The capability token from this heartbeat, verbatim.
     ///
     /// Kept as wire text, so a capture says what a node claimed to be even in a version this build
-    /// cannot parse. It is also the only record of why a node was never assigned: heartbeats, no
-    /// token and no assignments is the diagnosis. The store coalesces `None` rather than
-    /// overwriting, so the column holds the last token ever seen (the `node` upsert in
-    /// `write_batch` says why).
-    pub capabilities: Option<String>,
+    /// cannot parse. It is the only stored trace of a board on another major or minor, which
+    /// writes no `heartbeat` row.
+    pub capabilities: String,
 }
 
 /// A node completed a sweep and announced it.
@@ -173,11 +172,11 @@ pub struct HostStatus {
     pub battery_ma: Option<i32>,
 }
 
-/// A run of batches missing from one node's sequence, found when the next batch arrived.
+/// A run of batches missing from one slot's sequence, found when the next batch arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatchGap {
-    /// Which node.
-    pub node_mac: Mac,
+    /// The node-bus slot the batches came from.
+    pub slot: Slot,
     /// Unix milliseconds the batch after the gap arrived, not when the lost ones were sent.
     pub rx_at_ms: i64,
     /// The `seq` of the last batch before the gap.
@@ -206,8 +205,6 @@ pub struct NodePanic {
 /// One network or advertiser a node reported.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
-    /// Which node reported it.
-    pub node_mac: Mac,
     /// Unix milliseconds of receipt by the bridge.
     pub rx_at_ms: i64,
     /// The node-bus slot the batch came from.
@@ -348,7 +345,7 @@ pub struct CaptureSettings {
     /// Slot the bridge's planner gave the Bluetooth scan, as its last `Status` reported it. `None`
     /// for no node, and before its first `Status`.
     pub ble_slot: Option<Slot>,
-    /// The node whose latest heartbeat came from [`Self::ble_slot`], if any.
+    /// The board whose heartbeat last came from [`Self::ble_slot`]. `None` before one.
     pub ble_node: Option<Mac>,
 }
 
@@ -359,7 +356,7 @@ pub enum Record {
     CaptureSettings { sequence: u64, at_ms: i64, settings: CaptureSettings },
     /// Record which bridge this capture is running through.
     Bridge(BridgeSeen),
-    /// Insert or refresh a node row.
+    /// Insert or refresh the row of the board in a slot.
     Node(NodeSeen),
     /// Append a heartbeat.
     Heartbeat(Heartbeat),

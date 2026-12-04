@@ -3,7 +3,6 @@ use wartui_proto::bus::{Compat, NodeBoard, RecordKind, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::{ScanMode, Share};
 use wartui_proto::link::{BluetoothStatus, BridgeHealth, PowerOutcome, SdFormatOutcome, SdStatus};
-use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
 #[cfg(doc)]
 use wartui_proto::plan::SCAN_CHANNELS;
@@ -36,9 +35,6 @@ pub struct Counters {
     /// this, and nothing else says so. A heartbeat naming another major or minor is not counted:
     /// its node is shown instead.
     pub incompatible: u64,
-    /// Sighting batches from a slot neither a heartbeat nor a `Status` has named, dropped: there
-    /// is no node to file them under.
-    pub unknown_slot: u64,
     /// USB frames that failed their checksum while the link was up.
     pub garbled: u64,
     /// Sighting batches lost between nodes and the host, from `seq` gaps after a live batch.
@@ -83,8 +79,6 @@ pub struct NodeView {
 /// One row of the UI's observation stream.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TailEntry {
-    /// Which node reported it.
-    pub node_mac: Mac,
     /// The slot it reported from.
     pub slot: Slot,
     /// Unix milliseconds of receipt.
@@ -143,8 +137,7 @@ pub struct Snapshot {
     pub sd_speed: Option<SdSpeed>,
     /// Channels of the pool no node can take, from the bridge's last plan. Empty before one.
     pub unreachable: ChannelSet,
-    /// Every node, ordered by slot as the carrier lays them out, then the slotless ones by MAC, so
-    /// the table holds still.
+    /// Every node, in slot order as the carrier lays them out, so the table holds still.
     pub nodes: Vec<NodeView>,
     /// Nodes heartbeating inside the topology timeout and on the bus. Can exceed
     /// [`Self::assignable`]: a node with no declared radio is alive but undrivable.
@@ -324,11 +317,11 @@ impl FleetEngine {
     /// a redraw burst.
     #[must_use]
     pub fn snapshot(&self, now: Now, store: StoreStats) -> Snapshot {
-        let mut nodes: Vec<NodeView> = self
+        let nodes: Vec<NodeView> = self
             .nodes
             .values()
             .map(|state| {
-                let share = state.slot.and_then(|slot| self.share_at(slot));
+                let share = self.share_at(state.slot);
                 NodeView {
                     alive: self.is_alive(state, now),
                     on_bus: self.on_bus(state),
@@ -342,7 +335,6 @@ impl FleetEngine {
                 }
             })
             .collect();
-        nodes.sort_by_key(|n| (n.state.slot.is_none(), n.state.slot, n.state.mac));
         let alive = nodes.iter().filter(|n| n.alive).count();
         let assignable = nodes.iter().filter(|n| n.assignable).count();
         let undrivable = |wanted: Compat| {
@@ -412,7 +404,6 @@ impl FleetEngine {
             self.tail.pop_front();
         }
         self.tail.push_back(TailEntry {
-            node_mac: observation.node_mac,
             slot: observation.slot,
             rx_at_ms: observation.rx_at_ms,
             bssid: observation.bssid,

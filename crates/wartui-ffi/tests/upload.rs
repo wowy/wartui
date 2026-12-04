@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use wartui_app::upload::testing::{
     EPOCH_MS, capture, capture_simulated, serve_once, serve_sequence, sighting,
 };
-use wartui_core::record::{BridgeSeen, Heartbeat, Record};
+use wartui_core::record::{BridgeSeen, Heartbeat, NodeSeen, Record};
 use wartui_core::store::UploadSite;
 use wartui_ffi::{
     PreparedUpload, Settings, SinkError, SiteOutcome, SitePrepared, UploadEndpoints, UploadError,
@@ -159,8 +159,9 @@ async fn upload_prepare_leaves_out_ssid_when_settings_exclude_it() {
 #[tokio::test]
 async fn upload_prepare_names_nodes_in_the_summary_when_capture_holds_their_heartbeats() {
     let dir = tempfile::tempdir().expect("temp dir");
-    // The node `upload::testing`'s sightings come from, heartbeating from N2 of a carrier.
+    // The board in the slot `upload::testing`'s sightings come from, N1 of a carrier.
     let node = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
+    let slot = Slot::new(0, 0).expect("A1");
     let bridge = BridgeSeen {
         mac: [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24],
         fw_version: "0.1.0".to_owned(),
@@ -171,7 +172,7 @@ async fn upload_prepare_names_nodes_in_the_summary_when_capture_holds_their_hear
         rx_at_ms: EPOCH_MS,
         counter: 1,
         epoch: 1,
-        slot: Slot::new(0, 1).expect("A2"),
+        slot,
         wifi_refused: 0,
         ble_refused: 0,
         reset_cause: ResetCause::PowerOn,
@@ -183,8 +184,16 @@ async fn upload_prepare_names_nodes_in_the_summary_when_capture_holds_their_hear
         bus: NodeBus::default(),
         live: true,
     };
+    let seen = NodeSeen {
+        slot,
+        mac: node,
+        first_seen_ms: EPOCH_MS,
+        last_seen_ms: EPOCH_MS,
+        capabilities: "0.1.0;5g".to_owned(),
+    };
     let records = vec![
         Record::Bridge(bridge),
+        Record::Node(seen),
         Record::Heartbeat(beat),
         sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
     ];
@@ -192,8 +201,9 @@ async fn upload_prepare_names_nodes_in_the_summary_when_capture_holds_their_hear
     let prepared = prepare_upload_at(wdgwars_key(), path(&db), options(), at(NOWHERE, NOWHERE));
     let shown = ready(prepared.await.expect("prepared")).shown();
     assert_eq!(shown.summary.rows, 1);
-    let names: Vec<&str> = shown.summary.nodes.iter().map(|node| node.name.as_str()).collect();
-    assert_eq!(names, ["N2"]);
+    let nodes: Vec<(&str, Option<&str>)> =
+        shown.summary.nodes.iter().map(|node| (node.name.as_str(), node.mac.as_deref())).collect();
+    assert_eq!(nodes, [("N1", Some("02:00:5E:10:57:84"))]);
     assert!(shown.file_bytes > 0 && shown.csv_bytes > 0, "{shown:?}");
 }
 

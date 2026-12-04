@@ -69,17 +69,18 @@ pub(super) fn idle() -> Ui {
 /// The fixtures' wall-clock start, in unix milliseconds.
 pub(super) const EPOCH_MS: i64 = 1_777_642_477_000;
 
-/// A heartbeating node with no assignment, ending in `last`.
+/// A heartbeating node with no assignment, ending in `last`, in the slot that byte names.
 pub(super) fn node(last: u8, reboots: u32, assignable: bool) -> NodeView {
     let now = Now { mono: Instant::now(), unix_ms: EPOCH_MS };
-    let mut state = NodeState::new([0x02, 0x00, 0x5E, 0x10, 0x57, last], now);
+    let slot = Slot::from_u8(last % MAX_SLOTS as u8).expect("a slot");
+    let mut state = NodeState::new(slot, now);
+    state.mac = Some([0x02, 0x00, 0x5E, 0x10, 0x57, last]);
     state.last_seen_ms = EPOCH_MS + 60_000;
     state.last_heartbeat = Some(now.mono);
     state.counter = Some(174);
     state.reboots = reboots;
     state.heartbeats = 12;
     state.observations = 340;
-    state.slot = Slot::from_u8(last % MAX_SLOTS as u8);
     // Heartbeating unless a test says otherwise. A node that has not heartbeated
     // cannot be assigned, so every assignment test would become a refusal test.
     state.capabilities = Some(Capabilities::here(Board::Esp32c5));
@@ -97,6 +98,7 @@ pub(super) fn node(last: u8, reboots: u32, assignable: bool) -> NodeView {
 /// Known only by sightings filed under its slot: no heartbeat yet.
 pub(super) fn unannounced(last: u8) -> NodeView {
     let mut view = node(last, 0, false);
+    view.state.mac = None;
     view.state.capabilities = None;
     view.state.last_heartbeat = None;
     view.alive = false;
@@ -126,17 +128,10 @@ pub(super) fn ahead(last: u8) -> NodeView {
     view
 }
 
-/// Heartbeating, but its slot's latest heartbeat named another node.
-pub(super) fn unslotted(last: u8) -> NodeView {
-    let mut view = node(last, 0, false);
-    view.state.slot = None;
-    view
-}
-
 /// Give `view` the share `channels` under `epoch`, or the Bluetooth scan when `channels` is
 /// empty, not yet adopted.
 pub(super) fn give(view: &mut NodeView, epoch: u8, channels: ChannelSet) {
-    let slot = view.state.slot.expect("a share goes to a slot");
+    let slot = view.state.slot;
     view.share = Some(Share { slot, epoch, ble: channels.is_empty(), channels });
     view.adopted = false;
 }
@@ -209,7 +204,6 @@ pub(super) fn busy() -> Snapshot {
         host_behind: 0,
         tail: (0..40)
             .map(|n| TailEntry {
-                node_mac: [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84],
                 // Where `node(0x84)` sits: A7, `N7`.
                 slot: Slot::new(0, 6).expect("A7"),
                 rx_at_ms: EPOCH_MS + i64::from(n) * 1000,
@@ -239,7 +233,6 @@ pub(super) fn busy() -> Snapshot {
             undecodable: 1,
             incompatible: 2,
             garbled: 5,
-            unknown_slot: 0,
             batches_lost: 0,
             duplicate_batches: 0,
             wifi_refused: 0,

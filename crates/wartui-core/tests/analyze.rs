@@ -6,11 +6,12 @@ use std::time::Duration;
 use rusqlite::Connection;
 use wartui_core::analyze::{
     BluetoothLoss, BridgeLoss, HostLoss, NodePeak, Peak, PeakSummary, QueueLoss, RadioLinkLoss,
-    losses, node_slots, peaks,
+    losses, peaks, slot_boards,
 };
 use wartui_core::position::Fix;
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, Observation, Record,
+    BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodeSeen, Observation,
+    Record,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
@@ -19,10 +20,19 @@ use wartui_proto::mac::Mac;
 use wartui_proto::radio_link::BleCounters;
 use wartui_proto::reset::ResetCause;
 
-const NODE: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
-const OTHER: Mac = [0x02, 0x00, 0x5E, 0x10, 0x1C, 0x5A];
+/// The slot most tests' node sits in, `A1`.
+const NODE: Slot = Slot::new(0, 0).unwrap();
+/// Another node's slot, `A3`.
+const OTHER: Slot = Slot::new(0, 2).unwrap();
+const B1: Slot = Slot::new(1, 0).unwrap();
+/// A board that takes `NODE`'s slot from the one there after a carrier power cycle.
+const SWAPPED: Mac = [0x02, 0x00, 0x5E, 0x10, 0x1C, 0x5A];
 const EPOCH_MS: i64 = 1_777_642_477_000;
-const SLOT: Slot = Slot::new(0, 0).unwrap();
+
+/// The board each test's heartbeats from `slot` name, unless the test names another.
+const fn board_in(slot: Slot) -> Mac {
+    [0x02, 0x00, 0x5E, 0x10, 0x57, slot.as_u8()]
+}
 
 /// A fresh capture holding `records`.
 fn capture(records: Vec<Record>) -> (tempfile::TempDir, Connection) {
@@ -44,9 +54,8 @@ fn capture_over(link: Option<HostLink>, records: Vec<Record>) -> (tempfile::Temp
     (dir, conn)
 }
 
-/// `peaks` where the figures are the point and no node's slot is.
 fn peak_figures(conn: &Connection) -> PeakSummary {
-    peaks(conn, &BTreeMap::new()).expect("reading peaks")
+    peaks(conn).expect("reading peaks")
 }
 
 fn status(at_s: i64, rx_count: u32, dropped_tx: u32, uptime_ms: u32) -> Record {
@@ -120,14 +129,14 @@ fn oversize_status(at_s: i64, uptime_ms: u32, rx_oversize: u32) -> Record {
     Record::BridgeStatus(BridgeStatusSeen { rx_oversize, ..seen })
 }
 
-/// A live heartbeat.
-fn beat(node: Mac, at_ms: i64, counter: u32, wifi: u16, ble: u16) -> Record {
+/// A live heartbeat from `slot`.
+fn beat(slot: Slot, at_ms: i64, counter: u32, wifi: u16, ble: u16) -> Record {
     Record::Heartbeat(Heartbeat {
-        node_mac: node,
+        node_mac: board_in(slot),
         rx_at_ms: EPOCH_MS + at_ms,
         counter,
         epoch: 3,
-        slot: SLOT,
+        slot,
         wifi_refused: wifi,
         ble_refused: ble,
         reset_cause: ResetCause::PowerOn,
@@ -142,32 +151,25 @@ fn beat(node: Mac, at_ms: i64, counter: u32, wifi: u16, ble: u16) -> Record {
 }
 
 /// A heartbeat replayed from the bridge's backlog.
-fn replayed(node: Mac, at_ms: i64, counter: u32) -> Record {
-    let Record::Heartbeat(hb) = beat(node, at_ms, counter, 0, 0) else { unreachable!() };
+fn replayed(slot: Slot, at_ms: i64, counter: u32) -> Record {
+    let Record::Heartbeat(hb) = beat(slot, at_ms, counter, 0, 0) else { unreachable!() };
     Record::Heartbeat(Heartbeat { live: false, ..hb })
 }
 
-fn gap(node: Mac, seq: u16, lost: u16) -> Record {
-    Record::BatchGap(BatchGap {
-        node_mac: node,
-        rx_at_ms: EPOCH_MS,
-        after_seq: seq - lost - 1,
-        seq,
-        lost,
-    })
+fn gap(slot: Slot, seq: u16, lost: u16) -> Record {
+    Record::BatchGap(BatchGap { slot, rx_at_ms: EPOCH_MS, after_seq: seq - lost - 1, seq, lost })
 }
 
 /// Assigned heartbeats every 5 s, from `from_s`.
-fn steady(node: Mac, from_s: i64, count: u32) -> Vec<Record> {
-    (0..count).map(|i| beat(node, (from_s + i64::from(i) * 5) * 1000, i + 1, 0, 0)).collect()
+fn steady(slot: Slot, from_s: i64, count: u32) -> Vec<Record> {
+    (0..count).map(|i| beat(slot, (from_s + i64::from(i) * 5) * 1000, i + 1, 0, 0)).collect()
 }
 
-/// A sighting `at_ms` after the capture's start, with no position.
-fn sighting(node: Mac, kind: RecordKind, at_ms: i64) -> Record {
+/// A sighting from `slot` `at_ms` after the capture's start, with no position.
+fn sighting(slot: Slot, kind: RecordKind, at_ms: i64) -> Record {
     Record::Observation(Observation {
-        node_mac: node,
         rx_at_ms: EPOCH_MS + at_ms,
-        slot: SLOT,
+        slot,
         bssid: [0xAA; 6],
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
@@ -182,8 +184,8 @@ fn sighting(node: Mac, kind: RecordKind, at_ms: i64) -> Record {
 }
 
 /// `count` sightings arriving together.
-fn burst(node: Mac, kind: RecordKind, at_ms: i64, count: usize) -> Vec<Record> {
-    (0..count).map(|_| sighting(node, kind, at_ms)).collect()
+fn burst(slot: Slot, kind: RecordKind, at_ms: i64, count: usize) -> Vec<Record> {
+    (0..count).map(|_| sighting(slot, kind, at_ms)).collect()
 }
 
 /// The total peaks of Wi-Fi sightings from `NODE` at each offset.
@@ -240,7 +242,7 @@ fn analyze_reports_minute_peak_above_second_when_load_is_sustained() {
 }
 
 #[test]
-fn analyze_reports_peak_per_node_when_nodes_interleave() {
+fn analyze_reports_peak_per_slot_when_slots_interleave() {
     let records = vec![
         sighting(NODE, RecordKind::Wifi, 0),
         sighting(OTHER, RecordKind::Wifi, 0),
@@ -254,8 +256,8 @@ fn analyze_reports_peak_per_node_when_nodes_interleave() {
     assert_eq!(
         summary.nodes,
         vec![
-            NodePeak { mac: OTHER, slot: None, peak: Peak { per_second: 2, per_minute: 2 } },
-            NodePeak { mac: NODE, slot: None, peak: Peak { per_second: 3, per_minute: 3 } },
+            NodePeak { slot: NODE, peak: Peak { per_second: 3, per_minute: 3 } },
+            NodePeak { slot: OTHER, peak: Peak { per_second: 2, per_minute: 2 } },
         ]
     );
 }
@@ -286,17 +288,16 @@ fn analyze_counts_peak_rows_when_export_leaves_them_out() {
 }
 
 #[test]
-fn analyze_counts_peak_in_total_and_node_only_when_kind_is_unknown() {
+fn analyze_counts_peak_in_total_and_slot_only_when_kind_is_unknown() {
     let (dir, conn) = capture(vec![sighting(NODE, RecordKind::Wifi, 0)]);
     drop(conn);
     // No build writes this kind, so only an edited file holds one.
     let path = dir.path().join("wartui.db");
     let rw = Connection::open(&path).expect("opening for writing");
     rw.execute(
-        "INSERT INTO observation (node_mac, rx_at, slot, bssid, ssid, security, channel, rssi,
-                                  kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
-                                  raw_body)
-         SELECT node_mac, rx_at, slot, bssid, ssid, security, channel, rssi, 'zigbee', rcoi,
+        "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
+                                  mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
+         SELECT rx_at, slot, bssid, ssid, security, channel, rssi, 'zigbee', rcoi,
                 mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
          FROM observation",
         [],
@@ -308,7 +309,7 @@ fn analyze_counts_peak_in_total_and_node_only_when_kind_is_unknown() {
     assert_eq!(summary.total, Peak { per_second: 2, per_minute: 2 });
     assert_eq!(summary.wifi, Peak { per_second: 1, per_minute: 1 });
     assert_eq!(summary.ble, Peak::default());
-    assert_eq!(summary.nodes, vec![NodePeak { mac: NODE, slot: None, peak: summary.total }]);
+    assert_eq!(summary.nodes, vec![NodePeak { slot: NODE, peak: summary.total }]);
 }
 
 #[test]
@@ -662,7 +663,7 @@ fn analyze_omits_bridge_when_no_status_rows() {
 }
 
 #[test]
-fn analyze_sums_batch_gaps_per_node_when_gaps_recorded() {
+fn analyze_sums_batch_gaps_per_slot_when_gaps_recorded() {
     let (_dir, conn) = capture(vec![
         gap(NODE, 10, 2),
         gap(NODE, 50, 5),
@@ -670,11 +671,10 @@ fn analyze_sums_batch_gaps_per_node_when_gaps_recorded() {
         beat(OTHER, 0, 1, 0, 0),
     ]);
     let loss = losses(&conn).unwrap();
-    // With no carrier no node has a slot, so sorted by address, and a node with batch gaps but no
-    // heartbeat is still listed.
+    // In slot order, and a slot with batch gaps but no heartbeat is still listed.
     let summary: Vec<_> =
-        loss.nodes.iter().map(|n| (n.mac, n.batches_lost, n.heartbeats)).collect();
-    assert_eq!(summary, vec![(OTHER, 1, 1), (NODE, 7, 0)]);
+        loss.nodes.iter().map(|n| (n.slot, n.batches_lost, n.heartbeats)).collect();
+    assert_eq!(summary, vec![(NODE, 7, 0), (OTHER, 1, 1)]);
 }
 
 #[test]
@@ -710,8 +710,8 @@ fn analyze_classifies_restart_when_counter_delta_reaches_half_range() {
 }
 
 #[test]
-fn analyze_rebases_refusals_per_node_when_arrivals_are_interleaved() {
-    // Each node's counter is read against its own previous row, never the other node's.
+fn analyze_rebases_refusals_per_slot_when_arrivals_are_interleaved() {
+    // Each slot's counter is read against its own previous row, never the other slot's.
     let (_dir, conn) = capture(vec![
         beat(NODE, 0, 1, 0, 0),
         beat(OTHER, 1_000, 100, 50, 0),
@@ -721,9 +721,9 @@ fn analyze_rebases_refusals_per_node_when_arrivals_are_interleaved() {
     ]);
     let loss = losses(&conn).unwrap();
     let summary: Vec<_> =
-        loss.nodes.iter().map(|n| (n.mac, n.heartbeats, n.wifi_refused)).collect();
-    // `OTHER` sorts first; `NODE` restarted at its third row, so its 2 count whole.
-    assert_eq!(summary, vec![(OTHER, 2, 3), (NODE, 3, 4 + 2)]);
+        loss.nodes.iter().map(|n| (n.slot, n.heartbeats, n.wifi_refused)).collect();
+    // `NODE` restarted at its third row, so its 2 count whole.
+    assert_eq!(summary, vec![(NODE, 3, 4 + 2), (OTHER, 2, 3)]);
 }
 
 #[test]
@@ -911,119 +911,92 @@ fn bridge_on(board: NodeBoard) -> Record {
     })
 }
 
-/// A heartbeat from `slot`.
-fn beat_from(node: Mac, slot: Slot, at_ms: i64) -> Record {
-    let Record::Heartbeat(hb) = beat(node, at_ms, 1, 0, 0) else { unreachable!() };
-    Record::Heartbeat(Heartbeat { slot, ..hb })
-}
-
-const A3: Slot = Slot::new(0, 2).unwrap();
-const B1: Slot = Slot::new(1, 0).unwrap();
-const THIRD: Mac = [0x02, 0x00, 0x5E, 0x10, 0x90, 0x01];
-
-/// Each node's address and slot, in the order a summary lists them.
-type Listed = Vec<(Mac, Option<Slot>)>;
-
-/// What `losses` and then `peaks` list. Also checks that `node_slots` agrees with `losses`.
-fn listed(conn: &Connection) -> (Listed, Listed) {
+/// What `losses` and then `peaks` list, by slot.
+fn listed(conn: &Connection) -> (Vec<Slot>, Vec<Slot>) {
     let loss = losses(conn).expect("reading losses");
-    assert_eq!(node_slots(conn).expect("reading slots"), (loss.board, loss.slots()));
-    let peak = peaks(conn, &loss.slots()).expect("reading peaks");
-    (
-        loss.nodes.iter().map(|n| (n.mac, n.slot)).collect(),
-        peak.nodes.iter().map(|n| (n.mac, n.slot)).collect(),
-    )
+    let peak = peaks(conn).expect("reading peaks");
+    (loss.nodes.iter().map(|n| n.slot).collect(), peak.nodes.iter().map(|n| n.slot).collect())
+}
+
+/// A heartbeat's `node` record: `mac` in `slot`, at `at_ms`.
+fn seen(slot: Slot, mac: Mac, at_ms: i64) -> Record {
+    Record::Node(NodeSeen {
+        slot,
+        mac,
+        first_seen_ms: EPOCH_MS + at_ms,
+        last_seen_ms: EPOCH_MS + at_ms,
+        capabilities: "0.1.0;5g".to_owned(),
+    })
 }
 
 #[test]
-fn analyze_lists_nodes_in_slot_order_when_on_a_carrier() {
-    // By address OTHER sorts first, so slot order is what puts NODE ahead of it.
+fn analyze_lists_slots_in_order_when_on_a_carrier() {
+    // Arrival order puts B1 first, so slot order is what puts A3 ahead of it.
     let (_dir, conn) = capture(vec![
         bridge_on(NodeBoard::Carrier14),
-        beat_from(OTHER, B1, 0),
-        beat_from(NODE, A3, 0),
+        beat(B1, 0, 1, 0, 0),
+        beat(OTHER, 0, 1, 0, 0),
+        sighting(B1, RecordKind::Wifi, 0),
         sighting(OTHER, RecordKind::Wifi, 0),
-        sighting(NODE, RecordKind::Wifi, 0),
     ]);
-    let expected = vec![(NODE, Some(A3)), (OTHER, Some(B1))];
+    let expected = vec![OTHER, B1];
     assert_eq!(listed(&conn), (expected.clone(), expected));
-    assert_eq!(losses(&conn).unwrap().board, NodeBoard::Carrier14);
 }
 
 #[test]
-fn analyze_lists_slotless_nodes_after_slots_by_address_when_node_has_no_heartbeat() {
+fn analyze_lists_slot_when_it_never_heartbeated() {
+    // A slot's batches are filed before any heartbeat names its board, so its losses and its
+    // sightings count without one.
     let (_dir, conn) = capture(vec![
-        bridge_on(NodeBoard::Carrier14),
-        beat_from(THIRD, B1, 0),
-        gap(NODE, 10, 1),
+        beat(NODE, 0, 1, 0, 0),
         gap(OTHER, 10, 1),
-        sighting(NODE, RecordKind::Wifi, 0),
         sighting(OTHER, RecordKind::Wifi, 0),
-        sighting(THIRD, RecordKind::Wifi, 0),
     ]);
-    let expected = vec![(THIRD, Some(B1)), (OTHER, None), (NODE, None)];
-    assert_eq!(listed(&conn), (expected.clone(), expected));
+    assert_eq!(listed(&conn), (vec![NODE, OTHER], vec![OTHER]));
+    let other = &losses(&conn).unwrap().nodes[1];
+    assert_eq!((other.batches_lost, other.heartbeats), (1, 0));
 }
 
 #[test]
-fn analyze_gives_no_slots_when_capture_has_no_carrier() {
+fn analyze_names_latest_board_when_slot_held_two() {
+    // Another board in a slot is another chip after a carrier power cycle. `rx_at` runs
+    // backwards here: latest means the highest `rowid`.
     let (_dir, conn) = capture(vec![
-        bridge_on(NodeBoard::NoCarrier),
-        beat_from(NODE, A3, 0),
-        sighting(NODE, RecordKind::Wifi, 0),
+        bridge_on(NodeBoard::Carrier14),
+        seen(NODE, board_in(NODE), 5_000),
+        seen(OTHER, board_in(OTHER), 0),
+        seen(NODE, SWAPPED, 0),
+        // The first board heartbeats again: an upsert of its own row, which keeps its `rowid`.
+        seen(NODE, board_in(NODE), 6_000),
     ]);
-    let expected = vec![(NODE, None)];
-    assert_eq!(listed(&conn), (expected.clone(), expected));
-    assert_eq!(losses(&conn).unwrap().board, NodeBoard::NoCarrier);
+    let expected = BTreeMap::from([(NODE, SWAPPED), (OTHER, board_in(OTHER))]);
+    assert_eq!(slot_boards(&conn).unwrap(), (NodeBoard::Carrier14, expected));
 }
 
 #[test]
 fn analyze_gives_no_carrier_when_no_bridge_announced_itself() {
-    let (_dir, conn) = capture(vec![beat_from(NODE, A3, 0)]);
-    assert_eq!(losses(&conn).unwrap().board, NodeBoard::NoCarrier);
-    assert_eq!(losses(&conn).unwrap().nodes[0].slot, None);
+    let (_dir, conn) = capture(vec![seen(NODE, board_in(NODE), 0)]);
+    let expected = BTreeMap::from([(NODE, board_in(NODE))]);
+    assert_eq!(slot_boards(&conn).unwrap(), (NodeBoard::NoCarrier, expected));
 }
 
 #[test]
-fn analyze_lists_moved_node_once_under_latest_slot_when_node_moved() {
-    // `rx_at` runs backwards here: latest means the highest `id`.
-    let (_dir, conn) = capture(vec![
-        bridge_on(NodeBoard::Carrier14),
-        beat_from(NODE, A3, 5_000),
-        beat_from(NODE, B1, 0),
-        sighting(NODE, RecordKind::Wifi, 0),
-    ]);
-    let expected = vec![(NODE, Some(B1))];
-    assert_eq!(listed(&conn), (expected.clone(), expected));
-}
-
-#[test]
-fn analyze_lists_both_nodes_by_address_when_they_end_on_one_slot() {
-    let (_dir, conn) = capture(vec![
-        bridge_on(NodeBoard::Carrier14),
-        beat_from(NODE, A3, 0),
-        beat_from(OTHER, B1, 1_000),
-        beat_from(OTHER, A3, 2_000),
-    ]);
-    let (loss, _) = listed(&conn);
-    assert_eq!(loss, vec![(OTHER, Some(A3)), (NODE, Some(A3))]);
-}
-
-#[test]
-fn analyze_gives_no_slot_when_latest_heartbeat_slot_is_not_text() {
+fn analyze_skips_heartbeat_when_slot_is_not_text() {
     let (dir, conn) = capture(vec![
         bridge_on(NodeBoard::Carrier14),
-        beat_from(NODE, A3, 0),
-        beat_from(NODE, B1, 1_000),
+        beat(OTHER, 0, 1, 0, 0),
+        beat(B1, 1_000, 1, 0, 0),
+        seen(B1, board_in(B1), 1_000),
     ]);
-    Connection::open(dir.path().join("wartui.db"))
-        .expect("opening to write")
-        .execute("UPDATE heartbeat SET slot = x'FF' WHERE id = (SELECT MAX(id) FROM heartbeat)", [])
+    let rw = Connection::open(dir.path().join("wartui.db")).expect("opening to write");
+    rw.execute("UPDATE heartbeat SET slot = x'FF' WHERE id = (SELECT MAX(id) FROM heartbeat)", [])
         .expect("writing a slot of the wrong type");
+    rw.execute("UPDATE node SET slot = x'FF'", []).expect("writing a slot of the wrong type");
     let loss = losses(&conn).expect("a bad slot does not fail the report");
-    assert_eq!(loss.nodes[0].slot, None, "not the older heartbeat's slot");
-    let (_, slots) = node_slots(&conn).expect("a bad slot does not fail the slots");
-    assert!(slots.is_empty(), "{slots:?}");
+    let listed: Vec<_> = loss.nodes.iter().map(|n| (n.slot, n.heartbeats)).collect();
+    assert_eq!(listed, [(OTHER, 1)]);
+    let (_, boards) = slot_boards(&conn).expect("a bad slot does not fail the boards");
+    assert!(boards.is_empty(), "{boards:?}");
 }
 
 /// A node's capture holding one heartbeat per reading, then whether it reports a supply drop.
@@ -1033,9 +1006,9 @@ fn supply_drop_over(readings: &[Option<u16>]) -> bool {
     losses(&conn).expect("the report").nodes[0].supply_drop
 }
 
-/// A heartbeat carrying a rail reading, its counter and arrival following `n`.
-fn reading(node: Mac, n: u32, vdd_mv: Option<u16>) -> Record {
-    let Record::Heartbeat(hb) = beat(node, i64::from(n) * 5_000, n, 0, 0) else { unreachable!() };
+/// A heartbeat from `slot` carrying a rail reading, its counter and arrival following `n`.
+fn reading(slot: Slot, n: u32, vdd_mv: Option<u16>) -> Record {
+    let Record::Heartbeat(hb) = beat(slot, i64::from(n) * 5_000, n, 0, 0) else { unreachable!() };
     Record::Heartbeat(Heartbeat { vdd_mv, ..hb })
 }
 
@@ -1071,7 +1044,7 @@ fn analyze_takes_first_reading_as_baseline_when_earlier_rows_are_null() {
 
 #[test]
 fn analyze_keeps_supply_baselines_apart_when_arrivals_are_interleaved() {
-    // Each node holds steady, and the two differ by more than a drop.
+    // Each slot holds steady, and the two differ by more than a drop.
     let (_dir, conn) = capture(vec![
         reading(NODE, 1, Some(3304)),
         reading(OTHER, 2, Some(2980)),
@@ -1099,4 +1072,26 @@ fn analyze_treats_wrong_type_as_no_reading_when_vdd_is_not_an_integer() {
         .expect("writing a reading of the wrong type");
     let loss = losses(&conn).expect("a bad reading does not fail the report");
     assert!(loss.nodes[0].supply_drop, "the baseline is the next good reading");
+}
+
+#[test]
+fn analyze_resets_supply_baseline_when_slot_mac_changes() {
+    // Another board in the slot is another chip, with its own rail offset and its own since-boot
+    // counts. Its first row is a baseline for both, never a reboot: read as one, its 20 refusals
+    // would count whole.
+    let from = |node_mac, n, vdd_mv, wifi_refused| {
+        let Record::Heartbeat(hb) = reading(NODE, n, Some(vdd_mv)) else { unreachable!() };
+        Record::Heartbeat(Heartbeat { node_mac, wifi_refused, ..hb })
+    };
+    let (_dir, conn) = capture(vec![
+        from(board_in(NODE), 1, 3304, 100),
+        from(board_in(NODE), 2, 3304, 130),
+        from(SWAPPED, 3, 3148, 20),
+        from(SWAPPED, 4, 3148, 25),
+    ]);
+    let loss = losses(&conn).expect("the report");
+    let node = &loss.nodes[0];
+    assert_eq!(loss.nodes.len(), 1, "one slot");
+    assert!(!node.supply_drop, "each board read against its own first reading");
+    assert_eq!((node.heartbeats, node.wifi_refused), (4, 30 + 5));
 }

@@ -8,17 +8,16 @@ use super::Now;
 #[cfg(doc)]
 use super::{Counters, FleetEngine};
 
-/// Everything the engine knows about one node.
+/// Everything the engine knows about the node in one slot.
 #[derive(Debug, Clone)]
 pub struct NodeState {
-    /// Full six-byte MAC, the node's identity wherever it is plugged in.
-    pub mac: Mac,
-    /// The node-bus slot its latest heartbeat came from, or the bridge's `Status` lists it a
-    /// member at, and so the one this host sends it anything through, and where the P4's plan
-    /// finds its share. `None` until one of them names it, or once another node takes the slot.
-    /// A node without one cannot be sent anything.
-    pub slot: Option<Slot>,
-    /// Unix milliseconds of the first record in this session.
+    /// The node-bus slot every record of this node came from: what this host sends it anything
+    /// through, and where the P4's plan finds its share.
+    pub slot: Slot,
+    /// The board in the slot as its latest heartbeat named it, by its full six-byte MAC. `None`
+    /// until the first.
+    pub mac: Option<Mac>,
+    /// Unix milliseconds of the first record from this board in this session.
     pub first_seen_ms: i64,
     /// Unix milliseconds of the most recent record of any kind.
     pub last_seen_ms: i64,
@@ -42,7 +41,7 @@ pub struct NodeState {
     pub vdd: Vdd,
     /// The first [`Vdd`] reading heard from this node, which [`Self::supply_dropped`] compares
     /// against. [`Vdd::NONE`] before one. It survives the node's reboots, since the offset it
-    /// stands in for is the chip's.
+    /// stands in for is the chip's, and starts again with another board in the slot.
     pub vdd_baseline: Vdd,
     /// The node's die temperature, from its latest heartbeat. [`DieTemp::NONE`] before one, or
     /// when that heartbeat's read failed.
@@ -109,12 +108,13 @@ pub(crate) const fn supply_dropped_from(baseline_mv: u16, mv: u16) -> bool {
 }
 
 impl NodeState {
-    /// A node that has just been heard from for the first time.
+    /// A slot that has just been heard from for the first time, or whose heartbeat has just named
+    /// another board.
     #[must_use]
-    pub fn new(mac: Mac, now: Now) -> Self {
+    pub fn new(slot: Slot, now: Now) -> Self {
         Self {
-            mac,
-            slot: None,
+            slot,
+            mac: None,
             first_seen_ms: now.unix_ms,
             last_seen_ms: now.unix_ms,
             last_seen: now.mono,

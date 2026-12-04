@@ -10,12 +10,12 @@ use wartui_proto::plan::SCAN_CHANNELS;
 /// One node, as of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeRow {
-    /// Its whole address.
-    pub mac: String,
-    /// The last two octets of its address.
-    pub mac_tail: String,
-    /// The slot it sits in, or `None` with no slot.
-    pub slot: Option<SlotShown>,
+    /// Its whole address. `None` before its first heartbeat.
+    pub mac: Option<String>,
+    /// The last two octets of its address. `None` before its first heartbeat.
+    pub mac_tail: Option<String>,
+    /// The slot it sits in.
+    pub slot: SlotShown,
     /// The board its heartbeats announce. `None` before one.
     pub board: Option<Board>,
     /// Its firmware, once a heartbeat has said.
@@ -42,10 +42,10 @@ pub struct NodeRow {
 }
 
 impl NodeRow {
-    /// What the operator calls the node: its slot's label, or the tail of its address with no slot.
+    /// What the operator calls the node: its slot's label.
     #[must_use]
     pub fn name(&self) -> &str {
-        self.slot.as_ref().map_or(&self.mac_tail, |slot| &slot.label)
+        &self.slot.label
     }
 
     /// `node`'s row in `snapshot`.
@@ -54,12 +54,12 @@ impl NodeRow {
         let (status, severity) = status(node);
         let warns = state.hot() || state.supply_dropped();
         Self {
-            mac: mac::full(&state.mac).to_string(),
-            mac_tail: mac::short(&state.mac).to_string(),
-            slot: state.slot.map(|slot| SlotShown {
-                index: slot.as_u8(),
-                label: snapshot.node_board().label(slot).to_string(),
-            }),
+            mac: state.mac.as_ref().map(|mac| mac::full(mac).to_string()),
+            mac_tail: state.mac.as_ref().map(|mac| mac::short(mac).to_string()),
+            slot: SlotShown {
+                index: state.slot.as_u8(),
+                label: snapshot.node_board().label(state.slot).to_string(),
+            },
             board: state.capabilities.map(|caps| caps.board),
             firmware: state.capabilities.map(|caps| firmware(caps, NODE_VERSION)),
             status,
@@ -70,7 +70,7 @@ impl NodeRow {
             die_temp_c: state.die_temp.c(),
             hot: state.hot(),
             supply_dropped: state.supply_dropped(),
-            power_cycle: power_cycle(snapshot, node),
+            power_cycle: power_cycle(snapshot),
         }
     }
 }
@@ -114,8 +114,6 @@ pub enum NodeStatus {
     NoHeartbeat,
     /// The bridge's `Status` shows its slot absent.
     OffBus,
-    /// Another node's heartbeat took its slot.
-    NoSlot,
     /// Heartbeats have stopped, or it is not yet drivable: the bridge deals it no share.
     Stale,
     /// It restarted under the capture.
@@ -143,8 +141,7 @@ pub enum Severity {
 /// A node's status and its severity.
 ///
 /// Another major or minor comes ahead of `NoHeartbeat`, because such a node's heartbeats are read
-/// only as far as its version and never count as liveness. `NoSlot` comes ahead of `Stale`: a
-/// node whose slot another took is unreachable until its own heartbeat names a slot again.
+/// only as far as its version and never count as liveness.
 fn status(node: &NodeView) -> (NodeStatus, Severity) {
     let state = &node.state;
     match state.capabilities.map(|caps| caps.version.compat_with_host()) {
@@ -158,11 +155,8 @@ fn status(node: &NodeView) -> (NodeStatus, Severity) {
     if state.last_heartbeat.is_none() {
         return (NodeStatus::NoHeartbeat, Severity::Warning);
     }
-    if state.slot.is_some() && !node.on_bus {
+    if !node.on_bus {
         return (NodeStatus::OffBus, Severity::Warning);
-    }
-    if state.slot.is_none() {
-        return (NodeStatus::NoSlot, Severity::Warning);
     }
     if !node.assignable {
         return (NodeStatus::Stale, Severity::Warning);
@@ -222,26 +216,18 @@ pub enum PowerCycle {
     NotConnected,
     /// The bridge has no carrier board to switch node power with.
     NoCarrier,
-    /// The node has not heartbeated, so nothing says which slot it is in.
-    NotHeard,
-    /// Another node's heartbeat took its slot.
-    LostSlot,
 }
 
-/// The refusals in order: link down, then no carrier, then no slot. A node needs only a slot: one
-/// that has stopped heartbeating is what a power-cycle is for.
-fn power_cycle(snapshot: &Snapshot, node: &NodeView) -> PowerCycle {
+/// The refusals in order: link down, then no carrier. A node needs only its slot, which it always
+/// has: one that has stopped heartbeating, or never has, is what a power-cycle is for.
+fn power_cycle(snapshot: &Snapshot) -> PowerCycle {
     if !snapshot.link_up {
         return PowerCycle::NotConnected;
     }
     if !snapshot.node_board().is_carrier() {
         return PowerCycle::NoCarrier;
     }
-    match (node.state.slot, node.state.capabilities) {
-        (Some(_), _) => PowerCycle::Allowed,
-        (None, None) => PowerCycle::NotHeard,
-        (None, Some(_)) => PowerCycle::LostSlot,
-    }
+    PowerCycle::Allowed
 }
 
 #[cfg(test)]
