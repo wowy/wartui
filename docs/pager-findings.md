@@ -33,7 +33,7 @@ firmware's own timer, or anything after 23:04Z.
 | `wartui run`, as built | Fails: `preparing the terminal: Not a tty (os error 25)` |
 | `wartui run --gps bridge`, with the rustix fix | Ran 12 min. Draws at 212×77, modals included, by the operator's word |
 | `wartui --sim 14`, with the rustix fix | Ran 5 min. wartui used 35% of the CPU and 20 MB resident |
-| The clock after 20 min off, with no network | Within 1 s of the computer's, and 64 ms off NTP 73 min later |
+| The clock after 20 min off, with no network | Within 1 s of the computer's, and 64 ms off NTP 72 min later |
 | How the firmware stops a payload | `SIGINT` to the process group, `SIGKILL` about 1.0 s later |
 | The network, as a Wi-Fi client | DNS, ping and HTTPS work. Upload was not run |
 
@@ -172,8 +172,8 @@ Wi-Fi off. At 105.9 s of uptime it read 22:28:28Z, within 1 s of the computer's.
   stamped 22:26:59Z, 17 s after boot and before the USB-C link came up.
 - The timezone is `<-06>6`.
 - **It drifted 64 ms.** Once the Pager had a network, at 23:39Z, a query-only `ntpd -n -q -w` put
-  it 0.063 to 0.066 s behind a stratum-3 server, 73 minutes after that offline boot. It set
-  nothing.
+  it 0.063 to 0.066 s behind a stratum-3 server, about 72 minutes after that offline boot. It
+  set nothing.
 
 ## Payloads
 
@@ -196,8 +196,10 @@ the group. The shell then wrote more lines and died with no trap line. Its child
 the second run, the last line came 0.96 s after the `SIGINT`, and the next was due 0.13 s later:
 the `SIGKILL` came 0.96 to 1.09 s after it. The first run agrees, at 0.14 to 1.1 s.
 
-wartui catches `SIGTERM` and `SIGHUP` as a stop. It does not catch `SIGINT` as a signal, so the
-firmware's stop ends it at once.
+`wartui run` takes `SIGTERM` and `SIGHUP` as a stop (`Terminate` in `main.rs`). Its view reads
+ctrl-c as a key in raw mode and installs no `SIGINT` handler, so the firmware's stop ends a
+capture at once, with no orderly exit. The commands without a view, `status`, `sniff`, `ota` and
+the flashes among them, catch `SIGINT` and close the link.
 
 `LED` is a bash script. It takes a color (`R`, `G`, `B`, `Y`, `C`, `M`, `W`) and a pattern
 (`SOLID`, `SLOW`, `FAST`, `VERYFAST`, `SINGLE` to `QUIN`, `ISINGLE` to `IQUIN`, `SUCCESS`), or a
@@ -245,9 +247,11 @@ certificates against, is right.
 - **USB in V1 works on the Pager once `pineapd` is off the bridge's port.** The bridge goes in
   the USB-A port with no hub of its own, and the port powers a bare board. With `pineapd` on the
   port, `status` failed 23 times in 27.
-- **The engine keeps up with ten nodes at a desk**, using about a quarter of the CPU.
+- **The engine keeps up with ten nodes at a desk**, using ~25% of the CPU, inferred from the
+  whole-Pager figures.
 - **No clock-from-GPS step is needed.** The RTC holds the time without a network.
-- **A payload gets about a second to stop**, and only after a `SIGINT` to its whole group.
+- **A payload gets about a second to stop**, and only after a `SIGINT` to its whole group. A
+  `wartui run` stopped that way today skips its orderly exit.
 
 ## What this does not settle
 
