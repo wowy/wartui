@@ -172,7 +172,7 @@ fn ctx(shared: &Shared) -> Ctx<'static> {
         bridge,
         // Truncated: the session reads milliseconds as `u32`.
         uptime_ms: now_ms() as u32,
-        nodes: fleet.members().len() as u8,
+        nodes: fleet.member_count() as u8,
         mtu: shared.ble.state().mtu,
         dropped: dropped(shared).wrapping_sub(shared.phone.dropped_at.get()),
         link: aged_link(shared),

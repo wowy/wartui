@@ -514,10 +514,8 @@ is here rather than only in a `//!`.
   per bus on the 14-node carrier, and none without a carrier (`bus::NodeBoard`). The P4 plans by
   slot (`bus::Slot`, `A1` to `B7`). The host keys a node's run state by its slot, which every frame
   carries, and learns the slot's MAC from its heartbeat; a heartbeat naming another MAC starts the
-  slot afresh. A `Status` names each member slot's MAC too (`link::BridgeToHost::Status`,
-  `members`).
-  The operator reads a slot through its board's label, `N1` up on a carrier, and the store keeps
-  the bus name.
+  slot afresh. The operator reads a slot through its board's label, `N1` up on a carrier, and the
+  store keeps the bus name.
 - **Delivery is the P4's, and delivery is not adoption.** The planner takes a send as reaching
   its node only on the bus ack of the transfer that carried it, never on a successful enqueue.
   Every heartbeat carries the epoch the node holds, or 0 for none. A node adopts an assignment

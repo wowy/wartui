@@ -13,7 +13,7 @@ use wartui_proto::bus::{
     UpdateChunk, UpdateState, UpdateStatus, Vdd,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
-use wartui_proto::fleet::{Member, Report, ScanMode, Share};
+use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
     BRIDGE_TO_HOST_CODES, BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, Central,
     FRAME_VERSION, FrameAccumulator, FromNodeBody, GPS_FRAME, GPS_WRITE_MAX, GpsBytes,
@@ -33,7 +33,7 @@ use wartui_proto::sd::SdSpeed;
 
 #[path = "common/status.rs"]
 mod status;
-use status::{full_members, largest_status};
+use status::largest_status;
 
 fn sample_commands() -> Vec<HostToBridge, 24> {
     let assign = Assign { epoch: 3, flags: 0, channels: wartui_proto::plan::ChannelSet::empty() };
@@ -276,7 +276,6 @@ fn sample_events() -> Vec<BridgeToHost, 48> {
         scan: ScanMode::WifiBluetooth,
         ble: Slot::new(1, 0),
         present: 0b11_1111,
-        members: full_members(),
         sd: Some(SdStatus {
             log: SdLog {
                 on: true,
@@ -407,7 +406,6 @@ fn without_sd_and_bluetooth(body: std::vec::Vec<u8>) -> std::vec::Vec<u8> {
     body
 }
 
-/// A member in every slot, the most a [`BridgeToHost::Status`] carries.
 /// A report with a share in every slot, the largest a [`BridgeToHost::Fleet`] carries.
 fn full_report() -> Report {
     let mut shares = heapless::Vec::new();
@@ -879,7 +877,6 @@ fn link_round_trips_status_when_rx_oversize_is_set() {
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),
@@ -966,7 +963,6 @@ fn link_round_trips_status_with_queues_and_radio_link() {
         scan: ScanMode::Stopped,
         ble: None,
         present: u32::MAX,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),
@@ -1075,13 +1071,13 @@ fn link_refuses_set_fan_when_duty_is_over_100() {
 }
 
 #[test]
-fn link_codec_pins_fan_supply_pool_planner_scan_ble_present_and_members_bytes_at_end_of_status_when_bridge_reports_them()
+fn link_codec_pins_fan_supply_pool_planner_scan_ble_and_present_bytes_at_end_of_status_when_bridge_reports_them()
  {
     // `fan`: `None` is one tag byte; `Some` is the tag, the duty, then `rpm`'s tag and varint.
     // `supply`: the same tag, then `lost` as a varint, each time's tag and varint, and `out`.
     // `pool` and `scan`: postcard's variant indices. `planner`: its planner's variant index, then
-    // the sparse node byte. `ble`: an option's tag, then the slot's byte. `present`: a varint.
-    // `members`: a count, then each member's slot byte and MAC, last.
+    // the sparse node byte. `ble`: an option's tag, then the slot's byte. `present`: a varint,
+    // last.
     let mut out = [0u8; MAX_FRAME];
     let mut status = BridgeToHost::Status {
         rx_count: 0,
@@ -1098,18 +1094,15 @@ fn link_codec_pins_fan_supply_pool_planner_scan_ble_present_and_members_bytes_at
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),
     };
     let n = encode_frame(&status, &mut out).expect("encodes");
-    // `sd` and `bluetooth` follow `members`, each pinned in its own test.
+    // `sd` and `bluetooth` follow `present`, each pinned in its own test.
     let none = without_sd_and_bluetooth(frame_body(&out[..n]));
-    assert_eq!(none[none.len() - 9..], [0, 0, 2, 0, 0, 0, 0, 0, 0]);
-    if let BridgeToHost::Status {
-        fan, supply, pool, planner, scan, ble, present, members, ..
-    } = &mut status
+    assert_eq!(none[none.len() - 8..], [0, 0, 2, 0, 0, 0, 0, 0]);
+    if let BridgeToHost::Status { fan, supply, pool, planner, scan, ble, present, .. } = &mut status
     {
         *fan = Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(300) });
         *supply = Some(SupplyStats { lost: 2, lost_at_ms: Some(300), back_at_ms: None, out: true });
@@ -1119,24 +1112,13 @@ fn link_codec_pins_fan_supply_pool_planner_scan_ble_present_and_members_bytes_at
         *ble = Slot::new(1, 2);
         // A1, A3 and B3: bits 0, 2 and 9, 0x205.
         *present = 1 << 0 | 1 << 2 | 1 << 9;
-        // A3, then B3: each its slot's byte, then the MAC's six bytes.
-        *members = [(2, 0x03), (9, 0x0B)]
-            .into_iter()
-            .map(|(byte, tail)| Member {
-                slot: Slot::from_u8(byte).expect("a slot"),
-                mac: [0x02, 0, 0, 0, 0, tail],
-            })
-            .collect();
     }
     let n = encode_frame(&status, &mut out).expect("encodes");
     let some = without_sd_and_bluetooth(frame_body(&out[..n]));
-    assert_eq!(some[..none.len() - 9], none[..none.len() - 9]);
+    assert_eq!(some[..none.len() - 8], none[..none.len() - 8]);
     assert_eq!(
-        some[none.len() - 9..],
-        [
-            1, 40, 1, 0xAC, 0x02, 1, 2, 1, 0xAC, 0x02, 0, 1, 0, 1, 3, 2, 1, 9, 0x85, 0x04, 2, 2,
-            0x02, 0, 0, 0, 0, 0x03, 9, 0x02, 0, 0, 0, 0, 0x0B
-        ]
+        some[none.len() - 8..],
+        [1, 40, 1, 0xAC, 0x02, 1, 2, 1, 0xAC, 0x02, 0, 1, 0, 1, 3, 2, 1, 9, 0x85, 0x04]
     );
     assert_eq!(round_trip(&status), status);
 }
@@ -1161,7 +1143,6 @@ fn link_codec_pins_bluetooth_bytes_at_end_of_status_when_bridge_reports_a_centra
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),
@@ -1250,7 +1231,6 @@ fn link_codec_pins_health_bytes_at_end_of_status_when_bridge_reports_both_chips(
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),
@@ -1307,7 +1287,6 @@ fn link_codec_pins_sd_bytes_ahead_of_bluetooth_in_status_when_bridge_reports_a_c
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Vec::new(),
         sd: None,
         bluetooth: usb_bluetooth(),
         health: BridgeHealth::default(),

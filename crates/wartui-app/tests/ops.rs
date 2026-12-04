@@ -50,7 +50,6 @@ fn status_message(pool: ChannelPool) -> BridgeToHost {
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
-        members: Default::default(),
         sd: None,
         bluetooth: Default::default(),
         health: Default::default(),

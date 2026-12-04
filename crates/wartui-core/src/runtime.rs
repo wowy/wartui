@@ -639,7 +639,6 @@ mod tests {
             scan: wartui_proto::fleet::ScanMode::Stopped,
             ble,
             present: 0,
-            members: Default::default(),
             sd: None,
             bluetooth: Default::default(),
             health: Default::default(),
