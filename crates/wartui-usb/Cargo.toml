@@ -15,8 +15,10 @@ tracing = "0.1.44"
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-proto = { path = "../wartui-proto" }
 
-# `Device::from_fd`, the one way in from a descriptor, exists on Linux and Android only.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# `Device::from_fd`, the one way in from a descriptor, exists on Linux and Android only. nusb 0.2.9
+# does not compile for 32-bit MIPS: its usbfs timer casts `tv_nsec` as i64, and rustix's libc
+# backend there gives i32. A MIPS host has serial ports of its own, so it goes without.
+[target.'cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))'.dependencies]
 nusb = "0.2.9"
 
 [dev-dependencies]

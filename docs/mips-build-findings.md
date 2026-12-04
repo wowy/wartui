@@ -48,3 +48,8 @@ cast fails only where rustix falls back to libc. `nusb`'s `main` has the same li
 
 With `RUSTFLAGS="-C relocation-model=static --cfg rustix_use_experimental_asm"`, the same command
 builds `wartui` as a 15.1 MB static, stripped executable. That build has not run on the device.
+
+**Resolution.** `wartui-usb` leaves `nusb` out on 32-bit MIPS, and `--usb-fd` with it: the Pager
+has serial ports of its own. The rustix cfg was not taken because it is global. It would also move
+crossterm, the TUI's terminal I/O, and tempfile onto rustix's experimental raw-syscall backend.
+The documented command now builds `wartui` unchanged. That build has not run on the device either.
