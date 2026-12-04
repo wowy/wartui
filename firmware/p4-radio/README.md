@@ -181,7 +181,7 @@ microSD card: esp-hal's SDMMC slot implements its bus trait, so a higher one is 
 slot does not plug into. `block-device-driver` and `aligned`, which the P4 names beside it, are
 held at the versions `sdio` builds against.
 
-The C5's PAC resolves twice in the node, and that is known: `esp-hal 1.2.2` builds against
+The C5's PAC resolves twice in the node, and that is known: `esp-hal 1.2.3` builds against
 `esp32c5 0.3`, `esp-radio 1.0.0-beta.1` against `esp32c5 0.4`. Both build and link. A later
 `esp-hal` release on the newer PAC lines them up. The C6's does the same here, `esp32c6` 0.24
 and 0.25.
@@ -275,7 +275,7 @@ on all three under aliases. A second 0.x would double rather than conflict, and 
 channels never pass through an `esp-hal` or `esp-rtos` API, and the crate keeps no global state. It
 is held so the tree adds no copy, not because one would break the build.
 
-`embassy-futures` is held at 0.1 because `esp-hal` 1.2.2 depends on `embassy-futures` 0.1 directly,
+`embassy-futures` is held at 0.1 because `esp-hal` 1.2.3 depends on `embassy-futures` 0.1 directly,
 so a higher minor is a second copy. Nothing suggests one would break the build or the board. It too
 is held so the tree adds no copy.
 
