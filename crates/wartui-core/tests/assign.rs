@@ -86,7 +86,7 @@ async fn settle(path: &Path, nodes: u8) -> Vec<ChannelSet> {
     let channels: Vec<ChannelSet> =
         settled.nodes.iter().map(|n| n.share.expect("adopted has one").channels).collect();
     assert!(settled.nodes.iter().all(|n| !n.share.is_some_and(|s| s.ble)), "nobody asked");
-    let mac = settled.nodes[0].state.mac;
+    let slot = settled.nodes[0].state.slot.to_string();
 
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
@@ -95,8 +95,8 @@ async fn settle(path: &Path, nodes: u8) -> Vec<ChannelSet> {
     let conn = open_readonly(path).expect("reopening the capture");
     let epoch: i64 = conn
         .query_row(
-            "SELECT epoch FROM heartbeat WHERE node_mac = ?1 AND epoch != 0 ORDER BY id DESC",
-            [&mac[..]],
+            "SELECT epoch FROM heartbeat WHERE slot = ?1 AND epoch != 0 ORDER BY id DESC",
+            [&slot],
             |row| row.get(0),
         )
         .expect("a heartbeat row");
@@ -157,15 +157,16 @@ async fn drive_leaves_node_out_of_plan_when_it_needs_update() {
     let settled =
         until(&snapshot_rx, "the current node to adopt and the outdated one to show", |s| {
             s.nodes.len() == 2
-                && s.nodes.iter().any(|n| n.state.mac != outdated && n.adopted)
-                && s.nodes.iter().any(|n| n.state.mac == outdated && n.state.heartbeats >= 2)
+                && s.nodes.iter().any(|n| n.state.mac != Some(outdated) && n.adopted)
+                && s.nodes.iter().any(|n| n.state.mac == Some(outdated) && n.state.heartbeats >= 2)
         })
         .await;
 
-    let node = settled.nodes.iter().find(|n| n.state.mac == outdated).expect("visible");
+    let node = settled.nodes.iter().find(|n| n.state.mac == Some(outdated)).expect("visible");
     assert!(!node.assignable);
     assert!(node.share.is_none(), "never dealt a share");
-    let current = settled.nodes.iter().find(|n| n.state.mac != outdated).expect("the other node");
+    let current =
+        settled.nodes.iter().find(|n| n.state.mac != Some(outdated)).expect("the other node");
     assert_eq!(
         current.share.expect("adopted has one").channels,
         ChannelPool::All.channels(),

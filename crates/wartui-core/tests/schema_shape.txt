@@ -1,4 +1,4 @@
-SCHEMA_VERSION 9
+SCHEMA_VERSION 10
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -11,7 +11,7 @@ CREATE TABLE assignment (
 
 CREATE TABLE batch_gap (
   id INTEGER PRIMARY KEY,
-  node_mac BLOB NOT NULL,
+  slot TEXT NOT NULL,
   rx_at INTEGER NOT NULL,
   after_seq INTEGER NOT NULL,
   seq INTEGER NOT NULL,
@@ -149,10 +149,12 @@ CREATE TABLE kv (
 )
 
 CREATE TABLE node (
-  mac BLOB PRIMARY KEY,
+  slot TEXT NOT NULL,
+  mac BLOB NOT NULL,
   first_seen INTEGER NOT NULL,
   last_seen INTEGER NOT NULL,
-  capabilities TEXT
+  capabilities TEXT NOT NULL,
+  PRIMARY KEY (slot, mac)
 )
 
 CREATE TABLE node_panic (
@@ -166,7 +168,6 @@ CREATE TABLE node_panic (
 
 CREATE TABLE observation (
   id INTEGER PRIMARY KEY,
-  node_mac BLOB NOT NULL,
   rx_at INTEGER NOT NULL,
   slot TEXT NOT NULL,
   bssid BLOB NOT NULL,

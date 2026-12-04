@@ -38,7 +38,7 @@
 //!   `SQLITE_TMPDIR` (`crates/wartui-ffi/src/temp.rs`).
 //!
 //! The [`ExportSummary`] counts are exact, because the fold walks networks in order and knows where
-//! each begins. Their cost is the node and position-source columns riding through the sort
+//! each begins. Their cost is the slot and position-source columns riding through the sort
 //! ([`SELECT_SIGHTINGS`]).
 //!
 //! WiGLE rejects files without two details: a zero-padded timestamp (`2026-05-01 13:34:37`, where
@@ -74,7 +74,7 @@ use std::io::Write;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, Row, Statement};
 use wartui_proto::beacon::{rcoi_text, visible_ssid};
-use wartui_proto::bus::RecordKind;
+use wartui_proto::bus::{MAX_SLOTS, RecordKind, Slot};
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::plan::{Band, ChannelInfo, channel_info};
 
@@ -134,7 +134,7 @@ impl Default for ExportFilter {
 
 /// What an export did.
 ///
-/// Kind, band, position, node and time-span totals cover accepted Wi-Fi and BLE sightings,
+/// Kind, band, position, slot and time-span totals cover accepted Wi-Fi and BLE sightings,
 /// including unpositioned ones. Skipped sightings count only in their diagnostic and `last_id`.
 /// Channel-zero diagnostics cover all Wi-Fi sightings, including invalid addresses, so diagnostic
 /// counts can overlap. Neither diagnostic counts CSV rows or distinct networks.
@@ -164,7 +164,8 @@ pub struct ExportSummary {
     pub wifi_bands: Bands,
     /// Sightings by which tier of the position chain answered.
     pub positions: Positions,
-    /// Sightings per node, sorted by address.
+    /// Sightings per slot, sorted by slot. A sighting whose stored slot does not read as one
+    /// counts in every other total and in no slot's.
     pub nodes: Vec<NodeStats>,
     /// The earliest sighting's receive time, in unix milliseconds, or `None` with no sightings.
     pub first_rx: Option<i64>,
@@ -209,11 +210,11 @@ pub struct Positions {
     pub none: u64,
 }
 
-/// One node's sightings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// One slot's sightings.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeStats {
-    /// The node's address.
-    pub mac: Mac,
+    /// The node-bus slot the sightings came from.
+    pub slot: Slot,
     /// Wi-Fi sightings it reported.
     pub wifi: u64,
     /// Bluetooth sightings it reported.
@@ -258,7 +259,7 @@ pub fn wigle_csv<W: Write>(
         let mut window: Option<Window> = None;
 
         while let Some(row) = rows.next()? {
-            let (node, pos_source, id) = heard_by(row)?;
+            let (slot, pos_source, id) = heard_by(row)?;
             let Some(mut candidate) = Candidate::of(row)? else {
                 tally.skip(id);
                 continue;
@@ -282,7 +283,7 @@ pub fn wigle_csv<W: Write>(
             let new_network = window
                 .as_ref()
                 .is_none_or(|w| w.best.bssid != candidate.bssid || w.best.kind != candidate.kind);
-            tally.see(&candidate, new_network, node, pos_source, id);
+            tally.see(&candidate, new_network, slot, pos_source, id);
             let opens_window = new_network
                 || window.as_ref().is_some_and(|w| {
                     recapture_ms > 0 && candidate.rx_at - w.first_seen > recapture_ms
@@ -327,19 +328,28 @@ pub fn wigle_csv<W: Write>(
 /// Counts what the export walked over, for its [`ExportSummary`].
 ///
 /// Exact, because the fold walks networks (address and kind) in order and says where each begins.
-/// Memory is bounded by the fleet, not the capture: one entry per reporting node, and band bits
-/// reset per network. Nothing allocates per sighting.
+/// Memory is bounded by the bus, not the capture: one count pair per slot, and band bits reset per
+/// network. Nothing allocates per sighting.
 #[derive(Default)]
 struct Tally {
     summary: ExportSummary,
     /// Which bands this network has been heard on, one bit per [`Bands`] field.
     bands: u8,
+    /// Wi-Fi and BLE sightings per slot, indexed by [`Slot::as_u8`].
+    slots: [(u64, u64); MAX_SLOTS],
 }
 
 impl Tally {
-    /// Count one sighting, the first of its network when `new_network`, heard by `node`,
+    /// Count one sighting, the first of its network when `new_network`, heard from `slot`,
     /// positioned by the `pos_source` code [`SELECT_SIGHTINGS`] gives it, stored as `id`.
-    fn see(&mut self, c: &Candidate, new_network: bool, node: Mac, pos_source: i64, id: i64) {
+    fn see(
+        &mut self,
+        c: &Candidate,
+        new_network: bool,
+        slot: Option<Slot>,
+        pos_source: i64,
+        id: i64,
+    ) {
         let ble = c.kind == RecordKind::Ble;
         let summary = &mut self.summary;
         let stats = if ble { &mut summary.ble } else { &mut summary.wifi };
@@ -365,17 +375,13 @@ impl Tally {
             3 => summary.positions.platform += 1,
             _ => summary.positions.none += 1,
         }
-        let at = match summary.nodes.iter().position(|n| n.mac == node) {
-            Some(at) => at,
-            None => {
-                summary.nodes.push(NodeStats { mac: node, wifi: 0, ble: 0 });
-                summary.nodes.len() - 1
+        if let Some(slot) = slot {
+            let (wifi, ble_count) = &mut self.slots[usize::from(slot.as_u8())];
+            if ble {
+                *ble_count += 1;
+            } else {
+                *wifi += 1;
             }
-        };
-        if ble {
-            summary.nodes[at].ble += 1;
-        } else {
-            summary.nodes[at].wifi += 1;
         }
         summary.first_rx = Some(summary.first_rx.map_or(c.rx_at, |t| t.min(c.rx_at)));
         summary.last_rx = Some(summary.last_rx.map_or(c.rx_at, |t| t.max(c.rx_at)));
@@ -390,10 +396,16 @@ impl Tally {
         summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
     }
 
-    /// The summary, nodes in address order.
+    /// The summary, with a [`NodeStats`] for each slot that reported, in slot order.
     fn finish(self) -> ExportSummary {
         let mut summary = self.summary;
-        summary.nodes.sort_by_key(|node| node.mac);
+        summary.nodes = (0..)
+            .zip(self.slots)
+            .filter(|(_, (wifi, ble))| wifi + ble > 0)
+            .filter_map(|(byte, (wifi, ble))| {
+                Slot::from_u8(byte).map(|slot| NodeStats { slot, wifi, ble })
+            })
+            .collect();
         summary
     }
 }
@@ -439,14 +451,15 @@ fn close(
 /// three feed only the [`Tally`]. The position source arrives as `0` for `gps`, `1` for `static`,
 /// `3` for `platform` and `2` otherwise: every column rides through the whole-table sort, and a
 /// small integer is the narrowest a sort row carries. That measured a quarter of what the node and
-/// source columns cost the export.
+/// source columns cost the export, with the node a six-byte address. The slot column is its
+/// two-character text, left unconverted.
 ///
 /// `?1` is the name of [`ExportFilter::after_uploads`]'s site, or NULL for none. The cutoff is an
 /// uncorrelated scalar evaluated once, not per sighting. No index on purpose: a scan and a sort
 /// beat one random lookup per sighting (`docs/store-io-findings.md`).
 const SELECT_SIGHTINGS: &str = r"
 SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi, mfgr_id, rx_at,
-       node_mac,
+       o.slot,
        CASE pos_source WHEN 'gps' THEN 0 WHEN 'static' THEN 1 WHEN 'platform' THEN 3 ELSE 2 END,
        o.id
 FROM observation o
@@ -480,9 +493,11 @@ FROM temp.export_row
 ORDER BY first_seen, bssid, kind
 ";
 
-/// The node that heard a [`SELECT_SIGHTINGS`] row, its position source and its id.
-fn heard_by(row: &Row<'_>) -> rusqlite::Result<(Mac, i64, i64)> {
-    Ok((row.get(13)?, row.get_ref(14)?.as_i64()?, row.get_ref(15)?.as_i64()?))
+/// The slot that heard a [`SELECT_SIGHTINGS`] row, `None` when its text names none, then its
+/// position source and its id.
+fn heard_by(row: &Row<'_>) -> rusqlite::Result<(Option<Slot>, i64, i64)> {
+    let slot = row.get_ref(13)?.as_str().ok().and_then(Slot::parse);
+    Ok((slot, row.get_ref(14)?.as_i64()?, row.get_ref(15)?.as_i64()?))
 }
 
 /// One sighting in flight through the fold, carrying all a submitted row needs, so the winner is

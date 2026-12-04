@@ -100,20 +100,15 @@ impl FleetEngine {
                 Err(_) => self.counters.undecodable += 1,
             },
             Some(UpType::Sightings) => {
-                // A batch names no node: the slot's latest heartbeat or `Status` does.
-                let Some(src) = self.slots.get(&slot).copied() else {
-                    self.counters.unknown_slot += 1;
-                    return;
-                };
-                // A node on another major or minor may still hold an assignment from a build that
-                // could drive it, and its batches are not this build's layout even when they
-                // parse.
-                if !self.drivable(src) {
+                // A batch names no node: its slot does. A node on another major or minor may
+                // still hold an assignment from a build that could drive it, and its batches are
+                // not this build's layout even when they parse.
+                if !self.drivable(slot) {
                     self.counters.incompatible += 1;
                     return;
                 }
                 match SightingBatch::decode(body) {
-                    Ok(sightings) => self.on_sightings(rx, src, sightings, now, batch),
+                    Ok(sightings) => self.on_sightings(rx, sightings, now, batch),
                     Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
                     Err(_) => self.counters.undecodable += 1,
                 }
@@ -123,7 +118,7 @@ impl FleetEngine {
             Some(UpType::Panic) => {
                 // Read from a node this build drives only, as a batch is: the layout is not in
                 // the bus's frozen core.
-                if self.slots.get(&slot).is_some_and(|src| !self.drivable(*src)) {
+                if !self.drivable(slot) {
                     self.counters.incompatible += 1;
                     return;
                 }
@@ -137,31 +132,40 @@ impl FleetEngine {
         }
     }
 
-    /// File the node a heartbeat from `slot` names as that slot's.
-    ///
-    /// A known node on a new slot moves there, and a slot whose heartbeat names a new node is
-    /// that node's from now on. The node that held it keeps its MAC and its row, but has no slot
-    /// until its own heartbeat names one, so nothing is sent to the wrong node.
-    fn take_slot(&mut self, slot: Slot, mac: Mac) {
-        let previous = self.slots.insert(slot, mac);
-        if let Some(other) = previous.filter(|other| *other != mac)
-            && let Some(node) = self.nodes.get_mut(&other)
-            && node.slot == Some(slot)
-        {
-            node.slot = None;
-        }
-        let Some(node) = self.nodes.get_mut(&mac) else { return };
-        let moved_from = node.slot.replace(slot).filter(|old| *old != slot);
-        if let Some(old) = moved_from {
-            if self.slots.get(&old) == Some(&mac) {
-                self.slots.remove(&old);
-            }
-            let (from, to) = (self.slot_label(old), self.slot_label(slot));
-            tracing::info!(mac = %mac::full(&mac), %from, %to, "node moved slot");
-        }
+    /// Refresh the row of the node in `slot`, filing one on the slot's first record.
+    fn see_slot(&mut self, slot: Slot, now: Now) -> &mut NodeState {
+        let node = self.nodes.entry(slot).or_insert_with(|| NodeState::new(slot, now));
+        node.last_seen = now.mono;
+        node.last_seen_ms = now.unix_ms;
+        node
     }
 
-    /// A heartbeat: proof of life, the node's slot, and the epoch it holds.
+    /// [`Self::see_slot`] for a heartbeat from `slot` naming the board `src`.
+    ///
+    /// The first heartbeat names the board, and the row keeps all it gathered before. A heartbeat
+    /// naming another board than the row's is another board after a carrier power cycle, since
+    /// nodes do not move while powered: the slot starts afresh, so that heartbeat reads as the
+    /// board's first.
+    fn seat(&mut self, slot: Slot, src: Mac, now: Now) -> &mut NodeState {
+        let label = self.slot_label(slot);
+        let node = self.see_slot(slot, now);
+        match node.mac {
+            None => node.mac = Some(src),
+            Some(held) if held == src => {}
+            Some(held) => {
+                tracing::info!(
+                    slot = %label,
+                    from = %mac::full(&held),
+                    to = %mac::full(&src),
+                    "another board in the slot"
+                );
+                *node = NodeState { mac: Some(src), ..NodeState::new(slot, now) };
+            }
+        }
+        node
+    }
+
+    /// A heartbeat: proof of life, the board in the slot, and the epoch it holds.
     fn on_heartbeat(
         &mut self,
         rx: &FromNode<'_>,
@@ -172,8 +176,6 @@ impl FleetEngine {
         let FromNode { slot, .. } = *rx;
         let label = self.slot_label(slot);
         let src = heartbeat.mac;
-        self.see_node(src, now, Some(heartbeat.capabilities), batch);
-        self.take_slot(slot, src);
         self.counters.heartbeats += 1;
         // Read before borrowing the node: liveness decides whether its epoch is believed.
         let live = self.reading_live();
@@ -183,14 +185,16 @@ impl FleetEngine {
         // ahead of the heartbeats that follow it. A plan that has dealt the slot a new share since
         // is not that node's yet, so its 0 is the stop before the new share lands.
         let current = self.share_at(slot).map(|share| share.epoch);
-        let node = self.nodes.entry(src).or_insert_with(|| NodeState::new(src, now));
+        self.seat(slot, src, now);
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
         // A falling counter means the node restarted and forgot its assignment.
         let counter_rebooted = node.counter.is_some_and(|previous| heartbeat.counter < previous);
         // A share's epoch is never 0, so holding it is holding a real one.
         let epoch_rebooted =
             live && heartbeat.epoch == 0 && current.is_some() && node.held_epoch == current;
         let rebooted = counter_rebooted || epoch_rebooted;
-        // `see_node` leaves `last_heartbeat` alone, so this is still the previous beat.
+        // `seat` leaves `last_heartbeat` alone, so this is still the previous beat: `None` for the
+        // slot's first heartbeat, or another board's.
         match node.last_heartbeat {
             None => by_reset!(
                 heartbeat.reset_cause,
@@ -265,6 +269,13 @@ impl FleetEngine {
             node.vdd_baseline = heartbeat.vdd;
         }
         node.die_temp = heartbeat.die_temp;
+        batch.records.push(Record::Node(NodeSeen {
+            slot,
+            mac: src,
+            first_seen_ms: node.first_seen_ms,
+            last_seen_ms: now.unix_ms,
+            capabilities: heartbeat.capabilities.to_string(),
+        }));
         batch.records.push(Record::Heartbeat(Heartbeat {
             node_mac: src,
             rx_at_ms: now.unix_ms,
@@ -288,7 +299,12 @@ impl FleetEngine {
     /// nothing else: the heartbeat ahead of it has already said the node restarted.
     fn on_panic(&self, rx: &FromNode<'_>, panic: PanicMsg<'_>, now: Now, batch: &mut ActionBatch) {
         let label = self.slot_label(rx.slot);
-        let reset_cause = self.nodes.get(&panic.mac).and_then(|node| node.reset_cause);
+        // The slot's latest heartbeat said why this boot started, if it named the same board.
+        let reset_cause = self
+            .nodes
+            .get(&rx.slot)
+            .filter(|node| node.mac == Some(panic.mac))
+            .and_then(|node| node.reset_cause);
         tracing::warn!(
             mac = %mac::full(&panic.mac),
             slot = %label,
@@ -305,11 +321,11 @@ impl FleetEngine {
         }));
     }
 
-    /// Whether the node at `src` runs firmware this build can drive, as far as its last heartbeat
-    /// said. A node not yet heard from by heartbeat is given the benefit of the doubt.
-    fn drivable(&self, src: Mac) -> bool {
+    /// Whether the node in `slot` runs firmware this build can drive, as far as its last heartbeat
+    /// said. A slot not yet heard from by heartbeat is given the benefit of the doubt.
+    fn drivable(&self, slot: Slot) -> bool {
         self.nodes
-            .get(&src)
+            .get(&slot)
             .and_then(|node| node.capabilities)
             .is_none_or(|caps| caps.version.compat_with_host().drivable())
     }
@@ -317,10 +333,11 @@ impl FleetEngine {
     /// A heartbeat from a node on another major or minor, of which only the prefix and MAC are
     /// read.
     ///
-    /// The node is filed and shown with its version so the operator can find it, but it is never
-    /// assignable ([`FleetEngine::is_assignable`]): nothing past the prefix is this build's
-    /// layout, so its counter, epoch and refusals mean nothing here. It sets no
-    /// `last_heartbeat`. The P4 reads the same prefix and leaves the node out of its plan.
+    /// The board is filed in its slot and shown with its version so the operator can find it, and
+    /// its `node` row is the only stored trace of it. It is never assignable
+    /// ([`FleetEngine::is_assignable`]): nothing past the prefix is this build's layout, so its
+    /// counter, epoch and refusals mean nothing here. It sets no `last_heartbeat`. The P4 reads the
+    /// same prefix and leaves the node out of its plan.
     fn on_outdated_heartbeat(
         &mut self,
         rx: &FromNode<'_>,
@@ -329,11 +346,10 @@ impl FleetEngine {
         now: Now,
         batch: &mut ActionBatch,
     ) {
-        self.see_node(src, now, Some(capabilities), batch);
-        // Its slot is still its own: an update goes to it there.
-        self.take_slot(rx.slot, src);
         let label = self.slot_label(rx.slot);
-        let Some(node) = self.nodes.get_mut(&src) else { return };
+        // An update goes to it through its slot. A fresh row has no capabilities, so another
+        // board's warning logs again.
+        let node = self.seat(rx.slot, src, now);
         if node.capabilities.map(|caps| caps.version) != Some(capabilities.version) {
             let mac = mac::full(&src);
             let version = capabilities.version;
@@ -357,47 +373,47 @@ impl FleetEngine {
         }
         node.capabilities = Some(capabilities);
         node.heartbeats += 1;
+        batch.records.push(Record::Node(NodeSeen {
+            slot: rx.slot,
+            mac: src,
+            first_seen_ms: node.first_seen_ms,
+            last_seen_ms: now.unix_ms,
+            capabilities: capabilities.to_string(),
+        }));
     }
 
     /// A batch of sightings, recorded unless it retransmits the batch before it.
     fn on_sightings(
         &mut self,
         rx: &FromNode<'_>,
-        src: Mac,
         sightings: SightingBatch<'_>,
         now: Now,
         batch: &mut ActionBatch,
     ) {
-        let FromNode { rx_us, body: payload, .. } = *rx;
+        let FromNode { slot, rx_us, body: payload, .. } = *rx;
         // Once per batch, not once per sighting.
-        self.see_node(src, now, None, batch);
-        // A node a `Status` named has no row until its first batch, so nothing gave it its slot
-        // yet. The slot names it, so the slot is its.
-        if let Some(node) = self.nodes.get_mut(&src) {
-            node.slot.get_or_insert(rx.slot);
-        }
-        if self.is_duplicate_batch(src, sightings.seq, payload, rx_us) {
-            // A copy of the batch before. `see_node` already took it as proof of life. Recording
+        self.see_slot(slot, now);
+        if self.is_duplicate_batch(slot, sightings.seq, payload, rx_us) {
+            // A copy of the batch before. `see_slot` already took it as proof of life. Recording
             // it again would double the observations.
             self.counters.duplicate_batches += 1;
-            if let Some(node) = self.nodes.get_mut(&src) {
+            if let Some(node) = self.nodes.get_mut(&slot) {
                 node.duplicate_batches += 1;
             }
         } else {
-            self.note_batch_seq(src, sightings.seq, now, batch);
+            self.note_batch_seq(slot, sightings.seq, now, batch);
             for (sighting, raw) in sightings.iter() {
-                self.on_sighting(rx, src, sighting, raw, now, batch);
+                self.on_sighting(rx, sighting, raw, now, batch);
             }
         }
-        self.remember_batch(src, payload, rx_us);
+        self.remember_batch(slot, payload, rx_us);
     }
 
-    /// One record of a sighting batch, after [`Self::see_node`] and [`Self::note_batch_seq`] ran
+    /// One record of a sighting batch, after [`Self::see_slot`] and [`Self::note_batch_seq`] ran
     /// for its batch.
     fn on_sighting(
         &mut self,
         rx: &FromNode<'_>,
-        src: Mac,
         sighting: SightingMsg<'_>,
         raw: &[u8],
         now: Now,
@@ -424,7 +440,7 @@ impl FleetEngine {
                 self.unique_ble.insert(&sighting.bssid);
             }
         }
-        if let Some(node) = self.nodes.get_mut(&src) {
+        if let Some(node) = self.nodes.get_mut(&slot) {
             node.observations += 1;
         }
         // The trailer's meaning depends on the kind: roaming consortium body for Wi-Fi, flags and
@@ -436,7 +452,6 @@ impl FleetEngine {
             RecordKind::Ble => (None, BleTrailer::decode(sighting.ext).and_then(|t| t.mfgr)),
         };
         let observation = Observation {
-            node_mac: src,
             rx_at_ms: now.unix_ms,
             slot,
             bssid: sighting.bssid,
@@ -456,7 +471,7 @@ impl FleetEngine {
         batch.records.push(Record::Observation(observation));
     }
 
-    /// Track batches lost between this node and the host.
+    /// Track batches lost between the node in `slot` and the host.
     ///
     /// `seq` counts up once per batch the P4 acknowledges, wraps, and restarts at boot
     /// ([`Self::on_heartbeat`] resets the baseline). A retransmission never reaches here
@@ -471,10 +486,10 @@ impl FleetEngine {
     /// Only a gap after a live batch counts. One after a replayed batch spans a spell the host
     /// fell behind, whose losses are the bridge's `dropped_tx`. The few batches lost at the
     /// replay-to-live handoff go uncounted.
-    fn note_batch_seq(&mut self, src: Mac, seq: u16, now: Now, batch: &mut ActionBatch) {
+    fn note_batch_seq(&mut self, slot: Slot, seq: u16, now: Now, batch: &mut ActionBatch) {
         // Read before borrowing the node. See `reading_live`.
         let live = self.reading_live();
-        let Some(node) = self.nodes.get_mut(&src) else { return };
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
         if let Some(last) = node.last_seq.filter(|_| node.last_seq_live) {
             let gap = seq.wrapping_sub(last.wrapping_add(1));
             let counted = gap < UNCOUNTED_GAP;
@@ -484,7 +499,7 @@ impl FleetEngine {
             }
             if counted && gap > 0 {
                 batch.records.push(Record::BatchGap(BatchGap {
-                    node_mac: src,
+                    slot,
                     rx_at_ms: now.unix_ms,
                     after_seq: last,
                     seq,
@@ -496,11 +511,11 @@ impl FleetEngine {
         node.last_seq_live = live;
     }
 
-    /// Whether `payload` at `rx_us` retransmits this node's latest batch: same `seq`, same bytes,
-    /// inside [`DUPLICATE_BATCH_WINDOW_US`]. A same-`seq` batch with different bytes is
+    /// Whether `payload` at `rx_us` retransmits the latest batch from `slot`: same `seq`, same
+    /// bytes, inside [`DUPLICATE_BATCH_WINDOW_US`]. A same-`seq` batch with different bytes is
     /// [`Self::note_batch_seq`]'s business.
-    fn is_duplicate_batch(&self, src: Mac, seq: u16, payload: &[u8], rx_us: u32) -> bool {
-        self.nodes.get(&src).is_some_and(|node| {
+    fn is_duplicate_batch(&self, slot: Slot, seq: u16, payload: &[u8], rx_us: u32) -> bool {
+        self.nodes.get(&slot).is_some_and(|node| {
             node.last_seq == Some(seq)
                 && node.last_batch.as_deref() == Some(payload)
                 && node.last_batch_rx_us.is_some_and(|last_rx_us| {
@@ -511,31 +526,10 @@ impl FleetEngine {
 
     /// Remember this batch for the next [`Self::is_duplicate_batch`]. Runs for every batch,
     /// duplicate or not.
-    fn remember_batch(&mut self, src: Mac, payload: &[u8], rx_us: u32) {
-        if let Some(node) = self.nodes.get_mut(&src) {
+    fn remember_batch(&mut self, slot: Slot, payload: &[u8], rx_us: u32) {
+        if let Some(node) = self.nodes.get_mut(&slot) {
             node.last_batch = Some(payload.to_vec());
             node.last_batch_rx_us = Some(rx_us);
         }
-    }
-
-    /// Refresh what is known about the node at `src`, and file its row. Split out because a
-    /// sighting proves a node exists but its payload is a network: filing that as an identity would
-    /// name a node after what it heard.
-    fn see_node(
-        &mut self,
-        src: Mac,
-        now: Now,
-        capabilities: Option<Capabilities>,
-        batch: &mut ActionBatch,
-    ) {
-        let node = self.nodes.entry(src).or_insert_with(|| NodeState::new(src, now));
-        node.last_seen = now.mono;
-        node.last_seen_ms = now.unix_ms;
-        batch.records.push(Record::Node(NodeSeen {
-            mac: src,
-            first_seen_ms: node.first_seen_ms,
-            last_seen_ms: now.unix_ms,
-            capabilities: capabilities.map(|caps| caps.to_string()),
-        }));
     }
 }

@@ -359,10 +359,10 @@ mod tests {
     }
 
     #[test]
-    fn view_warns_no_drivable_nodes_when_no_node_holds_a_slot() {
-        // Every node heartbeating, none reachable, so there is nothing to partition.
+    fn view_warns_no_drivable_nodes_when_no_node_is_assignable() {
+        // Every node heartbeating, none assignable, so there is nothing to partition.
         let mut snapshot = busy();
-        snapshot.nodes = vec![unslotted(0x21), unslotted(0x22), unslotted(0x23)];
+        snapshot.nodes = vec![node(0x21, 0, false), node(0x22, 0, false), node(0x23, 0, false)];
         snapshot.alive = 3;
         snapshot.assignable = 0;
 

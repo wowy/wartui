@@ -32,9 +32,12 @@ cargo run --release -q -p wartui -- analyze --db <db>
 
 The survey opens the file read-only and ends with a `FLAGS` list, each with the SQL that
 reproduces it. It reads this build's `store::SCHEMA_VERSION` only and refuses a file stamped
-another, as the store does. `wartui analyze` is the project's own loss accounting. Its `peak` lines give the
-arrival rate: the most sightings in any one second and any one minute, in total, per kind and per
-node.
+another, as the store does. A node is its node-bus slot: the capture files sightings, batch gaps
+and shares by `slot`, under its bus name (`A7`), and the `node` table says which board each slot
+held. `--node` takes a slot label, a bus name or a board's last two octets.
+
+`wartui analyze` is the project's own loss accounting. Its `peak` lines give the arrival rate: the
+most sightings in any one second and any one minute, in total, per kind and per node.
 
 The survey is a starting point, not the review. Its thresholds are blunt: read every section, not
 just the flags, and look for what it does not check (a node whose numbers are unlike its
@@ -96,8 +99,9 @@ Drop these, they are settled policy:
 ## 4. Report
 
 Reply in chat with this structure. Keep sentences short and name nodes by slot label (`N7`), as
-the operator does, the survey's `nodes` section tying each to its address. Use the last two octets
-(`57:84`) only for the bridge and a node with no slot.
+the operator does, or by bus name (`A7`) in a capture with no carrier. The survey's `nodes` section
+ties each slot to the board it held. Use the last two octets (`57:84`) only for the bridge and to
+say which board a slot held.
 
 ```markdown
 ## Capture

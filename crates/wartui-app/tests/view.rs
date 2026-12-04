@@ -78,7 +78,7 @@ fn outdated(last: u8) -> NodeView {
 
 /// `view` given `channels` under epoch 3, or the Bluetooth scan with none, adopted or not.
 fn give(view: &mut NodeView, channels: ChannelSet, adopted: bool) {
-    let slot = view.state.slot.expect("a slot");
+    let slot = view.state.slot;
     view.share = Some(Share { slot, epoch: 3, ble: channels.is_empty(), channels });
     view.adopted = adopted;
 }
@@ -231,9 +231,6 @@ fn view_ranks_node_status_in_precedence_order_when_several_hold() {
     view.state.last_heartbeat = Some(view.state.last_seen);
     assert_eq!(status(&view), NodeStatus::OffBus);
     view.on_bus = true;
-    let slot = view.state.slot.take();
-    assert_eq!(status(&view), NodeStatus::NoSlot);
-    view.state.slot = slot;
     assert_eq!(status(&view), NodeStatus::Stale);
     view.assignable = true;
     assert_eq!(status(&view), NodeStatus::Rebooted { times: 2 });
@@ -256,12 +253,12 @@ fn view_rates_severity_by_status_when_readings_are_in_range() {
     let mut starting = node(0x84);
     starting.starting = true;
     starting.state.last_heartbeat = None;
-    let mut unslotted = node(0x84);
-    unslotted.state.slot = None;
+    let mut stale = node(0x84);
+    stale.assignable = false;
     for (view, want) in [
         (outdated(0x84), Severity::Fault),
         (starting, Severity::Ok),
-        (unslotted, Severity::Warning),
+        (stale, Severity::Warning),
         (rebooted, Severity::Notice),
         (node(0x84), Severity::Ok),
     ] {
@@ -341,16 +338,8 @@ fn view_refuses_power_cycle_in_order_when_node_cannot_be_reached() {
         }
         usb(&snapshot).nodes[0].power_cycle
     };
-    let mut unheard = node(0x84);
-    unheard.state.slot = None;
-    unheard.state.capabilities = None;
-    let mut unslotted = node(0x84);
-    unslotted.state.slot = None;
-
-    assert_eq!(cycle(unheard.clone(), NodeBoard::NoCarrier, false), PowerCycle::NotConnected);
-    assert_eq!(cycle(unheard.clone(), NodeBoard::NoCarrier, true), PowerCycle::NoCarrier);
-    assert_eq!(cycle(unheard, NodeBoard::Carrier14, true), PowerCycle::NotHeard);
-    assert_eq!(cycle(unslotted, NodeBoard::Carrier14, true), PowerCycle::LostSlot);
+    assert_eq!(cycle(node(0x84), NodeBoard::NoCarrier, false), PowerCycle::NotConnected);
+    assert_eq!(cycle(node(0x84), NodeBoard::NoCarrier, true), PowerCycle::NoCarrier);
     // One that has stopped heartbeating is what a power-cycle is for.
     let mut silent = node(0x84);
     silent.alive = false;
@@ -359,16 +348,27 @@ fn view_refuses_power_cycle_in_order_when_node_cannot_be_reached() {
 }
 
 #[test]
+fn view_allows_power_cycle_when_slot_has_not_heartbeated() {
+    // Every node has a slot, and a power-cycle needs nothing else.
+    let mut unheard = node(0x84);
+    unheard.state.mac = None;
+    unheard.state.capabilities = None;
+    unheard.state.last_heartbeat = None;
+    let snapshot = running(vec![unheard]);
+    assert_eq!(usb(&snapshot).nodes[0].power_cycle, PowerCycle::Allowed);
+}
+
+#[test]
 fn view_describes_node_when_it_has_heartbeated_from_a_slot() {
     let mut view = node(0x84);
     view.state.die_temp = DieTemp::from_c(41);
     view.state.batches_lost = 3;
     let row = row_of(view);
-    assert_eq!(row.mac, "02:00:5E:10:57:84");
-    assert_eq!(row.mac_tail, "57:84");
+    assert_eq!(row.mac.as_deref(), Some("02:00:5E:10:57:84"));
+    assert_eq!(row.mac_tail.as_deref(), Some("57:84"));
     let slot = SlotShown { index: 6, label: "N7".to_owned() };
     assert_eq!(Slot::from_u8(slot.index), Slot::new(0, 6), "A7");
-    assert_eq!(row.slot, Some(slot));
+    assert_eq!(row.slot, slot);
     assert_eq!(row.name(), "N7");
     assert_eq!(row.board, Some(Board::Esp32c5));
     let current = FirmwareShown { version: NODE_VERSION.to_string(), update_to: None };
@@ -377,11 +377,12 @@ fn view_describes_node_when_it_has_heartbeated_from_a_slot() {
 }
 
 #[test]
-fn view_names_node_by_address_tail_when_node_has_no_slot() {
+fn view_shows_no_address_when_slot_has_not_heartbeated() {
     let mut view = node(0x84);
-    view.state.slot = None;
+    view.state.mac = None;
+    view.state.last_heartbeat = None;
     let row = row_of(view);
-    assert_eq!((row.name(), &row.slot), ("57:84", &None));
+    assert_eq!((row.name(), &row.mac, &row.mac_tail), ("N7", &None, &None));
 }
 
 #[test]
@@ -413,11 +414,9 @@ fn view_shows_no_board_or_firmware_when_node_has_not_heartbeated() {
 
 #[test]
 fn view_keeps_snapshot_order_when_listing_nodes() {
-    let mut slotless = node(0x80);
-    slotless.state.slot = None;
-    let snapshot = running(vec![node(0x86), node(0x84), slotless]);
+    let snapshot = running(vec![node(0x86), node(0x84), node(0x80)]);
     let names: Vec<String> = usb(&snapshot).nodes.iter().map(|row| row.name().to_owned()).collect();
-    assert_eq!(names, ["N9", "N7", "57:80"]);
+    assert_eq!(names, ["N9", "N7", "N3"]);
 }
 
 #[test]
@@ -943,18 +942,6 @@ fn view_lists_bridge_drops_only_when_this_capture_lost_frames() {
     assert!(usb(&snapshot).faults.is_empty(), "frames dropped before this host attached");
     snapshot.bridge_status.as_mut().expect("a status").dropped_since_attach = 5;
     assert_eq!(usb(&snapshot).faults, [Fault::BridgeDropped { frames: 5 }]);
-}
-
-#[test]
-fn view_names_restarted_node_by_address_tail_when_node_has_no_slot() {
-    let mut slotless = node(0x86);
-    slotless.state.slot = None;
-    slotless.state.fault_restart = Some(ResetCause::Brownout);
-    slotless.state.fault_restarts = 1;
-    let faults = usb(&running(vec![slotless])).faults;
-    let restart =
-        Fault::NodeRestarted { node: "57:86".to_owned(), cause: ResetCause::Brownout, times: 1 };
-    assert_eq!(faults, [restart]);
 }
 
 /// The rejected-lines fault for a receiver with `rejected` lines and `fixes`, set up by `setup`.

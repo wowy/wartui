@@ -9,14 +9,14 @@
 //! left behind. A name the operator gave ([`OutName::Named`]) is replaced, and a partial file is
 //! left there for them to look at.
 //!
-//! [`NodeNames`] are data: a slot's label, or an address's tail.
+//! [`NodeNames`] are data: each slot's label, and the board it held last.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use wartui_core::analyze::node_slots;
+use wartui_core::analyze::slot_boards;
 use wartui_core::export::{ExportFilter, ExportSummary};
 use wartui_core::store::{Connection, StoreError, open_readonly};
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -105,73 +105,62 @@ pub fn node_name(board: NodeBoard, slot: Option<Slot>, mac: &Mac) -> String {
     slot.map_or_else(|| mac::short(mac).to_string(), |slot| board.label(slot).to_string())
 }
 
-/// What a capture's reports call its nodes, and the order they list them in: [`node_name`] for
-/// each, with the address tail after the label when two nodes' latest heartbeats name one slot, so
-/// every section of a report names a node alike.
+/// What a capture's reports call its nodes: each slot's label on the capture's board, the name
+/// [`node_name`] gives a node with a slot, so every section of a report names a node alike. A
+/// report lists one row per slot, in slot order.
 #[derive(Debug, Clone)]
 pub struct NodeNames {
     board: NodeBoard,
-    /// Each node's slot (`wartui_core::analyze::node_slots`).
-    slots: BTreeMap<Mac, Slot>,
-    /// Slots more than one node's latest heartbeat names.
-    shared: BTreeSet<Slot>,
+    /// The board each slot held last (`wartui_core::analyze::slot_boards`).
+    boards: BTreeMap<Slot, Mac>,
 }
 
 impl NodeNames {
-    /// Names for the nodes on `board` whose slots `slots` gives. A node missing from it has none.
+    /// Names for the slots on `board`, with the board `boards` says each held last. A slot
+    /// missing from it has no board, and still its label.
     #[must_use]
-    pub fn new(board: NodeBoard, slots: &BTreeMap<Mac, Slot>) -> Self {
-        let mut seen = BTreeSet::new();
-        let shared = slots.values().copied().filter(|slot| !seen.insert(*slot)).collect();
-        Self { board, slots: slots.clone(), shared }
+    pub fn new(board: NodeBoard, boards: &BTreeMap<Slot, Mac>) -> Self {
+        Self { board, boards: boards.clone() }
     }
 
-    /// Names for a capture whose slots are unknown: every node goes by its address tail.
+    /// Names for a capture whose board is unknown: every slot goes by its bus name.
     #[must_use]
-    pub fn by_address() -> Self {
+    pub fn by_bus_name() -> Self {
         Self::new(NodeBoard::NoCarrier, &BTreeMap::new())
     }
 
-    /// Names for the nodes of the capture `conn` holds. A capture whose slots cannot be read
-    /// names every node by its address tail: the names only label a summary, so they never fail
-    /// the export or upload it describes.
+    /// Names for the slots of the capture `conn` holds. A capture whose board cannot be read
+    /// names every slot by its bus name: the names only label a summary, so they never fail the
+    /// export or upload it describes.
     #[must_use]
     pub fn of(conn: &Connection) -> Self {
-        match node_slots(conn) {
-            Ok((board, slots)) => Self::new(board, &slots),
+        match slot_boards(conn) {
+            Ok((board, boards)) => Self::new(board, &boards),
             Err(error) => {
-                tracing::warn!(%error, "cannot read the capture's node slots; naming nodes by address");
-                Self::by_address()
+                tracing::warn!(%error, "cannot read the capture's node boards; naming slots by bus name");
+                Self::by_bus_name()
             }
         }
     }
 
-    /// What the reports call `mac`.
+    /// What the reports call the node in `slot`: its label, `N2` on a carrier.
     #[must_use]
-    pub fn name(&self, mac: &Mac) -> String {
-        let slot = self.slots.get(mac).copied();
-        let name = node_name(self.board, slot, mac);
-        if slot.is_some_and(|slot| self.shared.contains(&slot)) {
-            format!("{name} {}", mac::short(mac))
-        } else {
-            name
-        }
+    pub fn name(&self, slot: Slot) -> String {
+        self.board.label(slot).to_string()
     }
 
-    /// Where `mac` sorts in a list of nodes: by slot, then slotless nodes, ties by address.
+    /// The board `slot` held last, or `None` when none heartbeated from it.
     #[must_use]
-    pub fn order(&self, mac: &Mac) -> (bool, Option<Slot>, Mac) {
-        let slot = self.slots.get(mac).copied();
-        (slot.is_none(), slot, *mac)
+    pub fn mac(&self, slot: Slot) -> Option<Mac> {
+        self.boards.get(&slot).copied()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use wartui_core::export::ExportFilter;
-    use wartui_core::record::{BridgeSeen, Heartbeat, Record};
+    use wartui_core::record::{BridgeSeen, Heartbeat, NodeSeen, Record};
     use wartui_proto::bus::{NodeBoard, NodeBus, Slot};
     use wartui_proto::mac::Mac;
     use wartui_proto::reset::ResetCause;
@@ -179,15 +168,20 @@ mod tests {
     use super::{ExportError, NodeNames, OutName, node_name, wigle_csv};
     use crate::upload::testing::{EPOCH_MS, capture, sighting};
 
-    /// The node `upload::testing`'s sightings come from.
+    /// The board in the slot `upload::testing`'s sightings come from.
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
+
+    /// The slot `upload::testing`'s sightings come from, `N1` on a 14-node carrier.
+    fn a1() -> Slot {
+        Slot::new(0, 0).expect("A1")
+    }
 
     /// Every sighting, one row per network.
     fn every_row() -> ExportFilter {
         ExportFilter { recapture_secs: 0, ..ExportFilter::default() }
     }
 
-    /// A capture on a 14-node carrier whose node heartbeats from N2 and saw one network.
+    /// A capture on a 14-node carrier whose node heartbeats from N1 and saw one network.
     fn slotted(dir: &Path) -> PathBuf {
         let bridge = BridgeSeen {
             mac: [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24],
@@ -199,7 +193,7 @@ mod tests {
             rx_at_ms: EPOCH_MS,
             counter: 1,
             epoch: 1,
-            slot: Slot::new(0, 1).expect("A2"),
+            slot: a1(),
             wifi_refused: 0,
             ble_refused: 0,
             reset_cause: ResetCause::PowerOn,
@@ -211,8 +205,16 @@ mod tests {
             bus: NodeBus::default(),
             live: true,
         };
+        let seen = NodeSeen {
+            slot: a1(),
+            mac: MAC,
+            first_seen_ms: EPOCH_MS,
+            last_seen_ms: EPOCH_MS,
+            capabilities: "0.1.0;5g".to_owned(),
+        };
         let records = vec![
             Record::Bridge(bridge),
+            Record::Node(seen),
             Record::Heartbeat(beat),
             sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
         ];
@@ -236,7 +238,10 @@ mod tests {
         let exported = wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap();
 
         assert_eq!(exported.summary.rows, 1);
-        assert_eq!(exported.names.name(&MAC), "N2");
+        let node = &exported.summary.nodes[0];
+        assert_eq!((node.slot, node.wifi), (a1(), 1));
+        assert_eq!(exported.names.name(a1()), "N1");
+        assert_eq!(exported.names.mac(a1()), Some(MAC));
         let csv = std::fs::read_to_string(&out).unwrap();
         assert!(csv.starts_with("WigleWifi-1.6,appRelease=0.1.0,"), "{csv}");
         assert!(csv.contains("02:00:00:00:00:01"), "{csv}");
@@ -307,11 +312,22 @@ mod tests {
     }
 
     #[test]
-    fn node_names_of_names_nodes_by_address_tail_when_slots_cannot_be_read() {
-        // No tables at all, so reading the slots fails.
+    fn node_names_of_names_slots_by_bus_name_when_boards_cannot_be_read() {
+        // No tables at all, so reading the boards fails.
         let conn = wartui_core::store::Connection::open_in_memory().unwrap();
         let names = NodeNames::of(&conn);
-        assert_eq!(names.name(&MAC), "57:84");
+        assert_eq!(names.name(a1()), "A1");
+        assert_eq!(names.mac(a1()), None);
+    }
+
+    #[test]
+    fn node_names_name_slot_by_label_when_no_board_heartbeated() {
+        let boards = [(a1(), MAC)].into_iter().collect();
+        let names = NodeNames::new(NodeBoard::Carrier14, &boards);
+        let b1 = Slot::new(1, 0).expect("B1");
+        assert_eq!(names.name(b1), "N8");
+        assert_eq!(names.mac(b1), None);
+        assert_eq!(names.mac(a1()), Some(MAC));
     }
 
     #[test]

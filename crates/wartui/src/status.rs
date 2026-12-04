@@ -126,7 +126,7 @@ pub async fn run(args: Args) -> Result<()> {
         scan,
         ble,
         present,
-        // The plan below names each share's slot; the members' MACs are the engine's.
+        // The plan below names each share's slot.
         members: _,
         sd,
         bluetooth,

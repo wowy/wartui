@@ -36,8 +36,9 @@ and `--verbose` adds the node's own bus counters under it: the nonzero fault cou
 `bus clean`, then its longest interrupt handler and DMA settle. It also prints a `# status` line
 every 10 s: a connection that has sent nothing for 10 s asks for one, since the P4 stops writing
 to a host it has not heard from in 15 s.
-A node is known by its address wherever it sits, and the bridge plans by slot: a node moved to
-another slot leaves the plan at the old one and joins it at the new one on its next heartbeat.
+wartui and the bridge both know a node by its slot, which every record it sends carries. Its
+address comes from its heartbeat. A slot whose heartbeat names another address holds another
+board, after a carrier power cycle, and starts afresh.
 
 `run` takes:
 
@@ -76,7 +77,7 @@ The capture records the host build and its settings in SQLite metadata:
 
 Settings include the channel pool, the scan mode (`mode`: `stopped`, `wifi` or `wifi+bluetooth`),
 raw recording, positioning configuration, the slot the bridge gave the Bluetooth scan (`ble_slot`,
-by its bus name), the node in it (`ble_node`), and the planner (`planner`: `even` or `weighted`)
+by its bus name), the board whose heartbeat last came from that slot (`ble_node`), and the planner (`planner`: `even` or `weighted`)
 with its sparse node count (`sparse_nodes`: `auto` or `1` to `4`). The pool, the mode, the slot and
 the planner are the ones the bridge reports, `none` before its first report; the rest are the
 host's own. A clean quit leaves
@@ -85,10 +86,10 @@ None of them says a node adopted anything.
 
 The `assignment` table holds the shares the bridge's planner reports: a row each time a slot's
 share changes, with the slot, the epoch, the channels and whether it is the Bluetooth scan. A
-share withdrawn is a row with epoch 0 and no channels. The row names no node: the bridge reports
-the share before the host can know who takes it. The host sends no assignment, so a row says what
-the bridge gave, and the `heartbeat` rows from that slot carrying that epoch say which node took
-it.
+share withdrawn is a row with epoch 0 and no channels. The row's slot is its node. The `node` rows
+for that slot, or its `heartbeat` rows, name the board in it. The host sends no assignment, so a
+row says what the bridge gave, and the `heartbeat` rows from that slot carrying that epoch say the
+node took it.
 
 The `capture` row's `link` is the link the host used, `usb` or `bluetooth`, and NULL under `--sim`.
 Every bridge status keeps a `bridge_bluetooth` row beside its `bridge_status` row, over either
@@ -201,11 +202,9 @@ of its output, after the export summary:
 | `batches`      | Sighting batches lost between node and host; the footer's `lost`                |
 | `buffer full`  | Sightings a full pending buffer refused; most reappear in a later dwell or scan |
 
-`peak by node` and `loss by node`, and the export summary's node list, name a node by the slot its
-latest heartbeat came from, in slot order, so one that moved appears once. A node with no
-heartbeat, or any node in a capture with no carrier, goes by the last two octets of its address and
-sorts after the labels. Two nodes whose latest heartbeats name one slot, as when a board is
-replaced, each get their address after the label (`N3 57:84`).
+`peak by node` and `loss by node`, and the export summary's node list, name a node by its slot
+label, one line per slot, in slot order. A capture with no carrier names each slot by its bus name
+(`A3`).
 
 `supply drop` on a `loss by node` row means a node's rail reading fell 150 mV or more below its
 first in the capture, even if it later recovered. `analyze` prints no figure, and
@@ -1291,7 +1290,7 @@ channels; the bridge authors every share.
 capture running; see "Uploading".
 
 `p` asks before it power-cycles the selected node, and works on a node that has stopped
-heartbeating, as long as it has a slot. A bridge with no carrier refuses it, and so does a
+heartbeating or never has. A bridge with no carrier refuses it, and so does a
 bridge that is not connected, even with the confirm already open. The bridge's answer replaces the
 key help for a few seconds; see "Power-cycling a node".
 
@@ -1566,14 +1565,13 @@ nothing and says how many networks it left out.
 ## Reading the node blocks
 
 The screen under the header is a strip and a grid of node blocks, one block per node, in slot
-order, with a node with no slot last. `←` `→` move the cursor by one block and `↑` `↓` by a row.
+order. `←` `→` move the cursor by one block and `↑` `↓` by a row.
 A screen too short for every row scrolls the grid, with a scrollbar at its right, and keeps the
 selected block in view.
 
 A block is titled by its node's slot, by the carrier's silk name, `N1` up: the node-bus slot its
-latest heartbeat came from. `B1` is `N4` on the 6, `N6` on the 10 and `N8` on the 14, and with no
-carrier a slot keeps its bus name. A capture stores the bus name. A node with no slot is titled
-`—`. The selected block has a double border.
+records come from. `B1` is `N4` on the 6, `N6` on the 10 and `N8` on the 14, and with no carrier a
+slot keeps its bus name. A capture stores the bus name. The selected block has a double border.
 
 From 100 columns, a block has five labeled lines, six once any node has lost a batch:
 
@@ -1603,7 +1601,6 @@ The state is spelled out as well, so color is never the only signal.
 | `off bus`      | The bridge no longer hears its slot on the node bus: it lost power, crashed or was unplugged                                                |
 | `starting`     | Seen in the last 10 s, with its first heartbeat still to come; a node's sightings come first at every run start                             |
 | `no heartbeat` | Seen, but has never completed a sweep                                                                                                       |
-| `no slot`      | Another node's heartbeat came from its node-bus slot, so it cannot be reached until its own heartbeat names a slot                          |
 | `needs update` | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui ota`                            |
 | `host behind`  | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                                     |
 | `rebooted xN`  | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the bridge sends it again        |
@@ -1621,7 +1618,7 @@ The channel lines' color shows where an assignment stands
 
 The line under the grid shows the selected node's slot and chip, its last two address octets, its
 firmware and its latest die reading: `N1 C5 57:84  v0.1.0  41 °C`, with `—` for a node that has
-sent none or whose read failed. `supply drop` follows it when the node's supply has fallen, and
+sent none or whose read failed. The address reads `—` until the node's first heartbeat. `supply drop` follows it when the node's supply has fallen, and
 `lost N` when the node has lost batches. It is the one place the main screen shows a node's
 address, which `flash-fleet --skip` and the OS's device names go by. The chip comes from the board
 its heartbeats announce, so a node not yet heartbeating shows `—`, and a board this build has no
@@ -1657,7 +1654,7 @@ and 2.980 V. So the first reading since wartui started is that node's baseline, 
 and the warning clears if the reading recovers. A node already low at its first heartbeat cannot be
 seen this way.
 
-A `stale`, `off bus`, `no slot`, `no heartbeat`, `needs update`, or `host behind` node is out of
+A `stale`, `off bus`, `no heartbeat`, `needs update`, or `host behind` node is out of
 the plan: nothing sent would reach it, it has not yet said what it is, or its frames are not this
 build's, so its share might be nobody's. Its state names which, because the fix differs: wait for a heartbeat, find out why heartbeats stopped, check the node's power and seat,
 update the node with `ota`, or update wartui. Heartbeats from a `needs update` or `host behind`
@@ -1746,8 +1743,7 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   at 20 % or more, where the fan always turns. Check the fan header. Below 20 % nothing is raised,
   since the fan may stop there by design.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
-  fault, and the line stays for the run. A node with no slot is named by its last two address
-  octets. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
+  fault, and the line stays for the run. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
   firmware; `unknown` is a cause this build cannot name. A power-on or a reset over USB is not
   shown.
 

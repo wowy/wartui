@@ -1471,7 +1471,7 @@ mod tests {
         let mut snapshot = busy();
         // The bridge's to keep, so nothing about it reaches the file.
         snapshot.scan = Some(wartui_proto::fleet::ScanMode::WifiBluetooth);
-        snapshot.ble_slot = snapshot.nodes[0].state.slot;
+        snapshot.ble_slot = Some(snapshot.nodes[0].state.slot);
         let (tx, mut rx) = mpsc::channel(4);
         let mut ui = steering(&tx, saving_to(&target));
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);

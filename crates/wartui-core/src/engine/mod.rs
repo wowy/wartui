@@ -4,11 +4,15 @@
 //! [`Event`]s stamped by the caller, and effects return as an [`ActionBatch`]. So the engine cannot
 //! block on the link, and tests run it against a simulated clock.
 //!
-//! A node is known by its MAC and reached through the node-bus slot its latest heartbeat came
-//! from, or before then the slot a bridge `Status` lists it a member at. The P4 decides what each
-//! node scans and sends it (`wartui_proto::fleet`). The engine mirrors the plan the P4 reports and
-//! reads each heartbeat's epoch against it, so the view shows which nodes hold their share
-//! (`scan.rs`).
+//! A node is known by its node-bus slot. Every frame it sends carries the slot, and only its
+//! heartbeat carries its MAC, so a sighting batch is filed the moment it arrives, before any
+//! heartbeat. Nodes do not move while powered, so a slot holds one board until the carrier's next
+//! power cycle; a heartbeat naming another MAC from a slot is another board after one, and the
+//! slot starts afresh ([`NodeState::mac`]).
+//!
+//! The P4 decides what each node scans and sends it (`wartui_proto::fleet`). The engine mirrors
+//! the plan the P4 reports and reads each heartbeat's epoch against it, so the view shows which
+//! nodes hold their share (`scan.rs`).
 //!
 //! A node counts as gone on the first `Status` that shows its slot absent from the bus, within
 //! about a poll of losing power, until its next heartbeat ([`FleetEngine::on_bus`]). The
@@ -57,7 +61,7 @@ mod rx;
 mod scan;
 mod snapshot;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
@@ -94,10 +98,7 @@ use scan::Startup;
 #[derive(Debug)]
 pub struct FleetEngine {
     config: EngineConfig,
-    nodes: BTreeMap<Mac, NodeState>,
-    /// Which node each node-bus slot's latest heartbeat named, or a `Status` named first. A
-    /// sighting batch carries no address, so this is how it finds its node.
-    slots: HashMap<Slot, Mac>,
+    nodes: BTreeMap<Slot, NodeState>,
     bridge: Option<BridgeInfo>,
     /// Whether this bridge life last said no GPS receiver answers on its port
     /// ([`NO_GPS_RECEIVER`], or [`GPS_BUS_REFUSED`]). Cleared when it says the receiver answered
@@ -202,7 +203,10 @@ impl FleetEngine {
                 || (self.bridge_connected() && self.config.position.bridge_receiver().is_some()),
             gps_max_age: self.config.position.max_age(),
             ble_slot: self.ble_slot,
-            ble_node: self.ble_slot.and_then(|slot| self.slots.get(&slot).copied()),
+            ble_node: self
+                .ble_slot
+                .and_then(|slot| self.nodes.get(&slot))
+                .and_then(|node| node.mac),
         }
     }
     /// Start an engine. `now` fixes the session's start time.
@@ -210,7 +214,6 @@ impl FleetEngine {
     pub fn new(config: EngineConfig, now: Now) -> Self {
         Self {
             nodes: BTreeMap::new(),
-            slots: HashMap::new(),
             bridge: None,
             bridge_lacks_gps: false,
             incompatible: None,
@@ -404,7 +407,7 @@ impl FleetEngine {
         if !settled {
             return;
         }
-        let gone: Vec<(Mac, Option<SlotLabel>, Option<u64>, &str)> = self
+        let gone: Vec<(Slot, Option<Mac>, Option<u64>, &str)> = self
             .nodes
             .values()
             .filter(|node| node.last_heartbeat.is_some() && !node.departed)
@@ -412,15 +415,15 @@ impl FleetEngine {
             .map(|node| {
                 let silent = node.last_heartbeat.map(|last| now.mono.duration_since(last));
                 let reason = if self.on_bus(node) { "silent" } else { "off bus" };
-                let slot = node.slot.map(|slot| self.slot_label(slot));
-                (node.mac, slot, silent.map(|silent| silent.as_millis() as u64), reason)
+                (node.slot, node.mac, silent.map(|silent| silent.as_millis() as u64), reason)
             })
             .collect();
-        for (mac, slot, silent_ms, reason) in gone {
-            // An empty `Option` omits the field: a node that lost its slot has none to name.
-            let slot = slot.map(tracing::field::display);
-            tracing::info!(mac = %mac::full(&mac), slot, reason, silent_ms, "node left the fleet");
-            if let Some(node) = self.nodes.get_mut(&mac) {
+        for (slot, mac, silent_ms, reason) in gone {
+            let label = self.slot_label(slot);
+            // A heartbeat set `last_heartbeat`, so it named the MAC too.
+            let mac = mac.as_ref().map(|mac| tracing::field::display(mac::full(mac)));
+            tracing::info!(mac, slot = %label, reason, silent_ms, "node left the fleet");
+            if let Some(node) = self.nodes.get_mut(&slot) {
                 node.departed = true;
             }
         }
@@ -523,7 +526,7 @@ impl FleetEngine {
                 scan,
                 ble,
                 present,
-                members,
+                members: _,
                 sd,
                 bluetooth,
                 health,
@@ -564,14 +567,9 @@ impl FleetEngine {
                 // Every heartbeat read so far is no later than this `Status`, so a slot it shows
                 // absent holds a node that has not answered since.
                 for node in self.nodes.values_mut() {
-                    if node.slot.is_some_and(|slot| present & slot.bit() == 0) {
+                    if present & node.slot.bit() == 0 {
                         node.off_bus = true;
                     }
-                }
-                // Before any start this `Status` draws. It can overtake batches queued before it,
-                // so it names only a slot nothing has named (`BridgeToHost::Status`, `members`).
-                for member in members {
-                    self.slots.entry(member.slot).or_insert(member.mac);
                 }
                 self.pool = Some(*pool);
                 self.planner = Some(*planner);
@@ -635,13 +633,11 @@ impl FleetEngine {
     /// which mirrors the P4's membership rule (`wartui_proto::fleet`).
     ///
     /// Alive is not enough. A node that has not said what it is, or whose firmware does not speak
-    /// this build's layouts, heartbeats fine but is never dealt a share. Nor is one whose slot
-    /// another node's heartbeat has taken.
+    /// this build's layouts, heartbeats fine but is never dealt a share.
     #[must_use]
     pub fn is_assignable(&self, node: &NodeState, now: Now) -> bool {
         self.is_alive(node, now)
             && node.capabilities.is_some_and(|caps| caps.version.compat_with_host().drivable())
-            && node.slot.is_some()
     }
 
     /// What the bridge last said its planner is asked to scan. `None` before it first says.
@@ -663,7 +659,7 @@ impl FleetEngine {
         self.counters
     }
 
-    /// The nodes seen so far, ordered by MAC.
+    /// The nodes seen so far, ordered by slot.
     pub fn nodes(&self) -> impl Iterator<Item = &NodeState> {
         self.nodes.values()
     }

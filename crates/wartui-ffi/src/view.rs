@@ -521,8 +521,7 @@ pub enum Fault {
     BridgeRestarted { cause: ResetCause },
     /// No tach pulses at a duty the fan turns at.
     FanStopped { duty_pct: u8 },
-    /// A node restarted from a fault. `node` is its name: its slot's label, or its address's
-    /// tail with no slot.
+    /// A node restarted from a fault. `node` is its name: its slot's label.
     NodeRestarted { node: String, cause: ResetCause, times: u32 },
 }
 
@@ -572,12 +571,12 @@ pub enum RejectsFrom {
 /// One node, as of the snapshot.
 #[uniffi::remote(Record)]
 pub struct NodeRow {
-    /// Its whole address.
-    pub mac: String,
-    /// The last two octets of its address.
-    pub mac_tail: String,
-    /// The slot it sits in, or `None` with no slot.
-    pub slot: Option<SlotShown>,
+    /// Its whole address. `None` before its first heartbeat.
+    pub mac: Option<String>,
+    /// The last two octets of its address. `None` before its first heartbeat.
+    pub mac_tail: Option<String>,
+    /// The slot it sits in.
+    pub slot: SlotShown,
     /// The board its heartbeats announce. `None` before one.
     pub board: Option<Board>,
     /// Its firmware, once a heartbeat has said.
@@ -634,8 +633,6 @@ pub enum NodeStatus {
     NoHeartbeat,
     /// The bridge's `Status` shows its slot absent.
     OffBus,
-    /// Another node's heartbeat took its slot.
-    NoSlot,
     /// Heartbeats have stopped, or it is not yet drivable.
     Stale,
     /// It restarted under the capture.
@@ -680,10 +677,6 @@ pub enum PowerCycle {
     NotConnected,
     /// The bridge has no carrier board to switch node power with.
     NoCarrier,
-    /// The node has not heartbeated, so nothing says which slot it is in.
-    NotHeard,
-    /// Another node's heartbeat took its slot.
-    LostSlot,
 }
 
 /// The receiver the view reports on.

@@ -5,7 +5,6 @@ use wartui_app::view::{PowerCycle, SdShown, View};
 use wartui_core::engine::{Command, NO_CARRIER, Snapshot, power_cycled_text, sd_formatted_text};
 use wartui_proto::bus::Slot;
 
-use super::blocks::LOST_SLOT;
 use super::gps;
 use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, unsaved};
 use super::upload::{Upload, UploadTarget};
@@ -199,34 +198,24 @@ impl Ui {
         self.selected = selected;
     }
 
-    /// Open the confirm to power-cycle the selected node, or say why not. A node needs only a
-    /// slot: one that has stopped heartbeating is what a power-cycle is for.
+    /// Open the confirm to power-cycle the selected node, or say why not. A node needs only its
+    /// slot: one that has stopped heartbeating, or never has, is what a power-cycle is for.
     fn ask_power_cycle(&mut self, snapshot: &Snapshot) {
         let view = View::of(snapshot, self.link());
         let Some(row) = view.nodes.get(self.selected) else { return };
-        let name = row.name();
         // A bridge with no carrier is refused here, so it is never sent a request it can only
         // refuse.
         let why = match row.power_cycle {
             PowerCycle::NotConnected => NOT_CONNECTED.to_owned(),
             PowerCycle::NoCarrier => NO_CARRIER.to_owned(),
-            PowerCycle::NotHeard => {
-                format!("{name} has not heartbeated yet, so nothing says which slot it is in")
-            }
             PowerCycle::Allowed => {
-                // The slot comes from the view's index, the round trip a phone makes too. A row
-                // with no slot, or an index that names none, is refused as a node with no slot.
-                let slot = row.slot.as_ref().and_then(|shown| {
-                    Slot::from_u8(shown.index).map(|slot| (slot, shown.label.clone()))
-                });
-                if let Some(slot) = slot {
-                    self.notice = None;
-                    self.power_confirm = Some(slot);
-                    return;
-                }
-                format!("{name} {LOST_SLOT}")
+                // The slot comes from the view's index, the round trip a phone makes too. The
+                // view gives only an index that names a slot.
+                let Some(slot) = Slot::from_u8(row.slot.index) else { return };
+                self.notice = None;
+                self.power_confirm = Some((slot, row.slot.label.clone()));
+                return;
             }
-            PowerCycle::LostSlot => format!("{name} {LOST_SLOT}"),
         };
         self.say(why, snapshot);
     }
@@ -477,7 +466,7 @@ mod tests {
     fn ui_sends_power_cycle_when_p_then_y_is_pressed() {
         use wartui_proto::bus::NodeBoard;
         let snapshot = on_board(NodeBoard::Carrier14);
-        let slot = snapshot.nodes[0].state.slot.expect("a slot");
+        let slot = snapshot.nodes[0].state.slot;
         let (tx, mut rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
 
@@ -548,25 +537,6 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let notice = ui.notice(snapshot.now_ms).expect("a reason");
         assert!(notice.contains("no carrier board"), "{notice}");
-    }
-
-    #[test]
-    fn ui_refuses_power_cycle_when_node_has_no_slot() {
-        use wartui_proto::bus::NodeBoard;
-        let (tx, mut rx) = mpsc::channel(4);
-        for (row, want) in
-            [(unslotted(0x23), "lost its bus slot"), (unannounced(0x24), "which slot")]
-        {
-            let mut row = row;
-            row.state.slot = None;
-            let snapshot = Snapshot { nodes: vec![row], ..on_board(NodeBoard::Carrier6) };
-            let mut ui = steering(&tx, Settings::default());
-            ui.on_key(press('p'), &snapshot);
-            assert!(!ui.power_confirming(), "{want}");
-            let notice = ui.notice(snapshot.now_ms).expect("a reason");
-            assert!(notice.contains(want), "{notice}");
-        }
-        assert!(rx.try_recv().is_err());
     }
 
     #[test]

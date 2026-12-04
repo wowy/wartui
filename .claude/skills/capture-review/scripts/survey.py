@@ -8,9 +8,9 @@ The file is opened read-only (`mode=ro`), so a capture that is still being writt
 survey. It reads the tables and columns this build writes (`SCHEMA` in
 crates/wartui-core/src/store.rs), and nothing else.
 
-Nodes and slots print as the operator reads them: a node by its latest heartbeat's slot label
-(`N7`), or by its last two octets with no slot or no carrier, and a slot by its label. Each flag's
-SQL queries the raw rows, so it stays on bus names (`A1`) and MAC hex.
+A node is its node-bus slot, and prints as the operator reads it: by the slot's label (`N7`), or
+by its bus name (`A7`) with no carrier. The board in a slot prints by its last two octets. Each
+flag's SQL queries the raw rows, so it stays on bus names (`A1`).
 
 Usage: python3 -I survey.py CAPTURE.db [--log wartui.log] [--node N7]
 """
@@ -32,7 +32,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -111,7 +111,7 @@ def flag(sev, area, text, sql=""):
 
 
 def short(mac):
-    """A MAC by its last two octets, as the docs name bridges and nodes with no slot."""
+    """A MAC by its last two octets, as the docs name a bridge and the board in a slot."""
     if mac is None:
         return "?"
     if isinstance(mac, (bytes, bytearray)) and len(mac) == 6:
@@ -131,7 +131,8 @@ def slot_name(k):
 
 
 BOARD = None  # capture.node_board, or None while it is NULL.
-LATEST_SLOT = {}  # mac -> the bus name its latest heartbeat came from, with a carrier
+LATEST_BOARD = {}  # bus name -> the MAC of the slot's latest board, for a slot that heartbeated
+BOARDS = defaultdict(list)  # bus name -> the MAC of every board the slot held, oldest first
 
 
 def label(slot):
@@ -144,48 +145,29 @@ def label(slot):
     return f"N{bus * per_bus + index + 1}" if index < per_bus else slot
 
 
-def load_slots(db):
-    """Fill LATEST_SLOT. Heartbeat slots mean nothing to the operator with no carrier."""
-    if BOARD not in BOARD_PER_BUS:
-        return
-    rows = db.q("SELECT node_mac, slot, MAX(id) FROM heartbeat GROUP BY node_mac")
-    for mac, slot, _ in rows:
-        if re.fullmatch("[AB][1-7]", str(slot)):
-            LATEST_SLOT[mac] = slot
+def load_boards(db):
+    """Fill LATEST_BOARD and BOARDS from the `node` table, which pairs each slot with the boards
+    whose heartbeats came from it. A slot's latest board is its row with the highest rowid."""
+    for slot, mac, _ in db.q("SELECT slot, mac, MAX(rowid) FROM node GROUP BY slot"):
+        LATEST_BOARD[slot] = mac
+    for slot, mac in db.q("SELECT slot, mac FROM node ORDER BY rowid"):
+        BOARDS[slot].append(mac)
 
 
-def name(mac):
-    """What the operator calls a node: its slot's label, or its last two octets with no slot.
-    Nodes whose latest heartbeats name one slot each add their octets, as `wartui analyze` does.
-    """
-    slot = LATEST_SLOT.get(mac)
-    if slot is None:
-        return short(mac)
-    if sum(s == slot for s in LATEST_SLOT.values()) > 1:
-        return f"{label(slot)} {short(mac)}"
-    return label(slot)
+def named(slot):
+    """A node tied to its slot's latest board: `N7 (57:84)`, or `N7` for a slot that never
+    heartbeated, whose board the capture does not know."""
+    mac = LATEST_BOARD.get(slot)
+    return label(slot) if mac is None else f"{label(slot)} ({short(mac)})"
 
 
-def named(mac):
-    """`name(mac)` tied to its address: `N7 (57:84)`."""
-    node = name(mac)
-    return node if short(mac) in node else f"{node} ({short(mac)})"
-
-
-def node_order(mac):
-    """Sorts as the carrier reads: by slot, then nodes with no slot by address. Bus names sort
-    as their labels do."""
-    slot = LATEST_SLOT.get(mac)
-    return (slot is None, slot or "", mac)
-
-
-def wanted(ctx, mac):
-    """Whether --node leaves this node's detail in: no --node, its octets or its slot's label."""
+def wanted(ctx, slot):
+    """Whether --node leaves this node's detail in: no --node, its slot's label or bus name, or
+    the last two octets of a board the slot held."""
     only = ctx["only"]
-    if not only or only == short(mac):
+    if not only or only in (label(slot), slot):
         return True
-    slot = LATEST_SLOT.get(mac)
-    return slot is not None and only == label(slot)
+    return any(only == short(mac) for mac in BOARDS.get(slot, ()))
 
 
 def utc(ms):
@@ -296,7 +278,7 @@ def provenance(db, ctx):
     )
     board = row.get("node_board")
     BOARD = board
-    load_slots(db)
+    load_boards(db)
     per_bus = BOARD_PER_BUS.get(board)
     if per_bus:
         # The rows store bus names; the operator read the silk, and the survey prints it.
@@ -408,22 +390,26 @@ def provenance(db, ctx):
 
 def nodes(db, ctx):
     section("nodes")
-    rows = db.q("SELECT mac, first_seen, last_seen, capabilities FROM node ORDER BY mac")
-    ctx["nodes"] = {r[0]: r for r in rows}
-    for mac, first, last, caps in sorted(rows, key=lambda r: node_order(r[0])):
-        if not wanted(ctx, mac):
+    # One row per slot and board, written on each heartbeat. Rowid order is the order the boards
+    # came in, which the sort by slot keeps within a slot.
+    rows = db.q("SELECT slot, mac, first_seen, last_seen, capabilities FROM node ORDER BY rowid")
+    for slot, mac, first, last, caps in sorted(rows, key=lambda r: r[0]):
+        if not wanted(ctx, slot):
             continue
         print(
-            f"  {named(mac)}  {full(mac)}  {caps or 'no capabilities'}  "
+            f"  {label(slot)} ({short(mac)})  {full(mac)}  {caps}  "
             f"seen {rel(first)} .. {rel(last)}"
         )
-        if caps is None:
+    for slot, macs in sorted(BOARDS.items()):
+        if len(macs) > 1 and wanted(ctx, slot):
             flag(
                 "INFO",
                 "nodes",
-                f"{name(mac)} never reported capabilities: heard only by sighting, never "
-                "assignable",
-                f"SELECT * FROM node WHERE hex(mac)='{mac.hex().upper()}'",
+                f"{label(slot)}: slot held more than one board "
+                f"({', '.join(short(m) for m in macs)}, oldest first), which takes a carrier "
+                "power cycle; the slot starts afresh with each",
+                f"SELECT rowid, hex(mac), first_seen, last_seen, capabilities FROM node "
+                f"WHERE slot='{slot}' ORDER BY rowid",
             )
     ble_slot = ctx.get("settings", {}).get("ble_slot")
     if ble_slot and ble_slot != "none" and not ctx.get("ble_nodes"):
@@ -435,7 +421,8 @@ def nodes(db, ctx):
             "SELECT k, v FROM kv WHERE k LIKE 'capture.settings%'",
         )
     if len(rows) > MAX_NODES:
-        print(f"  {len(rows)} nodes: more than a bridge's {MAX_NODES} slots, so some came and went")
+        print(f"  {len(rows)} boards: more than a bridge's {MAX_NODES} slots, so some slots held "
+              "more than one")
 
 
 # The fall in a node's free heap across one boot that reads as a leak rather than the Wi-Fi
@@ -453,10 +440,11 @@ def heartbeats(db, ctx):
     rows = db.q("SELECT node_mac, id, rx_at, counter, epoch, slot, reset_cause, live, "
                 "wifi_refused, ble_refused, vdd_mv, die_temp_c, heap_free, heap_used, "
                 "heap_high_water, bus_undelivered, bus_bad_crc FROM heartbeat "
-                "ORDER BY node_mac, id")
+                "ORDER BY slot, id")
+    # A node is its slot: each slot's beats in arrival order, whichever board sent them.
     per = defaultdict(list)
     for r in rows:
-        per[r[0]].append(r)
+        per[r[5]].append(r)
     ctx["hb"] = per
     # Each slot's shares in report order, for the epoch reboot rule: (rx_at, epoch), 0 withdrawn.
     plan = defaultdict(list)
@@ -470,14 +458,14 @@ def heartbeats(db, ctx):
 
     ble_nodes = ctx.get("ble_nodes", set())
     total_reversals = 0
-    for mac, hs in sorted(per.items(), key=lambda item: node_order(item[0])):
+    for slot, hs in sorted(per.items()):
         reboots = replayed = 0
         wifi_ref = ble_ref = 0
         silences = []
         reversals = 0
         intervals = []
-        slots = Counter()
-        moves = []  # (rx_at, from slot, to slot)
+        boards = Counter()
+        changes = []  # (rx_at, from board, to board, the new board's reset cause)
         # The reset cause of each boot seen: the first beat's, then each restart's.
         boots = [hs[0][6]] if hs else []
         prev = None
@@ -486,13 +474,19 @@ def heartbeats(db, ctx):
         # Where the node's last boot in the capture starts, for its heap.
         boot_start = 0
         for i, r in enumerate(hs):
-            (_, _, rx, counter, epoch, slot, cause, live, wr, br, *_) = r
+            (mac, _, rx, counter, epoch, _, cause, live, wr, br, *_) = r
             replayed += live == 0
-            slots[slot] += 1
+            boards[mac] += 1
+            if prev is not None and mac != prev[0]:
+                # Another board in the slot, which takes a carrier power cycle. The slot starts
+                # afresh: this beat is the baseline for its counters, its held epoch and its
+                # boot, and nothing is read across the change, so it is not a restart.
+                changes.append((rx, prev[0], mac, cause))
+                boot_start = i
+                held = None
+                prev = None
             if prev is not None:
-                p_rx, p_counter, p_slot = prev[2], prev[3], prev[5]
-                if slot != p_slot:
-                    moves.append((rx, p_slot, slot))
+                p_rx, p_counter = prev[2], prev[3]
                 # As the engine reads a restart: the counter fell, or a live beat reports no
                 # epoch after a live beat reported the share the plan still gives its slot.
                 share = current_share(slot, rx)
@@ -502,7 +496,7 @@ def heartbeats(db, ctx):
                     reboots += 1
                     boot_start = i
                     boots.append(cause)
-                    ctx.setdefault("restarts", []).append((rx, mac, p_counter, counter, p_rx,
+                    ctx.setdefault("restarts", []).append((rx, slot, p_counter, counter, p_rx,
                                                            cause))
                     held = None
                 wifi_ref += since_boot_delta(wr, prev[8], rebooted)
@@ -518,11 +512,11 @@ def heartbeats(db, ctx):
                 held = epoch
             prev = r
         total_reversals += reversals
-        if not wanted(ctx, mac):
+        if not wanted(ctx, slot):
             continue  # walked anyway: its restarts feed the grouping and the adoption check
-        job = "ble" if mac in ble_nodes else "wifi"
-        where = "  ".join(f"{label(s)} {n}" for s, n in slots.most_common())
-        print(f"  {name(mac)} [{job}]  rows {len(hs)}  slot {where}  restarts {reboots}  "
+        job = "ble" if slot in ble_nodes else "wifi"
+        held_by = "  ".join(f"{short(m)} {n}" for m, n in boards.most_common())
+        print(f"  {label(slot)} [{job}]  rows {len(hs)}  board {held_by}  restarts {reboots}  "
               f"replayed {replayed}")
         if intervals:
             print(f"        interval ms  {spread(intervals)}")
@@ -536,7 +530,7 @@ def heartbeats(db, ctx):
         if wifi_ref or ble_ref:
             print(f"        buffer full wifi {wifi_ref}  ble {ble_ref}  "
                   "(pending-buffer pressure, not loss)")
-        node_sql = f"hex(node_mac)='{mac.hex().upper()}'"
+        node_sql = f"slot='{slot}'"
         heaps = [r[12] for r in hs]
         if heaps:
             used = [r[13] for r in hs]
@@ -550,7 +544,7 @@ def heartbeats(db, ctx):
                 fell = min(boot[:fifth]) - min(boot[-fifth:])
                 if fell > HEAP_FALL_BYTES:
                     flag("WARN", "node",
-                         f"{name(mac)} free heap fell {fell} bytes across its last boot "
+                         f"{label(slot)} free heap fell {fell} bytes across its last boot "
                          f"({min(boot[:fifth])} -> {min(boot[-fifth:])} at the low points): "
                          "a leak in the node firmware?",
                          f"SELECT id, rx_at, counter, heap_free FROM heartbeat WHERE {node_sql} "
@@ -564,18 +558,11 @@ def heartbeats(db, ctx):
             rose = sum(step for step in steps if step <= 2**15)
             if rose:
                 flag("WARN", "node",
-                     f"{name(mac)} counted {rose} {what} on the bus across its last boot",
+                     f"{label(slot)} counted {rose} {what} on the bus across its last boot",
                      f"SELECT id, rx_at, counter, {column} FROM heartbeat WHERE {node_sql} "
                      "ORDER BY id")
-        for at, a, b in moves[:5]:
-            print(f"        moved        {label(a)} -> {label(b)} at {rel(at)}")
-        if moves:
-            flag("INFO", "node",
-                 f"{name(mac)} heartbeated from {len(slots)} slots "
-                 f"({', '.join(str(label(s)) for s in slots)}), "
-                 f"moving {len(moves)} time(s), first near {rel(moves[0][0])}",
-                 f"SELECT id, rx_at, slot FROM (SELECT *, LAG(slot) OVER (ORDER BY id) AS ps "
-                 f"FROM heartbeat WHERE {node_sql}) WHERE slot != ps ORDER BY id")
+        for at, a, b, cause in changes[:5]:
+            print(f"        board        {short(a)} -> {short(b)} at {rel(at)}  reset {cause}")
         epochs = Counter(r[4] for r in hs)
         print(f"        epochs held  {dict(sorted(epochs.items()))}")
         if any(c is not None for c in boots):
@@ -586,17 +573,18 @@ def heartbeats(db, ctx):
                   + (f"; in capture: {', '.join(str(c) for c in during)}" if during else ""))
             if is_fault(before):
                 flag("INFO", "node",
-                     f"{name(mac)} last booted before the capture started, for {before}",
+                     f"{label(slot)} last booted before the capture started, for {before}",
                      f"SELECT id, rx_at, counter, reset_cause FROM heartbeat WHERE "
                      f"{node_sql} ORDER BY id LIMIT 1")
             faults = [c for c in during if is_fault(c)]
             if faults:
                 not_faults = ", ".join(f"'{c}'" for c in NOT_FAULTS)
                 flag("WARN", "node",
-                     f"{name(mac)} restarted {len(faults)} time(s) in the capture for a cause "
+                     f"{label(slot)} restarted {len(faults)} time(s) in the capture for a cause "
                      f"other than power-on or an external reset: {', '.join(faults)}",
                      f"SELECT id, rx_at, counter, reset_cause FROM (SELECT *, LAG(counter) "
-                     f"OVER (ORDER BY id) AS pc FROM heartbeat WHERE {node_sql}) WHERE counter < pc "
+                     f"OVER (PARTITION BY node_mac ORDER BY id) AS pc FROM heartbeat "
+                     f"WHERE {node_sql}) WHERE counter < pc "
                      f"AND reset_cause NOT IN ({not_faults}) ORDER BY id")
         for a, b in silences[:5]:
             print(f"        silent       {rel(a)} -> {rel(b)}  ({dur(b - a)})")
@@ -604,11 +592,11 @@ def heartbeats(db, ctx):
             flag(
                 "WARN",
                 "node",
-                f"{name(mac)} went {len(silences)} time(s) without a heartbeat for longer than "
+                f"{label(slot)} went {len(silences)} time(s) without a heartbeat for longer than "
                 f"topology_timeout ({TOPOLOGY_TIMEOUT_MS} ms); "
                 f"longest {dur(max(b - a for a, b in silences))}",
-                f"SELECT id, rx_at, rx_at - LAG(rx_at) OVER (ORDER BY id) AS gap FROM heartbeat "
-                f"WHERE {node_sql} ORDER BY gap DESC LIMIT 10",
+                f"SELECT id, rx_at, rx_at - LAG(rx_at) OVER (PARTITION BY node_mac ORDER BY id) "
+                f"AS gap FROM heartbeat WHERE {node_sql} ORDER BY gap DESC LIMIT 10",
             )
     restarts = sorted(ctx.get("restarts", []))
     groups = []
@@ -619,28 +607,28 @@ def heartbeats(db, ctx):
             groups.append([r])
     fleet = len(per)
     for g in groups:
-        macs = [name(m) for m in sorted({r[1] for r in g}, key=node_order)]
+        names = [label(s) for s in sorted({r[1] for r in g})]
         at = g[0][0]
         silent = max(r[0] - r[4] for r in g)
         detail = ", ".join(f"{named(r[1])} counter {r[2]}->{r[3]}"
                            + (f" reset {r[5]}" if r[5] is not None else "") for r in g)
-        causes = sorted({f"{name(r[1])} {r[5]}" for r in g if r[5] is not None})
-        print(f"  restart near {rel(at)}: {', '.join(macs)}  (longest silence {dur(silent)})"
+        causes = sorted({f"{label(r[1])} {r[5]}" for r in g if r[5] is not None})
+        print(f"  restart near {rel(at)}: {', '.join(names)}  (longest silence {dur(silent)})"
               + (f"  reset {', '.join(causes)}" if causes else ""))
-        together = len(macs) == fleet and fleet > 1
+        together = len(names) == fleet and fleet > 1
         who = (f"all {fleet} nodes restarted together" if together
-               else f"{', '.join(macs)} restarted")
+               else f"{', '.join(names)} restarted")
         loss = supply_loss_near(ctx.get("supply_losses", []), at) if together else None
         if loss is not None:
             cause = (f"; the bridge reported the node supply lost at {rel(loss['lost'])}, "
                      "which is the cause")
-        elif len(macs) > 1:
+        elif len(names) > 1:
             cause = "; a shared cause (power, bridge, host) is more likely than node firmware"
         else:
             cause = ""
         flag("WARN", "node",
              f"{who} near {rel(at)} ({utc(at)}); longest heartbeat silence {dur(silent)}{cause}",
-             f"-- {detail}\nSELECT id, node_mac, rx_at, counter, epoch FROM heartbeat WHERE rx_at "
+             f"-- {detail}\nSELECT id, slot, rx_at, counter, epoch FROM heartbeat WHERE rx_at "
              f"BETWEEN {at - 60000} AND {at + 30000} ORDER BY id")
     end = ctx.get("end")
     lasts = [hs[-1][2] for hs in per.values() if hs]
@@ -655,46 +643,33 @@ def heartbeats(db, ctx):
              "ORDER BY d LIMIT 10")
 
 
-def share_node(db, slot, at, epoch):
-    """The node a share row is for, which the row does not name: the first to heartbeat from its
-    slot at or after the row carrying its epoch, else the slot's next heartbeat, else None."""
-    return (db.one("SELECT node_mac FROM heartbeat WHERE slot=? AND rx_at>=? AND epoch=? "
-                   "ORDER BY id LIMIT 1", (slot, at, epoch))
-            or db.one("SELECT node_mac FROM heartbeat WHERE slot=? AND rx_at>=? ORDER BY id LIMIT 1",
-                      (slot, at)))
-
-
 def share_rows(db):
-    """Every assignment row, by id, as (id, rx_at, slot, node, epoch, channels, ble), with the
-    node resolved by `share_node`."""
-    rows = db.q("SELECT id, rx_at, slot, epoch, channels, ble FROM assignment ORDER BY id")
-    return [(i, at, slot, share_node(db, slot, at, epoch), epoch, chans, ble)
-            for i, at, slot, epoch, chans, ble in rows]
+    """Every assignment row, by id, as (id, rx_at, slot, epoch, channels, ble). A row's slot is
+    its node."""
+    return db.q("SELECT id, rx_at, slot, epoch, channels, ble FROM assignment ORDER BY id")
 
 
 def assignments(db, ctx):
     section("assignments")
     # One row per slot whose share changed between two of the P4's `Fleet` reports. The host
     # sends nothing and sees no delivery: a heartbeat carrying the row's epoch is adoption.
-    # A row names no node: the one whose heartbeat from the slot carries the epoch took it.
+    # A row's slot is its node.
     rows = share_rows(db)
-    withdrawn = sum(r[4] == 0 for r in rows)
-    unnamed = sum(r[3] is None for r in rows)
-    print(f"  rows {len(rows)}  withdrawn {withdrawn}  with no heartbeat after {unnamed}")
-    ble = {r[3] for r in rows if r[6] and r[3] is not None}
+    withdrawn = sum(r[3] == 0 for r in rows)
+    print(f"  rows {len(rows)}  withdrawn {withdrawn}")
+    ble = {r[2] for r in rows if r[5]}
     ctx["ble_nodes"] = ble
     if ble:
-        print(f"  bluetooth job given to {', '.join(name(m) for m in sorted(ble, key=node_order))}")
+        print(f"  bluetooth job given to {', '.join(label(s) for s in sorted(ble))}")
     if ctx.get("start") and ctx.get("end") and rows:
         hours = (ctx["end"] - ctx["start"]) / 3_600_000
         if hours > 0:
             print(f"  {len(rows) / hours:.1f} assignment rows per hour")
     assigned = defaultdict(set)
-    for _, at, slot, mac, epoch, bits, is_ble in rows:
+    for _, at, slot, epoch, bits, is_ble in rows:
         chans = [c for i, c in enumerate(SCAN_CHANNELS) if bits >> i & 1]
-        if mac is not None:
-            assigned[mac] |= set(chans)
-        who = name(mac) if mac is not None else label(slot)
+        assigned[slot] |= set(chans)
+        who = label(slot)
         what = "withdrawn" if epoch == 0 else f"epoch {epoch}  {'BLE' if is_ble else ''}  " \
                                                 f"{len(chans)} channels"
         print(f"  {who}  {what}  at {rel(at)}")
@@ -704,64 +679,64 @@ def assignments(db, ctx):
     for r in rows:
         last[r[2]] = r
     for slot, r in sorted(last.items()):
-        chans = [c for i, c in enumerate(SCAN_CHANNELS) if r[5] >> i & 1]
-        who = name(r[3]) if r[3] is not None else label(slot)
-        if r[4] == 0:
+        chans = [c for i, c in enumerate(SCAN_CHANNELS) if r[4] >> i & 1]
+        who = label(slot)
+        if r[3] == 0:
             print(f"    {who}  withdrawn")
         else:
-            print(f"    {who}  " + " ".join(str(c) for c in chans) + ("  BLE" if r[6] else ""))
+            print(f"    {who}  " + " ".join(str(c) for c in chans) + ("  BLE" if r[5] else ""))
 
     # Adoption: while a share stands (from its row to the slot's next row, or the capture's end),
-    # a live heartbeat from its node should carry its epoch. A node that kept heartbeating past
+    # a live heartbeat from its slot should carry its epoch. A node that kept heartbeating past
     # the grace and never did, never took the share.
     hb = ctx.get("hb", {})
     grace = 15_000
     never = defaultdict(list)
-    for k, (_, at, slot, mac, epoch, _, _) in enumerate(rows):
-        if epoch == 0 or mac is None:
+    for k, (_, at, slot, epoch, _, _) in enumerate(rows):
+        if epoch == 0:
             continue
         until = next((r[1] for r in rows[k + 1:] if r[2] == slot), None)
-        restarted_at = [r[0] for r in ctx.get("restarts", []) if r[1] == mac]
-        live = [h for h in hb.get(mac, [])
+        restarted_at = [r[0] for r in ctx.get("restarts", []) if r[1] == slot]
+        live = [h for h in hb.get(slot, [])
                 if h[7] != 0 and h[2] >= at and (until is None or h[2] < until)
                 and not any(0 <= h[2] - t <= 30_000 for t in restarted_at)]
         if any(h[4] == epoch for h in live):
             continue
         if any(h[2] >= at + grace for h in live):
-            never[mac].append((at, epoch))
-    for mac, shares in sorted(never.items(), key=lambda item: node_order(item[0])):
+            never[slot].append((at, epoch))
+    for slot, shares in sorted(never.items()):
         at, epoch = shares[0]
         flag("WARN", "plan",
-             f"{name(mac)}: {len(shares)} share(s) never adopted: its live heartbeats >15 s "
+             f"{label(slot)}: {len(shares)} share(s) never adopted: its live heartbeats >15 s "
              f"after the row never carried the epoch (first epoch {epoch} at {rel(at)})",
-             f"SELECT id, rx_at, slot, epoch FROM heartbeat WHERE hex(node_mac)="
-             f"'{mac.hex().upper()}' AND rx_at >= {at} ORDER BY id LIMIT 20")
+             f"SELECT id, rx_at, slot, epoch FROM heartbeat WHERE slot='{slot}' "
+             f"AND rx_at >= {at} ORDER BY id LIMIT 20")
 
 
 def batch_gaps(db, ctx):
     section("batch gaps")
-    rows = db.q("SELECT node_mac, rx_at, lost FROM batch_gap ORDER BY id")
+    rows = db.q("SELECT slot, rx_at, lost FROM batch_gap ORDER BY id")
     if not rows:
         print("  none recorded")
         return
     per = defaultdict(list)
-    for mac, rx, lost in rows:
-        per[mac].append((rx, lost))
-    for mac, gaps in sorted(per.items(), key=lambda item: node_order(item[0])):
-        if not wanted(ctx, mac):
+    for slot, rx, lost in rows:
+        per[slot].append((rx, lost))
+    for slot, gaps in sorted(per.items()):
+        if not wanted(ctx, slot):
             continue
         total = sum(lost for _, lost in gaps)
         buckets = Counter((rx - (ctx.get("start") or 0)) // 300_000 for rx, _ in gaps)
         worst = buckets.most_common(3)
         print(
-            f"  {name(mac)}  gaps {len(gaps)}  lost {total}  largest {max(l for _, l in gaps)}  "
+            f"  {label(slot)}  gaps {len(gaps)}  lost {total}  largest {max(l for _, l in gaps)}  "
             f"busiest 5-min windows "
             + ", ".join(f"+{b * 5}m:{n}" for b, n in worst)
         )
     total = sum(r[2] for r in rows)
     flag("INFO" if total < 50 else "WARN", "loss",
          f"{total} sighting batches lost between node and host across {len(per)} node(s)",
-         "SELECT hex(node_mac), COUNT(*), SUM(lost) FROM batch_gap GROUP BY 1")
+         "SELECT slot, COUNT(*), SUM(lost) FROM batch_gap GROUP BY 1")
 
 
 def bridge(db, ctx):
@@ -1357,21 +1332,21 @@ def observations(db, ctx):
              "GROUP BY 1,2")
 
     print("  by node: rows / distinct bssid / channels")
-    per_node = db.q("SELECT node_mac, COUNT(*), COUNT(DISTINCT bssid), MIN(rx_at), MAX(rx_at) "
+    per_node = db.q("SELECT slot, COUNT(*), COUNT(DISTINCT bssid), MIN(rx_at), MAX(rx_at) "
                     "FROM observation GROUP BY 1 ORDER BY 1")
-    for mac, n, distinct, lo, hi in sorted(per_node, key=lambda r: node_order(r[0])):
-        if not wanted(ctx, mac):
+    for slot, n, distinct, lo, hi in per_node:
+        if not wanted(ctx, slot):
             continue
-        chans = [c for (c,) in db.q("SELECT DISTINCT channel FROM observation WHERE node_mac=? "
-                                    "ORDER BY 1", (mac,))]
-        print(f"    {name(mac)}  {n}  {distinct}  {rel(lo)}..{rel(hi)}  ch {chans}")
-        assigned = ctx.get("assigned", {}).get(mac)
+        chans = [c for (c,) in db.q("SELECT DISTINCT channel FROM observation WHERE slot=? "
+                                    "ORDER BY 1", (slot,))]
+        print(f"    {label(slot)}  {n}  {distinct}  {rel(lo)}..{rel(hi)}  ch {chans}")
+        assigned = ctx.get("assigned", {}).get(slot)
         if assigned:
             off5 = [c for c in chans if c > 14 and c not in assigned]
             if off5:
                 cnt = db.one(
-                    f"SELECT COUNT(*) FROM observation WHERE node_mac=? AND channel IN "
-                    f"({','.join('?' * len(off5))})", (mac, *off5))
+                    f"SELECT COUNT(*) FROM observation WHERE slot=? AND channel IN "
+                    f"({','.join('?' * len(off5))})", (slot, *off5))
                 print(f"           5 GHz rows on channels never assigned to it: {off5} ({cnt})")
     first_obs = db.one("SELECT MIN(rx_at) FROM observation")
     if ctx.get("start") and first_obs and first_obs - ctx["start"] > 120_000:
@@ -1382,10 +1357,18 @@ def observations(db, ctx):
              f"(first heartbeat {rel(first_hb)})",
              "SELECT MIN(rx_at) - (SELECT started_at FROM capture) FROM observation")
     heartbeating = set(ctx.get("hb", {}))
-    for mac in sorted(heartbeating - {r[0] for r in per_node}, key=node_order):
-        if mac not in ctx.get("ble_nodes", set()):
+    sighting = {r[0] for r in per_node}
+    for slot in sorted(heartbeating - sighting):
+        if slot not in ctx.get("ble_nodes", set()):
             flag("WARN", "sightings",
-                 f"{name(mac)} heartbeated but stored no observations")
+                 f"{label(slot)} heartbeated but stored no observations")
+    # A frame carries its slot and only a heartbeat names the board, so a slot can store
+    # sightings before its first heartbeat: a short capture, or a node that never ended a sweep.
+    for slot in sorted(sighting - heartbeating):
+        flag("INFO", "sightings",
+             f"{label(slot)} stored observations but no heartbeat, so the capture does not know "
+             "the slot's board",
+             f"SELECT COUNT(*), MIN(rx_at), MAX(rx_at) FROM observation WHERE slot='{slot}'")
     pool_seen = {c for (c,) in db.q("SELECT DISTINCT channel FROM observation WHERE kind='wifi'")}
     assigned_all = set().union(*ctx.get("assigned", {}).values()) if ctx.get("assigned") else set()
     never = sorted(assigned_all - pool_seen)
@@ -1394,23 +1377,23 @@ def observations(db, ctx):
 
     # Sighting silence while the node still heartbeats.
     silent = db.q(
-        "SELECT node_mac, rx_at, gap FROM (SELECT node_mac, rx_at, rx_at - LAG(rx_at) OVER "
-        "(PARTITION BY node_mac ORDER BY id) gap FROM observation) WHERE gap > 120000 "
+        "SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
+        "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000 "
         "ORDER BY gap DESC LIMIT 20")
     hb = ctx.get("hb", {})
     hits = []
-    for mac, rx, gap in silent:
-        beats = sum(1 for h in hb.get(mac, []) if rx - gap < h[2] < rx)
+    for slot, rx, gap in silent:
+        beats = sum(1 for h in hb.get(slot, []) if rx - gap < h[2] < rx)
         if beats > 3:
-            hits.append((mac, rx, gap, beats))
-    for mac, rx, gap, beats in hits[:8]:
-        print(f"  {name(mac)} stored no sighting for {dur(gap)} before {rel(rx)} while sending "
+            hits.append((slot, rx, gap, beats))
+    for slot, rx, gap, beats in hits[:8]:
+        print(f"  {label(slot)} stored no sighting for {dur(gap)} before {rel(rx)} while sending "
               f"{beats} heartbeats")
     if hits:
         flag("WARN", "sightings",
              f"{len(hits)} stretch(es) over 2 min where a node heartbeated but stored no sighting",
-             "SELECT node_mac, rx_at, gap FROM (SELECT node_mac, rx_at, rx_at - LAG(rx_at) OVER "
-             "(PARTITION BY node_mac ORDER BY id) gap FROM observation) WHERE gap > 120000")
+             "SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
+             "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000")
 
     odd = db.q(
         "SELECT SUM(bssid = zeroblob(6)), SUM(hex(bssid) = 'FFFFFFFFFFFF'), "
@@ -1441,7 +1424,7 @@ def observations(db, ctx):
         flag("WARN", "decode",
              f"{sum(n for _, n in off)} wifi observations on channels outside the scan table "
              f"{[c for c, _ in off]}",
-             "SELECT channel, node_mac, COUNT(*) FROM observation WHERE channel NOT IN (...) "
+             "SELECT channel, slot, COUNT(*) FROM observation WHERE channel NOT IN (...) "
              "GROUP BY 1, 2")
 
     rev = db.one("SELECT COUNT(*) FROM (SELECT rx_at - LAG(rx_at) OVER (ORDER BY id) d "
@@ -1756,7 +1739,7 @@ def log(path, ctx):
     if silent:
         flag("WARN", "log", f"the bridge said its radio stopped answering {silent} time(s)")
     moments = [(at, "bridge reboot") for at in ctx.get("bridge_reboots", [])]
-    moments += [(r[0], f"{name(r[1])} restart") for r in ctx.get("restarts", [])[:6]]
+    moments += [(r[0], f"{label(r[1])} restart") for r in ctx.get("restarts", [])[:6]]
     for at, what in moments:
         near = [e for e in events if e[0] and abs(e[0] - at) <= 60_000]
         print(f"  within 60 s of {what} at {rel(at)}: {len(near)} notable lines")
@@ -1768,8 +1751,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("db")
     ap.add_argument("--log", help="the --log-file from the same run")
-    ap.add_argument("--node", help="limit per-node detail to one node, by slot label or last two "
-                                   "octets")
+    ap.add_argument("--node", help="limit per-node detail to one node, by slot label, bus name "
+                                   "or the last two octets of a board its slot held")
     args = ap.parse_args()
     db = Db(args.db)
     found = db.one("PRAGMA user_version")
@@ -1781,7 +1764,7 @@ def main():
     print(f"tables: {', '.join(sorted(db.tables))}")
     provenance(db, ctx)
     # The Bluetooth node, read early so nodes() and heartbeats() can tell it from the sweepers.
-    ctx["ble_nodes"] = {r[3] for r in share_rows(db) if r[6] and r[3] is not None}
+    ctx["ble_nodes"] = {r[2] for r in share_rows(db) if r[5]}
     # The node supply's losses, read early so heartbeats() can name one as a restart's cause.
     ctx["supply_losses"] = supply_losses(db)
     ctx["supply_reported"] = bool(

@@ -76,9 +76,8 @@ points it at the boards attached rather than the simulator. `README.md` § "Sugg
 when to reach for it over the `TestBackend` tests in `crates/wartui/src/tui/`.
 
 Refer to nodes by their slot label (`N7`), which is printed on the carrier. Use the last two
-octets only for bridges, USB-attached boards and nodes with no slot; `wartui ports` names each
-attached board by its address, and `crates/wartui/README.md` § "Telling the boards apart" says why
-that works.
+octets only for bridges and USB-attached boards; `wartui ports` names each attached board by its
+address, and `crates/wartui/README.md` § "Telling the boards apart" says why that works.
 
 **Never upload to WDGWars or WiGLE without asking the user directly first, every time.** That
 covers `wartui upload`, with or without `--yes` or `--to`, the phone binding's
@@ -508,14 +507,15 @@ is here rather than only in a `//!`.
   does not decode is read for its MAC alone and leaves the slot out at once, and a heartbeat from
   another MAC than the slot's last starts the slot afresh. `FleetEngine::is_assignable` mirrors
   this for the view, and also refuses a node whose heartbeats carry no `bus::Capabilities` yet:
-  `None` means only that nothing but a sighting has been heard from that address — an ordinary
+  `None` means only that nothing but a sighting has been heard from that slot — an ordinary
   few seconds in the life of a node about to be perfectly drivable. A share cut for a node that
   has not said what it is is a share that may be nobody's.
 - **Fourteen nodes maximum** (`plan::MAX_NODES`), the node bus's slots (`bus::MAX_SLOTS`): seven
   per bus on the 14-node carrier, and none without a carrier (`bus::NodeBoard`). The P4 plans by
-  slot (`bus::Slot`, `A1` to `B7`). The host knows a node by its MAC, which its heartbeat carries,
-  and finds its share at the slot that heartbeat came from. A `Status` names each member slot's
-  MAC too, and fills only a slot nothing has named (`link::BridgeToHost::Status`, `members`).
+  slot (`bus::Slot`, `A1` to `B7`). The host keys a node's run state by its slot, which every frame
+  carries, and learns the slot's MAC from its heartbeat; a heartbeat naming another MAC starts the
+  slot afresh. A `Status` names each member slot's MAC too (`link::BridgeToHost::Status`,
+  `members`).
   The operator reads a slot through its board's label, `N1` up on a carrier, and the store keeps
   the bus name.
 - **Delivery is the P4's, and delivery is not adoption.** The planner takes a send as reaching

@@ -47,16 +47,16 @@ fn possessive(site: UploadSite) -> &'static str {
 
 /// What the summaries of `outcomes` call the nodes of the capture at `db`. Only a ready site's
 /// summary names nodes, so with none the capture is not opened: it may not exist. A capture that
-/// cannot be opened names every node by its address tail, as one whose slots cannot be read does.
+/// cannot be opened names every slot by its bus name, as one whose board cannot be read does.
 pub(crate) fn names(db: &Path, outcomes: &[(UploadSite, Prepare)]) -> NodeNames {
     if !outcomes.iter().any(|(_, outcome)| matches!(outcome, Prepare::Ready(_))) {
-        return NodeNames::by_address();
+        return NodeNames::by_bus_name();
     }
     match open_readonly(db) {
         Ok(conn) => NodeNames::of(&conn),
         Err(error) => {
-            tracing::warn!(%error, "cannot open the capture for its node slots; naming nodes by address");
-            NodeNames::by_address()
+            tracing::warn!(%error, "cannot open the capture for its node boards; naming slots by bus name");
+            NodeNames::by_bus_name()
         }
     }
 }
@@ -328,8 +328,8 @@ mod tests {
         prepared(site, vec![0; 412_345], 3_343_178, summary, previous)
     }
 
-    fn tails() -> NodeNames {
-        NodeNames::new(wartui_proto::bus::NodeBoard::NoCarrier, &std::collections::BTreeMap::new())
+    fn bus_names() -> NodeNames {
+        NodeNames::by_bus_name()
     }
 
     fn rejected(reason: &str) -> SiteError {
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn upload_describe_shows_csv_and_compressed_sizes_when_prepared() {
         // The limit counts the CSV, so the operator sees that size beside the one sent.
-        let text = describe(&ready(W, None), &tails());
+        let text = describe(&ready(W, None), &bus_names());
         assert!(text.contains("  csv        3.3 MB\n"), "{text}");
         assert!(text.contains("  compressed 413 KB\n"), "{text}");
     }
