@@ -2148,6 +2148,11 @@ Zig 0.16 and 0.17.1 both have the static-pie fault.
 [`docs/mips-build-findings.md`](../../docs/mips-build-findings.md) has the builds tried on a 24KEc
 and what each did, wartui's own included.
 
+On this target the view does not start: `run` stops at `preparing the terminal` with
+`Not a tty (os error 25)`. rustix 1.1.6 cannot set a terminal's modes on 32-bit MIPS under musl.
+The commands that draw no view run. [`docs/pager-findings.md`](../../docs/pager-findings.md) has
+the cause and a WiFi Pineapple Pager bench.
+
 ## Android, in Termux
 
 wartui runs on an Android phone, in the Termux terminal app, with the bridge on the phone's USB

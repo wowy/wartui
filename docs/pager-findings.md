@@ -1,0 +1,264 @@
+# wartui on a WiFi Pineapple Pager — bench on D0:1C and 9E:A8
+
+Measured on 2026-12-04 on a WiFi Pineapple Pager running firmware 2.1.0 Stable, on OpenWrt 24.10.1
+(r28597) and Linux 6.6.86. The Pager is an MT7628AN, a MIPS 24KEc V5.5 at 580 MHz, with 251 MB
+of RAM and no swap. The bridge's CH343 was on the Pager's USB-A port throughout. Two bridges ran,
+both on firmware 3.0.0 with radio 0.1.0. 9E:A8 was a bare board, powered by the port. D0:1C was
+on its carrier-10 with the carrier's supply, and nodes N1 to N10 ran 0.7.3.
+
+`wartui` was built at `ed6af67f` with the command in
+[the manual's § "Building for 32-bit MIPS"](../crates/wartui/README.md#building-for-32-bit-mips),
+on nightly-2026-12-01, cargo-zigbuild and Zig 0.17.1. It is a 15 MB static, stripped executable.
+The TUI ran from a second build of the same commit, with the rustix fix in § "The TUI" applied
+through `cargo --config patch`.
+
+A computer reached the Pager as `root@172.16.52.1` over its USB-C Ethernet. Every figure below is
+from that SSH session, a capture, or a log, unless the text says it is the operator's word.
+
+**A stray shell skewed some timings.** A loop of the bench's own ran at about 92% CPU from
+22:33Z to 23:04Z. It overlaps the payload probe's loop rate, every `ports` and `status` run on
+9E:A8 and the first `sniff`. It does not touch the payload's stop timing, which is the
+firmware's own timer, or anything after 23:04Z.
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| **Gate: the CH343 enumerates on the USB-A port** | Yes: `cdc_acm`, `/dev/ttyACM2`, on the internal hub |
+| **Gate: the engine keeps up with a full fleet** | Yes, at a desk's load: 10 nodes, 12 min, 0 dropped, 0 batches lost |
+| The port powers a bare P4 board | Yes. 9E:A8 ran 8 min on it with no reset |
+| `wartui ports` with nothing attached | Lists nothing, in 0.06 s. The CH347F is not offered |
+| `ports` and `status` with Hak5's `pineapd` running | `status` failed 23 of 27, `ports` hung 3 of 23 |
+| `ports` and `status` with `pineapd` off the port | 10 of 10 each, in 0.10 s and 0.18 s |
+| `wartui run`, as built | Fails: `preparing the terminal: Not a tty (os error 25)` |
+| `wartui run --gps bridge`, with the rustix fix | Ran 12 min. Draws at 212×77, modals included, by the operator's word |
+| `wartui --sim 14`, with the rustix fix | Ran 5 min. wartui used 35% of the CPU and 20 MB resident |
+| The clock after 20 min off, with no network | Within 1 s of the computer's, and 64 ms off NTP 73 min later |
+| How the firmware stops a payload | `SIGINT` to the process group, `SIGKILL` about 1.0 s later |
+| The network, as a Wi-Fi client | DNS, ping and HTTPS work. Upload was not run |
+
+## USB
+
+- **The port is on an internal hub.** The Pager's EHCI has one port, to an FE1.1s hub
+  (`1a40:0101`). The hub carries the MT7921U Wi-Fi and Bluetooth chip (`0e8d:7961`) at `1-1.2`,
+  the CH347F (`1a86:55de`) at `1-1.3`, and the USB-A port at `1-1.1`. The CH343 enumerates there
+  at full speed, asking 138 mA.
+- **No udev, and the musl port scan works.** `/sys/class/tty` exists. serialport's musl fallback
+  lists `ttyACM*` from it and skips the three platform UARTs, `ttyS0` to `ttyS2`. The CH347F is
+  `ttyACM0` and `ttyACM1`, bound to `cdc_acm`, and wartui offers neither.
+- **The firmware makes its own `/dev/serial` links, and its `by-id` name is the hub's.** There is
+  one `by-id` link, `usb-1a40_USB_2.0_Hub-if`, which pointed at the CH347F's `ttyACM1` at boot
+  and moved to the CH343's `ttyACM2` when the bridge was plugged in. The last device plugged owns
+  the name. `by-path` is per port: `1.1_1-1.1:1.0` is the USB-A port. wartui named the bridge by
+  the `by-id` link.
+- **The port powers a bare P4 board.** 9E:A8 booted at the plug, at 22:44:30Z, and its `Ready`
+  8 minutes later still gave that boot, with reset cause `PowerOn`. Its radio rail read 3.22 V.
+  The kernel logged no over-current. D0:1C ran on its carrier's supply.
+
+## Hak5's `pineapd` reads the bridge's port
+
+The Pager's recon daemon is configured to read a GPS on the USB-A port, and it opens whatever is
+there:
+
+```
+pineapd.@pineapd[0].pineapgps='1'
+pineapd.@pineapd[0].gpsdevice='/dev/serial/by-path/1.1_1-1.1:1.0'
+```
+
+`gpsd` is configured for the same port and disabled. With the bridge plugged in, `pineapd` held
+`/dev/ttyACM2` open beside wartui and logged `opened gps device …, detecting baud rate`, then
+`no gps data detected … at any baud rate, will keep trying`. Two readers on one tty share its
+bytes, and wartui's lock is advisory.
+
+| Bridge | `status` | `ports` | `sniff`, 15 s |
+| --- | --- | --- | --- |
+| 9E:A8, `pineapd` on the port | 3 of 17 | 8 of 13 found it, 2 not answering, 3 hung | — |
+| D0:1C, `pineapd` on the port | 1 of 10 | 8 of 10, 2 not answering | ~40 heartbeats, 19 undecodable |
+| D0:1C, `pineapd` off the port | 10 of 10, 0.14–0.20 s | 10 of 10, 0.10–0.11 s | 149 heartbeats, 0 undecodable after `Ready` |
+
+- **A failed `status` got its `Ready` and lost the reply.** The undecodable frames in `sniff`
+  begin mid-content, inside a relayed NMEA sentence or a bridge log line: the stretch before
+  them went to `pineapd`.
+- **A hung `ports` blocked in `read`**, MIPS syscall 4003, on a blocking descriptor, for 174 s
+  until `SIGTERM`. serialport calls `read` only after `ppoll` reports data, so `pineapd` read the
+  bytes in between. `timeout` ended the two later hangs at 15 s.
+- **Stopping `pineapd` does not hold.** procd respawns it at once (`respawn 0 1 0`).
+- **Turning off its GPS does.** After `uci set pineapd.@pineapd[0].pineapgps=0`, left
+  uncommitted, a restart starts it with no `--gpsdevice`. Nothing then holds the tty. The bench ran
+  that way from 23:04Z. A reboot, or `uci revert pineapd`, restores it.
+
+## Load
+
+### A real fleet
+
+`wartui run --gps bridge` on D0:1C with N1 to N10, from 23:14 to 23:26Z, 12 minutes. The capture
+was copied to the computer, and `wartui analyze` read it there.
+
+| Figure | Value |
+| --- | --- |
+| Frames | 2,002 received, 0 dropped, host read 2,002 |
+| Batches lost between node and host | 0 |
+| Heartbeats per node | 163 each, N1 to N10 |
+| Store | 0 dropped, slowest commit 33 ms, queue peak 15 |
+| Behind ≥100 ms | Once, 139 ms, in the first 0.5 s, caught up in 417 ms |
+| Sightings | 526 of 111 networks, peak 64/s and 149/min |
+| Capture growth | 332 kB to 532 kB with its WAL, about 17 kB/min |
+| CPU, the whole Pager | 33–36% busy, against 8–11% idle before it |
+| CPU, wartui | ~25%, inferred from the whole-Pager figures |
+
+The sampler looked for `wartui` by name, and the build that ran was `wartui-rustixfix`, so it
+recorded no per-process figures for this run. A desk is not a drive. The peak of 64 sightings/s
+says little about a fleet in traffic.
+
+### The simulator
+
+`wartui --sim 14`, from 23:29 to 23:34Z, 5 minutes, sampled every 30 s by process.
+
+| Figure | Value |
+| --- | --- |
+| CPU, wartui | 34.5–36.3% in every sample |
+| CPU, the whole Pager | 42.9–44.7% |
+| Resident memory | 19.8 MB at the start, 20.1 MB at the end, peak 20.2 MB |
+| Threads | 7 |
+| Frames | 972 read, 0 store dropped, slowest commit 23 ms, queue peak 43 |
+| Sightings | 230 of 115 networks, peak 115/s |
+
+The simulator runs its fleet inside the same process, and the view redraws at 212×77 all the
+while. The CPU hardly differs between 972 frames in 5 minutes here and 2,002 in 12 minutes on the
+real fleet, so most of it is the redraw and the simulator rather than the records. That is
+inferred, not measured.
+
+**The simulator's stamps run backward, and the lag reads a step back as 72 minutes behind.**
+`analyze` reports `behind ≥100 ms 5 times (worst 4,294,969 ms)`. Past the start-up backlog,
+260 ms, the log shows three spells. Each opened on a frame stamped 0.1 to 1.1 ms before the one
+ahead of it, from another slot. `note_arrival` takes the bridge's elapsed time as
+`rx_us.wrapping_sub(last_rx_us)`, so a step back wraps to about 4,295 s. The longest spell lasted
+4.9 s, and the engine takes heartbeats read in it as history. The real fleet's 12 minutes stamped
+nothing backward.
+
+## The TUI
+
+**The build as documented cannot start its view on the Pager.** `wartui run` fails at
+`preparing the terminal` with `Not a tty (os error 25)` in an interactive SSH session whose
+`stty size` reads 77×212.
+
+- **Reading the terminal works.** A C program on the same musl, and rustix's `isatty`,
+  `tcgetattr` and `tcgetwinsize`, all succeed on stdin, stdout and `/dev/tty`.
+- **Setting it fails.** rustix 1.1.6's `tcsetattr` returns `ENOTTY`, and crossterm's
+  `enable_raw_mode` and `ratatui::try_init` with it.
+- **The cause is rustix's libc backend on MIPS.** It assumes `TCSANOW` equals `TCSETS`
+  (`0x540e`), as glibc defines it there. musl defines `TCSANOW` as 0 on MIPS too, so the
+  `TCSETS2` request wraps to an ioctl the kernel does not know, and the `TCSETS` fallback sends
+  request 0. serialport sets the port through `nix` and libc's own `tcsetattr`, so the bridge
+  link is unaffected.
+- **A fix measures the action from `TCSANOW`.** rustix's `tests/termios`, run on the Pager, fail
+  five `tcsetattr` tests on rustix's `main` and pass them with it. The fix is on
+  `wowy/rustix`'s branch `fix-mips-musl-tcsetattr` and is not yet upstream.
+- **With the fix, the view works over SSH.** The operator opened the GPS and settings modals at
+  212×77 with no fault.
+- **A run that fails here still creates its capture.** The failed start left a 77 kB `.db`.
+- **An `ssh -tt` session from the computer has no controlling terminal**, so `/dev/tty` fails
+  there with `ENXIO`. The operator's interactive session has one.
+
+## The clock
+
+**The clock holds without a network.** The Pager was off for about 20 minutes with its client
+Wi-Fi off. At 105.9 s of uptime it read 22:28:28Z, within 1 s of the computer's.
+
+- The Pager has a battery-backed real-time clock: `/dev/rtc0` is a PCF8563 on I2C (`0-0051`), and
+  `hwclock -r` read the same time.
+- **No network set it.** `ntpd` runs with the OpenWrt pool, but the Pager had no default route,
+  only `172.16.52.0/24` on `br-lan`, and `logread` shows no `ntpd` line. Its first lines are
+  stamped 22:26:59Z, 17 s after boot and before the USB-C link came up.
+- The timezone is `<-06>6`.
+- **It drifted 64 ms.** Once the Pager had a network, at 23:39Z, a query-only `ntpd -n -q -w` put
+  it 0.063 to 0.066 s behind a stratum-3 server, 73 minutes after that offline boot. It set
+  nothing.
+
+## Payloads
+
+A probe payload logged its environment and every catchable signal, in the shell and in a child
+in the same process group, and wrote a line every second, then every 0.05 s. The operator
+started it from the Payloads menu and stopped it with the B button, which asks for confirmation.
+
+| | |
+| --- | --- |
+| Interpreter | `/bin/bash`, whatever the shebang says |
+| Script | A copy, `/tmp/payload-<n>.sh` |
+| Working directory | The payload's own directory |
+| Parent | `/pineapple/pineapple` |
+| Process group | Its own: the payload's PID |
+| Environment | `PAYLOAD_HOME` and `_PAYLOAD_HOME`, both the payload's directory with a trailing slash, `PWD` and `SHLVL` only. No `HOME`, no `PATH` |
+
+**Stopping it sends `SIGINT` to the process group, then `SIGKILL`.** In both runs the shell
+caught the `SIGINT`, and its foreground `sleep` ended at the same instant, so the signal went to
+the group. The shell then wrote more lines and died with no trap line. Its child died with it. In
+the second run, the last line came 0.96 s after the `SIGINT`, and the next was due 0.13 s later:
+the `SIGKILL` came 0.96 to 1.09 s after it. The first run agrees, at 0.14 to 1.1 s.
+
+wartui catches `SIGTERM` and `SIGHUP` as a stop. It does not catch `SIGINT` as a signal, so the
+firmware's stop ends it at once.
+
+`LED` is a bash script. It takes a color (`R`, `G`, `B`, `Y`, `C`, `M`, `W`) and a pattern
+(`SOLID`, `SLOW`, `FAST`, `VERYFAST`, `SINGLE` to `QUIN`, `ISINGLE` to `IQUIN`, `SUCCESS`), or a
+state: `SETUP`, `FAIL` and `FAIL1` to `FAIL3`, `ATTACK` and `STAGE1` to `STAGE5`, `SPECIAL` and
+`SPECIAL1` to `SPECIAL5`, `CLEANUP`, `FINISH` and `OFF`. `/usr/bin` holds the other payload
+commands beside it, `VIBRATE`, `WIFI_CONNECT`, `BATTERY_PERCENT` and `UI_TAKEOVER` among them.
+
+## Network
+
+The operator turned on Client Mode under Network in the Pager's UI and joined a network. That
+brought up `wlan0cli`, a managed interface on 2.4 GHz channel 11, beside the two monitor
+interfaces, and a default route over it. DNS resolved, `ping` reached 1.1.1.1 with no
+loss in 21 ms on average, and `uclient-fetch` fetched an HTTPS page in 1.15 s. The payload
+command `WIFI_CONNECT` exists too and was not tried.
+
+**`wartui upload` was not run.** The operator judged general connectivity enough. Two things an
+upload needs hold: wartui bundles its CA roots (`webpki-roots`), and the clock, which TLS checks
+certificates against, is right.
+
+## Battery and health
+
+- **The battery is a power-supply device, not hwmon.** `/sys/class/power_supply/bq27546-0` is a
+  TI bq27546 gauge: `VOLTAGE_NOW` 4171000 µV, `CURRENT_NOW`, `CAPACITY` 100, `TEMP`,
+  `CHARGE_FULL_DESIGN` 2000000 µAh. The only hwmon device is `mt7921_phy1`. wartui's health
+  reader looks for hwmon `battery`, so it records no battery on the Pager.
+- **There is no thermal zone**, so the SoC temperature is not recorded either.
+
+## Bluetooth
+
+- **The adapter is the MT7921U's**, `hci0` on `btusb`, named `MTK MT7961 #1`, USB at `1-1.2`.
+- **A D-Bus system bus runs** (`/var/run/dbus/system_bus_socket`), and `bluetoothctl`, `btmgmt`
+  and `hciconfig` are installed. **`bluetoothd` does not run.**
+- **Hak5's `blue5` runs on the adapter for recon.** `blue5ctl status` reads `adapter up`,
+  `lescan yes`, `classic yes`, `active no`, and it had seen 110 devices. Whether it leaves the
+  adapter to another program was not tried.
+
+## Storage and memory
+
+- **The root overlay is on the eMMC**, with 3.3 GB free of 3.6 GB. `/root/loot` is on it.
+  `/tmp` is a 123 MB tmpfs.
+- **About 110 MB is available** at rest, of 251 MB.
+
+## What this settles
+
+- **USB in V1 works on the Pager once `pineapd` is off the bridge's port.** The bridge goes in
+  the USB-A port with no hub of its own, and the port powers a bare board. With `pineapd` on the
+  port, `status` failed 23 times in 27.
+- **The engine keeps up with ten nodes at a desk**, using about a quarter of the CPU.
+- **No clock-from-GPS step is needed.** The RTC holds the time without a network.
+- **A payload gets about a second to stop**, and only after a `SIGINT` to its whole group.
+
+## What this does not settle
+
+- **A drive's load.** The desk peaked at 64 sightings/s, and wartui's own CPU and memory were not
+  sampled in that run.
+- **A flat battery.** A Pager switched off probably still powers its RTC from its battery, so
+  20 minutes off says nothing about a battery run down to empty. The issue's hour off was not
+  run.
+- **Whether the firmware's B-button stop reaches a payload that reads the buttons itself.** The
+  probe read none.
+- **Fourteen nodes on the Pager.** D0:1C's carrier has ten.
+- **An upload from the Pager.** Neither site was contacted.
+- **Whether a real bridge ever stamps a frame before the one ahead of it.** Only the simulator
+  did here, and a step back reads as an hour behind.
