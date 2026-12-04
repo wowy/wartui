@@ -2119,7 +2119,8 @@ is tier 3, so the build needs:
 
 - the nightly toolchain with `rust-src` (`rustup component add rust-src --toolchain nightly`), to
   build the standard library;
-- Zig and `cargo-zigbuild` (`cargo install cargo-zigbuild`), as the C compiler and linker.
+- Zig (CI builds with 0.17.1) and `cargo-zigbuild` (`cargo install cargo-zigbuild`), as the C
+  compiler and linker.
 
 ```sh
 cargo +nightly zigbuild --release -Z build-std=std,panic_abort \
@@ -2128,7 +2129,8 @@ cargo +nightly zigbuild --release -Z build-std=std,panic_abort \
 
 The result is `target/mipsel-unknown-linux-musl/release/wartui`, one static, stripped file to copy
 onto the device. Keep `-p wartui`: a whole-workspace build includes the UniFFI bindings generator,
-which needs 64-bit atomics the target lacks.
+which needs 64-bit atomics the target lacks. CI builds this target on every PR, in the `mips` job
+of `.github/workflows/wartui.yml`.
 
 The workspace adapts to the target on its own:
 
@@ -2137,6 +2139,7 @@ The workspace adapts to the target on its own:
 | libdbus                   | `wartui-desktop` turns on `libdbus-sys`'s `vendored`        | The target has no libdbus to link, so it builds from source                                                                   |
 | 64-bit atomics            | `wartui-bridge` and `wartui-core` use `portable-atomic`     | 32-bit MIPS has no `AtomicU64` in std; portable-atomic's is lock-based there                                                  |
 | A plain static executable | `.cargo/config.toml` sets `-C relocation-model=static`      | Zig's static-pie fails to link on MIPS when stripped, and unstripped dies with SIGILL at the first thread start               |
+| `nusb`                    | `wartui-usb` leaves it out, so `--usb-fd` is unavailable    | nusb 0.2.9's usbfs timer does not compile against rustix's libc backend there, and the device has serial ports of its own     |
 
 A `RUSTFLAGS` in the environment replaces the config's flags rather than adding to them. Include
 `-C relocation-model=static` in it.

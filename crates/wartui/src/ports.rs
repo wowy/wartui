@@ -26,8 +26,8 @@ static ATTACHED: OnceLock<Arc<dyn Ports>> = OnceLock::new();
 /// Adopt `usb_fd`, when given, as the host link's ports. Called once, before any command runs.
 ///
 /// # Errors
-/// When the descriptor cannot be adopted or is not a CDC-ACM device, or on an OS that hands no
-/// program a USB descriptor.
+/// When the descriptor cannot be adopted or is not a CDC-ACM device, on an OS that hands no
+/// program a USB descriptor, or on 32-bit MIPS.
 pub fn init(usb_fd: Option<i32>) -> Result<()> {
     let Some(raw) = usb_fd else { return Ok(()) };
     let ports = over_descriptor(raw)?;
@@ -42,7 +42,7 @@ pub fn attached() -> Arc<dyn Ports> {
     ATTACHED.get().map_or_else(platform, Arc::clone)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))]
 fn over_descriptor(raw: i32) -> Result<Arc<dyn Ports>> {
     // One line each, naming the flag: the operator typed a number, or a script passed one.
     let fd = wartui_usb::adopt(raw).map_err(|e| anyhow::anyhow!("--usb-fd {raw}: {e}"))?;
@@ -53,6 +53,11 @@ fn over_descriptor(raw: i32) -> Result<Arc<dyn Ports>> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn over_descriptor(_raw: i32) -> Result<Arc<dyn Ports>> {
     anyhow::bail!("--usb-fd works on Linux and Android only; this OS hands no program a USB device")
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "mips"))]
+fn over_descriptor(_raw: i32) -> Result<Arc<dyn Ports>> {
+    anyhow::bail!("--usb-fd is not built for 32-bit MIPS; use the device's own serial ports")
 }
 
 #[cfg(not(target_os = "android"))]

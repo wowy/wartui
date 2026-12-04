@@ -63,3 +63,35 @@ jobs:
 
       - name: Run tests
         run: cargo test --all-targets --all-features --locked --verbose
+
+  # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
+  # It builds that target, so a dependency that stops compiling there fails the PR.
+  mips:
+    name: 32-bit MIPS build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      # The nightly the MIPS bench used (`docs/mips-build-findings.md`); bump it on purpose.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      # nusb does not compile for 32-bit MIPS, so `wartui-usb` leaves it out there.
+      - name: The MIPS binary links no nusb
+        run: |
+          tree=$(cargo tree -p wartui -e normal --prefix none --target mipsel-unknown-linux-musl --locked)
+          if grep -E '^nusb ' <<< "$tree"; then
+            echo "wartui depends on nusb on 32-bit MIPS" >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui --locked

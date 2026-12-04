@@ -37,8 +37,9 @@ wartui-core = { path = "../wartui-core" }
 wartui-desktop = { path = "../wartui-desktop" }
 wartui-proto = { path = "../wartui-proto" }
 
-# `--usb-fd`, which only Linux and Android hand a program.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# `--usb-fd`, which only Linux and Android hand a program, and which 32-bit MIPS goes without
+# (`wartui-usb`'s `Cargo.toml` has why).
+[target.'cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))'.dependencies]
 wartui-usb = { path = "../wartui-usb" }
 
 # The terminal app's socket, whose descriptor arrives as `SCM_RIGHTS`, which stable `std` cannot

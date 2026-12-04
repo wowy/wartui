@@ -25,18 +25,20 @@
 //! number, once `adopt` has checked that it is a usbfs node. Everything else here is safe Rust
 //! over `nusb`.
 //!
-//! Everything that names `nusb` is Linux and Android only, where `Device::from_fd` exists. The
-//! choices made from a device's descriptors are plain functions here, tested on every host.
+//! Everything that names `nusb` is Linux and Android only, where `Device::from_fd` exists, and is
+//! left out on 32-bit MIPS: nusb 0.2.9 does not compile against rustix's libc backend there, and a
+//! MIPS host has serial ports of its own. The choices made from a device's descriptors are plain
+//! functions here, tested on every host.
 
 use std::io;
 
 use wartui_bridge::TransportError;
 use wartui_bridge::ports::PortCandidate;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))]
 mod fd;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))]
 pub use fd::{FdError, FdPorts, adopt};
 
 /// The interface class of a CDC communications interface.
