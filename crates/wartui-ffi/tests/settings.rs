@@ -24,6 +24,17 @@ fn settings_open_fails_when_stored_text_is_malformed() {
     assert!(!detail.is_empty());
 }
 
+#[test]
+fn settings_open_quotes_no_value_when_api_key_unquoted() {
+    // The app may show or log the detail, so it names the line and not what is on it.
+    let opened = Settings::open(Memory::holding("[api-keys]\nwdgwars = abc123\n"), None);
+    let Err(SettingsError::Malformed { detail, .. }) = opened else {
+        panic!("{opened:?}");
+    };
+    assert!(!detail.contains("abc123"), "{detail}");
+    assert!(detail.contains("line 2, column "), "{detail}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_save_remembered_bridge_when_bluetooth_link_announces() {
     let dir = tempfile::tempdir().expect("temp dir");
