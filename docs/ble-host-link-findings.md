@@ -674,9 +674,30 @@ bonds 10.5 s in. The Mac held the bridge's one bond. `sniff --verbose --link usb
   [A bond only the Mac holds](#a-bond-only-the-mac-holds).
 - **The scan on macOS cost the run nothing.** The scanned peer's connect ran as an unsettled
   try's does, and timed out for the bond alone.
-- **Not run:** a settled run reconnecting through the re-pair. The Mac paired again from a
-  separate `status` after the run had quit.
 - **Not run:** Linux in the same state.
+
+#### Pairing again under the run
+
+Measured the same evening with the host at `b04ad8c7`. That host also waits on the OS's pairing
+while a settled run rescans, and ends the rescan only on a `Ready`. A second run went through the
+same `forget`. The bridge was then forgotten in System Settings while the run went on, and Connect
+was clicked about 15 s after the dialog appeared. A `reset --link usb` 20 s after the run
+re-subscribed checked the reconnect after it.
+
+| Step | Result |
+| --- | --- |
+| The `forget` | The same texts as above: power and range once, then the stale bond's text from the first rescanned try |
+| The bridge forgotten in System Settings | The connect under way failed 3.4 s in, `Device disconnected`, and the run retried |
+| The next rescanned connect | It completed. The footer gave `pairing: click Connect if macOS shows a dialog for D0:1C` 4.5 s after connecting |
+| Connect clicked | Subscribed 18.5 s after connecting, past the 10 s a settled run gives, and the bridge announced itself 0.1 s later |
+| The bridge reset over USB | The link dropped. The run connected again 1.0 s later, the retry delay with no scan, and subscribed 0.9 s after that |
+
+- **The run pairs again without a restart.** The pairing wait reaches a run that rescans, so a
+  click slower than 10 s still lands.
+- **A `Ready` brings back the settled reconnect.** The reconnect after the reset took
+  CoreBluetooth's peripheral by its identifier, with no scan.
+- **Not read:** the `Ready` after the reset. The run was quit 10 s after it subscribed, while the
+  bridge was still starting.
 
 ## What this settles
 
@@ -705,7 +726,8 @@ bonds 10.5 s in. The Mac held the bridge's one bond. `sniff --verbose --link usb
   reconnect fix.
 - A Mac holding a bond the bridge dropped is told so, and pairs again once it forgets the bridge.
   The C6 sees each of its links, for about half a second. A run whose bond the bridge drops is
-  told so from its second timeout on.
+  told so from its second timeout on, and pairs again under the run once the operator forgets the
+  bridge and clicks Connect.
 
 ## What this does not settle
 
