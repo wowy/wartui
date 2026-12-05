@@ -34,6 +34,22 @@ fn captures_lists_newest_first_with_size_when_dir_holds_two() {
 }
 
 #[test]
+fn captures_counts_wal_in_size_when_capture_has_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    let db_bytes = std::fs::metadata(&db).unwrap().len();
+    // A capture killed mid-drive: its rows still in the WAL. The `-shm` is not counted.
+    let beside = |suffix: &str| {
+        let mut path = db.clone().into_os_string();
+        path.push(suffix);
+        path
+    };
+    std::fs::write(beside("-wal"), vec![0; 12_345]).unwrap();
+    std::fs::write(beside("-shm"), vec![0; 32_768]).unwrap();
+    assert_eq!(rows(tmp.path()).unwrap()[0].bytes, db_bytes + 12_345);
+}
+
+#[test]
 fn captures_lists_nothing_when_dir_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     assert_eq!(rows(&tmp.path().join("absent")).unwrap(), vec![]);

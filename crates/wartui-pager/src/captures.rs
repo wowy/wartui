@@ -32,7 +32,7 @@ use crate::words;
 pub struct CaptureRow {
     /// The `.db` file.
     pub path: PathBuf,
-    /// The file's length.
+    /// The `.db` file's length and its `-wal` file's.
     pub bytes: u64,
     /// What each site was last sent of it.
     pub uploads: Uploads,
@@ -65,11 +65,24 @@ pub fn rows(dir: &Path) -> io::Result<Vec<CaptureRow>> {
     Ok(paths
         .into_iter()
         .map(|path| {
-            let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+            let bytes = len(&path) + len(&wal(&path));
             let uploads = uploads(&path);
             CaptureRow { path, bytes, uploads }
         })
         .collect())
+}
+
+/// A file's length, or 0 when it is absent.
+fn len(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// The WAL beside capture `db`. A capture killed mid-drive keeps its last rows there; its `-shm`
+/// is an index, not data.
+fn wal(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
 }
 
 fn uploads(path: &Path) -> Uploads {
