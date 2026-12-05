@@ -64,7 +64,8 @@ change is never committed, so a reboot restores it after a `SIGKILL`.
 | red, slow blink | the link is down |
 
 The Pager vibrates once when the link drops. At each capture's end and at exit it sends
-`LED FINISH`.
+`LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`
+command takes about 0.4 s of the second the firmware allows.
 
 ## Seeing the screens
 

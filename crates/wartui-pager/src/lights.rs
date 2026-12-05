@@ -10,7 +10,8 @@
 //! who is not looking at the screen still learns of a dead capture.
 //!
 //! **[`Lights::finish`] hands the LED back** with the firmware's `FINISH`, at each capture's end
-//! and at exit.
+//! and at exit. A signal stop sends none: the `LED` command takes about 0.4 s of the second the
+//! firmware allows before `SIGKILL`, so the payload hands the LED back itself.
 
 use wartui_app::view::{Severity, View};
 

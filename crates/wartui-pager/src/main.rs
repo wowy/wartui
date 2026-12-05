@@ -19,7 +19,9 @@
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
 //! second later) and an engine that stopped all run `capture::stop`, which commits the last batch,
 //! closes the link and gives `pineapd` back. A button stop shows the Summary; a signal stop exits.
-//! The device threads are joined and the runtime shut down only at exit.
+//! The device threads are joined and the runtime shut down only at exit. A signal stop sends no
+//! `LED FINISH`: the payload hands the LED back itself, since the `LED` command takes about 0.4 s
+//! of that second.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -119,6 +121,7 @@ fn main() -> ExitCode {
         }
     };
     let code = with_pager(&args);
+    tracing::info!(?code, "exiting");
     drop(log);
     code
 }
@@ -155,8 +158,10 @@ fn with_pager(args: &Args) -> ExitCode {
         };
     let clean = runtime.block_on(run(args, &fonts, &device, buttons));
     device.stop();
+    tracing::info!("device stopped");
     // Not waited on: what is left is a blocking call nobody awaits.
     runtime.shutdown_background();
+    tracing::info!("runtime shut down");
     if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
@@ -311,6 +316,7 @@ async fn run(
                 Heard::Ready(Err(why)) => ui.say(words::not_ready(&why), None),
             },
             () = terminate.recv() => {
+                tracing::info!("stop signal received");
                 signal = true;
                 break;
             }
@@ -327,7 +333,10 @@ async fn run(
         }
         other => let_go(other, !signal).await,
     }
-    device.send(lights.finish());
+    // A signal stop leaves the LED to whoever sent the signal (the module's `//!`).
+    if !signal {
+        device.send(lights.finish());
+    }
     clean
 }
 

@@ -156,6 +156,7 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
             summary.written = end.report.written;
             summary.dropped = end.report.dropped;
             end.link.close().await;
+            tracing::info!("link closed");
         }
         Err(error) => {
             tracing::error!(%error, "stopping the capture");
@@ -163,6 +164,7 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
         }
     }
     wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
+    tracing::info!("transports closed");
     give_back(taken, !signal).await;
     if !signal {
         summary.held = wartui_bridge::serial::held_ports(PORTS_CLOSE_WITHIN).await;
