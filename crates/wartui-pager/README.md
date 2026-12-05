@@ -27,7 +27,8 @@ The capture goes in the working directory, named as `wartui run` names one. Over
 | GPS | nothing | nothing | capture menu |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 
-POWER is the firmware's. A stop signal stops the capture as Stop capture does.
+POWER is the firmware's. A stop signal stops the capture as Stop capture does. The process
+exits non-zero when the capture does not stop cleanly.
 
 ## Seeing the screens
 

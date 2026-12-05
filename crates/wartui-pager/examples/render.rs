@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),
         ("faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&longest)),
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),
+        ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
     ];
     for (name, ui, view) in shots {
         let frame = screen::draw(&ui, view, &fonts);

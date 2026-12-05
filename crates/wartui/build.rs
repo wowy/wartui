@@ -1,11 +1,12 @@
 //! Bakes the host's git commit and release tag into a build, and the version line `--version`
-//! prints from them.
+//! prints from them. `wartui-pager` builds with this script too, so its captures and log record the
+//! same commit and tag.
 //!
 //! The commit's rerun path is the reflog, which moves whenever HEAD does, including on a commit to
 //! a packed ref.
 //!
-//! The crate version names the release, and moves with each tag. `flash-fleet`, `ota` and
-//! `flash-bridge` still fetch from the release the tag names, not the version: a checkout build
+//! The crate version names the release, and moves with each tag. `wartui`'s `flash-fleet`, `ota`
+//! and `flash-bridge` still fetch from the release the tag names, not the version: a checkout build
 //! carries the same crate version and no tag, and builds its firmware from source instead. An
 //! empty tag counts as none, as `flash::source` reads it.
 

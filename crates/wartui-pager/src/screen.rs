@@ -19,6 +19,7 @@
 
 use pagerctl::Color;
 use wartui_app::view::{NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View};
+use wartui_proto::bus::BUSES;
 
 use crate::fonts::Fonts;
 use crate::ui::{GRID_COLUMNS, HOME, MENU, Screen, UiState, present};
@@ -110,13 +111,23 @@ pub enum Item {
     },
 }
 
-/// The screen `ui` has up, drawn from `view`. Home needs no view; a capture screen without one
-/// says the capture is starting.
+/// The screen `ui` has up, drawn from `view`. Home and Stopping need no view; another capture
+/// screen without one says the capture is starting.
 #[must_use]
 pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
     match (&ui.screen, view) {
         (Screen::Home { cursor }, _) => home(&mut canvas, *cursor, ui.notice.as_deref()),
+        (Screen::Stopping, _) => {
+            canvas.text(
+                MARGIN,
+                MARGIN,
+                WIDTH,
+                "stopping the capture...",
+                palette::HINT,
+                Fonts::BODY,
+            );
+        }
         (_, None) => {
             canvas.text(
                 MARGIN,
@@ -362,7 +373,7 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>) {
 
     let left = (WIDTH - TILE_PITCH * i32::from(GRID_COLUMNS)) / 2;
     let grid_top = top + 2;
-    for slot in 0..2 * GRID_COLUMNS {
+    for slot in 0..BUSES * GRID_COLUMNS {
         let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
         let (x, y) = (left + col * TILE_PITCH, grid_top + row * ROW_PITCH);
         let (w, h) = (TILE_PITCH - 1, ROW_PITCH - 1);
@@ -374,7 +385,7 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>) {
     if view.nodes.is_empty() {
         let text = words::planning(view.fleet.planning);
         let x = (WIDTH - canvas.fonts.width(&text, Fonts::BODY)) / 2;
-        let y = grid_top + ROW_PITCH - canvas.fonts.line(Fonts::BODY) / 2;
+        let y = grid_top + ROW_PITCH * i32::from(BUSES) / 2 - canvas.fonts.line(Fonts::BODY) / 2;
         canvas.text(x.max(MARGIN), y, WIDTH - 2 * MARGIN, &text, palette::HINT, Fonts::BODY);
     }
 

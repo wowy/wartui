@@ -13,6 +13,7 @@
 //! | Capture menu | the item under the cursor | the fleet |
 //! | GPS | nothing | the capture menu |
 //! | Faults and notes | nothing | the capture menu |
+//! | Stopping | nothing | nothing |
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it
 //! closes ([`Effect::ShowSky`]), as the terminal's GPS modal does.
@@ -50,6 +51,8 @@ pub enum Screen {
         /// The first line shown, an index into the faults and then the notes.
         scroll: usize,
     },
+    /// The capture is stopping: the loop no longer reads the buttons.
+    Stopping,
 }
 
 /// What the loop does after a button.
@@ -179,7 +182,11 @@ impl UiState {
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
             (Screen::Faults { scroll }, Buttons::UP) => {
-                Screen::Faults { scroll: scroll.saturating_sub(1) }
+                // The list may have shrunk since the last press: step back from its last entry.
+                let entries = view.map_or(0, |view| view.faults.len() + view.notes.len());
+                Screen::Faults {
+                    scroll: (*scroll).min(entries.saturating_sub(1)).saturating_sub(1),
+                }
             }
             (Screen::Faults { scroll }, Buttons::DOWN) => {
                 let entries = view.map_or(0, |view| view.faults.len() + view.notes.len());

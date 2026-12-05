@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+# `wartui`'s script, so both binaries carry the same commit, tag and version line.
+build = "../wartui/build.rs"
 
 [lints]
 workspace = true

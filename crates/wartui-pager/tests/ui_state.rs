@@ -5,6 +5,8 @@ mod common;
 use common::{fleet_of, view};
 use pagerctl::Buttons;
 use wartui_app::view::View;
+use wartui_pager::fonts::Fonts;
+use wartui_pager::screen::{self, Item};
 use wartui_pager::ui::{Effect, Screen, UiState};
 use wartui_proto::bus::NodeBoard;
 
@@ -74,6 +76,7 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Menu { cursor: 0 },
         Screen::Gps,
         Screen::Faults { scroll: 0 },
+        Screen::Stopping,
     ] {
         let mut ui = UiState::at(screen.clone());
         assert_eq!(ui.on_button(Buttons::POWER, Some(&view)), Effect::None, "{screen:?}");
@@ -210,6 +213,28 @@ fn ui_state_scrolls_faults_only_as_far_as_last_entry_when_down_is_pressed() {
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&view)), Effect::None);
     ui.on_button(Buttons::UP, Some(&view));
     assert_eq!(ui.screen, Screen::Faults { scroll: entries - 2 });
+}
+
+#[test]
+fn ui_state_scrolls_faults_back_one_shown_entry_when_list_shrank() {
+    let longest = common::longest_view();
+    let twelve = View { faults: longest.faults[..12].to_vec(), notes: Vec::new(), ..longest };
+    let three = View { faults: twelve.faults[..3].to_vec(), ..twelve.clone() };
+    let mut ui = UiState::at(Screen::Faults { scroll: 0 });
+    press(&mut ui, &[Buttons::DOWN; 9], Some(&twelve));
+    let place = |ui: &UiState, view: &View| {
+        let fonts = Fonts::load().expect("the atlas");
+        let frame = screen::draw(ui, Some(view), &fonts);
+        frame.items.into_iter().find_map(|item| match item {
+            Item::Text { text, .. } if text.contains(" of ") => Some(text),
+            _ => None,
+        })
+    };
+    assert_eq!(place(&ui, &twelve).as_deref(), Some("10 of 12"));
+    // The screen clamps a stale scroll to the last entry, so one UP leaves it.
+    assert_eq!(place(&ui, &three).as_deref(), Some("3 of 3"));
+    assert_eq!(ui.on_button(Buttons::UP, Some(&three)), Effect::Redraw);
+    assert_eq!(place(&ui, &three).as_deref(), Some("2 of 3"));
 }
 
 #[test]

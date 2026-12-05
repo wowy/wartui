@@ -37,7 +37,7 @@ use wartui_desktop::config::ConfigFile;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen;
-use wartui_pager::ui::{Effect, UiState};
+use wartui_pager::ui::{Effect, Screen, UiState};
 use wartui_pager::words;
 use wartui_proto::plan::MAX_NODES;
 
@@ -106,7 +106,7 @@ fn main() -> ExitCode {
     let log = match wartui_desktop::log::to_file(
         args.log_file.as_deref(),
         "wartui-pager",
-        env!("CARGO_PKG_VERSION"),
+        env!("WARTUI_VERSION"),
     ) {
         Ok(log) => log,
         Err(error) => {
@@ -125,6 +125,7 @@ fn with_pager(args: Args, nodes: u8) -> ExitCode {
     let fonts = match Fonts::load() {
         Ok(fonts) => fonts,
         Err(error) => {
+            tracing::error!(%error, "loading the font");
             eprintln!("Error: loading the font: {error}");
             return ExitCode::FAILURE;
         }
@@ -132,6 +133,7 @@ fn with_pager(args: Args, nodes: u8) -> ExitCode {
     let pager = match Pager::open() {
         Ok(pager) => pager,
         Err(error) => {
+            tracing::error!(%error, "opening the Pager's screen");
             eprintln!("Error: opening the Pager's screen: {error}");
             return ExitCode::FAILURE;
         }
@@ -143,15 +145,16 @@ fn with_pager(args: Args, nodes: u8) -> ExitCode {
             Ok(runtime) => runtime,
             Err(error) => {
                 device.stop();
+                tracing::error!(%error, "starting the async runtime");
                 eprintln!("Error: starting the async runtime: {error}");
                 return ExitCode::FAILURE;
             }
         };
-    runtime.block_on(run(&args, nodes, &fonts, &device, buttons));
+    let clean = runtime.block_on(run(&args, nodes, &fonts, &device, buttons));
     device.stop();
     // Not waited on: what is left is a blocking call nobody awaits.
     runtime.shutdown_background();
-    ExitCode::SUCCESS
+    if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 /// A running capture and its snapshots.
@@ -160,14 +163,15 @@ struct Running {
     snapshots: watch::Receiver<Arc<Snapshot>>,
 }
 
-/// The loop: draw, then wait for a press, a new snapshot or a stop signal.
+/// The loop: draw, then wait for a press, a new snapshot or a stop signal. Returns whether the
+/// capture, if any, stopped cleanly.
 async fn run(
     args: &Args,
     nodes: u8,
     fonts: &Fonts,
     device: &Device,
     mut buttons: mpsc::Receiver<Buttons>,
-) {
+) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
     let mut terminate = Terminate::new();
     let mut ui = UiState::new();
@@ -222,7 +226,12 @@ async fn run(
         }
         draw(&ui, view.as_ref());
     }
-    finish(running).await;
+    // Stopping commits the last batch and closes the link, which takes a moment.
+    if running.is_some() {
+        ui.screen = Screen::Stopping;
+        draw(&ui, view.as_ref());
+    }
+    finish(running).await
 }
 
 /// The next snapshot of `running`, or never without a capture.
@@ -290,7 +299,9 @@ async fn start(args: &Args, nodes: u8) -> Result<Running, String> {
 }
 
 /// Stop the capture, close its link, let any Bluetooth link go, and name a port still held.
-async fn finish(running: Option<Running>) {
+/// Returns whether the capture, if any, stopped cleanly.
+async fn finish(running: Option<Running>) -> bool {
+    let mut clean = true;
     if let Some(running) = running {
         match running.session.stop().await {
             Ok(end) => {
@@ -301,13 +312,17 @@ async fn finish(running: Option<Running>) {
                 );
                 end.link.close().await;
             }
-            Err(error) => tracing::error!(%error, "stopping the capture"),
+            Err(error) => {
+                tracing::error!(%error, "stopping the capture");
+                clean = false;
+            }
         }
     }
     wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
     for path in wartui_bridge::serial::held_ports(PORTS_CLOSE_WITHIN).await {
         tracing::warn!(path, "the port has not closed; unplug and replug the bridge's USB cable");
     }
+    clean
 }
 
 #[cfg(test)]

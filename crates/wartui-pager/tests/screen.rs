@@ -37,7 +37,8 @@ fn joined(frame: &Frame) -> String {
     texts(frame).join("\n")
 }
 
-/// Every screen `view` can put up: Home, the fleet, each node, the menu, GPS and faults.
+/// Every screen `view` can put up: Home, the fleet, each node, the menu, GPS, faults and
+/// stopping.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: 1 },
@@ -47,6 +48,7 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Gps,
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
+        Screen::Stopping,
     ];
     screens.extend(view.nodes.iter().map(|node| Screen::Node { index: node.slot.index }));
     screens.extend(view.nodes.iter().map(|node| Screen::Fleet { selected: node.slot.index }));
@@ -294,6 +296,17 @@ fn screen_writes_only_atlas_characters_when_any_fixture_is_drawn() {
                 assert!(text.chars().all(atlas), "{screen:?}: {text:?}");
             }
         }
+    }
+}
+
+#[test]
+fn screen_says_capture_is_stopping_when_stopping_is_up() {
+    let ui = UiState::at(Screen::Stopping);
+    // Drawn the same with the last view or none.
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    for view in [None, Some(&view)] {
+        let frame = screen::draw(&ui, view, &fonts());
+        assert_eq!(texts(&frame), ["stopping the capture..."]);
     }
 }
 
