@@ -424,3 +424,29 @@ pub fn dated_capture(
     std::fs::rename(&built, &path).expect("moving the capture into the loot");
     path
 }
+
+/// `n` captures, newest first: every fifth unreadable, one with both sites' uploads, one with
+/// the longest size, the rest never uploaded.
+pub fn capture_rows(n: usize) -> Vec<wartui_pager::captures::CaptureRow> {
+    use wartui_core::store::UploadRecord;
+    use wartui_pager::captures::{CaptureRow, Uploads};
+    let record =
+        |job: &str| UploadRecord { job: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 9 };
+    (0..n)
+        .map(|i| {
+            let uploads = match i % 5 {
+                4 => Uploads::Unreadable,
+                1 => Uploads::Read { wdgwars: Some(record("123456")), wigle: Some(record("w-1")) },
+                _ => Uploads::Read { wdgwars: None, wigle: None },
+            };
+            CaptureRow {
+                path: std::path::PathBuf::from(format!(
+                    "/root/loot/wartui/wartui-2026-12-{:02}-14-30-07.db",
+                    1 + i % 28
+                )),
+                bytes: if i == 2 { u64::MAX } else { 12_300_000 + i as u64 * 1_000 },
+                uploads,
+            }
+        })
+        .collect()
+}

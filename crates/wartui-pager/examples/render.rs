@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use common::{fleet_of, longest_view, view, with_each_fault, with_sky};
+use common::{capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky};
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
@@ -22,7 +22,7 @@ use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
-use wartui_pager::ui::{ROWS, Screen, UiState};
+use wartui_pager::ui::{Back, Page, PageStage, ROWS, Screen, Tone, UiState};
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
 
@@ -82,6 +82,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         failed: false,
     }));
 
+    let page = |title: &str, stage, lines: &[(&str, Tone)]| Page {
+        title: title.to_owned(),
+        lines: lines.iter().map(|(text, tone)| ((*text).to_owned(), *tone)).collect(),
+        stage,
+    };
+    let upload = |page| UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let confirm_page = page(
+        "Upload?",
+        PageStage::Confirm,
+        &[
+            ("WDGWars  1,234 rows  56 kB  last: job 41 12-01 14:30", Tone::Text),
+            ("WiGLE  1,234 rows  48 kB  first upload", Tone::Text),
+        ],
+    );
+    let ended_page = page(
+        "Upload finished",
+        PageStage::Ended,
+        &[
+            (
+                "WDGWars  job 42 queued, still processing; follow it with wartui upload",
+                Tone::Warning,
+            ),
+            ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
+            (
+                "WiGLE  the site refused the file and said something long enough to wrap",
+                Tone::Fault,
+            ),
+        ],
+    );
+    let exported = page(
+        "Exported",
+        PageStage::Ended,
+        &[
+            ("1,234 rows written", Tone::Ok),
+            ("12 rows left out: no position", Tone::Warning),
+            ("/root/loot/wartui/wartui-2026-12-05-14-30-07.wigle.csv", Tone::Text),
+        ],
+    );
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
@@ -112,6 +150,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
         ("summary", summary, None),
+        ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
+        ("captures", UiState::at(Screen::Captures { list: capture_rows(20), cursor: 2 }), None),
+        (
+            "captures-scrolled",
+            UiState::at(Screen::Captures { list: capture_rows(20), cursor: 18 }),
+            None,
+        ),
+        (
+            "capture-actions",
+            UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 }),
+            None,
+        ),
+        (
+            "upload-working",
+            upload(page(
+                "Preparing",
+                PageStage::Working,
+                &[("preparing the upload...", Tone::Text)],
+            )),
+            None,
+        ),
+        ("upload-confirm", upload(confirm_page), None),
+        ("upload-ended", upload(ended_page), None),
+        (
+            "exported",
+            UiState::at(Screen::Exported { page: exported, list: capture_rows(3), at: 1 }),
+            None,
+        ),
     ];
     for (name, ui, view) in shots {
         let frame = screen::draw(&ui, view, &fonts);

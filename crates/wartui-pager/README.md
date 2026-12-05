@@ -27,18 +27,25 @@ that cannot be created shows Capture not started.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | move | pick: Start capture or Exit | nothing |
+| Home | move | pick: Start capture, Captures or Exit | nothing |
 | Connecting | nothing | nothing | Home |
 | Capture not started | nothing | nothing | Home |
 | Fleet | move between nodes | open the node | capture menu |
 | Fleet, waiting for a GPS fix | nothing | start without a fix | capture menu |
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | fleet |
-| Capture menu | move | pick: GPS, Settings, Faults and notes, Stop capture | fleet |
+| Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | fleet |
 | GPS | nothing | nothing | capture menu |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
-| Summary | nothing | Home | Home |
+| Summary | nothing | Captures | Home |
+| Captures | move | row 1: upload every capture's new rows; else the capture's actions | Home |
+| Capture actions | move | Upload or Export | Captures, on the same row |
+| Upload, preparing | up and down: scroll | nothing | cancel, back |
+| Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
+| Upload, sending | up and down: scroll | nothing | back; the upload carries on |
+| Upload, ended | up and down: scroll | back | back |
+| Exported | up and down: scroll | Captures, on the next row | Captures, on the next row |
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them. A row with nothing to change says why, in the terminal's words. Each

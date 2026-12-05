@@ -62,6 +62,11 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::StartCapture
         | Effect::CancelConnect
         | Effect::Home
+        | Effect::OpenCaptures { .. }
+        | Effect::Upload(_)
+        | Effect::SendUpload
+        | Effect::CancelUpload
+        | Effect::Export(_)
         | Effect::StopCapture
         | Effect::Quit => {}
     }

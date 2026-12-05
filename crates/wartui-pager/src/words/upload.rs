@@ -17,7 +17,7 @@ use wartui_app::upload::{
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
-use crate::captures::ExportDone;
+use crate::captures::{CaptureRow, ExportDone, Uploads};
 use crate::ui::Tone;
 
 /// The upload page's title while the captures are read.
@@ -46,6 +46,8 @@ pub const SENT_TITLE: &str = "Upload finished";
 pub const NO_CAPTURES: &str = "no captures yet";
 /// "Upload all new" with captures and none to send, whose reasons follow.
 pub const NOTHING_TO_SEND: &str = "nothing to send";
+/// The notice when B leaves an upload's confirm.
+pub const NOT_UPLOADED: &str = "not uploaded";
 
 /// A site's name, as the operator reads it.
 #[must_use]
@@ -96,6 +98,30 @@ pub fn local_minute(ms: i64) -> String {
 #[must_use]
 pub fn capture_date(path: &Path) -> String {
     started(path).map_or_else(|| file_name(path), |at| at.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+/// A capture's row on the Captures list, `2026-12-05 14:30:07  12.3 MB`.
+#[must_use]
+pub fn capture_line(row: &CaptureRow) -> String {
+    format!("{}  {}", capture_date(&row.path), size(row.bytes))
+}
+
+/// What a capture's row says of its uploads, `WDGWars 12-05 15:02  WiGLE never`, or `unreadable`
+/// as a warning.
+#[must_use]
+pub fn last_uploads(uploads: &Uploads) -> (String, Tone) {
+    let when = |site, record: &Option<UploadRecord>| {
+        let at =
+            record.as_ref().map_or_else(|| "never".to_owned(), |r| local_minute(r.uploaded_at_ms));
+        format!("{} {at}", site_name(site))
+    };
+    match uploads {
+        Uploads::Unreadable => ("unreadable".to_owned(), Tone::Warning),
+        Uploads::Read { wdgwars, wigle } => (
+            format!("{}  {}", when(UploadSite::Wdgwars, wdgwars), when(UploadSite::Wigle, wigle)),
+            Tone::Hint,
+        ),
+    }
 }
 
 /// A path's file name, or the whole path when it has none.

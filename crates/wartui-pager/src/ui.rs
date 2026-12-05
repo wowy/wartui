@@ -9,6 +9,7 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
+//! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Connecting | nothing | Home, with the link closed |
 //! | Refused | nothing | Home |
 //! | Fleet | the selected node | the capture menu |
@@ -21,7 +22,21 @@
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
-//! | Summary | Home | Home |
+//! | Summary | open the captures | Home |
+//! | Captures | row 0: upload every capture's new rows; else the capture's actions | Home |
+//! | Capture actions | Upload or Export | the captures, on the same row |
+//! | Capture menu "Upload this capture" | upload the running capture | nothing |
+//! | Upload, working | nothing | cancel it, and back |
+//! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
+//! | Upload, sending | nothing | back; the upload carries on |
+//! | Upload, ended | back, the captures reread | back, the captures reread |
+//! | Exported | the captures, on the next row | the captures, on the next row |
+//!
+//! "Back" is where the upload was asked from: the captures list, or the capture menu's
+//! upload item. A press that asks the loop for work ([`Effect::Upload`], [`Effect::Export`],
+//! [`Effect::OpenCaptures`]) leaves the screen for the loop to fill: [`UiState::captures`],
+//! [`UiState::upload_page`] and [`UiState::exported`]. An upload's screen is up from the press, so
+//! the loop only replaces its page.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The GPS screen asks the session for the
@@ -32,6 +47,8 @@
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
 //! or Connecting, stays until replaced.
 
+use std::path::PathBuf;
+
 use pagerctl::Buttons;
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::view::{PowerCycle, View};
@@ -39,6 +56,7 @@ use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
+use crate::captures::CaptureRow;
 use crate::words;
 
 /// The screen that is up.
@@ -100,6 +118,75 @@ pub enum Screen {
     Stopping,
     /// What the stopped capture wrote.
     Summary(Summary),
+    /// The captures in the loot.
+    Captures {
+        /// Newest first.
+        list: Vec<CaptureRow>,
+        /// The row under the cursor: 0 is "Upload all new", `i + 1` is `list[i]`.
+        cursor: usize,
+    },
+    /// What to do with one capture.
+    CaptureActions {
+        /// The captures, kept to return to.
+        list: Vec<CaptureRow>,
+        /// The capture, an index into `list`.
+        at: usize,
+        /// The item under the cursor, an index into [`ACTIONS`].
+        cursor: usize,
+    },
+    /// An upload: preparing, asking, sending or done.
+    Upload {
+        /// What it shows now.
+        page: Page,
+        /// The first line shown, an index into the page's lines.
+        scroll: usize,
+        /// Where B or A returns to.
+        back: Back,
+    },
+    /// What an export wrote, or why it did not.
+    Exported {
+        /// What it shows.
+        page: Page,
+        /// The captures, kept to return to.
+        list: Vec<CaptureRow>,
+        /// The capture exported, an index into `list`.
+        at: usize,
+    },
+}
+
+/// Where an upload's page returns to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Back {
+    /// The captures, on the row it was asked from.
+    Captures {
+        /// The captures.
+        list: Vec<CaptureRow>,
+        /// The row.
+        cursor: usize,
+    },
+    /// The capture menu, on its upload item.
+    Menu,
+}
+
+impl Back {
+    /// The screen this returns to.
+    fn screen(self) -> Screen {
+        match self {
+            Self::Captures { list, cursor } => Screen::Captures { list, cursor },
+            Self::Menu => Screen::Menu { cursor: MENU_UPLOAD },
+        }
+    }
+}
+
+/// What an upload sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// One capture.
+    Capture(PathBuf),
+    /// Every capture's new rows.
+    AllNew(Vec<PathBuf>),
+    /// The capture that is running.
+    Running,
 }
 
 /// What the loop does after a button.
@@ -130,6 +217,19 @@ pub enum Effect {
         /// Its label, for the notice.
         label: String,
     },
+    /// Read the captures and show them, the cursor on `cursor`.
+    OpenCaptures {
+        /// The row, as [`Screen::Captures`] numbers them.
+        cursor: usize,
+    },
+    /// Start the upload of `Target`, whose screen is up. One already under way is shown instead.
+    Upload(Target),
+    /// Send what the upload's confirm asked.
+    SendUpload,
+    /// Drop the upload that is preparing or asking.
+    CancelUpload,
+    /// Export the capture at the path.
+    Export(PathBuf),
     /// Stop the capture and show its summary.
     StopCapture,
     /// Exit.
@@ -137,19 +237,27 @@ pub enum Effect {
 }
 
 /// Home's items, in order.
-pub const HOME: [&str; 2] = ["Start capture", "Exit"];
+pub const HOME: [&str; 3] = ["Start capture", "Captures", "Exit"];
 
 /// The capture menu's items, in order.
-pub const MENU: [&str; 4] = ["GPS", "Settings", "Faults and notes", "Stop capture"];
+pub const MENU: [&str; 5] =
+    ["GPS", "Settings", "Upload this capture", "Faults and notes", "Stop capture"];
+
+/// A capture's actions, in order.
+pub const ACTIONS: [&str; 2] = ["Upload", "Export"];
 
 /// [`MENU`]'s GPS item.
 const MENU_GPS: usize = 0;
 /// [`MENU`]'s settings item.
 pub const MENU_SETTINGS: usize = 1;
+/// [`MENU`]'s upload item.
+pub const MENU_UPLOAD: usize = 2;
 /// [`MENU`]'s faults item.
-const MENU_FAULTS: usize = 2;
+const MENU_FAULTS: usize = 3;
 /// [`MENU`]'s stop item.
-const MENU_STOP: usize = 3;
+const MENU_STOP: usize = 4;
+/// [`HOME`]'s captures item.
+const HOME_CAPTURES: usize = 1;
 
 /// The settings screen's rows, in order. The API keys and the excluded SSIDs are not shown: the
 /// form carries them through from its seed.
@@ -294,6 +402,25 @@ impl UiState {
         self.notice = why.map(|text| Notice { text, at_ms: None });
     }
 
+    /// The captures read: show them, the cursor on `cursor` or the last row.
+    pub fn captures(&mut self, list: Vec<CaptureRow>, cursor: usize) {
+        let cursor = cursor.min(list.len());
+        self.screen = Screen::Captures { list, cursor };
+    }
+
+    /// Replace the page of the upload that is up, keeping the scroll. Nothing when no upload is.
+    pub fn upload_page(&mut self, page: Page) {
+        if let Screen::Upload { page: shown, .. } = &mut self.screen {
+            *shown = page;
+        }
+    }
+
+    /// The export of the capture whose actions are up has ended: show `page`.
+    pub fn exported(&mut self, page: Page) {
+        let Screen::CaptureActions { list, at, .. } = &mut self.screen else { return };
+        self.screen = Screen::Exported { page, list: std::mem::take(list), at: *at };
+    }
+
     /// Show the bridge's answer to a power-cycle in `snapshot`, once.
     pub fn power_answer(&mut self, snapshot: &Snapshot) {
         let Some(answer) = snapshot.power_answer else { return };
@@ -322,9 +449,65 @@ impl UiState {
                 self.home(None);
                 return Effect::Home;
             }
-            (Screen::Summary(_), Buttons::A | Buttons::B) => {
+            (Screen::Summary(_), Buttons::A) => return Effect::OpenCaptures { cursor: 0 },
+            (Screen::Summary(_), Buttons::B) | (Screen::Captures { .. }, Buttons::B) => {
                 self.home(None);
                 return Effect::Home;
+            }
+            (Screen::Captures { list, cursor }, Buttons::A) => {
+                let (list, cursor) = (std::mem::take(list), *cursor);
+                return self.pick_capture(list, cursor);
+            }
+            (Screen::Captures { list, cursor }, Buttons::UP | Buttons::DOWN) => {
+                let moved = if button == Buttons::UP {
+                    cursor.saturating_sub(1)
+                } else {
+                    (*cursor + 1).min(list.len())
+                };
+                let changed = moved != *cursor;
+                *cursor = moved;
+                return redraw_if(changed);
+            }
+            (Screen::CaptureActions { list, at, cursor }, Buttons::A) => {
+                let Some(row) = list.get(*at) else { return Effect::None };
+                let path = row.path.clone();
+                if *cursor == 0 {
+                    let back = Back::Captures { list: std::mem::take(list), cursor: *at + 1 };
+                    self.screen = upload_screen(back);
+                    return Effect::Upload(Target::Capture(path));
+                }
+                return Effect::Export(path);
+            }
+            (Screen::CaptureActions { list, at, .. }, Buttons::B) => {
+                Screen::Captures { list: std::mem::take(list), cursor: *at + 1 }
+            }
+            (Screen::CaptureActions { cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+                let moved = if button == Buttons::UP {
+                    cursor.saturating_sub(1)
+                } else {
+                    (*cursor + 1).min(ACTIONS.len() - 1)
+                };
+                let changed = moved != *cursor;
+                *cursor = moved;
+                return redraw_if(changed);
+            }
+            (Screen::Upload { page, .. }, Buttons::A | Buttons::B) => {
+                let (stage, a) = (page.stage, button == Buttons::A);
+                return self.on_upload(stage, a, now);
+            }
+            (Screen::Upload { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
+                let last = page.lines.len().saturating_sub(1);
+                let moved = if button == Buttons::UP {
+                    (*scroll).min(last).saturating_sub(1)
+                } else {
+                    (*scroll + 1).min(last)
+                };
+                let changed = moved != *scroll;
+                *scroll = moved;
+                return redraw_if(changed);
+            }
+            (Screen::Exported { at, .. }, Buttons::A | Buttons::B) => {
+                return Effect::OpenCaptures { cursor: *at + 1 };
             }
             (Screen::Fleet { .. }, Buttons::A) if view.is_some_and(|view| view.awaiting_fix) => {
                 return Effect::StartWithoutFix;
@@ -381,6 +564,10 @@ impl UiState {
                     return Effect::ShowSky(true);
                 }
                 MENU_SETTINGS => return Effect::OpenSettings,
+                MENU_UPLOAD => {
+                    self.screen = upload_screen(Back::Menu);
+                    return Effect::Upload(Target::Running);
+                }
                 MENU_FAULTS => Screen::Faults { scroll: 0 },
                 _ => Screen::ConfirmStop,
             },
@@ -445,10 +632,52 @@ impl UiState {
                 self.screen = Screen::Connecting;
                 return Effect::StartCapture;
             }
+            Buttons::A if cursor == HOME_CAPTURES => return Effect::OpenCaptures { cursor: 0 },
             Buttons::A => return Effect::Quit,
             _ => return Effect::None,
         };
         self.go(next)
+    }
+
+    /// A on the captures' row `cursor`: "Upload all new", or the capture's actions.
+    fn pick_capture(&mut self, list: Vec<CaptureRow>, cursor: usize) -> Effect {
+        if cursor == 0 {
+            let paths = list.iter().map(|row| row.path.clone()).collect();
+            self.screen = upload_screen(Back::Captures { list, cursor: 0 });
+            return Effect::Upload(Target::AllNew(paths));
+        }
+        self.screen = Screen::CaptureActions { list, at: cursor - 1, cursor: 0 };
+        Effect::Redraw
+    }
+
+    /// A or B on the upload's page at `stage`.
+    fn on_upload(&mut self, stage: PageStage, a: bool, now: Option<i64>) -> Effect {
+        match (stage, a) {
+            (PageStage::Working, false) => self.leave_upload(Effect::CancelUpload),
+            (PageStage::Confirm, true) => Effect::SendUpload,
+            (PageStage::Confirm, false) => {
+                self.say(words::NOT_UPLOADED.to_owned(), now);
+                self.leave_upload(Effect::CancelUpload)
+            }
+            (PageStage::Sending, false) => self.leave_upload(Effect::Redraw),
+            (PageStage::Ended, _) => {
+                let Screen::Upload { back, .. } = &mut self.screen else { return Effect::None };
+                // The captures are read again, for each site's new last upload.
+                if let Back::Captures { cursor, .. } = back {
+                    return Effect::OpenCaptures { cursor: *cursor };
+                }
+                self.leave_upload(Effect::Redraw)
+            }
+            _ => Effect::None,
+        }
+    }
+
+    /// Return from the upload's page to where it was asked from, and answer `effect`.
+    fn leave_upload(&mut self, effect: Effect) -> Effect {
+        if let Screen::Upload { back, .. } = &mut self.screen {
+            self.screen = std::mem::replace(back, Back::Menu).screen();
+        }
+        effect
     }
 
     /// A on the node in slot `index`: the confirm when it can be power-cycled, or a notice saying
@@ -484,6 +713,16 @@ impl UiState {
         self.screen = next;
         Effect::Redraw
     }
+}
+
+/// An upload's screen, up from the press while the loop starts it.
+fn upload_screen(back: Back) -> Screen {
+    let page = Page {
+        title: words::PREPARING_TITLE.to_owned(),
+        lines: vec![(words::PREPARING.to_owned(), Tone::Text)],
+        stage: PageStage::Working,
+    };
+    Screen::Upload { page, scroll: 0, back }
 }
 
 /// A redraw when `changed`.
