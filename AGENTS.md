@@ -216,8 +216,10 @@ the bottom one and a crate of its own.
   GPS receiver's reader drives its `gps::Gps` from outside the crate.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the
-  API keys in a `SecretStore`, and `Settings`, the one path that saves them, with a capture
-  running or none) and `session` (assembles and runs a capture for `run`, `bench` and a phone
+  API keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or
+  none, and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which
+  every front end's settings screen shares) and `session` (assembles and runs a capture for `run`,
+  `bench` and a phone
   alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky lists
   whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting

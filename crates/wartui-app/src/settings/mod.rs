@@ -17,9 +17,13 @@
 //! the API keys in a [`SecretStore`], a phone's keychain. [`Settings`] holds the copy last loaded
 //! or saved, and is the one path that writes it.
 //!
+//! [`form`] holds a settings screen's rules: seeds, steps, locks and the edit, shared by every
+//! front end's screen.
+//!
 //! This lives in `wartui-app` rather than `wartui-core`: the core crate parses no operator input,
 //! and the settings are operator input just like a flag is.
 
+pub mod form;
 mod saved;
 mod secret;
 
