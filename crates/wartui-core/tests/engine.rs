@@ -3709,6 +3709,96 @@ fn engine_reads_live_when_bridge_elapsed_slightly_exceeds_host_elapsed_after_con
     assert!(stored_live(&beat));
 }
 
+#[test]
+fn engine_stays_live_when_frame_stamp_precedes_the_one_before_it() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    caught_up(&mut engine, &clock);
+
+    // A frame stamped a few µs before the one ahead of it reads as no time on the
+    // bridge's clock, not as a clock that ran 71 minutes ahead.
+    engine.handle(stray(1_000_000), clock.at_ms(1_000));
+    engine.handle(stray(999_990), clock.at_ms(1_000));
+    let beat = engine.handle(
+        beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 1_000_100),
+        clock.at_ms(1_001),
+    );
+
+    assert!(stored_live(&beat));
+    let row = host_status(&engine.handle(Event::HostSample(HostSample::default()), clock.at(2)));
+    assert_eq!(row.lag_peak_us, 0, "nothing measured a lag");
+}
+
+/// Connected, then four heartbeats from [`NODE`] a second apart on the bridge's clock, read two
+/// milliseconds apart: a backlog seconds deep. The last is stamped 4 s and read at 6 ms.
+fn backlog(engine: &mut FleetEngine, clock: &Clock) {
+    caught_up(engine, clock);
+    for beat in 0..4u32 {
+        let batch = engine.handle(
+            beat_at(
+                NODE,
+                beat + 1,
+                0,
+                Capabilities::here(Board::Esp32c5),
+                1_000_000 + beat * 1_000_000,
+            ),
+            clock.at_ms(u64::from(beat) * 2),
+        );
+        assert!(!stored_live(&batch), "beat {beat} is stored as replayed");
+    }
+}
+
+#[test]
+fn engine_keeps_backlog_when_frame_stamp_precedes_the_one_before_it() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    backlog(&mut engine, &clock);
+
+    // A frame stamped a few µs before the last heartbeat says nothing about the queue.
+    // The next record in it, 50 ms on, is still read seconds behind.
+    engine.handle(stray(3_999_995), clock.at_ms(8));
+    let beat = engine.handle(
+        beat_at(OTHER, 1, 0, Capabilities::here(Board::Esp32c5), 4_050_000),
+        clock.at_ms(10),
+    );
+
+    assert!(!stored_live(&beat), "read behind the bridge");
+}
+
+#[test]
+fn engine_keeps_backlog_when_frames_share_a_stamp() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    backlog(&mut engine, &clock);
+
+    // The P4 stamps every record of one transfer alike, so a repeated stamp is routine
+    // and says nothing about the queue.
+    engine.handle(stray(4_000_000), clock.at_ms(8));
+    let beat = engine.handle(
+        beat_at(OTHER, 1, 0, Capabilities::here(Board::Esp32c5), 4_050_000),
+        clock.at_ms(10),
+    );
+
+    assert!(!stored_live(&beat), "read behind the bridge");
+}
+
+#[test]
+fn engine_measures_lag_when_bridge_clock_wraps() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+    // The connection's first record, a second before the bridge's clock wraps.
+    engine.handle(stray(u32::MAX - 999_999), clock.at(0));
+
+    // Three seconds of bridge time across the wrap, read a millisecond later.
+    let beat = engine
+        .handle(beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 2_000_000), clock.at_ms(1));
+
+    assert!(!stored_live(&beat), "read behind the bridge");
+    let row = host_status(&engine.handle(Event::HostSample(HostSample::default()), clock.at(2)));
+    assert_eq!(row.lag_peak_us, 3_000_000 - 1_000, "three seconds ahead, less 1 ms waited");
+}
+
 // A spell behind the bridge does not outlive its connection: the next one starts
 // caught up.
 #[test]

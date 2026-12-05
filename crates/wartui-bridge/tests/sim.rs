@@ -255,6 +255,25 @@ async fn sim_bridge_receives_heartbeats_from_all_nodes_when_fleet_runs() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn sim_bridge_stamps_node_frames_in_order_when_fleet_runs() {
+    // The bridge stamps a record where it takes it off the bus, so the host reads the stamps in
+    // order, and its lag estimate counts each step as time on the bridge's clock.
+    let config = SimConfig { node_count: 6, ..SimConfig::default() };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    start(&link, false);
+
+    let mut last_rx_us = 0;
+    let mut frames = 0;
+    while frames < 300 {
+        let event = link.recv().await.expect("simulator keeps running");
+        let LinkEvent::Message(BridgeToHost::FromNode { rx_us, .. }) = event else { continue };
+        assert!(rx_us >= last_rx_us, "frame {frames} stamped {rx_us} after {last_rx_us}");
+        last_rx_us = rx_us;
+        frames += 1;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn sim_node_increments_heartbeat_counter_monotonically_when_operating() {
     let config = SimConfig { node_count: 1, ..SimConfig::default() };
     let mut link = SimTransport::new(config).start().expect("starts");
