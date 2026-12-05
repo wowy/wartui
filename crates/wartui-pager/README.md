@@ -4,8 +4,8 @@ wartui on Hak5's WiFi Pineapple Pager: the fleet drawn on the Pager's 480×222 s
 [`pagerctl`](https://crates.io/crates/pagerctl), and steered with its buttons. It runs the same
 capture as the terminal view, from `wartui_app::view::View`.
 
-It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It has no upload
-or export yet.
+It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It uploads
+captures to WDGWars and WiGLE and exports them as WiGLE CSVs.
 
 ## Running it
 
@@ -54,6 +54,25 @@ file name, the rows written and dropped, and any port that has not closed.
 
 POWER is the firmware's. A stop signal stops the capture as Stop capture does, and exits. The
 process exits non-zero when a capture does not stop cleanly.
+
+## Uploading and exporting
+
+Captures is on Home, and on the Summary's A. Its first row uploads every capture's new rows; any
+other row opens that capture's actions, Upload and Export. The capture menu's Upload this capture
+sends the running capture.
+
+The keys are read from the config file (`--config`) at each upload, so a change takes effect on
+the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
+`wigle-name` with `wigle-token`. A site with no key is left out, and with none the page says where
+to add them.
+
+An upload asks once, on a confirm that shows what each site would take, and sends on A. "Upload all
+new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload,
+and B while it sends leaves it running. A `--sim` capture holds test data and is never uploaded.
+`crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
+
+Export writes the capture's WiGLE CSV beside it, leaving out the excluded SSIDs, and shows its
+path to copy off with `scp`. It refuses to write over a CSV that is there: `already exported`.
 
 ## Hak5's `pineapd`
 

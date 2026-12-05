@@ -298,7 +298,9 @@ the bottom one and a crate of its own.
   `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
   uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
   the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
-  the TUI's terms and the atlas's characters. Its font is an embedded atlas that
+  the TUI's terms and the atlas's characters; `captures` lists the loot's captures and exports one,
+  and `upload` sends them to WDGWars and WiGLE through `wartui_app::upload`, on threads that report
+  to the loop. Its font is an embedded atlas that
   `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`

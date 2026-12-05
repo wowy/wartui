@@ -22,6 +22,13 @@
 //! Summary; a signal stop exits. The device threads are joined and the runtime shut down only at
 //! exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself, since the
 //! `LED` command takes about 0.4 s of that second.
+//!
+//! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
+//! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
+//! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
+//! as the terminal's do; a send that finished is already recorded in its capture. The keys are
+//! read from the config file as each upload starts, and an export reads the excluded SSIDs the
+//! same way. Both block, so the export runs on a blocking thread after its screen is drawn.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -35,6 +42,7 @@ use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, Settings, SettingsStore};
+use wartui_app::upload::Endpoints;
 use wartui_app::view::View;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
@@ -43,13 +51,15 @@ use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::{self, LOOT_DIR, NotStarted};
+use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
 use wartui_pager::pineapd::Taken;
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
-use wartui_pager::ui::{Effect, Screen, UiState};
+use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
+use wartui_pager::upload::{Request as UploadRequest, Upload};
 use wartui_pager::words;
 use wartui_proto::plan::MAX_NODES;
 
@@ -208,6 +218,8 @@ async fn run(
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
     let mut terminate = Terminate::new();
+    let (reports_tx, mut reports) = mpsc::unbounded_channel();
+    let mut upload = Upload::new(Endpoints::live(), reports_tx);
     let mut ui = UiState::new();
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
@@ -262,6 +274,35 @@ async fn run(
                         }
                         view = None;
                     }
+                    Effect::OpenCaptures { cursor } => {
+                        match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR)))
+                            .await
+                        {
+                            Ok(Ok(list)) => ui.captures(list, cursor),
+                            Ok(Err(error)) => {
+                                ui.home(Some(format!("reading {LOOT_DIR}: {error}")));
+                            }
+                            Err(error) => ui.home(Some(format!("reading {LOOT_DIR}: {error}"))),
+                        }
+                    }
+                    Effect::Upload(target) => {
+                        begin_upload(target, args, &phase, &mut upload, &mut ui);
+                    }
+                    Effect::SendUpload => {
+                        upload.send();
+                        ui.upload_page(upload.page());
+                    }
+                    Effect::CancelUpload => {
+                        upload.cancel();
+                        ui.upload_page(upload.page());
+                    }
+                    Effect::Export(path) => {
+                        ui.say("exporting...".to_owned(), None);
+                        draw(&ui, None);
+                        let page = export(args, path).await;
+                        ui.notice = None;
+                        ui.exported(page);
+                    }
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
@@ -313,6 +354,10 @@ async fn run(
                 // The transport retries: say why, and wait again.
                 Heard::Ready(Err(why)) => ui.say(words::not_ready(&why), None),
             },
+            Some(report) = reports.recv() => {
+                upload.on_report(report);
+                ui.upload_page(upload.page());
+            }
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
                 signal = true;
@@ -336,6 +381,65 @@ async fn run(
         device.send(lights.finish());
     }
     clean
+}
+
+/// Put the upload of `target` up: the one under way, or a new one from the config file's keys.
+fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload, ui: &mut UiState) {
+    if upload.under_way() {
+        ui.upload_page(upload.page());
+        return;
+    }
+    let (config, file) = match load_saved(args) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            ui.upload_page(Page {
+                title: words::CANNOT_UPLOAD_TITLE.to_owned(),
+                lines: vec![(error, Tone::Fault)],
+                stage: PageStage::Ended,
+            });
+            return;
+        }
+    };
+    let (captures, all_new) = match target {
+        Target::Capture(path) => (vec![path], false),
+        Target::AllNew(paths) => (paths, true),
+        Target::Running => match phase {
+            Phase::Running(running) => (vec![running.path.clone()], false),
+            _ => return,
+        },
+    };
+    upload.start(UploadRequest {
+        captures,
+        keys: config.api_keys,
+        excluded_ssids: config.excluded_ssids,
+        config: file,
+        all_new,
+    });
+    ui.upload_page(upload.page());
+}
+
+/// Export the capture at `path` beside it, and say how it went.
+async fn export(args: &Args, path: PathBuf) -> Page {
+    let ended =
+        |title: &str, lines| Page { title: title.to_owned(), lines, stage: PageStage::Ended };
+    let excluded = match load_saved(args) {
+        Ok((config, _)) => config.excluded_ssids,
+        Err(error) => return ended("Not exported", vec![(error, Tone::Fault)]),
+    };
+    match tokio::task::spawn_blocking(move || captures::export(&path, &excluded)).await {
+        Ok(Ok(done)) => ended("Exported", words::exported(&done)),
+        Ok(Err(error)) => ended("Not exported", vec![(words::export_failed(&error), Tone::Fault)]),
+        Err(error) => ended("Not exported", vec![(error.to_string(), Tone::Fault)]),
+    }
+}
+
+/// The config file's settings (the defaults with no file), and the path the operator named.
+fn load_saved(args: &Args) -> Result<(Config, Option<PathBuf>), String> {
+    let saved = match ConfigFile::new(args.config.as_deref()) {
+        Some(file) => settings::load(&file).map_err(|error| error.to_string())?,
+        None => Config::default(),
+    };
+    Ok((saved, args.config.clone()))
 }
 
 /// `shown`, with the LED and the motor brought up to it.
@@ -382,17 +486,14 @@ async fn connect(link: &mut LinkHandle) -> Result<Option<BridgeInfo>, NotReady> 
 /// Start capture: the simulator's capture at once, or the wait for the bridge over USB, with
 /// `pineapd` off its port. A failure goes back Home, or to Refused.
 async fn begin(args: &Args, ui: &mut UiState) -> Phase {
-    let file = ConfigFile::new(args.config.as_deref());
-    let saved = match &file {
-        Some(file) => match settings::load(file) {
-            Ok(saved) => saved,
-            Err(error) => {
-                ui.home(Some(error.to_string()));
-                return Phase::Idle;
-            }
-        },
-        None => Config::default(),
+    let saved = match load_saved(args) {
+        Ok((saved, _)) => saved,
+        Err(error) => {
+            ui.home(Some(error));
+            return Phase::Idle;
+        }
     };
+    let file = ConfigFile::new(args.config.as_deref());
     let memory = saved.bridge.memory();
     let store = file.map(|file| Arc::new(file) as Arc<dyn SettingsStore>);
     let settings = Settings::new(store, saved.clone(), memory.clone());
