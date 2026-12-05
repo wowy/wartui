@@ -218,7 +218,7 @@ the bottom one and a crate of its own.
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the
   API keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or
   none, and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which
-  every front end's settings screen shares) and `session` (assembles and runs a capture for `run`,
+  every screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`,
   `bench` and a phone
   alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky lists
   whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a

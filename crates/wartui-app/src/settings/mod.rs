@@ -18,7 +18,7 @@
 //! or saved, and is the one path that writes it.
 //!
 //! [`form`] holds a settings screen's rules: seeds, steps, locks and the edit, shared by every
-//! front end's screen.
+//! screen drawn in Rust.
 //!
 //! This lives in `wartui-app` rather than `wartui-core`: the core crate parses no operator input,
 //! and the settings are operator input just like a flag is.

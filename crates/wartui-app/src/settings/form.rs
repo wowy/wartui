@@ -1,7 +1,8 @@
 //! A settings screen's rules: what each row is seeded from, how it steps, when it is locked, and
-//! the [`SettingsEdit`] its rows make. Every front end's settings screen holds a [`Form`], so two
-//! screens cannot drift apart. It holds plain data, and the words for each row and lock are the
-//! front end's.
+//! the [`SettingsEdit`] its rows make. A settings screen drawn in Rust holds a [`Form`], so two
+//! such screens cannot drift apart. A phone's screen keeps its rows in the app and hands the
+//! binding a `SettingsEdit` of its own. A `Form` holds plain data, and the words for each row and
+//! lock are the front end's.
 //!
 //! **A row shows what is in force, and is sent only when it moved.** The pool, planner, sparse
 //! nodes, fan, bluetooth, wardrive esp, and SD log and speed rows are the bridge's, seeded from the
