@@ -643,7 +643,6 @@ impl SimTransport {
                 up_tx.clone(),
                 admin_rx,
                 self.config.speed,
-                started,
                 attached_rx.clone(),
             ));
         }
@@ -731,20 +730,35 @@ impl SimFleet {
     }
 }
 
+/// A node record on its way to the bridge, not yet stamped.
+struct Uplink {
+    slot: Slot,
+    kind: UpType,
+    body: FromNodeBody,
+}
+
 /// Carry every node record to the host, giving each heartbeat to the core first.
-async fn run_uplink(mut up: mpsc::Receiver<LinkEvent>, fleet: Arc<SimFleet>) {
-    while let Some(event) = up.recv().await {
+///
+/// The stamp is taken here rather than by the node: one task reads the uplink in order, so the
+/// stamps run in the order the host gets them, as the bridge stamps a record where it takes it off
+/// the bus. Node tasks that stamped their own could enter the uplink in the other order.
+async fn run_uplink(mut up: mpsc::Receiver<Uplink>, fleet: Arc<SimFleet>) {
+    while let Some(Uplink { slot, kind, body }) = up.recv().await {
         let mut core = fleet.core.lock().await;
-        if let LinkEvent::Message(BridgeToHost::FromNode { slot, kind, body, .. }) = &event
-            && *kind == UpType::Heartbeat.as_u8()
-        {
-            core.on_heartbeat(*slot, body, fleet.now_ms());
+        if kind == UpType::Heartbeat {
+            core.on_heartbeat(slot, &body, fleet.now_ms());
             let report = fleet.after_input(&mut core);
             if fleet.say(report).await.is_err() {
                 return;
             }
         }
-        if fleet.events.send(event).await.is_err() {
+        let msg = BridgeToHost::FromNode {
+            slot,
+            rx_us: elapsed_us(fleet.started),
+            kind: kind.as_u8(),
+            body,
+        };
+        if fleet.events.send(LinkEvent::Message(msg)).await.is_err() {
             return;
         }
     }
@@ -1414,10 +1428,9 @@ impl SectorSink for SimSlot {
 async fn run_node(
     mut node: SimNode,
     world: Arc<World>,
-    events: mpsc::Sender<LinkEvent>,
+    events: mpsc::Sender<Uplink>,
     mut admin_rx: mpsc::Receiver<SimCommand>,
     speed: f64,
-    started: tokio::time::Instant,
     mut attached: tokio::sync::watch::Receiver<bool>,
 ) {
     if attached.wait_for(|up| *up).await.is_err() {
@@ -1433,18 +1446,12 @@ async fn run_node(
         if node.updating() {
             // Update mode: listening throughout, heartbeating every second whatever the
             // assignment, which it keeps to return to.
-            if beat(&events, &mut node, started).await.is_err() {
+            if beat(&events, &mut node).await.is_err() {
                 return;
             }
-            if nap(
-                scaled(u64::from(IDLE_BEAT_MS), speed),
-                &mut admin_rx,
-                &mut node,
-                &events,
-                started,
-            )
-            .await
-            .is_break()
+            if nap(scaled(u64::from(IDLE_BEAT_MS), speed), &mut admin_rx, &mut node, &events)
+                .await
+                .is_break()
             {
                 return;
             }
@@ -1456,19 +1463,13 @@ async fn run_node(
             // listen after, because a scanning bridge assigns in answer to one — so this is how
             // long joining takes. One idle beat is this node's whole cycle, so the counter
             // advances here too.
-            if beat(&events, &mut node, started).await.is_err() {
+            if beat(&events, &mut node).await.is_err() {
                 return;
             }
             node.hb_counter = node.hb_counter.wrapping_add(1);
-            if nap(
-                scaled(u64::from(IDLE_BEAT_MS), speed),
-                &mut admin_rx,
-                &mut node,
-                &events,
-                started,
-            )
-            .await
-            .is_break()
+            if nap(scaled(u64::from(IDLE_BEAT_MS), speed), &mut admin_rx, &mut node, &events)
+                .await
+                .is_break()
             {
                 return;
             }
@@ -1487,7 +1488,7 @@ async fn run_node(
         // one scan after another, and its counter advances once a scan, regardless
         // of whether a heartbeat goes out on this pass.
         if node.bluetooth_only() {
-            if nap(scaled(u64::from(SCAN_MS), speed), &mut admin_rx, &mut node, &events, started)
+            if nap(scaled(u64::from(SCAN_MS), speed), &mut admin_rx, &mut node, &events)
                 .await
                 .is_break()
             {
@@ -1507,7 +1508,7 @@ async fn run_node(
                     continue;
                 }
                 if !writer.push(&ble.as_msg()) {
-                    if flush_batch(&events, &mut node, &writer, started).await.is_err() {
+                    if flush_batch(&events, &mut node, &writer).await.is_err() {
                         return;
                     }
                     writer = SightingBatchWriter::new(node.seq);
@@ -1515,14 +1516,14 @@ async fn run_node(
                     let _ = writer.push(&ble.as_msg());
                 }
             }
-            if flush_batch(&events, &mut node, &writer, started).await.is_err() {
+            if flush_batch(&events, &mut node, &writer).await.is_err() {
                 return;
             }
             node.hb_counter = node.hb_counter.wrapping_add(1);
             if let Some(deadline) = node.next_beat
                 && tokio::time::Instant::now() >= deadline
             {
-                if beat(&events, &mut node, started).await.is_err() {
+                if beat(&events, &mut node).await.is_err() {
                     return;
                 }
                 node.next_beat = Some(next_beat_after(deadline, speed));
@@ -1535,7 +1536,7 @@ async fn run_node(
         // counter, is proportional to how many channels it was given regardless of how
         // the heartbeat timer lines up against it.
         for idx in node.channels.indices() {
-            if nap(dwell, &mut admin_rx, &mut node, &events, started).await.is_break() {
+            if nap(dwell, &mut admin_rx, &mut node, &events).await.is_break() {
                 return;
             }
             // Stopped during the dwell: what it would have heard is not reported.
@@ -1550,7 +1551,7 @@ async fn run_node(
                     continue;
                 }
                 if !writer.push(&net.as_msg()) {
-                    if flush_batch(&events, &mut node, &writer, started).await.is_err() {
+                    if flush_batch(&events, &mut node, &writer).await.is_err() {
                         return;
                     }
                     writer = SightingBatchWriter::new(node.seq);
@@ -1558,13 +1559,13 @@ async fn run_node(
                     let _ = writer.push(&net.as_msg());
                 }
             }
-            if flush_batch(&events, &mut node, &writer, started).await.is_err() {
+            if flush_batch(&events, &mut node, &writer).await.is_err() {
                 return;
             }
             if let Some(deadline) = node.next_beat
                 && tokio::time::Instant::now() >= deadline
             {
-                if beat(&events, &mut node, started).await.is_err() {
+                if beat(&events, &mut node).await.is_err() {
                     return;
                 }
                 node.next_beat = Some(next_beat_after(deadline, speed));
@@ -1588,11 +1589,7 @@ fn next_beat_after(deadline: tokio::time::Instant, speed: f64) -> tokio::time::I
 ///
 /// The counter tracks completed sweeps or scans on its own, so it advances
 /// whether or not this call goes out; this only ever reads it.
-async fn beat(
-    events: &mpsc::Sender<LinkEvent>,
-    node: &mut SimNode,
-    started: tokio::time::Instant,
-) -> Result<(), ()> {
+async fn beat(events: &mpsc::Sender<Uplink>, node: &mut SimNode) -> Result<(), ()> {
     // Capabilities are what tell the bridge and the host this is a node they can drive, so a
     // fleet without them is a fleet the planner ignores.
     let msg = Heartbeat {
@@ -1617,7 +1614,7 @@ async fn beat(
         // A simulated bus loses nothing.
         bus: NodeBus::default(),
     };
-    send_record(events, node.bus_slot, UpType::Heartbeat, &msg.encode(), started).await
+    send_record(events, node.bus_slot, UpType::Heartbeat, &msg.encode()).await
 }
 
 /// Sleep, adopting any assignment that arrives meanwhile.
@@ -1628,10 +1625,9 @@ async fn nap(
     duration: Duration,
     admin_rx: &mut mpsc::Receiver<SimCommand>,
     node: &mut SimNode,
-    events: &mpsc::Sender<LinkEvent>,
-    started: tokio::time::Instant,
+    events: &mpsc::Sender<Uplink>,
 ) -> std::ops::ControlFlow<()> {
-    nap_until(tokio::time::Instant::now() + duration, admin_rx, node, events, started).await
+    nap_until(tokio::time::Instant::now() + duration, admin_rx, node, events).await
 }
 
 /// Sleep until a deadline, adopting any assignment that arrives meanwhile and answering
@@ -1643,8 +1639,7 @@ async fn nap_until(
     deadline: tokio::time::Instant,
     admin_rx: &mut mpsc::Receiver<SimCommand>,
     node: &mut SimNode,
-    events: &mpsc::Sender<LinkEvent>,
-    started: tokio::time::Instant,
+    events: &mpsc::Sender<Uplink>,
 ) -> std::ops::ControlFlow<()> {
     use std::ops::ControlFlow::{Break, Continue};
     loop {
@@ -1673,7 +1668,7 @@ async fn nap_until(
                     let verified = status.state == UpdateState::Verified;
                     let body = status.encode();
                     if !(verified && node.mute_verified)
-                        && send_record(events, node.bus_slot, UpType::UpdateStatus, &body, started)
+                        && send_record(events, node.bus_slot, UpType::UpdateStatus, &body)
                             .await
                             .is_err()
                     {
@@ -1693,29 +1688,27 @@ async fn nap_until(
 /// Send `writer`'s batch if it holds anything, advancing `node.seq` only once it is
 /// delivered — the reason a dwell or scan that heard nothing sends no batch at all.
 async fn flush_batch(
-    events: &mpsc::Sender<LinkEvent>,
+    events: &mpsc::Sender<Uplink>,
     node: &mut SimNode,
     writer: &SightingBatchWriter,
-    started: tokio::time::Instant,
 ) -> Result<(), ()> {
     if writer.is_empty() {
         return Ok(());
     }
-    send_record(events, node.bus_slot, UpType::Sightings, writer.as_bytes(), started).await?;
+    send_record(events, node.bus_slot, UpType::Sightings, writer.as_bytes()).await?;
     node.seq = node.seq.wrapping_add(1);
     Ok(())
 }
 
+/// Put a record on the uplink. [`run_uplink`] stamps it.
 async fn send_record(
-    events: &mpsc::Sender<LinkEvent>,
+    events: &mpsc::Sender<Uplink>,
     slot: Slot,
     kind: UpType,
     body: &[u8],
-    started: tokio::time::Instant,
 ) -> Result<(), ()> {
     let body = FromNodeBody::from_slice(body).expect("a full batch fits the 1024-byte body");
-    let msg = BridgeToHost::FromNode { slot, rx_us: elapsed_us(started), kind: kind.as_u8(), body };
-    events.send(LinkEvent::Message(msg)).await.map_err(|_| ())
+    events.send(Uplink { slot, kind, body }).await.map_err(|_| ())
 }
 
 fn scaled(millis: u64, speed: f64) -> Duration {
@@ -1926,10 +1919,8 @@ mod tests {
     /// The capabilities in the heartbeat `node` sends now.
     async fn heartbeat_capabilities(node: &mut SimNode) -> Capabilities {
         let (tx, mut rx) = mpsc::channel(1);
-        beat(&tx, node, tokio::time::Instant::now()).await.expect("the channel is open");
-        let Some(LinkEvent::Message(BridgeToHost::FromNode { body, .. })) = rx.recv().await else {
-            panic!("a heartbeat record");
-        };
+        beat(&tx, node).await.expect("the channel is open");
+        let Some(Uplink { body, .. }) = rx.recv().await else { panic!("a heartbeat record") };
         Heartbeat::decode(&body).expect("a valid heartbeat").capabilities
     }
 

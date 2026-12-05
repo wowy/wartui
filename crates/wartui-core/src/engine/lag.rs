@@ -55,6 +55,18 @@ fn calculate_updated_lag(current_lag_us: u64, bridge_elapsed_us: u64, host_elaps
     }
 }
 
+/// The bridge's elapsed time between two stamps, or 0 when `rx_us` is the earlier.
+///
+/// Half the `u32` range is about 35 minutes, and no frame arrives that late: the P4 stops writing
+/// to a host it has not heard from in 15 s. So a difference that large is a stamp that went
+/// backward, not a clock that ran forward. A real wrap, from just under 2^32 to just past 0, is
+/// still a small forward difference.
+#[inline]
+fn bridge_elapsed_us(last_rx_us: u32, rx_us: u32) -> u64 {
+    let elapsed_us = rx_us.wrapping_sub(last_rx_us);
+    if elapsed_us > u32::MAX / 2 { 0 } else { u64::from(elapsed_us) }
+}
+
 impl FleetEngine {
     /// Track whether this host is reading the link in real time.
     ///
@@ -63,7 +75,8 @@ impl FleetEngine {
     /// its own clock, which ticks at the host's rate. Read live, the stamps keep pace with the
     /// host. Draining a queue, they run ahead. The gap accumulates into [`Self::backlog_lag_us`],
     /// and resets once the host waits longer for a frame than the bridge took to produce it, which
-    /// happens only with nothing queued.
+    /// happens only with nothing queued. A stamp earlier than the last counts as no time on the
+    /// bridge's clock.
     ///
     /// A connection starts caught up, and its first frame counts as live. Nothing older can reach
     /// it: the bridge queues nothing for an absent host and clears its queue when one connects, and
@@ -83,7 +96,7 @@ impl FleetEngine {
     pub(super) fn note_arrival(&mut self, slot: Slot, rx_us: u32, now: Now) {
         // A first frame has nothing to be timed against, and the connection started caught up.
         if let Some((last_rx_us, last_mono)) = self.last_arrival {
-            let bridge_elapsed_us = u64::from(rx_us.wrapping_sub(last_rx_us));
+            let bridge_elapsed_us = bridge_elapsed_us(last_rx_us, rx_us);
             let host_elapsed_us = now.mono.saturating_duration_since(last_mono).as_micros() as u64;
 
             self.backlog_lag_us =
@@ -138,7 +151,10 @@ impl FleetEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, LagTransition, behind_us, lag_transition};
+    use super::{
+        BEHIND_BLUETOOTH_US, BEHIND_USB_US, LagTransition, behind_us, bridge_elapsed_us,
+        lag_transition,
+    };
     use std::time::{Duration, Instant};
 
     use wartui_proto::bus::Slot;
@@ -178,6 +194,22 @@ mod tests {
         // One line per transition, never per frame.
         assert_eq!(lag_transition(true, LINE * 30, LINE), None);
         assert_eq!(lag_transition(false, 0, LINE), None);
+    }
+
+    #[test]
+    fn bridge_elapsed_us_reads_zero_when_stamp_precedes_last() {
+        assert_eq!(bridge_elapsed_us(1_000_000, 999_990), 0);
+    }
+
+    #[test]
+    fn bridge_elapsed_us_counts_forward_when_clock_wraps() {
+        assert_eq!(bridge_elapsed_us(u32::MAX - 4, 5), 10);
+    }
+
+    #[test]
+    fn bridge_elapsed_us_counts_difference_when_stamp_follows_last() {
+        assert_eq!(bridge_elapsed_us(1_000_000, 1_250_000), 250_000);
+        assert_eq!(bridge_elapsed_us(1_000_000, 1_000_000), 0);
     }
 
     #[test]

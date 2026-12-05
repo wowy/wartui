@@ -3709,6 +3709,44 @@ fn engine_reads_live_when_bridge_elapsed_slightly_exceeds_host_elapsed_after_con
     assert!(stored_live(&beat));
 }
 
+#[test]
+fn engine_stays_live_when_frame_stamp_precedes_the_one_before_it() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    caught_up(&mut engine, &clock);
+
+    // The simulator's misordered pair: two nodes whose records reach the host in the
+    // other order from their stamps. The second reads as no time on the bridge's clock,
+    // not as one that ran 71 minutes ahead.
+    engine.handle(stray(1_000_000), clock.at_ms(1_000));
+    engine.handle(stray(999_990), clock.at_ms(1_000));
+    let beat = engine.handle(
+        beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 1_000_100),
+        clock.at_ms(1_001),
+    );
+
+    assert!(stored_live(&beat));
+    let row = host_status(&engine.handle(Event::HostSample(HostSample::default()), clock.at(2)));
+    assert_eq!(row.lag_peak_us, 0, "nothing measured a lag");
+}
+
+#[test]
+fn engine_measures_lag_when_bridge_clock_wraps() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+    // The connection's first record, a second before the bridge's clock wraps.
+    engine.handle(stray(u32::MAX - 999_999), clock.at(0));
+
+    // Three seconds of bridge time across the wrap, read a millisecond later.
+    let beat = engine
+        .handle(beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 2_000_000), clock.at_ms(1));
+
+    assert!(!stored_live(&beat), "read behind the bridge");
+    let row = host_status(&engine.handle(Event::HostSample(HostSample::default()), clock.at(2)));
+    assert_eq!(row.lag_peak_us, 3_000_000 - 1_000, "three seconds ahead, less 1 ms waited");
+}
+
 // A spell behind the bridge does not outlive its connection: the next one starts
 // caught up.
 #[test]
