@@ -35,6 +35,5 @@ wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time"] }
 # The crate's own tests drive `WireSim`, so `cargo test --workspace` builds them with it.
 wartui-ffi = { path = ".", features = ["testing"] }
