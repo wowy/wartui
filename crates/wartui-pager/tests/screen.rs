@@ -10,6 +10,7 @@ use pagerctl::Color;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
 use wartui_app::view::View;
+use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
@@ -681,6 +682,29 @@ fn screen_keeps_captures_hint_when_notice_is_shown() {
         shown.contains("not uploaded") && shown.contains("up/down move  A pick  B home"),
         "{shown}"
     );
+}
+
+#[test]
+fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
+    let record = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+    let page = Page {
+        title: "Upload?".to_owned(),
+        lines: vec![
+            ("WDGWars  12 rows  1 kB".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&record)), Tone::Hint),
+        ],
+        stage: PageStage::Confirm,
+    };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let frame = screen::draw(&ui, None, &fonts());
+    let x_of = |needle: &str| {
+        frame.items.iter().find_map(|item| match item {
+            Item::Text { x, text, .. } if text.starts_with(needle) => Some(*x),
+            _ => None,
+        })
+    };
+    let (site, last) = (x_of("WDGWars").unwrap(), x_of("last: job 41").unwrap());
+    assert!(last > site, "{last} not right of {site}");
 }
 
 #[test]

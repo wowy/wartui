@@ -307,8 +307,9 @@ pub fn fit(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> String {
     dots
 }
 
-/// `text` broken at spaces into lines of at most `max_w` at `size`. A run of spaces inside a line
-/// is kept, and one at a break is dropped. A word wider than a line is cut with `...`.
+/// `text` broken at spaces into lines of at most `max_w` at `size`. Leading spaces indent the
+/// first line. A run of spaces inside a line is kept, and one at a break is dropped. A word wider
+/// than a line is cut with `...`.
 #[must_use]
 pub fn wrap(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> Vec<String> {
     let mut lines = Vec::new();
@@ -320,7 +321,8 @@ pub fn wrap(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> Vec<String> {
             continue;
         }
         let joined = if line.is_empty() {
-            word.to_owned()
+            let indent = if lines.is_empty() { gap } else { 0 };
+            format!("{}{word}", " ".repeat(indent))
         } else {
             format!("{line}{}{word}", " ".repeat(gap + 1))
         };
@@ -329,9 +331,11 @@ pub fn wrap(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> Vec<String> {
             line = joined;
             continue;
         }
-        if !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
+        if line.is_empty() {
+            line = fit(fonts, &joined, max_w, size);
+            continue;
         }
+        lines.push(std::mem::take(&mut line));
         line = fit(fonts, word, max_w, size);
     }
     if !line.is_empty() {
@@ -573,7 +577,10 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
             if y + small > bottom {
                 break 'lines;
             }
-            canvas.text(MARGIN + 4, y, WIDTH, &line, color, Fonts::SMALL);
+            // An indent moves the line right, so its item starts where its text does.
+            let body = line.trim_start_matches(' ');
+            let indent = canvas.fonts.width(&line[..line.len() - body.len()], Fonts::SMALL);
+            canvas.text(MARGIN + 4 + indent, y, WIDTH, body, color, Fonts::SMALL);
             y += small;
         }
         y += 3;
@@ -986,6 +993,14 @@ mod tests {
         let fonts = Fonts::load().unwrap();
         let room = fonts.width("heartbeat", Fonts::SMALL);
         assert_eq!(wrap(&fonts, "no heartbeat", room, Fonts::SMALL), ["no", "heartbeat"]);
+    }
+
+    #[test]
+    fn wrap_keeps_leading_spaces_when_first_line_is_indented() {
+        let fonts = Fonts::load().unwrap();
+        assert_eq!(wrap(&fonts, "  first upload", 480, Fonts::SMALL), ["  first upload"]);
+        let room = fonts.width("  last:", Fonts::SMALL);
+        assert_eq!(wrap(&fonts, "  last: job", room, Fonts::SMALL), ["  last:", "job"]);
     }
 
     #[test]

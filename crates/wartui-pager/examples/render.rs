@@ -18,6 +18,7 @@ use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
 use wartui_app::view::View;
+use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
@@ -88,14 +89,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stage,
     };
     let upload = |page| UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
-    let confirm_page = page(
-        "Upload?",
-        PageStage::Confirm,
-        &[
-            ("WDGWars  1,234 rows  56 kB  last: job 41 12-01 14:30", Tone::Text),
-            ("WiGLE  1,234 rows  48 kB  first upload", Tone::Text),
+    // As `upload.rs` builds it: each ready site, then its last upload.
+    let last = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+    let confirm_page = Page {
+        title: "Upload?".to_owned(),
+        lines: vec![
+            ("WDGWars  1,234 rows  56 kB".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&last)), Tone::Hint),
+            ("WiGLE  1,234 rows  48 kB".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wigle, None), Tone::Hint),
         ],
-    );
+        stage: PageStage::Confirm,
+    };
     let ended_page = page(
         "Upload finished",
         PageStage::Ended,
