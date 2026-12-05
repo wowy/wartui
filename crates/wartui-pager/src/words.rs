@@ -22,13 +22,19 @@
 
 use std::fmt::Write as _;
 
+use wartui_app::ops::NotReady;
+use wartui_app::settings::form::{Form, Lock, Row};
+use wartui_app::settings::{Applied, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
     ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
 };
+use wartui_bridge::TransportError;
 use wartui_core::nmea::Constellation;
 use wartui_proto::bus::{Board, Version};
+use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
+use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
@@ -412,6 +418,164 @@ pub fn note(note: &Note) -> String {
     ascii(&text)
 }
 
+/// The notice when the engine takes no command: its queue is full, or it has stopped.
+pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
+
+/// The notice when a power-cycle is asked for with the link down. The transport holds commands
+/// while it reconnects, so one sent now would cut the node whenever the bridge comes back.
+pub const NOT_CONNECTED: &str = "the bridge is not connected, so it cannot switch node power";
+
+/// The Connecting screen's line while no bridge has answered.
+pub const CONNECTING: &str = "looking for the bridge on USB...";
+
+/// The Connecting screen's line when no CH343 is attached. The transport's own text names a
+/// desktop flag and a README; the Pager operator has a cable to check. DATA is the enclosure's
+/// label on the CH343's USB-C port.
+pub const NO_BRIDGE: &str =
+    "no bridge on the USB-A port: check its cable goes to the board's DATA port";
+
+/// Why the wait for the bridge's `Ready` ended without it, for the Connecting screen.
+#[must_use]
+pub fn not_ready(why: &NotReady) -> String {
+    let text = match why {
+        // Compared against the transport's own text, so the two cannot drift.
+        NotReady::Down(reason) | NotReady::Retried(reason)
+            if *reason == TransportError::NoBridgeFound.to_string() =>
+        {
+            NO_BRIDGE.to_owned()
+        }
+        NotReady::Down(reason) | NotReady::Retried(reason) => reason.clone(),
+        NotReady::Closed => "the link closed".to_owned(),
+        NotReady::SilentAfterPairing => "the bridge did not answer".to_owned(),
+        NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
+        NotReady::Incompatible(core) => incompatible(core.version, BRIDGE_VERSION, core.standing),
+    };
+    ascii(&text)
+}
+
+/// A settings row's label.
+#[must_use]
+pub const fn row(row: Row) -> &'static str {
+    match row {
+        Row::Pool => "pool",
+        Row::Planner => "planner",
+        Row::SparseNodes => "sparse nodes",
+        Row::Fan => "fan",
+        Row::Bluetooth => "bluetooth",
+        Row::WardriveEsp => "wardrive esp",
+        Row::RememberBridge => "remember bridge",
+        Row::WaitForFix => "wait for gps",
+        Row::GpsRate => "update rate",
+        Row::SdLog => "sd log",
+        Row::SdSpeed => "sd speed",
+    }
+}
+
+/// A settings row's value, or `None` while the row is locked.
+#[must_use]
+pub fn row_value(form: &Form, row: Row) -> Option<String> {
+    let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
+    match row {
+        Row::Pool => form.pool().map(|pool| pool.to_string()),
+        Row::Planner => form.planner().map(|settings| settings.planner.to_string()),
+        Row::SparseNodes => form
+            .planner()
+            .filter(|settings| settings.planner == wartui_proto::plan::Planner::Weighted)
+            .map(|settings| settings.sparse_nodes.to_string()),
+        Row::Fan => form.fan().map(|duty| duty.to_string()),
+        Row::Bluetooth => form.bluetooth().map(on_off),
+        Row::WardriveEsp => form.wardrive_esp().map(on_off),
+        Row::RememberBridge => Some(on_off(form.remember_bridge())),
+        Row::WaitForFix => Some(on_off(form.wait_for_fix())),
+        Row::GpsRate => Some(format!("{} Hz", form.gps_rate())),
+        Row::SdLog => form.sd_log().map(on_off),
+        Row::SdSpeed => form.sd_speed().map(|speed| speed.to_string()),
+    }
+}
+
+/// A lock as a row shows it, in place of the value.
+#[must_use]
+pub const fn lock(lock: Lock) -> &'static str {
+    match lock {
+        Lock::NoBridge => "no bridge",
+        Lock::NoFan => "no fan",
+        Lock::ScanStopped => "scan stopped",
+        Lock::EvenDeal => "even deal",
+        Lock::NoSlot => "no slot",
+    }
+}
+
+/// The notice once `edit` is in force: what went to the bridge, and where the file was saved or
+/// why it was not.
+#[must_use]
+pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
+    let mut text = match edit.pool {
+        Some(pool) => format!("pool {pool} sent to the bridge"),
+        None => "settings applied".to_owned(),
+    };
+    // Writing into a `String` cannot fail.
+    if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
+        let _ = write!(text, "; planner {planner}, sparse nodes {sparse_nodes} sent to the bridge");
+    }
+    if let Some(duty) = edit.fan {
+        let _ = write!(text, "; fan {duty} sent to the bridge");
+    }
+    if let Some(on) = edit.bluetooth {
+        text.push_str(if on { "; bluetooth on" } else { "; bluetooth off" });
+    }
+    if let Some(on) = edit.wardrive_esp {
+        text.push_str(if on {
+            "; wardrive esp on sent to the bridge, open to any phone in range"
+        } else {
+            "; wardrive esp off sent to the bridge"
+        });
+    }
+    if let Some(on) = edit.sd_log {
+        text.push_str(if on {
+            "; sd log on sent to the bridge"
+        } else {
+            "; sd log off sent to the bridge"
+        });
+    }
+    if let Some(speed) = edit.sd_speed {
+        let _ = write!(text, "; sd speed {speed} sent to the bridge");
+    }
+    if let Some(rate) = edit.gps_rate {
+        let _ = write!(text, "; gps {rate} Hz");
+    }
+    match applied.remember {
+        Some(true) => text.push_str("; bridge remembered"),
+        Some(false) => text.push_str("; bridge forgotten - each start scans for it"),
+        None => {}
+    }
+    match &applied.saved {
+        Ok(place) => {
+            // The row lives only in the file, so it changes nothing unless the save lands.
+            if applied.wait_for_fix_moved {
+                text.push_str("; gps wait from the next launch");
+            }
+            let _ = write!(text, "; saved to {place}");
+        }
+        Err(error) => text.push_str(&unsaved(error)),
+    }
+    ascii(&text)
+}
+
+/// The notice suffix saying why nothing was saved.
+#[must_use]
+pub fn unsaved(error: &SaveError) -> String {
+    match error {
+        SaveError::Nowhere => "; nowhere to save it - use --config".to_owned(),
+        SaveError::Invalid(_) | SaveError::Store(_) => format!("; could not save: {error}"),
+    }
+}
+
+/// The Summary screen's line for a port still held after the stop.
+#[must_use]
+pub fn held_port(path: &str) -> String {
+    ascii(&format!("{path} has not closed; unplug and replug the bridge's USB cable"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +611,19 @@ mod tests {
     fn channel_list_collapses_runs_when_channels_are_adjacent_in_table() {
         assert_eq!(channel_list(&[1, 2, 3, 6, 36, 40, 44]), "1-3,6,36-44");
         assert_eq!(channel_list(&[]), "none");
+    }
+
+    #[test]
+    fn not_ready_names_data_port_when_no_bridge_is_attached() {
+        let line = not_ready(&NotReady::Down(TransportError::NoBridgeFound.to_string()));
+        assert_eq!(line, NO_BRIDGE);
+        assert!(!line.contains("--bridge"), "{line}");
+    }
+
+    #[test]
+    fn not_ready_passes_reason_through_when_bridge_is_otherwise_down() {
+        let reason = "the serial port closed".to_owned();
+        assert_eq!(not_ready(&NotReady::Retried(reason.clone())), reason);
     }
 
     #[test]

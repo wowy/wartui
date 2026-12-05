@@ -1,14 +1,30 @@
-//! What each button does on each screen.
+//! What each button does on each screen, and what reaches the capture through `steer`: each test
+//! that steers builds `Controls::new(tx, settings)` and reads what arrives on `rx`.
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{fleet_of, view};
 use pagerctl::Buttons;
+use tokio::sync::mpsc;
+use wartui_app::session::Controls;
+use wartui_app::settings::form::{Form, Row};
+use wartui_app::settings::{Config, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::View;
+use wartui_bridge::remember::BridgeMemory;
+use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
+use wartui_desktop::config::ConfigFile;
+use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
-use wartui_pager::ui::{Effect, Screen, UiState};
-use wartui_proto::bus::NodeBoard;
+use wartui_pager::steer::steer;
+use wartui_pager::ui::{Effect, MENU_SETTINGS, NOTICE_MS, ROWS, Screen, UiState};
+use wartui_pager::words;
+use wartui_proto::bus::{NodeBoard, Slot};
+use wartui_proto::fan::{FanDuty, FanStats};
+use wartui_proto::link::PowerOutcome;
+use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 
 /// Seven nodes, in slots A1 to A7: `N1` to `N7` on the carrier.
 fn seven() -> View {
@@ -29,7 +45,17 @@ fn press(ui: &mut UiState, buttons: &[Buttons], view: Option<&View>) -> Effect {
 fn ui_state_starts_capture_when_a_is_pressed_on_start() {
     let mut ui = UiState::new();
     assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture);
+    assert_eq!(ui.screen, Screen::Connecting);
+    ui.started();
     assert_eq!(ui.screen, Screen::Fleet { selected: 0 });
+}
+
+#[test]
+fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
+    let mut ui = UiState::at(Screen::Connecting);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
 }
 
 #[test]
@@ -55,15 +81,31 @@ fn ui_state_ignores_b_when_home_is_up() {
 }
 
 #[test]
-fn ui_state_returns_home_with_notice_when_capture_is_refused() {
+fn ui_state_shows_refusal_and_goes_home_when_b_is_pressed() {
     let mut ui = UiState::new();
     ui.on_button(Buttons::A, None);
     ui.refused("the file exists".to_owned());
+    assert_eq!(ui.screen, Screen::Refused { why: "the file exists".to_owned() });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
     assert_eq!(ui.screen, Screen::Home { cursor: 0 });
-    assert_eq!(ui.notice.as_deref(), Some("the file exists"));
-    // Starting again clears it.
+}
+
+#[test]
+fn ui_state_clears_home_notice_when_capture_starts_again() {
+    let mut ui = UiState::new();
+    ui.home(Some("the link closed".to_owned()));
+    assert_eq!(ui.notice(None), Some("the link closed"));
     ui.on_button(Buttons::A, None);
-    assert_eq!(ui.notice, None);
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_drops_notice_when_ten_seconds_pass_on_capture() {
+    let mut ui = UiState::at(Screen::Fleet { selected: 0 });
+    ui.say("power-cycling N3".to_owned(), Some(1_000));
+    assert_eq!(ui.notice(Some(1_000 + NOTICE_MS - 1)), Some("power-cycling N3"));
+    assert_eq!(ui.notice(Some(1_000 + NOTICE_MS)), None);
 }
 
 #[test]
@@ -77,6 +119,10 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Gps,
         Screen::Faults { scroll: 0 },
         Screen::Stopping,
+        Screen::Connecting,
+        Screen::ConfirmStop,
+        Screen::Summary(Summary::default()),
+        Screen::Refused { why: "no".to_owned() },
     ] {
         let mut ui = UiState::at(screen.clone());
         assert_eq!(ui.on_button(Buttons::POWER, Some(&view)), Effect::None, "{screen:?}");
@@ -196,11 +242,11 @@ fn ui_state_shows_sky_when_gps_is_picked_and_hides_it_when_b_is_pressed() {
 fn ui_state_opens_faults_when_picked_and_returns_to_menu_when_b_is_pressed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN], Some(&view));
+    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN], Some(&view));
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Faults { scroll: 0 });
     assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Menu { cursor: 1 });
+    assert_eq!(ui.screen, Screen::Menu { cursor: 2 });
 }
 
 #[test]
@@ -238,10 +284,273 @@ fn ui_state_scrolls_faults_back_one_shown_entry_when_list_shrank() {
 }
 
 #[test]
-fn ui_state_stops_capture_when_stop_is_picked() {
+fn ui_state_stops_capture_when_stop_is_picked_and_confirmed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN; 4], Some(&view));
-    assert_eq!(ui.screen, Screen::Menu { cursor: 2 });
+    press(&mut ui, &[Buttons::DOWN; 5], Some(&view));
+    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
+    assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::ConfirmStop);
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::StopCapture);
+    assert_eq!(ui.screen, Screen::Stopping);
+}
+
+#[test]
+fn ui_state_keeps_capture_when_stop_confirm_is_cancelled() {
+    let view = seven();
+    let mut ui = UiState::at(Screen::ConfirmStop);
+    assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
+}
+
+#[test]
+fn ui_state_goes_home_when_a_or_b_is_pressed_on_summary() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = UiState::at(Screen::Summary(Summary::default()));
+        assert_eq!(ui.on_button(button, None), Effect::Home);
+        assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    }
+}
+
+/// Controls whose engine is `rx`, saving through `settings`.
+fn controls(settings: Settings) -> (Controls, mpsc::Receiver<Command>) {
+    let (tx, rx) = mpsc::channel(16);
+    (Controls::new(tx, settings), rx)
+}
+
+/// Every command waiting on `rx`.
+fn sent(rx: &mut mpsc::Receiver<Command>) -> Vec<Command> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+/// Seven nodes on a carrier, the weighted planner and a fan, so no settings row is locked.
+fn unlocked() -> Snapshot {
+    let mut snapshot = fleet_of(7, NodeBoard::Carrier14);
+    snapshot.planner = Some(PlanSettings { planner: Planner::Weighted, ..PlanSettings::DEFAULT });
+    if let Some(status) = snapshot.bridge_status.as_mut() {
+        status.fan = Some(FanStats { duty: FanDuty::new(40).expect("a duty"), rpm: None });
+    }
+    snapshot
+}
+
+/// The settings `steer` opens over `snapshot`.
+fn settings_open(snapshot: &Snapshot, controls: &Controls) -> UiState {
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
+    let effect = ui.on_button(Buttons::A, Some(&view(snapshot)));
+    assert_eq!(effect, Effect::OpenSettings);
+    steer(&mut ui, effect, controls, snapshot);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 0, .. }), "{:?}", ui.screen);
+    ui
+}
+
+/// The command an edit sends for `row`, or `None` for a row the host keeps.
+fn command_for(row: Row, edit: &SettingsEdit) -> Option<Command> {
+    match row {
+        Row::Pool => edit.pool.map(|pool| Command::SetPool { pool }),
+        Row::Planner | Row::SparseNodes => edit.planner.map(Command::SetPlanner),
+        Row::Fan => edit.fan.map(|duty| Command::SetFanDuty { duty }),
+        Row::Bluetooth => edit.bluetooth.map(Command::SetBluetooth),
+        Row::WardriveEsp => edit.wardrive_esp.map(Command::SetWardriveEsp),
+        Row::SdLog => edit.sd_log.map(Command::SetSdLog),
+        Row::SdSpeed => edit.sd_speed.map(Command::SetSdSpeed),
+        Row::GpsRate => edit.gps_rate.map(Command::SetGpsRate),
+        Row::RememberBridge | Row::WaitForFix => None,
+    }
+}
+
+#[test]
+fn ui_state_sends_start_without_fix_when_a_is_pressed_while_awaiting_fix() {
+    let snapshot = Snapshot { awaiting_fix: true, ..fleet_of(7, NodeBoard::Carrier14) };
+    let (controls, mut rx) = controls(Settings::default());
+    let mut ui = UiState::at(Screen::Fleet { selected: 0 });
+    let effect = ui.on_button(Buttons::A, Some(&view(&snapshot)));
+    assert_eq!(effect, Effect::StartWithoutFix);
+    assert_eq!(ui.screen, Screen::Fleet { selected: 0 }, "the node stays closed");
+    steer(&mut ui, effect, &controls, &snapshot);
+    assert_eq!(sent(&mut rx), [Command::StartWithoutFix]);
+    // B still opens the menu.
+    assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
+    assert!(matches!(ui.screen, Screen::Menu { .. }));
+}
+
+#[test]
+fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    for (place, &row) in ROWS.iter().enumerate() {
+        let file =
+            ConfigFile::new(Some(&dir.path().join(format!("{place}.toml")))).expect("a file");
+        let store = Some(Arc::new(file) as Arc<dyn SettingsStore>);
+        let settings = Settings::new(store, Config::default(), BridgeMemory::default());
+        let (controls, mut rx) = controls(settings);
+        let mut ui = settings_open(&snapshot, &controls);
+        press(&mut ui, &vec![Buttons::DOWN; place], Some(&view(&snapshot)));
+        // The rate starts at its top, so it steps down.
+        let button = if row == Row::GpsRate { Buttons::LEFT } else { Buttons::RIGHT };
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw, "{row:?}");
+        let Screen::Settings { form, .. } = &ui.screen else { panic!("settings open") };
+        let edit = form.edit();
+        assert_eq!(ui.on_button(Buttons::A, Some(&view(&snapshot))), Effect::Apply);
+        steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+        assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS }, "{row:?}");
+        let commands = sent(&mut rx);
+        assert_eq!(commands, command_for(row, &edit).into_iter().collect::<Vec<_>>(), "{row:?}");
+        let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice").to_owned();
+        assert!(notice.contains("; saved to "), "{row:?}: {notice}");
+        match row {
+            Row::RememberBridge => {
+                let now = !BridgeMemory::default().is_enabled();
+                assert_eq!(edit.remember_bridge, now);
+                assert_eq!(controls.settings().memory().is_enabled(), now);
+                let said = if now { "bridge remembered" } else { "bridge forgotten" };
+                assert!(notice.contains(said), "{notice}");
+            }
+            Row::WaitForFix => {
+                assert!(!edit.wait_for_fix);
+                assert!(!controls.settings().saved().gps.waits_for_fix());
+                assert!(notice.contains("gps wait from the next launch"), "{notice}");
+            }
+            Row::WardriveEsp => assert!(notice.contains("open to any phone in range"), "{notice}"),
+            _ => assert!(!commands.is_empty(), "{row:?}"),
+        }
+    }
+}
+
+#[test]
+fn ui_state_steps_nothing_and_shows_lock_when_row_is_locked() {
+    // The even deal reads no sparse node count, and no fan has reported.
+    let snapshot = fleet_of(7, NodeBoard::Carrier14);
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    let shown = view(&snapshot);
+    for row in [Row::SparseNodes, Row::Fan] {
+        let place = ROWS.iter().position(|&r| r == row).expect("a row");
+        let mut ui = ui.clone();
+        if let Screen::Settings { cursor, .. } = &mut ui.screen {
+            *cursor = place;
+        }
+        let before = ui.screen.clone();
+        assert_eq!(ui.on_button(Buttons::RIGHT, Some(&shown)), Effect::None, "{row:?}");
+        assert_eq!(ui.on_button(Buttons::LEFT, Some(&shown)), Effect::None, "{row:?}");
+        assert_eq!(ui.screen, before);
+        let fonts = Fonts::load().expect("the atlas");
+        let drawn = screen::draw(&ui, Some(&shown), &fonts);
+        let lock = if row == Row::Fan { "no fan" } else { "even deal" };
+        assert!(
+            drawn
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Text { text, .. } if text.contains(lock))),
+            "{lock}"
+        );
+    }
+    // Applying with nothing moved sends nothing.
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
+}
+
+#[test]
+fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
+    let snapshot = unlocked();
+    let (controls, rx) = controls(Settings::default());
+    // An engine that has stopped takes no command.
+    drop(rx);
+    let mut ui = settings_open(&snapshot, &controls);
+    ui.on_button(Buttons::RIGHT, Some(&view(&snapshot)));
+    let edited = ui.screen.clone();
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(ui.screen, edited, "the edits stay for another A");
+    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(words::ENGINE_BUSY));
+}
+
+#[test]
+fn ui_state_cancels_settings_when_b_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    ui.on_button(Buttons::RIGHT, Some(&view(&snapshot)));
+    assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn ui_state_power_cycles_node_when_confirmed() {
+    let snapshot = fleet_of(7, NodeBoard::Carrier14);
+    let (controls, mut rx) = controls(Settings::default());
+    let mut ui = UiState::at(Screen::Node { index: 2 });
+    assert_eq!(ui.on_button(Buttons::A, Some(&view(&snapshot))), Effect::Redraw);
+    let slot = Slot::from_u8(2).expect("a slot");
+    assert_eq!(ui.screen, Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
+    let effect = ui.on_button(Buttons::A, Some(&view(&snapshot)));
+    assert_eq!(effect, Effect::PowerCycle { slot, label: "N3".to_owned() });
+    assert_eq!(ui.screen, Screen::Node { index: 2 });
+    steer(&mut ui, effect, &controls, &snapshot);
+    assert_eq!(sent(&mut rx), [Command::PowerCycle { slot }]);
+    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some("power-cycling N3"));
+}
+
+#[test]
+fn ui_state_sends_nothing_when_power_cycle_is_refused() {
+    let snapshot = fleet_of(7, NodeBoard::Carrier14);
+    let mut ui = UiState::at(Screen::Node { index: 2 });
+    ui.on_button(Buttons::A, Some(&view(&snapshot)));
+    assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Node { index: 2 });
+    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some("N3 not power-cycled"));
+}
+
+#[test]
+fn ui_state_sends_nothing_when_link_drops_before_power_cycle_is_confirmed() {
+    let snapshot = fleet_of(7, NodeBoard::Carrier14);
+    let (controls, mut rx) = controls(Settings::default());
+    let mut ui = UiState::at(Screen::Node { index: 2 });
+    ui.on_button(Buttons::A, Some(&view(&snapshot)));
+    let effect = ui.on_button(Buttons::A, Some(&view(&snapshot)));
+    let down = Snapshot { link_up: false, ..snapshot };
+    steer(&mut ui, effect, &controls, &down);
+    assert!(sent(&mut rx).is_empty());
+    assert_eq!(ui.notice(Some(down.now_ms)), Some(words::NOT_CONNECTED));
+}
+
+#[test]
+fn ui_state_says_why_and_asks_nothing_when_node_cannot_be_power_cycled() {
+    let cases = [
+        (Snapshot { link_up: false, ..fleet_of(7, NodeBoard::Carrier14) }, words::NOT_CONNECTED),
+        (fleet_of(7, NodeBoard::NoCarrier), NO_CARRIER),
+    ];
+    for (snapshot, why) in cases {
+        let mut ui = UiState::at(Screen::Node { index: 2 });
+        assert_eq!(ui.on_button(Buttons::A, Some(&view(&snapshot))), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Node { index: 2 });
+        assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(why));
+    }
+}
+
+#[test]
+fn ui_state_shows_power_answer_once_when_snapshot_carries_one() {
+    let answer = PowerAnswer {
+        id: 1,
+        slot: Slot::from_u8(2).expect("a slot"),
+        board: NodeBoard::Carrier14,
+        outcome: PowerOutcome::Done,
+    };
+    let snapshot = Snapshot { power_answer: Some(answer), ..fleet_of(7, NodeBoard::Carrier14) };
+    let mut ui = UiState::at(Screen::Fleet { selected: 0 });
+    ui.power_answer(&snapshot);
+    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some("N3 power-cycled"));
+    ui.notice = None;
+    ui.power_answer(&snapshot);
+    assert_eq!(ui.notice, None, "shown once");
+}
+
+#[test]
+fn ui_state_seeds_settings_from_view_when_opened() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let ui = settings_open(&snapshot, &controls);
+    let Screen::Settings { form, .. } = &ui.screen else { panic!("settings open") };
+    assert_eq!(**form, Form::open(&view(&snapshot), controls.settings()));
+    assert_eq!(form.planner().map(|p| p.sparse_nodes), Some(SparseNodes::AUTO));
 }

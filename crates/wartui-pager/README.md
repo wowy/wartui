@@ -4,31 +4,72 @@ wartui on Hak5's WiFi Pineapple Pager: the fleet drawn on the Pager's 480×222 s
 [`pagerctl`](https://crates.io/crates/pagerctl), and steered with its buttons. It runs the same
 capture as the terminal view, from `wartui_app::view::View`.
 
-It runs against the simulator only: it has no USB link, settings, power-cycling, upload or
-export yet.
+It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It has no upload
+or export yet.
 
 ## Running it
 
 ```sh
-wartui-pager --sim 14                       # 0 to 14 simulated nodes; required for now
-wartui-pager --sim 14 --config PATH         # wartui.toml, as `wartui --config` reads it
-wartui-pager --sim 14 --log-file PATH       # the only way to see transport logs on the device
+wartui-pager                                # the bridge over USB
+wartui-pager --sim 14                       # 0 to 14 simulated nodes instead
+wartui-pager --config PATH                  # wartui.toml, as `wartui --config` reads it
+wartui-pager --log-file PATH                # the only way to see transport logs on the device
 ```
 
-The capture goes in the working directory, named as `wartui run` names one. Over SSH, leave
-`PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary takes the screen itself.
+Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
+one. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary takes the screen itself.
+
+Start capture waits on Connecting until the bridge announces itself, showing each reason the
+link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
+No capture file exists until then. For a bridge on another firmware, Connecting shows the fix
+(update it with `flash-bridge` on a desktop) and keeps waiting, and B goes Home. A capture file
+that cannot be created shows Capture not started.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
 | Home | move | pick: Start capture or Exit | nothing |
+| Connecting | nothing | nothing | Home |
+| Capture not started | nothing | nothing | Home |
 | Fleet | move between nodes | open the node | capture menu |
-| Node | up and down: the previous or next node | nothing | fleet |
-| Capture menu | move | pick: GPS, Faults and notes, Stop capture | fleet |
+| Fleet, waiting for a GPS fix | nothing | start without a fix | capture menu |
+| Node | up and down: the previous or next node | power-cycle it, after a confirm | fleet |
+| Capture menu | move | pick: GPS, Settings, Faults and notes, Stop capture | fleet |
 | GPS | nothing | nothing | capture menu |
+| Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
+| Stop confirm | nothing | stop | capture menu |
+| Summary | nothing | Home | Home |
 
-POWER is the firmware's. A stop signal stops the capture as Stop capture does. The process
-exits non-zero when the capture does not stop cleanly.
+The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
+kept as the file has them. A row with nothing to change says why, in the terminal's words. Each
+press that does something says so on the bottom line for 10 s. The Summary gives the capture's
+file name, the rows written and dropped, and any port that has not closed.
+
+POWER is the firmware's. A stop signal stops the capture as Stop capture does, and exits. The
+process exits non-zero when a capture does not stop cleanly.
+
+## Hak5's `pineapd`
+
+`pineapd` reads a GPS on the USB-A port by default, and takes a share of the bridge's stream. A
+USB capture turns its GPS off (`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before
+the link opens, and sets the value it read back and restarts it again when the capture ends. The
+change is never committed, so a reboot restores it after a `SIGKILL`. If `pineapd`'s GPS is
+still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
+`uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
+turn it back on.
+
+## The LED and the motor
+
+| LED | When |
+|---|---|
+| green | the link is up and every node is fine |
+| yellow | a node needs attention, or there is no node |
+| red | a node is at fault |
+| red, slow blink | the link is down |
+
+The Pager vibrates once when the link drops. At each capture's end and at exit it sends
+`LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`
+command takes about 0.4 s of the second the firmware allows.
 
 ## Seeing the screens
 

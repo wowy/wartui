@@ -8,9 +8,16 @@ use std::time::{Duration, Instant};
 
 use pagerctl::{Buttons, Color, Config, FakeBackend, Pager};
 use tokio::sync::mpsc;
+use wartui_app::settings::Link;
+use wartui_app::view::{Severity, View};
+use wartui_core::engine::Snapshot;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
+use wartui_pager::lights::Lights;
 use wartui_pager::screen::{Frame, Item};
+use wartui_proto::bus::NodeBoard;
+
+mod common;
 
 /// How long a test waits on a thread.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -119,4 +126,53 @@ fn device_ends_input_thread_when_no_one_reads_presses() {
         let _ = done_tx.send(());
     });
     done.recv_timeout(WITHIN).expect("both threads joined");
+}
+
+/// `commands` that drive the LED or the motor, each joined by spaces.
+fn lights(commands: &[Vec<String>]) -> Vec<String> {
+    commands
+        .iter()
+        .filter(|command| matches!(command.first().map(String::as_str), Some("LED" | "VIBRATE")))
+        .map(|command| command.join(" "))
+        .collect()
+}
+
+#[test]
+fn device_drives_led_and_vibrates_once_when_link_goes_down_and_comes_back() {
+    let (fake, device, _write, _rx) = device(EXTERNAL);
+    // The first node is alive, so the fleet's worst is nothing to do.
+    let up = common::fleet_of(1, NodeBoard::Carrier14);
+    let down = Snapshot { link_up: false, ..up.clone() };
+    let mut state = Lights::new();
+    for snapshot in [&up, &up, &down, &down, &up] {
+        for request in state.on_view(&View::of(snapshot, Link::Usb)) {
+            device.send(request);
+        }
+    }
+    device.send(state.finish());
+    // Stopping joins the paint thread, which serves the queue in order first.
+    device.stop();
+    let mut shown = lights(&fake.commands());
+    // pagerctl writes the buzz as a tune, whose text is its own.
+    let vibrated = shown.iter().filter(|command| command.starts_with("VIBRATE")).count();
+    assert_eq!(vibrated, 1, "{shown:?}");
+    shown.retain(|command| !command.starts_with("VIBRATE"));
+    assert_eq!(shown, ["LED G SOLID", "LED R SLOW", "LED G SOLID", "LED FINISH"]);
+}
+
+#[test]
+fn device_shows_worst_severity_and_never_vibrates_when_first_view_is_down() {
+    let mut state = Lights::new();
+    let down = Snapshot { link_up: false, ..common::fleet_of(1, NodeBoard::Carrier14) };
+    let first = state.on_view(&View::of(&down, Link::Usb));
+    assert_eq!(first, [Request::Led { state: "R".to_owned(), pattern: Some("SLOW".to_owned()) }]);
+    // An empty fleet captures nothing: a warning.
+    let empty = common::fleet_of(0, NodeBoard::Carrier14);
+    let yellow = Request::Led { state: "Y".to_owned(), pattern: Some("SOLID".to_owned()) };
+    assert_eq!(state.on_view(&View::of(&empty, Link::Usb)), [yellow]);
+    // One node at fault is the fleet's worst.
+    let mut faulted = View::of(&common::fleet_of(3, NodeBoard::Carrier14), Link::Usb);
+    faulted.nodes[1].severity = Severity::Fault;
+    let red = Request::Led { state: "R".to_owned(), pattern: Some("SOLID".to_owned()) };
+    assert_eq!(state.on_view(&faulted), [red]);
 }

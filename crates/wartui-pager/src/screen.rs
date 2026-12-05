@@ -18,11 +18,13 @@
 //! it. A slot with no node is a dim outline.
 
 use pagerctl::Color;
+use wartui_app::settings::form::Form;
 use wartui_app::view::{NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View};
 use wartui_proto::bus::BUSES;
 
+use crate::capture::Summary;
 use crate::fonts::Fonts;
-use crate::ui::{GRID_COLUMNS, HOME, MENU, Screen, UiState, present};
+use crate::ui::{GRID_COLUMNS, HOME, MENU, ROWS, Screen, UiState, present};
 use crate::words;
 
 /// The screen's width at the landscape rotation.
@@ -111,13 +113,18 @@ pub enum Item {
     },
 }
 
-/// The screen `ui` has up, drawn from `view`. Home and Stopping need no view; another capture
-/// screen without one says the capture is starting.
+/// The screen `ui` has up, drawn from `view`. Home, Connecting, Refused, the confirms, Stopping
+/// and Summary need no view; another capture screen without one says the capture is starting.
 #[must_use]
 pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
+    let notice = ui.notice(view.map(|view| view.now_ms));
     match (&ui.screen, view) {
-        (Screen::Home { cursor }, _) => home(&mut canvas, *cursor, ui.notice.as_deref()),
+        (Screen::Home { cursor }, _) => home(&mut canvas, *cursor, notice),
+        (Screen::Connecting, _) => connecting(&mut canvas, notice),
+        (Screen::Refused { why }, _) => {
+            message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
+        }
         (Screen::Stopping, _) => {
             canvas.text(
                 MARGIN,
@@ -126,6 +133,26 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 "stopping the capture...",
                 palette::HINT,
                 Fonts::BODY,
+            );
+        }
+        (Screen::Summary(summary), _) => summary_screen(&mut canvas, summary),
+        (Screen::PowerCycle { label, .. }, _) => {
+            message(
+                &mut canvas,
+                &format!("power-cycle {label}?"),
+                "Its node goes off for a second, then boots again.",
+                palette::TEXT,
+                "A yes  B no",
+            );
+            above_hint(&mut canvas, notice, 3);
+        }
+        (Screen::ConfirmStop, _) => {
+            message(
+                &mut canvas,
+                "Stop the capture?",
+                "The last batch is written and the capture file closed.",
+                palette::TEXT,
+                "A stop  B cancel",
             );
         }
         (_, None) => {
@@ -139,14 +166,28 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             );
         }
         (Screen::Fleet { selected }, Some(view)) => {
-            fleet(&mut canvas, view, present(*selected, view))
+            fleet(&mut canvas, view, present(*selected, view), notice);
         }
-        (Screen::Node { index }, Some(view)) => node(&mut canvas, view, *index),
+        (Screen::Node { index }, Some(view)) => {
+            node(&mut canvas, view, *index);
+            bottom(&mut canvas, notice, 3);
+        }
         (Screen::Menu { cursor }, Some(_)) => {
-            menu(&mut canvas, "Capture", &MENU, *cursor, "B back to the fleet")
+            menu(&mut canvas, "Capture", &MENU, *cursor, "B back to the fleet");
+            bottom(&mut canvas, notice, 3);
         }
-        (Screen::Gps, Some(view)) => gps(&mut canvas, view),
-        (Screen::Faults { scroll }, Some(view)) => faults(&mut canvas, view, *scroll),
+        (Screen::Gps, Some(view)) => {
+            gps(&mut canvas, view);
+            bottom(&mut canvas, notice, 1);
+        }
+        (Screen::Settings { form, cursor }, Some(view)) => {
+            settings(&mut canvas, form, *cursor, view);
+            bottom(&mut canvas, notice, 1);
+        }
+        (Screen::Faults { scroll }, Some(view)) => {
+            faults(&mut canvas, view, *scroll);
+            bottom(&mut canvas, notice, 1);
+        }
     }
     Frame { items: canvas.items }
 }
@@ -299,19 +340,162 @@ fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hin
     canvas.hint(hint);
 }
 
-/// Home: the menu, and why the last capture did not start.
+/// Home: the menu, and why the last capture ended or did not start.
 fn home(canvas: &mut Canvas<'_>, cursor: usize, notice: Option<&str>) {
     menu(canvas, "wartui", &HOME, cursor, "up/down move  A pick");
     let Some(notice) = notice else { return };
     let small = canvas.fonts.line(Fonts::SMALL);
-    let lines = wrap(canvas.fonts, &words::ascii(notice), WIDTH - 2 * MARGIN, Fonts::SMALL);
     // Above the hint, at most three lines.
-    let shown = lines.len().min(3);
-    let mut y = HEIGHT - small - 1 - 4 - small * i32::try_from(shown).unwrap_or(3);
-    for line in lines.iter().take(shown) {
-        canvas.text(MARGIN, y, WIDTH, line, palette::FAULT, Fonts::SMALL);
+    lines_up(canvas, notice, HEIGHT - small - 1 - 4, 3, palette::FAULT);
+}
+
+/// `text` wrapped in small lines whose last ends at `bottom`, at most `most`, the last cut with
+/// `...` when more would follow.
+fn lines_up(canvas: &mut Canvas<'_>, text: &str, bottom: i32, most: usize, color: Color) {
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let room = WIDTH - 2 * MARGIN;
+    let mut lines = wrap(canvas.fonts, &words::ascii(text), room, Fonts::SMALL);
+    if lines.len() > most {
+        let rest = lines.split_off(most.saturating_sub(1)).join(" ");
+        lines.push(fit(canvas.fonts, &format!("{rest} ..."), room, Fonts::SMALL));
+    }
+    let shown = i32::try_from(lines.len()).unwrap_or(0);
+    let mut y = bottom - small * shown;
+    for line in &lines {
+        canvas.text(MARGIN, y, WIDTH, line, color, Fonts::SMALL);
         y += small;
     }
+}
+
+/// The notice while one is up, in up to `most` lines along the bottom of a capture screen, in
+/// place of what the screen drew there, its hint included.
+fn bottom(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
+    let Some(notice) = notice else { return };
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let top = HEIGHT - small * i32::try_from(most).unwrap_or(1) - 2;
+    canvas.items.retain(|item| match item {
+        Item::Text { y, h, .. } => y + h <= top,
+        _ => true,
+    });
+    lines_up(canvas, notice, HEIGHT - 1, most, palette::NOTICE);
+}
+
+/// The notice while one is up, in up to `most` lines just above the hint, in place of what the
+/// screen drew there. The hint stays, so a confirm's answers always show.
+fn above_hint(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
+    let Some(notice) = notice else { return };
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let hint = HEIGHT - small - 1;
+    let top = hint - 4 - small * i32::try_from(most).unwrap_or(1);
+    canvas.items.retain(|item| match item {
+        Item::Text { y, h, .. } => y + h <= top || *y >= hint,
+        _ => true,
+    });
+    lines_up(canvas, notice, hint - 4, most, palette::NOTICE);
+}
+
+/// A screen of one message: `title`, `body` wrapped below it in `color`, and `hint`.
+fn message(canvas: &mut Canvas<'_>, title: &str, body: &str, color: Color, hint: &str) {
+    let mut y = canvas.title(title) + 4;
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let bottom = HEIGHT - small - 3;
+    for line in wrap(canvas.fonts, &words::ascii(body), WIDTH - 2 * MARGIN - 4, Fonts::BODY) {
+        if y + canvas.fonts.line(Fonts::BODY) > bottom {
+            break;
+        }
+        canvas.text(MARGIN + 4, y, WIDTH, &line, color, Fonts::BODY);
+        y += canvas.fonts.line(Fonts::BODY);
+    }
+    canvas.hint(hint);
+}
+
+/// Connecting: what it looks for, and the transport's latest reason.
+fn connecting(canvas: &mut Canvas<'_>, notice: Option<&str>) {
+    let y = canvas.title("Connecting") + 4;
+    canvas.text(MARGIN + 4, y, WIDTH, words::CONNECTING, palette::TEXT, Fonts::BODY);
+    if let Some(notice) = notice {
+        let small = canvas.fonts.line(Fonts::SMALL);
+        lines_up(canvas, notice, HEIGHT - small - 1 - 4, 5, palette::WARNING);
+    }
+    canvas.hint("B cancel");
+}
+
+/// Summary: the file, what it holds, and anything left to do.
+fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
+    let mut y = canvas.title("Capture stopped") + 4;
+    let body = canvas.fonts.line(Fonts::BODY);
+    let dropped = if summary.dropped > 0 { palette::WARNING } else { palette::TEXT };
+    let rows = [
+        (summary.file.clone(), palette::TEXT),
+        (format!("written {}", words::thousands(summary.written)), palette::TEXT),
+        (format!("dropped {}", words::thousands(summary.dropped)), dropped),
+    ];
+    for (text, color) in &rows {
+        canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
+        y += body;
+    }
+    let mut after: Vec<(String, Color)> = Vec::new();
+    if summary.failed {
+        after.push((
+            "a session task panicked: the capture may not have closed out".to_owned(),
+            palette::FAULT,
+        ));
+    }
+    after.extend(summary.held.iter().map(|path| (words::held_port(path), palette::WARNING)));
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let bottom = HEIGHT - small - 3;
+    y += 4;
+    'lines: for (text, color) in &after {
+        for line in wrap(canvas.fonts, text, WIDTH - 2 * MARGIN - 4, Fonts::SMALL) {
+            if y + small > bottom {
+                break 'lines;
+            }
+            canvas.text(MARGIN + 4, y, WIDTH, &line, *color, Fonts::SMALL);
+            y += small;
+        }
+    }
+    canvas.hint("A or B home");
+}
+
+/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `live` is the view
+/// now, which the SD rows' locks read.
+fn settings(canvas: &mut Canvas<'_>, form: &Form, cursor: usize, live: &View) {
+    let top = canvas.title("Settings") + 2;
+    let place = format!("{} of {}", cursor + 1, ROWS.len());
+    let w = canvas.fonts.width(&place, Fonts::SMALL);
+    canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
+    let body = canvas.fonts.line(Fonts::BODY);
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let room = usize::try_from((HEIGHT - small - 3 - top) / body).unwrap_or(1).max(1);
+    let first = cursor.saturating_sub(room - 1);
+    let indent = canvas.fonts.width("> ", Fonts::BODY);
+    let x = MARGIN + 4;
+    let value_x = x + indent + canvas.fonts.width("remember bridge  ", Fonts::BODY);
+    let mut y = top;
+    for (i, &row) in ROWS.iter().enumerate().skip(first).take(room) {
+        if i == cursor {
+            canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
+        }
+        canvas.text(
+            x + indent,
+            y,
+            value_x - x - indent,
+            words::row(row),
+            palette::TEXT,
+            Fonts::BODY,
+        );
+        let (value, color) = match words::row_value(form, row) {
+            Some(value) if i == cursor => (format!("< {value} >"), palette::TEXT),
+            Some(value) => (format!("  {value}"), palette::TEXT),
+            None => {
+                let lock = form.lock(row, live).map_or("", words::lock);
+                (format!("  {lock}"), palette::HINT)
+            }
+        };
+        canvas.text(value_x, y, WIDTH - MARGIN - value_x, &value, color, Fonts::BODY);
+        y += body;
+    }
+    canvas.hint("up/down row  left/right change  A apply  B cancel");
 }
 
 /// The header's first line: the link, the run time, the receiver and a missing position.
@@ -363,8 +547,9 @@ const TILE_PAD: i32 = 2;
 /// How thick the selected tile's outline is.
 const SELECTED_OUTLINE: i32 = 2;
 
-/// The fleet: two header lines, a tile per slot, and the most urgent fault or else the first note.
-fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>) {
+/// The fleet: two header lines, a tile per slot, and the notice, or else the most urgent fault, or
+/// else the first note. While the scan waits for a fix, a box over the tiles says so.
+fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
     let small = canvas.fonts.line(Fonts::SMALL);
     canvas.row(1, &link_line(view), Fonts::SMALL);
     canvas.row(1 + small, &count_line(view), Fonts::SMALL);
@@ -389,9 +574,42 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>) {
         canvas.text(x.max(MARGIN), y, WIDTH - 2 * MARGIN, &text, palette::HINT, Fonts::BODY);
     }
 
+    if view.awaiting_fix {
+        fix_wait(canvas, view, grid_top);
+    }
+
     let footer = HEIGHT - small - 1;
     canvas.rule(footer - 2);
-    footer_line(canvas, view, footer);
+    match notice {
+        Some(notice) => {
+            canvas.text(MARGIN, footer, WIDTH - 2 * MARGIN, notice, palette::NOTICE, Fonts::SMALL);
+        }
+        None => footer_line(canvas, view, footer),
+    }
+}
+
+/// The box over the tiles while the scan waits for a GPS fix, its top at `top`.
+fn fix_wait(canvas: &mut Canvas<'_>, view: &View, top: i32) {
+    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
+    let (x, w) = (MARGIN + 24, WIDTH - 2 * MARGIN - 48);
+    let inner = w - 16;
+    let heading =
+        wrap(canvas.fonts, "waiting for a GPS fix before the scan starts", inner, Fonts::BODY);
+    let status = format!("gps: {}", words::receiver_status(view.receiver.as_ref()));
+    let lines = i32::try_from(heading.len()).unwrap_or(2);
+    let h = 8 + body * lines + 4 + small + 8 + small + 8;
+    let y = top + 12;
+    canvas.fill(x, y, w, h, Color::BLACK);
+    canvas.outline(x, y, w, h, 2, palette::WARNING);
+    let mut line_y = y + 8;
+    for line in &heading {
+        canvas.text(x + 8, line_y, inner, line, palette::WARNING, Fonts::BODY);
+        line_y += body;
+    }
+    line_y += 4;
+    canvas.text(x + 8, line_y, inner, &status, palette::TEXT, Fonts::SMALL);
+    line_y += small + 8;
+    canvas.text(x + 8, line_y, inner, "A start without a fix  B menu", palette::HINT, Fonts::SMALL);
 }
 
 /// One node's tile in the box `(x, y, w, h)`: its label, its status wrapped and its sightings.
@@ -498,7 +716,7 @@ fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
         canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
         y += body;
     }
-    canvas.hint("up/down node  B back to the fleet");
+    canvas.hint("up/down node  A power-cycle  B back to the fleet");
 }
 
 /// The receiver: its summary, its fix and position on the left, its sky on the right.

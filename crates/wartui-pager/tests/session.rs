@@ -1,0 +1,112 @@
+//! A capture started, steered and stopped as the Pager runs one, over the simulated fleet, on a
+//! paused clock.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use pagerctl::Buttons;
+use tokio::time::timeout;
+use wartui_app::session::Session;
+use wartui_app::settings::{Config, Link, Settings};
+use wartui_app::view::View;
+use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_core::engine::Snapshot;
+use wartui_core::store::open_readonly;
+use wartui_pager::capture;
+use wartui_pager::steer::steer;
+use wartui_pager::ui::{Effect, MENU_SETTINGS, Screen, UiState};
+use wartui_proto::plan::ChannelPool;
+
+/// The longest any wait below may take before the test fails rather than hangs.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Wait for a snapshot `seen` holds for, and return it.
+async fn seen(session: &Session, seen: impl FnMut(&Snapshot) -> bool) -> Arc<Snapshot> {
+    let mut snapshots = session.snapshots();
+    let mut seen = seen;
+    timeout(WAIT, snapshots.wait_for(|snapshot| seen(snapshot)))
+        .await
+        .expect("a snapshot in time")
+        .expect("the capture is running")
+        .clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_records_and_stops_capture_when_steered_from_buttons() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let loot = dir.path().join("loot");
+    let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+    let planned = capture::session_config(&loot, now.expect("a time"), &Config::default(), true)
+        .expect("the directory is created");
+    let path = planned.path.clone();
+    assert_eq!(path.parent(), Some(loot.as_path()));
+    let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
+        .start()
+        .expect("starting the simulator");
+    let session = capture::start(link, None, planned, Settings::default().simulated())
+        .map_err(|refused| refused.why)
+        .expect("started");
+
+    let snapshot = seen(&session, |s| s.nodes.len() == 3 && s.counters.observations > 0).await;
+    assert_eq!(snapshot.pool, Some(ChannelPool::All));
+
+    // Menu, Settings, the pool row one step on, then A.
+    let controls = session.controls();
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
+    let shown = View::of(&snapshot, Link::Usb);
+    let effect = ui.on_button(Buttons::A, Some(&shown));
+    steer(&mut ui, effect, &controls, &snapshot);
+    assert_eq!(ui.on_button(Buttons::RIGHT, Some(&shown)), Effect::Redraw);
+    let effect = ui.on_button(Buttons::A, Some(&shown));
+    steer(&mut ui, effect, &controls, &snapshot);
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
+    seen(&session, |s| s.pool == Some(ChannelPool::Eu)).await;
+
+    let summary =
+        timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
+    assert!(!summary.failed);
+    assert_eq!(summary.file, "wartui-2026-12-05-09-20-00.db");
+    assert!(summary.written > 0, "rows reached the store: {summary:?}");
+    assert!(summary.held.is_empty(), "the simulator holds no port");
+    let conn = open_readonly(&path).expect("reopening the capture");
+    let ended: Option<i64> =
+        conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
+    assert!(ended.is_some(), "a stopped capture closes its capture row out");
+}
+
+#[test]
+fn session_config_names_directory_when_it_cannot_be_created() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    // A file where the directory would go.
+    let blocked = dir.path().join("loot");
+    std::fs::write(&blocked, b"").expect("a file");
+    let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+    let refused = capture::session_config(
+        &blocked.join("wartui"),
+        now.expect("a time"),
+        &Config::default(),
+        true,
+    )
+    .expect_err("refused");
+    assert!(
+        refused.starts_with(&format!("creating {}", blocked.join("wartui").display())),
+        "{refused}"
+    );
+}
+
+#[test]
+fn session_config_records_link_and_waits_for_fix_when_over_usb() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+    let usb = capture::session_config(dir.path(), now.expect("a time"), &Config::default(), false)
+        .expect("planned");
+    assert!(usb.config.link.is_some());
+    assert!(!usb.config.test_data);
+    assert!(usb.config.wait_for_fix, "the bridge's receiver can fix");
+    let sim = capture::session_config(dir.path(), now.expect("a time"), &Config::default(), true)
+        .expect("planned");
+    assert!(sim.config.link.is_none());
+    assert!(sim.config.test_data);
+    assert!(!sim.config.wait_for_fix, "the simulated bridge has no receiver");
+}
