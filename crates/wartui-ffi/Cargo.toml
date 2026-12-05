@@ -25,7 +25,9 @@ thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
-uniffi = { workspace = true }
+# The binding's macros generate its FFI code only with `macro-scaffolding`. The workspace entry
+# leaves `uniffi`'s defaults off, so `wartui-bindgen` builds without it.
+uniffi = { workspace = true, features = ["macro-scaffolding"] }
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
