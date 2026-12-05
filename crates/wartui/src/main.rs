@@ -11,10 +11,11 @@
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
 //! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd` and `bluetooth` stop at one,
-//! `flash-bridge` once its link is open, `sniff` and `ota` watch for one themselves, and `run`'s
-//! view reads it as a key. Watching installs tokio's handler for the rest of the process, and
-//! `flash-bridge`'s download or build blocks its task, so it watches only once the link is open;
-//! until then a ctrl-c ends the process at once.
+//! `flash-bridge` once its link is open, and `sniff`, `ota` and `run`'s view watch for one
+//! themselves (`wartui_desktop::Terminate`), the view also reading a typed one as a key. Watching
+//! installs tokio's handler for the rest of the process, and `flash-bridge`'s download or build
+//! blocks its task, so it watches only once the link is open; until then a ctrl-c ends the
+//! process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
 //! A serial port thread the kernel holds in `write` or `close` never ends (`serial` § `connect`),
@@ -47,7 +48,6 @@ mod analyze;
 mod app_socket;
 mod bench;
 mod bluetooth;
-mod capture;
 mod config;
 mod export;
 mod fan;
@@ -640,81 +640,6 @@ pub fn last_reset_line(info: &BridgeInfo) -> String {
     match phase {
         Some(phase) => format!("last reset  {cause}; {phase}"),
         None => format!("last reset  {cause}"),
-    }
-}
-
-/// Listens for the process being asked to stop by a signal rather than a key.
-///
-/// `q` and ctrl-c already reach the orderly exit; `SIGTERM` and `SIGHUP` did not,
-/// and the difference is not cosmetic. Leaving by a route that skips the transport's
-/// `Shutdown` guard leaves whatever was queued for the bridge in the tty's output
-/// queue, and closing a tty waits for that queue to drain against a device that may
-/// not be reading. The wait is inside the driver, so the process survives `SIGKILL`
-/// still holding the port and the only way out is unplugging the board. A window
-/// closing, a `kill` or a logout are all ordinary ways to end a capture, and none
-/// should cost a replug. This is the rule `serial.rs` and `sniff.rs` point at.
-///
-/// Built **once**, before the loop that selects on it, which is why it is a value
-/// rather than an `async fn` called in the arm: asking tokio for a signal stream
-/// installs a process-wide handler that replaces the default disposition, and a
-/// stream subscribes only from the moment it is created. One delivered between a
-/// stream being dropped at the end of a select and the next being built is seen by
-/// nobody, with the default action already gone — so the capture carries on deaf and
-/// the operator is left with `kill -9`.
-///
-/// Never fires if the handlers cannot be installed. A future that fired
-/// spuriously here would quit a capture for no reason at all.
-#[cfg(unix)]
-pub struct Terminate {
-    // `Option` because a failure to install is not a failure to run: a process
-    // that cannot watch for `SIGTERM` still has a `q` key.
-    term: Option<tokio::signal::unix::Signal>,
-    hup: Option<tokio::signal::unix::Signal>,
-}
-
-#[cfg(unix)]
-impl Terminate {
-    pub fn new() -> Self {
-        use tokio::signal::unix::{SignalKind, signal};
-        Self { term: signal(SignalKind::terminate()).ok(), hup: signal(SignalKind::hangup()).ok() }
-    }
-
-    /// Resolves when one of them arrives. Cancel-safe, as `Signal::recv` is,
-    /// so losing the race in a `select!` drops nothing.
-    pub async fn recv(&mut self) {
-        match (&mut self.term, &mut self.hup) {
-            (Some(term), Some(hup)) => {
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = hup.recv() => {}
-                }
-            }
-            (Some(only), None) | (None, Some(only)) => {
-                only.recv().await;
-            }
-            (None, None) => std::future::pending().await,
-        }
-    }
-}
-
-/// No `SIGTERM` to catch, so this simply never fires.
-#[cfg(not(unix))]
-pub struct Terminate;
-
-#[cfg(not(unix))]
-impl Terminate {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn recv(&mut self) {
-        std::future::pending().await
-    }
-}
-
-impl Default for Terminate {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -21,10 +21,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{capture, config, tui};
+use crate::{config, tui};
 use anyhow::{Result, bail};
 use chrono::Local;
 use clap::Args as ClapArgs;
+use wartui_app::capture;
 use wartui_app::position::{Fixed, Sources};
 use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
@@ -170,7 +171,7 @@ pub async fn run(args: Args) -> Result<()> {
     // finds on its own, and one chosen by hand has to be given back.
     let named_db = args.db.is_some();
     let choice = gps_choice(args.no_gps, args.gps.as_deref(), args.gps_baud)?;
-    let db = args.db.unwrap_or_else(|| capture::dated_path(Local::now()));
+    let db = args.db.unwrap_or_else(|| capture::dated_path(Local::now().naive_local()));
     // So a run doomed to be refused never transmits; `Store::create` is the atomic guard.
     if db.exists() {
         return Err(StoreError::Exists(db).into());

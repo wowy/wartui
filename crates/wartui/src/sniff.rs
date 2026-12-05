@@ -73,16 +73,15 @@ pub async fn run(args: Args) -> Result<()> {
     // Said once, and only into the silence it describes: `sniff` keeps waiting
     // afterwards, and waiting silently is how a wedged dongle passes for a quiet fleet.
     let mut spoken = false;
-    // Built before the loop, not inside the arm below: see `crate::Terminate`.
-    let mut terminate = crate::Terminate::new();
+    // Built before the loop, not inside the arm below: see `wartui_desktop::Terminate`.
+    let mut terminate = wartui_desktop::Terminate::new();
     let notice = tokio::time::sleep(super::connect_wait(over));
     tokio::pin!(notice);
 
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
             // Same reasoning as the view's: leaving without releasing the port
-            // is what costs a replug. See `crate::Terminate`.
+            // is what costs a replug. See `wartui_desktop::Terminate`.
             () = terminate.recv() => break,
             () = &mut notice, if !spoken => {
                 spoken = true;
