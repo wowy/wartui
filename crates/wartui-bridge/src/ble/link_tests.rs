@@ -421,6 +421,64 @@ async fn ble_link_reconnects_to_settled_peer_without_scan_when_link_drops() {
     assert_eq!(count(&fake, |did| *did == Did::Connect(PEER_A.into())), 2);
 }
 
+/// A run on the OS `traits` describe, settled on bridge A, whose link then drops with A's
+/// connects never completing, as a bond only this host holds does on macOS. Read through the
+/// settled try's timeout.
+async fn settled_then_timed_out(traits: crate::pipe::RadioTraits) -> (FakeRadio, LinkHandle) {
+    let fake = radio_on(traits, [bridge_a()]);
+    let mut handle = start(named(&fake));
+    connected(&mut handle).await;
+
+    fake.set_connects(PEER_A, Connects::Never);
+    fake.drop_link(PEER_A);
+    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    // Nothing has been heard yet, so the first timeout gives power and range.
+    assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", false, traits.macos));
+    (fake, handle)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_scans_for_settled_bridge_when_settled_connect_times_out_on_macos() {
+    let (fake, mut handle) = settled_then_timed_out(MACOS).await;
+
+    assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", true, true));
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reconnects_without_scan_again_when_scanned_connect_completes_on_macos() {
+    let (fake, mut handle) = settled_then_timed_out(MACOS).await;
+
+    fake.set_connects(PEER_A, Connects::Completes);
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    let scans = count(&fake, |did| *did == Did::ScanStarted);
+    assert_eq!(scans, 2, "the try after the timeout scanned");
+
+    fake.drop_link(PEER_A);
+    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), scans);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_not_found_when_settled_bridge_stops_advertising_on_macos() {
+    let (fake, mut handle) = settled_then_timed_out(MACOS).await;
+
+    fake.set_advertises(PEER_A, None);
+    let not_found = TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 };
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!((reason, cause), (not_found.to_string(), DisconnectCause::NotAdvertising));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_settled_reconnect_when_settled_connect_times_out_on_linux() {
+    // BlueZ connects in this state, so a timeout there names no bond.
+    let (fake, mut handle) = settled_then_timed_out(LINUX).await;
+
+    assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", false, false));
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn ble_link_refuses_bridge_when_ready_names_another_address() {
     // It shares only the octets its id carries.

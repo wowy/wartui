@@ -20,7 +20,8 @@
 //!   on to the other CH343s. The scan still prefers the remembered bridge while it advertises, so
 //!   one that is off or out of range blocks no other bridge, and one that answers is taken back.
 //! - **A connection that announced a bridge settles the run on that bridge's address**, and no
-//!   other is looked for. Every later try reconnects to its peer, and the first `Ready` is
+//!   other is looked for. Every later try reconnects to its peer, except on macOS after a connect
+//!   timeout (§ "A bond only this host holds is a timeout on macOS"). The first `Ready` is
 //!   checked against the settled address, which already matched the spec ([`settled_spec`]).
 //!
 //! **A scan listens before it chooses.** The radio reports each bridge it hears or lists
@@ -113,9 +114,19 @@
 //! A bridge another central holds advertises no wartui set, so it reads as not advertising. A Mac
 //! that forgets a bridge still holding its bond cannot pair again until the window opens, which
 //! is why range goes first. The cause stays [`DisconnectCause::Other`], so a caller keeps
-//! retrying. A try that makes no scan, a settled one or one straight to the remembered address,
-//! keeps the power-and-range wording. On Linux BlueZ connects in this state and the bridge drops
-//! it, which `wartui`'s silence notice names, so Linux keeps the power-and-range wording too.
+//! retrying.
+//!
+//! A settled try makes no scan. So on macOS, once a settled try times out, every later try scans
+//! for the settled bridge and connects to the peer the scan heard, until a connect completes. A
+//! run whose bond the bridge dropped gets the stale bond's text from its second timeout on. The
+//! first keeps the power-and-range wording, since nothing has been heard yet. The scan cannot go
+//! inside the timed-out try, ahead of a settled reconnect: a rescan re-adds the peripheral, and
+//! `retrieve_peripherals` then builds no live handle (`wartui-desktop`'s `radio.rs` § "Each
+//! connect takes a fresh handle on macOS"). A completed connect makes the settled reconnect sound
+//! again, as it is after a run's first scan. A try straight to the remembered address, which
+//! macOS never makes, keeps the power-and-range wording. On Linux BlueZ connects in this state
+//! and the bridge drops it, which `wartui`'s silence notice names, so Linux keeps the
+//! power-and-range wording and the settled reconnect.
 //!
 //! **Waiting on the OS's pairing.** Off Linux the OS pairs on the first connection inside the
 //! bridge's pairing window, behind a dialog of its own (Connect, on macOS), and the subscription
@@ -813,6 +824,18 @@ struct Settled {
     peer: String,
 }
 
+/// Where a run's tries look, from what its earlier tries found.
+#[derive(Default)]
+struct Course {
+    /// The bridge this run settled on, once a connection announced it; never another after.
+    settled: Option<Settled>,
+    /// A connection straight to the remembered address failed, so every later try scans.
+    direct_failed: bool,
+    /// A settled try timed out on macOS, so every later try scans for the settled bridge until a
+    /// connect completes (§ "A bond only this host holds is a timeout on macOS").
+    scan_settled: bool,
+}
+
 /// A [`RadioError`] as the transport reports it.
 fn transport_error(error: RadioError) -> TransportError {
     match error.kind {
@@ -825,14 +848,10 @@ fn transport_error(error: RadioError) -> TransportError {
 async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
     let mut previous: Option<String> = None;
     let mut delay = transport.reconnect_delay;
-    // The bridge this run settled on, once a connection announced it; never another after.
-    let mut settled: Option<Settled> = None;
-    // A connection straight to the remembered address failed, so every later try scans.
-    let mut direct_failed = false;
+    let mut course = Course::default();
     loop {
         let unreported = previous.is_none();
-        let end =
-            attempt(&transport, &mut plumbing, (&mut settled, &mut direct_failed), unreported);
+        let end = attempt(&transport, &mut plumbing, &mut course, unreported);
         let (reason, cause) = match end.await {
             End::HandleDropped => return,
             End::Over { reason, cause, announced: true } => {
@@ -876,40 +895,59 @@ async fn wait_unless_closed(plumbing: &LinkPlumbing, delay: Duration) -> bool {
 
 /// One try: the peer, then the connection. A try that connects straight to the remembered
 /// address sets `direct_failed`, which only a connection that announces a bridge makes moot,
-/// since it settles the run.
+/// since it settles the run. A settled try reconnects to the settled peer without a scan, unless
+/// `scan_settled` sends it through a scan for the settled bridge.
 async fn attempt(
     transport: &BleTransport,
     plumbing: &mut LinkPlumbing,
-    (settled, direct_failed): (&mut Option<Settled>, &mut bool),
+    course: &mut Course,
     unreported: bool,
 ) -> End {
-    let found = match settled {
-        Some(Settled { mac, peer }) => Found {
+    let found = match &course.settled {
+        Some(Settled { mac, peer }) if !course.scan_settled => Found {
             peer: peer.clone(),
             octets: Some([mac[4], mac[5]]),
             direct: false,
             heard: false,
         },
+        Some(Settled { mac, .. }) => {
+            match unless_dropped(rescan(&*transport.radio, *mac), transport, plumbing).await {
+                Ok(found) => found,
+                Err(end) => return end,
+            }
+        }
         None => {
-            let found = tokio::select! {
-                found = find(transport, *direct_failed) => found,
-                () = plumbing.events.closed() => {
-                    transport.radio.stop_scan().await;
-                    return End::HandleDropped;
-                }
-            };
-            match found {
+            match unless_dropped(find(transport, course.direct_failed), transport, plumbing).await {
                 Ok(found) => {
-                    *direct_failed |= found.direct;
+                    course.direct_failed |= found.direct;
                     found
                 }
-                Err(Missed { error, cause }) => {
-                    return End::Over { reason: error.to_string(), cause, announced: false };
-                }
+                Err(end) => return end,
             }
         }
     };
-    connect(transport, plumbing, settled, unreported, found).await
+    connect(transport, plumbing, course, unreported, found).await
+}
+
+/// Wait for `search` unless the handle goes first, which stops the scan it may have started. A
+/// search that gave no bridge ends the try.
+async fn unless_dropped(
+    search: impl Future<Output = Result<Found, Missed>>,
+    transport: &BleTransport,
+    plumbing: &LinkPlumbing,
+) -> Result<Found, End> {
+    let found = tokio::select! {
+        found = search => found,
+        () = plumbing.events.closed() => {
+            transport.radio.stop_scan().await;
+            return Err(End::HandleDropped);
+        }
+    };
+    found.map_err(|Missed { error, cause }| End::Over {
+        reason: error.to_string(),
+        cause,
+        announced: false,
+    })
 }
 
 /// The peer a try connects to ([`find`]).
@@ -941,6 +979,14 @@ async fn find(transport: &BleTransport, direct_failed: bool) -> Result<Found, Mi
         return Ok(Found { peer, octets, direct: true, heard: false });
     }
     let Sighting { peer, octets, live, .. } = scan(radio, spec, preferred.as_ref()).await?;
+    Ok(Found { peer, octets: Some(octets), direct: false, heard: live })
+}
+
+/// The peer of the bridge at `mac`, the one the run settled on, by a scan for it alone. The
+/// address gives both octets, so the scan ends as soon as it hears the bridge advertising.
+async fn rescan(radio: &dyn Radio, mac: Mac) -> Result<Found, Missed> {
+    let spec = BridgeSpec::Mac(mac);
+    let Sighting { peer, octets, live, .. } = scan(radio, Some(&spec), Some(&spec)).await?;
     Ok(Found { peer, octets: Some(octets), direct: false, heard: live })
 }
 
@@ -1143,11 +1189,12 @@ fn label_of(octets: Option<[u8; 2]>, transport: &BleTransport) -> String {
     }
 }
 
-/// Connect, subscribe to Up and serve the connection until it ends.
+/// Connect, subscribe to Up and serve the connection until it ends. A settled connect that times
+/// out on macOS sets the course's `scan_settled`, and a connect that completes clears it.
 async fn connect(
     transport: &BleTransport,
     plumbing: &mut LinkPlumbing,
-    settled: &mut Option<Settled>,
+    course: &mut Course,
     unreported: bool,
     found: Found,
 ) -> End {
@@ -1171,7 +1218,11 @@ async fn connect(
         }
     };
     let Connected { mut connection, made } = match connecting {
-        Ok(Ok(connected)) => connected,
+        Ok(Ok(connected)) => {
+            // As after a run's first scan, the settled reconnect is sound again.
+            course.scan_settled = false;
+            connected
+        }
         Ok(Err(e)) => {
             let Failure { reason, cause } =
                 Failure::radio(format!("could not connect to {label}: {e}"), e.kind);
@@ -1181,6 +1232,7 @@ async fn connect(
             // The connect is still pending in the OS, and could complete after this process has
             // gone.
             let _ = tokio::time::timeout(CANCEL_WITHIN, radio.abandon(&peer)).await;
+            course.scan_settled |= course.settled.is_some() && traits.macos;
             return End::failed(connect_timeout_text(&label, heard, traits.macos));
         }
     };
@@ -1188,7 +1240,7 @@ async fn connect(
     let connected_at = made.then(tokio::time::Instant::now);
     let context = (peer.as_str(), label.as_str(), unreported);
     let (end, subscribed) =
-        serve(&mut *connection, transport, plumbing, settled, context, traits).await;
+        serve(&mut *connection, transport, plumbing, &mut course.settled, context, traits).await;
     let end = match end {
         // The C6 drops an unbonded central about 10 s after it connects, and the timing is all
         // that says so.
