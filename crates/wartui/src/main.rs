@@ -28,6 +28,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 use wartui_bridge::ble::{BleTransport, SCAN_FOR, pairing_notice_allowance};
 use wartui_bridge::ports::{PortCandidate, is_ch343};
 use wartui_bridge::remember::BridgeMemory;
@@ -317,16 +319,43 @@ fn logging(
         .open(path)
         .with_context(|| format!("opening the log file {}", path.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(file);
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let rust_log = std::env::var("RUST_LOG").ok();
+    // `init` also bridges `log` into `tracing`, which is how ureq-proto's lines arrive.
+    tracing_subscriber::registry().with(log_layer(rust_log.as_deref(), writer)).init();
+    tracing::info!(version = env!("WARTUI_VERSION"), "wartui starting");
+    Ok(Some(guard))
+}
+
+/// The target ureq-proto logs under, capped at `debug` in the log file whatever `RUST_LOG` says.
+///
+/// At `trace` it logs every byte of each request head it writes, and a head carries the API keys:
+/// WDGWars' `X-API-Key`, and WiGLE's name and token in its `Authorization`. Its `debug` lines
+/// carry no header value.
+const UREQ_PROTO: &str = "ureq_proto";
+
+/// The log file's layer: `RUST_LOG`'s filter, or [`DEFAULT_LOG_FILTER`] when it is unset or does
+/// not parse, then the [`UREQ_PROTO`] cap.
+///
+/// The cap is a second filter joined with `and`, not a directive added to `RUST_LOG`'s: a more
+/// specific directive, such as `ureq_proto::util=trace`, would outrank it.
+fn log_layer<S, W>(rust_log: Option<&str>, writer: W) -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
+    W: for<'writer> tracing_subscriber::fmt::MakeWriter<'writer> + Send + Sync + 'static,
+{
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::filter::{EnvFilter, FilterExt as _, LevelFilter, Targets};
+
+    let filter = rust_log
+        .and_then(|text| EnvFilter::try_new(text).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT_LOG_FILTER));
+    let cap =
+        Targets::new().with_default(LevelFilter::TRACE).with_target(UREQ_PROTO, LevelFilter::DEBUG);
+    tracing_subscriber::fmt::layer()
         // A log file is read with `tail`, and escape codes in one are noise.
         .with_ansi(false)
         .with_writer(writer)
-        .init();
-    tracing::info!(version = env!("WARTUI_VERSION"), "wartui starting");
-    Ok(Some(guard))
+        .with_filter(filter.and(cap))
 }
 
 /// List the Espressif boards and CH343s attached, each named by the address it transmits
@@ -907,8 +936,8 @@ mod tests {
 
     use super::{
         BridgeInfo, BridgeSpec, Command, DEFAULT_LOG_FILTER, Link, Listing, bluetooth_silence_text,
-        connect_wait, describe, last_reset_line, link_for, no_boards_notice, parse, silence_notice,
-        spec,
+        connect_wait, describe, last_reset_line, link_for, log_layer, no_boards_notice, parse,
+        silence_notice, spec,
     };
     use wartui_proto::link::LoopPhase;
     use wartui_proto::reset::ResetCause;
@@ -921,6 +950,62 @@ mod tests {
     #[test]
     fn logging_parses_default_filter_when_rust_log_unset() {
         assert!(tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_FILTER).is_ok());
+    }
+
+    /// A log file held in memory.
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    /// What the log file holds when `RUST_LOG` is `rust_log` and ureq-proto and wartui each log.
+    fn logged_under(rust_log: &str) -> String {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let file = Captured::default();
+        let subscriber =
+            tracing_subscriber::registry().with(log_layer(Some(rust_log), file.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "ureq_proto::util", "request head row");
+            tracing::debug!(target: "ureq_proto::util", "request sent");
+            tracing::trace!(target: "wartui", "wartui trace");
+        });
+        String::from_utf8(file.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn logging_drops_ureq_proto_trace_when_rust_log_is_trace() {
+        // ureq-proto's `trace` rows are each request head's bytes, API keys included.
+        let logged = logged_under("trace");
+        assert!(!logged.contains("request head row"), "{logged}");
+        assert!(logged.contains("request sent"), "{logged}");
+        assert!(logged.contains("wartui trace"), "{logged}");
+    }
+
+    #[test]
+    fn logging_drops_ureq_proto_trace_when_rust_log_names_its_module() {
+        // A directive this specific outranks any added to `RUST_LOG`'s filter.
+        let logged = logged_under("trace,ureq_proto::util=trace");
+        assert!(!logged.contains("request head row"), "{logged}");
+        assert!(logged.contains("request sent"), "{logged}");
+        assert!(logged.contains("wartui trace"), "{logged}");
     }
 
     #[test]

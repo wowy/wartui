@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ApiKeys, SettingsStore};
+use super::{ApiKeys, SettingsStore, TomlError, read_api_keys};
 
 /// The settings' table the keys live in.
 const TABLE: &str = "api-keys";
@@ -55,8 +55,9 @@ impl Split {
     /// The keys the secret store holds, or `None` when it holds none.
     fn secret_keys(&self) -> io::Result<Option<ApiKeys>> {
         let Some(text) = self.secrets.load()? else { return Ok(None) };
-        let secret: Secret = toml::from_str(&text)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let secret: Secret = toml::from_str(&text).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, TomlError::new(&error, &text))
+        })?;
         Ok(Some(secret.api_keys))
     }
 }
@@ -65,7 +66,7 @@ impl Split {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Secret {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_api_keys")]
     api_keys: ApiKeys,
 }
 
@@ -81,7 +82,7 @@ impl SettingsStore for Split {
         };
         // Text that does not parse, or keys that do not, are `load`'s to refuse.
         let Ok(mut table) = text.parse::<toml::Table>() else { return Ok(Some(text)) };
-        let own = match table.remove(TABLE).map(ApiKeys::deserialize).transpose() {
+        let own = match table.remove(TABLE).map(read_api_keys).transpose() {
             Ok(own) => own.unwrap_or_default(),
             Err(_) => return Ok(Some(text)),
         };
@@ -97,11 +98,12 @@ impl SettingsStore for Split {
     }
 
     fn save(&self, text: &str, _secret: bool) -> io::Result<()> {
-        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        let invalid =
+            |error| io::Error::new(io::ErrorKind::InvalidData, TomlError::new(&error, text));
         let mut table = text.parse::<toml::Table>().map_err(invalid)?;
         let api_keys = table
             .remove(TABLE)
-            .map(ApiKeys::deserialize)
+            .map(read_api_keys)
             .transpose()
             .map_err(invalid)?
             .unwrap_or_default();

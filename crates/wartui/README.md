@@ -2075,6 +2075,8 @@ logs it at `warn` as `node panicked last boot: …`, with its slot, and keeps it
 `RUST_LOG=debug` adds GPS probe attempts, each retry, undecodable frames, and dropped bulk
 commands.
 
+The log never carries the API keys, at any level, so it is safe to attach to a bug report.
+
 ### Telling the boards apart
 
 USB-plugged nodes share a vendor and product ID and sit on adjacent device nodes, so a path says

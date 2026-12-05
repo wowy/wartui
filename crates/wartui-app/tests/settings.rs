@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 use wartui_app::session::Controls;
+use wartui_app::settings::form::Form;
 use wartui_app::settings::{
     ApiKeys, Bridge, Config, Gps, Link, SaveError, SecretStore, Settings, SettingsEdit,
-    SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+    SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
 };
+use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, Snapshot};
 use wartui_proto::fan::FanDuty;
@@ -371,6 +373,75 @@ fn settings_parse_returns_empty_api_key_when_table_absent() {
 #[test]
 fn settings_parse_rejects_unknown_key_when_under_api_keys_table() {
     assert!(parse("[api-keys]\nbeacondb = \"abc\"\n").is_err());
+}
+
+/// `error` and every source under it, joined by `: `.
+fn chain_of(error: &dyn Error) -> String {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        chain.push_str(&format!(": {next}"));
+        source = next.source();
+    }
+    chain
+}
+
+#[test]
+fn api_keys_debug_prints_no_key_when_keys_set() {
+    // A `?` field on any type holding the keys would put them in a log.
+    let keys = full().api_keys;
+    let secrets = [&keys.wdgwars, &keys.wigle_name, &keys.wigle_token];
+    let settings = kept(&Fake::empty(), full(), &BridgeMemory::default());
+    let form = Form::open(&View::of(&snapshot(None), Link::Usb), &settings);
+    let edit = SettingsEdit { api_keys: keys.clone(), ..SettingsEdit::default() };
+    let printed = [
+        format!("{keys:?}"),
+        format!("{:?}", full()),
+        format!("{edit:?}"),
+        format!("{form:?}"),
+        format!("{settings:?}"),
+    ];
+    for text in printed {
+        assert!(text.contains("wdgwars: set"), "{text}");
+        for secret in secrets {
+            assert!(!text.contains(secret.as_str()), "{text}");
+        }
+    }
+}
+
+/// What [`parse`] says of `text`, which it refuses, with every source under it.
+fn parse_error(text: &str) -> String {
+    chain_of(&parse(text).unwrap_err())
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_unquoted() {
+    let chain = parse_error("[api-keys]\nwdgwars = abc123\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_name_misspelled() {
+    let chain = parse_error("[api-keys]\nwigle = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_is_a_number() {
+    // serde's own refusal of a number quotes it, and a key can be all digits.
+    let chain = parse_error("[api-keys]\nwdgwars = 123456\n");
+    assert!(!chain.contains("123456"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_keys_not_a_table() {
+    // serde's own refusal of a string as the table quotes it.
+    let chain = parse_error("api-keys = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
 }
 
 #[test]
@@ -946,6 +1017,45 @@ fn settings_split_fails_load_when_secret_text_is_malformed() {
         let error = store.load().unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text:?}");
     }
+}
+
+/// What a split store refuses to load when its secret store holds `text`, with every source
+/// under it.
+fn secret_load_error(text: &str) -> String {
+    let error = load(&split(&Fake::empty(), &Secrets::holding(text))).unwrap_err();
+    assert!(matches!(error, SettingsError::Read { .. }), "{error:?}");
+    chain_of(&error)
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_key_unquoted() {
+    let chain = secret_load_error("[api-keys]\nwdgwars = abc123\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_key_name_misspelled() {
+    let chain = secret_load_error("[api-keys]\nwigle = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_api_keys_not_a_table() {
+    let chain = secret_load_error("api-keys = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_settings_api_keys_not_a_table() {
+    // The merge gives text whose keys do not read back, so `load` refuses it with the place.
+    let settings = Fake::holding("api-keys = \"abc123\"\n");
+    let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
+    let chain = load_error_of(&store);
+    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
+    assert!(!chain.contains("abc123"), "{chain}");
 }
 
 #[test]
