@@ -409,3 +409,18 @@ pub fn with_sky(in_view: u16) -> Snapshot {
     });
     snapshot
 }
+
+/// A capture holding `records`, named for the evening `stamp` (`2026-05-01-18-00-00`) and placed
+/// in `loot`, the way the Pager's capture writes it.
+pub fn dated_capture(
+    loot: &std::path::Path,
+    stamp: &str,
+    records: Vec<wartui_core::record::Record>,
+    simulated: bool,
+) -> std::path::PathBuf {
+    let scratch = tempfile::tempdir().expect("scratch dir");
+    let built = wartui_app::upload::testing::capture_simulated(scratch.path(), records, simulated);
+    let path = loot.join(format!("wartui-{stamp}.db"));
+    std::fs::rename(&built, &path).expect("moving the capture into the loot");
+    path
+}

@@ -1,0 +1,74 @@
+//! The loot directory's capture rows and the WiGLE CSV export beside a capture.
+
+mod common;
+
+use wartui_app::export::ExportError;
+use wartui_app::upload::testing::{EPOCH_MS, sighting};
+use wartui_core::store::{Connection, UploadRecord, UploadSite, open_readwrite, record_upload};
+use wartui_pager::captures::{Uploads, export, rows};
+
+use common::dated_capture;
+
+fn two_sightings() -> Vec<wartui_core::record::Record> {
+    vec![
+        sighting([2, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
+        sighting([2, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.0)),
+    ]
+}
+
+#[test]
+fn captures_lists_newest_first_with_size_when_dir_holds_two() {
+    let tmp = tempfile::tempdir().unwrap();
+    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_sightings(), false);
+    let listed = rows(tmp.path()).unwrap();
+    assert_eq!(listed.iter().map(|row| &row.path).collect::<Vec<_>>(), [&newer, &older]);
+    for row in &listed {
+        assert!(row.bytes > 0);
+        assert_eq!(row.uploads, Uploads::Read { wdgwars: None, wigle: None });
+    }
+}
+
+#[test]
+fn captures_lists_nothing_when_dir_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(rows(&tmp.path().join("absent")).unwrap(), vec![]);
+}
+
+#[test]
+fn captures_shows_last_upload_when_site_recorded_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    record_upload(&open_readwrite(&db).unwrap(), UploadSite::Wigle, 2, EPOCH_MS, "tx-1", 2)
+        .unwrap();
+    let listed = rows(tmp.path()).unwrap();
+    let record = UploadRecord { job: "tx-1".into(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+    assert_eq!(listed[0].uploads, Uploads::Read { wdgwars: None, wigle: Some(record) });
+}
+
+#[test]
+fn captures_marks_row_unreadable_when_schema_differs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    Connection::open(&db).unwrap().pragma_update(None, "user_version", 9999).unwrap();
+    let listed = rows(tmp.path()).unwrap();
+    assert_eq!(listed[0].uploads, Uploads::Unreadable);
+}
+
+#[test]
+fn export_writes_csv_beside_capture_when_picked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    let done = export(&db, &[]).unwrap();
+    assert_eq!(done.csv, tmp.path().join("wartui-2026-05-01-18-00-00.csv"));
+    assert!(done.csv.is_file());
+    assert_eq!(done.summary.rows, 2);
+}
+
+#[test]
+fn export_reads_already_exported_when_csv_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    export(&db, &[]).unwrap();
+    assert!(matches!(export(&db, &[]), Err(ExportError::Exists)));
+}
