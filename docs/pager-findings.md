@@ -266,3 +266,66 @@ certificates against, is right.
 - **An upload from the Pager.** Neither site was contacted.
 - **Whether a real bridge ever stamps a frame before the one ahead of it.** Only the simulator
   did here, and a step back reads as an hour behind.
+
+## `wartui-pager` over USB — bench on 9D:6C, 2026-12-05
+
+The same Pager ran `wartui-pager`, the Pager app of #464, from a payload. The bridge was 9D:6C,
+on firmware 3.0.0 with its carrier-14, and nodes N1 to N14 ran 0.7.3. The app was built at
+`a6652e4c`, then at `b1af9e8f` for the last stop, with the command in
+[the manual's § "Building for 32-bit MIPS"](../crates/wartui/README.md#building-for-32-bit-mips).
+The payload was a bench wrapper of #466's design: the binary in the background, its stop
+forwarded, and the screen taken with `UI_TAKEOVER`.
+
+| Check | Result |
+| --- | --- |
+| Connecting, then the capture at the bridge's `Ready` | Yes. 14 nodes joined within 1 s. No file existed before the `Ready` |
+| The wait for a GPS fix | The fix held 3 s in, so the scan started on its own. Start without a fix was not pressed |
+| Settings from the buttons | The fan went 30%, 40%, 80%, 30% in the bridge's reports, and `wartui.toml` was saved |
+| Power-cycle from the buttons | N1 answered `Done`, and heartbeated again 2 s later after a power-on reset |
+| Stop from the buttons | 1,383 rows written, 0 dropped, no port held |
+| `pineapd` given back | `pineapgps` read `1` after every stop, and `pineapd` ran |
+| The firmware's B stop | Never offered while the app held the screen, for a short or a 10 s press |
+| A stop by signal | Exited 0.19 s after the signal, with the capture closed out |
+
+**The first try found no bridge.** The kernel saw no device on the USB-A port, `1-1.1`, at all.
+Kapton tape covered the cable's plug. Once it was off, the bridge enumerated and the waiting app
+connected.
+
+**The firmware's B stop does not reach an app that reads the buttons.** Neither a press nor a
+hold of over 10 s brought up the firmware's prompt. The app's Stop capture, then Exit, is the
+only orderly way out of the payload. A stop by signal was measured instead, from SSH, the way
+the firmware stops a payload: `SIGINT` to the payload's process group, then `SIGKILL` 1 s later.
+Busybox's `kill` takes no `--` before a negative process group.
+
+**At `a6652e4c` the stop did not fit in the second.** The capture committed about 0.14 s after
+the `SIGINT`, and `pineapd` was given back at 0.16 s. The binary exited only at 0.98 s, so the
+`SIGKILL` killed the payload's shell before its exit trap's `UI_RELEASE`. The screen stayed on
+"stopping the capture...". Once released by hand, the firmware reported that the payload
+"experienced an error during execution and has exited". The firmware's commands are slow: each
+is a bash script that sources `/lib/hak5/commands.sh`. Over SSH, `LED FINISH` took 0.37 s and
+`UI_RELEASE` 0.35 s, and the app sent `LED FINISH` on its way out.
+
+**At `b1af9e8f` it fit.** On a signal the app sends no `LED FINISH`. The payload's exit trap runs
+`UI_RELEASE; LED FINISH` under `setsid`, in a session of its own, which the `SIGKILL` to the
+payload's group does not reach. `pineapd`'s restart survived the `SIGKILL` the same way, in its
+own process group.
+
+| Step, after `stop signal received` | At |
+| --- | --- |
+| `capture stopped written=310 dropped=0` | 0.161 s |
+| `link closed`, `transports closed` | 0.163 s |
+| `pineapd`'s GPS given back | 0.184 s |
+| `device stopped`, `runtime shut down`, exit 0 | 0.189 s |
+
+From the payload's side, the binary exited 0.21 s after the `SIGINT` and the release began at
+0.27 s. The payload ended with no error. The capture held its end time and passed SQLite's
+integrity check.
+
+**A payload's second `wait` needs a guard.** A trap interrupts the first `wait` on the binary,
+and the second waits for its exit. A binary that exits on its own is reaped by the first, and
+the second then returns 127, so the script checks `kill -0` before it waits again.
+
+### What this does not settle
+
+- **Start without a fix on the device.** The receiver always held a fix within 3 s.
+- **A stop from the firmware itself.** Its B stop never fired, so the stop was sent from SSH.
