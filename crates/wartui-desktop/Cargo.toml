@@ -23,6 +23,11 @@ wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
 
+# `serial` sets `O_NONBLOCK` again on each port it opens. The version and features are the ones
+# `serialport` already compiles; `fs` is where nix 0.26 keeps `fcntl`.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.26.4", default-features = false, features = ["fs"] }
+
 # BlueZ over D-Bus on Linux, which links libdbus; CoreBluetooth on macOS. A terminal on Android has
 # no route to the phone's Bluetooth stack, and btleplug's backend there needs an app to start it.
 [target.'cfg(not(target_os = "android"))'.dependencies]

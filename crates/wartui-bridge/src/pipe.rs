@@ -16,7 +16,8 @@
 //!   [`TransportError::Forbidden`], so the operator is told about `dialout` rather than that no
 //!   bridge was found; any other is [`TransportError::Open`].
 //! - A read or a write returns within about [`READ_TIMEOUT`], failing with
-//!   [`ErrorKind::TimedOut`] when nothing moved. The driver's threads poll a stop flag between
+//!   [`ErrorKind::TimedOut`] when nothing moved. A read does so even when another process reading
+//!   the same tty takes the bytes the OS reported. The driver's threads poll a stop flag between
 //!   calls, so a call that blocks longer delays the end of a connection by as much.
 //! - A port that is gone fails its reads and writes with an error. A read returning `Ok(0)`
 //!   means nothing arrived, and the driver reads again at once, so an adapter must not report an
