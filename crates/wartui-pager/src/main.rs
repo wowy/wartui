@@ -466,8 +466,9 @@ fn start(
 }
 
 /// Let go of what a capture that never ran holds: close its link, and give `pineapd` back,
-/// waiting for its restart when `wait`. Without `wait` (a stop signal) `pineapd` goes back first,
-/// as `capture::stop` gives it back on a signal.
+/// waiting for its restart when `wait`. Without `wait` (a stop signal) `pineapd` goes back ahead
+/// of the link's close, as `capture::stop` gives it back on a signal; there is no commit to run
+/// first.
 async fn let_go(phase: Phase, wait: bool) {
     let (link, mut taken) = match phase {
         Phase::Connecting(connecting) => (Some(Box::new(connecting.link)), connecting.taken),

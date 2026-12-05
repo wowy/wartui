@@ -10,13 +10,16 @@
 //!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
-//! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd` with
-//! its GPS on opens the bridge's port, so it restarts only after the wait for the app's handles to close.
+//! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd`
+//! with its GPS on opens the bridge's port, so it restarts only after the wait for the app's
+//! handles to close.
+//!
 //! The firmware's stop gives a payload about a second between `SIGINT` and `SIGKILL`
-//! (`docs/pager-findings.md` § "Payloads"), so a signal stop gives `pineapd` back first, ahead of
-//! every step that could outlast the `SIGKILL`. The `uci set` is quick and the restart is not
-//! waited for; `pineapd` takes over a second to come up, by which time the binary has exited. A
-//! signal stop names no held port.
+//! (`docs/pager-findings.md` § "Payloads"). A signal stop commits the last batch first, with the
+//! core to itself: `pineapd`'s restart competes with the commit for the Pager's one core. It then
+//! gives `pineapd` back, ahead of the link's close and `close_all`, the steps that could outlast
+//! the `SIGKILL`. The `uci set` is quick and the restart is not waited for; `pineapd` takes over
+//! a second to come up, by which time the binary has exited. A signal stop names no held port.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -141,8 +144,9 @@ pub fn start(
 }
 
 /// Stop `session`, whose capture is `file`, and run the rest of the stop in order (the module's
-/// `//!`), giving back what `taken` changed. On a `signal` it gives `pineapd` back first, waits for
-/// no restart and names no held port.
+/// `//!`), giving back what `taken` changed. On a `signal` it gives `pineapd` back right after the
+/// commit, ahead of the link's close, waits for no restart and names no held port. The give-back
+/// runs whether or not the session stopped cleanly.
 pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: bool) -> Summary {
     let mut summary = Summary {
         file: file
@@ -150,11 +154,7 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
             .map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned()),
         ..Summary::default()
     };
-    let mut taken = taken;
-    if signal {
-        give_back(taken.take(), false).await;
-    }
-    match session.stop().await {
+    let link = match session.stop().await {
         Ok(end) => {
             tracing::info!(
                 written = end.report.written,
@@ -163,13 +163,21 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
             );
             summary.written = end.report.written;
             summary.dropped = end.report.dropped;
-            end.link.close().await;
-            tracing::info!("link closed");
+            Some(end.link)
         }
         Err(error) => {
             tracing::error!(%error, "stopping the capture");
             summary.failed = true;
+            None
         }
+    };
+    let mut taken = taken;
+    if signal {
+        give_back(taken.take(), false).await;
+    }
+    if let Some(link) = link {
+        link.close().await;
+        tracing::info!("link closed");
     }
     wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
     tracing::info!("transports closed");
