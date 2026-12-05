@@ -5,6 +5,10 @@
 //! hands each line to the phone's [`LogSink`]. It is set once per process, as a global subscriber
 //! must be.
 //!
+//! It bridges no `log`, so ureq-proto's `trace` rows of each request head, API keys included,
+//! never reach the phone. A bridge added here needs the same `ureq_proto` cap as `wartui`'s
+//! `logging`.
+//!
 //! **A sink never takes the library down.** A sink that fails is ignored, and a line logged on a
 //! thread while that thread is inside the sink is dropped, so a sink that logs through code that
 //! reaches back into the library cannot recurse.

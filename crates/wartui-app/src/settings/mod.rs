@@ -27,9 +27,10 @@ pub mod form;
 mod saved;
 mod secret;
 
+use std::fmt;
 use std::ops::RangeInclusive;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_proto::mac::{self, Mac};
 
@@ -52,7 +53,7 @@ pub struct Config {
     pub bridge: Bridge,
     #[serde(default, skip_serializing_if = "Gps::is_empty")]
     pub gps: Gps,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_api_keys")]
     pub api_keys: ApiKeys,
 }
 
@@ -153,17 +154,32 @@ impl Gps {
 }
 
 /// The `[api-keys]` table. An empty string means not set, and is written anyway.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+///
+/// **No key reaches a log.** `Debug` says only whether each key is set, so every type holding
+/// one, and any `?` field on it, prints no key. Each field is read through `read_key`, whose
+/// refusal names no value.
+#[derive(Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ApiKeys {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_key")]
     pub wdgwars: String,
     /// WiGLE's API Name, as its account page gives it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_key")]
     pub wigle_name: String,
     /// WiGLE's API Token, as its account page gives it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_key")]
     pub wigle_token: String,
+}
+
+impl fmt::Debug for ApiKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = |key: &str| if key.is_empty() { "unset" } else { "set" };
+        f.debug_struct("ApiKeys")
+            .field("wdgwars", &format_args!("{}", shown(&self.wdgwars)))
+            .field("wigle_name", &format_args!("{}", shown(&self.wigle_name)))
+            .field("wigle_token", &format_args!("{}", shown(&self.wigle_token)))
+            .finish()
+    }
 }
 
 impl ApiKeys {
@@ -172,6 +188,149 @@ impl ApiKeys {
     pub fn any_set(&self) -> bool {
         !self.wdgwars.is_empty() || !self.wigle_name.is_empty() || !self.wigle_token.is_empty()
     }
+}
+
+/// An API key, which TOML writes as a string.
+///
+/// serde's own refusal of another type quotes the value (`invalid type: integer 123456`, in
+/// backticks), so an all-digit key written without quotes would reach a log in it. This refusal
+/// names no value.
+fn read_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    struct Key;
+
+    impl Key {
+        fn refuse<E: de::Error>() -> Result<String, E> {
+            Err(E::custom("an API key is written in quotes, as a string"))
+        }
+    }
+
+    impl de::Visitor<'_> for Key {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a quoted string")
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<String, E> {
+            Ok(value.to_owned())
+        }
+
+        fn visit_string<E: de::Error>(self, value: String) -> Result<String, E> {
+            Ok(value)
+        }
+
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_i128<E: de::Error>(self, _: i128) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_u128<E: de::Error>(self, _: u128) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_char<E: de::Error>(self, _: char) -> Result<String, E> {
+            Self::refuse()
+        }
+
+        fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<String, E> {
+            Self::refuse()
+        }
+    }
+
+    deserializer.deserialize_string(Key)
+}
+
+/// The `[api-keys]` table, which TOML writes as a table.
+///
+/// serde's own refusal of another type quotes the value, so `api-keys = "…"` would put a key in a
+/// log. This refusal names no value.
+pub(crate) fn read_api_keys<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ApiKeys, D::Error> {
+    struct Table;
+
+    impl Table {
+        fn refuse<E: de::Error>() -> Result<ApiKeys, E> {
+            Err(E::custom("api-keys is a table"))
+        }
+    }
+
+    impl<'de> de::Visitor<'de> for Table {
+        type Value = ApiKeys;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a table")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<ApiKeys, A::Error> {
+            ApiKeys::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_string<E: de::Error>(self, _: String) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_i128<E: de::Error>(self, _: i128) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_u128<E: de::Error>(self, _: u128) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_char<E: de::Error>(self, _: char) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<ApiKeys, E> {
+            Self::refuse()
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<ApiKeys, A::Error> {
+            Self::refuse()
+        }
+    }
+
+    deserializer.deserialize_map(Table)
 }
 
 fn write_mac<S: Serializer>(mac: &Option<Mac>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -303,18 +462,60 @@ pub fn check_excluded_ssid(ssid: &str, listed: &[String]) -> Result<(), SsidRefu
 /// Why text is not settings at all: not TOML, or not this schema.
 #[derive(Debug, thiserror::Error)]
 pub enum Malformed {
-    /// The parser's own error, which names the line. Boxed, since it is large.
+    /// The text is not TOML, or not this schema, at the line [`TomlError`] names.
     #[error(transparent)]
-    Toml(Box<toml::de::Error>),
-    /// The text holds a setting the bridge keeps instead. The parser's error after the hint
-    /// names the line.
+    Toml(TomlError),
+    /// The text holds a setting the bridge keeps instead. The [`TomlError`] after the hint names
+    /// the line.
     #[error("{hint}")]
     BridgeSetting {
         hint: &'static str,
         #[source]
-        source: Box<toml::de::Error>,
+        source: TomlError,
     },
 }
+
+/// A TOML error as its line, its column and toml's message.
+///
+/// toml's own `Display` quotes the offending line, and that line can hold an API key, which would
+/// then reach a log. This drops the quote and keeps where to look; the text is the operator's own
+/// to open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomlError {
+    /// The 1-based line and column the error starts at, in chars, or `None` when toml names no
+    /// place.
+    pub at: Option<(usize, usize)>,
+    /// toml's message, which quotes no line.
+    pub message: String,
+}
+
+impl TomlError {
+    /// `error`, which toml raised reading `text`.
+    #[must_use]
+    pub fn new(error: &toml::de::Error, text: &str) -> Self {
+        let at = error.span().map(|span| {
+            let mut start = span.start.min(text.len());
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &text[..start];
+            let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+            (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
+        });
+        Self { at, message: error.message().to_owned() }
+    }
+}
+
+impl fmt::Display for TomlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.at {
+            Some((line, column)) => write!(f, "line {line}, column {column}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for TomlError {}
 
 /// Why [`parse`] refused text.
 #[derive(Debug, thiserror::Error)]
@@ -364,8 +565,8 @@ pub enum SettingsError {
 /// Text that is not TOML or not this schema, with a hint when it holds a setting the bridge
 /// keeps, or settings that break a rule.
 pub fn parse(text: &str) -> Result<Config, ParseError> {
-    let config: Config = toml::from_str(text).map_err(|source| {
-        let source = Box::new(source);
+    let config: Config = toml::from_str(text).map_err(|error| {
+        let source = TomlError::new(&error, text);
         match bridge_setting(text) {
             Some(hint) => Malformed::BridgeSetting { hint, source },
             None => Malformed::Toml(source),
