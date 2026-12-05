@@ -24,10 +24,10 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDateTime;
 
 /// What every capture's name starts with.
-const PREFIX: &str = "wartui-";
+pub const PREFIX: &str = "wartui-";
 
 /// And ends with.
-const SUFFIX: &str = ".db";
+pub const SUFFIX: &str = ".db";
 
 /// The stamp in between, zero-padded throughout — which is what makes the names sort.
 const STAMP: &str = "%Y-%m-%d-%H-%M-%S";
@@ -57,7 +57,7 @@ pub fn export_path(db: &Path) -> PathBuf {
 ///
 /// The names sort chronologically, so the order is theirs. By name and not by modification
 /// time: a capture copied off the card keeps the evening it records in its name and loses it
-/// from its timestamps.
+/// from its timestamps. An entry that cannot be read is skipped.
 pub fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut names: Vec<_> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)

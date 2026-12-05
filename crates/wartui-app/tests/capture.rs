@@ -16,12 +16,12 @@ fn touch(dir: &Path, names: &[&str]) {
 }
 
 #[test]
-fn capture_mgr_formats_filename_with_seconds_when_run_starts() {
+fn capture_formats_filename_with_seconds_when_run_starts() {
     assert_eq!(dated_path(at(2026, 9, 18, 14, 30, 7)), Path::new("wartui-2026-09-18-14-30-07.db"));
 }
 
 #[test]
-fn capture_mgr_sorts_records_in_chronological_order_when_listing_runs() {
+fn capture_sorts_records_in_chronological_order_when_listing_runs() {
     let written: Vec<_> = [
         at(2025, 12, 31, 23, 59, 59),
         at(2026, 1, 1, 0, 0, 0),
@@ -38,7 +38,7 @@ fn capture_mgr_sorts_records_in_chronological_order_when_listing_runs() {
 }
 
 #[test]
-fn capture_mgr_locates_most_recent_valid_capture_file_when_querying_directory() {
+fn capture_locates_most_recent_valid_capture_file_when_querying_directory() {
     let dir = tempfile::tempdir().unwrap();
     touch(
         dir.path(),
@@ -62,7 +62,7 @@ fn capture_mgr_locates_most_recent_valid_capture_file_when_querying_directory() 
 }
 
 #[test]
-fn capture_mgr_finds_matching_filename_when_exporting_run() {
+fn capture_finds_matching_filename_when_exporting_run() {
     let dir = tempfile::tempdir().unwrap();
     let written = dir.path().join(dated_path(at(2026, 9, 18, 14, 30, 7)));
     std::fs::File::create(&written).unwrap();
@@ -70,31 +70,31 @@ fn capture_mgr_finds_matching_filename_when_exporting_run() {
 }
 
 #[test]
-fn capture_mgr_returns_none_when_directory_has_no_captures() {
+fn capture_returns_none_when_directory_has_no_captures() {
     let dir = tempfile::tempdir().unwrap();
     touch(dir.path(), &["out.csv"]);
     assert_eq!(newest(dir.path()).unwrap(), None);
 }
 
 #[test]
-fn capture_mgr_derives_adjacent_csv_path_when_given_db_path() {
+fn capture_derives_adjacent_csv_path_when_given_db_path() {
     let db = dated_path(at(2026, 9, 18, 14, 30, 7));
     assert_eq!(export_path(&db), Path::new("wartui-2026-09-18-14-30-07.csv"));
 }
 
 #[test]
-fn capture_mgr_preserves_parent_directory_when_deriving_csv_path() {
+fn capture_preserves_parent_directory_when_deriving_csv_path() {
     assert_eq!(export_path(Path::new("/cards/tonight.db")), Path::new("/cards/tonight.csv"));
 }
 
 #[test]
-fn capture_mgr_exports_to_specified_csv_when_destination_path_is_given() {
+fn capture_exports_to_specified_csv_when_destination_path_is_given() {
     // Which `export` refuses rather than acting on; see its `is_the_capture`.
     assert_eq!(export_path(Path::new("tonight.csv")), Path::new("tonight.csv"));
 }
 
 #[test]
-fn capture_mgr_appends_csv_extension_when_input_path_lacks_extension() {
+fn capture_appends_csv_extension_when_input_path_lacks_extension() {
     assert_eq!(export_path(Path::new("tonight")), Path::new("tonight.csv"));
 }
 

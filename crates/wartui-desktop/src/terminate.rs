@@ -18,8 +18,8 @@
 //! stream subscribes only from the moment it is created. One delivered between a
 //! stream being dropped at the end of a select and the next being built is seen by
 //! nobody, with the default action already gone — so the capture carries on deaf and
-//! the operator is left with `kill -9`. On unix `tokio::signal::ctrl_c` is that same
-//! registration, so `SIGINT` gets a stream built here like the others.
+//! the operator is left with `kill -9`. Ctrl-c is no exception, so it too gets a stream
+//! built once here, on every target.
 //!
 //! Never fires if the handlers cannot be installed. A future that fired
 //! spuriously here would quit a capture for no reason at all.
@@ -69,18 +69,24 @@ async fn on(signal: &mut Option<tokio::signal::unix::Signal>) {
 
 /// Only ctrl-c to catch.
 #[cfg(not(unix))]
-pub struct Terminate;
+pub struct Terminate {
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+}
 
 #[cfg(not(unix))]
 impl Terminate {
     pub fn new() -> Self {
-        Self
+        Self { ctrl_c: tokio::signal::windows::ctrl_c().ok() }
     }
 
-    /// Resolves at a ctrl-c. A handler that will not install is no ctrl-c, so this never fires.
+    /// Resolves at a ctrl-c, and never when the handler was not installed. Cancel-safe, as
+    /// `CtrlC::recv` is.
     pub async fn recv(&mut self) {
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+        match &mut self.ctrl_c {
+            Some(ctrl_c) => {
+                ctrl_c.recv().await;
+            }
+            None => std::future::pending().await,
         }
     }
 }

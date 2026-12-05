@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::Args as ClapArgs;
-use wartui_app::capture;
+use wartui_app::capture::{self, PREFIX, SUFFIX};
 use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary, wigle_csv};
 use wartui_core::store::{Connection, is_simulated, open_readonly};
@@ -96,7 +96,9 @@ impl Selection {
 fn newest_capture(dir: &Path) -> Result<PathBuf> {
     match capture::newest(dir).with_context(|| format!("reading {}", dir.display()))? {
         Some(found) => Ok(found),
-        None => bail!("no wartui-<date>.db in the working directory; name the capture with --db"),
+        None => {
+            bail!("no {PREFIX}<date>{SUFFIX} in the working directory; name the capture with --db")
+        }
     }
 }
 
@@ -411,7 +413,7 @@ mod tests {
     use wartui_app::upload::testing::{EPOCH_MS, capture, capture_simulated, sighting};
 
     #[test]
-    fn capture_mgr_reports_error_referencing_db_flag_when_directory_has_no_captures() {
+    fn export_reports_error_referencing_db_flag_when_directory_has_no_captures() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::File::create(dir.path().join("out.csv")).unwrap();
         let error = newest_capture(dir.path()).unwrap_err().to_string();

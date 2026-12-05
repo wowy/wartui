@@ -142,6 +142,7 @@ pub async fn run(args: Args) -> Result<()> {
         bail!("standard input is not a terminal, so nothing can answer; pass --yes to update");
     }
     let (mut link, over, bridge) = open(&args)?;
+    // Leaving without releasing the port is what costs a replug. See `wartui_desktop::Terminate`.
     let mut terminate = wartui_desktop::Terminate::new();
     let stop = terminate.recv();
     tokio::pin!(stop);

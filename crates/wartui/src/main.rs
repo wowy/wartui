@@ -11,10 +11,11 @@
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
 //! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd` and `bluetooth` stop at one,
-//! `flash-bridge` once its link is open, `sniff` and `ota` watch for one themselves, and `run`'s
-//! view reads it as a key. Watching installs tokio's handler for the rest of the process, and
-//! `flash-bridge`'s download or build blocks its task, so it watches only once the link is open;
-//! until then a ctrl-c ends the process at once.
+//! `flash-bridge` once its link is open, and `sniff`, `ota` and `run`'s view watch for one
+//! themselves (`wartui_desktop::Terminate`), the view also reading a typed one as a key. Watching
+//! installs tokio's handler for the rest of the process, and `flash-bridge`'s download or build
+//! blocks its task, so it watches only once the link is open; until then a ctrl-c ends the
+//! process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
 //! A serial port thread the kernel holds in `write` or `close` never ends (`serial` § `connect`),
