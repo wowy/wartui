@@ -279,7 +279,8 @@ forwarded, and the screen taken with `UI_TAKEOVER`.
 | Check | Result |
 | --- | --- |
 | Connecting, then the capture at the bridge's `Ready` | Yes. 14 nodes joined within 1 s. No file existed before the `Ready` |
-| The wait for a GPS fix | The fix held 3 s in, so the scan started on its own. Start without a fix was not pressed |
+| The wait for a GPS fix | The fix held 3 s in, so the scan started on its own |
+| Start without a fix | With the antenna off, A started the scan 6.7 s into the wait |
 | Settings from the buttons | The fan went 30%, 40%, 80%, 30% in the bridge's reports, and `wartui.toml` was saved |
 | Power-cycle from the buttons | N1 answered `Done`, and heartbeated again 2 s later after a power-on reset |
 | Stop from the buttons | 1,383 rows written, 0 dropped, no port held |
@@ -321,11 +322,26 @@ From the payload's side, the binary exited 0.21 s after the `SIGINT` and the rel
 0.27 s. The payload ended with no error. The capture held its end time and passed SQLite's
 integrity check.
 
+**At `51707656` the give-back went first, and the commit slowed.** That build gave `pineapd` back
+before it stopped the session, so that a slow commit could not leave `pineapd`'s GPS off.
+
+| Step, after `stop signal received` | At |
+| --- | --- |
+| `pineapd`'s GPS given back | 0.072 s |
+| `capture stopped written=559 dropped=0` | 0.450 s |
+| `link closed`, `transports closed` | 0.453 s |
+| `device stopped`, `runtime shut down`, exit 0 | 0.462 s |
+
+The commit took 0.38 s against 0.16 s before. `pineapd`'s restart, started ahead of it, likely
+competed with it for the one core; that is inferred, not measured. The binary exited 0.57 s
+after the `SIGINT`, and the release began at 0.62 s, with no error and the capture closed out.
+
 **A payload's second `wait` needs a guard.** A trap interrupts the first `wait` on the binary,
 and the second waits for its exit. A binary that exits on its own is reaped by the first, and
 the second then returns 127, so the script checks `kill -0` before it waits again.
 
 ### What this does not settle
 
-- **Start without a fix on the device.** The receiver always held a fix within 3 s.
+- **A signal stop that gives `pineapd` back right after the commit**, the order that follows
+  these two builds. It was not run.
 - **A stop from the firmware itself.** Its B stop never fired, so the stop was sent from SSH.
