@@ -6,13 +6,14 @@
 //! **A name the front end chose is never written over** ([`OutName::Chosen`]): the operator did
 //! not pick it, and the file it would replace may be the one already uploaded. A file there is
 //! refused before the capture is read, so a long drive is not exported for nothing. The CSV is
-//! written to a hidden part file beside it, `.{name}.{pid}.part`, and only a finished export takes
-//! the name, so neither a failure nor a process killed part way through leaves a partial CSV that
-//! refuses the retry. The part file sits in the same directory, so taking the name is a link or a
-//! rename within one filesystem, and carries the process id, so two processes exporting one
-//! capture never share it. A killed export leaves only its part file, which no list or export
-//! reads. A name the operator gave ([`OutName::Named`]) is written in place and replaced, and a
-//! partial file is left there for them to look at.
+//! written to a hidden part file beside it, `.{name}.{pid}-{n}.part`, and only a finished export
+//! takes the name, so neither a failure nor a process killed part way through leaves a partial CSV
+//! that refuses the retry. The part file sits in the same directory, so taking the name is a link
+//! or a rename within one filesystem. It carries the process id and a count of the process's
+//! exports, so no two exports of one capture share it, in one process or two. A killed export
+//! leaves only its part file, which no list or export reads. A name the operator gave
+//! ([`OutName::Named`]) is written in place and replaced, and a partial file is left there for them
+//! to look at.
 //!
 //! [`NodeNames`] are data: each slot's label, and the board it held last.
 
@@ -21,6 +22,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wartui_core::analyze::slot_boards;
 use wartui_core::export::{ExportFilter, ExportSummary};
@@ -91,9 +93,10 @@ pub fn wigle_csv(
         }
         OutName::Chosen => {
             let part = part_path(out).map_err(ExportError::Create)?;
-            // `File::create` rather than `create_new`: a pid names one live process, so a file
-            // already at this name is the leftover of a dead one that had our pid, and is ours to
-            // truncate.
+            // `File::create` rather than `create_new`: no export in this process reuses the name,
+            // and a pid names one live process, so a file already there is the leftover of a dead
+            // process that had our pid. Truncating it is what removing it and creating anew would
+            // do, in one step.
             let written = File::create(&part)
                 .map_err(ExportError::Create)
                 .and_then(|file| write_csv(&conn, file, filter, app_version))
@@ -120,14 +123,17 @@ fn write_csv(
     Ok(summary)
 }
 
-/// The hidden part file an export to `out` is written to: `.{name}.{pid}.part`, beside it.
+/// The hidden part file an export to `out` is written to, beside it: `.{name}.{pid}-{n}.part`,
+/// where `n` counts this process's exports.
 fn part_path(out: &Path) -> io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = out.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "the export's path names no file")
     })?;
     let mut part = OsString::from(".");
     part.push(name);
-    part.push(format!(".{}.part", std::process::id()));
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    part.push(format!(".{}-{n}.part", std::process::id()));
     Ok(out.with_file_name(part))
 }
 
@@ -370,7 +376,7 @@ mod tests {
         let db = capture(dir.path(), Vec::new());
         let out = dir.path().join("wartui-2026-09-18-14-30-07.csv");
         // What a process killed mid-export leaves behind.
-        let leftover = dir.path().join(".wartui-2026-09-18-14-30-07.csv.99999.part");
+        let leftover = dir.path().join(".wartui-2026-09-18-14-30-07.csv.99999-0.part");
         std::fs::write(&leftover, "half an export").unwrap();
 
         wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap();
