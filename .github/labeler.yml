@@ -7,10 +7,13 @@
 
 terminal-app:
   - changed-files:
-      - all-globs-to-any-file: ['{crates,tools}/**', '!crates/{wartui-ffi,wartui-bindgen}/**', '!**/*.md']
+      - all-globs-to-any-file: ['{crates,tools}/**', '!crates/{wartui-ffi,wartui-bindgen}/**', '!crates/wartui-pager/**', '!tools/pager/**', '!**/*.md']
 mobile-apps:
   - changed-files:
       - all-globs-to-any-file: ['crates/{wartui-ffi,wartui-bindgen}/**', '!**/*.md']
+pager-app:
+  - changed-files:
+      - all-globs-to-any-file: ['{crates/wartui-pager,tools/pager}/**', '!**/*.md']
 node-firmware:
   - changed-files:
       - all-globs-to-any-file: ['firmware/{node,common}/**', '!**/*.md']

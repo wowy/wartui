@@ -26,8 +26,6 @@ tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 toml = "1"
 tracing = "0.1.44"
-tracing-appender = "0.2.5"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tui-bar-graph = "0.3"
 tui-big-text = "0.8"
 tui-scrollview = "0.6"
@@ -52,10 +50,7 @@ wartui-ffi = { path = "../wartui-ffi" }
 
 [dev-dependencies]
 futures-util = "0.3.34"
-# The log file's tests, which log as ureq-proto does and bridge it as `init` does.
-log = "0.4.34"
 tokio = { version = "1.53.1", features = ["test-util"] }
-tracing-log = "0.2.0"
 wartui-app = { path = "../wartui-app", features = ["testing"] }
 # The socket radio's tests, on the host, against `WireSim`.
 wartui-ffi = { path = "../wartui-ffi", features = ["testing"] }

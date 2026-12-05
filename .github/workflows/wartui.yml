@@ -93,5 +93,20 @@ jobs:
             exit 1
           fi
 
+      # The Pager's front end has no terminal: it draws with pagerctl, which brings its own libc.
+      - name: The Pager binary links no terminal crate and names no libc
+        run: |
+          tree=$(cargo tree -p wartui-pager -e normal --prefix none --target mipsel-unknown-linux-musl --locked)
+          if grep -E '^(ratatui|crossterm|clap) ' <<< "$tree"; then
+            echo "wartui-pager depends on ratatui, crossterm or clap" >&2
+            exit 1
+          fi
+          direct=$(cargo tree -p wartui-pager -e normal --prefix none --depth 1 --target mipsel-unknown-linux-musl --locked)
+          if grep -E '^libc ' <<< "$direct"; then
+            echo "wartui-pager names libc directly" >&2
+            exit 1
+          fi
+
+      # Each binary by `-p`: a workspace build pulls in uniffi-bindgen, which needs 64-bit atomics.
       - name: Build
-        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui --locked
+        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui -p wartui-pager --locked

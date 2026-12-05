@@ -1,0 +1,31 @@
+[package]
+name = "wartui-pager"
+description = "wartui's front end for the WiFi Pineapple Pager, drawn with pagerctl."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# `wartui`'s script, so both binaries carry the same commit, tag and version line.
+build = "../wartui/build.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "wartui-pager"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+pagerctl = "0.1.3"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1.44"
+wartui-app = { path = "../wartui-app" }
+wartui-bridge = { path = "../wartui-bridge" }
+wartui-core = { path = "../wartui-core" }
+wartui-desktop = { path = "../wartui-desktop" }
+wartui-proto = { path = "../wartui-proto" }
+
+[dev-dependencies]
+# The render example's PNGs.
+png = "0.18.1"

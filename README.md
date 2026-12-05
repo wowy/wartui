@@ -315,3 +315,13 @@ other boards.
 the bridge. A real node's share shows as held only on its next heartbeat, up to 5 s later, so
 `--after` and `--settle` default to much longer waits than the simulator. Read any sooner, a share
 not yet adopted shows as pending.
+
+The Pager's screens are pixels, not text:
+
+- **`crates/wartui-pager/examples/render.rs`** draws every Pager screen from the crate's test
+  fixtures, through the device's own painter onto pagerctl's fake backend, and writes a PNG per
+  screen. It never opens a Pager.
+
+```sh
+cargo run -p wartui-pager --example render -- OUT_DIR
+```

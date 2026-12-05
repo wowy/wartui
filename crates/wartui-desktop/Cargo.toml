@@ -16,6 +16,8 @@ serialport = "4.10.1"
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["sync", "macros", "signal"] }
 tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
@@ -41,4 +43,7 @@ libc = "0.2.189"
 libdbus-sys = { version = "0.2.7", features = ["vendored"] }
 
 [dev-dependencies]
+# The log file's tests, which log as ureq-proto does and bridge it as `init` does.
+log = "0.4.34"
 tempfile = "3.27.0"
+tracing-log = "0.2.0"
