@@ -215,30 +215,28 @@ the bottom one and a crate of its own.
   serial port. It reads the host's health through an injected `health::HealthReader`, and a host
   GPS receiver's reader drives its `gps::Gps` from outside the crate.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
-  (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the
-  API keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or
-  none, and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which
-  every screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`,
-  `bench` and a phone
-  alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky lists
-  whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a
-  front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting
-  sent and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's
-  files listed, read through a window of requests and deleted, the scan started, and the link
-  parked between captures, read so nothing backs up; typed, handing
-  each fault the bridge reports to the caller, and refusing an incompatible bridge alike) and
-  `view` (what a fleet view shows of a snapshot, decided once as plain data: the faults and their
-  order, an incompatible bridge first, the notes, a bridge a minor apart among them, each node's
-  state, the planner and the receiver, the settings in force and the bridge's answers to a
-  power-cycle and a format) and `export` (a capture written as a WiGLE CSV, and what a report
-  calls its nodes) and `upload` (a capture sent to WDGWars
-  and WiGLE: each site's body and cutoff, the operator's consent, the send and the job followed)
-  and `update` (the nodes and the bridge updated over the link: the app-only images and their
-  checks, a release's image fetched against its `SHA256SUMS`, the node plan and its fleets, and
-  the bridge's update, stopped with `Abort` while it sends and read from `Ready` across its
-  reboot) and `position` (the position chain's tiers in
-  their order, and whether the scan waits for a fix, for a desktop and a phone alike). It words
-  nothing for the operator, and names no desktop I/O and no terminal.
+  (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
+  keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
+  and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
+  screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
+  phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
+  lists whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a
+  front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
+  and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's files
+  listed, read through a window of requests and deleted, the scan started, and the link parked
+  between captures, read so nothing backs up; typed, handing each fault the bridge reports to the
+  caller, and refusing an incompatible bridge alike) and `view` (what a fleet view shows of a
+  snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
+  the notes, a bridge a minor apart among them, each node's state, the planner and the receiver, the
+  settings in force and the bridge's answers to a power-cycle and a format) and `export` (a capture
+  written as a WiGLE CSV, and what a report calls its nodes) and `upload` (a capture sent to WDGWars
+  and WiGLE: each site's body and cutoff, the operator's consent, the send and the job followed) and
+  `update` (the nodes and the bridge updated over the link: the app-only images and their checks, a
+  release's image fetched against its `SHA256SUMS`, the node plan and its fleets, and the bridge's
+  update, stopped with `Abort` while it sends and read from `Ready` across its reboot) and
+  `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
+  desktop and a phone alike). It words nothing for the operator, and names no desktop I/O and no
+  terminal.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
