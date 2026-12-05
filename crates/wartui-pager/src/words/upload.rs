@@ -62,13 +62,15 @@ pub const UPLOAD_FINISHED: &str = "upload finished";
 pub const NOT_UPLOADED: &str = "not uploaded";
 /// The line when the thread preparing an upload ended without a result.
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
+/// The line when the thread sending an upload ended before every site said its outcome.
+pub const UPLOAD_STOPPED: &str = "the upload stopped unexpectedly";
 /// The line when "Upload this capture" finds no capture running.
 pub const NO_CAPTURE_RUNNING: &str = "no capture is running";
 
 /// A site's line when its send's thread ended without an outcome.
 #[must_use]
 pub fn site_stopped(site: UploadSite) -> String {
-    format!("{}: the upload stopped unexpectedly", site_name(site))
+    format!("{}: {UPLOAD_STOPPED}", site_name(site))
 }
 
 /// A site's name, as the operator reads it.

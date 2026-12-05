@@ -7,7 +7,9 @@
 //! for each, every ready site sends on a thread of its own, because a send takes as long as the
 //! uplink and the two end separately, and the orchestrator joins them before the next capture.
 //! One capture at a time keeps the uplink to two sends and the page's lines in order. Each thread
-//! reports over the loop's unbounded channel, whose `send` needs no runtime.
+//! reports over the loop's unbounded channel, whose `send` needs no runtime. The orchestrator
+//! reports its end however it ends, so the page never stays on sending: a panic counts every site
+//! not yet joined as failed and adds a fault line.
 //!
 //! **Every report carries its upload's generation.** A start or a cancel moves it on, so the
 //! report of an upload the operator left behind changes nothing, however late it comes.
@@ -89,7 +91,7 @@ impl std::fmt::Debug for Report {
             Event::Prepared(None) => "unprepared",
             Event::Line { .. } => "line",
             Event::Failed(_) => "failed",
-            Event::Sent => "sent",
+            Event::Sent { .. } => "sent",
         };
         f.debug_struct("Report")
             .field("generation", &self.generation)
@@ -106,8 +108,8 @@ enum Event {
     Line { at: usize, line: (String, Tone) },
     /// `site`'s upload has ended in a failure.
     Failed(UploadSite),
-    /// Every send has ended.
-    Sent,
+    /// Every send has ended, or the orchestrator `stopped` before some site's did.
+    Sent { stopped: bool },
 }
 
 /// What preparing one capture found.
@@ -274,8 +276,11 @@ impl Upload {
                 failed.push(site);
                 return Reported::Ignored;
             }
-            (Stage::Sending(lines, failed), Event::Sent) => {
-                let (lines, failed) = (std::mem::take(lines), std::mem::take(failed));
+            (Stage::Sending(lines, failed), Event::Sent { stopped }) => {
+                let (mut lines, failed) = (std::mem::take(lines), std::mem::take(failed));
+                if stopped {
+                    lines.push((words::UPLOAD_STOPPED.to_owned(), Tone::Fault));
+                }
                 self.stage = Stage::Ended(Page {
                     title: words::SENT_TITLE.to_owned(),
                     lines,
@@ -391,6 +396,30 @@ impl Drop for PrepareEnded {
     }
 }
 
+/// Sends the orchestrator's last report as it ends, however it ends.
+struct SendEnded {
+    tx: UnboundedSender<Report>,
+    generation: u64,
+    /// Every ready site, in the order the orchestrator joins them.
+    sites: Vec<UploadSite>,
+    /// How many of `sites` it has joined.
+    joined: usize,
+}
+
+impl Drop for SendEnded {
+    // Every site joined has said its outcome. One not joined has not, so the orchestrator
+    // panicked: that site counts as failed and the page says the upload stopped.
+    fn drop(&mut self) {
+        let unjoined = self.sites.get(self.joined..).unwrap_or_default();
+        for &site in unjoined {
+            let _ =
+                self.tx.send(Report { generation: self.generation, event: Event::Failed(site) });
+        }
+        let event = Event::Sent { stopped: !unjoined.is_empty() };
+        let _ = self.tx.send(Report { generation: self.generation, event });
+    }
+}
+
 /// Prepare each of `job`'s captures in turn, or `None` once `cancel` is set, checked between
 /// captures, dropping what was built.
 fn prepare_each(job: PrepareJob, cancel: &AtomicBool) -> Option<Vec<Found>> {
@@ -406,13 +435,16 @@ fn prepare_each(job: PrepareJob, cancel: &AtomicBool) -> Option<Vec<Found>> {
     (!cancel.load(Ordering::Relaxed)).then_some(found)
 }
 
-/// Send each capture in `plan` in turn, every ready site of one at once, then say all have ended.
+/// Send each capture in `plan` in turn, every ready site of one at once, then say all have ended
+/// ([`SendEnded`]).
 fn orchestrate(
     plan: Vec<CaptureSend>,
     tx: &UnboundedSender<Report>,
     generation: u64,
     endpoints: &Endpoints,
 ) {
+    let sites = plan.iter().flat_map(|capture| capture.sites.iter().map(|send| send.site));
+    let mut ended = SendEnded { tx: tx.clone(), generation, sites: sites.collect(), joined: 0 };
     let say = |at, line| {
         let _ = tx.send(Report { generation, event: Event::Line { at, line } });
     };
@@ -439,9 +471,9 @@ fn orchestrate(
             .collect();
         for (site, at, thread) in threads {
             join_site(thread, site, at, tx, generation);
+            ended.joined += 1;
         }
     }
-    let _ = tx.send(Report { generation, event: Event::Sent });
 }
 
 /// Wait for `site`'s send, on line `at`. One that panicked said no outcome, so it is counted
@@ -699,6 +731,41 @@ mod tests {
         assert_eq!(upload.on_report(next(&mut rx)), Reported::Changed);
         let page = upload.page();
         assert_eq!(page.lines, [(words::PREPARE_STOPPED.to_owned(), Tone::Fault)]);
+    }
+
+    #[test]
+    fn upload_ends_with_fault_when_orchestrator_panicked() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut upload = Upload::new(Endpoints::live(), tx.clone());
+        let lines =
+            vec![("WDGWars sent".to_owned(), Tone::Ok), ("WiGLE sending".to_owned(), Tone::Text)];
+        upload.stage = Stage::Sending(lines.clone(), Vec::new());
+        // WDGWars was joined; WiGLE's send was under way when the orchestrator panicked.
+        let sites = vec![UploadSite::Wdgwars, UploadSite::Wigle];
+        let ended = SendEnded { tx, generation: upload.generation, sites, joined: 1 };
+        let _ = std::thread::spawn(move || {
+            let _ended = ended;
+            panic!("orchestrate");
+        })
+        .join();
+        assert_eq!(upload.on_report(next(&mut rx)), Reported::Ignored);
+        assert_eq!(upload.on_report(next(&mut rx)), Reported::Finished(vec![UploadSite::Wigle]));
+        assert!(!upload.under_way());
+        let page = upload.page();
+        assert_eq!(page.lines[..2], lines);
+        assert_eq!(page.lines[2..], [(words::UPLOAD_STOPPED.to_owned(), Tone::Fault)]);
+    }
+
+    #[test]
+    fn upload_ends_without_fault_when_orchestrator_joined_every_site() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut upload = Upload::new(Endpoints::live(), tx.clone());
+        let lines = vec![("WiGLE sent".to_owned(), Tone::Ok)];
+        upload.stage = Stage::Sending(lines.clone(), Vec::new());
+        let sites = vec![UploadSite::Wigle];
+        drop(SendEnded { tx, generation: upload.generation, sites, joined: 1 });
+        assert_eq!(upload.on_report(next(&mut rx)), Reported::Finished(Vec::new()));
+        assert_eq!(upload.page().lines, lines);
     }
 
     #[test]
