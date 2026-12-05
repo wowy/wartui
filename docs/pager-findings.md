@@ -336,12 +336,22 @@ The commit took 0.38 s against 0.16 s before. `pineapd`'s restart, started ahead
 competed with it for the one core; that is inferred, not measured. The binary exited 0.57 s
 after the `SIGINT`, and the release began at 0.62 s, with no error and the capture closed out.
 
+
+**At `e3566606` the commit goes first again, and `pineapd` right after it.**
+
+| Step, after `stop signal received` | At |
+| --- | --- |
+| `capture stopped written=365 dropped=0` | 0.218 s |
+| `pineapd`'s GPS given back | 0.238 s |
+| `link closed`, `transports closed` | 0.239 s |
+| `device stopped`, `runtime shut down`, exit 0 | 0.247 s |
+
+The binary exited 0.28 s after the `SIGINT`, and the release began at 0.34 s, with no error and
+the capture closed out.
 **A payload's second `wait` needs a guard.** A trap interrupts the first `wait` on the binary,
 and the second waits for its exit. A binary that exits on its own is reaped by the first, and
 the second then returns 127, so the script checks `kill -0` before it waits again.
 
 ### What this does not settle
 
-- **A signal stop that gives `pineapd` back right after the commit**, the order that follows
-  these two builds. It was not run.
 - **A stop from the firmware itself.** Its B stop never fired, so the stop was sent from SSH.
