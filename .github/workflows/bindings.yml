@@ -233,13 +233,15 @@ jobs:
           echo "the emulator did not boot within 10 minutes" >&2
           exit 1
 
+      # `--continue`, so a failure in one module's tests still lets the other's run and be named.
       - name: Run the tests on the emulator
+        id: emulator-tests
         working-directory: crates/wartui-ffi/android
-        run: ./gradlew :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
+        run: ./gradlew --continue :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
 
       # Gradle names no failing test of a connected run, so the results it wrote say which.
       - name: Name the failing tests
-        if: failure()
+        if: failure() && steps.emulator-tests.outcome == 'failure'
         working-directory: crates/wartui-ffi/android
         run: |
           python3 - <<'EOF'
@@ -251,16 +253,25 @@ jobs:
           if not paths:
               print("No emulator test wrote a result.")
           for path in paths:
-              for case in ET.parse(path).iter("testcase"):
+              try:
+                  cases = list(ET.parse(path).iter("testcase"))
+              except ET.ParseError as error:
+                  print(f"{path} could not be read: {error}")
+                  continue
+              for case in cases:
                   name = f"{case.get('classname')}.{case.get('name')}"
                   for outcome in [*case.iter("failure"), *case.iter("error")]:
-                      print(f"::error::{name} failed")
+                      # Escaped and indented, so neither a name nor a message reads as a workflow
+                      # command.
+                      escaped = name.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error::{escaped} failed")
                       print(f"--- {name}")
-                      print(outcome.text or outcome.get("message") or "")
+                      text = outcome.text or outcome.get("message") or ""
+                      print("\n".join(f"  {line}" for line in text.splitlines()))
           EOF
 
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: failure() && steps.emulator-tests.outcome == 'failure'
         with:
           name: android-test-reports
           path: |
