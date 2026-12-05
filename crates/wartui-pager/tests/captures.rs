@@ -2,10 +2,14 @@
 
 mod common;
 
+use std::time::Duration;
 use wartui_app::export::ExportError;
 use wartui_app::upload::testing::{EPOCH_MS, sighting};
 use wartui_core::store::{Connection, UploadRecord, UploadSite, open_readwrite, record_upload};
-use wartui_pager::captures::{Uploads, export, rows};
+
+use tokio::sync::mpsc::unbounded_channel;
+use wartui_pager::captures::{Uploads, export, rows, spawn_export};
+use wartui_pager::ui::{Page, PageStage, Tone};
 
 use common::dated_capture;
 
@@ -71,4 +75,31 @@ fn export_reads_already_exported_when_csv_exists() {
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
     export(&db, &[]).unwrap();
     assert!(matches!(export(&db, &[]), Err(ExportError::Exists)));
+}
+
+/// The page a spawned export sends, waiting up to ten seconds.
+fn exported_page(db: &std::path::Path) -> Page {
+    let (tx, mut rx) = unbounded_channel();
+    spawn_export(db.to_path_buf(), Vec::new(), tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(page) = rx.try_recv() {
+            return page;
+        }
+        assert!(std::time::Instant::now() < deadline, "the export never reported");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn export_sends_page_when_spawned_export_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    let page = exported_page(&db);
+    assert_eq!((page.title.as_str(), page.stage), ("Exported", PageStage::Ended));
+    assert_eq!(page.lines[0], ("2 rows written".to_owned(), Tone::Ok));
+
+    let again = exported_page(&db);
+    assert_eq!(again.title, "Not exported");
+    assert_eq!(again.lines, [("already exported".to_owned(), Tone::Fault)]);
 }

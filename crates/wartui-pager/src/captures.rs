@@ -6,15 +6,26 @@
 //! (`OutName::Chosen`), so a CSV already beside the capture is refused rather than replaced, and a
 //! partial one is removed. It keeps the whole capture, folded into the default recapture window,
 //! less the operator's excluded SSIDs.
+//!
+//! **An export runs on a thread of its own** ([`spawn_export`]), which sends its page to the loop,
+//! so a large capture's seconds of writing never hold the loop's stop signal or its buttons. The
+//! Exporting page takes the buttons until that page arrives, so a second export cannot start
+//! beside it. A panic in the export still sends a page, so the Exporting page always ends.
 
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+
+use tokio::sync::mpsc::UnboundedSender;
 
 use wartui_app::capture::{export_path, list};
 use wartui_app::export::{ExportError, OutName, wigle_csv};
 use wartui_app::settings::excluded_ssid_bytes;
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
 use wartui_core::store::{UploadRecord, UploadSite, last_upload, open_readonly};
+
+use crate::ui::{Page, PageStage, Tone};
+use crate::words;
 
 /// One capture in the loot directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,4 +104,28 @@ pub fn export(db: &Path, excluded_ssids: &[String]) -> Result<ExportDone, Export
     };
     let exported = wigle_csv(db, &csv, OutName::Chosen, &filter, env!("CARGO_PKG_VERSION"))?;
     Ok(ExportDone { csv, summary: exported.summary })
+}
+
+/// Export the capture at `db` as [`export`] does, on a thread of its own, and send the page that
+/// says how it went on `tx`.
+pub fn spawn_export(db: PathBuf, excluded_ssids: Vec<String>, tx: UnboundedSender<Page>) {
+    std::thread::spawn(move || {
+        let exported = std::panic::catch_unwind(AssertUnwindSafe(|| export(&db, &excluded_ssids)));
+        let page = match exported {
+            Ok(Ok(done)) => ended(words::EXPORTED_TITLE, words::exported(&done)),
+            Ok(Err(error)) => not_exported(words::export_failed(&error)),
+            Err(_) => not_exported(words::EXPORT_STOPPED.to_owned()),
+        };
+        let _ = tx.send(page);
+    });
+}
+
+/// The page of an export that wrote nothing, saying `why`.
+#[must_use]
+pub fn not_exported(why: String) -> Page {
+    ended(words::NOT_EXPORTED_TITLE, vec![(why, Tone::Fault)])
+}
+
+fn ended(title: &str, lines: Vec<(String, Tone)>) -> Page {
+    Page { title: title.to_owned(), lines, stage: PageStage::Ended }
 }

@@ -356,6 +356,42 @@ fn upload_ignores_report_when_from_canceled_upload() {
 }
 
 #[test]
+fn upload_keeps_preparing_when_send_is_pressed_while_preparing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db, wigle_only()));
+    upload.send();
+    assert!(upload.under_way());
+    assert_eq!(upload.page().stage, PageStage::Working);
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+}
+
+#[test]
+fn upload_stops_prepare_early_when_all_new_is_canceled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let captures = (1..=6)
+        .map(|day| {
+            dated_capture(tmp.path(), &format!("2026-05-0{day}-18-00-00"), two_rows(), false)
+        })
+        .collect();
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(all_new(captures, wigle_only()));
+    upload.cancel();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        if let Ok(report) = rx.try_recv() {
+            break report;
+        }
+        assert!(Instant::now() < deadline, "the canceled prepare never reported");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // It stopped after the capture it was on, with nothing prepared to hand over.
+    assert!(format!("{report:?}").contains("unprepared"), "{report:?}");
+    assert_eq!(upload.on_report(report), Reported::Ignored);
+}
+
+#[test]
 fn upload_reports_changed_when_prepare_ends() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);

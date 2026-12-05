@@ -54,10 +54,22 @@ pub const EXPORTING: &str = "exporting...";
 pub const EXPORTED_TITLE: &str = "Exported";
 /// The export page's title when it wrote none.
 pub const NOT_EXPORTED_TITLE: &str = "Not exported";
+/// The line when the export's thread ended without a result.
+pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
 /// The notice when an upload ends while its page is not up and no site failed.
 pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
+/// The line when the thread preparing an upload ended without a result.
+pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
+/// The line when "Upload this capture" finds no capture running.
+pub const NO_CAPTURE_RUNNING: &str = "no capture is running";
+
+/// A site's line when its send's thread ended without an outcome.
+#[must_use]
+pub fn site_stopped(site: UploadSite) -> String {
+    format!("{}: the upload stopped unexpectedly", site_name(site))
+}
 
 /// A site's name, as the operator reads it.
 #[must_use]
@@ -523,10 +535,16 @@ mod tests {
     }
 
     #[test]
-    fn words_upload_ended_names_failed_sites_when_any_failed() {
+    fn upload_words_name_failed_sites_when_upload_ended_with_failures() {
         assert_eq!(upload_ended(&[]), "upload finished");
         assert_eq!(upload_ended(&[G]), "upload: WiGLE failed");
         assert_eq!(upload_ended(&[G, W, G]), "upload: WDGWars and WiGLE failed");
+    }
+
+    #[test]
+    fn upload_words_name_site_when_its_send_stopped_unexpectedly() {
+        assert_eq!(site_stopped(G), "WiGLE: the upload stopped unexpectedly");
+        assert_eq!(site_stopped(W), "WDGWars: the upload stopped unexpectedly");
     }
 
     #[test]
