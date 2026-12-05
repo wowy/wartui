@@ -29,6 +29,7 @@ use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
     ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
 };
+use wartui_bridge::TransportError;
 use wartui_core::nmea::Constellation;
 use wartui_proto::bus::{Board, Version};
 use wartui_proto::link::BRIDGE_VERSION;
@@ -427,10 +428,22 @@ pub const NOT_CONNECTED: &str = "the bridge is not connected, so it cannot switc
 /// The Connecting screen's line while no bridge has answered.
 pub const CONNECTING: &str = "looking for the bridge on USB...";
 
+/// The Connecting screen's line when no CH343 is attached. The transport's own text names a
+/// desktop flag and a README; the Pager operator has a cable to check. DATA is the enclosure's
+/// label on the CH343's USB-C port.
+pub const NO_BRIDGE: &str =
+    "no bridge on the USB-A port: check its cable goes to the board's DATA port";
+
 /// Why the wait for the bridge's `Ready` ended without it, for the Connecting screen.
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     let text = match why {
+        // Compared against the transport's own text, so the two cannot drift.
+        NotReady::Down(reason) | NotReady::Retried(reason)
+            if *reason == TransportError::NoBridgeFound.to_string() =>
+        {
+            NO_BRIDGE.to_owned()
+        }
         NotReady::Down(reason) | NotReady::Retried(reason) => reason.clone(),
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the bridge did not answer".to_owned(),
@@ -598,6 +611,19 @@ mod tests {
     fn channel_list_collapses_runs_when_channels_are_adjacent_in_table() {
         assert_eq!(channel_list(&[1, 2, 3, 6, 36, 40, 44]), "1-3,6,36-44");
         assert_eq!(channel_list(&[]), "none");
+    }
+
+    #[test]
+    fn not_ready_names_data_port_when_no_bridge_is_attached() {
+        let line = not_ready(&NotReady::Down(TransportError::NoBridgeFound.to_string()));
+        assert_eq!(line, NO_BRIDGE);
+        assert!(!line.contains("--bridge"), "{line}");
+    }
+
+    #[test]
+    fn not_ready_passes_reason_through_when_bridge_is_otherwise_down() {
+        let reason = "the serial port closed".to_owned();
+        assert_eq!(not_ready(&NotReady::Retried(reason.clone())), reason);
     }
 
     #[test]

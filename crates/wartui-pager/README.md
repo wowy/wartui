@@ -20,7 +20,8 @@ Every capture goes in `/root/loot/wartui`, the simulator's included, named as `w
 one. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary takes the screen itself.
 
 Start capture waits on Connecting until the bridge announces itself, showing each reason the
-link gives. No capture file exists until then. A bridge on another firmware is refused with the
+link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
+No capture file exists until then. A bridge on another firmware is refused with the
 fix: update it with `flash-bridge` on a desktop.
 
 | Screen | D-pad | A | B |
