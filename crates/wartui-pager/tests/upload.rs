@@ -1,0 +1,381 @@
+//! The upload machine: prepare, confirm, send, and the pages it shows on the way, against local
+//! listeners only.
+
+mod common;
+
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use wartui_app::settings::ApiKeys;
+use wartui_app::upload::Endpoints;
+use wartui_app::upload::testing::{EPOCH_MS, serve_once, serve_sequence, sighting};
+use wartui_core::record::Record;
+use wartui_core::store::Connection;
+use wartui_pager::ui::{Page, PageStage, Tone};
+use wartui_pager::upload::{Report, Request, Upload};
+
+use common::dated_capture;
+
+/// A local server for a site the test should never reach.
+const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// WiGLE's answer when it queues an upload.
+const WIGLE_QUEUED: &str =
+    r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#;
+
+fn two_rows() -> Vec<Record> {
+    vec![
+        sighting([2, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
+        sighting([2, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.1)),
+    ]
+}
+
+fn keys(wdgwars: &str, wigle_name: &str, wigle_token: &str) -> ApiKeys {
+    ApiKeys {
+        wdgwars: wdgwars.to_owned(),
+        wigle_name: wigle_name.to_owned(),
+        wigle_token: wigle_token.to_owned(),
+    }
+}
+
+fn both() -> ApiKeys {
+    keys("secret", "AIDexamplename", "exampletoken789")
+}
+
+fn wigle_only() -> ApiKeys {
+    keys("", "AIDexamplename", "exampletoken789")
+}
+
+fn single(db: PathBuf, keys: ApiKeys) -> Request {
+    Request { captures: vec![db], keys, excluded_ssids: Vec::new(), config: None, all_new: false }
+}
+
+fn all_new(captures: Vec<PathBuf>, keys: ApiKeys) -> Request {
+    Request { captures, keys, excluded_ssids: Vec::new(), config: None, all_new: true }
+}
+
+/// An upload whose sites are at `wdgwars` and `wigle`, and the channel its threads report on.
+fn upload(wdgwars: &str, wigle: &str) -> (Upload, UnboundedReceiver<Report>) {
+    let (tx, rx) = unbounded_channel();
+    let endpoints = Endpoints { wdgwars: wdgwars.to_owned(), wigle: wigle.to_owned() };
+    (Upload::new(endpoints, tx), rx)
+}
+
+/// Feed the threads' reports in, as the loop does, until `done` holds. Fails after `secs`.
+fn pump_until(
+    upload: &mut Upload,
+    rx: &mut UnboundedReceiver<Report>,
+    secs: u64,
+    done: impl Fn(&Upload) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        while let Ok(report) = rx.try_recv() {
+            upload.on_report(report);
+        }
+        if done(upload) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out: {:?}", upload.page());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn at(stage: PageStage) -> impl Fn(&Upload) -> bool {
+    move |upload| upload.page().stage == stage
+}
+
+/// Whether a line of `page` contains `needle`.
+fn has(page: &Page, needle: &str) -> bool {
+    page.lines.iter().any(|(line, _)| line.contains(needle))
+}
+
+/// The tone of the first line of `page` that contains `needle`.
+fn tone_of(page: &Page, needle: &str) -> Option<Tone> {
+    page.lines.iter().find(|(line, _)| line.contains(needle)).map(|(_, tone)| *tone)
+}
+
+/// Whether anything connected to `listener`.
+fn heard(listener: &TcpListener) -> bool {
+    std::thread::sleep(Duration::from_millis(200));
+    listener.set_nonblocking(true).unwrap();
+    listener.accept().is_ok()
+}
+
+#[test]
+fn upload_sends_to_both_sites_when_confirmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wdgwars_base, wdgwars) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
+    let (mut upload, mut rx) = upload(&wdgwars_base, &wigle_base);
+
+    upload.start(single(db, both()));
+    assert_eq!(upload.page().stage, PageStage::Working);
+    assert!(upload.under_way());
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let confirm = upload.page();
+    assert_eq!(confirm.title, "Upload?");
+    assert!(has(&confirm, "WDGWars  2 rows"), "{confirm:?}");
+    assert!(has(&confirm, "WiGLE  2 rows"), "{confirm:?}");
+    assert!(has(&confirm, "first upload"), "{confirm:?}");
+
+    upload.send();
+    let sending = upload.page();
+    assert_eq!(sending.stage, PageStage::Sending);
+    assert!(has(&sending, "WDGWars sending"), "{sending:?}");
+    // Through the WDGWars wait's first poll, two seconds in.
+    pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+
+    let ended = upload.page();
+    assert!(has(&ended, "WDGWars job 42: imported 2"), "{ended:?}");
+    assert!(has(&ended, "WiGLE queued 20261122-00017"), "{ended:?}");
+    assert_eq!(tone_of(&ended, "WiGLE queued"), Some(Tone::Ok));
+    assert!(!upload.under_way());
+    wdgwars.join().unwrap();
+    wigle.join().unwrap();
+}
+
+#[test]
+fn upload_sends_other_site_when_one_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wdgwars_base, wdgwars) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let wigle = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wigle_base = format!("http://{}", wigle.local_addr().unwrap());
+    let (mut upload, mut rx) = upload(&wdgwars_base, &wigle_base);
+
+    // A WiGLE name without its token.
+    upload.start(single(db, keys("secret", "AIDexamplename", "")));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let confirm = upload.page();
+    assert_eq!(tone_of(&confirm, "WiGLE needs"), Some(Tone::Warning), "{confirm:?}");
+
+    upload.send();
+    pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    assert!(has(&upload.page(), "WDGWars job 42: imported 2"), "{:?}", upload.page());
+    wdgwars.join().unwrap();
+    assert!(!heard(&wigle), "WiGLE was sent to");
+}
+
+#[test]
+fn upload_sends_each_capture_in_turn_when_all_new_is_confirmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wigle_base, wigle) = serve_sequence(&[("200 OK", WIGLE_QUEUED), ("200 OK", WIGLE_QUEUED)]);
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+
+    upload.start(all_new(vec![newer, older], wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let confirm = upload.page();
+    assert_eq!(confirm.title, "Upload all new?");
+    assert!(has(&confirm, "2026-05-02 18:00:00"), "{confirm:?}");
+    assert!(has(&confirm, "2026-05-01 18:00:00"), "{confirm:?}");
+
+    upload.send();
+    pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    let requests: Vec<String> =
+        wigle.join().unwrap().iter().map(|r| String::from_utf8_lossy(r).into_owned()).collect();
+    assert!(requests[0].contains("wartui-2026-05-02-18-00-00.csv.gz"), "{}", requests[0]);
+    assert!(requests[1].contains("wartui-2026-05-01-18-00-00.csv.gz"), "{}", requests[1]);
+}
+
+#[test]
+fn upload_holds_next_capture_when_earlier_one_is_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (base, server) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+        ("202 Accepted", r#"{"ok":true,"job_id":43}"#),
+        ("200 OK", r#"{"ok":true,"job_id":43,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(all_new(vec![newer, older], keys("secret", "", "")));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
+
+    // The first job is followed for two seconds before its first poll.
+    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "WDGWars job 42 queued"));
+    assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
+    pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    let ended = upload.page();
+    assert!(has(&ended, "WDGWars job 42: imported 2"), "{ended:?}");
+    assert!(has(&ended, "WDGWars job 43: imported 2"), "{ended:?}");
+    server.join().unwrap();
+}
+
+#[test]
+fn upload_reads_nothing_new_when_capture_was_uploaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+    upload.start(single(db.clone(), wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    wigle.join().unwrap();
+
+    upload.start(single(db, wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "Nothing to upload");
+    assert!(has(&page, "nothing new since 20261122-00017"), "{page:?}");
+}
+
+#[test]
+fn upload_folds_test_captures_when_all_new_meets_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let simulated = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), true);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+
+    upload.start(all_new(vec![real, simulated], wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let confirm = upload.page();
+    assert_eq!(tone_of(&confirm, "1 test capture, never uploaded"), Some(Tone::Warning));
+    assert!(!has(&confirm, "2026-05-01 18:00:00"), "{confirm:?}");
+    upload.cancel();
+    assert!(!upload.under_way());
+}
+
+#[test]
+fn upload_lists_unreadable_capture_and_sends_rest_when_all_new() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let other = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    // Another build's schema.
+    Connection::open(&other).unwrap().pragma_update(None, "user_version", 9999).unwrap();
+    let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+
+    upload.start(all_new(vec![good, other], wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let confirm = upload.page();
+    assert_eq!(tone_of(&confirm, "wartui-2026-05-01-18-00-00.db"), Some(Tone::Fault));
+
+    upload.send();
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let request = String::from_utf8_lossy(&wigle.join().unwrap()).into_owned();
+    assert!(request.contains("wartui-2026-05-02-18-00-00.csv.gz"), "{request}");
+    assert!(has(&upload.page(), "WiGLE queued 20261122-00017"), "{:?}", upload.page());
+}
+
+#[test]
+fn upload_shows_nothing_to_upload_when_all_new_finds_no_captures() {
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(all_new(Vec::new(), wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "Nothing to upload");
+    assert!(has(&page, "no captures yet"), "{page:?}");
+}
+
+#[test]
+fn upload_ignores_report_when_from_canceled_upload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db.clone(), wigle_only()));
+    upload.cancel();
+    assert!(!upload.under_way());
+    // Held back until a second upload has started.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        if let Ok(report) = rx.try_recv() {
+            break report;
+        }
+        assert!(Instant::now() < deadline, "the first prepare never reported");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    upload.start(single(db, wigle_only()));
+    upload.on_report(first);
+    assert_eq!(upload.page().stage, PageStage::Working);
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+}
+
+#[test]
+fn upload_shows_keys_page_when_no_credentials() {
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    let mut request = single(PathBuf::from("absent.db"), ApiKeys::default());
+    request.config = Some(PathBuf::from("/root/.config/wartui/wartui.toml"));
+    upload.start(request);
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "No upload keys");
+    assert!(has(&page, "/root/.config/wartui/wartui.toml"), "{page:?}");
+    for line in
+        ["[api-keys]", r#"wdgwars = "...""#, r#"wigle-name = "...""#, r#"wigle-token = "...""#]
+    {
+        assert!(has(&page, line), "{line}: {page:?}");
+    }
+}
+
+#[test]
+fn upload_shows_test_data_page_when_capture_is_simulated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), true);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db, wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "Test data");
+    assert!(has(&page, "a --sim capture is never uploaded"), "{page:?}");
+}
+
+#[test]
+fn upload_shows_cannot_upload_page_when_capture_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("wartui-2026-05-01-18-00-00.db");
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db, wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "Cannot upload");
+    assert!(has(&page, "wartui-2026-05-01-18-00-00.db"), "{page:?}");
+    assert_eq!(tone_of(&page, "opening the capture: "), Some(Tone::Fault), "{page:?}");
+}
+
+#[test]
+fn upload_sends_nothing_when_confirm_is_canceled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (mut upload, mut rx) = upload(&base, &base);
+    upload.start(single(db, both()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+
+    upload.cancel();
+    // A send after the cancel has nothing to send.
+    upload.send();
+    assert!(!upload.under_way());
+    assert!(!heard(&listener), "the upload was sent anyway");
+}
+
+#[test]
+fn upload_debug_prints_no_credentials_when_confirming() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db, both()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let debug = format!("{upload:?}");
+    assert!(debug.contains("confirming"), "{debug}");
+    assert!(!debug.contains("secret") && !debug.contains("exampletoken789"), "{debug}");
+    let page = format!("{:?}", upload.page());
+    assert!(!page.contains("secret") && !page.contains("exampletoken789"), "{page}");
+}

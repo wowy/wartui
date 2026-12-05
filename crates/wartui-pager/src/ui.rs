@@ -183,6 +183,45 @@ pub struct Notice {
     pub at_ms: Option<i64>,
 }
 
+/// A page of lines under a title: what an upload or an export shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    /// Its title.
+    pub title: String,
+    /// Its lines, each in its tone.
+    pub lines: Vec<(String, Tone)>,
+    /// Where it stands, which sets what A and B do.
+    pub stage: PageStage,
+}
+
+/// Where a page's work stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStage {
+    /// Under way, nothing asked yet.
+    Working,
+    /// Asking the operator.
+    Confirm,
+    /// Sent, and still going.
+    Sending,
+    /// Over.
+    Ended,
+}
+
+/// How a page's line reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Ordinary text.
+    Text,
+    /// Secondary detail.
+    Hint,
+    /// Done as asked.
+    Ok,
+    /// Not done, and nothing broke.
+    Warning,
+    /// Something failed.
+    Fault,
+}
+
 /// The screen, the fleet's last selection, and the notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiState {
