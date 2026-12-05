@@ -6,7 +6,9 @@ mod common;
 use std::sync::Arc;
 
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{ApiKeys, Link, Settings, SettingsEdit, SettingsStore, parse};
+use wartui_app::settings::{
+    ApiKeys, Link, Settings, SettingsEdit, SettingsStore, SsidRefusal, parse,
+};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::Snapshot;
@@ -300,6 +302,50 @@ fn form_returns_keys_ssids_remember_and_wait_unchanged_when_nothing_touched() {
     assert!(edit.remember_bridge, "remembering is on");
     assert!(edit.wait_for_fix, "the file waits");
     assert_eq!((form.api_keys(), form.excluded()), (&keys, &edit.excluded_ssids[..]));
+}
+
+/// The form a screen opens on a running capture that excludes `ssids`.
+fn excluding(ssids: &[&str]) -> Form {
+    let mut snapshot = reporting();
+    snapshot.excluded_ssids = ssids.iter().map(|&ssid| ssid.to_owned()).collect();
+    open(&snapshot)
+}
+
+#[test]
+fn form_adds_excluded_ssid_when_check_passes() {
+    let mut form = excluding(&["HomeNet"]);
+
+    assert_eq!(form.add_excluded("Pixel 9".to_owned()), Ok(()));
+
+    assert_eq!(form.excluded(), ["HomeNet", "Pixel 9"]);
+    assert_eq!(form.edit().excluded_ssids, ["HomeNet", "Pixel 9"]);
+}
+
+#[test]
+fn form_refuses_excluded_ssid_when_empty_too_long_or_listed() {
+    let cases = [
+        (String::new(), SsidRefusal::Empty),
+        ("x".repeat(33), SsidRefusal::TooLong),
+        ("HomeNet".to_owned(), SsidRefusal::Listed),
+    ];
+    for (ssid, why) in cases {
+        let mut form = excluding(&["HomeNet"]);
+
+        assert_eq!(form.add_excluded(ssid.clone()), Err(why), "{ssid:?}");
+
+        assert_eq!(form.excluded(), ["HomeNet"], "{ssid:?} is not added");
+    }
+}
+
+#[test]
+fn form_removes_excluded_ssid_when_index_in_range() {
+    let mut form = excluding(&["HomeNet", "Pixel 9", "Work"]);
+
+    assert_eq!(form.remove_excluded(1).as_deref(), Some("Pixel 9"));
+    assert_eq!(form.excluded(), ["HomeNet", "Work"]);
+
+    assert_eq!(form.remove_excluded(2), None, "past the end");
+    assert_eq!(form.excluded(), ["HomeNet", "Work"], "nothing removed");
 }
 
 #[test]

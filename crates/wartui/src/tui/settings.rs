@@ -158,8 +158,9 @@ enum Page {
         input: Option<String>,
         /// Why the last `Enter` in the input refused it.
         error: Option<&'static str>,
-        /// The list as the page opened, restored when `Esc` backs out.
-        before: Vec<String>,
+        /// The form as the page opened, restored when `Esc` backs out. Nothing but the page edits
+        /// the form while it is open, so restoring the whole form drops only the page's edits.
+        before: Form,
     },
 }
 
@@ -230,12 +231,8 @@ impl ConfigModal {
         if self.selected == Field::ExcludedSsids
             && matches!(key.code, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l'))
         {
-            self.page = Page::Excluded {
-                cursor: 0,
-                input: None,
-                error: None,
-                before: self.form.excluded().to_vec(),
-            };
+            self.page =
+                Page::Excluded { cursor: 0, input: None, error: None, before: self.form.clone() };
             return ModalAction::Stay;
         }
         // The key rows are text fields. Letters type there rather than move or close.
@@ -297,10 +294,10 @@ impl ConfigModal {
                     text.pop();
                     *error = None;
                 }
-                KeyCode::Enter => match config::check_excluded_ssid(text, self.form.excluded()) {
+                // A refused SSID stays in the input, so the form gets a copy.
+                KeyCode::Enter => match self.form.add_excluded(text.clone()) {
                     Err(why) => *error = Some(refusal_text(why)),
                     Ok(()) => {
-                        self.form.excluded_mut().push(std::mem::take(text));
                         *cursor = self.form.excluded().len() - 1;
                         *input = None;
                         *error = None;
@@ -320,12 +317,13 @@ impl ConfigModal {
             }
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Char('a') => *input = Some(String::new()),
-            KeyCode::Char('d') | KeyCode::Delete if *cursor < self.form.excluded().len() => {
-                self.form.excluded_mut().remove(*cursor);
-                *cursor = (*cursor).min(self.form.excluded().len().saturating_sub(1));
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if self.form.remove_excluded(*cursor).is_some() {
+                    *cursor = (*cursor).min(self.form.excluded().len().saturating_sub(1));
+                }
             }
             KeyCode::Esc | KeyCode::Char('q') => {
-                *self.form.excluded_mut() = std::mem::take(before);
+                std::mem::swap(&mut self.form, before);
                 self.page = Page::Main;
             }
             KeyCode::Enter => return ModalAction::SaveExcluded,

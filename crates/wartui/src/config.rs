@@ -36,9 +36,7 @@ use clap::builder::{EnumValueParser, PossibleValue, TypedValueParser};
 use wartui_app::settings::SettingsStore;
 use wartui_desktop::config::ConfigFile;
 
-pub use wartui_app::settings::{
-    Bridge, Config, Link, SsidRefusal, check_excluded_ssid, excluded_ssid_bytes,
-};
+pub use wartui_app::settings::{Bridge, Config, Link, SsidRefusal, excluded_ssid_bytes};
 
 /// The `--link` flag, flattened into every command that reaches the bridge.
 #[derive(Debug, Clone, Copy, Default, clap::Args)]

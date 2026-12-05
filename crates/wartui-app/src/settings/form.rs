@@ -17,6 +17,9 @@
 //! So the form seeds them from what is in force: remember from the bridge memory's switch, wait for
 //! fix and the keys from the saved settings, and the SSIDs from the list the view says is in force.
 //!
+//! **The excluded list grows only through [`Form::add_excluded`].** It applies
+//! [`check_excluded_ssid`], the rule a load applies, so a list a form makes never fails a save.
+//!
 //! **A row with no value is locked, and [`Form::lock`] says why.** A locked row steps nothing.
 //!
 //! | Lock | Rows | When |
@@ -37,7 +40,7 @@ use wartui_proto::fan::FanDuty;
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
 use wartui_proto::sd::SdSpeed;
 
-use super::{ApiKeys, Settings, SettingsEdit};
+use super::{ApiKeys, Settings, SettingsEdit, SsidRefusal, check_excluded_ssid};
 use crate::view::{SdShown, View};
 
 /// A row of a settings screen that steps.
@@ -440,8 +443,18 @@ impl Form {
         &self.excluded
     }
 
-    /// The excluded SSIDs, for a screen to edit. They carry no rule here.
-    pub fn excluded_mut(&mut self) -> &mut Vec<String> {
-        &mut self.excluded
+    /// Add `ssid` at the end of the excluded SSIDs, as [`check_excluded_ssid`] allows.
+    ///
+    /// # Errors
+    /// Why `ssid` cannot join the list, which is left unchanged.
+    pub fn add_excluded(&mut self, ssid: String) -> Result<(), SsidRefusal> {
+        check_excluded_ssid(&ssid, &self.excluded)?;
+        self.excluded.push(ssid);
+        Ok(())
+    }
+
+    /// Remove and return the excluded SSID at `index`, or `None` when there is none.
+    pub fn remove_excluded(&mut self, index: usize) -> Option<String> {
+        (index < self.excluded.len()).then(|| self.excluded.remove(index))
     }
 }
