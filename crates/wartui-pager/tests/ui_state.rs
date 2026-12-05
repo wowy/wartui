@@ -814,12 +814,24 @@ fn ui_state_seeds_settings_from_view_when_opened() {
 }
 
 #[test]
-fn ui_state_clears_notice_when_next_button_is_pressed_on_captures() {
+fn ui_state_keeps_notice_when_cursor_moves_on_captures() {
     let mut ui = upload_at(PageStage::Confirm, from_captures());
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
     assert_eq!(ui.notice(None), Some("not uploaded"));
-    ui.on_button(Buttons::DOWN, None);
-    assert_eq!(ui.notice(None), None);
+    press(&mut ui, &[Buttons::DOWN, Buttons::UP, Buttons::LEFT, Buttons::RIGHT], None);
+    assert_eq!(ui.notice(None), Some("not uploaded"));
+}
+
+#[test]
+fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+        ui.upload_ended(&[UploadSite::Wigle], None);
+        ui.on_button(Buttons::DOWN, None);
+        assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
+        ui.on_button(button, None);
+        assert_eq!(ui.notice(None), None, "{button:?}");
+    }
 }
 
 #[test]

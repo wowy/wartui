@@ -46,7 +46,8 @@
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
-//! or Connecting, stays until replaced.
+//! or Connecting, stays until replaced. On Captures, A or B clears it, since either leaves the
+//! screen; moving the cursor does not, so `upload: WiGLE failed` stays to be read.
 
 use std::path::PathBuf;
 
@@ -449,8 +450,10 @@ impl UiState {
     /// What `button` does on the screen that is up, reading the nodes and faults from `view`.
     pub fn on_button(&mut self, button: Buttons, view: Option<&View>) -> Effect {
         let now = view.map(|view| view.now_ms);
-        // A notice on the captures, such as `not uploaded`, is said once.
-        if matches!(self.screen, Screen::Captures { .. }) && button != Buttons::POWER {
+        // A notice on the captures, such as `not uploaded`, goes with the screen.
+        if matches!(self.screen, Screen::Captures { .. })
+            && matches!(button, Buttons::A | Buttons::B)
+        {
             self.notice = None;
         }
         let next = match (&mut self.screen, button) {

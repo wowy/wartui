@@ -70,7 +70,7 @@ to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 An upload asks once, on a confirm that shows what each site would take, and sends on A. "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload,
 and B while it sends leaves it running. One that ends with its page closed says so on a notice:
-`upload finished`, or `upload: WiGLE failed`. Stopping a capture drops an upload still preparing or
+`upload finished`, or `upload: WiGLE failed`. On Captures, a notice stays until A or B. Stopping a capture drops an upload still preparing or
 asking. A `--sim` capture holds test data and is never uploaded.
 
 An export's and an upload's temporary files go in `/root/loot/wartui`, on the eMMC, not in the
