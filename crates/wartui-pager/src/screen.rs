@@ -160,7 +160,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         }
         (Screen::Captures { list, cursor }, _) => {
             captures(&mut canvas, list, *cursor);
-            bottom(&mut canvas, notice, 1);
+            above_hint(&mut canvas, notice, 1);
         }
         (Screen::CaptureActions { list, at, cursor }, _) => {
             let title = list
@@ -548,7 +548,15 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;
     let scroll = scroll.min(page.lines.len().saturating_sub(1));
-    if page.lines.len() > 1 {
+    let wrapped = |text: &str| {
+        wrap(canvas.fonts, &words::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL).len()
+    };
+    let needed: usize = page.lines.iter().map(|(text, _)| wrapped(text)).sum();
+    let gaps = page.lines.len();
+    let room = usize::try_from((bottom - top).max(0)).unwrap_or(0);
+    let used = needed * usize::try_from(small).unwrap_or(1) + gaps * 3;
+    // The place is shown only when the lines do not all fit.
+    if used > room {
         let place = format!("{} of {}", scroll + 1, page.lines.len());
         let w = canvas.fonts.width(&place, Fonts::SMALL);
         canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);

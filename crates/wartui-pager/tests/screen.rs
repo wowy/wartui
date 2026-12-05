@@ -646,7 +646,7 @@ fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
     let ui = UiState::at(Screen::Upload { page, scroll: 1, back: Back::Menu });
     let frame = screen::draw(&ui, None, &fonts());
     assert!(!texts(&frame).contains(&"first"), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"second") && texts(&frame).contains(&"2 of 3"));
+    assert!(texts(&frame).contains(&"second"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -665,4 +665,26 @@ fn screen_shows_export_result_when_exported_is_up() {
 fn screen_shows_captures_item_when_home_is_up() {
     let shown = joined(&screen::draw(&UiState::new(), None, &fonts()));
     assert!(shown.contains("Captures"), "{shown}");
+}
+
+#[test]
+fn screen_keeps_captures_hint_when_notice_is_shown() {
+    let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor: 20 });
+    ui.say("not uploaded".to_owned(), None);
+    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
+    assert!(
+        shown.contains("not uploaded") && shown.contains("up/down move  A pick  B home"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn screen_shows_place_only_when_page_lines_overflow() {
+    let fits = texts(&upload_page(PageStage::Confirm)).join(" ");
+    assert!(!fits.contains(" of "), "{fits}");
+    let lines = (0..30).map(|i| (format!("line {i}"), Tone::Text)).collect();
+    let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let over = texts(&screen::draw(&ui, None, &fonts())).join(" ");
+    assert!(over.contains("1 of 30"), "{over}");
 }

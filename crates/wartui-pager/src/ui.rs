@@ -435,6 +435,10 @@ impl UiState {
     /// What `button` does on the screen that is up, reading the nodes and faults from `view`.
     pub fn on_button(&mut self, button: Buttons, view: Option<&View>) -> Effect {
         let now = view.map(|view| view.now_ms);
+        // A notice on the captures, such as `not uploaded`, is said once.
+        if matches!(self.screen, Screen::Captures { .. }) && button != Buttons::POWER {
+            self.notice = None;
+        }
         let next = match (&mut self.screen, button) {
             (_, Buttons::POWER) => return Effect::None,
             (Screen::Home { cursor }, _) => {

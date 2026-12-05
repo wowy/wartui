@@ -759,3 +759,21 @@ fn ui_state_seeds_settings_from_view_when_opened() {
     assert_eq!(**form, Form::open(&view(&snapshot), controls.settings()));
     assert_eq!(form.planner().map(|p| p.sparse_nodes), Some(SparseNodes::AUTO));
 }
+
+#[test]
+fn ui_state_clears_notice_when_next_button_is_pressed_on_captures() {
+    let mut ui = upload_at(PageStage::Confirm, from_captures());
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
+    assert_eq!(ui.notice(None), Some("not uploaded"));
+    ui.on_button(Buttons::DOWN, None);
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
+    let mut ui = UiState::new();
+    press(&mut ui, &[Buttons::DOWN; 4], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    press(&mut ui, &[Buttons::UP], None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+}
