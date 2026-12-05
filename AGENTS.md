@@ -34,6 +34,7 @@ record; this file is the index.
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --check
+cargo machete                                              # unused dependencies, firmware included; CI runs it
 
 cargo test -p wartui-core --test engine                    # one test binary
 cargo test -p wartui-core --test engine engine_ignores_    # tests by name prefix
@@ -132,10 +133,11 @@ check in `firmware/node/README.md` § "Bench check", which no CI job can run.
 CI mirrors the workspace split: host crates on every push and PR; each firmware only
 when something it compiles changes, and `firmware/common` when it, `wartui-proto` or a
 firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware directory, so a
-`wartui-proto` change that reaches the firmware is checked there too. The phone jobs
-(`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
-test, the Android AAR and the terminal app with their emulator tests, and the phone-target
-checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
+`wartui-proto` change that reaches the firmware is checked there too. The host workflow's
+`cargo machete` job reads every manifest, the firmware's included, on every push and PR. The
+phone jobs (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its
+simulator test, the Android AAR and the terminal app with their emulator tests, and the
+phone-target checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
 (`crates/wartui-ffi/README.md`).
 
 ## Releasing

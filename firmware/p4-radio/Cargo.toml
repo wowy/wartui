@@ -42,9 +42,6 @@ embassy-executor = "0.10.0"
 embassy-futures = "0.1.2"
 embassy-sync = "0.8.0"
 embassy-time = "0.5.1"
-# The last panic's text, kept across the reset: `esp-hal` marks only `portable-atomic`'s
-# atomics as persistable.
-portable-atomic = { version = "1.15.0", default-features = false }
 static_cell = "2.1.1"
 # The Bluetooth host: 0.8.0 moved to `bt-hci` 0.11, from the fork the `[patch.crates-io]` entry
 # at the end of this file names. Its transport trait lives in `bt-hci-transport`, the crate
