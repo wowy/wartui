@@ -975,37 +975,62 @@ mod tests {
         }
     }
 
-    /// What the log file holds when `RUST_LOG` is `rust_log` and ureq-proto and wartui each log.
-    fn logged_under(rust_log: &str) -> String {
+    /// What the log file holds when `RUST_LOG` is `rust_log` and `emit` logs.
+    fn logged_under(rust_log: &str, emit: fn()) -> String {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let file = Captured::default();
         let subscriber =
             tracing_subscriber::registry().with(log_layer(Some(rust_log), file.clone()));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::trace!(target: "ureq_proto::util", "request head row");
-            tracing::debug!(target: "ureq_proto::util", "request sent");
-            tracing::trace!(target: "wartui", "wartui trace");
-        });
+        tracing::subscriber::with_default(subscriber, emit);
         String::from_utf8(file.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// ureq-proto and wartui each log, as `tracing` events.
+    fn traced() {
+        tracing::trace!(target: "ureq_proto::util", "request head row");
+        tracing::debug!(target: "ureq_proto::util", "request sent");
+        tracing::trace!(target: "wartui", "wartui trace");
+    }
+
+    /// ureq-proto and wartui each log, as `log` records, which reach `tracing` through the bridge
+    /// `init` installs. ureq-proto logs this way.
+    fn bridged() {
+        static BRIDGE: std::sync::Once = std::sync::Once::new();
+        // `LogTracer` hands each record to the thread's default subscriber, the test's own.
+        BRIDGE.call_once(|| tracing_log::LogTracer::init().unwrap());
+        log::trace!(target: "ureq_proto::util", "request head row");
+        log::debug!(target: "ureq_proto::util", "request sent");
+        log::trace!(target: "wartui", "wartui trace");
+    }
+
+    /// `logged` holds ureq-proto's `debug` line and wartui's `trace` line, and not ureq-proto's
+    /// `trace` row: each request head's bytes, API keys included.
+    fn assert_capped(logged: &str) {
+        assert!(!logged.contains("request head row"), "{logged}");
+        assert!(logged.contains("request sent"), "{logged}");
+        assert!(logged.contains("wartui trace"), "{logged}");
     }
 
     #[test]
     fn logging_drops_ureq_proto_trace_when_rust_log_is_trace() {
-        // ureq-proto's `trace` rows are each request head's bytes, API keys included.
-        let logged = logged_under("trace");
-        assert!(!logged.contains("request head row"), "{logged}");
-        assert!(logged.contains("request sent"), "{logged}");
-        assert!(logged.contains("wartui trace"), "{logged}");
+        assert_capped(&logged_under("trace", traced));
     }
 
     #[test]
     fn logging_drops_ureq_proto_trace_when_rust_log_names_its_module() {
         // A directive this specific outranks any added to `RUST_LOG`'s filter.
-        let logged = logged_under("trace,ureq_proto::util=trace");
-        assert!(!logged.contains("request head row"), "{logged}");
-        assert!(logged.contains("request sent"), "{logged}");
-        assert!(logged.contains("wartui trace"), "{logged}");
+        assert_capped(&logged_under("trace,ureq_proto::util=trace", traced));
+    }
+
+    #[test]
+    fn logging_drops_ureq_proto_trace_when_bridged_from_log() {
+        assert_capped(&logged_under("trace", bridged));
+    }
+
+    #[test]
+    fn logging_drops_ureq_proto_trace_when_bridged_from_log_and_rust_log_names_its_module() {
+        assert_capped(&logged_under("trace,ureq_proto::util=trace", bridged));
     }
 
     #[test]

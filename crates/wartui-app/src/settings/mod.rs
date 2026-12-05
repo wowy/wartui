@@ -478,14 +478,14 @@ pub enum Malformed {
 /// A TOML error as its line, its column and toml's message.
 ///
 /// toml's own `Display` quotes the offending line, and that line can hold an API key, which would
-/// then reach a log. This drops the quote and keeps where to look; the text is the operator's own
-/// to open.
+/// then reach a log. This drops the quote and the name of an unknown field, and keeps where to
+/// look; the text is the operator's own to open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TomlError {
     /// The 1-based line and column the error starts at, in chars, or `None` when toml names no
     /// place.
     pub at: Option<(usize, usize)>,
-    /// toml's message, which quotes no line.
+    /// toml's message, which quotes no line and names no unknown field.
     pub message: String,
 }
 
@@ -502,7 +502,25 @@ impl TomlError {
             let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
             (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
         });
-        Self { at, message: error.message().to_owned() }
+        Self { at, message: unnamed_field(error.message()) }
+    }
+}
+
+/// `message`, with the field named in serde's ``unknown field `NAME`, …`` dropped.
+///
+/// The name can be a key the operator pasted in the wrong place. The rest, what the table
+/// expects, is our own field names, and the line and column already point at the name.
+fn unnamed_field(message: &str) -> String {
+    const UNKNOWN: &str = "unknown field `";
+    const NO_FIELDS: &str = "`, there are no fields";
+    let Some(rest) = message.strip_prefix(UNKNOWN) else { return message.to_owned() };
+    // The name may hold a backtick, so the tail is found from the end, past it.
+    if rest.ends_with(NO_FIELDS) {
+        return "unknown field, there are no fields".to_owned();
+    }
+    match rest.rfind("`, expected ") {
+        Some(end) => format!("unknown field{}", &rest[end + 1..]),
+        None => "unknown field".to_owned(),
     }
 }
 
@@ -636,4 +654,38 @@ pub fn load(store: &dyn SettingsStore) -> Result<Config, SettingsError> {
         ParseError::Malformed(source) => SettingsError::Parse { place: store.place(), source },
         ParseError::Invalid(source) => SettingsError::Invalid { place: store.place(), source },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::{Config, TomlError};
+
+    /// What [`TomlError`] says of `T` refusing `text`.
+    fn refusal<T: for<'de> Deserialize<'de>>(text: &str) -> String {
+        let Err(error) = toml::from_str::<T>(text) else { panic!("{text} parsed") };
+        TomlError::new(&error, text).to_string()
+    }
+
+    #[test]
+    fn toml_error_names_no_field_when_name_holds_its_tail() {
+        // A name that holds serde's own tail must not leave its start behind.
+        let said = refusal::<Config>("\"AIDc0ffee`, expected `x\" = 1\n");
+        assert!(!said.contains("AIDc0ffee"), "{said}");
+        assert!(
+            said.starts_with("line 1, column 1: unknown field, expected one of `excluded-ssids`"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn toml_error_names_no_field_when_table_has_no_fields() {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Empty {}
+
+        let said = refusal::<Empty>("AIDc0ffee = 1\n");
+        assert_eq!(said, "line 1, column 1: unknown field, there are no fields");
+    }
 }

@@ -437,6 +437,23 @@ fn settings_parse_quotes_no_value_when_api_key_is_a_number() {
 }
 
 #[test]
+fn settings_parse_names_no_field_when_api_keys_field_unknown() {
+    // A key pasted in the name's place would reach a log in serde's refusal.
+    let chain = parse_error("[api-keys]\nAIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_names_no_field_when_top_level_field_unknown() {
+    let chain = parse_error("AIDc0ffee1234 = \"abc123\"\n[api-keys]\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
 fn settings_parse_quotes_no_value_when_api_keys_not_a_table() {
     // serde's own refusal of a string as the table quotes it.
     let chain = parse_error("api-keys = \"abc123\"\n");
@@ -1039,6 +1056,22 @@ fn settings_split_load_quotes_no_value_when_secret_key_name_misspelled() {
     let chain = secret_load_error("[api-keys]\nwigle = \"abc123\"\n");
     assert!(!chain.contains("abc123"), "{chain}");
     assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_names_no_field_when_secret_api_keys_field_unknown() {
+    let chain = secret_load_error("[api-keys]\nAIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_names_no_field_when_secret_top_level_field_unknown() {
+    let chain = secret_load_error("AIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
 }
 
 #[test]
