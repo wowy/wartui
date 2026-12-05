@@ -741,7 +741,8 @@ struct Uplink {
 ///
 /// The stamp is taken here rather than by the node: one task reads the uplink in order, so the
 /// stamps run in the order the host gets them, as the bridge stamps a record where it takes it off
-/// the bus. Node tasks that stamped their own could enter the uplink in the other order.
+/// the bus. Node tasks run concurrently and can enter the uplink in any order, so none of them
+/// stamps its own.
 async fn run_uplink(mut up: mpsc::Receiver<Uplink>, fleet: Arc<SimFleet>) {
     while let Some(Uplink { slot, kind, body }) = up.recv().await {
         let mut core = fleet.core.lock().await;

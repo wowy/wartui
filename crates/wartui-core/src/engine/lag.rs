@@ -55,16 +55,17 @@ fn calculate_updated_lag(current_lag_us: u64, bridge_elapsed_us: u64, host_elaps
     }
 }
 
-/// The bridge's elapsed time between two stamps, or 0 when `rx_us` is the earlier.
+/// The bridge's elapsed time between two stamps, or `None` when `rx_us` is no later than
+/// `last_rx_us`.
 ///
-/// Half the `u32` range is about 35 minutes, and no frame arrives that late: the P4 stops writing
-/// to a host it has not heard from in 15 s. So a difference that large is a stamp that went
-/// backward, not a clock that ran forward. A real wrap, from just under 2^32 to just past 0, is
-/// still a small forward difference.
+/// A frame stamped no later than the last says nothing about the queue: the P4 stamps every record
+/// of one transfer alike. A stamp more than half the `u32` range (about 35 minutes) ahead is one
+/// that went backward, since the P4 stops writing to a host it has not heard from in 15 s. A real
+/// wrap, from just under 2^32 to just past 0, is still a small forward step.
 #[inline]
-fn bridge_elapsed_us(last_rx_us: u32, rx_us: u32) -> u64 {
-    let elapsed_us = rx_us.wrapping_sub(last_rx_us);
-    if elapsed_us > u32::MAX / 2 { 0 } else { u64::from(elapsed_us) }
+fn bridge_step_us(last_rx_us: u32, rx_us: u32) -> Option<u64> {
+    let step_us = rx_us.wrapping_sub(last_rx_us);
+    (step_us != 0 && step_us <= u32::MAX / 2).then_some(u64::from(step_us))
 }
 
 impl FleetEngine {
@@ -75,8 +76,8 @@ impl FleetEngine {
     /// its own clock, which ticks at the host's rate. Read live, the stamps keep pace with the
     /// host. Draining a queue, they run ahead. The gap accumulates into [`Self::backlog_lag_us`],
     /// and resets once the host waits longer for a frame than the bridge took to produce it, which
-    /// happens only with nothing queued. A stamp earlier than the last counts as no time on the
-    /// bridge's clock.
+    /// happens only with nothing queued. A frame stamped no later than the last is skipped: it says
+    /// nothing about the queue.
     ///
     /// A connection starts caught up, and its first frame counts as live. Nothing older can reach
     /// it: the bridge queues nothing for an absent host and clears its queue when one connects, and
@@ -96,7 +97,9 @@ impl FleetEngine {
     pub(super) fn note_arrival(&mut self, slot: Slot, rx_us: u32, now: Now) {
         // A first frame has nothing to be timed against, and the connection started caught up.
         if let Some((last_rx_us, last_mono)) = self.last_arrival {
-            let bridge_elapsed_us = bridge_elapsed_us(last_rx_us, rx_us);
+            // A skipped frame leaves `last_arrival` alone, so the next is timed against the
+            // latest stamp and the instant it arrived.
+            let Some(bridge_elapsed_us) = bridge_step_us(last_rx_us, rx_us) else { return };
             let host_elapsed_us = now.mono.saturating_duration_since(last_mono).as_micros() as u64;
 
             self.backlog_lag_us =
@@ -152,7 +155,7 @@ impl FleetEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        BEHIND_BLUETOOTH_US, BEHIND_USB_US, LagTransition, behind_us, bridge_elapsed_us,
+        BEHIND_BLUETOOTH_US, BEHIND_USB_US, LagTransition, behind_us, bridge_step_us,
         lag_transition,
     };
     use std::time::{Duration, Instant};
@@ -197,19 +200,23 @@ mod tests {
     }
 
     #[test]
-    fn bridge_elapsed_us_reads_zero_when_stamp_precedes_last() {
-        assert_eq!(bridge_elapsed_us(1_000_000, 999_990), 0);
+    fn bridge_step_us_gives_none_when_stamp_precedes_last() {
+        assert_eq!(bridge_step_us(1_000_000, 999_990), None);
     }
 
     #[test]
-    fn bridge_elapsed_us_counts_forward_when_clock_wraps() {
-        assert_eq!(bridge_elapsed_us(u32::MAX - 4, 5), 10);
+    fn bridge_step_us_gives_none_when_stamp_repeats_last() {
+        assert_eq!(bridge_step_us(1_000_000, 1_000_000), None);
     }
 
     #[test]
-    fn bridge_elapsed_us_counts_difference_when_stamp_follows_last() {
-        assert_eq!(bridge_elapsed_us(1_000_000, 1_250_000), 250_000);
-        assert_eq!(bridge_elapsed_us(1_000_000, 1_000_000), 0);
+    fn bridge_step_us_counts_forward_when_clock_wraps() {
+        assert_eq!(bridge_step_us(u32::MAX - 4, 5), Some(10));
+    }
+
+    #[test]
+    fn bridge_step_us_counts_difference_when_stamp_follows_last() {
+        assert_eq!(bridge_step_us(1_000_000, 1_250_000), Some(250_000));
     }
 
     #[test]
