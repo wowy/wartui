@@ -237,6 +237,37 @@ jobs:
         working-directory: crates/wartui-ffi/android
         run: ./gradlew :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
 
+      # Gradle names no failing test of a connected run, so the results it wrote say which.
+      - name: Name the failing tests
+        if: failure()
+        working-directory: crates/wartui-ffi/android
+        run: |
+          python3 - <<'EOF'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          pattern = "*/build/outputs/androidTest-results/connected/**/TEST-*.xml"
+          paths = sorted(glob.glob(pattern, recursive=True))
+          if not paths:
+              print("No emulator test wrote a result.")
+          for path in paths:
+              for case in ET.parse(path).iter("testcase"):
+                  name = f"{case.get('classname')}.{case.get('name')}"
+                  for outcome in [*case.iter("failure"), *case.iter("error")]:
+                      print(f"::error::{name} failed")
+                      print(f"--- {name}")
+                      print(outcome.text or outcome.get("message") or "")
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: android-test-reports
+          path: |
+            crates/wartui-ffi/android/*/build/reports/androidTests/
+            crates/wartui-ffi/android/*/build/outputs/androidTest-results/
+          if-no-files-found: ignore
+
       - name: Show the emulator's log
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
