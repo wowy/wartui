@@ -7,14 +7,12 @@
 //! their pending edits stay pending for the main `Enter` or `Esc`. `Esc` on the page drops
 //! only the page's edits, so backing out of a list never costs the rows above it either.
 //!
-//! The pool, planner, sparse nodes, fan, bluetooth, wardrive esp, and sd card log and speed rows
-//! are the bridge's, and are never written to `wartui.toml`. Each shows what the bridge last
-//! reported, and `Enter` sends it only when the row moved. The bridge stores the pool, planner,
-//! sparse nodes, fan, wardrive esp, log and speed and boots into them. The planner and sparse nodes rows travel
-//! together, as one `SetPlanner`, and sparse nodes steps only under the weighted planner, the one
-//! deal that reads it.
-//! It keeps no scan mode, so the bluetooth row is held by the run, which starts the scan in that
-//! mode again after the bridge reboots. The bridge picks which node scans Bluetooth.
+//! The rows' rules are [`Form`]'s (`wartui_app::settings::form` `//!`): what each is seeded from,
+//! how it steps, when it is locked and what `Enter` sends. The modal words them, and adds the
+//! pages, the typed rows and the format row. The bridge's rows are never written to
+//! `wartui.toml`. The bridge keeps no scan mode, so the bluetooth row is held by the run, which
+//! starts the scan in that mode again after the bridge reboots. The bridge picks which node scans
+//! Bluetooth.
 //!
 //! The sd card's format row is an action, not a setting: nothing in it is applied or saved. Its
 //! value is drawn from the live view on every frame, so a format's progress shows while the
@@ -29,8 +27,8 @@
 //! moved, which writes it to the receiver at once, and saves it as `[gps] bridge-rate-hz` for the
 //! next launch.
 //!
-//! On `Enter` the modal hands its rows to [`Controls::apply`] as a [`SettingsEdit`],
-//! and words what it did. Every write to `wartui.toml` goes through [`Settings`]
+//! On `Enter` the modal hands its rows to [`Controls::apply`] as [`Form::edit`] makes them, and
+//! words what it did. Every write to `wartui.toml` goes through [`Settings`]
 //! (`crates/wartui-app/src/settings/saved.rs` `//!` gives the save rules). `flash-bridge` is the
 //! one other writer, and runs as its own command.
 
@@ -43,22 +41,20 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use wartui_app::session::Controls;
-use wartui_app::settings::{ApiKeys, Busy, SaveError, Settings, SettingsEdit};
+use wartui_app::settings::form::{Form, Lock, Row};
+use wartui_app::settings::{Busy, SaveError, Settings};
 use wartui_app::view::{SdShown, View};
 use wartui_core::engine::Snapshot;
-use wartui_core::ubx;
-use wartui_proto::fan::FanDuty;
 use wartui_proto::link::SdState;
-use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
-use wartui_proto::sd::SdSpeed;
+use wartui_proto::plan::{PlanSettings, Planner};
 
 use super::centered_rect;
 use super::ui::ENGINE_BUSY;
 use crate::config;
 use crate::text::{SdForm, sd_card_text, sd_text};
 
-/// One row of the settings modal. A new setting adds a variant here and a row in
-/// [`draw_settings_modal`]. The API key rows take typed text, through
+/// One row of the settings modal. A new setting adds a variant here, a [`Row`] when it steps, and
+/// a row in [`draw_settings_modal`]. The API key rows take typed text, through
 /// [`ConfigModal::text_row`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -112,72 +108,41 @@ impl Field {
         let index = FIELDS.iter().position(|&field| field == self).unwrap_or(0);
         FIELDS[index.saturating_sub(1)]
     }
+
+    /// The form's row this one steps, or `None` for a text row, a row that opens a page, and an
+    /// action, which [`ConfigModal::on_key`] handles.
+    fn row(self) -> Option<Row> {
+        match self {
+            Self::Pool => Some(Row::Pool),
+            Self::Planner => Some(Row::Planner),
+            Self::SparseNodes => Some(Row::SparseNodes),
+            Self::Fan => Some(Row::Fan),
+            Self::Bluetooth => Some(Row::Bluetooth),
+            Self::WardriveEsp => Some(Row::WardriveEsp),
+            Self::RememberBridge => Some(Row::RememberBridge),
+            Self::WaitForGps => Some(Row::WaitForFix),
+            Self::GpsRate => Some(Row::GpsRate),
+            Self::SdLog => Some(Row::SdLog),
+            Self::SdSpeed => Some(Row::SdSpeed),
+            Self::ExcludedSsids
+            | Self::WdgwarsKey
+            | Self::WigleName
+            | Self::WigleToken
+            | Self::SdCard => None,
+        }
+    }
 }
 
-/// The settings modal's state while open. Seeded from the view at opening, then
-/// edited independently of it. The format row holds nothing: it reads the live view.
+/// The settings modal's state while open: the form, and where the cursor and the pages are. The
+/// format row holds nothing: it reads the live view.
 #[derive(Debug, Clone)]
 pub(super) struct ConfigModal {
     selected: Field,
     /// The first line the main page showed last frame. A draw moves it only as far as keeps the
     /// selected row in view, so `j` and `k` inside the window move the cursor, not the lines.
     scroll: usize,
-    /// The pool row's current value, edited by `step`, or `None` while no bridge has reported a
-    /// pool.
-    pool: Option<ChannelPool>,
-    /// The pool the bridge reported when the modal opened, so `Enter` sends only a change.
-    pool_seed: Option<ChannelPool>,
-    /// The planner and sparse nodes rows' values, or `None` while no bridge has reported a
-    /// planner.
-    planner: Option<PlanSettings>,
-    /// The planner the bridge reported when the modal opened, so `Enter` sends only a change.
-    planner_seed: Option<PlanSettings>,
-    /// The fan row's duty, or `None` while no bridge has reported a fan.
-    fan: Option<FanDuty>,
-    /// The duty the bridge reported when the modal opened, so `Enter` sends only a change.
-    fan_seed: Option<FanDuty>,
-    /// Whether the bluetooth row asks for the Bluetooth scan, or `None` while the bridge reports
-    /// the scan stopped.
-    bluetooth: Option<bool>,
-    /// The bluetooth row as the modal opened, so `Enter` sends only a change.
-    bluetooth_seed: Option<bool>,
-    /// Whether the bridge lets a phone link as a WardriveESP board, or `None` while no bridge has
-    /// reported it.
-    wardrive_esp: Option<bool>,
-    /// The wardrive esp row as the bridge reported it when the modal opened, so `Enter` sends
-    /// only a change.
-    wardrive_esp_seed: Option<bool>,
-    /// Whether the bridge logs to its microSD card, or `None` while no bridge with a card slot has
-    /// reported it.
-    sd_log: Option<bool>,
-    /// The log row as the bridge reported it when the modal opened, so `Enter` sends only a
-    /// change.
-    sd_log_seed: Option<bool>,
-    /// The microSD card's bus clock, or `None` while no bridge with a card slot has reported it.
-    sd_speed: Option<SdSpeed>,
-    /// The speed row as the bridge reported it when the modal opened, so `Enter` sends only a
-    /// change.
-    sd_speed_seed: Option<SdSpeed>,
-    /// Whether the link was up when the modal opened. While it is down, the pool, planner, fan,
-    /// wardrive esp, log and speed rows are `None`: a value sent then would be dropped, not
-    /// stored.
-    bridge_up: bool,
-    /// Whether `run` remembers the bridge it connected to.
-    remember_bridge: bool,
-    /// Whether `run` holds the scan for a GPS fix, from the next launch.
-    wait_for_gps: bool,
-    /// The bridge GPS receiver's rate, in hertz within [`ubx::RATE_HZ`].
-    gps_rate: u8,
-    /// The rate in force when the modal opened, so `Enter` sends only a change.
-    gps_rate_seed: u8,
-    /// The WDGWars API key, typed or pasted. Empty means not set.
-    wdgwars_key: String,
-    /// WiGLE's API Name, typed or pasted. Empty means not set.
-    wigle_name: String,
-    /// WiGLE's API Token, typed or pasted. Empty means not set.
-    wigle_token: String,
-    /// The SSIDs never captured, edited on [`Page::Excluded`].
-    excluded: Vec<String>,
+    /// The rows' values, seeded from the view at opening, then edited independently of it.
+    form: Form,
     /// Which page of the modal is showing.
     page: Page,
 }
@@ -187,163 +152,24 @@ pub(super) struct ConfigModal {
 enum Page {
     Main,
     Excluded {
-        /// The selected entry of [`ConfigModal::excluded`].
+        /// The selected entry of [`Form::excluded`].
         cursor: usize,
         /// The SSID being typed after `a`, or `None` while moving through the list.
         input: Option<String>,
         /// Why the last `Enter` in the input refused it.
         error: Option<&'static str>,
-        /// The list as the page opened, restored when `Esc` backs out.
-        before: Vec<String>,
+        /// The form as the page opened, restored when `Esc` backs out. Nothing but the page edits
+        /// the form while it is open, so restoring the whole form drops only the page's edits.
+        before: Form,
     },
 }
 
-/// How far one step moves the fan row, in percent.
-const FAN_STEP: u8 = 5;
-
-/// Step `current` by [`FAN_STEP`] in `delta`'s direction, stopping at 0 and 100.
-fn step_fan(current: FanDuty, delta: i8) -> FanDuty {
-    let pct = match delta.signum() {
-        1 => current.get().saturating_add(FAN_STEP).min(100),
-        -1 => current.get().saturating_sub(FAN_STEP),
-        _ => current.get(),
-    };
-    FanDuty::new(pct).unwrap_or(current)
-}
-
-/// Step `current` by 1 Hz in `delta`'s direction, stopping at either end of [`ubx::RATE_HZ`].
-fn step_rate(current: u8, delta: i8) -> u8 {
-    let rate = match delta.signum() {
-        1 => current.saturating_add(1),
-        -1 => current.saturating_sub(1),
-        _ => current,
-    };
-    rate.clamp(*ubx::RATE_HZ.start(), *ubx::RATE_HZ.end())
-}
-
-/// `All → Eu → Us`, the order the pool row steps through.
-const POOL_STEPS: [ChannelPool; 3] = [ChannelPool::All, ChannelPool::Eu, ChannelPool::Us];
-
-/// Step `current` one place through [`POOL_STEPS`], wrapping past either end.
-fn step_pool(current: ChannelPool, delta: i8) -> ChannelPool {
-    let len = POOL_STEPS.len();
-    let index = POOL_STEPS.iter().position(|&pool| pool == current).unwrap_or(0);
-    let index = match delta.signum() {
-        1 => (index + 1) % len,
-        -1 => (index + len - 1) % len,
-        _ => index,
-    };
-    POOL_STEPS[index]
-}
-
-/// Step `current` one place through [`Planner::ALL`], wrapping past either end.
-fn step_planner(current: Planner, delta: i8) -> Planner {
-    let len = Planner::ALL.len();
-    let index = Planner::ALL.iter().position(|&planner| planner == current).unwrap_or(0);
-    let index = match delta.signum() {
-        1 => (index + 1) % len,
-        -1 => (index + len - 1) % len,
-        _ => index,
-    };
-    Planner::ALL[index]
-}
-
-/// Step `current` one place through [`SdSpeed::ALL`], wrapping past either end.
-fn step_sd_speed(current: SdSpeed, delta: i8) -> SdSpeed {
-    let len = SdSpeed::ALL.len();
-    let index = SdSpeed::ALL.iter().position(|&speed| speed == current).unwrap_or(0);
-    let index = match delta.signum() {
-        1 => (index + 1) % len,
-        -1 => (index + len - 1) % len,
-        _ => index,
-    };
-    SdSpeed::ALL[index]
-}
-
-/// Step `current` one place through [`SparseNodes::ALL`], stopping at `auto` and at 4.
-fn step_sparse_nodes(current: SparseNodes, delta: i8) -> SparseNodes {
-    let last = SparseNodes::ALL.len() - 1;
-    let index = SparseNodes::ALL.iter().position(|&sparse| sparse == current).unwrap_or(0);
-    let index = match delta.signum() {
-        1 => (index + 1).min(last),
-        -1 => index.saturating_sub(1),
-        _ => index,
-    };
-    SparseNodes::ALL[index]
-}
-
 impl ConfigModal {
-    /// Step the selected row by one. The pool, planner and speed rows wrap past their ends, and
-    /// the fan, sparse nodes and update rate rows stop at them.
-    ///
-    /// | Row | Step |
-    /// |---|---|
-    /// | pool | one place in [`POOL_STEPS`]; none at `no bridge` |
-    /// | planner | one place in [`Planner::ALL`]; none at `no bridge` |
-    /// | sparse nodes | one place in [`SparseNodes::ALL`], stopping at `auto` and 4; none at `even deal` or `no bridge` |
-    /// | fan | [`FAN_STEP`], stopping at 0 and 100; none at `no fan` |
-    /// | bluetooth | flips; none at `scan stopped` |
-    /// | wardrive esp | flips; none at `no bridge` |
-    /// | log | flips; none at `no bridge` or `no slot` |
-    /// | speed | one place in [`SdSpeed::ALL`]; none at `no bridge` or `no slot` |
-    /// | remember | flips |
-    /// | wait for gps | flips |
-    /// | update rate | 1 Hz, stopping at 1 and 5 |
-    /// | excluded ssids | none; [`Self::on_key`] opens its page |
-    /// | wdgwars, wigle name, wigle token | none; [`Self::on_key`] types into it |
-    /// | format | none; `Enter` asks to format the card ([`sd_row`]) |
+    /// Step the selected row by one, as [`Form::step`] does. The text rows, the excluded ssids row
+    /// and the format row step nothing: [`Self::on_key`] types into, opens or acts on them.
     fn step(&mut self, delta: i8) {
-        match self.selected {
-            Field::Pool => self.pool = self.pool.map(|pool| step_pool(pool, delta)),
-            Field::Planner => {
-                if let Some(settings) = self.planner.as_mut() {
-                    settings.planner = step_planner(settings.planner, delta);
-                }
-            }
-            // The even deal reads no sparse node count, so there is nothing to step.
-            Field::SparseNodes => {
-                if let Some(settings) =
-                    self.planner.as_mut().filter(|settings| settings.planner == Planner::Weighted)
-                {
-                    settings.sparse_nodes = step_sparse_nodes(settings.sparse_nodes, delta);
-                }
-            }
-            Field::Fan => self.fan = self.fan.map(|duty| step_fan(duty, delta)),
-            Field::Bluetooth => {
-                if delta != 0 {
-                    self.bluetooth = self.bluetooth.map(|on| !on);
-                }
-            }
-            Field::WardriveEsp => {
-                if delta != 0 {
-                    self.wardrive_esp = self.wardrive_esp.map(|on| !on);
-                }
-            }
-            Field::SdLog => {
-                if delta != 0 {
-                    self.sd_log = self.sd_log.map(|on| !on);
-                }
-            }
-            Field::SdSpeed => {
-                self.sd_speed = self.sd_speed.map(|speed| step_sd_speed(speed, delta))
-            }
-            Field::RememberBridge => {
-                if delta != 0 {
-                    self.remember_bridge = !self.remember_bridge;
-                }
-            }
-            Field::WaitForGps => {
-                if delta != 0 {
-                    self.wait_for_gps = !self.wait_for_gps;
-                }
-            }
-            Field::GpsRate => self.gps_rate = step_rate(self.gps_rate, delta),
-            // Text rows, a row that opens a page, and an action. `on_key` handles all three.
-            Field::WdgwarsKey
-            | Field::WigleName
-            | Field::WigleToken
-            | Field::ExcludedSsids
-            | Field::SdCard => {}
+        if let Some(row) = self.selected.row() {
+            self.form.step(row, delta);
         }
     }
 }
@@ -367,46 +193,10 @@ pub(super) enum ModalAction {
 impl ConfigModal {
     /// Open the modal, seeded from what is in force (`wartui_app::view::SettingsShown`).
     pub(super) fn open(view: &View, settings: &Settings) -> Self {
-        let shown = &view.settings;
-        let bridge_up = view.link.up;
-        let pool = shown.pool;
-        let planner = shown.planner.map(PlanSettings::from);
-        let wardrive_esp = shown.wardrive_esp;
-        let sd_log = shown.sd_log;
-        let sd_speed = shown.sd_speed;
-        let fan = shown.fan_duty_pct.and_then(FanDuty::new);
-        let bluetooth = shown.bluetooth;
-        let saved = settings.saved();
         Self {
             selected: Field::Pool,
             scroll: 0,
-            pool,
-            pool_seed: pool,
-            planner,
-            planner_seed: planner,
-            fan,
-            fan_seed: fan,
-            bluetooth,
-            bluetooth_seed: bluetooth,
-            wardrive_esp,
-            wardrive_esp_seed: wardrive_esp,
-            sd_log,
-            sd_log_seed: sd_log,
-            sd_speed,
-            sd_speed_seed: sd_speed,
-            bridge_up,
-            // The engine does not hold this one, so it comes from the handle.
-            remember_bridge: settings.memory().is_enabled(),
-            // The file's, since a run reads it only at launch.
-            wait_for_gps: saved.gps.waits_for_fix(),
-            // The engine's, which holds it for the receiver.
-            gps_rate: shown.gps_rate_hz,
-            gps_rate_seed: shown.gps_rate_hz,
-            // Nor these. They are what the file holds, hand edits included.
-            wdgwars_key: saved.api_keys.wdgwars,
-            wigle_name: saved.api_keys.wigle_name,
-            wigle_token: saved.api_keys.wigle_token,
-            excluded: shown.excluded_ssids.clone(),
+            form: Form::open(view, settings),
             page: Page::Main,
         }
     }
@@ -414,9 +204,9 @@ impl ConfigModal {
     /// The selected row's text, when it is one of the API key rows.
     fn text_row(&mut self) -> Option<&mut String> {
         match self.selected {
-            Field::WdgwarsKey => Some(&mut self.wdgwars_key),
-            Field::WigleName => Some(&mut self.wigle_name),
-            Field::WigleToken => Some(&mut self.wigle_token),
+            Field::WdgwarsKey => Some(&mut self.form.api_keys_mut().wdgwars),
+            Field::WigleName => Some(&mut self.form.api_keys_mut().wigle_name),
+            Field::WigleToken => Some(&mut self.form.api_keys_mut().wigle_token),
             Field::Pool
             | Field::Planner
             | Field::SparseNodes
@@ -441,12 +231,8 @@ impl ConfigModal {
         if self.selected == Field::ExcludedSsids
             && matches!(key.code, KeyCode::Enter | KeyCode::Right | KeyCode::Char('l'))
         {
-            self.page = Page::Excluded {
-                cursor: 0,
-                input: None,
-                error: None,
-                before: self.excluded.clone(),
-            };
+            self.page =
+                Page::Excluded { cursor: 0, input: None, error: None, before: self.form.clone() };
             return ModalAction::Stay;
         }
         // The key rows are text fields. Letters type there rather than move or close.
@@ -508,11 +294,11 @@ impl ConfigModal {
                     text.pop();
                     *error = None;
                 }
-                KeyCode::Enter => match config::check_excluded_ssid(text, &self.excluded) {
+                // A refused SSID stays in the input, so the form gets a copy.
+                KeyCode::Enter => match self.form.add_excluded(text.clone()) {
                     Err(why) => *error = Some(refusal_text(why)),
                     Ok(()) => {
-                        self.excluded.push(std::mem::take(text));
-                        *cursor = self.excluded.len() - 1;
+                        *cursor = self.form.excluded().len() - 1;
                         *input = None;
                         *error = None;
                     }
@@ -527,16 +313,17 @@ impl ConfigModal {
         }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
-                *cursor = (*cursor + 1).min(self.excluded.len().saturating_sub(1));
+                *cursor = (*cursor + 1).min(self.form.excluded().len().saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Char('a') => *input = Some(String::new()),
-            KeyCode::Char('d') | KeyCode::Delete if *cursor < self.excluded.len() => {
-                self.excluded.remove(*cursor);
-                *cursor = (*cursor).min(self.excluded.len().saturating_sub(1));
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if self.form.remove_excluded(*cursor).is_some() {
+                    *cursor = (*cursor).min(self.form.excluded().len().saturating_sub(1));
+                }
             }
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.excluded = std::mem::take(before);
+                std::mem::swap(&mut self.form, before);
                 self.page = Page::Main;
             }
             KeyCode::Enter => return ModalAction::SaveExcluded,
@@ -578,33 +365,6 @@ fn refusal_text(refusal: config::SsidRefusal) -> &'static str {
     }
 }
 
-/// The modal's rows as a [`SettingsEdit`], each of the bridge's rows and the rate only when it
-/// moved: the bridge stores every pool, planner, duty, wardrive esp, log and speed setting it is
-/// sent, and an unmoved bluetooth row would restate the scan.
-fn edit(modal: &ConfigModal) -> SettingsEdit {
-    SettingsEdit {
-        pool: modal.pool.filter(|_| modal.pool != modal.pool_seed),
-        // Either row moving sends both, since one command carries the pair.
-        planner: modal.planner.filter(|_| modal.planner != modal.planner_seed),
-        fan: modal.fan.filter(|_| modal.fan != modal.fan_seed),
-        bluetooth: modal.bluetooth.filter(|_| modal.bluetooth != modal.bluetooth_seed),
-        wardrive_esp: modal.wardrive_esp.filter(|_| modal.wardrive_esp != modal.wardrive_esp_seed),
-        sd_log: modal.sd_log.filter(|_| modal.sd_log != modal.sd_log_seed),
-        sd_speed: modal.sd_speed.filter(|_| modal.sd_speed != modal.sd_speed_seed),
-        gps_rate: (modal.gps_rate != modal.gps_rate_seed).then_some(modal.gps_rate),
-        remember_bridge: modal.remember_bridge,
-        wait_for_fix: modal.wait_for_gps,
-        api_keys: ApiKeys {
-            wdgwars: modal.wdgwars_key.clone(),
-            wigle_name: modal.wigle_name.clone(),
-            wigle_token: modal.wigle_token.clone(),
-        },
-        // Its page sends it on its own `Enter` and restores it on `Esc`, so on the rows it is
-        // always what is in force.
-        excluded_ssids: modal.excluded.clone(),
-    }
-}
-
 /// Send the modal's values to the engine and save them to `wartui.toml`. Returns the
 /// notice saying what happened.
 ///
@@ -615,7 +375,7 @@ pub(super) fn apply(
     snapshot: &Snapshot,
     controls: &Controls,
 ) -> Result<String, &'static str> {
-    let edit = edit(modal);
+    let edit = modal.form.edit();
     let applied = controls.apply(&edit, snapshot).map_err(|Busy| ENGINE_BUSY)?;
     let mut text = match edit.pool {
         Some(pool) => format!("pool {pool} sent to the bridge"),
@@ -688,12 +448,12 @@ pub(super) fn apply_excluded(
     modal: &ConfigModal,
     controls: &Controls,
 ) -> Result<String, &'static str> {
-    let saved = controls.apply_excluded(&modal.excluded).map_err(|Busy| ENGINE_BUSY)?;
+    let saved = controls.apply_excluded(modal.form.excluded()).map_err(|Busy| ENGINE_BUSY)?;
     let saved = match saved {
         Ok(place) => format!("; saved to {place}"),
         Err(error) => unsaved(&error),
     };
-    Ok(format!("excluded ssids: {}{saved}", excluded_count(&modal.excluded)))
+    Ok(format!("excluded ssids: {}{saved}", excluded_count(modal.form.excluded())))
 }
 
 /// The tip on the sd card row when `Enter` asks to format the card.
@@ -732,6 +492,17 @@ fn sd_row(sd: &SdShown) -> (String, Result<(), &'static str>) {
     }
 }
 
+/// A lock as a row shows it, in place of the value.
+fn lock_text(lock: Lock) -> &'static str {
+    match lock {
+        Lock::NoBridge => "no bridge",
+        Lock::NoFan => "no fan",
+        Lock::ScanStopped => "scan stopped",
+        Lock::EvenDeal => "even deal",
+        Lock::NoSlot => "no slot",
+    }
+}
+
 /// The settings modal, centered over the live view behind it. `view` is the live one, which the
 /// sd card row reads on every frame. The box is as tall as its lines. On a terminal too short
 /// for them the rows scroll, with a scrollbar on the right border, and the tip line and the blank
@@ -746,7 +517,7 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let lines = excluded_page_lines(
-            &modal.excluded,
+            modal.form.excluded(),
             *cursor,
             input.as_deref(),
             *error,
@@ -770,86 +541,70 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
     let text_row = |label: &str, value: &str, field: Field| {
         Line::from(Span::styled(format!("{label:<18}  {value}"), styled(field)))
     };
+    // A row with nothing to step says why, with no arrows. The SD rows' reason reads the live view.
+    let locked = |label: &str, field: Field| {
+        let lock = field.row().and_then(|row| modal.form.lock(row, view));
+        text_row(label, lock.map_or("", lock_text), field)
+    };
     // What fits right of the border, the 18-wide label column and its two spaces.
     let value_width = usize::from(WIDTH.min(frame.area().width)).saturating_sub(22);
     const CLEAR_TIP: &str = "ctrl-u clear · enter save · esc cancel";
     let (sd_value, sd_action) = sd_row(&view.settings.sd);
-    // A bridge that reported no card slot has no log or speed to set. The card state is live, so
-    // once the link drops the rows read `no bridge`, as the card's row below them does.
-    let no_slot = modal.bridge_up && view.settings.sd == SdShown::NoSlot;
+    let keys = modal.form.api_keys();
     // Each line with the row it draws, `None` for a heading or a blank.
     let lines = vec![
         (
             Some(Field::Pool),
-            match modal.pool {
+            match modal.form.pool() {
                 Some(pool) => row("pool", &pool, Field::Pool),
-                // Nothing to step, so no arrows.
-                None => Line::from(Span::styled(
-                    format!("{:<18}  no bridge", "pool"),
-                    styled(Field::Pool),
-                )),
+                None => locked("pool", Field::Pool),
             },
         ),
         (
             Some(Field::Planner),
-            match modal.planner {
+            match modal.form.planner() {
                 Some(settings) => row("planner", &settings.planner, Field::Planner),
-                // Nothing to step, so no arrows.
-                None => text_row("planner", "no bridge", Field::Planner),
+                None => locked("planner", Field::Planner),
             },
         ),
         (
             Some(Field::SparseNodes),
-            match modal.planner {
+            match modal.form.planner() {
                 Some(PlanSettings { planner: Planner::Weighted, sparse_nodes }) => {
                     row("sparse nodes", &sparse_nodes, Field::SparseNodes)
                 }
-                // The even deal reads no count, so nothing to step and no arrows.
-                Some(_) => text_row("sparse nodes", "even deal", Field::SparseNodes),
-                None => text_row("sparse nodes", "no bridge", Field::SparseNodes),
+                _ => locked("sparse nodes", Field::SparseNodes),
             },
         ),
         (
             Some(Field::Fan),
-            match modal.fan {
+            match modal.form.fan() {
                 Some(duty) => row("fan", &duty, Field::Fan),
-                // Nothing to step, so no arrows.
-                None => {
-                    let why = if modal.bridge_up { "no fan" } else { "no bridge" };
-                    Line::from(Span::styled(format!("{:<18}  {why}", "fan"), styled(Field::Fan)))
-                }
+                None => locked("fan", Field::Fan),
             },
         ),
         (
             Some(Field::Bluetooth),
-            match modal.bluetooth {
+            match modal.form.bluetooth() {
                 Some(on) => row("bluetooth", &on_off(on), Field::Bluetooth),
-                // Nothing to step, so no arrows.
-                None => Line::from(Span::styled(
-                    format!("{:<18}  scan stopped", "bluetooth"),
-                    styled(Field::Bluetooth),
-                )),
+                None => locked("bluetooth", Field::Bluetooth),
             },
         ),
         (
             Some(Field::WardriveEsp),
-            match modal.wardrive_esp {
+            match modal.form.wardrive_esp() {
                 Some(on) => row("wardrive esp", &on_off(on), Field::WardriveEsp),
-                // Nothing to step, so no arrows.
-                None => Line::from(Span::styled(
-                    format!("{:<18}  no bridge", "wardrive esp"),
-                    styled(Field::WardriveEsp),
-                )),
+                None => locked("wardrive esp", Field::WardriveEsp),
             },
         ),
         (
             Some(Field::RememberBridge),
-            row("remember bridge", &on_off(modal.remember_bridge), Field::RememberBridge),
+            row("remember bridge", &on_off(modal.form.remember_bridge()), Field::RememberBridge),
         ),
         (
             Some(Field::ExcludedSsids),
             Line::from(Span::styled(
-                format!("{:<18}  {} ›", "excluded ssids", excluded_count(&modal.excluded)),
+                format!("{:<18}  {} ›", "excluded ssids", excluded_count(modal.form.excluded())),
                 styled(Field::ExcludedSsids),
             )),
         ),
@@ -857,46 +612,37 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (None, Line::from("gps")),
         (
             Some(Field::WaitForGps),
-            row("wait for gps", &on_off(modal.wait_for_gps), Field::WaitForGps),
+            row("wait for gps", &on_off(modal.form.wait_for_fix()), Field::WaitForGps),
         ),
         (
             Some(Field::GpsRate),
-            row("update rate", &format!("{} Hz", modal.gps_rate), Field::GpsRate),
+            row("update rate", &format!("{} Hz", modal.form.gps_rate()), Field::GpsRate),
         ),
         (None, Line::default()),
         (None, Line::from("api keys")),
-        (
-            Some(Field::WdgwarsKey),
-            text_row("wdgwars", &mask_key(&modal.wdgwars_key), Field::WdgwarsKey),
-        ),
+        (Some(Field::WdgwarsKey), text_row("wdgwars", &mask_key(&keys.wdgwars), Field::WdgwarsKey)),
         (
             Some(Field::WigleName),
-            text_row("wigle name", &fit_name(&modal.wigle_name, value_width), Field::WigleName),
+            text_row("wigle name", &fit_name(&keys.wigle_name, value_width), Field::WigleName),
         ),
         (
             Some(Field::WigleToken),
-            text_row("wigle token", &mask_key(&modal.wigle_token), Field::WigleToken),
+            text_row("wigle token", &mask_key(&keys.wigle_token), Field::WigleToken),
         ),
         (None, Line::default()),
         (None, Line::from("sd card")),
         (
             Some(Field::SdLog),
-            match modal.sd_log {
+            match modal.form.sd_log() {
                 Some(on) => row("log", &on_off(on), Field::SdLog),
-                // Nothing to step, so no arrows.
-                None => {
-                    text_row("log", if no_slot { "no slot" } else { "no bridge" }, Field::SdLog)
-                }
+                None => locked("log", Field::SdLog),
             },
         ),
         (
             Some(Field::SdSpeed),
-            match modal.sd_speed {
+            match modal.form.sd_speed() {
                 Some(speed) => row("speed", &speed, Field::SdSpeed),
-                // Nothing to step, so no arrows.
-                None => {
-                    text_row("speed", if no_slot { "no slot" } else { "no bridge" }, Field::SdSpeed)
-                }
+                None => locked("speed", Field::SdSpeed),
             },
         ),
         // Nothing to step, so no arrows.
@@ -904,9 +650,9 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
     ];
     // The one key a text row needs that nothing else on screen says.
     let tip = Line::from(match modal.selected {
-        Field::WdgwarsKey if !modal.wdgwars_key.is_empty() => CLEAR_TIP,
-        Field::WigleName if !modal.wigle_name.is_empty() => CLEAR_TIP,
-        Field::WigleToken if !modal.wigle_token.is_empty() => CLEAR_TIP,
+        Field::WdgwarsKey if !keys.wdgwars.is_empty() => CLEAR_TIP,
+        Field::WigleName if !keys.wigle_name.is_empty() => CLEAR_TIP,
+        Field::WigleToken if !keys.wigle_token.is_empty() => CLEAR_TIP,
         Field::ExcludedSsids => "enter open · esc cancel",
         Field::SdCard => sd_action.err().unwrap_or(FORMAT_TIP),
         _ => "enter save · esc cancel",
@@ -1077,11 +823,15 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use tokio::sync::mpsc;
-    use wartui_app::settings::Gps;
+    use wartui_app::settings::{ApiKeys, Gps};
     use wartui_bridge::remember::BridgeMemory;
     use wartui_core::engine::Command;
+    use wartui_core::ubx;
+    use wartui_proto::fan::FanDuty;
     use wartui_proto::fleet::ScanMode;
     use wartui_proto::link::SdStatus;
+    use wartui_proto::plan::{ChannelPool, SparseNodes};
+    use wartui_proto::sd::SdSpeed;
 
     use super::*;
     use crate::tui::draw;
@@ -1099,7 +849,7 @@ mod tests {
 
         let modal = ui.modal().expect("the modal opened");
         assert_eq!(modal.selected, Field::Pool);
-        assert_eq!(modal.pool, Some(ChannelPool::Us));
+        assert_eq!(modal.form.pool(), Some(ChannelPool::Us));
         assert!(rx.try_recv().is_err(), "opening the modal sends nothing");
     }
 
@@ -1113,7 +863,7 @@ mod tests {
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
 
         let modal = ui.modal().expect("the modal opened");
-        assert_eq!(modal.pool, Some(ChannelPool::Eu));
+        assert_eq!(modal.form.pool(), Some(ChannelPool::Eu));
     }
 
     #[test]
@@ -1124,7 +874,7 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
-        assert_eq!(ui.modal().expect("open").pool, None);
+        assert_eq!(ui.modal().expect("open").form.pool(), None);
 
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
@@ -1172,14 +922,14 @@ mod tests {
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE), &snapshot);
         assert_eq!(
-            ui.modal().expect("still open").pool,
+            ui.modal().expect("still open").form.pool(),
             Some(ChannelPool::Us),
             "wraps from the start to the end"
         );
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
         assert_eq!(
-            ui.modal().expect("still open").pool,
+            ui.modal().expect("still open").form.pool(),
             Some(ChannelPool::All),
             "wraps from the end to the start"
         );
@@ -1187,7 +937,7 @@ mod tests {
         for expected in [ChannelPool::Eu, ChannelPool::Us, ChannelPool::All].map(Some) {
             ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
             assert_eq!(
-                ui.modal().expect("still open").pool,
+                ui.modal().expect("still open").form.pool(),
                 expected,
                 "steps forward one at a time"
             );
@@ -1214,7 +964,8 @@ mod tests {
         ui.on_key(key(KeyCode::Char('c')), &snapshot);
 
         let modal = ui.modal().expect("the modal opened");
-        assert_eq!((modal.planner, modal.planner_seed), (Some(planner), Some(planner)));
+        assert_eq!(modal.form.planner(), Some(planner));
+        assert_eq!(modal.form.edit().planner, None, "seeded, so unmoved");
         let rendered = modal_screen(&snapshot, &mut ui);
         assert!(rendered.contains("planner           ◂ weighted ▸"), "{rendered}");
         assert!(rendered.contains("sparse nodes      ◂ 3 ▸"), "{rendered}");
@@ -1229,7 +980,7 @@ mod tests {
             select(field, &mut ui, &snapshot);
             ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
             ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
-            assert_eq!(ui.modal().expect("open").planner, None, "{field:?}");
+            assert_eq!(ui.modal().expect("open").form.planner(), None, "{field:?}");
 
             let rendered = modal_screen(&snapshot, &mut ui);
             assert!(rendered.contains("planner             no bridge"), "{rendered}");
@@ -1248,7 +999,7 @@ mod tests {
         select(Field::Planner, &mut ui, &snapshot);
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         // A value sent while the link is down would be dropped, not stored.
-        assert_eq!(ui.modal().expect("open").planner, None);
+        assert_eq!(ui.modal().expect("open").form.planner(), None);
         let rendered = modal_screen(&snapshot, &mut ui);
         assert!(rendered.contains("planner             no bridge"), "{rendered}");
         assert!(rendered.contains("sparse nodes        no bridge"), "{rendered}");
@@ -1260,7 +1011,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::Planner, &mut ui, &snapshot);
-        let planner = |ui: &Ui| ui.modal().expect("open").planner.map(|p| p.planner);
+        let planner = |ui: &Ui| ui.modal().expect("open").form.planner().map(|p| p.planner);
         assert_eq!(planner(&ui), Some(Planner::Even));
 
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
@@ -1270,7 +1021,7 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(planner(&ui), Some(Planner::Weighted));
         assert_eq!(
-            ui.modal().expect("open").planner.map(|p| p.sparse_nodes),
+            ui.modal().expect("open").form.planner().map(|p| p.sparse_nodes),
             Some(SparseNodes::AUTO),
             "the planner row leaves the sparse node count alone"
         );
@@ -1282,7 +1033,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::SparseNodes, &mut ui, &snapshot);
-        let sparse = |ui: &Ui| ui.modal().expect("open").planner.map(|p| p.sparse_nodes);
+        let sparse = |ui: &Ui| ui.modal().expect("open").form.planner().map(|p| p.sparse_nodes);
         let fixed = |n| SparseNodes::fixed(n).expect("in range");
 
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
@@ -1310,7 +1061,7 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(
-            ui.modal().expect("open").planner,
+            ui.modal().expect("open").form.planner(),
             Some(planner),
             "the even deal reads no count"
         );
@@ -1501,7 +1252,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(4);
             let mut ui = steering(&tx, saving(&target, saved));
             ui.on_key(key(KeyCode::Char('c')), &snapshot);
-            assert_eq!(ui.modal().expect("open").gps_rate, in_force, "the rate in force");
+            assert_eq!(ui.modal().expect("open").form.gps_rate(), in_force, "the rate in force");
 
             ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
@@ -1520,7 +1271,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::GpsRate, &mut ui, &snapshot);
-        let rate = |ui: &Ui| ui.modal().expect("open").gps_rate;
+        let rate = |ui: &Ui| ui.modal().expect("open").form.gps_rate();
         assert_eq!(rate(&ui), ubx::DEFAULT_RATE_HZ);
 
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
@@ -1577,7 +1328,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         assert!(!target.exists(), "nothing was written");
         assert_eq!(ui.notice(snapshot.now_ms), Some(ENGINE_BUSY));
-        assert_eq!(ui.modal().expect("still open").gps_rate, 4, "the edit survives");
+        assert_eq!(ui.modal().expect("still open").form.gps_rate(), 4, "the edit survives");
     }
 
     #[test]
@@ -1654,7 +1405,7 @@ mod tests {
         while ui.modal().expect("open").selected != Field::WaitForGps {
             ui.on_modal_key(key(KeyCode::Down), &snapshot);
         }
-        assert!(ui.modal().expect("open").wait_for_gps, "absent means wait");
+        assert!(ui.modal().expect("open").form.wait_for_fix(), "absent means wait");
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
@@ -1674,7 +1425,7 @@ mod tests {
         while ui.modal().expect("open").selected != Field::WaitForGps {
             ui.on_modal_key(key(KeyCode::Down), &snapshot);
         }
-        assert!(!ui.modal().expect("open").wait_for_gps);
+        assert!(!ui.modal().expect("open").form.wait_for_fix());
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
         let text = std::fs::read_to_string(&target).expect("saved");
@@ -1724,7 +1475,7 @@ mod tests {
         // Open with the edit, so the operator can press Enter again once the engine
         // takes commands.
         let modal = ui.modal().expect("still open");
-        assert_eq!(modal.pool, Some(ChannelPool::Eu), "the edit survives");
+        assert_eq!(modal.form.pool(), Some(ChannelPool::Eu), "the edit survives");
         assert!(!target.exists(), "nothing was written");
         assert_eq!(ui.notice(snapshot.now_ms), Some(ENGINE_BUSY));
     }
@@ -1878,11 +1629,15 @@ mod tests {
         select_remember_bridge(&mut ui, &snapshot);
         let modal = ui.modal().expect("still open");
         assert_eq!(modal.selected, Field::RememberBridge, "the row under the fan");
-        assert!(modal.remember_bridge, "seeded from the handle, on by default");
+        assert!(modal.form.remember_bridge(), "seeded from the handle, on by default");
 
         for (key, expected) in [('h', false), ('h', true), ('l', false), ('l', true)] {
             ui.on_modal_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE), &snapshot);
-            assert_eq!(ui.modal().expect("still open").remember_bridge, expected, "{key} flips it");
+            assert_eq!(
+                ui.modal().expect("still open").form.remember_bridge(),
+                expected,
+                "{key} flips it"
+            );
         }
     }
 
@@ -1924,7 +1679,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = ui_with_bridge_memory(&tx, dir.path(), &memory);
         select_remember_bridge(&mut ui, &snapshot);
-        assert!(!ui.modal().expect("still open").remember_bridge, "seeded off");
+        assert!(!ui.modal().expect("still open").form.remember_bridge(), "seeded off");
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
@@ -1993,9 +1748,9 @@ mod tests {
     /// What the modal holds for the text row `field`.
     fn text_of(modal: &ConfigModal, field: Field) -> &str {
         match field {
-            Field::WdgwarsKey => &modal.wdgwars_key,
-            Field::WigleName => &modal.wigle_name,
-            Field::WigleToken => &modal.wigle_token,
+            Field::WdgwarsKey => &modal.form.api_keys().wdgwars,
+            Field::WigleName => &modal.form.api_keys().wigle_name,
+            Field::WigleToken => &modal.form.api_keys().wigle_token,
             other => panic!("{other:?} is not a text row"),
         }
     }
@@ -2159,8 +1914,8 @@ mod tests {
         // And the next opening shows what the file holds.
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
         let modal = ui.modal().expect("open");
-        assert_eq!(modal.wigle_name, "AIDname");
-        assert_eq!(modal.wigle_token, "exampletoken789");
+        assert_eq!(modal.form.api_keys().wigle_name, "AIDname");
+        assert_eq!(modal.form.api_keys().wigle_token, "exampletoken789");
     }
 
     #[test]
@@ -2175,7 +1930,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, saving(&target, saved));
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
-        assert_eq!(ui.modal().expect("open").wdgwars_key, "by-hand-key", "seeded");
+        assert_eq!(ui.modal().expect("open").form.api_keys().wdgwars, "by-hand-key", "seeded");
 
         press(&mut ui, KeyCode::Enter, KeyModifiers::NONE, &snapshot);
 
@@ -2382,7 +2137,7 @@ mod tests {
 
             let modal = ui.modal().expect("still open");
             assert!(matches!(modal.page, Page::Excluded { .. }), "{opener:?} opens the page");
-            assert_eq!(modal.excluded, ["HomeNet"], "seeded from the snapshot");
+            assert_eq!(modal.form.excluded(), ["HomeNet"], "seeded from the snapshot");
             assert!(rx.try_recv().is_err(), "{opener:?} sends nothing");
         }
     }
@@ -2396,7 +2151,7 @@ mod tests {
         add_ssid(&mut ui, "Pixel 9", &snapshot);
 
         let modal = ui.modal().expect("still open");
-        assert_eq!(modal.excluded, ["Pixel 9"]);
+        assert_eq!(modal.form.excluded(), ["Pixel 9"]);
         assert!(matches!(modal.page, Page::Excluded { input: None, error: None, .. }));
     }
 
@@ -2414,7 +2169,7 @@ mod tests {
             add_ssid(&mut ui, typed, &snapshot);
 
             let modal = ui.modal().expect("still open");
-            assert_eq!(modal.excluded, ["HomeNet"], "{typed:?} is not added");
+            assert_eq!(modal.form.excluded(), ["HomeNet"], "{typed:?} is not added");
             assert!(
                 matches!(&modal.page, Page::Excluded { input: Some(_), error: Some(e), .. } if *e == why),
                 "{typed:?}: {:?}",
@@ -2436,7 +2191,7 @@ mod tests {
 
         let modal = ui.modal().expect("still open");
         assert!(matches!(modal.page, Page::Excluded { input: None, .. }), "still on the page");
-        assert_eq!(modal.excluded, ["HomeNet", "Pixel 9"], "the earlier add survives");
+        assert_eq!(modal.form.excluded(), ["HomeNet", "Pixel 9"], "the earlier add survives");
     }
 
     #[test]
@@ -2447,10 +2202,14 @@ mod tests {
         press(&mut ui, KeyCode::Down, KeyModifiers::NONE, &snapshot);
 
         press(&mut ui, KeyCode::Char('d'), KeyModifiers::NONE, &snapshot);
-        assert_eq!(ui.modal().expect("open").excluded, ["HomeNet", "Work"]);
+        assert_eq!(ui.modal().expect("open").form.excluded(), ["HomeNet", "Work"]);
 
         press(&mut ui, KeyCode::Delete, KeyModifiers::NONE, &snapshot);
-        assert_eq!(ui.modal().expect("open").excluded, ["HomeNet"], "the cursor stays in range");
+        assert_eq!(
+            ui.modal().expect("open").form.excluded(),
+            ["HomeNet"],
+            "the cursor stays in range"
+        );
     }
 
     #[test]
@@ -2468,7 +2227,7 @@ mod tests {
             let modal = ui.modal().expect("the modal stays open");
             assert_eq!(modal.page, Page::Main, "{closer:?} backs out");
             assert_eq!(modal.selected, Field::ExcludedSsids);
-            assert_eq!(modal.excluded, ["HomeNet"], "{closer:?} drops the page's edits");
+            assert_eq!(modal.form.excluded(), ["HomeNet"], "{closer:?} drops the page's edits");
         }
     }
 
@@ -2524,7 +2283,7 @@ mod tests {
         let modal = ui.modal().expect("the modal stays open");
         assert_eq!(modal.page, Page::Main);
         assert_eq!(modal.selected, Field::ExcludedSsids);
-        assert_eq!(modal.pool, Some(ChannelPool::Eu), "the pool edit stays pending");
+        assert_eq!(modal.form.pool(), Some(ChannelPool::Eu), "the pool edit stays pending");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(notice.starts_with("excluded ssids: 2; saved to "), "{notice}");
     }
@@ -2607,7 +2366,7 @@ mod tests {
         assert!(!target.exists(), "nothing was written");
         let modal = ui.modal().expect("still open");
         assert!(matches!(modal.page, Page::Excluded { .. }), "still on the page");
-        assert_eq!(modal.excluded, ["HomeNet"]);
+        assert_eq!(modal.form.excluded(), ["HomeNet"]);
         assert_eq!(ui.notice(snapshot.now_ms), Some(ENGINE_BUSY));
     }
 
@@ -2683,7 +2442,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::Fan, &mut ui, &snapshot);
-        assert_eq!(ui.modal().expect("open").fan, Some(duty(40)));
+        assert_eq!(ui.modal().expect("open").form.fan(), Some(duty(40)));
 
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
@@ -2697,7 +2456,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::Fan, &mut ui, &snapshot);
-        let fan = |ui: &Ui| ui.modal().expect("open").fan;
+        let fan = |ui: &Ui| ui.modal().expect("open").form.fan();
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
         assert_eq!(fan(&ui), Some(FanDuty::FULL));
@@ -2705,10 +2464,6 @@ mod tests {
         assert_eq!(fan(&ui), Some(FanDuty::FULL), "stops at 100 rather than wrapping");
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE), &snapshot);
         assert_eq!(fan(&ui), Some(duty(95)));
-
-        assert_eq!(step_fan(duty(3), -1), duty(0), "stops at 0");
-        assert_eq!(step_fan(duty(0), -1), duty(0));
-        assert_eq!(step_fan(duty(42), 1), duty(47));
     }
 
     #[test]
@@ -2718,7 +2473,7 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         select(Field::Fan, &mut ui, &snapshot);
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snapshot);
-        assert_eq!(ui.modal().expect("open").fan, None);
+        assert_eq!(ui.modal().expect("open").form.fan(), None);
 
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
@@ -2741,7 +2496,7 @@ mod tests {
         }
         ui.on_modal_key(right, &snapshot);
         let modal = ui.modal().expect("open");
-        assert_eq!((modal.pool, modal.fan), (None, None));
+        assert_eq!((modal.form.pool(), modal.form.fan()), (None, None));
 
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
@@ -2853,7 +2608,7 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         select(Field::WardriveEsp, &mut ui, &snapshot);
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        assert_eq!(ui.modal().expect("open").wardrive_esp, None);
+        assert_eq!(ui.modal().expect("open").form.wardrive_esp(), None);
         let screen = modal_screen(&snapshot, &mut ui);
         assert!(screen.contains("wardrive esp        no bridge"), "{screen}");
 
@@ -2901,15 +2656,15 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::SdLog, &mut ui, &snapshot);
-        assert_eq!(ui.modal().expect("open").sd_log, Some(true));
+        assert_eq!(ui.modal().expect("open").form.sd_log(), Some(true));
 
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        assert_eq!(ui.modal().expect("open").sd_log, Some(false));
+        assert_eq!(ui.modal().expect("open").form.sd_log(), Some(false));
         let screen = modal_screen(&snapshot, &mut ui);
         assert!(screen.contains("log               ◂ off ▸"), "{screen}");
 
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
-        assert_eq!(ui.modal().expect("open").sd_log, Some(true));
+        assert_eq!(ui.modal().expect("open").form.sd_log(), Some(true));
     }
 
     #[test]
@@ -2958,7 +2713,7 @@ mod tests {
             let mut ui = steering(&tx, Settings::default());
             select(Field::SdLog, &mut ui, &snapshot);
             ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-            assert_eq!(ui.modal().expect("open").sd_log, None, "{value}");
+            assert_eq!(ui.modal().expect("open").form.sd_log(), None, "{value}");
             let screen = modal_screen(&snapshot, &mut ui);
             let row = line_with(&screen, "log    ");
             assert!(row.contains(&format!("log                 {value}")), "{value}: {screen}");
@@ -2993,7 +2748,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::SdSpeed, &mut ui, &snapshot);
-        let speed = |ui: &Ui| ui.modal().expect("open").sd_speed;
+        let speed = |ui: &Ui| ui.modal().expect("open").form.sd_speed();
         assert_eq!(speed(&ui), Some(SdSpeed::Mhz8));
 
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
@@ -3052,7 +2807,7 @@ mod tests {
             let mut ui = steering(&tx, Settings::default());
             select(Field::SdSpeed, &mut ui, &snapshot);
             ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-            assert_eq!(ui.modal().expect("open").sd_speed, None, "{value}");
+            assert_eq!(ui.modal().expect("open").form.sd_speed(), None, "{value}");
             let screen = modal_screen(&snapshot, &mut ui);
             let row = line_with(&screen, "speed    ");
             assert!(row.contains(&format!("speed               {value}")), "{value}: {screen}");
@@ -3136,7 +2891,7 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         select(Field::Bluetooth, &mut ui, &snapshot);
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        assert_eq!(ui.modal().expect("open").bluetooth, None);
+        assert_eq!(ui.modal().expect("open").form.bluetooth(), None);
         let screen = modal_screen(&snapshot, &mut ui);
         assert!(screen.contains("bluetooth           scan stopped"), "{screen}");
 
@@ -3153,7 +2908,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         select(Field::Bluetooth, &mut ui, &snapshot);
-        assert_eq!(ui.modal().expect("open").bluetooth, Some(false));
+        assert_eq!(ui.modal().expect("open").form.bluetooth(), Some(false));
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
@@ -3292,7 +3047,7 @@ mod tests {
         assert!(!ui.sd_confirming());
         assert_eq!(ui.notice(snapshot.now_ms), Some("formatting the SD card…"));
         let modal = ui.modal().expect("still open");
-        assert_eq!((modal.pool, modal.selected), (Some(ChannelPool::Eu), Field::SdCard));
+        assert_eq!((modal.form.pool(), modal.selected), (Some(ChannelPool::Eu), Field::SdCard));
     }
 
     #[test]
@@ -3308,7 +3063,7 @@ mod tests {
             assert!(!ui.sd_confirming(), "{code:?}");
             assert_eq!(ui.notice(snapshot.now_ms), Some("SD card not formatted"), "{code:?}");
             let modal = ui.modal().expect("still open");
-            assert_eq!(modal.pool, Some(ChannelPool::Eu), "{code:?}");
+            assert_eq!(modal.form.pool(), Some(ChannelPool::Eu), "{code:?}");
         }
     }
 
@@ -3325,7 +3080,7 @@ mod tests {
         assert!(!ui.sd_confirming());
         let notice = ui.notice(down.now_ms).expect("a reason");
         assert!(notice.contains("not connected"), "{notice}");
-        assert_eq!(ui.modal().expect("still open").pool, Some(ChannelPool::Eu));
+        assert_eq!(ui.modal().expect("still open").form.pool(), Some(ChannelPool::Eu));
     }
 
     #[test]
