@@ -91,6 +91,6 @@ pub fn export(db: &Path, excluded_ssids: &[String]) -> Result<ExportDone, Export
         after_uploads: None,
         excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),
     };
-    let exported = wigle_csv(db, &csv, OutName::Chosen, &filter, env!("WARTUI_VERSION"))?;
+    let exported = wigle_csv(db, &csv, OutName::Chosen, &filter, env!("CARGO_PKG_VERSION"))?;
     Ok(ExportDone { csv, summary: exported.summary })
 }
