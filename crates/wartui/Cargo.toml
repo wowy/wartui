@@ -9,11 +9,6 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# The package is `md-5`, but code names its library `md5` (`src/flash/fleet.rs`), which
-# `cargo machete` cannot tell without `--with-metadata`.
-[package.metadata.cargo-machete]
-ignored = ["md-5"]
-
 [[bin]]
 name = "wartui"
 path = "src/main.rs"
@@ -24,7 +19,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 clap = { version = "4.6.7", features = ["derive", "env"] }
 # Must match the colorgrad `tui-bar-graph` depends on; see `.github/dependabot.yml`.
 colorgrad = { version = "0.8", default-features = false, features = ["preset"] }
-md-5 = "0.11"
+# Named by its library, `md5`, so `cargo machete` matches it to `src/flash/fleet.rs`.
+md5 = { package = "md-5", version = "0.11" }
 ratatui = "0.30.2"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
