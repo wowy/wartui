@@ -64,6 +64,22 @@ jobs:
       - name: Run tests
         run: cargo test --all-targets --all-features --locked --verbose
 
+  # Every manifest in the tree, the firmware workspaces' included: machete reads the source and
+  # builds nothing, so one job covers them all. Plain mode, not `--with-metadata`, which flags
+  # the build-dependency `wartui-radio-image` and runs `cargo metadata` in every workspace.
+  # It skips target-specific and build dependencies, so those stay a reviewer's job.
+  unused-deps:
+    name: Unused dependencies
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete@0.10.1
+      - name: cargo machete
+        run: cargo machete
+
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
   # It builds that target, so a dependency that stops compiling there fails the PR.
   mips:

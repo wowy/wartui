@@ -34,6 +34,7 @@ record; this file is the index.
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --check
+cargo machete                                              # unused dependencies, firmware included; CI runs it
 
 cargo test -p wartui-core --test engine                    # one test binary
 cargo test -p wartui-core --test engine engine_ignores_    # tests by name prefix

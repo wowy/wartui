@@ -9,6 +9,11 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# The package is `md-5`, but code names its library `md5` (`src/flash/fleet.rs`), which
+# `cargo machete` cannot tell without `--with-metadata`.
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
+
 [[bin]]
 name = "wartui"
 path = "src/main.rs"
@@ -21,10 +26,8 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 colorgrad = { version = "0.8", default-features = false, features = ["preset"] }
 md-5 = "0.11"
 ratatui = "0.30.2"
-serde = { version = "1", features = ["derive"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
-toml = "1"
 tracing = "0.1.44"
 tui-bar-graph = "0.3"
 tui-big-text = "0.8"
