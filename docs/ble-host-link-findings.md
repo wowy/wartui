@@ -652,6 +652,32 @@ Mac held the bridge's one bond, so the `forget` stranded no other host.
 - **Not run:** a Mac connecting to a bridge a phone holds. The C6 was read, and with `wardrive
   esp` on it advertises its status beacon through a connection, with the bridge's id.
 
+### A bond dropped under a run
+
+Measured 2026-12-05 on the same Mac and bridge, with the host at `284c33c0`. Once a settled
+connect times out on macOS, that host scans for the settled bridge on every later try (#338). A
+`run --link bluetooth` settled on D0:1C, then `bluetooth forget --link usb` cleared the bridge's
+bonds 10.5 s in. The Mac held the bridge's one bond. `sniff --verbose --link usb` read the C6 for
+70 s after the forget.
+
+| Check | Result |
+| --- | --- |
+| The run's link at the `forget` | Dropped 8 s after subscribing: `the bridge disconnected` |
+| The settled reconnect, no scan | Timed out at 10.0 s: `could not connect to D0:1C in 10s; check the bridge is powered and in range` |
+| The next try's scan | Heard D0:1C advertising, and the connect began 1.6 s into the scan |
+| That try and each one after it | 7 timeouts at 10.0 s, each `could not connect to D0:1C in 10s, though it advertises. Come closer, or forget it in System Settings → Bluetooth …`. The footer held it on 2 lines at 120 columns |
+| The C6 meanwhile | 109 links, each `connected, not bonded, pairing window open`, then `disconnected: reason 0x16` |
+| The bridge forgotten in System Settings, then `status --link bluetooth` with Connect clicked | Served `encrypted and bonded`, `1 bond stored` |
+
+- **A settled reconnect times out as a command's first connect does.** CoreBluetooth reported no
+  link, and the C6 saw one about every half second, as in
+  [A bond only the Mac holds](#a-bond-only-the-mac-holds).
+- **The scan on macOS cost the run nothing.** The scanned peer's connect ran as an unsettled
+  try's does, and timed out for the bond alone.
+- **Not run:** a settled run reconnecting through the re-pair. The Mac paired again from a
+  separate `status` after the run had quit.
+- **Not run:** Linux in the same state.
+
 ## What this settles
 
 - The production link passes every check the PC can run, on D0:1C with its ten nodes.
@@ -678,7 +704,8 @@ Mac held the bridge's one bond, so the `forget` stranded no other host.
   from a takeover, a reset and its own Bluetooth going off, and runs both updates, with the
   reconnect fix.
 - A Mac holding a bond the bridge dropped is told so, and pairs again once it forgets the bridge.
-  The C6 sees each of its links, for about half a second.
+  The C6 sees each of its links, for about half a second. A run whose bond the bridge drops is
+  told so from its second timeout on.
 
 ## What this does not settle
 
