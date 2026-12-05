@@ -101,8 +101,10 @@ pub fn upload_name(site: UploadSite, job: &str) -> String {
 #[must_use]
 pub fn size(bytes: u64) -> String {
     const MB: u64 = 1_000_000;
-    if bytes < MB {
-        return format!("{} kB", bytes.div_ceil(1_000));
+    // kB round up, so anything over 999 kB would read `1000 kB`.
+    let kb = bytes.div_ceil(1_000);
+    if kb < 1_000 {
+        return format!("{kb} kB");
     }
     let mb = format!("{:.1}", bytes as f64 / MB as f64);
     format!("{} MB", mb.strip_suffix(".0").unwrap_or(&mb))
@@ -552,6 +554,14 @@ mod tests {
         assert_eq!(size(55_001), "56 kB");
         assert_eq!(size(12_345_678), "12.3 MB");
         assert_eq!(size(wdgwars::MAX_CSV), "40 MB");
+    }
+
+    #[test]
+    fn upload_words_size_in_megabytes_when_kilobytes_round_up_to_a_thousand() {
+        assert_eq!(size(999_000), "999 kB");
+        assert_eq!(size(999_001), "1 MB");
+        assert_eq!(size(999_999), "1 MB");
+        assert_eq!(size(1_000_000), "1 MB");
     }
 
     #[test]
