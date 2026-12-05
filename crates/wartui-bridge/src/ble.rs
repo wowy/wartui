@@ -117,16 +117,18 @@
 //! retrying.
 //!
 //! A settled try makes no scan. So on macOS, once a settled try times out, every later try scans
-//! for the settled bridge and connects to the peer the scan heard, until a connect completes. A
-//! run whose bond the bridge dropped gets the stale bond's text from its second timeout on. The
-//! first keeps the power-and-range wording, since nothing has been heard yet. The scan cannot go
-//! inside the timed-out try, ahead of a settled reconnect: a rescan re-adds the peripheral, and
-//! `retrieve_peripherals` then builds no live handle (`wartui-desktop`'s `radio.rs` § "Each
-//! connect takes a fresh handle on macOS"). A completed connect makes the settled reconnect sound
-//! again, as it is after a run's first scan. A try straight to the remembered address, which
-//! macOS never makes, keeps the power-and-range wording. On Linux BlueZ connects in this state
-//! and the bridge drops it, which `wartui`'s silence notice names, so Linux keeps the
-//! power-and-range wording and the settled reconnect.
+//! for the settled bridge and connects to the peer the scan heard, until the bridge answers with
+//! a `Ready`. A run whose bond the bridge dropped gets the stale bond's text from its second
+//! timeout on. The first keeps the power-and-range wording, since nothing has been heard yet. The
+//! scan cannot go inside the timed-out try, ahead of a settled reconnect: a rescan re-adds the
+//! peripheral, and `retrieve_peripherals` then builds no live handle (`wartui-desktop`'s
+//! `radio.rs` § "Each connect takes a fresh handle on macOS"). Every connect after a scan reaches
+//! the scanned handle, so a connect that completes and then drops before any `Ready` scans again.
+//! A `Ready` makes the settled reconnect sound again, as it is after a run's first scan. While it
+//! rescans, the run waits on the OS's pairing (§ "Waiting on the OS's pairing"). A try straight
+//! to the remembered address, which macOS never makes, keeps the power-and-range wording. On
+//! Linux BlueZ connects in this state and the bridge drops it, which `wartui`'s silence notice
+//! names, so Linux keeps the power-and-range wording and the settled reconnect.
 //!
 //! **Waiting on the OS's pairing.** Off Linux the OS pairs on the first connection inside the
 //! bridge's pairing window, behind a dialog of its own (Connect, on macOS), and the subscription
@@ -141,7 +143,9 @@
 //! unanswered ends with the C6's drop. CoreBluetooth then fails the subscription with an ATT
 //! authentication or encryption error, which reads as [`DisconnectCause::NotBonded`] (D0:1C,
 //! 2026-11-20). A run that has settled heard a `Ready` from this bridge, so this host is bonded,
-//! and its subscription keeps [`CONNECT_WITHIN`] and sends no notice ([`awaits_pairing`]).
+//! and its subscription keeps [`CONNECT_WITHIN`] and sends no notice ([`awaits_pairing`]). A run
+//! rescanning after a macOS timeout waits on pairing as an unsettled one does, because the
+//! timeout's text told the operator to pair again.
 //!
 //! **Causes a front end acts on.** A phone asks the operator to turn Bluetooth on, to grant the
 //! app's permission, to forget a stale bond or to name a bridge, so a try that ends on what an OS
@@ -287,10 +291,11 @@ const C6_WRITE_QUEUE: usize = 8;
 const GROUP_WRITES: usize = C6_WRITE_QUEUE - 1;
 
 /// Whether a subscription waits on the OS's pairing dialog: where the OS pairs on the connection,
-/// and only until the run has `settled`, since a bridge that answered a `Ready` holds this
-/// host's bond.
-const fn awaits_pairing(os_pairs: bool, settled: bool) -> bool {
-    os_pairs && !settled
+/// and only while this host is not known to be `bonded`. A bridge that answered a `Ready` holds
+/// this host's bond, but a settled run rescanning after a macOS timeout may have lost it, and the
+/// operator was told to pair again.
+const fn awaits_pairing(os_pairs: bool, bonded: bool) -> bool {
+    os_pairs && !bonded
 }
 
 /// How much longer than [`SCAN_FOR`] and the connect a first `Ready` may take where the OS
@@ -831,8 +836,9 @@ struct Course {
     settled: Option<Settled>,
     /// A connection straight to the remembered address failed, so every later try scans.
     direct_failed: bool,
-    /// A settled try timed out on macOS, so every later try scans for the settled bridge until a
-    /// connect completes (§ "A bond only this host holds is a timeout on macOS").
+    /// A settled try timed out on macOS, so every later try scans for the settled bridge, and
+    /// waits on the OS's pairing, until the bridge answers with a `Ready` (§ "A bond only this
+    /// host holds is a timeout on macOS").
     scan_settled: bool,
 }
 
@@ -1190,7 +1196,8 @@ fn label_of(octets: Option<[u8; 2]>, transport: &BleTransport) -> String {
 }
 
 /// Connect, subscribe to Up and serve the connection until it ends. A settled connect that times
-/// out on macOS sets the course's `scan_settled`, and a connect that completes clears it.
+/// out on macOS sets the course's `scan_settled`, and a `Ready` that proves the bridge clears it
+/// in [`pump`].
 async fn connect(
     transport: &BleTransport,
     plumbing: &mut LinkPlumbing,
@@ -1218,11 +1225,7 @@ async fn connect(
         }
     };
     let Connected { mut connection, made } = match connecting {
-        Ok(Ok(connected)) => {
-            // As after a run's first scan, the settled reconnect is sound again.
-            course.scan_settled = false;
-            connected
-        }
+        Ok(Ok(connected)) => connected,
         Ok(Err(e)) => {
             let Failure { reason, cause } =
                 Failure::radio(format!("could not connect to {label}: {e}"), e.kind);
@@ -1240,7 +1243,7 @@ async fn connect(
     let connected_at = made.then(tokio::time::Instant::now);
     let context = (peer.as_str(), label.as_str(), unreported);
     let (end, subscribed) =
-        serve(&mut *connection, transport, plumbing, &mut course.settled, context, traits).await;
+        serve(&mut *connection, transport, plumbing, course, context, traits).await;
     let end = match end {
         // The C6 drops an unbonded central about 10 s after it connects, and the timing is all
         // that says so.
@@ -1269,7 +1272,7 @@ async fn serve(
     connection: &mut dyn Connection,
     transport: &BleTransport,
     plumbing: &mut LinkPlumbing,
-    settled: &mut Option<Settled>,
+    course: &mut Course,
     (peer, label, unreported): (&str, &str, bool),
     traits: RadioTraits,
 ) -> (End, bool) {
@@ -1277,7 +1280,8 @@ async fn serve(
     if let Some(end) = unless_closed(discovered, plumbing, false).await {
         return (end, false);
     }
-    let pairs = awaits_pairing(traits.pairs_on_connect, settled.is_some());
+    let bonded = course.settled.is_some() && !course.scan_settled;
+    let pairs = awaits_pairing(traits.pairs_on_connect, bonded);
     let subscribing = connection.subscribe();
     let subscribed =
         subscribe(subscribing, (label, unreported), pairs, traits.macos, &plumbing.events);
@@ -1288,7 +1292,7 @@ async fn serve(
     let mtu = connection.mtu();
     tracing::info!(bridge = %label, mtu, "subscribed to the bridge over Bluetooth");
 
-    let end = pump(connection, &mut incoming, (transport, peer, label), plumbing, settled).await;
+    let end = pump(connection, &mut incoming, (transport, peer, label), plumbing, course).await;
     (end, true)
 }
 
@@ -1383,16 +1387,17 @@ fn asker() -> Interval {
     ask
 }
 
-/// Pump a subscribed connection: `incoming` up, commands down, until either side ends.
+/// Pump a subscribed connection: `incoming` up, commands down, until either side ends. A `Ready`
+/// that proves the bridge settles the `course` on it and ends any rescan.
 async fn pump(
     connection: &mut dyn Connection,
     incoming: &mut BoxStream<'static, Incoming>,
     (transport, peer, label): (&BleTransport, &str, &str),
     plumbing: &mut LinkPlumbing,
-    settled: &mut Option<Settled>,
+    course: &mut Course,
 ) -> End {
     // Once settled, only the settled bridge is taken (§ "Finding the bridge").
-    let wanted = settled_spec(transport.spec.as_ref(), settled.as_ref().map(|s| s.mac));
+    let wanted = settled_spec(transport.spec.as_ref(), course.settled.as_ref().map(|s| s.mac));
     let mut inbound = Inbound::new(wanted.clone());
     let mut writer = DownWriter::new(connection.mtu());
     let mut alive = tokio::time::interval(ALIVE_EVERY);
@@ -1424,7 +1429,9 @@ async fn pump(
                     match heard {
                         Heard::Proved(mac) => {
                             ever_announced = true;
-                            *settled = Some(Settled { mac, peer: peer.to_owned() });
+                            course.settled = Some(Settled { mac, peer: peer.to_owned() });
+                            // As after a run's first scan, the settled reconnect is sound again.
+                            course.scan_settled = false;
                             transport.memory.remember_bluetooth(mac, peer.to_owned());
                         }
                         Heard::WrongBridge(mac) => {
@@ -1764,12 +1771,12 @@ mod tests {
     }
 
     #[test]
-    fn ble_awaits_pairing_when_os_pairs_on_connection_and_run_has_not_settled() {
+    fn ble_awaits_pairing_when_os_pairs_on_connection_and_host_is_not_bonded() {
         assert!(awaits_pairing(true, false));
     }
 
     #[test]
-    fn ble_awaits_no_pairing_when_run_has_settled() {
+    fn ble_awaits_no_pairing_when_host_is_bonded() {
         // A bridge that answered a `Ready` holds this host's bond.
         assert!(!awaits_pairing(true, true));
     }

@@ -446,7 +446,7 @@ async fn ble_link_scans_for_settled_bridge_when_settled_connect_times_out_on_mac
 }
 
 #[tokio::test(start_paused = true)]
-async fn ble_link_reconnects_without_scan_again_when_scanned_connect_completes_on_macos() {
+async fn ble_link_reconnects_without_scan_again_when_rescanned_bridge_answers_ready_on_macos() {
     let (fake, mut handle) = settled_then_timed_out(MACOS).await;
 
     fake.set_connects(PEER_A, Connects::Completes);
@@ -458,6 +458,37 @@ async fn ble_link_reconnects_without_scan_again_when_scanned_connect_completes_o
     assert_eq!(reason(&mut handle).await, "the bridge disconnected");
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), scans);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_scans_again_when_rescanned_connection_ends_before_ready_on_macos() {
+    // A completed connect proves no bond; only a `Ready` ends the rescan.
+    let (fake, mut handle) = settled_then_timed_out(MACOS).await;
+
+    fake.set_connects(PEER_A, Connects::Completes);
+    fake.set_subscribes(PEER_A, Subscribes::NotBonded);
+    let not_bonded = TransportError::NotBonded { bridge: "44:C0".to_owned() }.to_string();
+    assert_eq!(reason(&mut handle).await, not_bonded);
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 2);
+
+    fake.set_subscribes(PEER_A, Subscribes::Answers);
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 3, "the next try scanned again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_announces_pairing_wait_when_rescanned_subscription_is_slow_on_macos() {
+    // The timeout's text told the operator to pair again, so the rescanned connect waits on
+    // macOS's Connect dialog. The operator clicks it 15 s in, past `CONNECT_WITHIN`.
+    let (fake, mut handle) = settled_then_timed_out(MACOS).await;
+
+    fake.set_connects(PEER_A, Connects::Completes);
+    fake.set_subscribes(PEER_A, Subscribes::After(Duration::from_secs(15)));
+    let waiting = (pairing_notice("44:C0", true), DisconnectCause::AwaitingPairing);
+    assert_eq!(disconnected(&mut handle).await, waiting);
+    let through = (ready_notice("44:C0"), DisconnectCause::AwaitingReady);
+    assert_eq!(disconnected(&mut handle).await, through, "the subscription did not time out");
+    assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)));
 }
 
 #[tokio::test(start_paused = true)]
