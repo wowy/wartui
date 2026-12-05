@@ -8,11 +8,15 @@
 //! **The bridge's receiver is the only position tier.** A host GPS search would probe the Pager's
 //! own serial ports, and there is no typed-in position on a device with no keyboard.
 //!
-//! **[`stop`] runs the stop's steps in order**: the session, so the last batch commits; the link;
-//! every transport `wartui_bridge::close_all` waits for; `pineapd`'s GPS given back; and the ports
-//! still held, named. The firmware's stop gives a payload about a second between `SIGINT` and
-//! `SIGKILL` (`docs/pager-findings.md` § "Payloads"), so a stop on a signal waits neither for
-//! `pineapd`'s restart nor for the held ports.
+//! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
+//! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
+//! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd` with
+//! its GPS on opens the bridge's port, so it restarts only after the wait for the app's handles to close.
+//! The firmware's stop gives a payload about a second between `SIGINT` and `SIGKILL`
+//! (`docs/pager-findings.md` § "Payloads"), so a signal stop gives `pineapd` back first, ahead of
+//! every step that could outlast the `SIGKILL`. The `uci set` is quick and the restart is not
+//! waited for; `pineapd` takes over a second to come up, by which time the binary has exited. A
+//! signal stop names no held port.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -137,8 +141,8 @@ pub fn start(
 }
 
 /// Stop `session`, whose capture is `file`, and run the rest of the stop in order (the module's
-/// `//!`), giving back what `taken` changed. On a `signal` it waits for no restart and names no
-/// held port.
+/// `//!`), giving back what `taken` changed. On a `signal` it gives `pineapd` back first, waits for
+/// no restart and names no held port.
 pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: bool) -> Summary {
     let mut summary = Summary {
         file: file
@@ -146,6 +150,10 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
             .map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned()),
         ..Summary::default()
     };
+    let mut taken = taken;
+    if signal {
+        give_back(taken.take(), false).await;
+    }
     match session.stop().await {
         Ok(end) => {
             tracing::info!(
@@ -165,7 +173,6 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
     }
     wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
     tracing::info!("transports closed");
-    give_back(taken, !signal).await;
     if !signal {
         summary.held = wartui_bridge::serial::held_ports(PORTS_CLOSE_WITHIN).await;
         for path in &summary.held {
@@ -174,6 +181,7 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
                 "the port has not closed; unplug and replug the bridge's USB cable"
             );
         }
+        give_back(taken, true).await;
     }
     summary
 }

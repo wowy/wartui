@@ -275,6 +275,33 @@ fn screen_shows_question_when_power_cycle_confirm_is_up() {
 }
 
 #[test]
+fn screen_keeps_confirm_hint_when_notice_is_shown() {
+    // A bridge's answer can set a notice while the confirm is open.
+    let view = longest_view();
+    let slot = Slot::from_u8(13).expect("a slot");
+    let mut ui = UiState::at(Screen::PowerCycle { index: 13, slot, label: "N14".to_owned() });
+    ui.say(common::LONG_REASON.repeat(3), Some(view.now_ms));
+    let frame = screen::draw(&ui, Some(&view), &fonts());
+    let shown = texts(&frame);
+    assert!(shown.contains(&"A yes  B no"), "{shown:?}");
+    let notice = words::ascii(&common::LONG_REASON.repeat(3));
+    let first = notice.split(' ').find(|word| !word.is_empty()).expect("a word");
+    assert!(shown.iter().any(|text| text.starts_with(first)), "{first} in {shown:?}");
+    let hint_y = frame.items.iter().find_map(|item| match item {
+        Item::Text { y, text, .. } if text == "A yes  B no" => Some(*y),
+        _ => None,
+    });
+    for item in &frame.items {
+        if let Item::Text { x, y, w, h, text, .. } = item {
+            let inside = *x >= 0 && *y >= 0 && x + w <= WIDTH && y + h <= HEIGHT;
+            assert!(inside, "{item:?}");
+            // Every other line ends above the hint.
+            assert!(text == "A yes  B no" || Some(y + h) <= hint_y, "{item:?}");
+        }
+    }
+}
+
+#[test]
 fn screen_shows_counts_and_held_port_when_summary_is_up() {
     let summary = Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),

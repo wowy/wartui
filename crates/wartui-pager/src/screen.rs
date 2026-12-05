@@ -144,7 +144,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 palette::TEXT,
                 "A yes  B no",
             );
-            bottom(&mut canvas, notice, 3);
+            above_hint(&mut canvas, notice, 3);
         }
         (Screen::ConfirmStop, _) => {
             message(
@@ -378,6 +378,20 @@ fn bottom(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
         _ => true,
     });
     lines_up(canvas, notice, HEIGHT - 1, most, palette::NOTICE);
+}
+
+/// The notice while one is up, in up to `most` lines just above the hint, in place of what the
+/// screen drew there. The hint stays, so a confirm's answers always show.
+fn above_hint(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
+    let Some(notice) = notice else { return };
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let hint = HEIGHT - small - 1;
+    let top = hint - 4 - small * i32::try_from(most).unwrap_or(1);
+    canvas.items.retain(|item| match item {
+        Item::Text { y, h, .. } => y + h <= top || *y >= hint,
+        _ => true,
+    });
+    lines_up(canvas, notice, hint - 4, most, palette::NOTICE);
 }
 
 /// A screen of one message: `title`, `body` wrapped below it in `color`, and `hint`.

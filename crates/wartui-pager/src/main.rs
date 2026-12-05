@@ -18,10 +18,10 @@
 //! **Every way out is the orderly one.** Stop capture, a stop signal (`wartui_desktop::Terminate`:
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
 //! second later) and an engine that stopped all run `capture::stop`, which commits the last batch,
-//! closes the link and gives `pineapd` back. A button stop shows the Summary; a signal stop exits.
-//! The device threads are joined and the runtime shut down only at exit. A signal stop sends no
-//! `LED FINISH`: the payload hands the LED back itself, since the `LED` command takes about 0.4 s
-//! of that second.
+//! closes the link and gives `pineapd` back, in the order its `//!` gives. A button stop shows the
+//! Summary; a signal stop exits. The device threads are joined and the runtime shut down only at
+//! exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself, since the
+//! `LED` command takes about 0.4 s of that second.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -237,7 +237,8 @@ async fn run(
                         draw(&ui, None);
                         phase = begin(args, &mut ui).await;
                         if let Phase::Running(running) = &phase {
-                            view = Some(View::of(&running.snapshots.borrow(), running.link));
+                            let shown = View::of(&running.snapshots.borrow(), running.link);
+                            view = Some(lit(shown, &mut lights, device));
                         }
                     }
                     Effect::CancelConnect | Effect::Home => {
@@ -274,11 +275,7 @@ async fn run(
                     let Phase::Running(running) = &mut phase else { continue };
                     let snapshot = running.snapshots.borrow_and_update().clone();
                     ui.power_answer(&snapshot);
-                    let shown = View::of(&snapshot, running.link);
-                    for request in lights.on_view(&shown) {
-                        device.send(request);
-                    }
-                    view = Some(shown);
+                    view = Some(lit(View::of(&snapshot, running.link), &mut lights, device));
                 }
                 // The engine stopped on its own: the same stop as the button's.
                 Heard::Snapshot(Err(_)) => {
@@ -305,7 +302,8 @@ async fn run(
                     let Connecting { link, settings, saved, taken } = *connecting;
                     phase = start(link, Some(info), &saved, settings, taken, Link::Usb, &mut ui);
                     if let Phase::Running(running) = &phase {
-                        view = Some(View::of(&running.snapshots.borrow(), running.link));
+                        let shown = View::of(&running.snapshots.borrow(), running.link);
+                        view = Some(lit(shown, &mut lights, device));
                     }
                 }
                 Heard::Ready(Err(NotReady::Closed)) => {
@@ -338,6 +336,14 @@ async fn run(
         device.send(lights.finish());
     }
     clean
+}
+
+/// `shown`, with the LED and the motor brought up to it.
+fn lit(shown: View, lights: &mut Lights, device: &Device) -> View {
+    for request in lights.on_view(&shown) {
+        device.send(request);
+    }
+    shown
 }
 
 /// What the phase heard: a running capture's next snapshot, or the end of a wait for the bridge.
@@ -460,13 +466,17 @@ fn start(
 }
 
 /// Let go of what a capture that never ran holds: close its link, and give `pineapd` back,
-/// waiting for its restart when `wait`.
+/// waiting for its restart when `wait`. Without `wait` (a stop signal) `pineapd` goes back first,
+/// as `capture::stop` gives it back on a signal.
 async fn let_go(phase: Phase, wait: bool) {
-    let (link, taken) = match phase {
+    let (link, mut taken) = match phase {
         Phase::Connecting(connecting) => (Some(Box::new(connecting.link)), connecting.taken),
         Phase::Refused { link, taken } => (link, taken),
         Phase::Idle | Phase::Running(_) => return,
     };
+    if !wait {
+        capture::give_back(taken.take(), false).await;
+    }
     if let Some(link) = link {
         link.close().await;
     }

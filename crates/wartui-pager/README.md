@@ -21,8 +21,9 @@ one. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary takes the 
 
 Start capture waits on Connecting until the bridge announces itself, showing each reason the
 link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
-No capture file exists until then. A bridge on another firmware is refused with the
-fix: update it with `flash-bridge` on a desktop.
+No capture file exists until then. For a bridge on another firmware, Connecting shows the fix
+(update it with `flash-bridge` on a desktop) and keeps waiting, and B goes Home. A capture file
+that cannot be created shows Capture not started.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
@@ -52,7 +53,10 @@ process exits non-zero when a capture does not stop cleanly.
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the bridge's stream. A
 USB capture turns its GPS off (`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before
 the link opens, and sets the value it read back and restarts it again when the capture ends. The
-change is never committed, so a reboot restores it after a `SIGKILL`.
+change is never committed, so a reboot restores it after a `SIGKILL`. If `pineapd`'s GPS is
+still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
+`uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
+turn it back on.
 
 ## The LED and the motor
 
