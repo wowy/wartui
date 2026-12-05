@@ -3,9 +3,9 @@
 //! A row reads each capture read-only, so a capture still running or written by another build
 //! never blocks the list: any open or query failure marks that row [`Uploads::Unreadable`] and
 //! leaves the rest. The export is `wartui_app::export::wigle_csv` under the front end's own name
-//! (`OutName::Chosen`), so a CSV already beside the capture is refused rather than replaced, and a
-//! partial one is removed. It keeps the whole capture, folded into the default recapture window,
-//! less the operator's excluded SSIDs.
+//! (`OutName::Chosen`), so a CSV already beside the capture is refused rather than replaced, and the
+//! CSV takes its name only once it is whole. It keeps the whole capture, folded into the default
+//! recapture window, less the operator's excluded SSIDs.
 //!
 //! **An export runs on a thread of its own** ([`spawn_export`]), which sends its page to the loop,
 //! so a large capture's seconds of writing never hold the loop's stop signal or its buttons. The
