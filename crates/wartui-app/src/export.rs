@@ -22,7 +22,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wartui_core::analyze::slot_boards;
 use wartui_core::export::{ExportFilter, ExportSummary};
@@ -126,7 +126,7 @@ fn write_csv(
 /// The hidden part file an export to `out` is written to, beside it: `.{name}.{pid}-{n}.part`,
 /// where `n` counts this process's exports.
 fn part_path(out: &Path) -> io::Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = out.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "the export's path names no file")
     })?;
