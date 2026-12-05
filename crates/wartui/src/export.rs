@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::Args as ClapArgs;
+use wartui_app::capture::{self, PREFIX, SUFFIX};
 use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary, wigle_csv};
 use wartui_core::store::{Connection, is_simulated, open_readonly};
 
-use crate::capture;
 use crate::config::{self, Config};
 use crate::text::thousands;
 
@@ -59,7 +59,7 @@ impl Selection {
         match &self.db {
             Some(path) => Ok(path.clone()),
             None => {
-                let found = capture::newest(Path::new("."))?;
+                let found = newest_capture(Path::new("."))?;
                 // Named on the way past, because which capture was picked is otherwise
                 // invisible, and the case where that matters is the quiet one: a run that
                 // opened its store and then died leaves a file newer than the evening
@@ -88,6 +88,16 @@ impl Selection {
             recapture_secs: self.recapture.unwrap_or(DEFAULT_RECAPTURE_SECS),
             after_uploads: None,
             excluded_ssids: config::excluded_ssid_bytes(&config.excluded_ssids).collect(),
+        }
+    }
+}
+
+/// The newest capture in `dir`, or an error that names `--db` when it holds none.
+fn newest_capture(dir: &Path) -> Result<PathBuf> {
+    match capture::newest(dir).with_context(|| format!("reading {}", dir.display()))? {
+        Some(found) => Ok(found),
+        None => {
+            bail!("no {PREFIX}<date>{SUFFIX} in the working directory; name the capture with --db")
         }
     }
 }
@@ -397,10 +407,18 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
 
     use super::{
-        Args, Selection, into_csv, is_the_capture, quality_warnings, report, test_data_note,
-        test_data_warning,
+        Args, Selection, into_csv, is_the_capture, newest_capture, quality_warnings, report,
+        test_data_note, test_data_warning,
     };
     use wartui_app::upload::testing::{EPOCH_MS, capture, capture_simulated, sighting};
+
+    #[test]
+    fn export_reports_error_referencing_db_flag_when_directory_has_no_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::File::create(dir.path().join("out.csv")).unwrap();
+        let error = newest_capture(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("--db"), "{error}");
+    }
 
     /// Names for a capture with no carrier, so every slot goes by its bus name.
     fn bus_names() -> NodeNames {

@@ -86,8 +86,8 @@ async fn view(
     // Inside `view`, so a failure still restores the terminal.
     let (mut inputs, running) = spawn_input()?;
     let mut ui = Ui::new(controls).uploading_to(upload);
-    // Built before the loop, not inside the arm below. See `crate::Terminate`.
-    let mut terminate = crate::Terminate::new();
+    // Built before the loop, not inside the arm below. See `wartui_desktop::Terminate`.
+    let mut terminate = wartui_desktop::Terminate::new();
     let outcome = loop {
         let current = snapshot.borrow_and_update().clone();
         ui.clamp(current.nodes.len());
@@ -138,7 +138,7 @@ async fn view(
                 }
             }
             // The same exit as `q`. The terminal is restored, and the caller stops the
-            // session, which commits the last batch. See `crate::Terminate`.
+            // session, which commits the last batch. See `wartui_desktop::Terminate`.
             () = terminate.recv() => break Ok(()),
         }
     };

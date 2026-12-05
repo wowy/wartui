@@ -235,14 +235,16 @@ the bottom one and a crate of its own.
   release's image fetched against its `SHA256SUMS`, the node plan and its fleets, and the bridge's
   update, stopped with `Abort` while it sends and read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
-  desktop and a phone alike). It words nothing for the operator, and names no desktop I/O and no
+  desktop and a phone alike) and `capture` (what a capture is named, and the captures in a
+  directory, newest first). It words nothing for the operator, and names no desktop I/O and no
   terminal.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
   counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (the Linux pairing
-  `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader) and `config` (the
-  `wartui.toml` file, the desktop's `SettingsStore`). It is the only host crate that names
+  `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader), `config` (the
+  `wartui.toml` file, the desktop's `SettingsStore`) and `Terminate` (the stop signals a front end
+  exits cleanly on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and

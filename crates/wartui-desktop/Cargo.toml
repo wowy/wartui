@@ -14,7 +14,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 futures-util = "0.3.34"
 serialport = "4.10.1"
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["sync", "macros"] }
+tokio = { version = "1.53.1", features = ["sync", "macros", "signal"] }
 tracing = "0.1.44"
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
