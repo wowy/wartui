@@ -72,6 +72,9 @@ new" asks once for every capture. Nothing is sent before A. B on the confirm dro
 and B while it sends leaves it running. One that ends with its page closed says so on a notice:
 `upload finished`, or `upload: WiGLE failed`. Stopping a capture drops an upload still preparing or
 asking. A `--sim` capture holds test data and is never uploaded.
+
+An export's and an upload's temporary files go in `/root/loot/wartui`, on the eMMC, not in the
+Pager's RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides it.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
 
 Export writes the capture's WiGLE CSV beside it, leaving out the excluded SSIDs, and shows its

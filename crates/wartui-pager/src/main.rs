@@ -23,6 +23,17 @@
 //! exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself, since the
 //! `LED` command takes about 0.4 s of that second.
 //!
+//! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
+//! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
+//! `SQLITE_TMPDIR`, else `TMPDIR`, else `/var/tmp`, and on the Pager `/var` links to `/tmp`, a
+//! tmpfs in 251 MiB of RAM with no swap. The payload's environment has no `TMPDIR`. The process
+//! cannot set its own environment (`std::env::set_var` is `unsafe`, and `unsafe_code` is denied),
+//! and `PRAGMA temp_store_directory` is deprecated and unsafe beside a running capture. So `main`
+//! re-executes the binary with `SQLITE_TMPDIR` set to [`LOOT_DIR`], on the eMMC. `exec` keeps the
+//! PID and process group, so the stop signal and the screen are unaffected. A `SQLITE_TMPDIR`
+//! already set is kept. If the directory or the `exec` fails, the error goes to stderr and the
+//! process runs on, with exports in RAM.
+//!
 //! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
 //! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
 //! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
@@ -111,7 +122,36 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// Whether `SQLITE_TMPDIR` needs setting: it is unset or empty in the environment `lookup` reads.
+fn temp_dir_needed(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
+    lookup("SQLITE_TMPDIR").is_none_or(|value| value.is_empty())
+}
+
+/// Replaces the process with itself under `SQLITE_TMPDIR=LOOT_DIR`. Returns only on failure.
+fn reexec_with_temp_dir() {
+    use std::os::unix::process::CommandExt;
+    if let Err(error) = std::fs::create_dir_all(LOOT_DIR) {
+        eprintln!("Error: cannot create {LOOT_DIR}: {error}");
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            eprintln!("Error: cannot find this program to restart it: {error}");
+            return;
+        }
+    };
+    let error = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("SQLITE_TMPDIR", LOOT_DIR)
+        .exec();
+    eprintln!("Error: cannot restart with SQLITE_TMPDIR: {error}");
+}
+
 fn main() -> ExitCode {
+    if temp_dir_needed(|name| std::env::var_os(name)) {
+        reexec_with_temp_dir();
+    }
     let args = match parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(error) => {
@@ -599,10 +639,25 @@ async fn let_go(phase: Phase, wait: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, parse};
+    use super::{Args, parse, temp_dir_needed};
 
     fn args(text: &str) -> Result<Args, String> {
         parse(text.split_whitespace().map(Into::into))
+    }
+
+    #[test]
+    fn temp_dir_needed_is_true_when_unset() {
+        assert!(temp_dir_needed(|_| None));
+    }
+
+    #[test]
+    fn temp_dir_needed_is_true_when_empty() {
+        assert!(temp_dir_needed(|_| Some("".into())));
+    }
+
+    #[test]
+    fn temp_dir_needed_is_false_when_set() {
+        assert!(!temp_dir_needed(|_| Some("/data/tmp".into())));
     }
 
     #[test]
