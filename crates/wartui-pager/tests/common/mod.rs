@@ -1,0 +1,411 @@
+//! Snapshots the screens are drawn from, shared by the tests and `examples/render.rs`, after the
+//! terminal view's fixtures (`crates/wartui/src/tui/fixtures.rs`).
+
+#![allow(dead_code)]
+
+use std::time::{Duration, Instant};
+
+use chrono::{NaiveDate, NaiveTime};
+use wartui_app::settings::Link;
+use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
+use wartui_bridge::BridgeInfo;
+use wartui_core::engine::{BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats};
+use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
+use wartui_core::position::{Fix, PositionSource};
+use wartui_proto::bus::{
+    Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
+};
+use wartui_proto::fleet::{ScanMode, Share};
+use wartui_proto::link::{BRIDGE_VERSION, BluetoothStatus, End, HostOwner, LoopPhase, Standing};
+use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, NUM_SCAN_CHANNELS, PlanSettings};
+use wartui_proto::reset::ResetCause;
+use wartui_proto::sd::SdSpeed;
+
+/// The fixtures' wall-clock start, in unix milliseconds.
+pub const EPOCH_MS: i64 = 1_777_642_477_000;
+
+/// The boards the screens are drawn for: none, and the 14-node carrier.
+pub const BOARDS: [NodeBoard; 2] = [NodeBoard::NoCarrier, NodeBoard::Carrier14];
+
+/// The fleet sizes the screens are drawn at.
+pub const SIZES: [u8; 4] = [0, 1, 7, 14];
+
+/// What the view draws of `snapshot` for a run over USB.
+pub fn view(snapshot: &Snapshot) -> View {
+    View::of(snapshot, Link::Usb)
+}
+
+/// How a node in a fixture fleet stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Heartbeating and holding its channels.
+    Alive,
+    /// Holding channels its heartbeat does not yet carry.
+    Pending,
+    /// Holding the Bluetooth scan.
+    Bluetooth,
+    /// Restarted twice under the capture, hot and with its supply dropped.
+    Rebooted,
+    /// Heartbeating and given no share.
+    Stale,
+    /// Its slot absent from the bridge's `Status`.
+    OffBus,
+    /// Heard only through sightings.
+    NoHeartbeat,
+    /// First heard under two heartbeats ago.
+    Starting,
+    /// A minor behind this build.
+    NeedsUpdate,
+    /// A minor ahead of this build.
+    HostBehind,
+}
+
+/// The kind of node each slot of a fixture fleet holds, in slot order: one of each, then alive.
+const KINDS: [Kind; 14] = [
+    Kind::Alive,
+    Kind::Pending,
+    Kind::Rebooted,
+    Kind::Alive,
+    Kind::Stale,
+    Kind::Alive,
+    Kind::Bluetooth,
+    Kind::Alive,
+    Kind::OffBus,
+    Kind::NeedsUpdate,
+    Kind::Alive,
+    Kind::NoHeartbeat,
+    Kind::HostBehind,
+    Kind::Starting,
+];
+
+/// A node of `kind` in slot byte `slot`, with `sightings`.
+pub fn node(slot: u8, kind: Kind, sightings: u64) -> NodeView {
+    let now = Now { mono: Instant::now(), unix_ms: EPOCH_MS };
+    let mut state = NodeState::new(Slot::from_u8(slot).expect("a slot"), now);
+    state.mac = Some([0x02, 0x00, 0x5E, 0x10, 0x57, 0x80 + slot]);
+    state.last_seen_ms = EPOCH_MS + 60_000;
+    state.last_heartbeat = Some(now.mono);
+    state.counter = Some(174);
+    state.heartbeats = 12;
+    state.observations = sightings;
+    state.die_temp = DieTemp::from_c(41);
+    state.capabilities = Some(Capabilities::here(Board::Esp32c5));
+    let mut view = NodeView {
+        state,
+        alive: true,
+        on_bus: true,
+        assignable: true,
+        share: None,
+        adopted: false,
+        starting: false,
+    };
+    let caps = Capabilities::here(Board::Esp32c5);
+    match kind {
+        Kind::Alive => give(&mut view, ChannelSet::from_run(IndexRun::new(0, 10)), true),
+        Kind::Pending => give(&mut view, ChannelSet::from_run(IndexRun::new(14, 38)), false),
+        Kind::Bluetooth => give(&mut view, ChannelSet::empty(), true),
+        Kind::Rebooted => {
+            view.state.reboots = 2;
+            view.state.die_temp = DieTemp::from_c(74);
+            view.state.vdd_baseline = Vdd::from_mv(3_300);
+            view.state.vdd = Vdd::from_mv(3_100);
+            view.state.batches_lost = 3;
+            give(&mut view, ChannelSet::from_run(IndexRun::new(11, 13)), true);
+        }
+        Kind::Stale => view.assignable = false,
+        Kind::OffBus => {
+            view.on_bus = false;
+            view.assignable = false;
+        }
+        Kind::NoHeartbeat => {
+            view.state.mac = None;
+            view.state.capabilities = None;
+            view.state.last_heartbeat = None;
+            view.state.die_temp = DieTemp::NONE;
+            view.alive = false;
+            view.assignable = false;
+        }
+        Kind::Starting => {
+            view.starting = true;
+            view.assignable = false;
+        }
+        Kind::NeedsUpdate | Kind::HostBehind => {
+            let version = if kind == Kind::NeedsUpdate {
+                wartui_bridge::sim::minor_behind(NODE_VERSION)
+            } else {
+                Version { minor: NODE_VERSION.minor + 1, ..NODE_VERSION }
+            };
+            view.state.capabilities = Some(Capabilities { version, ..caps });
+            view.state.last_heartbeat = None;
+            view.alive = false;
+            view.assignable = false;
+        }
+    }
+    view
+}
+
+/// Give `view` `channels`, or the Bluetooth scan when empty, adopted or not.
+fn give(view: &mut NodeView, channels: ChannelSet, adopted: bool) {
+    let slot = view.state.slot;
+    view.share = Some(Share { slot, epoch: 9, ble: channels.is_empty(), channels });
+    view.adopted = adopted;
+    if adopted {
+        view.state.held_epoch = Some(9);
+    }
+}
+
+/// A capture a minute in on a bridge on `board`: the link up, scanning Wi-Fi, a fixed position,
+/// no node and no fault.
+pub fn running(board: NodeBoard) -> Snapshot {
+    Snapshot {
+        bridge: Some(BridgeInfo {
+            mac: [0x02, 0x00, 0x5E, 0x10, 0x96, 0xC4],
+            fw_version: "0.1.0".to_owned(),
+            reset_cause: ResetCause::PowerOn,
+            last_phase: LoopPhase::Unknown,
+            uptime_ms: 1_000,
+            node_board: board,
+            radio: None,
+            image: None,
+            version: BRIDGE_VERSION,
+            trial: wartui_proto::link::Trial::Settled,
+        }),
+        incompatible: None,
+        link_up: true,
+        link_error: None,
+        link_cause: None,
+        pool: Some(ChannelPool::All),
+        planner: Some(PlanSettings::DEFAULT),
+        scan: Some(ScanMode::Wifi),
+        ble_slot: None,
+        wardrive_esp: Some(false),
+        sd_log: Some(true),
+        sd_speed: Some(SdSpeed::Mhz8),
+        unreachable: ChannelSet::empty(),
+        nodes: Vec::new(),
+        alive: 0,
+        assignable: 0,
+        needs_update: 0,
+        host_behind: 0,
+        tail: Vec::new(),
+        unique_wifi_aps: 0,
+        unique_ble_aps: 0,
+        wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
+        counters: Counters::default(),
+        store: StoreStats::default(),
+        bridge_status: Some(BridgeStatus {
+            rx_count: 0,
+            dropped_tx: 0,
+            dropped_since_attach: 0,
+            uptime_ms: 60_000,
+            fan: None,
+            sd: None,
+            bluetooth: BluetoothStatus { owner: HostOwner::Usb, ..BluetoothStatus::default() },
+            health: Default::default(),
+        }),
+        started_at_ms: EPOCH_MS,
+        now_ms: EPOCH_MS + 2_537_000,
+        position: Fix {
+            lat: Some(37.7749),
+            lon: Some(-122.4194),
+            alt: Some(16.0),
+            accuracy: None,
+            source: PositionSource::Static,
+            at_ms: None,
+        },
+        gps: None,
+        excluded_ssids: Vec::new(),
+        gps_rate_hz: wartui_core::ubx::DEFAULT_RATE_HZ,
+        power_answer: None,
+        sd_answer: None,
+        awaiting_fix: false,
+    }
+}
+
+/// [`running`] with `n` nodes from slot A1 up, one of each kind first, and their totals.
+pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
+    let nodes: Vec<NodeView> = (0..n)
+        .map(|slot| node(slot, KINDS[usize::from(slot)], 300 + u64::from(slot) * 1_234))
+        .collect();
+    let sightings: u64 = nodes.iter().map(|node| node.state.observations).sum();
+    let bluetooth = nodes.iter().any(|node| node.share.is_some_and(|share| share.ble));
+    Snapshot {
+        alive: nodes.iter().filter(|node| node.alive).count(),
+        assignable: nodes.iter().filter(|node| node.assignable).count(),
+        scan: Some(if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi }),
+        ble_slot: bluetooth.then(|| Slot::from_u8(6)).flatten(),
+        counters: Counters {
+            frames: sightings / 3,
+            observations: sightings,
+            wifi_observations: sightings * 4 / 5,
+            ble_observations: sightings / 5,
+            heartbeats: u64::from(n) * 500,
+            ..Counters::default()
+        },
+        store: StoreStats { written: sightings, dropped: 0 },
+        unique_wifi_aps: sightings / 7,
+        unique_ble_aps: sightings / 20,
+        nodes,
+        ..running(board)
+    }
+}
+
+/// The widest of everything: fourteen nodes that need an update or have no heartbeat, sightings
+/// near `u64`'s limit, the link down with a long reason, every fault and note at once, and
+/// totals as large as they go.
+pub fn longest() -> Snapshot {
+    let nodes: Vec<NodeView> = (0..14)
+        .map(|slot| {
+            let kind = if slot % 2 == 0 { Kind::NeedsUpdate } else { Kind::NoHeartbeat };
+            node(slot, kind, u64::MAX - u64::from(slot))
+        })
+        .collect();
+    let mut snapshot = Snapshot {
+        nodes,
+        link_up: false,
+        link_error: Some(LONG_REASON.to_owned()),
+        needs_update: 7,
+        counters: Counters {
+            frames: u64::MAX,
+            observations: u64::MAX,
+            wifi_observations: u64::MAX,
+            ble_observations: u64::MAX,
+            heartbeats: u64::MAX,
+            undecodable: u64::MAX,
+            incompatible: u64::MAX,
+            garbled: u64::MAX,
+            batches_lost: u64::MAX,
+            duplicate_batches: u64::MAX,
+            wifi_refused: u64::MAX,
+            ble_refused: u64::MAX,
+        },
+        store: StoreStats { written: u64::MAX, dropped: u64::MAX },
+        unreachable: ChannelSet::from_run(IndexRun::new(0, 41)),
+        scan: Some(ScanMode::WifiBluetooth),
+        position: Fix::none(),
+        ..running(NodeBoard::Carrier14)
+    };
+    snapshot.now_ms = snapshot.started_at_ms + 359_999_000;
+    snapshot
+}
+
+/// A transport's account of a failure, longer than any screen line.
+pub const LONG_REASON: &str = "nothing on /dev/ttyACM0 answered the link protocol in 3000ms — \
+    is it running node firmware rather than bridge firmware, or held by another program? \
+    `wartui ports` lists what is attached; --log-file records what the transport tried…";
+
+/// Every kind of fault, with long figures.
+pub fn every_fault() -> Vec<Fault> {
+    let v = BRIDGE_VERSION;
+    let newer = Version { major: v.major + 1, ..v };
+    vec![
+        Fault::BridgeIncompatible {
+            bridge: newer,
+            host: v,
+            standing: Standing::Apart { older: End::Host },
+        },
+        Fault::BridgeIncompatible {
+            bridge: Version::new(0, 0, 9),
+            host: v,
+            standing: Standing::Apart { older: End::Bridge },
+        },
+        Fault::BridgeIncompatible { bridge: v, host: v, standing: Standing::OtherBuild },
+        Fault::LinkDown(LinkFault { kind: LinkFaultKind::Other, detail: LONG_REASON.to_owned() }),
+        Fault::StoreDropped { rows: u64::MAX },
+        Fault::Unswept { pool: ChannelPool::All, channels: vec![36, 40, 44, 48, 149, 153, 165] },
+        Fault::GpsUnreadable { reason: "/dev/ttyACM1: device disconnected".to_owned() },
+        Fault::GpsRejects { lines: 1_234, from: RejectsFrom::Bridge },
+        Fault::GpsRejects { lines: 1_234, from: RejectsFrom::PinnedBaud },
+        Fault::GpsRejects {
+            lines: 1_234,
+            from: RejectsFrom::Port { port: "/dev/ttyACM1".to_owned(), baud: 115_200 },
+        },
+        Fault::GpsRejects { lines: 1_234, from: RejectsFrom::Unknown },
+        Fault::Undecodable { frames: 12 },
+        Fault::Garbled { frames: 5 },
+        Fault::Incompatible { frames: 2 },
+        Fault::BridgeDropped { frames: 1_300 },
+        Fault::BridgeRestarted { cause: ResetCause::Watchdog },
+        Fault::FanStopped { duty_pct: 40 },
+        Fault::NodeRestarted { node: "N14".to_owned(), cause: ResetCause::Brownout, times: 3 },
+    ]
+}
+
+/// Every kind of note.
+pub fn every_note() -> Vec<Note> {
+    vec![
+        Note::BufferFull { wifi: 1_234_567, bluetooth: 89 },
+        Note::UsbHoldsBridge,
+        Note::WaitingOnPairing { notice: "pairing: click Connect if a dialog shows".to_owned() },
+        Note::WaitingOnReady { notice: "subscribed; waiting for the bridge to answer".to_owned() },
+        Note::BridgeMinorApart {
+            bridge: Version::new(0, 1, 0),
+            host: Version::new(0, 2, 0),
+            older: End::Bridge,
+        },
+    ]
+}
+
+/// A seven-node fleet's view once per fault, with that fault first and a note behind it.
+pub fn with_each_fault() -> Vec<View> {
+    let base = view(&fleet_of(7, NodeBoard::Carrier14));
+    every_fault()
+        .into_iter()
+        .map(|fault| View {
+            faults: vec![fault, Fault::Garbled { frames: 5 }],
+            notes: vec![Note::UsbHoldsBridge],
+            ..base.clone()
+        })
+        .collect()
+}
+
+/// [`longest`]'s view, with every fault and note.
+pub fn longest_view() -> View {
+    View { faults: every_fault(), notes: every_note(), ..view(&longest()) }
+}
+
+/// A seven-node fleet with a host receiver holding a 3D DGPS fix, `in_view` GPS satellites, the
+/// first eight of them used.
+pub fn with_sky(in_view: u16) -> Snapshot {
+    let mut snapshot = fleet_of(7, NodeBoard::Carrier14);
+    snapshot.position = Fix {
+        lat: Some(48.1173),
+        lon: Some(11.5167),
+        alt: Some(545.4),
+        accuracy: None,
+        source: PositionSource::Gps,
+        at_ms: Some(snapshot.now_ms),
+    };
+    snapshot.gps = Some(GpsView {
+        status: GpsStatus::Fixed { satellites: Some(8) },
+        counters: GpsCounters { sentences: 1_234, fixes: 400, rejected: 0 },
+        last_fix_ms: Some(snapshot.now_ms),
+        settled: None,
+        pinned_baud: false,
+        sky: Sky {
+            quality: Some(2),
+            mode: Some(FixMode::ThreeD),
+            used_count: Some(8),
+            time: NaiveTime::from_hms_opt(15, 40, 12),
+            date: NaiveDate::from_ymd_opt(2026, 10, 10),
+            lat: Some(48.1173),
+            lon: Some(11.5167),
+            alt: Some(545.4),
+            hdop: Some(0.9),
+            speed_kmh: Some(42.3),
+            satellites: (1..=in_view)
+                .map(|prn| Satellite {
+                    system: if prn % 3 == 0 { Constellation::Galileo } else { Constellation::Gps },
+                    prn,
+                    snr: u8::try_from(46_u16.saturating_sub(prn)).ok(),
+                    used: prn <= 8,
+                })
+                .collect(),
+        },
+        heard_ms: Some(snapshot.now_ms - 500),
+        max_age: Duration::from_secs(5),
+        via_bridge: true,
+    });
+    snapshot
+}

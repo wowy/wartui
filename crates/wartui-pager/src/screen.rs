@@ -1,0 +1,632 @@
+//! What each screen shows, as a [`Frame`]: plain data, so tests read the words and check the
+//! geometry, and only `crate::device` calls pagerctl.
+//!
+//! **Nothing leaves the screen.** pagerctl does not clip. At the landscape rotation a filled
+//! rectangle that crosses the top or bottom edge draws nothing at all, and a glyph's span that
+//! leaves the buffer is dropped whole. So every item is placed strictly inside 480×222 here:
+//! [`Canvas`] cuts text that would run past the right edge with `...`, drops a line that would run
+//! past the bottom, and clamps every rectangle and line.
+//!
+//! **Text is measured, never guessed**, through the atlas the device draws with (`Fonts::width`
+//! and `Fonts::line`), so a cut lands where the glyphs end.
+//!
+//! **A tile is filled in its node's severity color**, as the terminal colors a block's border:
+//! green for nothing to do, cyan for a notice, yellow for a warning and red for a fault. Its text
+//! is black, and it still spells the state out, since color alone is not the signal. The status
+//! wraps at spaces, so `no heartbeat` reads whole across two lines rather than cut. A tile sits at
+//! its slot's place on the carrier, bus A above bus B, so a node is where the operator looks for
+//! it. A slot with no node is a dim outline.
+
+use pagerctl::Color;
+use wartui_app::view::{NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View};
+
+use crate::fonts::Fonts;
+use crate::ui::{GRID_COLUMNS, HOME, MENU, Screen, UiState, present};
+use crate::words;
+
+/// The screen's width at the landscape rotation.
+pub const WIDTH: i32 = 480;
+/// The screen's height at the landscape rotation.
+pub const HEIGHT: i32 = 222;
+
+/// The gap kept from every edge.
+const MARGIN: i32 = 4;
+
+/// The colors the screens use.
+pub mod palette {
+    use pagerctl::Color;
+
+    /// Ordinary text.
+    pub const TEXT: Color = Color::WHITE;
+    /// Hints, and what is not known yet.
+    pub const HINT: Color = Color::rgb(0x9A, 0x9A, 0x9A);
+    /// An empty slot's outline, and separators.
+    pub const DIM: Color = Color::rgb(0x50, 0x50, 0x50);
+    /// A tile's text.
+    pub const ON_TILE: Color = Color::BLACK;
+    /// Nothing to do.
+    pub const OK: Color = Color::rgb(0x2E, 0xCC, 0x40);
+    /// Worth knowing, needing nothing.
+    pub const NOTICE: Color = Color::rgb(0x39, 0xCC, 0xCC);
+    /// A warning, and the fault lines, as the terminal colors them.
+    pub const WARNING: Color = Color::rgb(0xFF, 0xDC, 0x00);
+    /// Something to fix.
+    pub const FAULT: Color = Color::rgb(0xFF, 0x41, 0x36);
+}
+
+/// One screen's worth of drawing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Frame {
+    /// What to draw, in order, over a black screen.
+    pub items: Vec<Item>,
+}
+
+/// One thing to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A line of text whose box's top left is (`x`, `y`). `w` and `h` are its measured advance and
+    /// line height.
+    Text {
+        /// Left edge.
+        x: i32,
+        /// Top edge.
+        y: i32,
+        /// Measured width.
+        w: i32,
+        /// Line height.
+        h: i32,
+        /// The text, in the atlas's characters only.
+        text: String,
+        /// Its color.
+        color: Color,
+        /// Its size, one of `Fonts`' constants.
+        size: u8,
+    },
+    /// A filled rectangle.
+    Fill {
+        /// Left edge.
+        x: i32,
+        /// Top edge.
+        y: i32,
+        /// Width.
+        w: i32,
+        /// Height.
+        h: i32,
+        /// Its color.
+        color: Color,
+    },
+    /// A line, both ends included.
+    Line {
+        /// Start, across.
+        x0: i32,
+        /// Start, down.
+        y0: i32,
+        /// End, across.
+        x1: i32,
+        /// End, down.
+        y1: i32,
+        /// Its color.
+        color: Color,
+    },
+}
+
+/// The screen `ui` has up, drawn from `view`. Home needs no view; a capture screen without one
+/// says the capture is starting.
+#[must_use]
+pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
+    let mut canvas = Canvas { fonts, items: Vec::new() };
+    match (&ui.screen, view) {
+        (Screen::Home { cursor }, _) => home(&mut canvas, *cursor, ui.notice.as_deref()),
+        (_, None) => {
+            canvas.text(
+                MARGIN,
+                MARGIN,
+                WIDTH,
+                "starting the capture...",
+                palette::HINT,
+                Fonts::BODY,
+            );
+        }
+        (Screen::Fleet { selected }, Some(view)) => {
+            fleet(&mut canvas, view, present(*selected, view))
+        }
+        (Screen::Node { index }, Some(view)) => node(&mut canvas, view, *index),
+        (Screen::Menu { cursor }, Some(_)) => {
+            menu(&mut canvas, "Capture", &MENU, *cursor, "B back to the fleet")
+        }
+        (Screen::Gps, Some(view)) => gps(&mut canvas, view),
+        (Screen::Faults { scroll }, Some(view)) => faults(&mut canvas, view, *scroll),
+    }
+    Frame { items: canvas.items }
+}
+
+/// Items placed only inside the screen.
+struct Canvas<'a> {
+    fonts: &'a Fonts,
+    items: Vec<Item>,
+}
+
+impl Canvas<'_> {
+    /// `text` at (`x`, `y`), cut with `...` to `max_w` and to the screen's right edge, or nothing
+    /// when its line would leave the screen. Returns the width drawn.
+    fn text(&mut self, x: i32, y: i32, max_w: i32, text: &str, color: Color, size: u8) -> i32 {
+        let h = self.fonts.line(size);
+        if x < 0 || y < 0 || y + h > HEIGHT {
+            return 0;
+        }
+        let text = fit(self.fonts, &words::ascii(text), max_w.min(WIDTH - x), size);
+        if text.is_empty() {
+            return 0;
+        }
+        let w = self.fonts.width(&text, size);
+        self.items.push(Item::Text { x, y, w, h, text, color, size });
+        w
+    }
+
+    /// A rectangle, clamped to the screen.
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(WIDTH), (y + h).min(HEIGHT));
+        if x1 > x0 && y1 > y0 {
+            self.items.push(Item::Fill { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color });
+        }
+    }
+
+    /// A `thick` outline inside the rectangle.
+    fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, thick: i32, color: Color) {
+        self.fill(x, y, w, thick, color);
+        self.fill(x, y + h - thick, w, thick, color);
+        self.fill(x, y + thick, thick, h - 2 * thick, color);
+        self.fill(x + w - thick, y + thick, thick, h - 2 * thick, color);
+    }
+
+    /// A horizontal rule across the screen at `y`.
+    fn rule(&mut self, y: i32) {
+        let y = y.clamp(0, HEIGHT - 1);
+        self.items.push(Item::Line { x0: 0, y0: y, x1: WIDTH - 1, y1: y, color: palette::DIM });
+    }
+
+    /// `segments` left to right on one line at `y`, two spaces apart, the last cut to the edge and
+    /// any after it left out.
+    fn row(&mut self, y: i32, segments: &[(String, Color)], size: u8) {
+        let gap = self.fonts.width("  ", size);
+        let mut x = MARGIN;
+        for (text, color) in segments {
+            if x >= WIDTH - MARGIN {
+                break;
+            }
+            let drawn = self.text(x, y, WIDTH - MARGIN - x, text, *color, size);
+            if drawn == 0 {
+                break;
+            }
+            x += drawn + gap;
+        }
+    }
+
+    /// A hint along the bottom edge.
+    fn hint(&mut self, text: &str) {
+        let y = HEIGHT - self.fonts.line(Fonts::SMALL) - 1;
+        self.text(MARGIN, y, WIDTH - 2 * MARGIN, text, palette::HINT, Fonts::SMALL);
+    }
+
+    /// A screen's title, and the y below it.
+    fn title(&mut self, text: &str) -> i32 {
+        self.text(MARGIN + 4, MARGIN, WIDTH, text, palette::TEXT, Fonts::TITLE);
+        MARGIN + self.fonts.line(Fonts::TITLE) + 4
+    }
+}
+
+/// `text` cut with `...` to `max_w` at `size`, or as much of `...` as fits.
+#[must_use]
+pub fn fit(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> String {
+    if fonts.width(text, size) <= max_w {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = text.chars().collect();
+    while kept.pop().is_some() {
+        let cut: String = kept.iter().collect::<String>().trim_end().to_owned() + "...";
+        if fonts.width(&cut, size) <= max_w {
+            return cut;
+        }
+    }
+    let mut dots = String::from("...");
+    while !dots.is_empty() && fonts.width(&dots, size) > max_w {
+        dots.pop();
+    }
+    dots
+}
+
+/// `text` broken at spaces into lines of at most `max_w` at `size`. A word wider than a line is
+/// cut with `...`.
+#[must_use]
+pub fn wrap(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let joined = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if fonts.width(&joined, size) <= max_w {
+            line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        line = fit(fonts, word, max_w, size);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// A severity's color.
+#[must_use]
+pub const fn severity_color(severity: Severity) -> Color {
+    match severity {
+        Severity::Ok => palette::OK,
+        Severity::Notice => palette::NOTICE,
+        Severity::Warning => palette::WARNING,
+        Severity::Fault => palette::FAULT,
+    }
+}
+
+/// `items` as a menu under `title`, `>` at `cursor`.
+fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hint: &str) {
+    let mut y = canvas.title(title) + 4;
+    let line = canvas.fonts.line(Fonts::BODY) + 6;
+    let indent = canvas.fonts.width("> ", Fonts::BODY);
+    for (i, item) in items.iter().enumerate() {
+        let x = MARGIN + 8;
+        if i == cursor {
+            canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
+            canvas.text(x + indent, y, WIDTH, item, palette::TEXT, Fonts::BODY);
+        } else {
+            canvas.text(x + indent, y, WIDTH, item, palette::HINT, Fonts::BODY);
+        }
+        y += line;
+    }
+    canvas.hint(hint);
+}
+
+/// Home: the menu, and why the last capture did not start.
+fn home(canvas: &mut Canvas<'_>, cursor: usize, notice: Option<&str>) {
+    menu(canvas, "wartui", &HOME, cursor, "up/down move  A pick");
+    let Some(notice) = notice else { return };
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let lines = wrap(canvas.fonts, &words::ascii(notice), WIDTH - 2 * MARGIN, Fonts::SMALL);
+    // Above the hint, at most three lines.
+    let shown = lines.len().min(3);
+    let mut y = HEIGHT - small - 1 - 4 - small * i32::try_from(shown).unwrap_or(3);
+    for line in lines.iter().take(shown) {
+        canvas.text(MARGIN, y, WIDTH, line, palette::FAULT, Fonts::SMALL);
+        y += small;
+    }
+}
+
+/// The header's first line: the link, the run time, the receiver and a missing position.
+fn link_line(view: &View) -> Vec<(String, Color)> {
+    let link_color = if view.link.up { palette::OK } else { palette::FAULT };
+    let mut segments = vec![
+        (words::link(view), link_color),
+        (words::elapsed(view.now_ms - view.started_at_ms), palette::TEXT),
+    ];
+    if let Some(receiver) = &view.receiver {
+        let color = match receiver.summary {
+            ReceiverSummary::Positioning { .. } => palette::OK,
+            _ => palette::WARNING,
+        };
+        segments.push((words::receiver_summary(&receiver.summary), color));
+    }
+    if !view.position.located {
+        segments.push(("pos none".to_owned(), palette::FAULT));
+    }
+    segments
+}
+
+/// The header's second line: the totals, the scan and the planner.
+fn count_line(view: &View) -> Vec<(String, Color)> {
+    let scan_color = match &view.fleet.scan {
+        ScanShown::Unknown => palette::HINT,
+        ScanShown::Stopped | ScanShown::WifiBluetooth { node: None } => palette::WARNING,
+        ScanShown::Wifi | ScanShown::WifiBluetooth { node: Some(_) } => palette::TEXT,
+    };
+    let planning_color = match view.fleet.planning {
+        Planning::Shares { .. } => palette::OK,
+        Planning::WaitingForNodes => palette::WARNING,
+        _ => palette::FAULT,
+    };
+    vec![
+        (format!("wifi {}", words::thousands(view.totals.wifi_sightings)), palette::TEXT),
+        (format!("ble {}", words::thousands(view.totals.bluetooth_sightings)), palette::TEXT),
+        (words::scan(&view.fleet.scan), scan_color),
+        (words::planning(view.fleet.planning), planning_color),
+    ]
+}
+
+/// The tiles' pitch across, a tile and the one-pixel gap after it.
+const TILE_PITCH: i32 = 68;
+/// The tiles' rows' pitch down.
+const ROW_PITCH: i32 = 81;
+/// The space between a tile's edge and its text.
+const TILE_PAD: i32 = 2;
+/// How thick the selected tile's outline is.
+const SELECTED_OUTLINE: i32 = 2;
+
+/// The fleet: two header lines, a tile per slot, and the most urgent fault or else the first note.
+fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>) {
+    let small = canvas.fonts.line(Fonts::SMALL);
+    canvas.row(1, &link_line(view), Fonts::SMALL);
+    canvas.row(1 + small, &count_line(view), Fonts::SMALL);
+    let top = 2 + 2 * small;
+    canvas.rule(top);
+
+    let left = (WIDTH - TILE_PITCH * i32::from(GRID_COLUMNS)) / 2;
+    let grid_top = top + 2;
+    for slot in 0..2 * GRID_COLUMNS {
+        let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
+        let (x, y) = (left + col * TILE_PITCH, grid_top + row * ROW_PITCH);
+        let (w, h) = (TILE_PITCH - 1, ROW_PITCH - 1);
+        match view.nodes.iter().find(|node| node.slot.index == slot) {
+            Some(node) => tile(canvas, node, (x, y, w, h), selected == Some(slot)),
+            None => canvas.outline(x, y, w, h, 1, palette::DIM),
+        }
+    }
+    if view.nodes.is_empty() {
+        let text = words::planning(view.fleet.planning);
+        let x = (WIDTH - canvas.fonts.width(&text, Fonts::BODY)) / 2;
+        let y = grid_top + ROW_PITCH - canvas.fonts.line(Fonts::BODY) / 2;
+        canvas.text(x.max(MARGIN), y, WIDTH - 2 * MARGIN, &text, palette::HINT, Fonts::BODY);
+    }
+
+    let footer = HEIGHT - small - 1;
+    canvas.rule(footer - 2);
+    footer_line(canvas, view, footer);
+}
+
+/// One node's tile in the box `(x, y, w, h)`: its label, its status wrapped and its sightings.
+fn tile(
+    canvas: &mut Canvas<'_>,
+    node: &NodeRow,
+    (x, y, w, h): (i32, i32, i32, i32),
+    selected: bool,
+) {
+    canvas.fill(x, y, w, h, severity_color(node.severity));
+    if selected {
+        canvas.outline(x, y, w, h, SELECTED_OUTLINE, palette::TEXT);
+    }
+    let inner = w - 2 * TILE_PAD;
+    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
+    canvas.text(x + TILE_PAD + 1, y + TILE_PAD, inner, node.name(), palette::ON_TILE, Fonts::BODY);
+    let mut lines = wrap(canvas.fonts, &words::status(node.status), inner, Fonts::SMALL);
+    if lines.len() > 2 {
+        let rest = lines.split_off(1).join(" ");
+        lines.push(fit(canvas.fonts, &rest, inner, Fonts::SMALL));
+    }
+    let mut line_y = y + TILE_PAD + body;
+    for line in &lines {
+        canvas.text(x + TILE_PAD, line_y, inner, line, palette::ON_TILE, Fonts::SMALL);
+        line_y += small;
+    }
+    let sightings = words::compact(node.sightings);
+    canvas.text(
+        x + TILE_PAD,
+        y + h - small - TILE_PAD,
+        inner,
+        &sightings,
+        palette::ON_TILE,
+        Fonts::SMALL,
+    );
+}
+
+/// The footer: the most urgent fault, or else the first note, and how many more the faults
+/// screen lists.
+fn footer_line(canvas: &mut Canvas<'_>, view: &View, y: i32) {
+    let (text, color) = match (view.faults.first(), view.notes.first()) {
+        (Some(fault), _) => (words::fault(fault), palette::WARNING),
+        (None, Some(note)) => (words::note(note), palette::TEXT),
+        (None, None) => return,
+    };
+    let more = view.faults.len() + view.notes.len() - 1;
+    let mut right = WIDTH - MARGIN;
+    if more > 0 {
+        let count = format!("+{more}");
+        let w = canvas.fonts.width(&count, Fonts::SMALL);
+        right -= w;
+        canvas.text(right, y, w, &count, palette::HINT, Fonts::SMALL);
+        right -= canvas.fonts.width(" ", Fonts::SMALL);
+    }
+    canvas.text(MARGIN, y, right - MARGIN, &text, color, Fonts::SMALL);
+}
+
+/// One node: its label, chip and address, then a row each for its state.
+fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
+    let Some(node) = view.nodes.iter().find(|node| node.slot.index == index) else {
+        canvas.title("no node in this slot");
+        canvas.hint("B back to the fleet");
+        return;
+    };
+    canvas.text(MARGIN + 4, MARGIN, WIDTH, node.name(), palette::TEXT, Fonts::TITLE);
+    let name_w = canvas.fonts.width(node.name(), Fonts::TITLE);
+    let tail = node.mac_tail.as_deref().unwrap_or(words::NONE);
+    let chip = format!("{} {tail}", words::chip(node.board));
+    let body = canvas.fonts.line(Fonts::BODY);
+    let title = canvas.fonts.line(Fonts::TITLE);
+    let x = MARGIN + 4 + name_w + canvas.fonts.width("  ", Fonts::BODY);
+    canvas.text(x, MARGIN + title - body, WIDTH, &chip, palette::HINT, Fonts::BODY);
+
+    let share_color =
+        match &node.share {
+            ShareShown::Idle | ShareShown::Unassigned => palette::HINT,
+            ShareShown::Channels { pending: true, .. }
+            | ShareShown::Bluetooth { pending: true } => palette::WARNING,
+            ShareShown::Channels { pending: false, .. }
+            | ShareShown::Bluetooth { pending: false } => palette::TEXT,
+        };
+    let mut health = words::die_temp(node.die_temp_c);
+    if node.hot {
+        health.push_str(" hot");
+    }
+    if node.supply_dropped {
+        health.push_str("  supply dropped");
+    }
+    let warn = |on: bool| if on { palette::WARNING } else { palette::TEXT };
+    let firmware_color = warn(node.firmware.as_ref().is_some_and(|f| f.update_to.is_some()));
+    let rows = [
+        (words::status(node.status), severity_color(node.severity)),
+        (words::share(&node.share), share_color),
+        (format!("sightings {}", words::thousands(node.sightings)), palette::TEXT),
+        (format!("die {health}"), warn(node.hot || node.supply_dropped)),
+        (
+            format!("batches lost {}", words::thousands(node.batches_lost)),
+            warn(node.batches_lost > 0),
+        ),
+        (format!("firmware {}", words::firmware(node.firmware.as_ref())), firmware_color),
+    ];
+    let mut y = MARGIN + title + 6;
+    for (text, color) in &rows {
+        canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
+        y += body;
+    }
+    canvas.hint("up/down node  B back to the fleet");
+}
+
+/// The receiver: its summary, its fix and position on the left, its sky on the right.
+fn gps(canvas: &mut Canvas<'_>, view: &View) {
+    let top = canvas.title("GPS");
+    let receiver = view.receiver.as_ref();
+    let summary =
+        receiver.map_or_else(|| "gps off".to_owned(), |r| words::receiver_summary(&r.summary));
+    let summary_x = MARGIN
+        + 4
+        + canvas.fonts.width("GPS", Fonts::TITLE)
+        + canvas.fonts.width("  ", Fonts::BODY);
+    let body = canvas.fonts.line(Fonts::BODY);
+    let title_h = canvas.fonts.line(Fonts::TITLE);
+    canvas.text(
+        summary_x,
+        MARGIN + title_h - body,
+        WIDTH - MARGIN - summary_x,
+        &summary,
+        palette::TEXT,
+        Fonts::BODY,
+    );
+
+    let sky = receiver.and_then(|r| r.sky.as_ref());
+    let value = |v: Option<String>| v.unwrap_or_else(|| words::NONE.to_owned());
+    let rows = [
+        words::receiver_status(receiver),
+        sky.map_or_else(
+            || format!("sats {}", words::NONE),
+            |s| {
+                let used = value(s.used.map(|n| n.to_string()));
+                format!("{used} used, {} in view", s.satellites.len())
+            },
+        ),
+        format!("lat {}", value(sky.and_then(|s| s.lat).map(|lat| format!("{lat:.6}")))),
+        format!("lon {}", value(sky.and_then(|s| s.lon).map(|lon| format!("{lon:.6}")))),
+        format!("alt {}", value(sky.and_then(|s| s.alt_m).map(|alt| format!("{alt:.1} m")))),
+        format!("hdop {}", value(sky.and_then(|s| s.hdop).map(|hdop| format!("{hdop:.1}")))),
+    ];
+    let column = WIDTH / 2;
+    let mut y = top + 2;
+    for row in &rows {
+        canvas.text(MARGIN + 4, y, column - MARGIN - 8, row, palette::TEXT, Fonts::BODY);
+        y += body;
+    }
+
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let bottom = HEIGHT - small - 3;
+    let satellites = sky.map_or(&[][..], |s| &s.satellites);
+    let x = column + 4;
+    let max_w = WIDTH - MARGIN - x;
+    let mut y = top + 2;
+    if satellites.is_empty() {
+        canvas.text(x, y, max_w, "none in view", palette::HINT, Fonts::SMALL);
+    } else {
+        canvas.text(x, y, max_w, "sys  PRN  SNR  used", palette::HINT, Fonts::SMALL);
+        y += small;
+        let room = usize::try_from((bottom - y) / small).unwrap_or(0);
+        let shown = if satellites.len() > room { room.saturating_sub(1) } else { satellites.len() };
+        for s in &satellites[..shown] {
+            let snr = s.snr.map_or_else(|| words::NONE.to_owned(), |snr| snr.to_string());
+            let text = format!(
+                "{:<4} {:>4} {:>4}  {}",
+                words::system(s.system),
+                s.prn,
+                snr,
+                if s.used { "yes" } else { "no" }
+            );
+            let color = if s.used { palette::OK } else { palette::TEXT };
+            canvas.text(x, y, max_w, &text, color, Fonts::SMALL);
+            y += small;
+        }
+        if shown < satellites.len() {
+            let more = format!("+{} more", satellites.len() - shown);
+            canvas.text(x, y, max_w, &more, palette::HINT, Fonts::SMALL);
+        }
+    }
+    canvas.hint("B back to the menu");
+}
+
+/// Every fault, most urgent first, then every note, each wrapped, from `scroll` on.
+fn faults(canvas: &mut Canvas<'_>, view: &View, scroll: usize) {
+    let top = canvas.title("Faults and notes");
+    let entries: Vec<(String, Color)> = view
+        .faults
+        .iter()
+        .map(|fault| (words::fault(fault), palette::WARNING))
+        .chain(view.notes.iter().map(|note| (words::note(note), palette::TEXT)))
+        .collect();
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let bottom = HEIGHT - small - 3;
+    if entries.is_empty() {
+        canvas.text(MARGIN + 4, top, WIDTH, "no faults or notes", palette::HINT, Fonts::SMALL);
+    } else {
+        let scroll = scroll.min(entries.len() - 1);
+        let place = format!("{} of {}", scroll + 1, entries.len());
+        let w = canvas.fonts.width(&place, Fonts::SMALL);
+        canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
+        let mut y = top;
+        'entries: for (text, color) in &entries[scroll..] {
+            for line in wrap(canvas.fonts, text, WIDTH - 2 * MARGIN - 4, Fonts::SMALL) {
+                if y + small > bottom {
+                    break 'entries;
+                }
+                canvas.text(MARGIN + 4, y, WIDTH, &line, *color, Fonts::SMALL);
+                y += small;
+            }
+            y += 3;
+        }
+    }
+    canvas.hint("up/down scroll  B back to the menu");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_cuts_with_dots_when_text_is_wider_than_room() {
+        let fonts = Fonts::load().unwrap();
+        let cut = fit(
+            &fonts,
+            "a long line of text",
+            fonts.width("a long li...", Fonts::SMALL),
+            Fonts::SMALL,
+        );
+        assert_eq!(cut, "a long li...");
+    }
+
+    #[test]
+    fn fit_keeps_text_when_it_fits() {
+        let fonts = Fonts::load().unwrap();
+        assert_eq!(fit(&fonts, "N14", 480, Fonts::BODY), "N14");
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_when_line_is_full() {
+        let fonts = Fonts::load().unwrap();
+        let room = fonts.width("heartbeat", Fonts::SMALL);
+        assert_eq!(wrap(&fonts, "no heartbeat", room, Fonts::SMALL), ["no", "heartbeat"]);
+    }
+}

@@ -12,6 +12,8 @@ changelog:
       labels: [terminal-app]
     - title: Mobile Apps (shared)
       labels: [mobile-apps]
+    - title: Pager app
+      labels: [pager-app]
     - title: Node firmware
       labels: [node-firmware]
     - title: Bridge firmware

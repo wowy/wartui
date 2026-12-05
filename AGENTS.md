@@ -70,6 +70,12 @@ cargo run -p wartui -- ports | status | sniff        # with a bridge plugged in
 cargo run -p wartui -- --log-file wartui.log run     # the only way to see transport logs
 ```
 
+See the Pager's screens without a Pager, a PNG each, drawn from the test fixtures:
+
+```sh
+cargo run -p wartui-pager --example render -- OUT_DIR
+```
+
 See what the view draws without a terminal: `tools/render.py --cols 120 --rows 30` runs the
 binary on a pty and prints the screen as text, `--keys jc` presses keys first, and `--bridge`
 points it at the boards attached rather than the simulator. `README.md` § "Suggested tools" says
@@ -167,7 +173,7 @@ constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash
 
 ## Architecture
 
-Eight host crates, strictly layered, the binding's generator beside them, and firmware that shares
+Nine host crates, strictly layered, the binding's generator beside them, and firmware that shares
 the bottom one and a crate of its own.
 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
@@ -243,8 +249,9 @@ the bottom one and a crate of its own.
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
   counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (the Linux pairing
   `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader), `config` (the
-  `wartui.toml` file, the desktop's `SettingsStore`) and `Terminate` (the stop signals a front end
-  exits cleanly on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
+  `wartui.toml` file, the desktop's `SettingsStore`), `log` (the `--log-file` a front end writes,
+  and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
+  on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`, `wartui-app` and
   `wartui-ffi` compile for a phone. CI checks on every PR that none of the four depends on those
   crates (`.github/workflows/wartui.yml`), and builds all four for `aarch64-linux-android` and
@@ -281,6 +288,14 @@ the bottom one and a crate of its own.
   that crosses the app's socket (`src/app_socket/radio.rs`), so the bench runs the code a phone
   app loads. CI checks on every PR that a desktop's `wartui` depends on neither `wartui-ffi` nor
   UniFFI (`.github/workflows/wartui.yml`).
+- **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
+  `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
+  `pagerctl` and is steered with its buttons, against the simulator (`--sim N`). `screen` lays out
+  each screen as plain data and `ui` moves between them, both pure; `device` gives the `Pager` to a
+  paint thread and reads its buttons on another; `words` is its own wording, in the TUI's terms and
+  the atlas's characters. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It
+  names no `libc`, `ratatui`, `crossterm` or `clap`, which CI checks for 32-bit MIPS
+  (`.github/workflows/wartui.yml`).
 - **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
   binary, packaged as `libwartui.so` because Android runs a program only from an app's native
   library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its
@@ -558,7 +573,8 @@ is here rather than only in a `//!`.
 - **No API key reaches a log, at any level.** An operator attaches a log to a bug report. Any `?`
   field on a type that holds the keys, or a toml error's own `Display`, which quotes the offending
   line, breaks this from a distance. → `crates/wartui-app/src/settings/mod.rs`, `ApiKeys`'
-  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui/src/main.rs`, `UREQ_PROTO`
+  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-desktop/src/log.rs`,
+  `UREQ_PROTO`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on two functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`) and the adoption of a USB descriptor by
