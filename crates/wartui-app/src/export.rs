@@ -3,18 +3,17 @@
 //! **The capture is opened read-only**, so an export runs against a finished capture or one still
 //! being written.
 //!
-//! **A name the front end chose is never written over** ([`OutName::Chosen`]): the operator did
-//! not pick it, and the file it would replace may be the one already uploaded. A file there is
-//! refused before the capture is read, so a long drive is not exported for nothing. The CSV is
-//! written to a part file beside it, `{name}.{pid}-{n}.part`, and only a finished export
-//! takes the name, so neither a failure nor a process killed part way through leaves a partial CSV
-//! that refuses the retry. The part file sits in the same directory, so taking the name is a link
-//! or a rename within one filesystem. It carries the process id and a count of the process's
-//! exports, so no two exports of one capture share it, in one process or two. A killed export
-//! leaves only its part file, in view for the operator to see and remove; no list or export reads
-//! it. A name the operator gave
-//! ([`OutName::Named`]) is written in place and replaced, and a partial file is left there for them
-//! to look at.
+//! **A name the front end chose is never written over** ([`OutName::Chosen`]): the operator did not
+//! pick it, and the file it would replace may be the one already uploaded. A file there is refused
+//! before the capture is read, so a long drive is not exported for nothing. The CSV is written to a
+//! part file beside it, `{name}.{pid}-{n}.part`, and only a finished export takes the name, so
+//! neither a failure nor a process killed part way through leaves a partial CSV that refuses the
+//! retry. The part file sits in the same directory, so taking the name is a link or a rename within
+//! one filesystem. It carries the process id and a count of the process's exports, so no two
+//! exports of one capture share it, in one process or two. A killed export leaves only its part
+//! file, in view for the operator to see and remove; no list or export reads it. A name the
+//! operator gave ([`OutName::Named`]) is written in place and replaced, and a partial file is left
+//! there for them to look at.
 //!
 //! [`NodeNames`] are data: each slot's label, and the board it held last.
 
