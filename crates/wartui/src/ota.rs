@@ -142,13 +142,8 @@ pub async fn run(args: Args) -> Result<()> {
         bail!("standard input is not a terminal, so nothing can answer; pass --yes to update");
     }
     let (mut link, over, bridge) = open(&args)?;
-    let mut terminate = crate::Terminate::new();
-    let stop = async {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            () = terminate.recv() => {}
-        }
-    };
+    let mut terminate = wartui_desktop::Terminate::new();
+    let stop = terminate.recv();
     tokio::pin!(stop);
     let ready = crate::status::wait_for_ready(&mut link, over, super::connect_wait(over));
     let Some(info) = unless_stopped(&mut stop, ready).await?? else {

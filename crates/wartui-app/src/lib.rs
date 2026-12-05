@@ -2,8 +2,9 @@
 //!
 //! It holds what a front end does beyond drawing: the operator's settings, their rules, where
 //! they are stored and the one path that writes them ([`settings`]), and the capture it runs,
-//! assembled, followed and stopped the same way whatever starts it ([`session`]), what it asks
-//! a bridge outside a capture: its status, a setting, the pairing window, a power-cycle ([`ops`]),
+//! assembled, followed and stopped the same way whatever starts it ([`session`]), what a capture
+//! is named and the captures in a directory, newest first ([`capture`]), what it asks a bridge
+//! outside a capture: its status, a setting, the pairing window, a power-cycle ([`ops`]),
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
 //! to WDGWars and WiGLE once the operator has said yes ([`upload`]), a capture written out as a
@@ -14,6 +15,7 @@
 //! It compiles for a phone, so it names no desktop I/O library and no terminal. The desktop's
 //! `wartui.toml` file is a [`settings::SettingsStore`] in `wartui-desktop`.
 
+pub mod capture;
 pub mod export;
 pub mod ops;
 pub mod position;

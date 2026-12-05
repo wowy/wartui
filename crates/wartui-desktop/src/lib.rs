@@ -1,7 +1,8 @@
 //! What only a desktop does, under the portable crates: the host's serial ports ([`serial`]), the
 //! puck reader and its receiver search ([`gps`], [`discover`]), the Bluetooth radio ([`radio`]),
-//! BlueZ pairing on Linux (`bluez`), the host's own health ([`health`]) and the `wartui.toml` file
-//! the settings are kept in ([`config`]).
+//! BlueZ pairing on Linux (`bluez`), the host's own health ([`health`]), the `wartui.toml` file
+//! the settings are kept in ([`config`]) and the stop signals a front end exits cleanly on
+//! ([`Terminate`]).
 //!
 //! `wartui-bridge`, `wartui-core` and `wartui-app` compile for a phone, so they name no desktop I/O
 //! library. They reach the OS through traits (`wartui_bridge::pipe::Ports`,
@@ -26,6 +27,8 @@ pub mod radio;
 mod radio_absent;
 mod radio_os;
 pub mod serial;
+pub mod terminate;
 
 pub use radio::{BleRadio, ble_radio, is_remembered, radio_traits, refused_for_bonding};
 pub use serial::{SerialPorts, serial_ports};
+pub use terminate::Terminate;
