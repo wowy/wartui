@@ -319,6 +319,22 @@ impl FakeRadio {
         }
     }
 
+    /// Change how a connect to `peer` goes from now on.
+    pub(super) fn set_connects(&self, peer: &str, connects: Connects) {
+        let mut shared = self.lock();
+        if let Some(bridge) = shared.bridges.iter_mut().find(|bridge| bridge.peer == peer) {
+            bridge.connects = connects;
+        }
+    }
+
+    /// Change when `peer` is heard advertising in a scan from now on; `None` never.
+    pub(super) fn set_advertises(&self, peer: &str, advertises: Option<Duration>) {
+        let mut shared = self.lock();
+        if let Some(bridge) = shared.bridges.iter_mut().find(|bridge| bridge.peer == peer) {
+            bridge.advertises = advertises;
+        }
+    }
+
     /// End the running scan's sightings, as an adapter that stops reporting.
     pub(super) fn end_sightings(&self) {
         self.lock().sightings = None;

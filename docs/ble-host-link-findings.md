@@ -652,6 +652,53 @@ Mac held the bridge's one bond, so the `forget` stranded no other host.
 - **Not run:** a Mac connecting to a bridge a phone holds. The C6 was read, and with `wardrive
   esp` on it advertises its status beacon through a connection, with the bridge's id.
 
+### A bond dropped under a run
+
+Measured 2026-12-05 on the same Mac and bridge, with the host at `284c33c0`. Once a settled
+connect times out on macOS, that host scans for the settled bridge on every later try (#338). A
+`run --link bluetooth` settled on D0:1C, then `bluetooth forget --link usb` cleared the bridge's
+bonds 10.5 s in. The Mac held the bridge's one bond. `sniff --verbose --link usb` read the C6 for
+70 s after the forget.
+
+| Check | Result |
+| --- | --- |
+| The run's link at the `forget` | Dropped 8 s after subscribing: `the bridge disconnected` |
+| The settled reconnect, no scan | Timed out at 10.0 s: `could not connect to D0:1C in 10s; check the bridge is powered and in range` |
+| The next try's scan | Heard D0:1C advertising, and the connect began 1.6 s into the scan |
+| That try and each one after it | 7 timeouts at 10.0 s, each `could not connect to D0:1C in 10s, though it advertises. Come closer, or forget it in System Settings → Bluetooth …`. The footer held it on 2 lines at 120 columns |
+| The C6 meanwhile | 109 links, each `connected, not bonded, pairing window open`, then `disconnected: reason 0x16` |
+| The bridge forgotten in System Settings, then `status --link bluetooth` with Connect clicked | Served `encrypted and bonded`, `1 bond stored` |
+
+- **A settled reconnect times out as a command's first connect does.** CoreBluetooth reported no
+  link, and the C6 saw one about every half second, as in
+  [A bond only the Mac holds](#a-bond-only-the-mac-holds).
+- **The scan on macOS cost the run nothing.** The scanned peer's connect ran as an unsettled
+  try's does, and timed out for the bond alone.
+- **Not run:** Linux in the same state.
+
+#### Pairing again under the run
+
+Measured the same evening with the host at `b04ad8c7`. That host also waits on the OS's pairing
+while a settled run rescans, and ends the rescan only on a `Ready`. A second run went through the
+same `forget`. The bridge was then forgotten in System Settings while the run went on, and Connect
+was clicked about 15 s after the dialog appeared. A `reset --link usb` 20 s after the run
+re-subscribed checked the reconnect after it.
+
+| Step | Result |
+| --- | --- |
+| The `forget` | The same texts as above: power and range once, then the stale bond's text from the first rescanned try |
+| The bridge forgotten in System Settings | The connect under way failed 3.4 s in, `Device disconnected`, and the run retried |
+| The next rescanned connect | It completed. The footer gave `pairing: click Connect if macOS shows a dialog for D0:1C` 4.5 s after connecting |
+| Connect clicked | Subscribed 18.5 s after connecting, past the 10 s a settled run gives, and the bridge announced itself 0.1 s later |
+| The bridge reset over USB | The link dropped. The run connected again 1.0 s later, the retry delay with no scan, and subscribed 0.9 s after that |
+
+- **The run pairs again without a restart.** The pairing wait reaches a run that rescans, so a
+  click slower than 10 s still lands.
+- **A `Ready` brings back the settled reconnect.** The reconnect after the reset took
+  CoreBluetooth's peripheral by its identifier, with no scan.
+- **Not read:** the `Ready` after the reset. The run was quit 10 s after it subscribed, while the
+  bridge was still starting.
+
 ## What this settles
 
 - The production link passes every check the PC can run, on D0:1C with its ten nodes.
@@ -678,7 +725,9 @@ Mac held the bridge's one bond, so the `forget` stranded no other host.
   from a takeover, a reset and its own Bluetooth going off, and runs both updates, with the
   reconnect fix.
 - A Mac holding a bond the bridge dropped is told so, and pairs again once it forgets the bridge.
-  The C6 sees each of its links, for about half a second.
+  The C6 sees each of its links, for about half a second. A run whose bond the bridge drops is
+  told so from its second timeout on, and pairs again under the run once the operator forgets the
+  bridge and clicks Connect.
 
 ## What this does not settle
 
