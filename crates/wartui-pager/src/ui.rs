@@ -30,7 +30,8 @@
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
 //! | Upload, sending | nothing | back; the upload carries on |
 //! | Upload, ended | back, the captures reread | back, the captures reread |
-//! | Exported | the captures, on the next row | the captures, on the next row |
+//! | Exporting | nothing | nothing |
+//! | Exported | the captures, on the same row | the captures, on the same row |
 //!
 //! "Back" is where the upload was asked from: the captures list, or the capture menu's
 //! upload item. A press that asks the loop for work ([`Effect::Upload`], [`Effect::Export`],
@@ -53,6 +54,7 @@ use pagerctl::Buttons;
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::view::{PowerCycle, View};
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
+use wartui_core::store::UploadSite;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
@@ -143,10 +145,12 @@ pub enum Screen {
         /// Where B or A returns to.
         back: Back,
     },
-    /// What an export wrote, or why it did not.
+    /// An export running, then what it wrote or why it did not.
     Exported {
         /// What it shows.
         page: Page,
+        /// The first line shown, an index into the page's lines.
+        scroll: usize,
         /// The captures, kept to return to.
         list: Vec<CaptureRow>,
         /// The capture exported, an index into `list`.
@@ -367,6 +371,13 @@ impl UiState {
         Self { screen, selected, notice: None, power_shown: None }
     }
 
+    /// An upload ended with these `failed` sites, at `now_ms`: when its page is not up, say how.
+    pub fn upload_ended(&mut self, failed: &[UploadSite], now_ms: Option<i64>) {
+        if !matches!(self.screen, Screen::Upload { .. }) {
+            self.say(words::upload_ended(failed), now_ms);
+        }
+    }
+
     /// Say `text`, at `now_ms` by the view's clock, or with no view.
     pub fn say(&mut self, text: String, now_ms: Option<i64>) {
         self.notice = Some(Notice { text, at_ms: now_ms });
@@ -415,10 +426,13 @@ impl UiState {
         }
     }
 
-    /// The export of the capture whose actions are up has ended: show `page`.
+    /// The export of the capture on the Exported screen has ended: show `page`, from its top.
+    /// Nothing when that screen is not up.
     pub fn exported(&mut self, page: Page) {
-        let Screen::CaptureActions { list, at, .. } = &mut self.screen else { return };
-        self.screen = Screen::Exported { page, list: std::mem::take(list), at: *at };
+        if let Screen::Exported { page: shown, scroll, .. } = &mut self.screen {
+            *shown = page;
+            *scroll = 0;
+        }
     }
 
     /// Show the bridge's answer to a power-cycle in `snapshot`, once.
@@ -480,6 +494,8 @@ impl UiState {
                     self.screen = upload_screen(back);
                     return Effect::Upload(Target::Capture(path));
                 }
+                let (list, at) = (std::mem::take(list), *at);
+                self.screen = exporting_screen(list, at);
                 return Effect::Export(path);
             }
             (Screen::CaptureActions { list, at, .. }, Buttons::B) => {
@@ -500,18 +516,16 @@ impl UiState {
                 return self.on_upload(stage, a, now);
             }
             (Screen::Upload { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
-                let last = page.lines.len().saturating_sub(1);
-                let moved = if button == Buttons::UP {
-                    (*scroll).min(last).saturating_sub(1)
-                } else {
-                    (*scroll + 1).min(last)
-                };
-                let changed = moved != *scroll;
-                *scroll = moved;
-                return redraw_if(changed);
+                return scroll_page(page, scroll, button == Buttons::UP);
             }
-            (Screen::Exported { at, .. }, Buttons::A | Buttons::B) => {
+            (Screen::Exported { page, at, .. }, Buttons::A | Buttons::B) => {
+                if page.stage == PageStage::Working {
+                    return Effect::None;
+                }
                 return Effect::OpenCaptures { cursor: *at + 1 };
+            }
+            (Screen::Exported { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
+                return scroll_page(page, scroll, button == Buttons::UP);
             }
             (Screen::Fleet { .. }, Buttons::A) if view.is_some_and(|view| view.awaiting_fix) => {
                 return Effect::StartWithoutFix;
@@ -727,6 +741,25 @@ fn upload_screen(back: Back) -> Screen {
         stage: PageStage::Working,
     };
     Screen::Upload { page, scroll: 0, back }
+}
+
+/// The Exported screen while the export of `list[at]` runs.
+fn exporting_screen(list: Vec<CaptureRow>, at: usize) -> Screen {
+    let page = Page {
+        title: words::EXPORTING_TITLE.to_owned(),
+        lines: vec![(words::EXPORTING.to_owned(), Tone::Text)],
+        stage: PageStage::Working,
+    };
+    Screen::Exported { page, scroll: 0, list, at }
+}
+
+/// Move `scroll` one line up or down `page`'s lines: a redraw when it moved.
+fn scroll_page(page: &Page, scroll: &mut usize, up: bool) -> Effect {
+    let last = page.lines.len().saturating_sub(1);
+    let moved = if up { (*scroll).min(last).saturating_sub(1) } else { (*scroll + 1).min(last) };
+    let changed = moved != *scroll;
+    *scroll = moved;
+    redraw_if(changed)
 }
 
 /// A redraw when `changed`.

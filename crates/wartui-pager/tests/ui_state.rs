@@ -15,6 +15,7 @@ use wartui_app::settings::{Config, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
+use wartui_core::store::UploadSite;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::Summary;
 use wartui_pager::captures::{CaptureRow, Uploads};
@@ -410,15 +411,67 @@ fn ui_state_asks_export_when_export_is_picked() {
 }
 
 #[test]
-fn ui_state_opens_captures_on_next_row_when_exported_page_is_left() {
+fn ui_state_puts_up_exporting_page_when_export_is_picked() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 1 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Export(rows()[1].path.clone()));
+    let Screen::Exported { page, at, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!((page.title.as_str(), page.stage, *at), ("Exporting", PageStage::Working, 1));
+    // Nothing leaves the page until the result replaces it.
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
+}
+
+#[test]
+fn ui_state_opens_captures_on_same_row_when_exported_page_is_left() {
     for button in [Buttons::A, Buttons::B] {
         let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 1 });
+        ui.on_button(Buttons::A, None);
         let page =
             Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
         ui.exported(page);
         assert!(matches!(ui.screen, Screen::Exported { at: 0, .. }), "{:?}", ui.screen);
         assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: 1 });
     }
+}
+
+#[test]
+fn ui_state_scrolls_exported_page_when_up_and_down_are_pressed() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 1 });
+    ui.on_button(Buttons::A, None);
+    let lines = (0..3).map(|n| (format!("line {n}"), Tone::Text)).collect();
+    ui.exported(Page { title: "Exported".to_owned(), lines, stage: PageStage::Ended });
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert!(matches!(ui.screen, Screen::Exported { scroll: 2, .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_ignores_exported_result_when_the_screen_is_not_up() {
+    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    let page = Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
+    ui.exported(page);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+}
+
+#[test]
+fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+    ui.upload_ended(&[UploadSite::Wigle], Some(5_000));
+    assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
+    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    ui.upload_ended(&[], None);
+    assert_eq!(ui.notice(None), Some("upload finished"));
+}
+
+#[test]
+fn ui_state_keeps_quiet_when_upload_ends_with_its_page_up() {
+    let back = Back::Captures { list: rows(), cursor: 1 };
+    let page = Page { title: String::new(), lines: Vec::new(), stage: PageStage::Sending };
+    let mut ui = UiState::at(Screen::Upload { page, scroll: 0, back });
+    ui.upload_ended(&[], Some(0));
+    assert_eq!(ui.notice(Some(0)), None);
 }
 
 #[test]

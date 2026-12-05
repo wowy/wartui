@@ -46,6 +46,16 @@ pub const SENT_TITLE: &str = "Upload finished";
 pub const NO_CAPTURES: &str = "no captures yet";
 /// "Upload all new" with captures and none to send, whose reasons follow.
 pub const NOTHING_TO_SEND: &str = "nothing to send";
+/// The export page's title while it runs.
+pub const EXPORTING_TITLE: &str = "Exporting";
+/// And its line.
+pub const EXPORTING: &str = "exporting...";
+/// The export page's title when it wrote a CSV.
+pub const EXPORTED_TITLE: &str = "Exported";
+/// The export page's title when it wrote none.
+pub const NOT_EXPORTED_TITLE: &str = "Not exported";
+/// The notice when an upload ends while its page is not up and no site failed.
+pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
 
@@ -144,7 +154,7 @@ pub fn chain(error: &(dyn Error + 'static)) -> String {
 }
 
 /// The no-keys page's lines: the file to edit, then the table to add to it. `config` is the
-/// `--config` path, else the default file's name.
+/// config file read, else the default file's name.
 #[must_use]
 pub fn no_keys(config: Option<&Path>) -> Vec<(String, Tone)> {
     let file = config.map_or_else(|| "wartui.toml".to_owned(), |path| path.display().to_string());
@@ -412,6 +422,20 @@ fn count_value(value: &CountValue) -> String {
     }
 }
 
+/// The notice for an upload that ended while its page was not up: `failed` are the sites whose
+/// upload needs a retry.
+#[must_use]
+pub fn upload_ended(failed: &[UploadSite]) -> String {
+    let mut sites: Vec<&str> = failed.iter().map(|&site| site_name(site)).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if sites.is_empty() {
+        UPLOAD_FINISHED.to_owned()
+    } else {
+        format!("upload: {} failed", sites.join(" and "))
+    }
+}
+
 /// What an export wrote: its rows, the rows left out for want of a position, and the CSV's full
 /// path, to copy it off with `scp`.
 #[must_use]
@@ -496,6 +520,13 @@ mod tests {
 
     fn count(name: &str, value: CountValue) -> Count {
         Count { name: name.to_owned(), value }
+    }
+
+    #[test]
+    fn words_upload_ended_names_failed_sites_when_any_failed() {
+        assert_eq!(upload_ended(&[]), "upload finished");
+        assert_eq!(upload_ended(&[G]), "upload: WiGLE failed");
+        assert_eq!(upload_ended(&[G, W, G]), "upload: WDGWars and WiGLE failed");
     }
 
     #[test]

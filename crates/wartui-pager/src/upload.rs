@@ -46,10 +46,22 @@ pub struct Request {
     pub keys: ApiKeys,
     /// The Wi-Fi SSIDs left out.
     pub excluded_ssids: Vec<String>,
-    /// The config file, which the no-keys page names; `wartui.toml` when `None`.
+    /// The config file the keys were read from, which the no-keys page names; `wartui.toml` when
+    /// `None`.
     pub config: Option<PathBuf>,
     /// "Upload all new": every capture's new rows, under one confirm.
     pub all_new: bool,
+}
+
+/// What a report did to the upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reported {
+    /// It was from an upload left behind, or changed nothing.
+    Ignored,
+    /// The page changed.
+    Changed,
+    /// Every send has ended, with these sites failed.
+    Finished(Vec<UploadSite>),
 }
 
 /// What an upload's thread reports.
@@ -64,6 +76,7 @@ impl std::fmt::Debug for Report {
         let event = match self.event {
             Event::Prepared(_) => "prepared",
             Event::Line { .. } => "line",
+            Event::Failed(_) => "failed",
             Event::Sent => "sent",
         };
         f.debug_struct("Report")
@@ -78,6 +91,8 @@ enum Event {
     Prepared(Vec<Found>),
     /// The sending page's line `at` now reads `line`.
     Line { at: usize, line: (String, Tone) },
+    /// `site`'s upload has ended in a failure.
+    Failed(UploadSite),
     /// Every send has ended.
     Sent,
 }
@@ -99,8 +114,8 @@ enum Stage {
     Idle,
     Preparing(Context),
     Confirming(Context, Vec<Found>),
-    /// The sending page's lines, each replaced as its site reports.
-    Sending(Vec<(String, Tone)>),
+    /// The sending page's lines, each replaced as its site reports, and the sites that failed.
+    Sending(Vec<(String, Tone)>, Vec<UploadSite>),
     Ended(Page),
 }
 
@@ -133,7 +148,7 @@ impl std::fmt::Debug for Upload {
             Stage::Idle => "idle",
             Stage::Preparing(_) => "preparing",
             Stage::Confirming(..) => "confirming",
-            Stage::Sending(_) => "sending",
+            Stage::Sending(..) => "sending",
             Stage::Ended(_) => "ended",
         };
         f.debug_struct("Upload").field("stage", &stage).finish_non_exhaustive()
@@ -150,13 +165,13 @@ impl Upload {
     /// Whether an upload is preparing, asking or sending.
     #[must_use]
     pub fn under_way(&self) -> bool {
-        matches!(self.stage, Stage::Preparing(_) | Stage::Confirming(..) | Stage::Sending(_))
+        matches!(self.stage, Stage::Preparing(_) | Stage::Confirming(..) | Stage::Sending(..))
     }
 
     /// Start preparing `request`, leaving any upload not yet sent. While one is sending this does
     /// nothing, so its page keeps its account.
     pub fn start(&mut self, request: Request) {
-        if matches!(self.stage, Stage::Sending(_)) {
+        if matches!(self.stage, Stage::Sending(..)) {
             return;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -188,30 +203,36 @@ impl Upload {
     }
 
     /// Take a thread's report. One from another generation is dropped.
-    pub fn on_report(&mut self, report: Report) {
+    pub fn on_report(&mut self, report: Report) -> Reported {
         if report.generation != self.generation {
-            return;
+            return Reported::Ignored;
         }
         match (&mut self.stage, report.event) {
             (Stage::Preparing(context), Event::Prepared(found)) => {
                 let context = context.clone();
                 self.stage = prepared(context, found);
             }
-            (Stage::Sending(lines), Event::Line { at, line }) => {
+            (Stage::Sending(lines, _), Event::Line { at, line }) => {
                 if let Some(slot) = lines.get_mut(at) {
                     *slot = line;
                 }
             }
-            (Stage::Sending(lines), Event::Sent) => {
-                let lines = std::mem::take(lines);
+            (Stage::Sending(_, failed), Event::Failed(site)) => {
+                failed.push(site);
+                return Reported::Ignored;
+            }
+            (Stage::Sending(lines, failed), Event::Sent) => {
+                let (lines, failed) = (std::mem::take(lines), std::mem::take(failed));
                 self.stage = Stage::Ended(Page {
                     title: words::SENT_TITLE.to_owned(),
                     lines,
                     stage: PageStage::Ended,
                 });
+                return Reported::Finished(failed);
             }
-            _ => {}
+            _ => return Reported::Ignored,
         }
+        Reported::Changed
     }
 
     /// A on the confirm: consent to each ready site's upload, then send them. Anywhere else, does
@@ -258,11 +279,11 @@ impl Upload {
         let (tx, generation, endpoints) =
             (self.tx.clone(), self.generation, self.endpoints.clone());
         std::thread::spawn(move || orchestrate(plan, &tx, generation, &endpoints));
-        self.stage = Stage::Sending(lines);
+        self.stage = Stage::Sending(lines, Vec::new());
     }
 
-    /// B while preparing or on the confirm: drop the upload, sending nothing. Anywhere else, does
-    /// nothing.
+    /// B while preparing or on the confirm, or the capture stopping: drop the upload, sending
+    /// nothing. Anywhere else, does nothing.
     pub fn cancel(&mut self) {
         if matches!(self.stage, Stage::Preparing(_) | Stage::Confirming(..)) {
             self.generation = self.generation.wrapping_add(1);
@@ -283,7 +304,7 @@ impl Upload {
                 stage: PageStage::Working,
             },
             Stage::Confirming(context, found) => confirm(context, found),
-            Stage::Sending(lines) => Page {
+            Stage::Sending(lines, _) => Page {
                 title: words::SENDING_TITLE.to_owned(),
                 lines: lines.clone(),
                 stage: PageStage::Sending,
@@ -316,6 +337,9 @@ fn orchestrate(
                     let outcome = upload(&prepared, consent, &db, &endpoints, |progress| {
                         say((words::progress(&progress), Tone::Text));
                     });
+                    if outcome.failed() {
+                        let _ = tx.send(Report { generation, event: Event::Failed(site) });
+                    }
                     say(words::outcome(site, &outcome));
                 })
             })

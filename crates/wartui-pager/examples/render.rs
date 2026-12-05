@@ -174,8 +174,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("upload-confirm", upload(confirm_page), None),
         ("upload-ended", upload(ended_page), None),
         (
+            "exporting",
+            UiState::at(Screen::Exported {
+                page: page("Exporting", PageStage::Working, &[("exporting...", Tone::Text)]),
+                scroll: 0,
+                list: capture_rows(3),
+                at: 1,
+            }),
+            None,
+        ),
+        (
             "exported",
-            UiState::at(Screen::Exported { page: exported, list: capture_rows(3), at: 1 }),
+            UiState::at(Screen::Exported {
+                page: exported,
+                scroll: 0,
+                list: capture_rows(3),
+                at: 1,
+            }),
             None,
         ),
     ];

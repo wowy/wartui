@@ -12,9 +12,9 @@ use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, serve_once, serve_sequence, sighting};
 use wartui_core::record::Record;
-use wartui_core::store::Connection;
+use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::ui::{Page, PageStage, Tone};
-use wartui_pager::upload::{Report, Request, Upload};
+use wartui_pager::upload::{Report, Reported, Request, Upload};
 
 use common::dated_capture;
 
@@ -63,20 +63,24 @@ fn upload(wdgwars: &str, wigle: &str) -> (Upload, UnboundedReceiver<Report>) {
     (Upload::new(endpoints, tx), rx)
 }
 
-/// Feed the threads' reports in, as the loop does, until `done` holds. Fails after `secs`.
+/// Feed the threads' reports in, as the loop does, until `done` holds. Fails after `secs`. Gives
+/// the sites that failed, once the upload has finished.
 fn pump_until(
     upload: &mut Upload,
     rx: &mut UnboundedReceiver<Report>,
     secs: u64,
     done: impl Fn(&Upload) -> bool,
-) {
+) -> Option<Vec<UploadSite>> {
     let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut finished = None;
     loop {
         while let Ok(report) = rx.try_recv() {
-            upload.on_report(report);
+            if let Reported::Finished(failed) = upload.on_report(report) {
+                finished = Some(failed);
+            }
         }
         if done(upload) {
-            return;
+            return finished;
         }
         assert!(Instant::now() < deadline, "timed out: {:?}", upload.page());
         std::thread::sleep(Duration::from_millis(20));
@@ -346,9 +350,54 @@ fn upload_ignores_report_when_from_canceled_upload() {
     };
 
     upload.start(single(db, wigle_only()));
-    upload.on_report(first);
+    assert_eq!(upload.on_report(first), Reported::Ignored);
     assert_eq!(upload.page().stage, PageStage::Working);
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+}
+
+#[test]
+fn upload_reports_changed_when_prepare_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    upload.start(single(db, wigle_only()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        if let Ok(report) = rx.try_recv() {
+            break report;
+        }
+        assert!(Instant::now() < deadline, "the prepare never reported");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(upload.on_report(report), Reported::Changed);
+}
+
+#[test]
+fn upload_finishes_with_failed_site_when_send_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wigle_base, wigle) = serve_once("500 Internal Server Error", "{}");
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+    upload.start(single(db, wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    let failed = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    assert_eq!(failed, Some(vec![UploadSite::Wigle]));
+    wigle.join().unwrap();
+}
+
+#[test]
+fn upload_finishes_with_no_failed_site_when_send_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+    upload.start(single(db, wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    let failed = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    assert_eq!(failed, Some(Vec::new()));
+    wigle.join().unwrap();
 }
 
 #[test]

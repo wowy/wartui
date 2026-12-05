@@ -168,8 +168,12 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
             menu(&mut canvas, &title, &ACTIONS, *cursor, "A pick  B back");
         }
-        (Screen::Upload { page, scroll, .. }, _) => page_screen(&mut canvas, page, *scroll),
-        (Screen::Exported { page, .. }, _) => page_screen(&mut canvas, page, 0),
+        (Screen::Upload { page, scroll, .. }, _) => {
+            page_screen(&mut canvas, page, *scroll, "B cancel")
+        }
+        (Screen::Exported { page, scroll, .. }, _) => {
+            page_screen(&mut canvas, page, *scroll, "exporting, please wait");
+        }
         (_, None) => {
             canvas.text(
                 MARGIN,
@@ -542,8 +546,9 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
     canvas.hint("up/down move  A pick  B home");
 }
 
-/// A page: its title, then its lines wrapped, from the line `scroll`, and a hint for its stage.
-fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
+/// A page: its title, then its lines wrapped, from the line `scroll`, and a hint for its stage
+/// (`working` while it works).
+fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &str) {
     let top = canvas.title(&page.title);
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;
@@ -574,7 +579,7 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
         y += 3;
     }
     canvas.hint(match page.stage {
-        PageStage::Working => "B cancel",
+        PageStage::Working => working,
         PageStage::Confirm => "A upload  B cancel",
         PageStage::Sending => "B back, the upload carries on",
         PageStage::Ended => "A or B back",

@@ -103,7 +103,12 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Captures { list: capture_rows(20), cursor: 20 },
         Screen::Captures { list: capture_rows(5), cursor: 5 },
         Screen::CaptureActions { list: capture_rows(3), at: 2, cursor: 1 },
-        Screen::Exported { page: longest_page(PageStage::Ended), list: capture_rows(3), at: 0 },
+        Screen::Exported {
+            page: longest_page(PageStage::Ended),
+            scroll: 0,
+            list: capture_rows(3),
+            at: 0,
+        },
     ];
     for stage in STAGES {
         for scroll in [0, 3, usize::MAX] {
@@ -656,7 +661,7 @@ fn screen_shows_export_result_when_exported_is_up() {
         lines: vec![("12 rows written".to_owned(), Tone::Ok)],
         stage: PageStage::Ended,
     };
-    let ui = UiState::at(Screen::Exported { page, list: capture_rows(1), at: 0 });
+    let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
     assert!(shown.contains("Exported") && shown.contains("12 rows written"), "{shown}");
 }

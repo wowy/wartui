@@ -28,7 +28,9 @@
 //! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
 //! as the terminal's do; a send that finished is already recorded in its capture. The keys are
 //! read from the config file as each upload starts, and an export reads the excluded SSIDs the
-//! same way. Both block, so the export runs on a blocking thread after its screen is drawn.
+//! same way. An export's screen is up from the press, and the export runs on a blocking thread after
+//! it is drawn. An upload that ends while its page is not up says how in a notice. A stopped
+//! capture drops an upload still preparing or asking, so a later one never shows its confirm.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -59,7 +61,7 @@ use wartui_pager::pineapd::Taken;
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
-use wartui_pager::upload::{Request as UploadRequest, Upload};
+use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::words;
 use wartui_proto::plan::MAX_NODES;
 
@@ -261,6 +263,7 @@ async fn run(
                         if let Phase::Running(running) = std::mem::replace(&mut phase, Phase::Idle)
                         {
                             draw(&ui, None);
+                            upload.cancel();
                             let summary = capture::stop(
                                 running.session,
                                 &running.path,
@@ -297,10 +300,8 @@ async fn run(
                         ui.upload_page(upload.page());
                     }
                     Effect::Export(path) => {
-                        ui.say("exporting...".to_owned(), None);
                         draw(&ui, None);
                         let page = export(args, path).await;
-                        ui.notice = None;
                         ui.exported(page);
                     }
                     effect => {
@@ -324,6 +325,7 @@ async fn run(
                     else {
                         continue;
                     };
+                    upload.cancel();
                     ui.screen = Screen::Stopping;
                     draw(&ui, None);
                     let summary =
@@ -355,8 +357,14 @@ async fn run(
                 Heard::Ready(Err(why)) => ui.say(words::not_ready(&why), None),
             },
             Some(report) = reports.recv() => {
-                upload.on_report(report);
-                ui.upload_page(upload.page());
+                match upload.on_report(report) {
+                    Reported::Ignored => {}
+                    Reported::Changed => ui.upload_page(upload.page()),
+                    Reported::Finished(failed) => {
+                        ui.upload_page(upload.page());
+                        ui.upload_ended(&failed, view.as_ref().map(|view| view.now_ms));
+                    }
+                }
             }
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
@@ -424,22 +432,26 @@ async fn export(args: &Args, path: PathBuf) -> Page {
         |title: &str, lines| Page { title: title.to_owned(), lines, stage: PageStage::Ended };
     let excluded = match load_saved(args) {
         Ok((config, _)) => config.excluded_ssids,
-        Err(error) => return ended("Not exported", vec![(error, Tone::Fault)]),
+        Err(error) => return ended(words::NOT_EXPORTED_TITLE, vec![(error, Tone::Fault)]),
     };
     match tokio::task::spawn_blocking(move || captures::export(&path, &excluded)).await {
-        Ok(Ok(done)) => ended("Exported", words::exported(&done)),
-        Ok(Err(error)) => ended("Not exported", vec![(words::export_failed(&error), Tone::Fault)]),
-        Err(error) => ended("Not exported", vec![(error.to_string(), Tone::Fault)]),
+        Ok(Ok(done)) => ended(words::EXPORTED_TITLE, words::exported(&done)),
+        Ok(Err(error)) => {
+            ended(words::NOT_EXPORTED_TITLE, vec![(words::export_failed(&error), Tone::Fault)])
+        }
+        Err(error) => ended(words::NOT_EXPORTED_TITLE, vec![(error.to_string(), Tone::Fault)]),
     }
 }
 
-/// The config file's settings (the defaults with no file), and the path the operator named.
+/// The config file's settings (the defaults with no file), and the path of the file read: the
+/// operator's `--config`, else the default.
 fn load_saved(args: &Args) -> Result<(Config, Option<PathBuf>), String> {
-    let saved = match ConfigFile::new(args.config.as_deref()) {
-        Some(file) => settings::load(&file).map_err(|error| error.to_string())?,
+    let file = ConfigFile::new(args.config.as_deref());
+    let saved = match &file {
+        Some(file) => settings::load(file).map_err(|error| error.to_string())?,
         None => Config::default(),
     };
-    Ok((saved, args.config.clone()))
+    Ok((saved, file.map(|file| file.path().to_path_buf())))
 }
 
 /// `shown`, with the LED and the motor brought up to it.

@@ -45,7 +45,8 @@ that cannot be created shows Capture not started.
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
 | Upload, sending | up and down: scroll | nothing | back; the upload carries on |
 | Upload, ended | up and down: scroll | back | back |
-| Exported | up and down: scroll | Captures, on the next row | Captures, on the next row |
+| Exporting | nothing | nothing | nothing |
+| Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them. A row with nothing to change says why, in the terminal's words. Each
@@ -64,11 +65,13 @@ sends the running capture.
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
 `wigle-name` with `wigle-token`. A site with no key is left out, and with none the page says where
-to add them.
+to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 
 An upload asks once, on a confirm that shows what each site would take, and sends on A. "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload,
-and B while it sends leaves it running. A `--sim` capture holds test data and is never uploaded.
+and B while it sends leaves it running. One that ends with its page closed says so on a notice:
+`upload finished`, or `upload: WiGLE failed`. Stopping a capture drops an upload still preparing or
+asking. A `--sim` capture holds test data and is never uploaded.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
 
 Export writes the capture's WiGLE CSV beside it, leaving out the excluded SSIDs, and shows its
