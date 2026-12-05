@@ -5,11 +5,15 @@ mod common;
 
 use common::{BOARDS, SIZES, fleet_of, longest_view, view, with_each_fault, with_sky};
 use pagerctl::Color;
+use wartui_app::settings::Settings;
+use wartui_app::settings::form::Form;
 use wartui_app::view::View;
+use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
-use wartui_pager::ui::{Screen, UiState};
+use wartui_pager::ui::{ROWS, Screen, UiState};
 use wartui_pager::words;
+use wartui_proto::bus::Slot;
 
 fn fonts() -> Fonts {
     Fonts::load().expect("the atlas")
@@ -37,18 +41,45 @@ fn joined(frame: &Frame) -> String {
     texts(frame).join("\n")
 }
 
-/// Every screen `view` can put up: Home, the fleet, each node, the menu, GPS, faults and
-/// stopping.
+/// The settings opened over `view`, the cursor on `cursor`.
+fn settings(view: &View, cursor: usize) -> Screen {
+    Screen::Settings { form: Box::new(Form::open(view, &Settings::default())), cursor }
+}
+
+/// A summary with every line it can show, at their longest.
+fn long_summary() -> Summary {
+    Summary {
+        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        written: u64::MAX,
+        dropped: u64::MAX,
+        held: vec!["/dev/serial/by-path/platform-1e1c0000.xhci-usb-0:1.1:1.0".to_owned(); 3],
+        failed: true,
+    }
+}
+
+/// Every screen `view` can put up: Home, Connecting, Refused, the fleet, each node, its confirm,
+/// the menu, GPS, settings, faults, the stop confirm, Stopping and Summary.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: 1 },
+        Screen::Connecting,
+        Screen::Refused { why: common::LONG_REASON.repeat(4) },
         Screen::Fleet { selected: 0 },
         Screen::Node { index: 0 },
-        Screen::Menu { cursor: 2 },
+        Screen::PowerCycle {
+            index: 13,
+            slot: Slot::from_u8(13).expect("a slot"),
+            label: "N14".to_owned(),
+        },
+        Screen::Menu { cursor: 3 },
         Screen::Gps,
+        settings(view, 0),
+        settings(view, ROWS.len() - 1),
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
+        Screen::ConfirmStop,
         Screen::Stopping,
+        Screen::Summary(long_summary()),
     ];
     screens.extend(view.nodes.iter().map(|node| Screen::Node { index: node.slot.index }));
     screens.extend(view.nodes.iter().map(|node| Screen::Fleet { selected: node.slot.index }));
@@ -63,6 +94,10 @@ fn every_view() -> Vec<View> {
         .collect();
     views.extend(with_each_fault());
     views.extend([longest_view(), view(&with_sky(0)), view(&with_sky(30))]);
+    // The fix wait's box, over a full fleet and over the longest.
+    let waiting = |snapshot| View { awaiting_fix: true, ..view(&snapshot) };
+    views.push(waiting(fleet_of(14, wartui_proto::bus::NodeBoard::Carrier14)));
+    views.push(View { awaiting_fix: true, ..longest_view() });
     views
 }
 
@@ -151,7 +186,7 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
         for n in SIZES {
             let frame = drawn(Screen::Menu { cursor: 1 }, &view(&fleet_of(n, board)));
             let shown = texts(&frame);
-            for item in ["Capture", "GPS", "Faults and notes", "Stop capture", ">"] {
+            for item in ["Capture", "GPS", "Settings", "Faults and notes", "Stop capture", ">"] {
                 assert!(shown.contains(&item), "{item} in {shown:?}");
             }
         }
@@ -170,7 +205,123 @@ fn screen_shows_refusal_when_capture_did_not_start() {
     let mut ui = UiState::new();
     ui.refused("creating wartui.db: the file exists".to_owned());
     let shown = joined(&screen::draw(&ui, None, &fonts()));
+    assert!(shown.contains("Capture not started"), "{shown}");
     assert!(shown.contains("the file exists"), "{shown}");
+    assert!(shown.contains("B home"), "{shown}");
+}
+
+#[test]
+fn screen_shows_reason_on_home_when_link_closed() {
+    let mut ui = UiState::new();
+    ui.home(Some("the link closed".to_owned()));
+    let shown = joined(&screen::draw(&ui, None, &fonts()));
+    assert!(shown.contains("the link closed"), "{shown}");
+}
+
+#[test]
+fn screen_shows_latest_reason_when_connecting() {
+    let mut ui = UiState::at(Screen::Connecting);
+    let frame = screen::draw(&ui, None, &fonts());
+    assert!(texts(&frame).contains(&words::CONNECTING), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"B cancel"), "{:?}", texts(&frame));
+    ui.say("no bridge found".to_owned(), None);
+    let shown = joined(&screen::draw(&ui, None, &fonts()));
+    assert!(shown.contains("no bridge found"), "{shown}");
+}
+
+#[test]
+fn screen_shows_each_row_and_lock_when_settings_are_up() {
+    // Seven nodes on a carrier with no fan, scanning on the even deal.
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    let mut seen = String::new();
+    for cursor in 0..ROWS.len() {
+        seen.push_str(&joined(&drawn(settings(&view, cursor), &view)));
+        seen.push('\n');
+    }
+    for &row in &ROWS {
+        assert!(seen.contains(words::row(row)), "{} in {seen}", words::row(row));
+    }
+    for expected in ["< All >", "even deal", "no fan", "update rate", "< 5 Hz >", "1 of 11"] {
+        assert!(seen.contains(expected), "{expected} in {seen}");
+    }
+}
+
+#[test]
+fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    let last = ROWS[ROWS.len() - 1];
+    let frame = drawn(settings(&view, ROWS.len() - 1), &view);
+    assert!(texts(&frame).contains(&words::row(last)), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"11 of 11"), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_shows_fix_wait_box_when_scan_awaits_fix() {
+    let view =
+        View { awaiting_fix: true, ..view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14)) };
+    let shown = joined(&drawn(Screen::Fleet { selected: 0 }, &view));
+    assert!(shown.contains("waiting for a GPS fix"), "{shown}");
+    assert!(shown.contains("gps: off"), "{shown}");
+    assert!(shown.contains("A start without a fix  B menu"), "{shown}");
+}
+
+#[test]
+fn screen_shows_question_when_power_cycle_confirm_is_up() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    let slot = Slot::from_u8(2).expect("a slot");
+    let shown =
+        joined(&drawn(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() }, &view));
+    assert!(shown.contains("power-cycle N3?") && shown.contains("A yes  B no"), "{shown}");
+}
+
+#[test]
+fn screen_shows_counts_and_held_port_when_summary_is_up() {
+    let summary = Summary {
+        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        written: 12_345,
+        dropped: 0,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        failed: false,
+    };
+    let shown = joined(&screen::draw(&UiState::at(Screen::Summary(summary)), None, &fonts()));
+    for expected in [
+        "Capture stopped",
+        "wartui-2026-12-05-09-20-00.db",
+        "written 12,345",
+        "dropped 0",
+        "/dev/ttyACM0 has not closed",
+        "A or B home",
+    ] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+}
+
+#[test]
+fn screen_shows_notice_in_footer_in_place_of_fault_when_one_is_said() {
+    let view = with_each_fault().remove(0);
+    let mut ui = UiState::at(Screen::Fleet { selected: 0 });
+    ui.say("power-cycling N3".to_owned(), Some(view.now_ms));
+    let shown = texts(&screen::draw(&ui, Some(&view), &fonts()))
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(shown.contains(&"power-cycling N3".to_owned()), "{shown:?}");
+    assert!(!shown.contains(&words::fault(&view.faults[0])), "{shown:?}");
+}
+
+#[test]
+fn screen_fits_notice_inside_screen_when_notice_is_longest() {
+    let view = longest_view();
+    for screen in screens(&view) {
+        let mut ui = UiState::at(screen.clone());
+        ui.say(common::LONG_REASON.repeat(3), Some(view.now_ms));
+        for item in screen::draw(&ui, Some(&view), &fonts()).items {
+            if let Item::Text { x, y, w, h, .. } = item {
+                let inside = x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT;
+                assert!(inside, "{screen:?}: {x},{y} {w}x{h}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -273,7 +424,7 @@ fn screen_fits_every_item_inside_screen_when_fixtures_are_longest() {
         }
     }
     let mut ui = UiState::new();
-    ui.refused(common::LONG_REASON.repeat(4));
+    ui.home(Some(common::LONG_REASON.repeat(4)));
     for item in screen::draw(&ui, None, &fonts()).items {
         if let Item::Text { x, y, w, h, .. } = item {
             assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "Home: {x},{y} {w}x{h}");

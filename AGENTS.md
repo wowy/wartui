@@ -290,12 +290,15 @@ the bottom one and a crate of its own.
   UniFFI (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
-  `pagerctl` and is steered with its buttons, against the simulator (`--sim N`). `screen` lays out
-  each screen as plain data and `ui` moves between them, both pure; `device` gives the `Pager` to a
-  paint thread and reads its buttons on another; `words` is its own wording, in the TUI's terms and
-  the atlas's characters. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It
-  names no `libc`, `ratatui`, `crossterm` or `clap`, which CI checks for 32-bit MIPS
-  (`.github/workflows/wartui.yml`).
+  `pagerctl` and is steered with its buttons, over USB or against the simulator (`--sim N`).
+  `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
+  what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
+  `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
+  uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
+  the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
+  the TUI's terms and the atlas's characters. Its font is an embedded atlas that
+  `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
   binary, packaged as `libwartui.so` because Android runs a program only from an app's native
   library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its

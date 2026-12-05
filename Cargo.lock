@@ -3534,6 +3534,7 @@ dependencies = [
  "chrono",
  "pagerctl",
  "png",
+ "tempfile",
  "tokio",
  "tracing",
  "wartui-app",

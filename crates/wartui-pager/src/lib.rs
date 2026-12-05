@@ -3,16 +3,22 @@
 //!
 //! It sits on the same core as the terminal view and the phone binding: a capture is a
 //! `wartui_app::session::Session`, and what it shows is decided once in `View`. This crate only
-//! words it ([`words`]), lays it out ([`screen`]), moves between screens ([`ui`]) and drives the
-//! hardware ([`device`]). The layout and the state machine are pure, so tests read frames and
-//! effects rather than pixels.
+//! words it ([`words`]), lays it out ([`screen`]), moves between screens ([`ui`]), carries out
+//! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), moves Hak5's
+//! `pineapd` off the bridge's port for its length ([`pineapd`]) and drives the hardware
+//! ([`device`], from [`lights`]). The layout, the state machine and the lights are pure, so tests
+//! read frames, effects and requests rather than pixels.
 //!
 //! It names no `libc`, `ratatui`, `crossterm` or `clap`: `libc` stays in `wartui-desktop` and
 //! pagerctl's own, and the Pager has no terminal. CI checks its tree for the 32-bit MIPS target
 //! (`.github/workflows/wartui.yml`).
 
+pub mod capture;
 pub mod device;
 pub mod fonts;
+pub mod lights;
+pub mod pineapd;
 pub mod screen;
+pub mod steer;
 pub mod ui;
 pub mod words;

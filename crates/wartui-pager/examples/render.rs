@@ -15,12 +15,16 @@ use std::path::{Path, PathBuf};
 
 use common::{fleet_of, longest_view, view, with_each_fault, with_sky};
 use pagerctl::{Config, FakeBackend, Pager};
+use wartui_app::settings::Settings;
+use wartui_app::settings::form::Form;
 use wartui_app::view::View;
+use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
-use wartui_pager::ui::{Screen, UiState};
-use wartui_proto::bus::NodeBoard;
+use wartui_pager::ui::{ROWS, Screen, UiState};
+use wartui_pager::words;
+use wartui_proto::bus::{NodeBoard, Slot};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(out) = std::env::args_os().nth(1).map(PathBuf::from) else {
@@ -39,28 +43,75 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let longest = longest_view();
     let sky = view(&with_sky(30));
     let faulted = with_each_fault().into_iter().nth(3).expect("a link fault");
+    let mut home_notice = UiState::new();
+    home_notice.home(Some("the link closed".to_owned()));
     let mut refused = UiState::new();
-    refused.refused("creating wartui-2026-12-05-09-20-00.db: the file exists".to_owned());
+    refused.refused(
+        "creating /root/loot/wartui/wartui-2026-12-05-09-20-00.db: the file exists".to_owned(),
+    );
+    let mut connecting = UiState::at(Screen::Connecting);
+    connecting.say(
+        "no bridge found: nothing on /dev/ttyACM0 answered the link protocol".to_owned(),
+        None,
+    );
+    let waiting = View { awaiting_fix: true, ..fleet.clone() };
+    let settings = |cursor| {
+        UiState::at(Screen::Settings {
+            form: Box::new(Form::open(&fleet, &Settings::default())),
+            cursor,
+        })
+    };
+    let slot = Slot::from_u8(2).ok_or("a slot")?;
+    let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
+    let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
+    noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
+    let mut applied = UiState::at(Screen::Menu { cursor: 1 });
+    applied.say(
+        "pool EU sent to the bridge; wardrive esp on sent to the bridge, open to any phone in \
+         range; saved to /root/.config/wartui/wartui.toml"
+            .to_owned(),
+        Some(fleet.now_ms),
+    );
+    let mut busy = settings(0);
+    busy.say(words::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
+    let summary = UiState::at(Screen::Summary(Summary {
+        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        written: 123_456,
+        dropped: 12,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        failed: false,
+    }));
 
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
-        ("home-refused", refused, None),
+        ("home-notice", home_notice, None),
+        ("connecting", connecting, None),
+        ("refused", refused, None),
         ("fleet-14", UiState::at(Screen::Fleet { selected: 2 }), Some(&fleet)),
         ("fleet-7-no-carrier", UiState::at(Screen::Fleet { selected: 0 }), Some(&bare)),
         ("fleet-1", UiState::at(Screen::Fleet { selected: 0 }), Some(&one)),
         ("fleet-0", UiState::at(Screen::Fleet { selected: 0 }), Some(&empty)),
         ("fleet-link-down", UiState::at(Screen::Fleet { selected: 0 }), Some(&faulted)),
         ("fleet-longest", UiState::at(Screen::Fleet { selected: 5 }), Some(&longest)),
+        ("fleet-waiting-for-fix", UiState::at(Screen::Fleet { selected: 0 }), Some(&waiting)),
+        ("fleet-notice", noticed, Some(&fleet)),
         ("node-rebooted", UiState::at(Screen::Node { index: 2 }), Some(&fleet)),
         ("node-pending", UiState::at(Screen::Node { index: 1 }), Some(&fleet)),
         ("node-needs-update", UiState::at(Screen::Node { index: 9 }), Some(&fleet)),
         ("node-longest", UiState::at(Screen::Node { index: 0 }), Some(&longest)),
+        ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
+        ("menu-applied", applied, Some(&fleet)),
+        ("settings", settings(0), Some(&fleet)),
+        ("settings-scrolled", settings(ROWS.len() - 1), Some(&fleet)),
+        ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),
         ("faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&longest)),
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),
+        ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
+        ("summary", summary, None),
     ];
     for (name, ui, view) in shots {
         let frame = screen::draw(&ui, view, &fonts);

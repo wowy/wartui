@@ -1,5 +1,6 @@
 //! Which screen is up, and what a button does there: a pure state machine, so every move is tested
-//! without a Pager.
+//! without a Pager. What reaches the capture goes out as an [`Effect`], which the loop and
+//! `crate::steer` carry out.
 //!
 //! The d-pad moves, A picks and B backs out. POWER does nothing: the firmware owns it. A node is
 //! named by its slot's byte (`SlotShown::index`) rather than its place in `View::nodes`, so the
@@ -8,18 +9,37 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
+//! | Connecting | nothing | Home, with the link closed |
+//! | Refused | nothing | Home |
 //! | Fleet | the selected node | the capture menu |
-//! | Node | nothing yet | the fleet |
+//! | Fleet, waiting for a fix | start without a fix | the capture menu |
+//! | Node | ask to power-cycle it | the fleet |
+//! | Power-cycle confirm | power-cycle | the node, not power-cycled |
 //! | Capture menu | the item under the cursor | the fleet |
 //! | GPS | nothing | the capture menu |
+//! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
+//! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
+//! | Summary | Home | Home |
 //!
-//! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it
-//! closes ([`Effect::ShowSky`]), as the terminal's GPS modal does.
+//! On Settings, up and down move between rows and left and right step the row, as
+//! `wartui_app::settings::form::Form::step` does. The GPS screen asks the session for the
+//! receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]), as the
+//! terminal's GPS modal does.
+//!
+//! **A notice is said once and fades.** It takes a capture screen's bottom line for
+//! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
+//! or Connecting, stays until replaced.
 
 use pagerctl::Buttons;
-use wartui_app::view::View;
+use wartui_app::settings::form::{Form, Row};
+use wartui_app::view::{PowerCycle, View};
+use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
+use wartui_proto::bus::Slot;
+
+use crate::capture::Summary;
+use crate::words;
 
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +48,13 @@ pub enum Screen {
     Home {
         /// The item under the cursor, an index into [`HOME`].
         cursor: usize,
+    },
+    /// Waiting for the bridge to announce itself over USB.
+    Connecting,
+    /// The capture did not start.
+    Refused {
+        /// Why.
+        why: String,
     },
     /// The capture's home: a tile per node.
     Fleet {
@@ -39,6 +66,15 @@ pub enum Screen {
         /// Its slot byte.
         index: u8,
     },
+    /// Asking whether to power-cycle a node.
+    PowerCycle {
+        /// Its slot byte, for the Node screen it returns to.
+        index: u8,
+        /// Its slot.
+        slot: Slot,
+        /// Its label on the board.
+        label: String,
+    },
     /// The capture menu.
     Menu {
         /// The item under the cursor, an index into [`MENU`].
@@ -46,27 +82,55 @@ pub enum Screen {
     },
     /// The receiver and its sky.
     Gps,
+    /// The settings, as edited since they opened. Boxed, since a form is large.
+    Settings {
+        /// The rows.
+        form: Box<Form>,
+        /// The row under the cursor, an index into [`ROWS`].
+        cursor: usize,
+    },
     /// Every fault, then every note.
     Faults {
         /// The first line shown, an index into the faults and then the notes.
         scroll: usize,
     },
+    /// Asking whether to stop the capture.
+    ConfirmStop,
     /// The capture is stopping: the loop no longer reads the buttons.
     Stopping,
+    /// What the stopped capture wrote.
+    Summary(Summary),
 }
 
 /// What the loop does after a button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Nothing changed.
     None,
     /// The screen changed: draw it.
     Redraw,
-    /// Start a capture, then draw.
+    /// Start a capture: wait for the bridge, or start the simulator.
     StartCapture,
+    /// Stop waiting for the bridge and close the link.
+    CancelConnect,
+    /// Home is up: let go of what a refused start held.
+    Home,
     /// Show or stop showing the receiver's sky, then draw.
     ShowSky(bool),
-    /// Stop the capture and exit.
+    /// Start the scan without waiting for a GPS fix.
+    StartWithoutFix,
+    /// Open the settings, seeded from what is in force.
+    OpenSettings,
+    /// Put the settings screen's rows in force and save them.
+    Apply,
+    /// Power-cycle the node in `slot`, labeled `label`.
+    PowerCycle {
+        /// The node's slot.
+        slot: Slot,
+        /// Its label, for the notice.
+        label: String,
+    },
+    /// Stop the capture and show its summary.
     StopCapture,
     /// Exit.
     Quit,
@@ -76,28 +140,60 @@ pub enum Effect {
 pub const HOME: [&str; 2] = ["Start capture", "Exit"];
 
 /// The capture menu's items, in order.
-pub const MENU: [&str; 3] = ["GPS", "Faults and notes", "Stop capture"];
+pub const MENU: [&str; 4] = ["GPS", "Settings", "Faults and notes", "Stop capture"];
 
 /// [`MENU`]'s GPS item.
 const MENU_GPS: usize = 0;
+/// [`MENU`]'s settings item.
+pub const MENU_SETTINGS: usize = 1;
 /// [`MENU`]'s faults item.
-const MENU_FAULTS: usize = 1;
+const MENU_FAULTS: usize = 2;
 /// [`MENU`]'s stop item.
-const MENU_STOP: usize = 2;
+const MENU_STOP: usize = 3;
+
+/// The settings screen's rows, in order. The API keys and the excluded SSIDs are not shown: the
+/// form carries them through from its seed.
+pub const ROWS: [Row; 11] = [
+    Row::Pool,
+    Row::Planner,
+    Row::SparseNodes,
+    Row::Fan,
+    Row::Bluetooth,
+    Row::WardriveEsp,
+    Row::RememberBridge,
+    Row::WaitForFix,
+    Row::GpsRate,
+    Row::SdLog,
+    Row::SdSpeed,
+];
+
+/// How long a notice said on a capture screen stays up, by the view's clock.
+pub const NOTICE_MS: i64 = 10_000;
 
 /// The tiles in a row of the fleet's grid: one bus's slots, since a slot's byte is
 /// `bus * PER_BUS + index`.
 pub const GRID_COLUMNS: u8 = wartui_proto::bus::PER_BUS;
 
-/// The screen, the fleet's last selection, and a line for Home.
+/// A line for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// What it says.
+    pub text: String,
+    /// The view's clock when it was said, or `None` with no view.
+    pub at_ms: Option<i64>,
+}
+
+/// The screen, the fleet's last selection, and the notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiState {
     /// The screen that is up.
     pub screen: Screen,
     /// The fleet's selection, kept while another screen is up.
     selected: u8,
-    /// Why the last capture did not start, shown on Home.
-    pub notice: Option<String>,
+    /// The last notice said.
+    pub notice: Option<Notice>,
+    /// The last power-cycle answer shown, so each is shown once.
+    power_shown: Option<u64>,
 }
 
 impl Default for UiState {
@@ -110,7 +206,7 @@ impl UiState {
     /// Home, with the cursor on Start capture.
     #[must_use]
     pub const fn new() -> Self {
-        Self { screen: Screen::Home { cursor: 0 }, selected: 0, notice: None }
+        Self { screen: Screen::Home { cursor: 0 }, selected: 0, notice: None, power_shown: None }
     }
 
     /// `screen` up, as though the buttons had led there.
@@ -118,23 +214,90 @@ impl UiState {
     pub const fn at(screen: Screen) -> Self {
         let selected = match screen {
             Screen::Fleet { selected } => selected,
-            Screen::Node { index } => index,
+            Screen::Node { index } | Screen::PowerCycle { index, .. } => index,
             _ => 0,
         };
-        Self { screen, selected, notice: None }
+        Self { screen, selected, notice: None, power_shown: None }
     }
 
-    /// Back to Home, saying why the capture did not start.
+    /// Say `text`, at `now_ms` by the view's clock, or with no view.
+    pub fn say(&mut self, text: String, now_ms: Option<i64>) {
+        self.notice = Some(Notice { text, at_ms: now_ms });
+    }
+
+    /// The notice while it is up at `now_ms`, the view's clock, or `None` with no view.
+    #[must_use]
+    pub fn notice(&self, now_ms: Option<i64>) -> Option<&str> {
+        let notice = self.notice.as_ref()?;
+        let up = match (notice.at_ms, now_ms) {
+            (Some(at), Some(now)) => now - at < NOTICE_MS,
+            _ => true,
+        };
+        up.then_some(notice.text.as_str())
+    }
+
+    /// The capture started: the fleet, with nothing said and no answer shown yet.
+    pub fn started(&mut self) {
+        self.selected = 0;
+        self.notice = None;
+        self.power_shown = None;
+        self.screen = Screen::Fleet { selected: 0 };
+    }
+
+    /// The capture did not start, and why.
     pub fn refused(&mut self, why: String) {
+        self.screen = Screen::Refused { why };
+    }
+
+    /// Back to Home, saying `why`.
+    pub fn home(&mut self, why: Option<String>) {
         self.screen = Screen::Home { cursor: 0 };
-        self.notice = Some(why);
+        self.notice = why.map(|text| Notice { text, at_ms: None });
+    }
+
+    /// Show the bridge's answer to a power-cycle in `snapshot`, once.
+    pub fn power_answer(&mut self, snapshot: &Snapshot) {
+        let Some(answer) = snapshot.power_answer else { return };
+        if self.power_shown == Some(answer.id) {
+            return;
+        }
+        self.power_shown = Some(answer.id);
+        let text = power_cycled_text(answer.board, answer.slot, answer.outcome);
+        self.say(text, Some(snapshot.now_ms));
     }
 
     /// What `button` does on the screen that is up, reading the nodes and faults from `view`.
     pub fn on_button(&mut self, button: Buttons, view: Option<&View>) -> Effect {
-        let next = match (&self.screen, button) {
+        let now = view.map(|view| view.now_ms);
+        let next = match (&mut self.screen, button) {
             (_, Buttons::POWER) => return Effect::None,
-            (Screen::Home { cursor }, _) => return self.home(*cursor, button),
+            (Screen::Home { cursor }, _) => {
+                let cursor = *cursor;
+                return self.on_home(cursor, button);
+            }
+            (Screen::Connecting, Buttons::B) => {
+                self.home(None);
+                return Effect::CancelConnect;
+            }
+            (Screen::Refused { .. }, Buttons::B) => {
+                self.home(None);
+                return Effect::Home;
+            }
+            (Screen::Summary(_), Buttons::A | Buttons::B) => {
+                self.home(None);
+                return Effect::Home;
+            }
+            (Screen::Fleet { .. }, Buttons::A) if view.is_some_and(|view| view.awaiting_fix) => {
+                return Effect::StartWithoutFix;
+            }
+            (Screen::Fleet { selected }, Buttons::B) => {
+                self.selected = *selected;
+                Screen::Menu { cursor: MENU_GPS }
+            }
+            // The fix wait's box covers the tiles.
+            (Screen::Fleet { .. }, _) if view.is_some_and(|view| view.awaiting_fix) => {
+                return Effect::None;
+            }
             (Screen::Fleet { selected }, Buttons::A) => {
                 let Some(index) = view.and_then(|view| present(*selected, view)) else {
                     return Effect::None;
@@ -142,15 +305,15 @@ impl UiState {
                 self.selected = index;
                 Screen::Node { index }
             }
-            (Screen::Fleet { selected }, Buttons::B) => {
-                self.selected = *selected;
-                Screen::Menu { cursor: MENU_GPS }
-            }
             (Screen::Fleet { selected }, dpad) => {
                 let Some(view) = view else { return Effect::None };
                 let Some(moved) = step(*selected, dpad, view) else { return Effect::None };
                 self.selected = moved;
                 Screen::Fleet { selected: moved }
+            }
+            (Screen::Node { index }, Buttons::A) => {
+                let index = *index;
+                return self.ask_power_cycle(index, view);
             }
             (Screen::Node { index }, Buttons::B) => Screen::Fleet { selected: *index },
             (Screen::Node { index }, Buttons::UP | Buttons::DOWN) => {
@@ -161,24 +324,55 @@ impl UiState {
                 self.selected = index;
                 Screen::Node { index }
             }
+            (Screen::PowerCycle { index, slot, label }, Buttons::A) => {
+                let effect = Effect::PowerCycle { slot: *slot, label: std::mem::take(label) };
+                self.screen = Screen::Node { index: *index };
+                return effect;
+            }
+            (Screen::PowerCycle { index, label, .. }, Buttons::B) => {
+                let text = format!("{label} not power-cycled");
+                let index = *index;
+                self.say(text, now);
+                Screen::Node { index }
+            }
             (Screen::Menu { .. }, Buttons::B) => Screen::Fleet { selected: self.selected },
             (Screen::Menu { cursor }, Buttons::A) => match *cursor {
                 MENU_GPS => {
                     self.screen = Screen::Gps;
                     return Effect::ShowSky(true);
                 }
+                MENU_SETTINGS => return Effect::OpenSettings,
                 MENU_FAULTS => Screen::Faults { scroll: 0 },
-                _ => return Effect::StopCapture,
+                _ => Screen::ConfirmStop,
             },
             (Screen::Menu { cursor }, Buttons::UP) => {
                 Screen::Menu { cursor: cursor.saturating_sub(1) }
             }
             (Screen::Menu { cursor }, Buttons::DOWN) => {
-                Screen::Menu { cursor: (cursor + 1).min(MENU_STOP) }
+                Screen::Menu { cursor: (*cursor + 1).min(MENU_STOP) }
             }
             (Screen::Gps, Buttons::B) => {
                 self.screen = Screen::Menu { cursor: MENU_GPS };
                 return Effect::ShowSky(false);
+            }
+            (Screen::Settings { .. }, Buttons::A) => return Effect::Apply,
+            (Screen::Settings { .. }, Buttons::B) => Screen::Menu { cursor: MENU_SETTINGS },
+            (Screen::Settings { cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+                let moved = if button == Buttons::UP {
+                    cursor.saturating_sub(1)
+                } else {
+                    (*cursor + 1).min(ROWS.len() - 1)
+                };
+                let changed = moved != *cursor;
+                *cursor = moved;
+                return redraw_if(changed);
+            }
+            (Screen::Settings { form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
+                // A locked row steps nothing, so it draws nothing new.
+                let before = form.clone();
+                let row = ROWS.get(*cursor).copied().unwrap_or(Row::Pool);
+                form.step(row, if button == Buttons::LEFT { -1 } else { 1 });
+                return redraw_if(before != *form);
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
             (Screen::Faults { scroll }, Buttons::UP) => {
@@ -190,28 +384,57 @@ impl UiState {
             }
             (Screen::Faults { scroll }, Buttons::DOWN) => {
                 let entries = view.map_or(0, |view| view.faults.len() + view.notes.len());
-                Screen::Faults { scroll: (scroll + 1).min(entries.saturating_sub(1)) }
+                Screen::Faults { scroll: (*scroll + 1).min(entries.saturating_sub(1)) }
             }
+            (Screen::ConfirmStop, Buttons::A) => {
+                self.screen = Screen::Stopping;
+                return Effect::StopCapture;
+            }
+            (Screen::ConfirmStop, Buttons::B) => Screen::Menu { cursor: MENU_STOP },
             _ => return Effect::None,
         };
         self.go(next)
     }
 
     /// Home: the cursor moves, A picks, and nothing else does anything.
-    fn home(&mut self, cursor: usize, button: Buttons) -> Effect {
+    fn on_home(&mut self, cursor: usize, button: Buttons) -> Effect {
         let next = match button {
             Buttons::UP => Screen::Home { cursor: cursor.saturating_sub(1) },
             Buttons::DOWN => Screen::Home { cursor: (cursor + 1).min(HOME.len() - 1) },
             Buttons::A if cursor == 0 => {
                 self.notice = None;
-                self.selected = 0;
-                self.screen = Screen::Fleet { selected: 0 };
+                self.screen = Screen::Connecting;
                 return Effect::StartCapture;
             }
             Buttons::A => return Effect::Quit,
             _ => return Effect::None,
         };
         self.go(next)
+    }
+
+    /// A on the node in slot `index`: the confirm when it can be power-cycled, or a notice saying
+    /// why not. A node needs only its slot: one that has stopped heartbeating, or never has, is
+    /// what a power-cycle is for.
+    fn ask_power_cycle(&mut self, index: u8, view: Option<&View>) -> Effect {
+        let Some(view) = view else { return Effect::None };
+        let Some(row) = view.nodes.iter().find(|node| node.slot.index == index) else {
+            return Effect::None;
+        };
+        // A bridge with no carrier is refused here, so it is never sent a request it can only
+        // refuse.
+        let why = match row.power_cycle {
+            PowerCycle::NotConnected => words::NOT_CONNECTED,
+            PowerCycle::NoCarrier => NO_CARRIER,
+            PowerCycle::Allowed => {
+                // The view gives only an index that names a slot.
+                let Some(slot) = Slot::from_u8(row.slot.index) else { return Effect::None };
+                self.notice = None;
+                self.screen = Screen::PowerCycle { index, slot, label: row.slot.label.clone() };
+                return Effect::Redraw;
+            }
+        };
+        self.say(why.to_owned(), Some(view.now_ms));
+        Effect::Redraw
     }
 
     /// Put `next` up: a redraw when it differs.
@@ -222,6 +445,11 @@ impl UiState {
         self.screen = next;
         Effect::Redraw
     }
+}
+
+/// A redraw when `changed`.
+const fn redraw_if(changed: bool) -> Effect {
+    if changed { Effect::Redraw } else { Effect::None }
 }
 
 /// The slot the fleet shows selected: `selected` when a node sits there, else the lowest slot that

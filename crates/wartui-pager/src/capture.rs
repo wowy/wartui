@@ -1,0 +1,193 @@
+//! A capture's start and stop, as `wartui run` makes them, for the Pager.
+//!
+//! **Every capture goes in [`LOOT_DIR`]**, the Pager's loot directory, the simulator's included,
+//! named as `wartui run` names one. `Store::create` makes no parents, so [`session_config`]
+//! creates the directory first, and the main loop names it only once the bridge has announced
+//! itself: a bridge that never answers leaves no empty capture behind.
+//!
+//! **The bridge's receiver is the only position tier.** A host GPS search would probe the Pager's
+//! own serial ports, and there is no typed-in position on a device with no keyboard.
+//!
+//! **[`stop`] runs the stop's steps in order**: the session, so the last batch commits; the link;
+//! every transport `wartui_bridge::close_all` waits for; `pineapd`'s GPS given back; and the ports
+//! still held, named. The firmware's stop gives a payload about a second between `SIGINT` and
+//! `SIGKILL` (`docs/pager-findings.md` § "Payloads"), so a stop on a signal waits neither for
+//! `pineapd`'s restart nor for the held ports.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::NaiveDateTime;
+use wartui_app::position::Sources;
+use wartui_app::session::{HostBuild, Refusal, Refused, Session, SessionConfig};
+use wartui_app::settings::{Config, Link, Settings};
+use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_core::gps::Gps;
+use wartui_core::store::StoreConfig;
+use wartui_core::ubx;
+
+use crate::pineapd::{self, Taken};
+use crate::words;
+
+/// Where every capture goes.
+pub const LOOT_DIR: &str = "/root/loot/wartui";
+
+/// How old a bridge receiver's fix may be before the rows stop taking it: `wartui run`'s
+/// `--gps-max-age` default.
+pub const GPS_MAX_AGE: Duration = Duration::from_secs(5);
+
+/// The longest a button stop waits for a serial port's handles to close before naming it held.
+const PORTS_CLOSE_WITHIN: Duration = Duration::from_secs(2);
+
+/// A capture ready to start, and where it goes.
+#[derive(Debug)]
+pub struct Planned {
+    /// What the session is started with.
+    pub config: SessionConfig,
+    /// The capture file.
+    pub path: PathBuf,
+}
+
+/// A capture that did not start: why, and the link it would have run over, still open.
+#[derive(Debug)]
+pub struct NotStarted {
+    /// Why, in the operator's words.
+    pub why: String,
+    /// The link, to close.
+    pub link: Box<LinkHandle>,
+}
+
+/// What a stopped capture wrote, for the Summary screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// The capture file's name.
+    pub file: String,
+    /// Rows written.
+    pub written: u64,
+    /// Rows dropped.
+    pub dropped: u64,
+    /// Ports still held after the stop.
+    pub held: Vec<String>,
+    /// Whether a session task panicked, so the capture may not have closed out.
+    pub failed: bool,
+}
+
+/// A capture named for `now` in `dir`, created first, from the saved settings `saved`. `sim` is the
+/// simulator's capture: test data, over no link, whose bridge has no receiver to wait for.
+///
+/// # Errors
+/// When `dir` cannot be created, naming it.
+pub fn session_config(
+    dir: &Path,
+    now: NaiveDateTime,
+    saved: &Config,
+    sim: bool,
+) -> Result<Planned, String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+    let path = dir.join(wartui_app::capture::dated_path(now));
+    let sources = Sources { bridge: Some(Gps::bridged(GPS_MAX_AGE)), ..Sources::default() };
+    let config = SessionConfig {
+        store: StoreConfig::new(&path),
+        notes: None,
+        test_data: sim,
+        link: (!sim).then(|| Link::Usb.into()),
+        position: sources.chain(GPS_MAX_AGE),
+        wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), sim),
+        record_raw: false,
+        excluded_ssids: saved.excluded_ssids.clone(),
+        gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+        build: Some(HostBuild {
+            host_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),
+            release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
+        }),
+    };
+    Ok(Planned { config, path })
+}
+
+/// Start `planned` over `link`, which announced `announced`, saving through `settings`. Call it
+/// inside a tokio runtime.
+///
+/// # Errors
+/// [`NotStarted`], with the link, when the store cannot be created or the bridge is incompatible.
+pub fn start(
+    link: LinkHandle,
+    announced: Option<BridgeInfo>,
+    planned: Planned,
+    settings: Settings,
+) -> Result<Session, NotStarted> {
+    let health = Box::new(wartui_desktop::health::read);
+    match Session::start(planned.config, link, announced, Some(health), settings) {
+        Ok(session) => {
+            tracing::info!(db = %planned.path.display(), "capture started");
+            Ok(session)
+        }
+        Err(Refused { reason, link }) => {
+            let why = match &reason {
+                Refusal::Store(error) => format!("creating {}: {error}", planned.path.display()),
+                Refusal::Incompatible(core) => words::incompatible(
+                    core.version,
+                    wartui_proto::link::BRIDGE_VERSION,
+                    core.standing,
+                ),
+            };
+            Err(NotStarted { why, link })
+        }
+    }
+}
+
+/// Stop `session`, whose capture is `file`, and run the rest of the stop in order (the module's
+/// `//!`), giving back what `taken` changed. On a `signal` it waits for no restart and names no
+/// held port.
+pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: bool) -> Summary {
+    let mut summary = Summary {
+        file: file
+            .file_name()
+            .map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned()),
+        ..Summary::default()
+    };
+    match session.stop().await {
+        Ok(end) => {
+            tracing::info!(
+                written = end.report.written,
+                dropped = end.report.dropped,
+                "capture stopped"
+            );
+            summary.written = end.report.written;
+            summary.dropped = end.report.dropped;
+            end.link.close().await;
+        }
+        Err(error) => {
+            tracing::error!(%error, "stopping the capture");
+            summary.failed = true;
+        }
+    }
+    wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
+    give_back(taken, !signal).await;
+    if !signal {
+        summary.held = wartui_bridge::serial::held_ports(PORTS_CLOSE_WITHIN).await;
+        for path in &summary.held {
+            tracing::warn!(
+                path,
+                "the port has not closed; unplug and replug the bridge's USB cable"
+            );
+        }
+    }
+    summary
+}
+
+/// Give back what `taken` changed, off the runtime's workers, waiting for `pineapd`'s restart when
+/// `wait`.
+pub async fn give_back(taken: Option<Taken>, wait: bool) {
+    let Some(taken) = taken.filter(Taken::changed) else { return };
+    let restored =
+        tokio::task::spawn_blocking(move || pineapd::give_back(&mut pineapd::System, taken, wait));
+    if restored.await.is_err() {
+        tracing::error!("giving pineapd back panicked");
+    }
+}
+
+/// Take `pineapd`'s GPS off the bridge's port, off the runtime's workers.
+pub async fn take() -> Option<Taken> {
+    tokio::task::spawn_blocking(|| pineapd::take(&mut pineapd::System)).await.ok()
+}
