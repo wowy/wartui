@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use common::{fleet_of, view};
@@ -14,12 +15,17 @@ use wartui_app::settings::{Config, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
+use wartui_core::store::UploadSite;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::Summary;
+use wartui_pager::captures::{CaptureRow, Uploads};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::steer;
-use wartui_pager::ui::{Effect, MENU_SETTINGS, NOTICE_MS, ROWS, Screen, UiState};
+use wartui_pager::ui::{
+    Back, Effect, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page, PageStage, ROWS, Screen, Target,
+    Tone, UiState,
+};
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::{FanDuty, FanStats};
@@ -61,7 +67,8 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
 
@@ -69,8 +76,8 @@ fn ui_state_quits_when_a_is_pressed_on_exit() {
 fn ui_state_keeps_home_cursor_in_menu_when_moved_past_either_end() {
     let mut ui = UiState::new();
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
-    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 1 });
+    press(&mut ui, &[Buttons::DOWN; 3], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
 }
 
 #[test]
@@ -242,11 +249,11 @@ fn ui_state_shows_sky_when_gps_is_picked_and_hides_it_when_b_is_pressed() {
 fn ui_state_opens_faults_when_picked_and_returns_to_menu_when_b_is_pressed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN], Some(&view));
+    press(&mut ui, &[Buttons::DOWN; 3], Some(&view));
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Faults { scroll: 0 });
     assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Menu { cursor: 2 });
+    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
 }
 
 #[test]
@@ -287,8 +294,8 @@ fn ui_state_scrolls_faults_back_one_shown_entry_when_list_shrank() {
 fn ui_state_stops_capture_when_stop_is_picked_and_confirmed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN; 5], Some(&view));
-    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
+    press(&mut ui, &[Buttons::DOWN; 6], Some(&view));
+    assert_eq!(ui.screen, Screen::Menu { cursor: 4 });
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
     assert_eq!(ui.screen, Screen::ConfirmStop);
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::StopCapture);
@@ -300,16 +307,267 @@ fn ui_state_keeps_capture_when_stop_confirm_is_cancelled() {
     let view = seven();
     let mut ui = UiState::at(Screen::ConfirmStop);
     assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
+    assert_eq!(ui.screen, Screen::Menu { cursor: 4 });
 }
 
 #[test]
-fn ui_state_goes_home_when_a_or_b_is_pressed_on_summary() {
+fn ui_state_goes_home_when_b_is_pressed_on_summary() {
+    let mut ui = UiState::at(Screen::Summary(Summary::default()));
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+}
+
+#[test]
+fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
+    let mut ui = UiState::at(Screen::Summary(Summary::default()));
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+}
+
+#[test]
+fn ui_state_opens_captures_when_picked_on_home() {
+    let mut ui = UiState::new();
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
+}
+
+/// Two captures, named for their evenings.
+fn rows() -> Vec<CaptureRow> {
+    ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"]
+        .map(|name| CaptureRow {
+            path: PathBuf::from("/root/loot/wartui").join(name),
+            bytes: 12_300_000,
+            uploads: Uploads::Read { wdgwars: None, wigle: None },
+        })
+        .to_vec()
+}
+
+fn paths(list: &[CaptureRow]) -> Vec<PathBuf> {
+    list.iter().map(|row| row.path.clone()).collect()
+}
+
+#[test]
+fn ui_state_clamps_cursor_when_captures_are_shown() {
+    let mut ui = UiState::new();
+    ui.captures(rows(), 9);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+    ui.captures(Vec::new(), 3);
+    assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: 0 });
+}
+
+#[test]
+fn ui_state_moves_cursor_within_captures_when_up_or_down_is_pressed() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    press(&mut ui, &[Buttons::DOWN; 4], None);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+}
+
+#[test]
+fn ui_state_goes_home_when_b_is_pressed_on_captures() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+}
+
+#[test]
+fn ui_state_asks_upload_of_all_new_when_a_is_pressed_on_first_row() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::AllNew(paths(&rows()))));
+    let Screen::Upload { page, back, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!(page.stage, PageStage::Working);
+    assert_eq!(*back, Back::Captures { list: rows(), cursor: 0 });
+}
+
+#[test]
+fn ui_state_opens_actions_when_a_is_pressed_on_capture_row() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 2 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::CaptureActions { list: rows(), at: 1, cursor: 0 });
+}
+
+#[test]
+fn ui_state_returns_to_same_row_when_b_is_pressed_on_actions() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 1 });
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+}
+
+#[test]
+fn ui_state_asks_upload_of_capture_when_upload_is_picked() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 0 });
+    let path = rows()[1].path.clone();
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(path)));
+    let Screen::Upload { back, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!(*back, Back::Captures { list: rows(), cursor: 2 });
+}
+
+#[test]
+fn ui_state_asks_export_when_export_is_picked() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 0 });
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Export(rows()[0].path.clone()));
+}
+
+#[test]
+fn ui_state_puts_up_exporting_page_when_export_is_picked() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 1 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Export(rows()[1].path.clone()));
+    let Screen::Exported { page, at, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!((page.title.as_str(), page.stage, *at), ("Exporting", PageStage::Working, 1));
+    // Nothing leaves the page until the result replaces it.
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
+}
+
+#[test]
+fn ui_state_opens_captures_on_same_row_when_exported_page_is_left() {
     for button in [Buttons::A, Buttons::B] {
-        let mut ui = UiState::at(Screen::Summary(Summary::default()));
-        assert_eq!(ui.on_button(button, None), Effect::Home);
-        assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+        let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 1 });
+        ui.on_button(Buttons::A, None);
+        let page =
+            Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
+        ui.exported(page);
+        assert!(matches!(ui.screen, Screen::Exported { at: 0, .. }), "{:?}", ui.screen);
+        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: 1 });
     }
+}
+
+#[test]
+fn ui_state_scrolls_exported_page_when_up_and_down_are_pressed() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 1 });
+    ui.on_button(Buttons::A, None);
+    let lines = (0..3).map(|n| (format!("line {n}"), Tone::Text)).collect();
+    ui.exported(Page { title: "Exported".to_owned(), lines, stage: PageStage::Ended });
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert!(matches!(ui.screen, Screen::Exported { scroll: 2, .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_ignores_exported_result_when_the_screen_is_not_up() {
+    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    let page = Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
+    ui.exported(page);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+}
+
+#[test]
+fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+    ui.upload_ended(&[UploadSite::Wigle], Some(5_000));
+    assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
+    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    ui.upload_ended(&[], None);
+    assert_eq!(ui.notice(None), Some("upload finished"));
+}
+
+#[test]
+fn ui_state_keeps_quiet_when_upload_ends_with_its_page_up() {
+    let back = Back::Captures { list: rows(), cursor: 1 };
+    let page = Page { title: String::new(), lines: Vec::new(), stage: PageStage::Sending };
+    let mut ui = UiState::at(Screen::Upload { page, scroll: 0, back });
+    ui.upload_ended(&[], Some(0));
+    assert_eq!(ui.notice(Some(0)), None);
+}
+
+#[test]
+fn ui_state_asks_upload_of_running_capture_when_picked_on_menu() {
+    let view = seven();
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
+    assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Upload(Target::Running));
+    assert!(matches!(ui.screen, Screen::Upload { back: Back::Menu, .. }), "{:?}", ui.screen);
+}
+
+/// The upload page up at `stage`, asked from `back`.
+fn upload_at(stage: PageStage, back: Back) -> UiState {
+    let page =
+        Page { title: "Upload".to_owned(), lines: vec![("a".to_owned(), Tone::Text)], stage };
+    UiState::at(Screen::Upload { page, scroll: 0, back })
+}
+
+fn from_captures() -> Back {
+    Back::Captures { list: rows(), cursor: 2 }
+}
+
+#[test]
+fn ui_state_cancels_and_goes_back_when_b_is_pressed_on_working() {
+    let mut ui = upload_at(PageStage::Working, from_captures());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+}
+
+#[test]
+fn ui_state_sends_when_a_is_pressed_on_confirm() {
+    let mut ui = upload_at(PageStage::Confirm, from_captures());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::SendUpload);
+    assert!(matches!(ui.screen, Screen::Upload { .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_cancels_and_says_not_uploaded_when_b_is_pressed_on_confirm() {
+    let mut ui = upload_at(PageStage::Confirm, Back::Menu);
+    assert_eq!(ui.on_button(Buttons::B, Some(&seven())), Effect::CancelUpload);
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
+    assert_eq!(ui.notice(None), Some("not uploaded"));
+}
+
+#[test]
+fn ui_state_keeps_upload_running_when_b_is_pressed_while_sending() {
+    let mut ui = upload_at(PageStage::Sending, from_captures());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+}
+
+#[test]
+fn ui_state_rereads_captures_when_upload_has_ended() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = upload_at(PageStage::Ended, from_captures());
+        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: 2 });
+    }
+}
+
+#[test]
+fn ui_state_goes_back_to_menu_when_upload_has_ended_from_menu() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = upload_at(PageStage::Ended, Back::Menu);
+        assert_eq!(ui.on_button(button, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
+    }
+}
+
+#[test]
+fn ui_state_scrolls_page_only_as_far_as_last_line_when_down_is_pressed() {
+    let lines = ["a", "b", "c"].map(|text| (text.to_owned(), Tone::Text)).to_vec();
+    let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
+    let mut ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    press(&mut ui, &[Buttons::DOWN; 5], None);
+    assert!(matches!(ui.screen, Screen::Upload { scroll: 2, .. }), "{:?}", ui.screen);
+    press(&mut ui, &[Buttons::UP; 5], None);
+    assert!(matches!(ui.screen, Screen::Upload { scroll: 0, .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_keeps_scroll_when_upload_page_is_replaced() {
+    let lines = ["a", "b", "c"].map(|text| (text.to_owned(), Tone::Text)).to_vec();
+    let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Confirm };
+    let mut ui = UiState::at(Screen::Upload { page, scroll: 2, back: Back::Menu });
+    let next = Page { title: "Uploading".to_owned(), lines: Vec::new(), stage: PageStage::Sending };
+    ui.upload_page(next.clone());
+    assert_eq!(ui.screen, Screen::Upload { page: next, scroll: 2, back: Back::Menu });
+}
+
+#[test]
+fn ui_state_ignores_upload_page_when_no_upload_is_up() {
+    let mut ui = UiState::new();
+    let page = Page { title: "Uploading".to_owned(), lines: Vec::new(), stage: PageStage::Sending };
+    ui.upload_page(page);
+    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
 }
 
 /// Controls whose engine is `rx`, saving through `settings`.
@@ -553,4 +811,34 @@ fn ui_state_seeds_settings_from_view_when_opened() {
     let Screen::Settings { form, .. } = &ui.screen else { panic!("settings open") };
     assert_eq!(**form, Form::open(&view(&snapshot), controls.settings()));
     assert_eq!(form.planner().map(|p| p.sparse_nodes), Some(SparseNodes::AUTO));
+}
+
+#[test]
+fn ui_state_keeps_notice_when_cursor_moves_on_captures() {
+    let mut ui = upload_at(PageStage::Confirm, from_captures());
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
+    assert_eq!(ui.notice(None), Some("not uploaded"));
+    press(&mut ui, &[Buttons::DOWN, Buttons::UP, Buttons::LEFT, Buttons::RIGHT], None);
+    assert_eq!(ui.notice(None), Some("not uploaded"));
+}
+
+#[test]
+fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+        ui.upload_ended(&[UploadSite::Wigle], None);
+        ui.on_button(Buttons::DOWN, None);
+        assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
+        ui.on_button(button, None);
+        assert_eq!(ui.notice(None), None, "{button:?}");
+    }
+}
+
+#[test]
+fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
+    let mut ui = UiState::new();
+    press(&mut ui, &[Buttons::DOWN; 4], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    press(&mut ui, &[Buttons::UP], None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
 }

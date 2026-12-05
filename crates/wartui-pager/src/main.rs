@@ -22,6 +22,27 @@
 //! Summary; a signal stop exits. The device threads are joined and the runtime shut down only at
 //! exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself, since the
 //! `LED` command takes about 0.4 s of that second.
+//!
+//! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
+//! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
+//! `SQLITE_TMPDIR`, else `TMPDIR`, else `/var/tmp`, and on the Pager `/var` links to `/tmp`, a
+//! tmpfs in 251 MiB of RAM with no swap. The payload's environment has no `TMPDIR`. The process
+//! cannot set its own environment (`std::env::set_var` is `unsafe`, and `unsafe_code` is denied),
+//! and `PRAGMA temp_store_directory` is deprecated and unsafe beside a running capture. So `main`
+//! re-executes the binary with `SQLITE_TMPDIR` set to [`LOOT_DIR`], on the eMMC. `exec` keeps the
+//! PID and process group, so the stop signal and the screen are unaffected. A `SQLITE_TMPDIR`
+//! already set is kept. If the directory or the `exec` fails, the error goes to stderr and the
+//! process runs on, with exports in RAM.
+//!
+//! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
+//! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
+//! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
+//! as the terminal's do; a send that finished is already recorded in its capture. The keys are
+//! read from the config file as each upload starts, and an export reads the excluded SSIDs the
+//! same way. An export's screen is up from the press, and the export runs on a thread that sends its
+//! page on a channel the loop reads beside the buttons, so a stop signal during an export exits at
+//! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
+//! an upload still preparing or asking, so a later one never shows its confirm.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -35,6 +56,7 @@ use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, Settings, SettingsStore};
+use wartui_app::upload::Endpoints;
 use wartui_app::view::View;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
@@ -43,13 +65,15 @@ use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::{self, LOOT_DIR, NotStarted};
+use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
 use wartui_pager::pineapd::Taken;
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
-use wartui_pager::ui::{Effect, Screen, UiState};
+use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
+use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::words;
 use wartui_proto::plan::MAX_NODES;
 
@@ -99,7 +123,36 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// Whether `SQLITE_TMPDIR` needs setting: it is unset or empty in the environment `lookup` reads.
+fn temp_dir_needed(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
+    lookup("SQLITE_TMPDIR").is_none_or(|value| value.is_empty())
+}
+
+/// Replaces the process with itself under `SQLITE_TMPDIR=LOOT_DIR`. Returns only on failure.
+fn reexec_with_temp_dir() {
+    use std::os::unix::process::CommandExt;
+    if let Err(error) = std::fs::create_dir_all(LOOT_DIR) {
+        eprintln!("Error: cannot create {LOOT_DIR}: {error}");
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            eprintln!("Error: cannot find this program to restart it: {error}");
+            return;
+        }
+    };
+    let error = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("SQLITE_TMPDIR", LOOT_DIR)
+        .exec();
+    eprintln!("Error: cannot restart with SQLITE_TMPDIR: {error}");
+}
+
 fn main() -> ExitCode {
+    if temp_dir_needed(|name| std::env::var_os(name)) {
+        reexec_with_temp_dir();
+    }
     let args = match parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(error) => {
@@ -208,6 +261,9 @@ async fn run(
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
     let mut terminate = Terminate::new();
+    let (reports_tx, mut reports) = mpsc::unbounded_channel();
+    let mut upload = Upload::new(Endpoints::live(), reports_tx);
+    let (exports_tx, mut exports) = mpsc::unbounded_channel();
     let mut ui = UiState::new();
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
@@ -249,6 +305,7 @@ async fn run(
                         if let Phase::Running(running) = std::mem::replace(&mut phase, Phase::Idle)
                         {
                             draw(&ui, None);
+                            upload.cancel();
                             let summary = capture::stop(
                                 running.session,
                                 &running.path,
@@ -262,6 +319,34 @@ async fn run(
                         }
                         view = None;
                     }
+                    Effect::OpenCaptures { cursor } => {
+                        match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR)))
+                            .await
+                        {
+                            Ok(Ok(list)) => ui.captures(list, cursor),
+                            Ok(Err(error)) => {
+                                ui.home(Some(format!("reading {LOOT_DIR}: {error}")));
+                            }
+                            Err(error) => ui.home(Some(format!("reading {LOOT_DIR}: {error}"))),
+                        }
+                    }
+                    Effect::Upload(target) => {
+                        begin_upload(target, args, &phase, &mut upload, &mut ui);
+                    }
+                    Effect::SendUpload => {
+                        upload.send();
+                        ui.upload_page(upload.page());
+                    }
+                    Effect::CancelUpload => {
+                        upload.cancel();
+                        ui.upload_page(upload.page());
+                    }
+                    Effect::Export(path) => match load_saved(args) {
+                        Ok((config, _)) => {
+                            captures::spawn_export(path, config.excluded_ssids, exports_tx.clone());
+                        }
+                        Err(error) => ui.exported(captures::not_exported(error)),
+                    },
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
@@ -283,6 +368,7 @@ async fn run(
                     else {
                         continue;
                     };
+                    upload.cancel();
                     ui.screen = Screen::Stopping;
                     draw(&ui, None);
                     let summary =
@@ -313,6 +399,17 @@ async fn run(
                 // The transport retries: say why, and wait again.
                 Heard::Ready(Err(why)) => ui.say(words::not_ready(&why), None),
             },
+            Some(report) = reports.recv() => {
+                match upload.on_report(report) {
+                    Reported::Ignored => {}
+                    Reported::Changed => ui.upload_page(upload.page()),
+                    Reported::Finished(failed) => {
+                        ui.upload_page(upload.page());
+                        ui.upload_ended(&failed, view.as_ref().map(|view| view.now_ms));
+                    }
+                }
+            }
+            Some(page) = exports.recv() => ui.exported(page),
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
                 signal = true;
@@ -336,6 +433,59 @@ async fn run(
         device.send(lights.finish());
     }
     clean
+}
+
+/// Put the upload of `target` up: the one under way, or a new one from the config file's keys.
+fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload, ui: &mut UiState) {
+    if upload.under_way() {
+        ui.upload_page(upload.page());
+        return;
+    }
+    let (config, file) = match load_saved(args) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            ui.upload_page(Page {
+                title: words::CANNOT_UPLOAD_TITLE.to_owned(),
+                lines: vec![(error, Tone::Fault)],
+                stage: PageStage::Ended,
+            });
+            return;
+        }
+    };
+    let (captures, all_new) = match target {
+        Target::Capture(path) => (vec![path], false),
+        Target::AllNew(paths) => (paths, true),
+        Target::Running => match phase {
+            Phase::Running(running) => (vec![running.path.clone()], false),
+            _ => {
+                ui.upload_page(Page {
+                    title: words::CANNOT_UPLOAD_TITLE.to_owned(),
+                    lines: vec![(words::NO_CAPTURE_RUNNING.to_owned(), Tone::Warning)],
+                    stage: PageStage::Ended,
+                });
+                return;
+            }
+        },
+    };
+    upload.start(UploadRequest {
+        captures,
+        keys: config.api_keys,
+        excluded_ssids: config.excluded_ssids,
+        config: file,
+        all_new,
+    });
+    ui.upload_page(upload.page());
+}
+
+/// The config file's settings (the defaults with no file), and the path of the file read: the
+/// operator's `--config`, else the default.
+fn load_saved(args: &Args) -> Result<(Config, Option<PathBuf>), String> {
+    let file = ConfigFile::new(args.config.as_deref());
+    let saved = match &file {
+        Some(file) => settings::load(file).map_err(|error| error.to_string())?,
+        None => Config::default(),
+    };
+    Ok((saved, file.map(|file| file.path().to_path_buf())))
 }
 
 /// `shown`, with the LED and the motor brought up to it.
@@ -382,17 +532,14 @@ async fn connect(link: &mut LinkHandle) -> Result<Option<BridgeInfo>, NotReady> 
 /// Start capture: the simulator's capture at once, or the wait for the bridge over USB, with
 /// `pineapd` off its port. A failure goes back Home, or to Refused.
 async fn begin(args: &Args, ui: &mut UiState) -> Phase {
-    let file = ConfigFile::new(args.config.as_deref());
-    let saved = match &file {
-        Some(file) => match settings::load(file) {
-            Ok(saved) => saved,
-            Err(error) => {
-                ui.home(Some(error.to_string()));
-                return Phase::Idle;
-            }
-        },
-        None => Config::default(),
+    let saved = match load_saved(args) {
+        Ok((saved, _)) => saved,
+        Err(error) => {
+            ui.home(Some(error));
+            return Phase::Idle;
+        }
     };
+    let file = ConfigFile::new(args.config.as_deref());
     let memory = saved.bridge.memory();
     let store = file.map(|file| Arc::new(file) as Arc<dyn SettingsStore>);
     let settings = Settings::new(store, saved.clone(), memory.clone());
@@ -486,10 +633,25 @@ async fn let_go(phase: Phase, wait: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, parse};
+    use super::{Args, parse, temp_dir_needed};
 
     fn args(text: &str) -> Result<Args, String> {
         parse(text.split_whitespace().map(Into::into))
+    }
+
+    #[test]
+    fn temp_dir_needed_is_true_when_unset() {
+        assert!(temp_dir_needed(|_| None));
+    }
+
+    #[test]
+    fn temp_dir_needed_is_true_when_empty() {
+        assert!(temp_dir_needed(|_| Some("".into())));
+    }
+
+    #[test]
+    fn temp_dir_needed_is_false_when_set() {
+        assert!(!temp_dir_needed(|_| Some("/data/tmp".into())));
     }
 
     #[test]

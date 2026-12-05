@@ -23,8 +23,11 @@ use wartui_app::view::{NodeRow, Planning, ReceiverSummary, ScanShown, Severity, 
 use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
+use crate::captures::CaptureRow;
 use crate::fonts::Fonts;
-use crate::ui::{GRID_COLUMNS, HOME, MENU, ROWS, Screen, UiState, present};
+use crate::ui::{
+    ACTIONS, GRID_COLUMNS, HOME, MENU, Page, PageStage, ROWS, Screen, Tone, UiState, present,
+};
 use crate::words;
 
 /// The screen's width at the landscape rotation.
@@ -154,6 +157,22 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 palette::TEXT,
                 "A stop  B cancel",
             );
+        }
+        (Screen::Captures { list, cursor }, _) => {
+            captures(&mut canvas, list, *cursor);
+            above_hint(&mut canvas, notice, 1);
+        }
+        (Screen::CaptureActions { list, at, cursor }, _) => {
+            let title = list
+                .get(*at)
+                .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
+            menu(&mut canvas, &title, &ACTIONS, *cursor, "A pick  B back");
+        }
+        (Screen::Upload { page, scroll, .. }, _) => {
+            page_screen(&mut canvas, page, *scroll, "B cancel")
+        }
+        (Screen::Exported { page, scroll, .. }, _) => {
+            page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
         (_, None) => {
             canvas.text(
@@ -288,27 +307,53 @@ pub fn fit(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> String {
     dots
 }
 
-/// `text` broken at spaces into lines of at most `max_w` at `size`. A word wider than a line is
-/// cut with `...`.
+/// `text` broken at spaces into lines of at most `max_w` at `size`. Leading spaces indent the
+/// first line. A run of spaces inside a line is kept, and one at a break is dropped. A word wider
+/// than a line is cut with `...`.
 #[must_use]
 pub fn wrap(fonts: &Fonts, text: &str, max_w: i32, size: u8) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
-        let joined = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+    let mut gap = 0;
+    for word in text.split(' ') {
+        if word.is_empty() {
+            gap += 1;
+            continue;
+        }
+        let joined = if line.is_empty() {
+            let indent = if lines.is_empty() { gap } else { 0 };
+            format!("{}{word}", " ".repeat(indent))
+        } else {
+            format!("{line}{}{word}", " ".repeat(gap + 1))
+        };
+        gap = 0;
         if fonts.width(&joined, size) <= max_w {
             line = joined;
             continue;
         }
-        if !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
+        if line.is_empty() {
+            line = fit(fonts, &joined, max_w, size);
+            continue;
         }
+        lines.push(std::mem::take(&mut line));
         line = fit(fonts, word, max_w, size);
     }
     if !line.is_empty() {
         lines.push(line);
     }
     lines
+}
+
+/// A page line's color.
+#[must_use]
+pub const fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Text => palette::TEXT,
+        Tone::Hint => palette::HINT,
+        Tone::Ok => palette::OK,
+        Tone::Warning => palette::WARNING,
+        Tone::Fault => palette::FAULT,
+    }
 }
 
 /// A severity's color.
@@ -454,7 +499,98 @@ fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
             y += small;
         }
     }
-    canvas.hint("A or B home");
+    canvas.hint("A captures  B home");
+}
+
+/// Captures: "Upload all new", then two lines a capture, the cursor's row kept on screen.
+fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
+    let top = canvas.title("Captures") + 2;
+    let place = format!("{} of {}", cursor + 1, list.len() + 1);
+    let w = canvas.fonts.width(&place, Fonts::SMALL);
+    canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
+    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
+    let bottom = HEIGHT - small - 3;
+    // Row 0 is one line, a capture two.
+    let height = |row: usize| if row == 0 { body + 4 } else { body + small + 4 };
+    // The first row shown is the earliest that still leaves the cursor's whole row on screen.
+    let mut first = cursor;
+    let mut used = height(cursor);
+    while first > 0 && top + used + height(first - 1) <= bottom {
+        first -= 1;
+        used += height(first);
+    }
+    let indent = canvas.fonts.width("> ", Fonts::BODY);
+    let x = MARGIN + 4;
+    let mut y = top;
+    for row in first..=list.len() {
+        if y + height(row) > bottom {
+            break;
+        }
+        let color = if row == cursor { palette::TEXT } else { palette::HINT };
+        if row == cursor {
+            canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
+        }
+        let (line, detail) = match row.checked_sub(1).and_then(|i| list.get(i)) {
+            Some(capture) => {
+                (words::capture_line(capture), Some(words::last_uploads(&capture.uploads)))
+            }
+            None => ("Upload all new".to_owned(), None),
+        };
+        canvas.text(x + indent, y, WIDTH - MARGIN - x - indent, &line, color, Fonts::BODY);
+        if let Some((text, tone)) = detail {
+            let room = WIDTH - MARGIN - x - indent;
+            canvas.text(x + indent, y + body, room, &text, tone_color(tone), Fonts::SMALL);
+        }
+        y += height(row);
+    }
+    if list.is_empty() {
+        let at = top + height(0);
+        canvas.text(x + indent, at, WIDTH, words::NO_CAPTURES, palette::HINT, Fonts::SMALL);
+    }
+    canvas.hint("up/down move  A pick  B home");
+}
+
+/// A page: its title, then its lines wrapped, from the line `scroll`, and a hint for its stage
+/// (`working` while it works).
+fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &str) {
+    let top = canvas.title(&page.title);
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let bottom = HEIGHT - small - 3;
+    let scroll = scroll.min(page.lines.len().saturating_sub(1));
+    let wrapped = |text: &str| {
+        wrap(canvas.fonts, &words::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL).len()
+    };
+    let needed: usize = page.lines.iter().map(|(text, _)| wrapped(text)).sum();
+    let gaps = page.lines.len();
+    let room = usize::try_from((bottom - top).max(0)).unwrap_or(0);
+    let used = needed * usize::try_from(small).unwrap_or(1) + gaps * 3;
+    // The place is shown only when the lines do not all fit.
+    if used > room {
+        let place = format!("{} of {}", scroll + 1, page.lines.len());
+        let w = canvas.fonts.width(&place, Fonts::SMALL);
+        canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
+    }
+    let mut y = top;
+    'lines: for (text, tone) in page.lines.iter().skip(scroll) {
+        let color = tone_color(*tone);
+        for line in wrap(canvas.fonts, &words::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL) {
+            if y + small > bottom {
+                break 'lines;
+            }
+            // An indent moves the line right, so its item starts where its text does.
+            let body = line.trim_start_matches(' ');
+            let indent = canvas.fonts.width(&line[..line.len() - body.len()], Fonts::SMALL);
+            canvas.text(MARGIN + 4 + indent, y, WIDTH, body, color, Fonts::SMALL);
+            y += small;
+        }
+        y += 3;
+    }
+    canvas.hint(match page.stage {
+        PageStage::Working => working,
+        PageStage::Confirm => "A upload  B cancel",
+        PageStage::Sending => "B back, the upload carries on",
+        PageStage::Ended => "A or B back",
+    });
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `live` is the view
@@ -857,5 +993,21 @@ mod tests {
         let fonts = Fonts::load().unwrap();
         let room = fonts.width("heartbeat", Fonts::SMALL);
         assert_eq!(wrap(&fonts, "no heartbeat", room, Fonts::SMALL), ["no", "heartbeat"]);
+    }
+
+    #[test]
+    fn wrap_keeps_leading_spaces_when_first_line_is_indented() {
+        let fonts = Fonts::load().unwrap();
+        assert_eq!(wrap(&fonts, "  first upload", 480, Fonts::SMALL), ["  first upload"]);
+        let room = fonts.width("  last:", Fonts::SMALL);
+        assert_eq!(wrap(&fonts, "  last: job", room, Fonts::SMALL), ["  last:", "job"]);
+    }
+
+    #[test]
+    fn wrap_keeps_double_space_when_it_is_inside_a_line() {
+        let fonts = Fonts::load().unwrap();
+        assert_eq!(wrap(&fonts, "WDGWars  12 rows", 480, Fonts::SMALL), ["WDGWars  12 rows"]);
+        let room = fonts.width("WDGWars", Fonts::SMALL);
+        assert_eq!(wrap(&fonts, "WDGWars  12", room, Fonts::SMALL), ["WDGWars", "12"]);
     }
 }

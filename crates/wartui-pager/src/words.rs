@@ -19,6 +19,8 @@
 //! `->`, `-` and `x`. Text that comes from elsewhere, a transport's account of a failure or a
 //! `Display` from `wartui-proto`, goes through [`ascii`], which every text item on screen passes
 //! (`crate::screen`).
+//!
+//! An upload's and an export's wording is in [`upload`], and read from here.
 
 use std::fmt::Write as _;
 
@@ -37,6 +39,9 @@ use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
 use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
+
+pub mod upload;
+pub use upload::*;
 
 /// Shown for a value not known yet.
 pub const NONE: &str = "-";

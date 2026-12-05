@@ -12,10 +12,10 @@
 //!
 //! The clock is local, because the question asked of a filename is which evening it is
 //! rather than which UTC instant. Nothing inside the capture is: the store keeps unix
-//! millis and the WiGLE export is UTC. Nothing reads the stamp back out of a name except
-//! [`list`], comparing names written on the one host — and the repeated hour of a
-//! daylight-saving fall-back is the one place those names are out of order, so two runs
-//! an hour apart across it sort the wrong way round. An offset in the name would settle
+//! millis and the WiGLE export is UTC. A name is read back only to sort it in [`list`] and
+//! to show its start ([`started`]), on names written on the one host — and the repeated
+//! hour of a daylight-saving fall-back is the one place those names are out of order, so
+//! two runs an hour apart across it sort the wrong way round. An offset in the name would settle
 //! it and would cost every other name the width.
 
 use std::io;
@@ -79,15 +79,25 @@ pub fn newest(dir: &Path) -> io::Result<Option<PathBuf>> {
     Ok(list(dir)?.into_iter().next())
 }
 
+/// When the capture at `path` started, the local time its name was given for, or `None` when
+/// [`dated_path`] could not have named it.
+pub fn started(path: &Path) -> Option<NaiveDateTime> {
+    path.file_name()?.to_str().and_then(stamp)
+}
+
 /// Whether `name` is one [`dated_path`] could have produced.
+fn is_capture_name(name: &str) -> bool {
+    stamp(name).is_some()
+}
+
+/// The time in `name`, when [`dated_path`] could have produced it.
 ///
 /// The stamp is parsed and written back out rather than only parsed: chrono reads an
 /// unpadded `2026-9-8` for `%Y-%m-%d` quite happily, and a name spelled that way sorts
 /// above every padded one. Only the canonical spelling is a capture.
-fn is_capture_name(name: &str) -> bool {
-    let Some(stamp) = name.strip_prefix(PREFIX).and_then(|rest| rest.strip_suffix(SUFFIX)) else {
-        return false;
-    };
+fn stamp(name: &str) -> Option<NaiveDateTime> {
+    let stamp = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     NaiveDateTime::parse_from_str(stamp, STAMP)
-        .is_ok_and(|parsed| parsed.format(STAMP).to_string() == stamp)
+        .ok()
+        .filter(|parsed| parsed.format(STAMP).to_string() == stamp)
 }

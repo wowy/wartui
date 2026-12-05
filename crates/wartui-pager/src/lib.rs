@@ -4,7 +4,8 @@
 //! It sits on the same core as the terminal view and the phone binding: a capture is a
 //! `wartui_app::session::Session`, and what it shows is decided once in `View`. This crate only
 //! words it ([`words`]), lays it out ([`screen`]), moves between screens ([`ui`]), carries out
-//! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), moves Hak5's
+//! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), lists the
+//! loot's captures and exports one ([`captures`]), uploads them ([`upload`]), moves Hak5's
 //! `pineapd` off the bridge's port for its length ([`pineapd`]) and drives the hardware
 //! ([`device`], from [`lights`]). The layout, the state machine and the lights are pure, so tests
 //! read frames, effects and requests rather than pixels.
@@ -14,6 +15,7 @@
 //! (`.github/workflows/wartui.yml`).
 
 pub mod capture;
+pub mod captures;
 pub mod device;
 pub mod fonts;
 pub mod lights;
@@ -21,4 +23,5 @@ pub mod pineapd;
 pub mod screen;
 pub mod steer;
 pub mod ui;
+pub mod upload;
 pub mod words;

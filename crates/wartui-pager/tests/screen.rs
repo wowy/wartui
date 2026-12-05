@@ -3,15 +3,18 @@
 
 mod common;
 
-use common::{BOARDS, SIZES, fleet_of, longest_view, view, with_each_fault, with_sky};
+use common::{
+    BOARDS, SIZES, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
+};
 use pagerctl::Color;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
 use wartui_app::view::View;
+use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
-use wartui_pager::ui::{ROWS, Screen, UiState};
+use wartui_pager::ui::{Back, Page, PageStage, ROWS, Screen, Tone, UiState};
 use wartui_pager::words;
 use wartui_proto::bus::Slot;
 
@@ -57,6 +60,22 @@ fn long_summary() -> Summary {
     }
 }
 
+/// A page of every tone, at its longest: a long line, a path with no spaces, and many lines.
+fn longest_page(stage: PageStage) -> Page {
+    let long = common::LONG_REASON.repeat(3);
+    let mut lines: Vec<(String, Tone)> =
+        [Tone::Text, Tone::Hint, Tone::Ok, Tone::Warning, Tone::Fault]
+            .into_iter()
+            .map(|tone| (long.clone(), tone))
+            .collect();
+    lines.push(("/root/loot/wartui/wartui-2026-12-05-09-20-00.wigle.csv".to_owned(), Tone::Text));
+    lines.extend((0..30).map(|i| (format!("line {i}"), Tone::Text)));
+    Page { title: "Upload finished".to_owned(), lines, stage }
+}
+
+const STAGES: [PageStage; 4] =
+    [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
+
 /// Every screen `view` can put up: Home, Connecting, Refused, the fleet, each node, its confirm,
 /// the menu, GPS, settings, faults, the stop confirm, Stopping and Summary.
 fn screens(view: &View) -> Vec<Screen> {
@@ -80,7 +99,24 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::ConfirmStop,
         Screen::Stopping,
         Screen::Summary(long_summary()),
+        Screen::Captures { list: Vec::new(), cursor: 0 },
+        Screen::Captures { list: capture_rows(20), cursor: 0 },
+        Screen::Captures { list: capture_rows(20), cursor: 20 },
+        Screen::Captures { list: capture_rows(5), cursor: 5 },
+        Screen::CaptureActions { list: capture_rows(3), at: 2, cursor: 1 },
+        Screen::Exported {
+            page: longest_page(PageStage::Ended),
+            scroll: 0,
+            list: capture_rows(3),
+            at: 0,
+        },
     ];
+    for stage in STAGES {
+        for scroll in [0, 3, usize::MAX] {
+            let back = Back::Captures { list: capture_rows(2), cursor: 1 };
+            screens.push(Screen::Upload { page: longest_page(stage), scroll, back });
+        }
+    }
     screens.extend(view.nodes.iter().map(|node| Screen::Node { index: node.slot.index }));
     screens.extend(view.nodes.iter().map(|node| Screen::Fleet { selected: node.slot.index }));
     screens
@@ -317,7 +353,7 @@ fn screen_shows_counts_and_held_port_when_summary_is_up() {
         "written 12,345",
         "dropped 0",
         "/dev/ttyACM0 has not closed",
-        "A or B home",
+        "A captures  B home",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -493,4 +529,191 @@ fn screen_says_capture_is_starting_when_no_view_yet() {
     let ui = UiState::at(Screen::Fleet { selected: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
     assert!(shown.contains("starting"), "{shown}");
+}
+
+/// The captures list drawn with its cursor on `cursor`.
+fn captures_at(list: Vec<wartui_pager::captures::CaptureRow>, cursor: usize) -> Frame {
+    screen::draw(&UiState::at(Screen::Captures { list, cursor }), None, &fonts())
+}
+
+#[test]
+fn screen_keeps_cursor_row_on_screen_when_captures_list_is_long() {
+    let list = capture_rows(20);
+    for cursor in 0..=list.len() {
+        let frame = captures_at(list.clone(), cursor);
+        let shown = texts(&frame);
+        let place = format!("{} of {}", cursor + 1, list.len() + 1);
+        assert!(shown.contains(&place.as_str()), "{place} in {shown:?}");
+        let row = match cursor.checked_sub(1) {
+            Some(i) => words::capture_line(&list[i]),
+            None => "Upload all new".to_owned(),
+        };
+        assert!(shown.contains(&row.as_str()), "{row} in {shown:?}");
+        if let Some(i) = cursor.checked_sub(1) {
+            let (detail, _) = words::last_uploads(&list[i].uploads);
+            assert!(shown.contains(&detail.as_str()), "{detail} in {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn screen_shows_dates_sizes_and_last_uploads_when_captures_are_listed() {
+    let shown = joined(&captures_at(capture_rows(5), 0));
+    for expected in ["Captures", "Upload all new", "2026-12-01 14:30:07  12.3 MB", "WDGWars"] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    assert!(shown.contains("WDGWars never  WiGLE never"), "{shown}");
+}
+
+#[test]
+fn screen_marks_unreadable_capture_as_warning_when_it_cannot_be_read() {
+    let frame = captures_at(capture_rows(5), 5);
+    let warned = frame.items.iter().any(|item| {
+        matches!(item, Item::Text { text, color, .. }
+            if text == "unreadable" && *color == screen::palette::WARNING)
+    });
+    assert!(warned, "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_says_no_captures_when_loot_is_empty() {
+    let shown = joined(&captures_at(Vec::new(), 0));
+    assert!(shown.contains("Upload all new") && shown.contains("no captures yet"), "{shown}");
+}
+
+#[test]
+fn screen_shows_actions_under_capture_date_when_capture_is_picked() {
+    let frame = screen::draw(
+        &UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor: 1 }),
+        None,
+        &fonts(),
+    );
+    let shown = joined(&frame);
+    for expected in ["2026-12-01 14:30:07", "Upload", "Export", ">"] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+}
+
+/// An upload page at `stage` with one line, drawn.
+fn upload_page(stage: PageStage) -> Frame {
+    let page = Page {
+        title: "Upload?".to_owned(),
+        lines: vec![("WDGWars 12 rows".to_owned(), Tone::Ok)],
+        stage,
+    };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    screen::draw(&ui, None, &fonts())
+}
+
+#[test]
+fn screen_shows_upload_hint_when_confirm_is_up() {
+    for (stage, hint) in [
+        (PageStage::Working, "B cancel"),
+        (PageStage::Confirm, "A upload  B cancel"),
+        (PageStage::Sending, "B back, the upload carries on"),
+        (PageStage::Ended, "A or B back"),
+    ] {
+        let frame = upload_page(stage);
+        assert!(texts(&frame).contains(&hint), "{hint} in {:?}", texts(&frame));
+        assert!(texts(&frame).contains(&"WDGWars 12 rows"), "{:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn screen_colors_lines_by_tone_when_page_is_drawn() {
+    let frame = upload_page(PageStage::Ended);
+    let ok = frame.items.iter().any(|item| {
+        matches!(item, Item::Text { text, color, .. }
+            if text == "WDGWars 12 rows" && *color == screen::palette::OK)
+    });
+    assert!(ok, "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_wraps_long_page_line_when_it_is_wider_than_screen() {
+    let long = "the site said something long enough that it cannot stay on one line of the Pager";
+    let page = Page {
+        title: "Upload".to_owned(),
+        lines: vec![(long.to_owned(), Tone::Fault)],
+        stage: PageStage::Ended,
+    };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let shown = texts(&screen::draw(&ui, None, &fonts())).join(" ");
+    for word in long.split(' ') {
+        assert!(shown.split(' ').any(|w| w == word), "{word} in {shown}");
+    }
+    assert!(!shown.contains("..."), "{shown}");
+}
+
+#[test]
+fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
+    let lines = ["first", "second", "third"].map(|text| (text.to_owned(), Tone::Text)).to_vec();
+    let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
+    let ui = UiState::at(Screen::Upload { page, scroll: 1, back: Back::Menu });
+    let frame = screen::draw(&ui, None, &fonts());
+    assert!(!texts(&frame).contains(&"first"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"second"), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_shows_export_result_when_exported_is_up() {
+    let page = Page {
+        title: "Exported".to_owned(),
+        lines: vec![("12 rows written".to_owned(), Tone::Ok)],
+        stage: PageStage::Ended,
+    };
+    let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
+    let shown = joined(&screen::draw(&ui, None, &fonts()));
+    assert!(shown.contains("Exported") && shown.contains("12 rows written"), "{shown}");
+}
+
+#[test]
+fn screen_shows_captures_item_when_home_is_up() {
+    let shown = joined(&screen::draw(&UiState::new(), None, &fonts()));
+    assert!(shown.contains("Captures"), "{shown}");
+}
+
+#[test]
+fn screen_keeps_captures_hint_when_notice_is_shown() {
+    let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor: 20 });
+    ui.say("not uploaded".to_owned(), None);
+    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
+    assert!(
+        shown.contains("not uploaded") && shown.contains("up/down move  A pick  B home"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
+    let record = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+    let page = Page {
+        title: "Upload?".to_owned(),
+        lines: vec![
+            ("WDGWars  12 rows  1 kB".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&record)), Tone::Hint),
+        ],
+        stage: PageStage::Confirm,
+    };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let frame = screen::draw(&ui, None, &fonts());
+    let x_of = |needle: &str| {
+        frame.items.iter().find_map(|item| match item {
+            Item::Text { x, text, .. } if text.starts_with(needle) => Some(*x),
+            _ => None,
+        })
+    };
+    let (site, last) = (x_of("WDGWars").unwrap(), x_of("last: job 41").unwrap());
+    assert!(last > site, "{last} not right of {site}");
+}
+
+#[test]
+fn screen_shows_place_only_when_page_lines_overflow() {
+    let fits = texts(&upload_page(PageStage::Confirm)).join(" ");
+    assert!(!fits.contains(" of "), "{fits}");
+    let lines = (0..30).map(|i| (format!("line {i}"), Tone::Text)).collect();
+    let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
+    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let over = texts(&screen::draw(&ui, None, &fonts())).join(" ");
+    assert!(over.contains("1 of 30"), "{over}");
 }

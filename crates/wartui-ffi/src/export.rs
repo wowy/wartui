@@ -5,8 +5,9 @@
 //! phone only awaits it.
 //!
 //! **The phone's path is the app's own choice** (`OutName::Chosen`): a file already there is
-//! refused rather than written over, since it may be the export already uploaded, and a failure
-//! part way through removes the partial file, so a retry is not refused by it.
+//! refused rather than written over, since it may be the export already uploaded, and the CSV
+//! takes the path only once it is whole, so a failure or a killed app never leaves a partial file
+//! there to refuse the retry.
 //!
 //! **[`ExportOptions`] are `wartui export`'s flags**, each defaulting as the CLI does. The
 //! excluded list is the settings', as the CLI's is. The summary crosses flattened: every count as
