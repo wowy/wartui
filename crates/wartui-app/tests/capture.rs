@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use wartui_app::capture::{dated_path, export_path, list, newest};
+use wartui_app::capture::{dated_path, export_path, list, newest, started};
 
 fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(year, month, day)
@@ -144,4 +144,12 @@ fn capture_list_leaves_out_other_files_when_directory_mixes_names() {
 fn capture_list_returns_empty_when_directory_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     assert!(list(dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn capture_reads_start_from_name_when_dated_path_wrote_it() {
+    let written = at(2026, 12, 5, 14, 30, 7);
+    assert_eq!(started(&Path::new("/root/loot").join(dated_path(written))), Some(written));
+    assert_eq!(started(Path::new("wartui-2026-9-8-14-30-07.db")), None);
+    assert_eq!(started(Path::new("tonight.db")), None);
 }

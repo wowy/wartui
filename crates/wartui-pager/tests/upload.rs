@@ -284,6 +284,50 @@ fn upload_shows_nothing_to_upload_when_all_new_finds_no_captures() {
 }
 
 #[test]
+fn upload_gives_each_reason_when_all_new_has_nothing_to_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    let simulated = dated_capture(tmp.path(), "2026-05-03-18-00-00", two_rows(), true);
+    let other = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    // Another build's schema.
+    Connection::open(&other).unwrap().pragma_update(None, "user_version", 9999).unwrap();
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+
+    upload.start(all_new(vec![simulated, other], wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(page.title, "Nothing to upload");
+    // Neither capture is up to date, so no line may say so.
+    assert_eq!(page.lines[0], ("nothing to send".to_owned(), Tone::Text));
+    assert!(!has(&page, "nothing new"), "{page:?}");
+    assert_eq!(tone_of(&page, "1 test capture, never uploaded"), Some(Tone::Warning));
+    assert_eq!(tone_of(&page, "wartui-2026-05-02-18-00-00.db"), Some(Tone::Fault));
+}
+
+#[test]
+fn upload_counts_captures_with_nothing_new_when_all_new_has_nothing_to_send() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
+    let (mut upload, mut rx) = upload(NOWHERE, &wigle_base);
+    upload.start(single(db.clone(), wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    wigle.join().unwrap();
+
+    upload.start(all_new(vec![db], wigle_only()));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let page = upload.page();
+    assert_eq!(
+        page.lines,
+        [
+            ("nothing to send".to_owned(), Tone::Text),
+            ("1 capture with nothing new".to_owned(), Tone::Text),
+        ]
+    );
+}
+
+#[test]
 fn upload_ignores_report_when_from_canceled_upload() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);

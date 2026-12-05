@@ -343,11 +343,16 @@ fn prepared(context: Context, found: Vec<Found>) -> Stage {
         return Stage::Confirming(context, found);
     }
     if context.all_new {
-        let mut lines = vec![(
-            if found.is_empty() { words::NO_CAPTURES } else { words::NOTHING_NEW_ANYWHERE }
-                .to_owned(),
-            Tone::Text,
-        )];
+        // The headline says nothing the lines under it could contradict: each reason is its own.
+        let headline = if found.is_empty() { words::NO_CAPTURES } else { words::NOTHING_TO_SEND };
+        let mut lines = vec![(headline.to_owned(), Tone::Text)];
+        let up_to_date = found
+            .iter()
+            .filter(|found| found.outcome.as_ref().is_ok_and(|outcomes| up_to_date(outcomes)))
+            .count();
+        if up_to_date > 0 {
+            lines.push((words::nothing_new(up_to_date), Tone::Text));
+        }
         lines.extend(all_new_lines(&found));
         return ended(words::NOTHING_TITLE, lines);
     }
@@ -404,6 +409,16 @@ fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepar
             }
         }
     }
+}
+
+/// Whether a capture is left off "Upload all new"'s lines for having nothing new: no site ready
+/// or over its limit, and some site with nothing new or no rows.
+fn up_to_date(outcomes: &[(UploadSite, Prepare)]) -> bool {
+    !outcomes.iter().any(|(_, outcome)| {
+        matches!(outcome, Prepare::Ready(_) | Prepare::Refused(SiteRefusal::TooLarge { .. }))
+    }) && outcomes
+        .iter()
+        .any(|(_, outcome)| matches!(outcome, Prepare::NothingNew { .. } | Prepare::NoRows(_)))
 }
 
 /// "Upload all new"'s lines: each capture with something to say under its date, then the test
