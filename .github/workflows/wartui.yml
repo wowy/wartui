@@ -71,8 +71,8 @@ jobs:
         id: tests
         run: cargo nextest run --all-targets --all-features --locked --profile ci
 
-      # The count in the run's summary, and a failure when no test ran. A failed run still
-      # reports; a build that failed before it does not. `annotate_only` makes no check run, so the
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
       # job needs no more than `contents: read`.
       - name: Report the test count
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}

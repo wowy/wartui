@@ -19,13 +19,10 @@ def fail(message):
 
 
 def seconds(node):
+    # `duration` is text for people ("4s", "1m 3s"); `durationInSeconds` is the number.
     if "durationInSeconds" in node:
         return float(node["durationInSeconds"])
-    duration = node.get("duration", "")
-    try:
-        return float(duration.removesuffix("s"))
-    except ValueError:
-        return None
+    return None
 
 
 def messages(node, kind):
@@ -70,7 +67,7 @@ def main():
         fail(f"xcresulttool wrote no JSON: {error}")
 
     suite = ET.Element("testsuite", name="xcresult")
-    failures = skipped = 0
+    failures = errors = skipped = 0
     total = 0.0
     for classname, node in cases(tree.get("testNodes", []), "xcresult"):
         case = ET.SubElement(suite, "testcase", classname=classname, name=node.get("name", ""))
@@ -89,16 +86,21 @@ def main():
         elif result == "Expected Failure":
             # A known issue Xcode records and passes, so a pass here too, named.
             ET.SubElement(case, "system-out").text = "expected failure"
+        elif result != "Passed":
+            # A case that did not finish, such as one whose runner crashed, is not a pass.
+            errors += 1
+            ET.SubElement(case, "error", message=f"result: {result or 'none'}")
 
     count = len(suite)
     suite.set("tests", str(count))
     suite.set("failures", str(failures))
+    suite.set("errors", str(errors))
     suite.set("skipped", str(skipped))
     suite.set("time", f"{total:.3f}")
     root = ET.Element("testsuites")
     root.append(suite)
     ET.ElementTree(root).write(out, encoding="utf-8", xml_declaration=True)
-    print(f"{count} tests, {failures} failed, {skipped} skipped: {out}")
+    print(f"{count} tests, {failures} failed, {errors} unfinished, {skipped} skipped: {out}")
 
 
 main()

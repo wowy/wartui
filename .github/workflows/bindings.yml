@@ -122,15 +122,19 @@ jobs:
       # Booted only now, after the builds: a first boot starts hundreds of processes (the home
       # screen, its widgets, diagnosticd, apsd) and loads the runner for minutes, so booted earlier
       # it slows every build beside it more than it saves. Booted before the test asks for it:
-      # `xcodebuild` gives up on a test runner that is still starting with its simulator. The
-      # timestamps show how long the boot and the wait after it take.
-      - name: Run the test in the simulator
-        id: swift-tests
-        working-directory: crates/wartui-ffi/swift
+      # `xcodebuild` gives up on a test runner that is still starting with its simulator. A step of
+      # its own, so a boot that fails skips the test and its report. The timestamps show how long
+      # the boot and the wait after it take.
+      - name: Boot the simulator
         run: |
           echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+
+      - name: Run the test in the simulator
+        id: swift-tests
+        working-directory: crates/wartui-ffi/swift
+        run: |
           status=0
           xcodebuild test-without-building -scheme WartuiCore \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
@@ -146,9 +150,9 @@ jobs:
           python3 -I tools/ci/xcresult-junit.py "$RUNNER_TEMP/swift-tests.xcresult" \
             "$RUNNER_TEMP/swift-junit.xml"
 
-      # The count in the run's summary, and a failure when no test ran. A failed run still
-      # reports; a build that failed before it does not. `annotate_only` makes no check run, so the
-      # job needs no more than `contents: read`.
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one that never ran does not. `annotate_only` makes no check run, so the job needs
+      # no more than `contents: read`.
       - name: Report the test count
         if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
@@ -218,9 +222,9 @@ jobs:
         run: ./gradlew :wartui-terminal:testDebugUnitTest
 
       # Each suite's count in the run's summary, and a failure when it ran no test; one step per
-      # suite, so that guard holds for each. A failed run still reports; a build that failed
-      # before it does not. `annotate_only` makes no check run, so the job needs no more than
-      # `contents: read`.
+      # suite, so that guard holds for each. A failed test step still reports, a test that did not
+      # compile among them; one that never ran does not. `annotate_only` makes no check run, so the
+      # job needs no more than `contents: read`.
       - name: Report the unit test count
         if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
