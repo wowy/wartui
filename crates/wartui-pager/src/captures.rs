@@ -113,6 +113,8 @@ pub fn export(db: &Path, excluded_ssids: &[String]) -> Result<ExportDone, Export
     let filter = ExportFilter {
         recapture_secs: DEFAULT_RECAPTURE_SECS,
         after_uploads: None,
+        after: None,
+        through: None,
         excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),
     };
     let exported = wigle_csv(db, &csv, OutName::Chosen, &filter, env!("CARGO_PKG_VERSION"))?;

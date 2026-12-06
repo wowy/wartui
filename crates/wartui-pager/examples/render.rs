@@ -94,10 +94,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm_page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
-            ("WDGWars  1,234 rows  56 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&last)), Tone::Hint),
-            ("WiGLE  1,234 rows  48 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wigle, None), Tone::Hint),
+            ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
+            ("WiGLE  812,345 sightings  412,345 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wigle, None, 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };

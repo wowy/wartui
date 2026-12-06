@@ -254,7 +254,11 @@ pub async fn run(args: Args) -> Result<()> {
             release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
         }),
     };
-    let upload = tui::UploadTarget { db: db.clone(), endpoints: Endpoints::live() };
+    let upload = tui::UploadTarget {
+        db: db.clone(),
+        endpoints: Endpoints::live(),
+        parts_dir: std::env::temp_dir(),
+    };
     let store = file.map(|file| Arc::new(file) as Arc<dyn SettingsStore>);
     let settings = Settings::new(store, config, memory);
     let settings = match args.sim {

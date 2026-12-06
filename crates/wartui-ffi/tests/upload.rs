@@ -60,6 +60,15 @@ fn one_row(dir: &Path) -> PathBuf {
     capture(dir, vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))])
 }
 
+/// The gzipped files in `dir`: the parts built there.
+fn gz_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("the directory reads")
+        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".gz"))
+        .collect()
+}
+
 /// The one ready upload `prepared` holds.
 fn ready(prepared: Vec<SitePrepared>) -> Arc<PreparedUpload> {
     let [SitePrepared::Ready { upload }] = <[SitePrepared; 1]>::try_from(prepared)
@@ -205,6 +214,7 @@ async fn upload_prepare_names_nodes_in_the_summary_when_capture_holds_their_hear
         shown.summary.nodes.iter().map(|node| (node.name.as_str(), node.mac.as_deref())).collect();
     assert_eq!(nodes, [("N1", Some("02:00:5E:10:57:84"))]);
     assert!(shown.file_bytes > 0 && shown.csv_bytes > 0, "{shown:?}");
+    assert_eq!((shown.sightings, shown.parts), (1, 1));
 }
 
 #[tokio::test]
@@ -243,6 +253,7 @@ async fn upload_send_follows_the_wdgwars_job_and_reports_progress_when_site_queu
     ]);
     let prepared = prepare_upload_at(wdgwars_key(), path(&db), options(), at(&base, NOWHERE));
     let upload = ready(prepared.await.expect("prepared"));
+    let bytes = upload.shown().file_bytes;
     let steps = Arc::new(Steps::default());
     let sent = upload.send(Some(steps.clone())).await.expect("sent");
     server.join().expect("the listener answered each request");
@@ -251,6 +262,7 @@ async fn upload_send_follows_the_wdgwars_job_and_reports_progress_when_site_queu
     assert_eq!(
         steps.heard(),
         [
+            UploadProgress::Part { n: 1, of: 1, bytes },
             UploadProgress::Queued { job: 42 },
             UploadProgress::State { job: 42, state: JobState::Processing },
         ]
@@ -260,7 +272,20 @@ async fn upload_send_follows_the_wdgwars_job_and_reports_progress_when_site_queu
     };
     let imported = Count { name: "imported".to_owned(), value: CountValue::Number(1) };
     assert_eq!(waited, &Waited::Done(vec![imported]));
+    assert_eq!((sent.parts, sent.sent), (1, 1));
     assert!(!sent.failed);
+    assert!(gz_files(dir.path()).is_empty(), "the sent part's file is left");
+}
+
+#[tokio::test]
+async fn upload_prepared_removes_its_files_when_dropped_unsent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = one_row(dir.path());
+    let prepared = prepare_upload_at(wdgwars_key(), path(&db), options(), at(NOWHERE, NOWHERE));
+    let upload = ready(prepared.await.expect("prepared"));
+    assert_eq!(gz_files(dir.path()), ["wartui.wdgwars.csv.gz"]);
+    drop(upload);
+    assert!(gz_files(dir.path()).is_empty(), "the unsent part's file is left");
 }
 
 #[tokio::test]

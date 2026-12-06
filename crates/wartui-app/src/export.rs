@@ -16,6 +16,11 @@
 //! there for them to look at.
 //!
 //! [`NodeNames`] are data: each slot's label, and the board it held last.
+//!
+//! [`parts`] builds a capture's CSV into gzip files of at most [`PART_CSV`] of CSV each, split at
+//! sighting ids, which an upload sends.
+
+pub mod parts;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -29,6 +34,8 @@ use wartui_core::export::{ExportFilter, ExportSummary};
 use wartui_core::store::{Connection, StoreError, open_readonly};
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::mac::{self, Mac};
+
+pub use parts::{Built, Counted, PART_CSV, PartsError, build_parts};
 
 /// Whose name the CSV is written under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

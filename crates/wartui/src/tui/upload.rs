@@ -4,8 +4,9 @@
 //! sends what the command would, to every site with credentials, and records it the same way.
 //!
 //! Each step runs on its own thread, so the view keeps drawing. One thread prepares every site,
-//! since building a body takes seconds on a long capture. After `y`, each site sends on a
-//! thread of its own, because sending takes as long as the uplink and the two end separately.
+//! since building a body takes seconds on a long capture, in the system's temp directory. After
+//! `y`, each site sends on a thread of its own, because sending takes as long as the uplink and
+//! the two end separately. A split upload's parts go in turn on that thread.
 //! The threads report over a channel the view drains before each frame, so a report shows
 //! within a quarter of a second, and each site keeps a footer line of its own.
 //!
@@ -20,7 +21,8 @@
 //! keypress is where each site's [`Consent`] is made.
 //!
 //! Quitting needs no handling. A send still in flight is abandoned with nothing queued at
-//! the site, and an upload the site queued is already recorded in the capture.
+//! the site, and an upload the site queued is already recorded in the capture. A part's file left
+//! by quitting mid-send is replaced by the next upload of that capture.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -33,8 +35,8 @@ use wartui_app::export::NodeNames;
 use wartui_app::settings::Settings;
 use wartui_app::upload::wdgwars::{Count, Waited};
 use wartui_app::upload::{
-    Consent, Endpoints, Options, Outcome, Prepare, Progress, Refusal, involved, prepare, upload,
-    wigle,
+    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, Refusal, involved,
+    prepare, upload, wigle,
 };
 use wartui_core::store::UploadSite;
 
@@ -42,16 +44,18 @@ use super::centered_rect;
 use crate::config;
 use crate::upload::text::{
     Site, brief, count_value, describe, end_unrecorded_text, names, queued_unrecorded_text,
-    refusal_text, send_error_text, site_error_text, site_refusal_text, size, state_name,
+    refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
     unfollowed_text,
 };
 
-/// Where `u` uploads to: this run's capture, and the sites.
+/// Where `u` uploads to: this run's capture, the sites, and where its parts are built.
 #[derive(Debug, Clone)]
 pub struct UploadTarget {
     pub db: PathBuf,
     /// [`Endpoints::live`], or local servers under test.
     pub endpoints: Endpoints,
+    /// The system's temp directory, or the test's own.
+    pub parts_dir: PathBuf,
 }
 
 impl Default for UploadTarget {
@@ -60,6 +64,7 @@ impl Default for UploadTarget {
         Self {
             db: PathBuf::new(),
             endpoints: Endpoints { wdgwars: String::new(), wigle: String::new() },
+            parts_dir: std::env::temp_dir(),
         }
     }
 }
@@ -145,7 +150,7 @@ impl Upload {
         let db = target.db.clone();
         let options = Options {
             excluded_ssids: config::excluded_ssid_bytes(excluded).collect(),
-            ..Options::new(env!("CARGO_PKG_VERSION"))
+            ..Options::new(env!("CARGO_PKG_VERSION"), target.parts_dir.clone())
         };
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -212,7 +217,7 @@ impl Upload {
         };
         for (site, outcome) in &outcomes {
             if let Prepare::Refused(refusal) = outcome {
-                let why = site_refusal_text(*site, refusal, config);
+                let why = site_refusal_text(refusal, config);
                 *self.line_mut(*site) = Some(format!("upload: {} failed: {why}", site.label()));
             }
         }
@@ -262,8 +267,8 @@ impl Upload {
                     let _ = tx.send((site, line));
                 };
                 let outcome =
-                    upload(&prepared, consent, &target.db, &target.endpoints, |progress| {
-                        say(progress_line(&progress));
+                    upload(prepared, consent, &target.db, &target.endpoints, |progress| {
+                        say(progress_line(site, &progress));
                     });
                 say(outcome_line(site, &outcome, &target.db));
             });
@@ -355,9 +360,16 @@ fn nothing_to_send(outcomes: &[(UploadSite, Prepare)]) -> Option<String> {
     }
 }
 
-/// A WDGWars job's footer line while it is followed.
-fn progress_line(progress: &Progress) -> String {
+/// `site`'s footer line while its upload goes: the part being sent, then a WDGWars job while it
+/// is followed.
+fn progress_line(site: UploadSite, progress: &Progress) -> String {
     match progress {
+        Progress::Part { n, of, bytes } if *of > 1 => {
+            format!("upload: {} {n}/{of} sending {}", site.label(), size(*bytes))
+        }
+        Progress::Part { bytes, .. } => {
+            format!("upload: {} sending {}", site.label(), size(*bytes))
+        }
         Progress::Queued { job } => format!("upload: WDGWars job {job} queued"),
         Progress::State { job, state } => {
             format!("upload: WDGWars job {job} {}", state_name(*state))
@@ -369,20 +381,30 @@ fn progress_line(progress: &Progress) -> String {
     }
 }
 
-/// `site`'s footer line once its upload of `db` has ended.
+/// `site`'s footer line once its upload of `db` has ended, with how many parts went when it was
+/// split.
 fn outcome_line(site: UploadSite, outcome: &Outcome, db: &Path) -> String {
+    let mut line = part_line(site, &outcome.last, db);
+    if outcome.parts > 1 {
+        line.push_str(&format!("; {}", sent_text(outcome)));
+    }
+    line
+}
+
+/// How the last part sent to `site` ended, as [`outcome_line`] says it.
+fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
     match outcome {
-        Outcome::SendFailed(error) => {
+        PartOutcome::SendFailed(error) => {
             format!("upload: {} failed: {}", site.label(), send_error_text(site, error, db))
         }
-        Outcome::Wigle { queued, unrecorded } => {
+        PartOutcome::Wigle { queued, unrecorded } => {
             let mut line = queued_line(queued);
             if let Some(error) = unrecorded {
                 line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
             }
             line
         }
-        Outcome::Wdgwars { job, waited, unrecorded, .. } => {
+        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
             let mut line = match waited {
                 Waited::Done(counts) => done_line(*job, counts),
                 Waited::Unfollowed(reason) => format!(
@@ -457,7 +479,9 @@ mod tests {
     fn view(db: PathBuf, saved: config::Config, wdgwars_base: &str, wigle_base: &str) -> Ui {
         let endpoints =
             Endpoints { wdgwars: wdgwars_base.to_owned(), wigle: wigle_base.to_owned() };
-        let upload = UploadTarget { db, endpoints };
+        // Beside the capture, so tests running at once build apart.
+        let parts_dir = db.parent().expect("a capture in a directory").to_owned();
+        let upload = UploadTarget { db, endpoints, parts_dir };
         idle_with(Settings::new(None, saved, BridgeMemory::default())).uploading_to(upload)
     }
 
@@ -545,7 +569,7 @@ mod tests {
 
         let rendered = rendered(&mut ui, &snapshot, 120, 40);
         assert!(rendered.contains("┌ upload to WDGWars ─"), "{rendered}");
-        assert!(rendered.contains("2 rows to upload"), "{rendered}");
+        assert!(rendered.contains("2 sightings, 2 rows (deduped)"), "{rendered}");
         assert!(rendered.contains("csv        "), "{rendered}");
         assert!(rendered.contains("compressed"), "{rendered}");
         assert!(rendered.contains("y upload · any other key cancels"), "{rendered}");
@@ -562,8 +586,8 @@ mod tests {
 
         let rendered = rendered(&mut ui, &snapshot, 120, 40);
         assert!(rendered.contains("┌ upload ─"), "{rendered}");
-        assert!(rendered.contains("WDGWars  2 rows to upload"), "{rendered}");
-        assert!(rendered.contains("WiGLE    2 rows to upload"), "{rendered}");
+        assert!(rendered.contains("WDGWars  2 sightings, 2 rows (deduped)"), "{rendered}");
+        assert!(rendered.contains("WiGLE    2 sightings, 2 rows (deduped)"), "{rendered}");
         assert!(rendered.contains("y upload both · any other key cancels"), "{rendered}");
         // The compact sections leave out the summary's details.
         assert!(!rendered.contains("positions"), "{rendered}");

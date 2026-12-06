@@ -78,7 +78,7 @@ that cannot be created shows Capture not started.
 | Capture actions | move | Upload or Export | Captures, on the same row |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
-| Upload, sending | up and down: scroll | nothing | back; the upload carries on |
+| Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
 | Upload, ended | up and down: scroll | back | back |
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
@@ -110,14 +110,20 @@ the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wd
 `wigle-name` with `wigle-token`. A site with no key is left out, and with none the page says where
 to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 
-An upload asks once, on a confirm that shows what each site would take, and sends on A. "Upload all
-new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload,
-and B while it sends leaves it running. One that ends with its page closed says so on a notice:
-`upload finished`, or `upload: WiGLE failed`. On Captures, a notice stays until A or B. Stopping a capture drops an upload still preparing or
-asking. A `--sim` capture holds test data and is never uploaded.
+An upload asks once, on a confirm that shows what each site would take, its sightings and the rows
+they fold into (`WDGWars  812,345 sightings  81,234 deduped`), and sends on A. "Upload all new"
+asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B while it
+sends leaves the page and stops the upload after the capture it is on; the rest are not sent. One
+that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
+`upload stopped: 2 captures not sent`. On Captures, a notice stays until A or B. Stopping a capture
+drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
 
-An export's and an upload's temporary files go in `/root/loot/wartui`, on the eMMC, not in the
-Pager's RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides it.
+An upload builds its files in `/root/loot/wartui`, beside the captures, as
+`wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the upload is
+dropped. Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's
+`last:` line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`.
+SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
+RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
 
 Export writes the capture's WiGLE CSV beside it, leaving out the excluded SSIDs, and shows its

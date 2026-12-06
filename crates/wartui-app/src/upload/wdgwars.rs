@@ -26,14 +26,15 @@
 //! so one hung poll cannot stretch the wait. A wait that ends with no answer at all names the last
 //! poll's error, which tells a lost connection from a slow import.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use ureq::unversioned::multipart::{Form, Part};
+use ureq::unversioned::multipart::Form;
 
 use super::Progress;
 use super::http::{
-    Body, GZIP, SiteError, agent, body, location, object, quote, reason, site_reason,
+    Body, SiteError, agent, body, file_part, location, object, quote, reason, site_reason,
 };
 
 /// The leaderboard.
@@ -214,13 +215,17 @@ impl Client {
         Self { base: base.trim_end_matches('/').to_owned(), key, agent: agent() }
     }
 
-    /// Hand over `body` as `filename` and return the job it was queued as.
+    /// Hand over the file at `path` as `filename` and return the job it was queued as. The file
+    /// is streamed, never read whole.
     ///
     /// # Errors
     /// [`SiteError`] when the site did not queue it.
-    pub fn submit(&self, body: &[u8], filename: &str) -> Result<u64, SiteError> {
+    pub fn submit(&self, path: &Path, filename: &str) -> Result<u64, SiteError> {
         let url = format!("{}/api/v2/upload-csv", self.base);
-        let part = Part::bytes(body).file_name(filename).mime_str(GZIP).expect("a valid MIME type");
+        let part = file_part(path, filename).map_err(|error| SiteError::Unsent {
+            url: url.clone(),
+            error: format!("reading {}: {error}", path.display()),
+        })?;
         let form = Form::new().part("file", part);
         let response = self
             .agent
@@ -344,6 +349,13 @@ mod tests {
     use crate::upload::testing::{serve_once, serve_once_with};
     use crate::upload::{Progress, SiteError};
 
+    /// `bytes` in a file, as a part is built.
+    fn file(bytes: &[u8]) -> tempfile::NamedTempFile {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+        file
+    }
+
     fn count(name: &str, value: u64) -> Count {
         Count { name: name.to_owned(), value: CountValue::Number(value) }
     }
@@ -438,7 +450,9 @@ mod tests {
             r#"{"ok":true,"job_id":42,"poll_url":"/api/v2/upload-job/42"}"#,
         );
         let client = Client::new(&base, "secret".to_owned());
-        let job = client.submit(b"gzipped bytes", "wartui-2026-09-30-19-02-11.csv.gz").unwrap();
+        let job = client
+            .submit(file(b"gzipped bytes").path(), "wartui-2026-09-30-19-02-11.csv.gz")
+            .unwrap();
         assert_eq!(job, 42);
 
         let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
@@ -454,7 +468,7 @@ mod tests {
     fn upload_client_reports_key_rejected_when_server_returns_401() {
         let (base, server) = serve_once("401 Unauthorized", r#"{"ok":false,"error":"bad key"}"#);
         let client = Client::new(&base, "wrong".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(error, SiteError::CredentialsRejected { reason: Some("bad key".to_owned()) });
         server.join().unwrap();
     }
@@ -489,7 +503,7 @@ mod tests {
     fn upload_client_reports_redirect_when_submit_redirects() {
         let (base, server) = serve_once_with("302 Found", "Location: /elsewhere\r\n", b"");
         let client = Client::new(&base, "secret".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(error, SiteError::Redirected { location: Some("/elsewhere".to_owned()) });
         server.join().unwrap();
     }
@@ -498,7 +512,7 @@ mod tests {
     fn upload_client_reports_redirect_to_nowhere_when_location_missing() {
         let (base, server) = serve_once_with("302 Found", "", b"");
         let client = Client::new(&base, "secret".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(error, SiteError::Redirected { location: None });
         server.join().unwrap();
     }
@@ -517,7 +531,7 @@ mod tests {
         // Unlike a poll, a submit sent to the login page uploaded nothing.
         let (base, server) = serve_once_with("302 Found", "Location: /login/\r\n", b"");
         let client = Client::new(&base, "secret".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(error, SiteError::LoginRequired { location: "/login/".to_owned() });
         server.join().unwrap();
     }
@@ -527,7 +541,7 @@ mod tests {
         let (base, server) =
             serve_once("401 Unauthorized", r#"{"ok":false,"error":"key revoked"}"#);
         let client = Client::new(&base, "wrong".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(
             error,
             SiteError::CredentialsRejected { reason: Some("key revoked".to_owned()) }
@@ -555,7 +569,7 @@ mod tests {
     fn upload_client_reports_status_when_error_body_is_not_utf8() {
         let (base, server) = serve_once_with("413 Payload Too Large", "", b"\xff\xfe too big");
         let client = Client::new(&base, "secret".to_owned());
-        let error = client.submit(b"bytes", "x.csv.gz").unwrap_err();
+        let error = client.submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
         assert_eq!(error, SiteError::TooLarge);
         server.join().unwrap();
     }
@@ -566,7 +580,8 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let error = Client::new(&base, "secret".to_owned()).submit(b"bytes", "x.csv.gz");
+        let error =
+            Client::new(&base, "secret".to_owned()).submit(file(b"bytes").path(), "x.csv.gz");
         let Err(SiteError::Unsent { url, .. }) = error else { panic!("{error:?}") };
         assert_eq!(url, format!("{base}/api/v2/upload-csv"));
     }

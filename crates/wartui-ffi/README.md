@@ -67,8 +67,15 @@ or saved. What a save came to is a `Saved`, its rule typed when the settings bre
 
 `prepareUpload` reads a capture and builds each site's upload, with the API keys the settings
 hold and without the networks they exclude, and contacts nothing. A site ready to send is a
-`PreparedUpload`, whose `shown` is what a confirm screen shows. A capture of test data, simulated
-or placed by a typed-in position, is refused for every site.
+`PreparedUpload`, whose `shown` is what a confirm screen shows: the sightings and the rows they
+fold into, and the `parts` it goes in. A capture of test data, simulated or placed by a typed-in
+position, is refused for every site.
+
+- **The upload is files in the temporary directory.** Each site's gzipped CSV is built in the
+  directory SQLite's temporary files go in (below), and each file is deleted once sent. Dropping
+  a `PreparedUpload` unsent deletes its files. Past 20 MB of CSV a site's upload is split into
+  `parts` files, sent in turn: `UploadProgress.Part` comes before each, and `UploadOutcome` says
+  how many went (`sent` of `parts`). The first that fails ends that site's upload.
 
 - **`send` is the operator's yes.** An upload publishes to the operator's profile and cannot be
   taken back, so call it only from the operator's confirmation of what `shown` showed. It sends
@@ -227,8 +234,9 @@ on a simulator: `xcodebuild test -scheme WartuiCore -destination 'platform=iOS S
 builds the package and runs that test on `main` and on a PR labeled `bindings`; a branch without a
 PR asks for it with `gh workflow run bindings.yml --ref <branch>`.
 
-**SQLite's temporary storage.** An export and an upload sort through temporary files. An Android
-app names their directory once, before its first export or upload:
+**SQLite's temporary storage.** An export and an upload sort through temporary files, and an
+upload builds its files there too. An Android app names their directory once, before its first
+export or upload:
 
 ```kotlin
 Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)

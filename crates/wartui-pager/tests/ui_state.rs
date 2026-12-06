@@ -458,11 +458,14 @@ fn ui_state_ignores_exported_result_when_the_screen_is_not_up() {
 #[test]
 fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
-    ui.upload_ended(&[UploadSite::Wigle], Some(5_000));
+    ui.upload_ended(&[UploadSite::Wigle], &[], Some(5_000));
     assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
     let mut ui = UiState::at(Screen::Home { cursor: 0 });
-    ui.upload_ended(&[], None);
+    ui.upload_ended(&[], &[], None);
     assert_eq!(ui.notice(None), Some("upload finished"));
+    let unsent = [PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db")];
+    ui.upload_ended(&[], &unsent, None);
+    assert_eq!(ui.notice(None), Some("upload stopped: 2026-12-05 14:30:07 not sent"));
 }
 
 #[test]
@@ -470,7 +473,7 @@ fn ui_state_keeps_quiet_when_upload_ends_with_its_page_up() {
     let back = Back::Captures { list: rows(), cursor: 1 };
     let page = Page { title: String::new(), lines: Vec::new(), stage: PageStage::Sending };
     let mut ui = UiState::at(Screen::Upload { page, scroll: 0, back });
-    ui.upload_ended(&[], Some(0));
+    ui.upload_ended(&[], &[], Some(0));
     assert_eq!(ui.notice(Some(0)), None);
 }
 
@@ -517,10 +520,10 @@ fn ui_state_cancels_and_says_not_uploaded_when_b_is_pressed_on_confirm() {
 }
 
 #[test]
-fn ui_state_keeps_upload_running_when_b_is_pressed_while_sending() {
+fn ui_state_stops_upload_after_its_capture_when_b_is_pressed_while_sending() {
     let mut ui = upload_at(PageStage::Sending, from_captures());
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
-    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::StopUpload);
     assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
 }
 
@@ -826,7 +829,7 @@ fn ui_state_keeps_notice_when_cursor_moves_on_captures() {
 fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
     for button in [Buttons::A, Buttons::B] {
         let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
-        ui.upload_ended(&[UploadSite::Wigle], None);
+        ui.upload_ended(&[UploadSite::Wigle], &[], None);
         ui.on_button(Buttons::DOWN, None);
         assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
         ui.on_button(button, None);

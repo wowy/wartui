@@ -341,6 +341,7 @@ async fn run(
                         upload.cancel();
                         ui.upload_page(upload.page());
                     }
+                    Effect::StopUpload => upload.stop(),
                     Effect::Export(path) => match load_saved(args) {
                         Ok((config, _)) => {
                             captures::spawn_export(path, config.excluded_ssids, exports_tx.clone());
@@ -403,9 +404,10 @@ async fn run(
                 match upload.on_report(report) {
                     Reported::Ignored => {}
                     Reported::Changed => ui.upload_page(upload.page()),
-                    Reported::Finished(failed) => {
+                    Reported::Finished { failed, unsent } => {
                         ui.upload_page(upload.page());
-                        ui.upload_ended(&failed, view.as_ref().map(|view| view.now_ms));
+                        let now_ms = view.as_ref().map(|view| view.now_ms);
+                        ui.upload_ended(&failed, &unsent, now_ms);
                     }
                 }
             }
@@ -473,6 +475,7 @@ fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload,
         excluded_ssids: config.excluded_ssids,
         config: file,
         all_new,
+        parts_dir: PathBuf::from(LOOT_DIR),
     });
     ui.upload_page(upload.page());
 }

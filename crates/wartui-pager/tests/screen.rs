@@ -610,7 +610,7 @@ fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
         (PageStage::Confirm, "A upload  B cancel"),
-        (PageStage::Sending, "B back, the upload carries on"),
+        (PageStage::Sending, "B back, stop after this capture"),
         (PageStage::Ended, "A or B back"),
     ] {
         let frame = upload_page(stage);
@@ -690,8 +690,8 @@ fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
     let page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
-            ("WDGWars  12 rows  1 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&record)), Tone::Hint),
+            ("WDGWars  40 sightings  12 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&record), 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };

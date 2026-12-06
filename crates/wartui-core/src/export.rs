@@ -57,6 +57,11 @@
 //! which WDGWars skips when scoring. An unpositioned sighting before the cutoff counts as sent, so
 //! a later fix does not bring it back.
 //!
+//! [`ExportFilter::after`] and [`ExportFilter::through`] narrow the walk to an id range, which is how
+//! an export too large for one file splits: part `n` covers `(c[n-1], c[n]]`, and holds what a
+//! separate upload through `c[n]` would. [`bounds`] reads the range a filter covers in one snapshot,
+//! so a capture still being written splits at fixed ends.
+//!
 //! [`ExportFilter::excluded_ssids`] leaves out every Wi-Fi sighting of an excluded SSID, including
 //! what a network sent before it was excluded mid-run; removing the exclusion brings them back to
 //! `export`, and to an upload only with `--resend`, because they sit behind the cutoff.
@@ -116,6 +121,10 @@ pub struct ExportFilter {
     /// Leave out sightings covered by the newest non-failed upload to this site. `None` by default,
     /// so `export` and `analyze` read the whole capture.
     pub after_uploads: Option<UploadSite>,
+    /// Leave out sightings stored at or before this id. Given, it overrides [`Self::after_uploads`].
+    pub after: Option<i64>,
+    /// Leave out sightings stored after this id.
+    pub through: Option<i64>,
     /// Wi-Fi SSIDs left out, matched on the stored bytes exactly like
     /// `EngineConfig::excluded_ssids`. BLE names are never matched. Empty by default.
     pub excluded_ssids: HashSet<Vec<u8>>,
@@ -127,6 +136,8 @@ impl Default for ExportFilter {
         Self {
             recapture_secs: DEFAULT_RECAPTURE_SECS,
             after_uploads: None,
+            after: None,
+            through: None,
             excluded_ssids: HashSet::new(),
         }
     }
@@ -137,7 +148,9 @@ impl Default for ExportFilter {
 /// Kind, band, position, slot and time-span totals cover accepted Wi-Fi and BLE sightings,
 /// including unpositioned ones. Skipped sightings count only in their diagnostic and `last_id`.
 /// Channel-zero diagnostics cover all Wi-Fi sightings, including invalid addresses, so diagnostic
-/// counts can overlap. Neither diagnostic counts CSV rows or distinct networks.
+/// counts can overlap. Neither diagnostic counts CSV rows or distinct networks. Totaled over a
+/// split ([`Self::absorb`]), a network heard in two parts counts in each part's network and band
+/// totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportSummary {
     /// Rows written: one per network per window with a positioned sighting.
@@ -175,6 +188,54 @@ pub struct ExportSummary {
     pub last_id: Option<i64>,
 }
 
+impl ExportSummary {
+    /// Add `other`, another part of a split export, to this one: counts sum, the time span widens
+    /// to cover both, `last_id` is the higher, and each slot's sightings sum, kept in slot order.
+    pub fn absorb(&mut self, other: &ExportSummary) {
+        self.rows += other.rows;
+        self.unpositioned += other.unpositioned;
+        self.unknown_kind += other.unknown_kind;
+        self.invalid_address += other.invalid_address;
+        self.excluded_ssid += other.excluded_ssid;
+        self.wifi_channel_zero += other.wifi_channel_zero;
+        self.wifi.absorb(other.wifi);
+        self.ble.absorb(other.ble);
+        self.wifi_bands.ghz2_4 += other.wifi_bands.ghz2_4;
+        self.wifi_bands.ghz5 += other.wifi_bands.ghz5;
+        self.wifi_bands.other += other.wifi_bands.other;
+        self.positions.gps += other.positions.gps;
+        self.positions.platform += other.positions.platform;
+        self.positions.fixed += other.positions.fixed;
+        self.positions.none += other.positions.none;
+        for node in &other.nodes {
+            match self.nodes.binary_search_by_key(&node.slot, |mine| mine.slot) {
+                Ok(at) => {
+                    self.nodes[at].wifi += node.wifi;
+                    self.nodes[at].ble += node.ble;
+                }
+                Err(at) => self.nodes.insert(at, node.clone()),
+            }
+        }
+        self.first_rx = lowest(self.first_rx, other.first_rx);
+        self.last_rx = self.last_rx.max(other.last_rx);
+        self.last_id = self.last_id.max(other.last_id);
+    }
+
+    /// Every accepted sighting, Wi-Fi and BLE, before the fold into rows.
+    #[must_use]
+    pub fn sightings(&self) -> u64 {
+        self.wifi.sightings + self.ble.sightings
+    }
+}
+
+/// The lower of two optional values, either standing alone when the other is `None`.
+fn lowest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// One record kind's share of an export.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KindStats {
@@ -184,6 +245,14 @@ pub struct KindStats {
     pub sightings: u64,
     /// Rows of this kind written to the CSV.
     pub rows: u64,
+}
+
+impl KindStats {
+    fn absorb(&mut self, other: KindStats) {
+        self.networks += other.networks;
+        self.sightings += other.sightings;
+        self.rows += other.rows;
+    }
 }
 
 /// Wi-Fi networks per band, each counted once in every band it was heard on.
@@ -255,7 +324,11 @@ pub fn wigle_csv<W: Write>(
     {
         let mut insert = tx.prepare(INSERT_EXPORT_ROW)?;
         let mut stmt = tx.prepare(SELECT_SIGHTINGS)?;
-        let mut rows = stmt.query([filter.after_uploads.map(UploadSite::name)])?;
+        let mut rows = stmt.query(rusqlite::params![
+            filter.after,
+            filter.through,
+            filter.after_uploads.map(UploadSite::name)
+        ])?;
         let mut window: Option<Window> = None;
 
         while let Some(row) = rows.next()? {
@@ -446,6 +519,16 @@ fn close(
     Ok(())
 }
 
+/// The id a filter's walk starts after: `?1`, else the highest id a non-failed upload to the site
+/// named `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
+/// evaluated once, not per sighting. A macro, so [`SELECT_SIGHTINGS`] and [`BOUNDS`] share it.
+macro_rules! after {
+    () => {
+        "COALESCE(?1, (SELECT MAX(through_id) FROM upload \
+         WHERE site = ?3 AND result IS NOT 'failed'), 0)"
+    };
+}
+
 /// Every sighting in the filter, in fold order: address, kind, then time, with `id` breaking ties
 /// so the submitted sighting is deterministic. Columns 0 to 12 are a [`Candidate`], and the last
 /// three feed only the [`Tally`]. The position source arrives as `0` for `gps`, `1` for `static`,
@@ -454,20 +537,40 @@ fn close(
 /// source columns cost the export, with the node a six-byte address. The slot column is its
 /// two-character text, left unconverted.
 ///
-/// `?1` is the name of [`ExportFilter::after_uploads`]'s site, or NULL for none. The cutoff is an
-/// uncorrelated scalar evaluated once, not per sighting. No index on purpose: a scan and a sort
-/// beat one random lookup per sighting (`docs/store-io-findings.md`).
-const SELECT_SIGHTINGS: &str = r"
+/// `?1` and `?2` are [`ExportFilter::after`] and [`ExportFilter::through`], or NULL for none. `?3`
+/// is the name of [`ExportFilter::after_uploads`]'s site, or NULL for none, read only when `?1` is
+/// NULL (`after!`). No index on purpose: a scan and a sort beat one random lookup per sighting
+/// (`docs/store-io-findings.md`).
+const SELECT_SIGHTINGS: &str = concat!(
+    r"
 SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi, mfgr_id, rx_at,
        o.slot,
        CASE pos_source WHEN 'gps' THEN 0 WHEN 'static' THEN 1 WHEN 'platform' THEN 3 ELSE 2 END,
        o.id
 FROM observation o
-WHERE ?1 IS NULL
-   OR o.id > (SELECT COALESCE(MAX(through_id), 0) FROM upload
-              WHERE site = ?1 AND result IS NOT 'failed')
+WHERE o.id > ",
+    after!(),
+    r"
+  AND (?2 IS NULL OR o.id <= ?2)
 ORDER BY o.bssid, o.kind, o.rx_at, o.id
-";
+"
+);
+
+/// [`bounds`]' query: the walk's start, then its end, `?2` else the highest stored id.
+const BOUNDS: &str =
+    concat!("SELECT ", after!(), ", COALESCE(?2, (SELECT MAX(id) FROM observation), 0)");
+
+/// The id range `filter` covers, `(after, through]`, read in one snapshot. `through` is
+/// [`ExportFilter::through`] when given, else the highest id stored now, so a capture still being
+/// written adds nothing to the range. An empty capture's range is empty.
+///
+/// # Errors
+/// [`ExportError::Sqlite`] when the query fails.
+pub fn bounds(conn: &Connection, filter: &ExportFilter) -> Result<(i64, i64), ExportError> {
+    let params =
+        rusqlite::params![filter.after, filter.through, filter.after_uploads.map(UploadSite::name)];
+    Ok(conn.query_row(BOUNDS, params, |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
 
 /// Rows waiting for the sort by window start: a submitted sighting in [`SELECT_SIGHTINGS`]'s column
 /// order, for [`Candidate::of`] to read back, then its window's start. Dropped first in case an
@@ -674,6 +777,66 @@ fn quote(field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_summary_absorb_totals_parts_when_split() {
+        let a1 = Slot::new(0, 0).expect("A1");
+        let a2 = Slot::new(0, 1).expect("A2");
+        let b1 = Slot::new(1, 0).expect("B1");
+        let first = ExportSummary {
+            rows: 3,
+            unpositioned: 1,
+            wifi: KindStats { networks: 2, sightings: 10, rows: 3 },
+            wifi_bands: Bands { ghz2_4: 2, ghz5: 0, other: 0 },
+            positions: Positions { gps: 9, none: 1, ..Positions::default() },
+            nodes: vec![
+                NodeStats { slot: a1, wifi: 4, ble: 0 },
+                NodeStats { slot: b1, wifi: 6, ble: 0 },
+            ],
+            first_rx: Some(2_000),
+            last_rx: Some(5_000),
+            last_id: Some(10),
+            ..ExportSummary::default()
+        };
+        let second = ExportSummary {
+            rows: 2,
+            excluded_ssid: 1,
+            ble: KindStats { networks: 1, sightings: 4, rows: 2 },
+            positions: Positions { platform: 4, ..Positions::default() },
+            nodes: vec![
+                NodeStats { slot: a2, wifi: 0, ble: 1 },
+                NodeStats { slot: b1, wifi: 0, ble: 3 },
+            ],
+            first_rx: Some(1_000),
+            last_rx: Some(9_000),
+            last_id: Some(20),
+            ..ExportSummary::default()
+        };
+
+        let mut total = first.clone();
+        total.absorb(&second);
+
+        assert_eq!((total.rows, total.unpositioned, total.excluded_ssid), (5, 1, 1));
+        assert_eq!(total.sightings(), 14);
+        assert_eq!(total.ble, KindStats { networks: 1, sightings: 4, rows: 2 });
+        assert_eq!(total.positions, Positions { gps: 9, platform: 4, fixed: 0, none: 1 });
+        assert_eq!(
+            total.nodes,
+            [
+                NodeStats { slot: a1, wifi: 4, ble: 0 },
+                NodeStats { slot: a2, wifi: 0, ble: 1 },
+                NodeStats { slot: b1, wifi: 6, ble: 3 },
+            ]
+        );
+        assert_eq!(
+            (total.first_rx, total.last_rx, total.last_id),
+            (Some(1_000), Some(9_000), Some(20))
+        );
+        // A part with no sightings leaves the span alone.
+        let mut alone = first.clone();
+        alone.absorb(&ExportSummary::default());
+        assert_eq!(alone, first);
+    }
 
     #[test]
     fn timestamp_zero_pads_fields_when_month_day_or_time_single_digit() {

@@ -235,10 +235,12 @@ pub async fn export_wigle_csv(
     let filter = ExportFilter {
         recapture_secs: options.recapture_secs.map_or(DEFAULT_RECAPTURE_SECS, u64::from),
         after_uploads: None,
+        after: None,
+        through: None,
         excluded_ssids: wartui_app::settings::excluded_ssid_bytes(&excluded).collect(),
     };
     let writing = runtime().spawn_blocking(move || {
-        if cfg!(target_os = "android") && !temp::found() {
+        if cfg!(target_os = "android") && temp::found().is_none() {
             return Err(ExportError::NoTemporaryDirectory);
         }
         let (db, out) = (Path::new(&db_path), Path::new(&out_path));

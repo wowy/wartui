@@ -87,6 +87,8 @@ impl Selection {
         ExportFilter {
             recapture_secs: self.recapture.unwrap_or(DEFAULT_RECAPTURE_SECS),
             after_uploads: None,
+            after: None,
+            through: None,
             excluded_ssids: config::excluded_ssid_bytes(&config.excluded_ssids).collect(),
         }
     }

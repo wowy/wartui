@@ -4,48 +4,60 @@
 //! and their limits. What both share is here.
 //!
 //! **What is uploaded is the capture, not a CSV file.** The store is the system of record, and
-//! building the CSV in memory from it means no CSV on disk can be stale: an upload after a
-//! decoder fix sends what `export` would write now, not what it wrote last week. Uploading a
-//! capture that is still being written is safe for the reason exporting one is: WAL gives the
-//! read a consistent snapshot.
+//! building the CSV from it at each upload means no CSV kept on disk can be stale: an upload after
+//! a decoder fix sends what `export` would write now, not what it wrote last week. Uploading a
+//! capture that is still being written is safe for the reason exporting one is: WAL gives the read
+//! a consistent snapshot.
+//!
+//! **Each site's body is built to files in the parts directory**, which the front end names
+//! ([`Options::parts_dir`]): a RAM-backed `/tmp` on the Pager would hold the body in memory after
+//! all. Building costs a fixed amount of memory whatever the capture holds, and the send streams
+//! each file ([`crate::export::parts`]). A [`Prepared`] owns its files and removes them when it is
+//! dropped, so they are gone after the send, a cancel, or a panic. Two uploads of one capture at
+//! once would share file names, and are not supported.
+//!
+//! **An upload past [`PART_CSV`] is split into parts at sighting ids**, each sent as its own file,
+//! `{stem}-{n}.csv.gz`, so the site's list tells them apart. Parts go in order, each only once the
+//! one before it stands: the cutoff is the highest one recorded, so a part that failed behind one
+//! that went would be skipped for good. A site's first part that does not stand ends that site's
+//! upload, its later parts dropped unsent, and a retry rebuilds them from the cutoff.
 //!
 //! **Each site gets its own body.** An upload goes to every site with credentials, or to the one
 //! [`Options::to`] names. A site with half its credentials (a WiGLE name and no token) is refused
 //! by name rather than read as unset, since it is a mistake worth seeing, and the other site
 //! still goes. Each site folds rows over its own recapture window ([`recapture_secs`]) unless
-//! [`Options::recapture`] sets one for both, and each has its own size limit.
+//! [`Options::recapture`] sets one for both.
 //!
-//! **Nothing is sent without the operator's yes.** An upload cannot be taken back, so [`send`]
+//! **Nothing is sent without the operator's yes.** An upload cannot be taken back, so [`upload`]
 //! takes a [`Consent`], which only a front end builds, once it has shown what will go and been
-//! told yes.
+//! told yes. It names every part.
 //!
 //! **The capture records each upload per site**, so a repeat sends a site only what came after
-//! its last one, and an upload to one site is no cutoff for the other. The cutoff is the last
-//! sighting the upload covered, in the order the capture stored them, read in the same snapshot
-//! as the CSV, so it is exactly what was considered and a capture still being written loses
-//! nothing to it. The record is written once the site has queued the upload, because that is
-//! when the upload has happened. The capture is opened for writing before anything is sent, so
-//! one this user cannot write is refused with nothing uploaded rather than uploaded and left
-//! unrecorded. An upload the site reports failed imported nothing and is no cutoff.
-//! [`Options::resend`] ignores the record and sends everything, which is what a decoder fix
-//! needs: an upload then sends what `export` would write now.
+//! its last one, and an upload to one site is no cutoff for the other. A part's cutoff is the last
+//! sighting it covered, in the order the capture stored them, read in the same snapshot as its CSV,
+//! so it is exactly what was considered and a capture still being written loses nothing to it. The
+//! record is written once the site has queued the part, because that is when it has been uploaded.
+//! The capture is opened for writing before anything is sent, so one this user cannot write is
+//! refused with nothing uploaded rather than uploaded and left unrecorded. A part the site reports
+//! failed imported nothing and is no cutoff. [`Options::resend`] ignores the record and sends
+//! everything, which is what a decoder fix needs: an upload then sends what `export` would write
+//! now.
 //!
 //! **Every ready site is sent to, whatever happened to the other.** A front end finishes each
-//! before starting the next, or runs them side by side; WDGWars' job is followed to its end
-//! either way. [`Outcome::failed`] says whether a retry is called for: a site refused before it
-//! queued the upload, or WDGWars reports its import failed. A WiGLE upload whose `queued` result
-//! cannot be written is none: its row is written, and is a cutoff. The retry is safe: a site
-//! that queued reads "nothing new". The exception is [`SendError::Unrecorded`]: the site holds
-//! the rows and the capture holds no cutoff, so a retry sends them again.
+//! before starting the next, or runs them side by side; WDGWars' jobs are followed to their end
+//! either way. [`Outcome::failed`] says whether a retry is called for: a part was not sent, or
+//! WDGWars reports its import failed. A WiGLE upload whose `queued` result cannot be written is
+//! none: its row is written, and is a cutoff. The retry is safe: a site that queued reads "nothing
+//! new". The exception is [`SendError::Unrecorded`]: the site holds the rows and the capture holds
+//! no cutoff, so a retry sends them again.
 //!
 //! **A capture of test data is refused for every site**, whatever the options say: invented
 //! networks or a fixed position would be published as real, WDGWars and WiGLE ban both, and an
 //! upload cannot be taken back. The capture records that it holds test data.
 //!
 //! **Every function blocks.** Preparing reads the whole capture, sending takes as long as the
-//! uplink, and following a WDGWars job takes up to two minutes. The front end picks the thread.
-//! The steps are separate functions — [`prepare`], [`send`], [`wdgwars::wait`], [`finish`] — and
-//! [`upload`] runs the last three for a front end, reporting each step through a callback.
+//! uplink, and following a WDGWars job takes up to two minutes a part. The front end picks the
+//! thread. [`prepare`] builds and [`upload`] sends, reporting each step through a callback.
 
 mod http;
 #[cfg(any(test, feature = "testing"))]
@@ -54,15 +66,10 @@ pub mod wdgwars;
 pub mod wigle;
 
 use std::collections::HashSet;
-use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
-use wartui_core::export::{
-    DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary, wigle_csv,
-};
+use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary};
 use wartui_core::store::{
     Connection, StoreError, UploadRecord, UploadSite, is_simulated, last_upload, open_readonly,
     open_readwrite, record_upload, set_upload_result,
@@ -70,6 +77,7 @@ use wartui_core::store::{
 
 pub use http::SiteError;
 
+use crate::export::parts::{Built, PART_CSV, PartsError, build_parts};
 use crate::settings::ApiKeys;
 
 /// Every site, in the order an upload goes to them.
@@ -112,19 +120,22 @@ pub struct Options {
     pub excluded_ssids: HashSet<Vec<u8>>,
     /// The front end's package version, which the CSV's header names as `export` writes it.
     pub app_version: String,
+    /// Where each site's files are built and wait to be sent: disk, not RAM.
+    pub parts_dir: PathBuf,
 }
 
 impl Options {
     /// Every site with credentials, each over its own window, sending what is new, leaving out
-    /// no SSID.
+    /// no SSID, built in `parts_dir`.
     #[must_use]
-    pub fn new(app_version: impl Into<String>) -> Self {
+    pub fn new(app_version: impl Into<String>, parts_dir: impl Into<PathBuf>) -> Self {
         Self {
             to: None,
             recapture: None,
             resend: false,
             excluded_ssids: HashSet::new(),
             app_version: app_version.into(),
+            parts_dir: parts_dir.into(),
         }
     }
 }
@@ -159,13 +170,12 @@ impl Credentials {
     }
 }
 
-/// What is ready to send to one site. It cannot be changed once built, which is what lets a
-/// [`Consent`] name it. Holds the credentials, so `Debug` is written by hand and prints neither
-/// them nor the body.
+/// What is ready to send to one site: its parts, in the order they go. It cannot be changed once
+/// built, which is what lets a [`Consent`] name it. Dropping it removes its files. Holds the
+/// credentials, so `Debug` is written by hand and prints none of them.
 pub struct Prepared {
     credentials: Credentials,
-    body: Vec<u8>,
-    csv_bytes: u64,
+    parts: Vec<Built>,
     summary: ExportSummary,
     previous: Option<UploadRecord>,
 }
@@ -177,19 +187,26 @@ impl Prepared {
         self.credentials.site()
     }
 
-    /// The capture's WiGLE CSV, gzipped: the file as sent.
+    /// Its parts, each a gzipped CSV in its file, in the order they are sent. One unless the
+    /// upload passed [`PART_CSV`].
     #[must_use]
-    pub fn body(&self) -> &[u8] {
-        &self.body
+    pub fn parts(&self) -> &[Built] {
+        &self.parts
     }
 
-    /// The CSV's length before compression, the size WDGWars' limit counts.
+    /// The CSVs' length before compression, every part's.
     #[must_use]
     pub fn csv_bytes(&self) -> u64 {
-        self.csv_bytes
+        self.parts.iter().map(Built::csv_bytes).sum()
     }
 
-    /// What went into the CSV.
+    /// The files' size as sent, every part's.
+    #[must_use]
+    pub fn file_bytes(&self) -> u64 {
+        self.parts.iter().map(Built::file_bytes).sum()
+    }
+
+    /// What went into the CSVs, every part's totaled.
     #[must_use]
     pub fn summary(&self) -> &ExportSummary {
         &self.summary
@@ -201,20 +218,15 @@ impl Prepared {
     pub fn previous(&self) -> Option<&UploadRecord> {
         self.previous.as_ref()
     }
-
-    /// The size of the file as sent.
-    #[must_use]
-    pub fn file_bytes(&self) -> u64 {
-        self.body.len() as u64
-    }
 }
 
 impl std::fmt::Debug for Prepared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Prepared")
             .field("site", &self.site())
+            .field("parts", &self.parts.len())
             .field("file_bytes", &self.file_bytes())
-            .field("csv_bytes", &self.csv_bytes)
+            .field("csv_bytes", &self.csv_bytes())
             .field("summary", &self.summary)
             .field("previous", &self.previous)
             .finish_non_exhaustive()
@@ -242,9 +254,6 @@ pub enum SiteRefusal {
     /// Its credentials are missing, whole or half.
     #[error("credentials missing: {0:?}")]
     Missing(Missing),
-    /// `bytes` over `limit`: the CSV before compression for WDGWars, the file as sent for WiGLE.
-    #[error("{bytes} bytes, over the limit of {limit}")]
-    TooLarge { bytes: u64, limit: u64 },
 }
 
 /// Which credentials a site lacks.
@@ -256,7 +265,7 @@ pub enum Missing {
     WigleToken,
 }
 
-/// Why the whole upload is refused before anything is built or sent.
+/// Why the whole upload is refused before anything is sent.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
     /// No site has credentials.
@@ -274,9 +283,18 @@ pub enum Refusal {
     /// The CSV cannot be built.
     #[error("exporting the capture")]
     Export(#[source] ExportError),
-    /// The gzip could not be finished.
-    #[error("compressing the upload")]
-    Compress(#[source] std::io::Error),
+    /// A file in the parts directory could not be written, as on a full disk.
+    #[error("writing the upload's file")]
+    Write(#[source] std::io::Error),
+}
+
+impl From<PartsError> for Refusal {
+    fn from(error: PartsError) -> Self {
+        match error {
+            PartsError::Export(error) => Self::Export(error),
+            PartsError::Write(error) => Self::Write(error),
+        }
+    }
 }
 
 /// What `keys` holds for `site`, or what it lacks.
@@ -303,18 +321,28 @@ fn credentials(keys: &ApiKeys, site: UploadSite) -> Result<Credentials, Missing>
     }
 }
 
-/// Check the credentials, then build each site's body from what came after its last upload, or
-/// from everything with [`Options::resend`]. One outcome per site, in [`SITES`] order. Contacts
-/// nothing, so every refusal here costs no request. When every site named lacks credentials,
-/// each is refused without opening the capture.
+/// Check the credentials, then build each site's parts from what came after its last upload, or
+/// from everything with [`Options::resend`], in [`Options::parts_dir`]. One outcome per site, in
+/// [`SITES`] order. Contacts nothing, so every refusal here costs no request. When every site
+/// named lacks credentials, each is refused without opening the capture.
 ///
 /// # Errors
-/// [`Refusal`] refuses the whole upload: no site has credentials, or the capture holds test data
-/// or cannot be read.
+/// [`Refusal`] refuses the whole upload: no site has credentials, the capture holds test data or
+/// cannot be read, or a file cannot be written. Nothing is left in the parts directory.
 pub fn prepare(
     keys: &ApiKeys,
     db: &Path,
     options: &Options,
+) -> Result<Vec<(UploadSite, Prepare)>, Refusal> {
+    prepare_capped(keys, db, options, PART_CSV)
+}
+
+/// [`prepare`], each part at most `cap` bytes of CSV.
+fn prepare_capped(
+    keys: &ApiKeys,
+    db: &Path,
+    options: &Options,
+    cap: u64,
 ) -> Result<Vec<(UploadSite, Prepare)>, Refusal> {
     let sites = options.to.map_or_else(|| involved(keys), |site| vec![site]);
     if sites.is_empty() {
@@ -332,11 +360,12 @@ pub fn prepare(
     if is_simulated(&conn).map_err(|error| Refusal::Unread(error.into()))? {
         return Err(Refusal::TestData);
     }
+    let stem = stem(db);
     signed
         .into_iter()
         .map(|(site, credentials)| {
             let outcome = match credentials {
-                Ok(credentials) => prepare_site(&conn, credentials, options)?,
+                Ok(credentials) => prepare_site(&conn, &stem, credentials, options, cap)?,
                 Err(missing) => Prepare::Refused(SiteRefusal::Missing(missing)),
             };
             Ok((site, outcome))
@@ -344,118 +373,95 @@ pub fn prepare(
         .collect()
 }
 
-/// [`prepare`] for the site `credentials` signs in to.
+/// [`prepare`] for the site `credentials` signs in to, its files named for `stem`.
 fn prepare_site(
     conn: &Connection,
+    stem: &str,
     credentials: Credentials,
     options: &Options,
+    cap: u64,
 ) -> Result<Prepare, Refusal> {
     let site = credentials.site();
     let filter = ExportFilter {
         recapture_secs: options.recapture.unwrap_or_else(|| recapture_secs(site)),
         after_uploads: (!options.resend).then_some(site),
         excluded_ssids: options.excluded_ssids.clone(),
+        ..ExportFilter::default()
     };
-    let Body { gz, csv_bytes, summary, previous } = body(conn, &filter, &options.app_version)?;
+    let previous = match filter.after_uploads {
+        Some(site) => last_upload(conn, site).map_err(|error| Refusal::Unread(error.into()))?,
+        None => None,
+    };
+    let name = |n: Option<usize>| options.parts_dir.join(part_file(stem, n, site));
+    let parts = build_parts(conn, &filter, cap, name, &options.app_version)?;
+    let mut summary = ExportSummary::default();
+    for part in &parts {
+        summary.absorb(part.summary());
+    }
     if summary.rows == 0 {
+        // Dropping the one part removes its file.
         return Ok(match previous {
             Some(previous) => Prepare::NothingNew { previous, summary },
             None => Prepare::NoRows(summary),
         });
     }
-    if let Err(refusal) = check_size(site, csv_bytes, gz.len() as u64) {
-        return Ok(Prepare::Refused(refusal));
-    }
-    Ok(Prepare::Ready(Prepared { credentials, body: gz, csv_bytes, summary, previous }))
+    Ok(Prepare::Ready(Prepared { credentials, parts, summary, previous }))
 }
 
-/// Refuse a body over `site`'s limit: `csv_bytes` before compression, `file_bytes` as sent. One
-/// exactly at the limit goes.
-fn check_size(site: UploadSite, csv_bytes: u64, file_bytes: u64) -> Result<(), SiteRefusal> {
-    match site {
-        UploadSite::Wdgwars if csv_bytes > wdgwars::MAX_CSV => {
-            Err(SiteRefusal::TooLarge { bytes: csv_bytes, limit: wdgwars::MAX_CSV })
-        }
-        UploadSite::Wigle if file_bytes > wigle::MAX_FILE => {
-            Err(SiteRefusal::TooLarge { bytes: file_bytes, limit: wigle::MAX_FILE })
-        }
-        UploadSite::Wdgwars | UploadSite::Wigle => Ok(()),
+/// A part's file in the parts directory: `{stem}.{site}.csv.gz`, or part `n` of a split,
+/// `{stem}-{n}.{site}.csv.gz`. The site keeps one site's files from the other's.
+fn part_file(stem: &str, n: Option<usize>, site: UploadSite) -> String {
+    let site = site.name();
+    match n {
+        None => format!("{stem}.{site}.csv.gz"),
+        Some(n) => format!("{stem}-{n}.{site}.csv.gz"),
     }
 }
 
-/// What [`body`] built.
-struct Body {
-    /// The capture's WiGLE CSV, gzipped.
-    gz: Vec<u8>,
-    /// The CSV's length before compression, which WDGWars' limit counts.
-    csv_bytes: u64,
-    /// What went into it.
-    summary: ExportSummary,
-    /// The upload it follows on from when it is [`ExportFilter::after_uploads`].
-    previous: Option<UploadRecord>,
+/// The name a part in `path` goes up under: its file's name without the site, as
+/// `wartui-2026-09-18-14-30-07-2.csv.gz`.
+fn sent_name(path: &Path, site: UploadSite) -> String {
+    let file =
+        path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let suffix = format!(".{}.csv.gz", site.name());
+    file.strip_suffix(&suffix).map_or(file.clone(), |stem| format!("{stem}.csv.gz"))
 }
 
-/// A writer that counts what it passes on.
-struct Counted<W> {
-    inner: W,
-    bytes: u64,
+/// The capture's file name without its extension, which its uploads are named for.
+fn stem(db: &Path) -> String {
+    db.file_stem().map_or_else(|| "wartui".to_owned(), |s| s.to_string_lossy().into_owned())
 }
 
-impl<W: Write> Write for Counted<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let written = self.inner.write(buf)?;
-        self.bytes += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// The capture's WiGLE CSV, gzipped in memory, with its uncompressed length.
-fn body(conn: &Connection, filter: &ExportFilter, app_version: &str) -> Result<Body, Refusal> {
-    let mut csv = Counted { inner: GzEncoder::new(Vec::new(), Compression::default()), bytes: 0 };
-    let summary = wigle_csv(conn, filter, &mut csv, app_version).map_err(Refusal::Export)?;
-    let gz = csv.inner.finish().map_err(Refusal::Compress)?;
-    let previous = match filter.after_uploads {
-        Some(site) => last_upload(conn, site).map_err(|error| Refusal::Unread(error.into()))?,
-        None => None,
-    };
-    Ok(Body { gz, csv_bytes: csv.bytes, summary, previous })
-}
-
-/// The operator's yes to sending one prepared upload. Only a front end builds one, after it has
-/// shown what will go and been told yes: an upload cannot be taken back. It names the upload it
-/// was given for, so it sends no other, and [`send`] consumes it, so it sends that one once.
+/// The operator's yes to sending one prepared upload, every part of it. Only a front end builds
+/// one, after it has shown what will go and been told yes: an upload cannot be taken back. It
+/// names the upload it was given for, part by part, so it sends no other, and [`upload`] consumes
+/// it, so it sends that one once.
 #[derive(Debug)]
 pub struct Consent {
     site: UploadSite,
-    /// The last sighting the upload covers.
-    through: Option<i64>,
-    rows: u64,
+    /// Each part's last sighting and rows.
+    parts: Vec<(Option<i64>, u64)>,
 }
 
 impl Consent {
     /// Consent to sending `prepared`.
     #[must_use]
     pub fn to(prepared: &Prepared) -> Self {
-        Self {
-            site: prepared.site(),
-            through: prepared.summary.last_id,
-            rows: prepared.summary.rows,
-        }
+        Self { site: prepared.site(), parts: named(prepared) }
     }
 
     /// Whether this is consent to sending `prepared`.
     fn covers(&self, prepared: &Prepared) -> bool {
-        self.site == prepared.site()
-            && self.through == prepared.summary.last_id
-            && self.rows == prepared.summary.rows
+        self.site == prepared.site() && self.parts == named(prepared)
     }
 }
 
-/// Why [`send`] did not end with the site's upload recorded.
+/// What a [`Consent`] names of each of `prepared`'s parts.
+fn named(prepared: &Prepared) -> Vec<(Option<i64>, u64)> {
+    prepared.parts.iter().map(|part| (part.summary().last_id, part.summary().rows)).collect()
+}
+
+/// Why a part's send did not end with the site's upload recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
     /// The consent names another upload. Nothing was sent.
@@ -464,7 +470,7 @@ pub enum SendError {
     /// The capture cannot be opened for writing. Nothing was sent.
     #[error("opening the capture for writing")]
     Capture(#[source] StoreError),
-    /// The site did not queue the upload.
+    /// The site did not queue the part.
     #[error("the site did not queue the upload")]
     Site(#[source] SiteError),
     /// The site queued it as `job` and the capture could not record it, so it is no cutoff.
@@ -476,8 +482,8 @@ pub enum SendError {
     },
 }
 
-/// An upload a site queued.
-pub enum Sent {
+/// A part a site queued.
+enum Sent {
     /// WDGWars queued a job, which [`wdgwars::wait`] follows and [`finish`] records the end of.
     Wdgwars { client: wdgwars::Client, job: Job },
     /// WiGLE queued a transaction, recorded as `queued`. `unrecorded` is why that result could
@@ -486,64 +492,58 @@ pub enum Sent {
 }
 
 /// A WDGWars job, and the capture's record of it.
-pub struct Job {
-    pub id: u64,
-    /// The rows the upload carried, which the wait grows with ([`wdgwars::give_up`]).
-    pub rows: u64,
+struct Job {
+    id: u64,
+    /// The rows the part carried, which the wait grows with ([`wdgwars::give_up`]).
+    rows: u64,
     record: i64,
-    /// The capture, open for writing since before the upload went.
-    conn: Connection,
 }
 
-/// Check the consent, open `db` for writing, hand `prepared` to its site at `endpoints`, then
-/// record that the site queued it.
-///
-/// # Errors
-/// [`SendError`] when nothing was sent, the site did not queue it, or its record was not written.
+/// Hand `part` to the site `credentials` signs in to at `endpoints`, then record on `conn`, the
+/// capture open for writing, that the site queued it.
 ///
 /// # Panics
-/// When `prepared` covers no sighting, which [`prepare`] never makes ready.
-pub fn send(
-    prepared: &Prepared,
-    consent: Consent,
-    db: &Path,
+/// When `part` covers no sighting, which [`prepare`] never makes ready.
+fn send(
+    credentials: &Credentials,
+    part: &Built,
+    conn: &Connection,
     endpoints: &Endpoints,
 ) -> Result<Sent, SendError> {
-    if !consent.covers(prepared) {
-        return Err(SendError::NoConsent);
-    }
-    let conn = open_readwrite(db).map_err(SendError::Capture)?;
-    let filename = filename(db);
-    let through = prepared.summary.last_id.expect("a capture with rows has a last sighting");
+    let site = credentials.site();
+    let filename = sent_name(part.path(), site);
+    let through = part.summary().last_id.expect("a part with rows has a last sighting");
+    let rows = part.summary().rows;
     let now = unix_ms();
-    let rows = prepared.summary.rows;
-    match &prepared.credentials {
+    match credentials {
         Credentials::Wdgwars { key } => {
             let client = wdgwars::Client::new(&endpoints.wdgwars, key.clone());
-            let id = client.submit(&prepared.body, &filename).map_err(SendError::Site)?;
+            let id = client.submit(part.path(), &filename).map_err(SendError::Site)?;
             let job = id.to_string();
-            let record = record_upload(&conn, UploadSite::Wdgwars, through, now, &job, rows)
+            let record = record_upload(conn, site, through, now, &job, rows)
                 .map_err(|error| SendError::Unrecorded { job, error: error.into() })?;
-            Ok(Sent::Wdgwars { client, job: Job { id, rows, record, conn } })
+            Ok(Sent::Wdgwars { client, job: Job { id, rows, record } })
         }
         Credentials::Wigle { name, token } => {
             let client = wigle::Client::new(&endpoints.wigle, name, token);
-            let queued = client.submit(&prepared.body, &filename).map_err(SendError::Site)?;
+            let queued = client.submit(part.path(), &filename).map_err(SendError::Site)?;
             let id = &queued.trans_id;
-            let record = record_upload(&conn, UploadSite::Wigle, through, now, id, rows)
+            let record = record_upload(conn, site, through, now, id, rows)
                 .map_err(|error| SendError::Unrecorded { job: id.clone(), error: error.into() })?;
-            let unrecorded = set_upload_result(&conn, record, "queued").err().map(StoreError::from);
+            let unrecorded = set_upload_result(conn, record, "queued").err().map(StoreError::from);
             Ok(Sent::Wigle { queued, unrecorded })
         }
     }
 }
 
-/// Record how the wait for WDGWars' `job` ended, `elapsed` after it began, and log it. The
-/// store keeps only the result, so the log is where an unfollowed job's reason survives.
-///
-/// # Errors
-/// [`StoreError`] when the result cannot be written.
-pub fn finish(job: &Job, waited: &wdgwars::Waited, elapsed: Duration) -> Result<(), StoreError> {
+/// Record on `conn` how the wait for WDGWars' `job` ended, `elapsed` after it began, and log it.
+/// The store keeps only the result, so the log is where an unfollowed job's reason survives.
+fn finish(
+    conn: &Connection,
+    job: &Job,
+    waited: &wdgwars::Waited,
+    elapsed: Duration,
+) -> Result<(), StoreError> {
     let (id, rows, elapsed_s) = (job.id, job.rows, elapsed.as_secs());
     let result = match waited {
         wdgwars::Waited::Done(_) => {
@@ -584,14 +584,17 @@ pub fn finish(job: &Job, waited: &wdgwars::Waited, elapsed: Duration) -> Result<
             result
         }
     };
-    set_upload_result(&job.conn, job.record, result)?;
+    set_upload_result(conn, job.record, result)?;
     Ok(())
 }
 
-/// What an upload under way reports. Each carries the job, so a front end draws it statelessly.
+/// What an upload under way reports. Each carries what a front end draws it from, so it draws
+/// statelessly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
-    /// WDGWars took the file as `job`. Once, before the first poll.
+    /// Part `n` of `of`, a file of `bytes`, is being sent. Before each part.
+    Part { n: usize, of: usize, bytes: u64 },
+    /// WDGWars took the part as `job`. Once, before the first poll.
     Queued { job: u64 },
     /// A poll found the job queued or processing.
     State { job: u64, state: wdgwars::JobState },
@@ -599,10 +602,10 @@ pub enum Progress {
     PollFailed { job: u64, error: SiteError },
 }
 
-/// What a prepared upload came to.
+/// How one part's send ended.
 #[derive(Debug)]
-pub enum Outcome {
-    /// [`send`] did not end with the upload recorded.
+pub enum PartOutcome {
+    /// It did not end with the part recorded.
     SendFailed(SendError),
     /// WiGLE queued it. `unrecorded`: its `queued` result could not be written; the row is, so
     /// it is still a cutoff.
@@ -612,9 +615,9 @@ pub enum Outcome {
     Wdgwars { job: u64, url: String, waited: wdgwars::Waited, unrecorded: Option<StoreError> },
 }
 
-impl Outcome {
-    /// Whether a retry is called for: not sent, sent and left unrecorded, the import failed, or its
-    /// end is unrecorded. A WiGLE upload whose `queued` result is unwritten is none.
+impl PartOutcome {
+    /// Whether a retry is called for: not sent, sent and left unrecorded, the import failed, or
+    /// its end is unrecorded. A WiGLE part whose `queued` result is unwritten is none.
     #[must_use]
     pub fn failed(&self) -> bool {
         match self {
@@ -625,35 +628,106 @@ impl Outcome {
             }
         }
     }
+
+    /// Whether the site holds it, so the next part may go: queued, and for WDGWars not reported
+    /// failed. An unfollowed job stands, as it does for the cutoff.
+    fn stands(&self) -> bool {
+        match self {
+            Self::SendFailed(_) => false,
+            Self::Wigle { .. } => true,
+            Self::Wdgwars { waited, .. } => !matches!(waited, wdgwars::Waited::Failed(_)),
+        }
+    }
 }
 
-/// [`send`], then for WDGWars [`wdgwars::wait`] on the real clock and [`finish`]. Reports every
-/// step through `say`. Blocks until the upload has ended or the wait has given up.
+/// What a prepared upload came to.
+#[derive(Debug)]
+pub struct Outcome {
+    /// The parts it had.
+    pub parts: usize,
+    /// The parts that stand at the site, sent in order before the last one attempted.
+    pub sent: usize,
+    /// How the last part attempted ended: the last part, or the first that did not stand.
+    pub last: PartOutcome,
+}
+
+impl Outcome {
+    /// Whether a retry is called for: some part was not sent, or the last one attempted calls for
+    /// one ([`PartOutcome::failed`]).
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.sent < self.parts || self.last.failed()
+    }
+}
+
+/// Check the consent, open `db` for writing, then send each of `prepared`'s parts in turn to its
+/// site at `endpoints`, recording each the site queued: for WDGWars, follow its job with
+/// [`wdgwars::wait`] on the real clock and record how it ended. Each part goes only once the one
+/// before it stands. Reports every step through `say`. Blocks until the last part has ended or its
+/// wait has given up. Each part's file is removed once it is sent, and the parts left unsent are
+/// removed with it.
 pub fn upload(
-    prepared: &Prepared,
+    prepared: Prepared,
+    consent: Consent,
+    db: &Path,
+    endpoints: &Endpoints,
+    say: impl FnMut(Progress),
+) -> Outcome {
+    let origin = Instant::now();
+    upload_on(prepared, consent, db, endpoints, say, std::thread::sleep, || origin.elapsed())
+}
+
+/// [`upload`], on a clock that sleeps with `sleep` and reads the time since some origin with
+/// `now`.
+fn upload_on(
+    prepared: Prepared,
     consent: Consent,
     db: &Path,
     endpoints: &Endpoints,
     mut say: impl FnMut(Progress),
+    mut sleep: impl FnMut(Duration),
+    now: impl Fn() -> Duration,
 ) -> Outcome {
-    let (client, job) = match send(prepared, consent, db, endpoints) {
-        Err(error) => return Outcome::SendFailed(error),
-        Ok(Sent::Wigle { queued, unrecorded }) => return Outcome::Wigle { queued, unrecorded },
-        Ok(Sent::Wdgwars { client, job }) => (client, job),
+    let of = prepared.parts.len();
+    let unsent = |error| Outcome { parts: of, sent: 0, last: PartOutcome::SendFailed(error) };
+    if !consent.covers(&prepared) {
+        return unsent(SendError::NoConsent);
+    }
+    let conn = match open_readwrite(db) {
+        Ok(conn) => conn,
+        Err(error) => return unsent(SendError::Capture(error)),
     };
-    let id = job.id;
-    say(Progress::Queued { job: id });
-    let started = Instant::now();
-    let waited = wdgwars::wait(
-        id,
-        wdgwars::give_up(job.rows),
-        || client.poll(id),
-        std::thread::sleep,
-        || started.elapsed(),
-        &mut say,
-    );
-    let unrecorded = finish(&job, &waited, started.elapsed()).err();
-    Outcome::Wdgwars { job: id, url: client.job_url(id), waited, unrecorded }
+    let Prepared { credentials, parts, .. } = prepared;
+    let mut sent = 0;
+    let mut last = None;
+    for (n, part) in (1..).zip(parts) {
+        say(Progress::Part { n, of, bytes: part.file_bytes() });
+        let outcome = match send(&credentials, &part, &conn, endpoints) {
+            Err(error) => PartOutcome::SendFailed(error),
+            Ok(Sent::Wigle { queued, unrecorded }) => PartOutcome::Wigle { queued, unrecorded },
+            Ok(Sent::Wdgwars { client, job }) => {
+                let id = job.id;
+                say(Progress::Queued { job: id });
+                let started = now();
+                let elapsed = || now().saturating_sub(started);
+                let give_up = wdgwars::give_up(job.rows);
+                let waited =
+                    wdgwars::wait(id, give_up, || client.poll(id), &mut sleep, elapsed, &mut say);
+                let unrecorded = finish(&conn, &job, &waited, elapsed()).err();
+                PartOutcome::Wdgwars { job: id, url: client.job_url(id), waited, unrecorded }
+            }
+        };
+        // Its file goes now; a part not sent goes when the loop ends.
+        drop(part);
+        let stands = outcome.stands();
+        last = Some(outcome);
+        if !stands {
+            break;
+        }
+        sent += 1;
+    }
+    let last = last.expect("a ready upload has a part");
+    Outcome { parts: of, sent, last }
 }
 
 /// Now, in unix milliseconds.
@@ -663,14 +737,9 @@ fn unix_ms() -> i64 {
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The name the file goes up under: the capture's, as a gzipped CSV.
-fn filename(db: &Path) -> String {
-    let stem = db.file_stem().map_or_else(|| "wartui".into(), |s| s.to_string_lossy());
-    format!("{stem}.csv.gz")
-}
-
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::Read;
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
@@ -684,17 +753,25 @@ mod tests {
     };
 
     use super::testing::{
-        EPOCH_MS, capture, capture_simulated, prepared, serve_once, serve_sequence, sighting,
+        EPOCH_MS, capture, capture_simulated, part, prepared, serve_once, serve_sequence, sighting,
     };
     use super::{
-        Consent, Endpoints, Job, Missing, Options, Outcome, Prepare, Progress, Refusal, SendError,
-        Sent, SiteError, SiteRefusal, body, check_size, finish, prepare, send, upload, wdgwars,
-        wigle,
+        Consent, Endpoints, Job, Missing, Options, Outcome, PartOutcome, Prepare, Prepared,
+        Progress, Refusal, SendError, SiteError, SiteRefusal, finish, prepare, prepare_capped,
+        sent_name, upload_on, wdgwars, wigle,
     };
+    use crate::export::parts::Counted;
     use crate::settings::ApiKeys;
 
     /// A local server for a site the test should never reach.
     const NOWHERE: &str = "http://127.0.0.1:9";
+
+    /// WiGLE's answer queuing an upload.
+    const WIGLE_QUEUED: &str =
+        r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#;
+
+    /// A cap that splits [`many`]'s capture into several parts: its header and a few rows.
+    const SMALL_CAP: u64 = 900;
 
     fn keyed() -> ApiKeys {
         ApiKeys { wdgwars: "secret".to_owned(), ..ApiKeys::default() }
@@ -709,8 +786,20 @@ mod tests {
         }
     }
 
+    /// WiGLE's credentials alone.
+    fn wigle_only() -> ApiKeys {
+        ApiKeys { wdgwars: String::new(), ..both() }
+    }
+
+    /// The default options, building in the system's temp directory: a test that reads the
+    /// parts directory names one of its own.
     fn options() -> Options {
-        Options::new("test")
+        Options::new("test", std::env::temp_dir())
+    }
+
+    /// The default options, building in `dir`.
+    fn options_in(dir: &Path) -> Options {
+        Options::new("test", dir)
     }
 
     /// Both sites at `wdgwars` and `wigle`.
@@ -725,10 +814,17 @@ mod tests {
 
     /// `prepare` with the default options, for the one site `keys` names.
     fn prepare_one(keys: &ApiKeys, db: &Path, resend: bool) -> Prepare {
-        let options = Options { resend, ..options() };
+        let options = Options { resend, ..options_in(db.parent().unwrap()) };
         let mut outcomes = outcomes_of(keys, db, &options);
         assert_eq!(outcomes.len(), 1);
         outcomes.remove(0).1
+    }
+
+    /// The one site `keys` names, ready, each part at most `cap` bytes of CSV, built in `dir`.
+    fn ready_capped(keys: &ApiKeys, db: &Path, dir: &Path, cap: u64) -> Prepared {
+        let mut outcomes = prepare_capped(keys, db, &options_in(dir), cap).unwrap();
+        assert_eq!(outcomes.len(), 1);
+        outcomes.remove(0).1.ready()
     }
 
     /// `site`'s outcome in `outcomes`.
@@ -736,93 +832,357 @@ mod tests {
         outcomes.into_iter().find(|(s, _)| *s == site).expect("an outcome for the site").1
     }
 
-    /// `prepared`, sent with consent to it.
-    fn send_consented(
-        prepared: &super::Prepared,
+    /// `prepared`, uploaded with consent to it on a clock that never waits, with what it said.
+    fn send_now(prepared: Prepared, db: &Path, endpoints: &Endpoints) -> (Outcome, Vec<Progress>) {
+        let consent = Consent::to(&prepared);
+        send_with(prepared, consent, db, endpoints)
+    }
+
+    /// `prepared`, uploaded with `consent` on a clock that never waits, with what it said.
+    fn send_with(
+        prepared: Prepared,
+        consent: Consent,
         db: &Path,
         endpoints: &Endpoints,
-    ) -> Result<Sent, SendError> {
-        send(prepared, Consent::to(prepared), db, endpoints)
+    ) -> (Outcome, Vec<Progress>) {
+        let clock = Cell::new(Duration::ZERO);
+        let mut said = Vec::new();
+        let outcome = upload_on(
+            prepared,
+            consent,
+            db,
+            endpoints,
+            |progress| said.push(progress),
+            |delay| clock.set(clock.get() + delay),
+            || clock.get(),
+        );
+        (outcome, said)
+    }
+
+    /// `count` networks, one sighting each a second apart, every one positioned.
+    fn many(dir: &Path, count: u8) -> PathBuf {
+        let records = (1..=count)
+            .map(|n| sighting([0x02, 0, 0, 0, 0, n], EPOCH_MS + i64::from(n) * 1_000, Some(37.0)))
+            .collect();
+        capture(dir, records)
+    }
+
+    /// The names in `dir`, sorted.
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The CSV in a gzip file.
+    fn gunzip(path: &Path) -> String {
+        let mut csv = String::new();
+        GzDecoder::new(std::fs::File::open(path).unwrap()).read_to_string(&mut csv).unwrap();
+        csv
+    }
+
+    /// The CSV `filter` exports from `db`.
+    fn exported(db: &Path, filter: &ExportFilter) -> String {
+        let mut csv = Vec::new();
+        wigle_csv(&open_readonly(db).unwrap(), filter, &mut csv, "test").unwrap();
+        String::from_utf8(csv).unwrap()
+    }
+
+    /// The MACs in a gzipped CSV's rows.
+    fn macs(path: &Path) -> Vec<String> {
+        let csv = gunzip(path);
+        csv.lines().skip(2).map(|line| line.split(',').next().unwrap().to_owned()).collect()
+    }
+
+    /// The file names multipart requests carried, in order.
+    fn sent_files(requests: &[Vec<u8>]) -> Vec<String> {
+        requests
+            .iter()
+            .filter_map(|request| {
+                let text = String::from_utf8_lossy(request);
+                let (_, rest) = text.split_once("filename=\"")?;
+                Some(rest.split('"').next()?.to_owned())
+            })
+            .collect()
     }
 
     #[test]
     fn upload_body_gunzips_to_export_csv_when_capture_has_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(
-            dir.path(),
-            vec![
-                sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
-                sighting([0x02, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.1)),
-            ],
-        );
-        let conn = open_readonly(&db).unwrap();
-        let built = body(&conn, &ExportFilter::default(), "test").unwrap();
-        assert_eq!(built.summary.rows, 2);
-
-        let mut csv = Vec::new();
-        GzDecoder::new(built.gz.as_slice()).read_to_end(&mut csv).unwrap();
-        let mut expected = Vec::new();
-        wigle_csv(&conn, &ExportFilter::default(), &mut expected, "test").unwrap();
-        assert_eq!(csv, expected);
+        let db = many(dir.path(), 2);
+        let prepared = prepare_one(&keyed(), &db, false).ready();
+        assert_eq!(prepared.summary().rows, 2);
+        let [part] = prepared.parts() else { panic!("not one part") };
+        let filter =
+            ExportFilter { after_uploads: Some(UploadSite::Wdgwars), ..Default::default() };
+        assert_eq!(gunzip(part.path()), exported(&db, &filter));
     }
 
     #[test]
     fn upload_body_counts_csv_bytes_before_compression_when_built() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(
-            dir.path(),
-            vec![
-                sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
-                sighting([0x02, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.1)),
-            ],
+        let db = many(dir.path(), 2);
+        let prepared = prepare_one(&keyed(), &db, false).ready();
+        let [part] = prepared.parts() else { panic!("not one part") };
+        assert_eq!(part.csv_bytes(), gunzip(part.path()).len() as u64);
+        assert_eq!(part.file_bytes(), std::fs::metadata(part.path()).unwrap().len());
+        assert_eq!(
+            (prepared.csv_bytes(), prepared.file_bytes()),
+            (part.csv_bytes(), part.file_bytes())
         );
-        let built = body(&open_readonly(&db).unwrap(), &ExportFilter::default(), "test").unwrap();
-        let mut csv = Vec::new();
-        GzDecoder::new(built.gz.as_slice()).read_to_end(&mut csv).unwrap();
-        assert_eq!(built.csv_bytes, csv.len() as u64);
     }
 
     #[test]
     fn upload_body_names_app_version_when_options_give_one() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let built = body(&open_readonly(&db).unwrap(), &ExportFilter::default(), "9.8.7").unwrap();
-        let mut csv = String::new();
-        GzDecoder::new(built.gz.as_slice()).read_to_string(&mut csv).unwrap();
+        let db = many(dir.path(), 1);
+        let options = Options::new("9.8.7", dir.path());
+        let prepared = outcome(outcomes_of(&keyed(), &db, &options), UploadSite::Wdgwars).ready();
+        let csv = gunzip(prepared.parts()[0].path());
         assert!(csv.starts_with("WigleWifi-1.6,appRelease=9.8.7,"), "{csv}");
+    }
+
+    #[test]
+    fn upload_body_stops_writing_when_csv_passes_part_cap() {
+        let mut csv = Counted::new(Vec::new(), 10);
+        std::io::Write::write_all(&mut csv, b"012345").unwrap();
+        let error = std::io::Write::write_all(&mut csv, b"6789A").unwrap_err();
+        assert_eq!(error.to_string(), "the part passes its cap");
+        // The refused write wrote nothing, so what is there fits.
+        assert_eq!((csv.bytes(), csv.into_inner()), (6, b"012345".to_vec()));
+        // Every part of a split fits its cap the same way.
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let prepared = ready_capped(&keyed(), &many(dir.path(), 20), parts.path(), SMALL_CAP);
+        assert!(prepared.parts().iter().all(|part| part.csv_bytes() <= SMALL_CAP));
+    }
+
+    #[test]
+    fn upload_prepare_writes_part_in_parts_dir_when_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 2);
+        let outcomes = outcomes_of(&both(), &db, &options_in(parts.path()));
+        assert_eq!(entries(parts.path()), ["wartui.wdgwars.csv.gz", "wartui.wigle.csv.gz"]);
+        let wigle = outcome(outcomes, UploadSite::Wigle).ready();
+        assert_eq!(wigle.parts()[0].path(), parts.path().join("wartui.wigle.csv.gz"));
+    }
+
+    #[test]
+    fn upload_prepare_leaves_no_part_file_when_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
+        // Only the parts, each under its name: no `.part` left by the attempts that split them.
+        let names = entries(parts.path());
+        assert_eq!(names.len(), prepared.parts().len());
+        assert!(names.iter().all(|name| name.ends_with(".wdgwars.csv.gz")), "{names:?}");
+        // With nothing to send, nothing at all.
+        let unpositioned = tempfile::tempdir().unwrap();
+        let db =
+            capture(unpositioned.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, None)]);
+        let empty = tempfile::tempdir().unwrap();
+        let outcomes = outcomes_of(&keyed(), &db, &options_in(empty.path()));
+        assert!(matches!(outcome(outcomes, UploadSite::Wdgwars), Prepare::NoRows(_)));
+        assert!(entries(empty.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_prepare_removes_part_file_when_export_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 2);
+        // A channel that is not a number fails the export as it reads the row, after the part's
+        // file is created.
+        open_readwrite(&db).unwrap().execute_batch("UPDATE observation SET channel = 'x'").unwrap();
+        let refusal = prepare(&keyed(), &db, &options_in(parts.path()));
+        assert!(matches!(refusal, Err(Refusal::Export(_))), "{refusal:?}");
+        assert!(entries(parts.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_prepare_splits_into_parts_under_cap_when_rows_exceed_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let prepared = ready_capped(&keyed(), &many(dir.path(), 20), parts.path(), SMALL_CAP);
+        let names: Vec<String> = prepared
+            .parts()
+            .iter()
+            .map(|part| part.path().file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.len() > 1, "{names:?}");
+        for (n, name) in (1..).zip(&names) {
+            assert_eq!(name, &format!("wartui-{n}.wdgwars.csv.gz"));
+        }
+        assert!(prepared.parts().iter().all(|part| part.csv_bytes() <= SMALL_CAP));
+        // The summary totals the parts.
+        assert_eq!(prepared.summary().rows, 20);
+        assert_eq!(prepared.summary().last_id, Some(20));
+    }
+
+    #[test]
+    fn upload_parts_together_hold_every_row_once_when_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
+        let mut after = 0;
+        let mut rows = Vec::new();
+        for part in prepared.parts() {
+            let through = part.summary().last_id.unwrap();
+            // What a separate upload through this part's cutoff, after the last one's, would send.
+            let filter =
+                ExportFilter { after: Some(after), through: Some(through), ..Default::default() };
+            let csv = gunzip(part.path());
+            assert_eq!(csv, exported(&db, &filter));
+            rows.extend(csv.lines().skip(2).map(str::to_owned));
+            after = through;
+        }
+        let whole = exported(&db, &ExportFilter::default());
+        let mut every: Vec<String> = whole.lines().skip(2).map(str::to_owned).collect();
+        rows.sort();
+        every.sort();
+        assert_eq!(rows, every);
+    }
+
+    #[test]
+    fn upload_prepared_removes_every_part_file_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let prepared = ready_capped(&keyed(), &many(dir.path(), 20), parts.path(), SMALL_CAP);
+        assert!(entries(parts.path()).len() > 1);
+        drop(prepared);
+        assert!(entries(parts.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_sends_next_part_only_after_previous_one_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
+        let of = prepared.parts().len();
+        let mut answers = Vec::new();
+        let queued: Vec<String> =
+            (1..=of).map(|job| format!(r#"{{"ok":true,"job_id":{job}}}"#)).collect();
+        let done: Vec<String> = (1..=of)
+            .map(|job| format!(r#"{{"ok":true,"job_id":{job},"status":"done","result":{{}}}}"#))
+            .collect();
+        for (queued, done) in queued.iter().zip(&done) {
+            answers.push(("202 Accepted", queued.as_str()));
+            answers.push(("200 OK", done.as_str()));
+        }
+        let (base, server) = serve_sequence(&answers);
+        let (outcome, said) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
+        let requests = server.join().unwrap();
+
+        // Each part's job is followed to its end before the next part goes.
+        let lines: Vec<String> = requests
+            .iter()
+            .map(|request| String::from_utf8_lossy(request).lines().next().unwrap().to_owned())
+            .collect();
+        for (at, pair) in lines.chunks(2).enumerate() {
+            assert!(pair[0].starts_with("POST /api/v2/upload-csv "), "{lines:?}");
+            assert!(
+                pair[1].starts_with(&format!("GET /api/v2/upload-job/{} ", at + 1)),
+                "{lines:?}"
+            );
+        }
+        let names: Vec<String> = (1..=of).map(|n| format!("wartui-{n}.csv.gz")).collect();
+        assert_eq!(sent_files(&requests), names);
+        assert!(matches!(said[0], Progress::Part { n: 1, .. }), "{said:?}");
+        assert!(said.contains(&Progress::Queued { job: of as u64 }));
+        assert_eq!((outcome.parts, outcome.sent), (of, of));
+        assert!(!outcome.failed(), "{outcome:?}");
+        // Each part is recorded, so nothing is new, and every file is gone.
+        assert!(matches!(prepare_one(&keyed(), &db, false), Prepare::NothingNew { .. }));
+        assert!(entries(parts.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_stops_site_when_a_part_fails_and_its_rows_follow_cutoff_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
+        assert!(prepared.parts().len() > 2);
+        let first_rows = prepared.parts()[0].summary().rows;
+        let (base, server) = serve_sequence(&[
+            ("202 Accepted", r#"{"ok":true,"job_id":1}"#),
+            ("200 OK", r#"{"ok":true,"job_id":1,"status":"done","result":{}}"#),
+            ("202 Accepted", r#"{"ok":true,"job_id":2}"#),
+            ("200 OK", r#"{"ok":true,"job_id":2,"status":"failed","error":"bad rows"}"#),
+        ]);
+        // The server refuses a fifth request, failing the join, so no later part went.
+        let (outcome, _) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
+        server.join().unwrap();
+
+        assert_eq!(outcome.sent, 1);
+        assert!(outcome.failed());
+        let PartOutcome::Wdgwars { job: 2, waited: wdgwars::Waited::Failed(_), .. } = &outcome.last
+        else {
+            panic!("{outcome:?}")
+        };
+        assert!(entries(parts.path()).is_empty(), "the unsent parts' files are left");
+        // The retry sends every row after the first part, and only those.
+        let retry = prepare_one(&keyed(), &db, false).ready();
+        assert_eq!(retry.summary().rows, 20 - first_rows);
+        assert_eq!(retry.previous().map(|p| p.job.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn upload_send_names_part_csv_gz_when_file_on_disk_is_site_suffixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 1);
+        let options = Options { to: Some(UploadSite::Wigle), ..options_in(dir.path()) };
+        let prepared = outcome(outcomes_of(&both(), &db, &options), UploadSite::Wigle).ready();
+        assert_eq!(prepared.parts()[0].path(), dir.path().join("wartui.wigle.csv.gz"));
+
+        let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
+        let (outcome, _) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
+        assert!(!outcome.failed(), "{outcome:?}");
+        assert_eq!(sent_files(&[server.join().unwrap()]), ["wartui.csv.gz"]);
+        let split = PathBuf::from("/loot/wartui-2026-09-18-14-30-07-3.wdgwars.csv.gz");
+        assert_eq!(sent_name(&split, UploadSite::Wdgwars), "wartui-2026-09-18-14-30-07-3.csv.gz");
+    }
+
+    #[test]
+    fn upload_send_refuses_when_consent_names_other_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let whole = tempfile::tempdir().unwrap();
+        let split = tempfile::tempdir().unwrap();
+        let one = ready_capped(&keyed(), &db, whole.path(), u64::MAX);
+        let several = ready_capped(&keyed(), &db, split.path(), SMALL_CAP);
+        // The same rows, through the same cutoff, cut differently.
+        assert_eq!(one.summary().rows, several.summary().rows);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let consent = Consent::to(&one);
+        let (outcome, said) = send_with(several, consent, &db, &endpoints(&base, &base));
+        assert!(
+            matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)),
+            "{outcome:?}"
+        );
+        assert!(said.is_empty(), "{said:?}");
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "the upload was sent anyway");
     }
 
     #[test]
     fn upload_prepared_debug_prints_no_credentials_when_formatted() {
         for site in [UploadSite::Wdgwars, UploadSite::Wigle] {
-            let prepared = prepared(site, b"BODYBYTES".to_vec(), 9, ExportSummary::default(), None);
+            let prepared = prepared(site, vec![part(9, 9, ExportSummary::default())], None);
             let debug = format!("{prepared:?}");
             assert!(!debug.contains("secret"), "{debug}");
             assert!(!debug.contains("AIDexamplename"), "{debug}");
             assert!(!debug.contains("exampletoken789"), "{debug}");
-            assert!(!debug.contains("66, 79, 68, 89"), "the body: {debug}");
         }
-    }
-
-    #[test]
-    fn upload_check_size_refuses_when_csv_over_wdgwars_limit() {
-        // WDGWars counts a gzipped file by its decompressed size, so a CSV over the limit is
-        // refused however well it compresses.
-        assert_eq!(
-            check_size(UploadSite::Wdgwars, wdgwars::MAX_CSV + 1, 10),
-            Err(SiteRefusal::TooLarge { bytes: wdgwars::MAX_CSV + 1, limit: wdgwars::MAX_CSV })
-        );
-        assert!(check_size(UploadSite::Wdgwars, wdgwars::MAX_CSV, wdgwars::MAX_CSV * 2).is_ok());
-    }
-
-    #[test]
-    fn upload_check_size_counts_gzipped_file_when_site_is_wigle() {
-        // WiGLE's limit is on the file sent, so a CSV that compresses under it goes.
-        assert!(check_size(UploadSite::Wigle, wigle::MAX_FILE * 3, wigle::MAX_FILE).is_ok());
-        assert_eq!(
-            check_size(UploadSite::Wigle, 10, wigle::MAX_FILE + 1),
-            Err(SiteRefusal::TooLarge { bytes: wigle::MAX_FILE + 1, limit: wigle::MAX_FILE })
-        );
     }
 
     #[test]
@@ -856,7 +1216,7 @@ mod tests {
         let records = vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))];
         let db = capture_simulated(dir.path(), records, true);
         for resend in [false, true] {
-            let options = Options { resend, ..options() };
+            let options = Options { resend, ..options_in(dir.path()) };
             let refusal = prepare(&both(), &db, &options);
             assert!(matches!(refusal, Err(Refusal::TestData)), "{refusal:?}");
         }
@@ -878,16 +1238,10 @@ mod tests {
     #[test]
     fn upload_prepare_reports_no_rows_when_every_ssid_is_excluded() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(
-            dir.path(),
-            vec![
-                sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
-                sighting([0x02, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.1)),
-            ],
-        );
+        let db = many(dir.path(), 2);
         // `sighting` stores every network as `example`.
         let excluded_ssids = std::collections::HashSet::from([b"example".to_vec()]);
-        let options = Options { excluded_ssids, ..options() };
+        let options = Options { excluded_ssids, ..options_in(dir.path()) };
         let outcomes = outcomes_of(&keyed(), &db, &options);
         let Prepare::NoRows(summary) = outcome(outcomes, UploadSite::Wdgwars) else {
             panic!("rows to upload")
@@ -898,8 +1252,8 @@ mod tests {
     #[test]
     fn upload_prepare_covers_every_configured_site_when_none_named() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let outcomes = outcomes_of(&both(), &db, &options());
+        let db = many(dir.path(), 1);
+        let outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         let sites: Vec<UploadSite> = outcomes.iter().map(|(site, _)| *site).collect();
         assert_eq!(sites, [UploadSite::Wdgwars, UploadSite::Wigle]);
         assert!(outcomes.iter().all(|(_, outcome)| matches!(outcome, Prepare::Ready(_))));
@@ -908,8 +1262,8 @@ mod tests {
     #[test]
     fn upload_prepare_covers_only_named_site_when_to_given() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let options = Options { to: Some(UploadSite::Wigle), ..options() };
+        let db = many(dir.path(), 1);
+        let options = Options { to: Some(UploadSite::Wigle), ..options_in(dir.path()) };
         let outcomes = outcomes_of(&both(), &db, &options);
         let [(UploadSite::Wigle, Prepare::Ready(prepared))] = outcomes.as_slice() else {
             panic!("not WiGLE alone")
@@ -920,9 +1274,9 @@ mod tests {
     #[test]
     fn upload_prepare_refuses_wigle_when_token_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
+        let db = many(dir.path(), 1);
         let keys = ApiKeys { wigle_token: "  ".to_owned(), ..both() };
-        let outcomes = outcomes_of(&keys, &db, &options());
+        let outcomes = outcomes_of(&keys, &db, &options_in(dir.path()));
         assert!(
             matches!(
                 outcomes.as_slice(),
@@ -970,12 +1324,13 @@ mod tests {
                 sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS + 10_000, Some(37.1)),
             ],
         );
-        let mut outcomes = outcomes_of(&both(), &db, &options());
+        let mut outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         let Prepare::Ready(wigle) = outcomes.pop().unwrap().1 else { panic!("WiGLE not ready") };
         let Prepare::Ready(wdgwars) = outcomes.pop().unwrap().1 else {
             panic!("WDGWars not ready")
         };
         assert_eq!((wdgwars.summary().rows, wigle.summary().rows), (1, 2));
+        assert_eq!(wdgwars.summary().sightings(), 2);
     }
 
     #[test]
@@ -989,7 +1344,7 @@ mod tests {
             ],
         );
         for (recapture, rows) in [(3_600, 1), (1, 2)] {
-            let options = Options { recapture: Some(recapture), ..options() };
+            let options = Options { recapture: Some(recapture), ..options_in(dir.path()) };
             for (site, outcome) in outcomes_of(&both(), &db, &options) {
                 let Prepare::Ready(prepared) = outcome else { panic!("{site:?} not ready") };
                 assert_eq!(prepared.summary().rows, rows, "{site:?} at {recapture} s");
@@ -1014,18 +1369,11 @@ mod tests {
         db
     }
 
-    /// The MACs in a gzipped CSV's rows.
-    fn macs(gz: &[u8]) -> Vec<String> {
-        let mut csv = String::new();
-        GzDecoder::new(gz).read_to_string(&mut csv).unwrap();
-        csv.lines().skip(2).map(|line| line.split(',').next().unwrap().to_owned()).collect()
-    }
-
     #[test]
     fn upload_prepare_sends_wigle_every_row_when_only_wdgwars_has_uploaded() {
         let dir = tempfile::tempdir().unwrap();
         let db = uploaded_through_second(dir.path());
-        let outcomes = outcomes_of(&both(), &db, &options());
+        let outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         let Prepare::Ready(wigle) = outcome(outcomes, UploadSite::Wigle) else {
             panic!("WiGLE not ready")
         };
@@ -1036,15 +1384,17 @@ mod tests {
     #[test]
     fn upload_records_job_and_cutoff_when_submit_accepted() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
+        let db = many(dir.path(), 1);
         let prepared = prepare_one(&keyed(), &db, false).ready();
         assert_eq!(prepared.previous(), None);
 
-        let (base, server) = serve_once("202 Accepted", r#"{"ok":true,"job_id":42}"#);
-        let sent = send_consented(&prepared, &db, &endpoints(&base, NOWHERE)).unwrap();
+        let (base, server) = serve_sequence(&[
+            ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+            ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{}}"#),
+        ]);
+        let (outcome, _) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
         server.join().unwrap();
-        let Sent::Wdgwars { job, .. } = sent else { panic!("not a WDGWars job") };
-        assert_eq!(job.id, 42);
+        let PartOutcome::Wdgwars { job: 42, .. } = outcome.last else { panic!("{outcome:?}") };
 
         // Everything went, so a repeat has nothing to send, and the record names the job.
         assert!(matches!(prepare_one(&keyed(), &db, false), Prepare::NothingNew { .. }));
@@ -1057,21 +1407,17 @@ mod tests {
     #[test]
     fn upload_records_wigle_transaction_as_queued_when_wigle_accepts() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let options = Options { to: Some(UploadSite::Wigle), ..options() };
-        let prepared = outcome(outcomes_of(&both(), &db, &options), UploadSite::Wigle).ready();
+        let db = many(dir.path(), 1);
+        let prepared = prepare_one(&wigle_only(), &db, false).ready();
 
-        let (base, server) = serve_once(
-            "200 OK",
-            r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#,
-        );
-        let sent = send_consented(&prepared, &db, &endpoints(NOWHERE, &base)).unwrap();
-        let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
-        assert!(request.contains("filename=\"wartui.csv.gz\""), "{request}");
-        let Sent::Wigle { queued, unrecorded: None } = sent else {
-            panic!("not a recorded WiGLE transaction")
+        let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
+        let (sent, said) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
+        server.join().unwrap();
+        let PartOutcome::Wigle { queued, unrecorded: None } = &sent.last else {
+            panic!("not a recorded WiGLE transaction: {sent:?}")
         };
         assert_eq!(queued.trans_id, "20261122-00017");
+        assert!(matches!(said.as_slice(), [Progress::Part { n: 1, of: 1, .. }]), "{said:?}");
 
         let conn = open_readonly(&db).unwrap();
         let (site, job, result): (String, String, Option<String>) = conn
@@ -1082,12 +1428,12 @@ mod tests {
         assert_eq!((site.as_str(), job.as_str()), ("wigle", "20261122-00017"));
         assert_eq!(result.as_deref(), Some("queued"));
         // WiGLE has it all now, and WDGWars still has nothing.
-        let outcomes = outcomes_of(&both(), &db, &self::options());
+        let outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         let Prepare::NothingNew { previous, .. } = outcome(outcomes, UploadSite::Wigle) else {
             panic!("WiGLE has something new")
         };
         assert_eq!(previous.job, "20261122-00017");
-        let outcomes = outcomes_of(&both(), &db, &self::options());
+        let outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         assert!(matches!(outcome(outcomes, UploadSite::Wdgwars), Prepare::Ready(_)));
     }
 
@@ -1105,22 +1451,19 @@ mod tests {
     #[test]
     fn upload_returns_wigle_success_with_error_when_queued_write_fails() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let options = Options { to: Some(UploadSite::Wigle), ..options() };
-        let prepared = outcome(outcomes_of(&both(), &db, &options), UploadSite::Wigle).ready();
+        let db = many(dir.path(), 1);
+        let prepared = prepare_one(&wigle_only(), &db, false).ready();
         refuse_result_writes(&db);
 
-        let (base, server) = serve_once(
-            "200 OK",
-            r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#,
-        );
-        let sent = send_consented(&prepared, &db, &endpoints(NOWHERE, &base)).unwrap();
+        let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
+        let (outcome, _) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
         server.join().unwrap();
-        let Sent::Wigle { queued, unrecorded: Some(error) } = sent else {
-            panic!("not a WiGLE transaction with an unrecorded result")
+        let PartOutcome::Wigle { queued, unrecorded: Some(error) } = &outcome.last else {
+            panic!("not a WiGLE transaction with an unrecorded result: {outcome:?}")
         };
         assert_eq!(queued.trans_id, "20261122-00017");
         assert!(matches!(error, StoreError::Sqlite(_)), "{error:?}");
+        assert!(!outcome.failed());
 
         // WiGLE has the file, and the row is still its cutoff.
         let conn = open_readonly(&db).unwrap();
@@ -1135,7 +1478,7 @@ mod tests {
     #[test]
     fn upload_sends_nothing_when_capture_not_writable() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
+        let db = many(dir.path(), 1);
         let prepared = prepare_one(&keyed(), &db, false).ready();
         let mut permissions = std::fs::metadata(&db).unwrap().permissions();
         permissions.set_readonly(true);
@@ -1147,8 +1490,14 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let error = send_consented(&prepared, &db, &endpoints(&base, &base)).err();
-        assert!(matches!(error, Some(SendError::Capture(StoreError::ReadOnly(_)))), "{error:?}");
+        let (outcome, _) = send_now(prepared, &db, &endpoints(&base, &base));
+        assert!(
+            matches!(
+                outcome.last,
+                PartOutcome::SendFailed(SendError::Capture(StoreError::ReadOnly(_)))
+            ),
+            "{outcome:?}"
+        );
         listener.set_nonblocking(true).unwrap();
         let accepted = listener.accept();
         assert!(accepted.is_err(), "the upload was sent anyway");
@@ -1157,20 +1506,22 @@ mod tests {
     #[test]
     fn upload_send_refuses_and_sends_nothing_when_consent_is_for_another_upload() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
-        let mut outcomes = outcomes_of(&both(), &db, &options());
+        let db = many(dir.path(), 1);
+        let mut outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
         let wigle = outcomes.pop().unwrap().1.ready();
         let wdgwars = outcomes.pop().unwrap().1.ready();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         // Consent to WiGLE's upload sends neither WDGWars' nor, rebuilt, a larger one.
-        let error = send(&wdgwars, Consent::to(&wigle), &db, &endpoints(&base, &base)).err();
-        assert!(matches!(error, Some(SendError::NoConsent)), "{error:?}");
-        let larger = ExportSummary { rows: wigle.summary().rows + 1, ..wigle.summary().clone() };
-        let grown = prepared(UploadSite::Wigle, Vec::new(), 0, larger, None);
-        let error = send(&grown, Consent::to(&wigle), &db, &endpoints(&base, &base)).err();
-        assert!(matches!(error, Some(SendError::NoConsent)), "{error:?}");
+        let consent = Consent::to(&wigle);
+        let (outcome, _) = send_with(wdgwars, consent, &db, &endpoints(&base, &base));
+        assert!(matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)));
+        let summary = wigle.parts()[0].summary();
+        let larger = ExportSummary { rows: summary.rows + 1, ..summary.clone() };
+        let grown = prepared(UploadSite::Wigle, vec![part(0, 0, larger)], None);
+        let (outcome, _) = send_with(grown, Consent::to(&wigle), &db, &endpoints(&base, &base));
+        assert!(matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)));
 
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "the upload was sent anyway");
@@ -1182,7 +1533,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = uploaded_through_second(dir.path());
         let prepared = prepare_one(&keyed(), &db, false).ready();
-        assert_eq!(macs(prepared.body()), ["02:00:00:00:00:03"]);
+        assert_eq!(macs(prepared.parts()[0].path()), ["02:00:00:00:00:03"]);
         assert_eq!(prepared.previous().map(|p| p.job.as_str()), Some("7"));
     }
 
@@ -1203,9 +1554,9 @@ mod tests {
         let conn = open_readwrite(&db).unwrap();
         let record =
             record_upload(&conn, UploadSite::Wdgwars, 3, EPOCH_MS + 150_000, "8", 1).unwrap();
-        let job = Job { id: 8, rows: 1, record, conn };
+        let job = Job { id: 8, rows: 1, record };
         let failed = wdgwars::Waited::Failed("failed".to_owned());
-        finish(&job, &failed, Duration::from_secs(3)).unwrap();
+        finish(&conn, &job, &failed, Duration::from_secs(3)).unwrap();
 
         let previous = last_upload(&open_readonly(&db).unwrap(), UploadSite::Wdgwars)
             .unwrap()
@@ -1216,31 +1567,26 @@ mod tests {
     #[test]
     fn upload_reports_queued_then_outcome_when_job_is_followed() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))]);
+        let db = many(dir.path(), 1);
         let prepared = prepare_one(&keyed(), &db, false).ready();
+        let bytes = prepared.file_bytes();
         let (base, server) = serve_sequence(&[
             ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
             ("200 OK", r#"{"ok":true,"job_id":42,"status":"processing"}"#),
             ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":1}}"#),
         ]);
-        let mut said = Vec::new();
-        let outcome = upload(
-            &prepared,
-            Consent::to(&prepared),
-            &db,
-            &endpoints(&base, NOWHERE),
-            |progress| said.push(progress),
-        );
+        let (outcome, said) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
         server.join().unwrap();
 
         assert_eq!(
             said,
             [
+                Progress::Part { n: 1, of: 1, bytes },
                 Progress::Queued { job: 42 },
                 Progress::State { job: 42, state: wdgwars::JobState::Processing },
             ]
         );
-        let Outcome::Wdgwars { job: 42, url, waited, unrecorded: None } = &outcome else {
+        let PartOutcome::Wdgwars { job: 42, url, waited, unrecorded: None } = &outcome.last else {
             panic!("{outcome:?}")
         };
         assert_eq!(url, &format!("{base}/api/v2/upload-job/42"));
@@ -1258,9 +1604,15 @@ mod tests {
         wigle::Queued { trans_id: "20261122-00017".to_owned(), warning: None }
     }
 
-    /// A WDGWars outcome that waited to `waited`, its end recorded unless `unrecorded`.
-    fn followed(waited: wdgwars::Waited, unrecorded: bool) -> Outcome {
-        Outcome::Wdgwars {
+    /// A one-part upload that ended as `last`, sent when it stands.
+    fn ended(last: PartOutcome) -> Outcome {
+        let sent = usize::from(last.stands());
+        Outcome { parts: 1, sent, last }
+    }
+
+    /// A WDGWars part that waited to `waited`, its end recorded unless `unrecorded`.
+    fn followed(waited: wdgwars::Waited, unrecorded: bool) -> PartOutcome {
+        PartOutcome::Wdgwars {
             job: 42,
             url: format!("{NOWHERE}/api/v2/upload-job/42"),
             waited,
@@ -1270,34 +1622,41 @@ mod tests {
 
     #[test]
     fn upload_outcome_fails_when_not_sent() {
-        assert!(Outcome::SendFailed(SendError::NoConsent).failed());
+        assert!(ended(PartOutcome::SendFailed(SendError::NoConsent)).failed());
         let site = SendError::Site(SiteError::TooLarge);
-        assert!(Outcome::SendFailed(site).failed());
+        assert!(ended(PartOutcome::SendFailed(site)).failed());
     }
 
     #[test]
     fn upload_outcome_fails_when_import_failed() {
-        assert!(followed(wdgwars::Waited::Failed("bad header".to_owned()), false).failed());
+        assert!(ended(followed(wdgwars::Waited::Failed("bad header".to_owned()), false)).failed());
     }
 
     #[test]
     fn upload_outcome_fails_when_end_unrecorded() {
-        assert!(followed(wdgwars::Waited::Done(Vec::new()), true).failed());
+        assert!(ended(followed(wdgwars::Waited::Done(Vec::new()), true)).failed());
+    }
+
+    #[test]
+    fn upload_outcome_fails_when_a_part_was_not_sent() {
+        // The last part went, but one before it did not.
+        let last = PartOutcome::Wigle { queued: queued(), unrecorded: None };
+        assert!(Outcome { parts: 3, sent: 2, last }.failed());
     }
 
     #[test]
     fn upload_outcome_succeeds_when_wigle_queued_with_an_unwritten_result() {
         // WiGLE has the file and the row is a cutoff, so a retry would send nothing new.
-        let outcome =
-            Outcome::Wigle { queued: queued(), unrecorded: Some(StoreError::NotACapture) };
-        assert!(!outcome.failed());
+        let last =
+            PartOutcome::Wigle { queued: queued(), unrecorded: Some(StoreError::NotACapture) };
+        assert!(!ended(last).failed());
     }
 
     #[test]
     fn upload_outcome_succeeds_when_done() {
-        assert!(!followed(wdgwars::Waited::Done(Vec::new()), false).failed());
+        assert!(!ended(followed(wdgwars::Waited::Done(Vec::new()), false)).failed());
         let unfollowed = wdgwars::Unfollowed::TimedOut { secs: 30, last: None };
-        assert!(!followed(wdgwars::Waited::Unfollowed(unfollowed), false).failed());
-        assert!(!Outcome::Wigle { queued: queued(), unrecorded: None }.failed());
+        assert!(!ended(followed(wdgwars::Waited::Unfollowed(unfollowed), false)).failed());
+        assert!(!ended(PartOutcome::Wigle { queued: queued(), unrecorded: None }).failed());
     }
 }

@@ -1,9 +1,13 @@
 //! A capture sent to WDGWars and WiGLE: `wartui_app::upload`, for the phone.
 //!
 //! **Two steps, as the terminal takes them.** [`prepare_upload`] reads the capture and builds each
-//! site's body, contacting nothing, so a confirm screen can show what would go. Each ready site
-//! is a [`PreparedUpload`], opaque because it holds the credentials and the body, and its
+//! site's parts, contacting nothing, so a confirm screen can show what would go. Each ready site
+//! is a [`PreparedUpload`], opaque because it holds the credentials and the parts, and its
 //! [`PreparedUpload::send`] is the operator's yes.
+//!
+//! **The parts are files in the directory SQLite sorts in** ([`temp`]), the one the app already
+//! names for an export, so the binding adds no setting. A [`PreparedUpload`] owns them: they are
+//! removed as each is sent, or when the phone drops it unsent.
 //!
 //! **The consent is built inside `send` and nowhere else.** An upload publishes to the operator's
 //! profile and cannot be taken back, so the app layer sends only with a `Consent` naming the very
@@ -26,8 +30,8 @@ use wartui_app::export::{Exported as AppExported, NodeNames};
 use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::wigle::Queued;
 use wartui_app::upload::{
-    self as app, Consent, Endpoints, Missing, Outcome, Prepare, Prepared, Progress, Refusal,
-    SendError, SiteError, SiteRefusal,
+    self as app, Consent, Endpoints, Missing, Outcome, PartOutcome, Prepare, Prepared, Progress,
+    Refusal, SendError, SiteError, SiteRefusal,
 };
 use wartui_core::export::ExportError as CoreError;
 use wartui_core::store::{UploadRecord, UploadSite, open_readonly};
@@ -62,8 +66,6 @@ pub enum Missing {
 pub enum SiteRefusal {
     /// Its credentials are missing, whole or half.
     Missing(Missing),
-    /// `bytes` over `limit`: the CSV before compression for WDGWars, the file as sent for WiGLE.
-    TooLarge { bytes: u64, limit: u64 },
 }
 
 /// What a site's API did other than queue the upload or answer a poll.
@@ -178,14 +180,16 @@ pub struct UploadOptions {
 }
 
 impl UploadOptions {
-    /// The app's options, leaving out `excluded`, the settings' excluded SSIDs.
-    fn into_app(self, excluded: &[String]) -> app::Options {
+    /// The app's options, leaving out `excluded`, the settings' excluded SSIDs, and building in
+    /// `parts_dir`.
+    fn into_app(self, excluded: &[String], parts_dir: PathBuf) -> app::Options {
         app::Options {
             to: self.to,
             recapture: self.recapture_secs.map(u64::from),
             resend: self.resend,
             excluded_ssids: wartui_app::settings::excluded_ssid_bytes(excluded).collect(),
             app_version: self.app_version,
+            parts_dir,
         }
     }
 }
@@ -213,11 +217,16 @@ impl From<UploadRecord> for PreviousUpload {
 pub struct UploadShown {
     /// The site it goes to.
     pub site: UploadSite,
-    /// What went into the CSV.
+    /// What went into the CSV, every part's.
     pub summary: Exported,
-    /// The CSV's length before compression, the size WDGWars' limit counts.
+    /// The sightings the rows fold from, Wi-Fi and BLE, so a screen shows the fold's gain beside
+    /// `summary.rows`.
+    pub sightings: u64,
+    /// The files it goes in, sent in turn: one unless the upload passed 20 MB of CSV.
+    pub parts: u32,
+    /// The CSVs' length before compression, every part's.
     pub csv_bytes: u64,
-    /// The size of the file as sent.
+    /// The size of the files as sent, every part's.
     pub file_bytes: u64,
     /// The upload to this site this one follows on from. `None` when resending.
     pub previous: Option<PreviousUpload>,
@@ -255,9 +264,9 @@ pub enum UploadRefusal {
     /// The CSV cannot be built.
     #[error("exporting the capture: {detail}")]
     Export { detail: String },
-    /// The gzip could not be finished.
-    #[error("compressing the upload: {detail}")]
-    Compress { detail: String },
+    /// A part's file could not be written, as on a full disk.
+    #[error("writing the upload's file: {detail}")]
+    Write { detail: String },
     /// On Android, neither `SQLITE_TMPDIR` nor `TMPDIR` names a directory SQLite can sort in.
     /// An Android app sets `SQLITE_TMPDIR` to a directory of its own, such as its cache
     /// directory, before its first export or upload.
@@ -277,14 +286,17 @@ impl From<Refusal> for UploadRefusal {
             Refusal::Unread(error) => Self::Unread { detail: chain(&error) },
             Refusal::Export(CoreError::Sqlite(error)) => Self::Export { detail: chain(&error) },
             Refusal::Export(CoreError::Io(error)) => Self::Export { detail: chain(&error) },
-            Refusal::Compress(error) => Self::Compress { detail: chain(&error) },
+            Refusal::Write(error) => Self::Write { detail: chain(&error) },
         }
     }
 }
 
-/// What an upload under way reports. Each carries the job, so a screen draws it statelessly.
+/// What an upload under way reports. Each carries what a screen draws it from, so it draws
+/// statelessly.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum UploadProgress {
+    /// Part `n` of `of`, a file of `bytes`, is being sent. Before each part.
+    Part { n: u32, of: u32, bytes: u64 },
     /// WDGWars took the file as `job`. Once, before the first poll.
     Queued { job: u64 },
     /// A poll found the job queued or processing.
@@ -296,6 +308,7 @@ pub enum UploadProgress {
 impl From<Progress> for UploadProgress {
     fn from(progress: Progress) -> Self {
         match progress {
+            Progress::Part { n, of, bytes } => Self::Part { n: narrow(n), of: narrow(of), bytes },
             Progress::Queued { job } => Self::Queued { job },
             Progress::State { job, state } => Self::State { job, state },
             Progress::PollFailed { job, error } => Self::PollFailed { job, error },
@@ -344,29 +357,40 @@ pub enum SiteOutcome {
 /// What a send came to, and whether a retry is called for.
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct UploadOutcome {
+    /// How the last part sent ended: the last part, or the first that did not stand.
     pub outcome: SiteOutcome,
-    /// A retry is called for: not sent, sent and left unrecorded, the import failed, or its end
-    /// is unrecorded.
+    /// The parts the upload had.
+    pub parts: u32,
+    /// The parts the site holds, sent in order before the last one attempted.
+    pub sent: u32,
+    /// A retry is called for: a part was not sent, sent and left unrecorded, an import failed, or
+    /// its end is unrecorded.
     pub failed: bool,
 }
 
 impl From<Outcome> for UploadOutcome {
     fn from(outcome: Outcome) -> Self {
         let failed = outcome.failed();
-        let outcome = match outcome {
-            Outcome::SendFailed(error) => SiteOutcome::SendFailed { failure: error.into() },
-            Outcome::Wigle { queued, unrecorded } => {
+        let (parts, sent) = (narrow(outcome.parts), narrow(outcome.sent));
+        let outcome = match outcome.last {
+            PartOutcome::SendFailed(error) => SiteOutcome::SendFailed { failure: error.into() },
+            PartOutcome::Wigle { queued, unrecorded } => {
                 SiteOutcome::Wigle { queued, unrecorded: unrecorded.map(|error| chain(&error)) }
             }
-            Outcome::Wdgwars { job, url, waited, unrecorded } => SiteOutcome::Wdgwars {
+            PartOutcome::Wdgwars { job, url, waited, unrecorded } => SiteOutcome::Wdgwars {
                 job,
                 url,
                 waited,
                 unrecorded: unrecorded.map(|error| chain(&error)),
             },
         };
-        Self { outcome, failed }
+        Self { outcome, parts, sent, failed }
     }
+}
+
+/// A count of parts as the binding carries it. No upload has four billion.
+fn narrow(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Why [`PreparedUpload::send`] sent nothing.
@@ -387,7 +411,8 @@ pub trait UploadListener: Send + Sync {
     fn progress(&self, progress: UploadProgress) -> Result<(), SinkError>;
 }
 
-/// One site's upload, built and not yet sent. Opaque: it holds the credentials and the body.
+/// One site's upload, built and not yet sent. Opaque: it holds the credentials and the parts.
+/// Dropping it removes the parts' files.
 #[derive(Debug, uniffi::Object)]
 pub struct PreparedUpload {
     /// The upload, until it is sent.
@@ -430,7 +455,7 @@ impl PreparedUpload {
                     let _ = listener.progress(progress.into());
                 }
             };
-            app::upload(&prepared, consent, &db, &endpoints, say)
+            app::upload(prepared, consent, &db, &endpoints, say)
         });
         match sending.await {
             Ok(outcome) => Ok(outcome.into()),
@@ -452,14 +477,15 @@ impl PreparedUpload {
 ///
 /// # Errors
 /// [`UploadRefusal`] refuses the whole upload: no site has credentials, the capture holds test
-/// data or cannot be read, or on Android no temporary directory is set.
+/// data or cannot be read, a part's file cannot be written, or on Android no temporary directory
+/// is set.
 #[uniffi::export]
 pub async fn prepare_upload(
     settings: Arc<Settings>,
     db_path: String,
     options: UploadOptions,
 ) -> Result<Vec<SitePrepared>, UploadRefusal> {
-    prepare(&settings, db_path, options, Endpoints::live()).await
+    prepare(&settings, db_path, options, Endpoints::live(), false).await
 }
 
 /// Where a test's uploads go: the base URL of each site's local listener.
@@ -470,7 +496,8 @@ pub struct UploadEndpoints {
     pub wigle: String,
 }
 
-/// [`prepare_upload`], whose uploads go to `endpoints`, for a test's local listeners.
+/// [`prepare_upload`], whose uploads go to `endpoints`, for a test's local listeners. Its parts
+/// are built beside the capture, so tests running at once build apart.
 ///
 /// # Errors
 /// As [`prepare_upload`].
@@ -483,30 +510,40 @@ pub async fn prepare_upload_at(
     endpoints: UploadEndpoints,
 ) -> Result<Vec<SitePrepared>, UploadRefusal> {
     let UploadEndpoints { wdgwars, wigle } = endpoints;
-    prepare(&settings, db_path, options, Endpoints { wdgwars, wigle }).await
+    prepare(&settings, db_path, options, Endpoints { wdgwars, wigle }, true).await
 }
 
-/// [`prepare_upload`]'s work, on the blocking pool, with uploads going to `endpoints`.
+/// [`prepare_upload`]'s work, on the blocking pool, with uploads going to `endpoints`, building
+/// the parts beside the capture when `beside`, else in the temporary directory.
 async fn prepare(
     settings: &Settings,
     db_path: String,
     options: UploadOptions,
     endpoints: Endpoints,
+    beside: bool,
 ) -> Result<Vec<SitePrepared>, UploadRefusal> {
     let saved = settings.app().saved();
     let (keys, excluded) = (saved.api_keys, saved.excluded_ssids);
     let preparing = runtime().spawn_blocking(move || {
-        if cfg!(target_os = "android") && !temp::found() {
-            return Err(UploadRefusal::NoTemporaryDirectory);
-        }
         let db = PathBuf::from(db_path);
-        let outcomes = app::prepare(&keys, &db, &options.into_app(&excluded))?;
+        let parts_dir = match temp::found() {
+            _ if beside => db.parent().map(Path::to_owned).unwrap_or_default(),
+            Some(dir) => dir,
+            None if cfg!(target_os = "android") => {
+                return Err(UploadRefusal::NoTemporaryDirectory);
+            }
+            // iOS gives every app a `TMPDIR`; anywhere else, the system's own.
+            None => std::env::temp_dir(),
+        };
+        let outcomes = app::prepare(&keys, &db, &options.into_app(&excluded, parts_dir))?;
         let names = names(&db, &outcomes);
         let prepared = outcomes.into_iter().map(|(site, prepare)| match prepare {
             Prepare::Ready(prepared) => {
                 let shown = UploadShown {
                     site,
                     summary: exported(prepared.summary().clone(), &names),
+                    sightings: prepared.summary().sightings(),
+                    parts: narrow(prepared.parts().len()),
                     csv_bytes: prepared.csv_bytes(),
                     file_bytes: prepared.file_bytes(),
                     previous: prepared.previous().cloned().map(PreviousUpload::from),

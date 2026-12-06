@@ -2,8 +2,8 @@
 //!
 //! The steps are `wartui upload`'s own, [`wartui_app::upload`]'s `prepare` and `upload`, run on
 //! threads as the terminal view's `u` runs them (`crates/wartui/src/tui/upload.rs`), so the loop
-//! keeps drawing. One thread prepares each capture in turn, since building a body reads the whole
-//! capture. After A, an orchestrating thread takes the captures in list order, one after another;
+//! keeps drawing. One thread prepares each capture in turn, since building its parts reads the
+//! whole capture. After A, an orchestrating thread takes the captures in list order, one after another;
 //! for each, every ready site sends on a thread of its own, because a send takes as long as the
 //! uplink and the two end separately, and the orchestrator joins them before the next capture.
 //! One capture at a time keeps the uplink to two sends and the page's lines in order. Each thread
@@ -14,17 +14,24 @@
 //! **Every report carries its upload's generation.** A start or a cancel moves it on, so the
 //! report of an upload the operator left behind changes nothing, however late it comes.
 //!
-//! **One prepare thread at a time.** Preparing reads every capture and holds each site's gzip body,
-//! and SQLite's temp files sort beside it, on a Pager with 251 MiB of RAM. A cancel, and a start
-//! that leaves an upload, set the old thread's cancel flag, which it reads between captures: it
-//! stops after the capture it is on and drops what it built. A start while that thread lives
-//! waits in its place and is spawned when the old thread's report arrives. Joining the old thread
-//! instead would hold the loop, and its stop signal, for up to a capture's prepare. Every prepare
-//! thread reports once as it ends, panic included, so a waiting start is never stranded.
+//! **The parts go in the loot directory** ([`Request::parts_dir`]), on the eMMC beside the
+//! captures, never in RAM: a capture's upload can pass 20 MB of CSV and is then split. Each is
+//! named for its capture and site, and is deleted once sent or when the upload is dropped.
+//!
+//! **One prepare thread at a time.** Two threads preparing one capture would write the same part
+//! files, and one's drop would delete the other's. A cancel, and a start that leaves an upload,
+//! set the old thread's cancel flag, which it reads between captures: it stops after the capture
+//! it is on and drops what it built. A start while that thread lives waits in its place and is
+//! spawned when the old thread's report arrives, once what that report carries is dropped.
+//! Joining the old thread instead would hold the loop, and its stop signal, for up to a capture's
+//! prepare. Every prepare thread reports once as it ends, panic included, so a waiting start is
+//! never stranded.
 //!
 //! **Nothing is sent until A on the confirm**, where each site's [`Consent`] is made. B there
-//! drops what was prepared. Once sending, nothing stops it: a site's queue cannot be taken back,
-//! and a send abandoned at exit leaves nothing queued, as the terminal's does.
+//! drops what was prepared. B while sending ([`Upload::stop`]) stops the upload before its next
+//! capture: the capture under way finishes, since a site's queue cannot be taken back, and the
+//! rest are dropped, their files deleted, and named on the ended page and its notice. A send
+//! abandoned at exit leaves nothing queued, as the terminal's does.
 //!
 //! **"Upload all new" asks once for every capture.** A capture with nothing new is left off the
 //! confirm. Captures of test data, which a `--sim` run leaves in the loot, fold into one line
@@ -64,6 +71,8 @@ pub struct Request {
     pub config: Option<PathBuf>,
     /// "Upload all new": every capture's new rows, under one confirm.
     pub all_new: bool,
+    /// Where the parts are built: the loot directory.
+    pub parts_dir: PathBuf,
 }
 
 /// What a report did to the upload.
@@ -73,8 +82,8 @@ pub enum Reported {
     Ignored,
     /// The page changed.
     Changed,
-    /// Every send has ended, with these sites failed.
-    Finished(Vec<UploadSite>),
+    /// Every send has ended, with the `failed` sites, and the `unsent` captures B left.
+    Finished { failed: Vec<UploadSite>, unsent: Vec<PathBuf> },
 }
 
 /// What an upload's thread reports.
@@ -108,8 +117,9 @@ enum Event {
     Line { at: usize, line: (String, Tone) },
     /// `site`'s upload has ended in a failure.
     Failed(UploadSite),
-    /// Every send has ended, or the orchestrator `stopped` before some site's did.
-    Sent { stopped: bool },
+    /// Every send has ended, or the orchestrator `stopped` before some site's did. `unsent` are
+    /// the captures a stop left.
+    Sent { stopped: bool, unsent: Vec<PathBuf> },
 }
 
 /// What preparing one capture found.
@@ -165,6 +175,8 @@ pub struct Upload {
     preparing: Option<Arc<AtomicBool>>,
     /// A prepare waiting for the live one to end.
     queued: Option<PrepareJob>,
+    /// The sending orchestrator's stop flag, until its last report arrives.
+    sending: Option<Arc<AtomicBool>>,
 }
 
 impl std::fmt::Debug for Upload {
@@ -185,7 +197,15 @@ impl Upload {
     /// No upload yet. Sends go to `endpoints`; threads report on `tx`.
     #[must_use]
     pub fn new(endpoints: Endpoints, tx: UnboundedSender<Report>) -> Self {
-        Self { endpoints, tx, generation: 0, stage: Stage::Idle, preparing: None, queued: None }
+        Self {
+            endpoints,
+            tx,
+            generation: 0,
+            stage: Stage::Idle,
+            preparing: None,
+            queued: None,
+            sending: None,
+        }
     }
 
     /// Whether an upload is preparing, asking or sending.
@@ -203,7 +223,9 @@ impl Upload {
         }
         self.generation = self.generation.wrapping_add(1);
         self.stop_preparing();
-        let Request { captures, keys, excluded_ssids, config, all_new } = request;
+        // What a confirm holds goes before a new prepare can write the same files.
+        self.stage = Stage::Idle;
+        let Request { captures, keys, excluded_ssids, config, all_new, parts_dir } = request;
         if involved(&keys).is_empty() {
             self.stage = Stage::Ended(Page {
                 title: words::NO_KEYS_TITLE.to_owned(),
@@ -214,7 +236,7 @@ impl Upload {
         }
         let options = Options {
             excluded_ssids: excluded_ssid_bytes(&excluded_ssids).collect(),
-            ..Options::new(env!("CARGO_PKG_VERSION"))
+            ..Options::new(env!("CARGO_PKG_VERSION"), parts_dir)
         };
         let job = PrepareJob { captures, keys, options };
         if self.preparing.is_some() {
@@ -245,14 +267,17 @@ impl Upload {
     /// Take a thread's report. One from another generation is dropped.
     pub fn on_report(&mut self, report: Report) -> Reported {
         // Whatever its generation, a prepare's report says its thread has ended.
-        if matches!(report.event, Event::Prepared(_)) {
-            self.preparing = None;
-            if let Some(job) = self.queued.take() {
-                self.spawn_prepare(job);
-            }
-        }
+        let prepare_ended = matches!(report.event, Event::Prepared(_));
         if report.generation != self.generation {
+            // Dropped first, so its files are gone before a waiting prepare writes the same.
+            drop(report);
+            if prepare_ended {
+                self.prepare_ended();
+            }
             return Reported::Ignored;
+        }
+        if prepare_ended {
+            self.prepare_ended();
         }
         match (&mut self.stage, report.event) {
             (Stage::Preparing(context), Event::Prepared(Some(found))) => {
@@ -276,21 +301,33 @@ impl Upload {
                 failed.push(site);
                 return Reported::Ignored;
             }
-            (Stage::Sending(lines, failed), Event::Sent { stopped }) => {
+            (Stage::Sending(lines, failed), Event::Sent { stopped, unsent }) => {
                 let (mut lines, failed) = (std::mem::take(lines), std::mem::take(failed));
                 if stopped {
                     lines.push((words::UPLOAD_STOPPED.to_owned(), Tone::Fault));
+                }
+                if !unsent.is_empty() {
+                    lines.push((words::unsent(&unsent), Tone::Warning));
                 }
                 self.stage = Stage::Ended(Page {
                     title: words::SENT_TITLE.to_owned(),
                     lines,
                     stage: PageStage::Ended,
                 });
-                return Reported::Finished(failed);
+                self.sending = None;
+                return Reported::Finished { failed, unsent };
             }
             _ => return Reported::Ignored,
         }
         Reported::Changed
+    }
+
+    /// The live prepare thread has ended: spawn the one waiting for it.
+    fn prepare_ended(&mut self) {
+        self.preparing = None;
+        if let Some(job) = self.queued.take() {
+            self.spawn_prepare(job);
+        }
     }
 
     /// A on the confirm: consent to each ready site's upload, then send them. Anywhere else, does
@@ -321,9 +358,11 @@ impl Upload {
             let first = plan.is_empty();
             let mut sites = Vec::new();
             for (site, prepared) in ready {
-                let bytes = prepared.file_bytes();
-                let line =
-                    if first { words::sending(site, bytes) } else { words::waiting(site, bytes) };
+                let line = if first {
+                    sending_first(&prepared)
+                } else {
+                    words::waiting(site, prepared.file_bytes())
+                };
                 sites.push(SiteSend {
                     at: lines.len(),
                     site,
@@ -337,8 +376,19 @@ impl Upload {
         }
         let (tx, generation, endpoints) =
             (self.tx.clone(), self.generation, self.endpoints.clone());
-        std::thread::spawn(move || orchestrate(plan, &tx, generation, &endpoints));
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        std::thread::spawn(move || orchestrate(plan, &tx, generation, &endpoints, &flag));
+        self.sending = Some(stop);
         self.stage = Stage::Sending(lines, Vec::new());
+    }
+
+    /// B while sending: stop before the next capture, dropping the rest (the module's `//!`).
+    /// Anywhere else, does nothing.
+    pub fn stop(&self) {
+        if let Some(stop) = &self.sending {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// B while preparing or on the confirm, or the capture stopping: drop the upload, sending
@@ -404,6 +454,8 @@ struct SendEnded {
     sites: Vec<UploadSite>,
     /// How many of `sites` it has joined.
     joined: usize,
+    /// The captures a stop left unsent.
+    unsent: Vec<PathBuf>,
 }
 
 impl Drop for SendEnded {
@@ -415,7 +467,8 @@ impl Drop for SendEnded {
             let _ =
                 self.tx.send(Report { generation: self.generation, event: Event::Failed(site) });
         }
-        let event = Event::Sent { stopped: !unjoined.is_empty() };
+        let event =
+            Event::Sent { stopped: !unjoined.is_empty(), unsent: std::mem::take(&mut self.unsent) };
         let _ = self.tx.send(Report { generation: self.generation, event });
     }
 }
@@ -436,30 +489,46 @@ fn prepare_each(job: PrepareJob, cancel: &AtomicBool) -> Option<Vec<Found>> {
 }
 
 /// Send each capture in `plan` in turn, every ready site of one at once, then say all have ended
-/// ([`SendEnded`]).
+/// ([`SendEnded`]). Once `stop` is set, the captures not yet started are dropped, each site's
+/// line saying so.
 fn orchestrate(
     plan: Vec<CaptureSend>,
     tx: &UnboundedSender<Report>,
     generation: u64,
     endpoints: &Endpoints,
+    stop: &AtomicBool,
 ) {
     let sites = plan.iter().flat_map(|capture| capture.sites.iter().map(|send| send.site));
-    let mut ended = SendEnded { tx: tx.clone(), generation, sites: sites.collect(), joined: 0 };
+    let mut ended = SendEnded {
+        tx: tx.clone(),
+        generation,
+        sites: sites.collect(),
+        joined: 0,
+        unsent: Vec::new(),
+    };
     let say = |at, line| {
         let _ = tx.send(Report { generation, event: Event::Line { at, line } });
     };
     for CaptureSend { db, sites } in plan {
+        if stop.load(Ordering::Relaxed) {
+            for send in sites {
+                say(send.at, (words::stopped(send.site), Tone::Warning));
+                ended.joined += 1;
+            }
+            ended.unsent.push(db);
+            continue;
+        }
         let threads: Vec<_> = sites
             .into_iter()
             .map(|SiteSend { at, site, prepared, consent }| {
-                say(at, (words::sending(site, prepared.file_bytes()), Tone::Text));
+                say(at, (sending_first(&prepared), Tone::Text));
                 let (tx, db, endpoints) = (tx.clone(), db.clone(), endpoints.clone());
                 let thread = std::thread::spawn(move || {
                     let say = |line| {
                         let _ = tx.send(Report { generation, event: Event::Line { at, line } });
                     };
-                    let outcome = upload(&prepared, consent, &db, &endpoints, |progress| {
-                        say((words::progress(&progress), Tone::Text));
+                    let outcome = upload(prepared, consent, &db, &endpoints, |progress| {
+                        say((words::progress(site, &progress), Tone::Text));
                     });
                     if outcome.failed() {
                         let _ = tx.send(Report { generation, event: Event::Failed(site) });
@@ -474,6 +543,12 @@ fn orchestrate(
             ended.joined += 1;
         }
     }
+}
+
+/// A site's line as its first part goes.
+fn sending_first(prepared: &Prepared) -> String {
+    let bytes = prepared.parts().first().map_or(0, |part| part.file_bytes());
+    words::sending(prepared.site(), 1, prepared.parts().len(), bytes)
 }
 
 /// Wait for `site`'s send, on line `at`. One that panicked said no outcome, so it is counted
@@ -565,7 +640,10 @@ fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepar
     match outcome {
         Prepare::Ready(prepared) => {
             lines.push((words::ready(prepared), Tone::Text));
-            lines.push((words::previous(site, prepared.previous()), Tone::Hint));
+            lines.push((
+                words::previous(site, prepared.previous(), prepared.parts().len()),
+                Tone::Hint,
+            ));
         }
         not_ready => {
             if let Some(why) = words::not_sent(site, not_ready) {
@@ -575,14 +653,13 @@ fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepar
     }
 }
 
-/// Whether a capture is left off "Upload all new"'s lines for having nothing new: no site ready
-/// or over its limit, and some site with nothing new or no rows.
+/// Whether a capture is left off "Upload all new"'s lines for having nothing new: no site ready,
+/// and some site with nothing new or no rows.
 fn up_to_date(outcomes: &[(UploadSite, Prepare)]) -> bool {
-    !outcomes.iter().any(|(_, outcome)| {
-        matches!(outcome, Prepare::Ready(_) | Prepare::Refused(SiteRefusal::TooLarge { .. }))
-    }) && outcomes
-        .iter()
-        .any(|(_, outcome)| matches!(outcome, Prepare::NothingNew { .. } | Prepare::NoRows(_)))
+    !outcomes.iter().any(|(_, outcome)| matches!(outcome, Prepare::Ready(_)))
+        && outcomes
+            .iter()
+            .any(|(_, outcome)| matches!(outcome, Prepare::NothingNew { .. } | Prepare::NoRows(_)))
 }
 
 /// "Upload all new"'s lines: each capture with something to say under its date, then the test
@@ -613,11 +690,8 @@ fn all_new_lines(found: &[Found]) -> Vec<(String, Tone)> {
                 missing.push((*site, *lack));
             }
         }
-        // Nothing new, or no rows, is left off; a capture over a limit is not.
-        let listed = outcomes.iter().any(|(_, outcome)| {
-            matches!(outcome, Prepare::Ready(_) | Prepare::Refused(SiteRefusal::TooLarge { .. }))
-        });
-        if !listed {
+        // Nothing new, or no rows, is left off.
+        if !outcomes.iter().any(|(_, outcome)| matches!(outcome, Prepare::Ready(_))) {
             continue;
         }
         lines.push((words::capture_date(path), Tone::Text));
@@ -631,8 +705,8 @@ fn all_new_lines(found: &[Found]) -> Vec<(String, Tone)> {
         lines.push((words::test_captures(tests), Tone::Warning));
     }
     lines.extend(refused);
-    for (site, lack) in missing {
-        lines.push((words::site_refusal(site, &SiteRefusal::Missing(lack)), Tone::Warning));
+    for (_, lack) in missing {
+        lines.push((words::site_refusal(&SiteRefusal::Missing(lack)), Tone::Warning));
     }
     lines
 }
@@ -657,7 +731,7 @@ mod tests {
         PrepareJob {
             captures: (0..captures).map(|i| PathBuf::from(format!("absent-{i}.db"))).collect(),
             keys: keys(),
-            options: Options::new("0.0.0"),
+            options: Options::new("0.0.0", std::env::temp_dir()),
         }
     }
 
@@ -668,6 +742,7 @@ mod tests {
             excluded_ssids: Vec::new(),
             config: None,
             all_new: false,
+            parts_dir: std::env::temp_dir(),
         }
     }
 
@@ -742,14 +817,16 @@ mod tests {
         upload.stage = Stage::Sending(lines.clone(), Vec::new());
         // WDGWars was joined; WiGLE's send was under way when the orchestrator panicked.
         let sites = vec![UploadSite::Wdgwars, UploadSite::Wigle];
-        let ended = SendEnded { tx, generation: upload.generation, sites, joined: 1 };
+        let ended =
+            SendEnded { tx, generation: upload.generation, sites, joined: 1, unsent: Vec::new() };
         let _ = std::thread::spawn(move || {
             let _ended = ended;
             panic!("orchestrate");
         })
         .join();
         assert_eq!(upload.on_report(next(&mut rx)), Reported::Ignored);
-        assert_eq!(upload.on_report(next(&mut rx)), Reported::Finished(vec![UploadSite::Wigle]));
+        let finished = Reported::Finished { failed: vec![UploadSite::Wigle], unsent: Vec::new() };
+        assert_eq!(upload.on_report(next(&mut rx)), finished);
         assert!(!upload.under_way());
         let page = upload.page();
         assert_eq!(page.lines[..2], lines);
@@ -763,9 +840,23 @@ mod tests {
         let lines = vec![("WiGLE sent".to_owned(), Tone::Ok)];
         upload.stage = Stage::Sending(lines.clone(), Vec::new());
         let sites = vec![UploadSite::Wigle];
-        drop(SendEnded { tx, generation: upload.generation, sites, joined: 1 });
-        assert_eq!(upload.on_report(next(&mut rx)), Reported::Finished(Vec::new()));
+        drop(SendEnded { tx, generation: upload.generation, sites, joined: 1, unsent: Vec::new() });
+        let finished = Reported::Finished { failed: Vec::new(), unsent: Vec::new() };
+        assert_eq!(upload.on_report(next(&mut rx)), finished);
         assert_eq!(upload.page().lines, lines);
+    }
+
+    #[test]
+    fn upload_confirm_counts_uploads_when_site_is_split() {
+        use wartui_app::upload::testing::{part, prepared};
+        use wartui_core::export::ExportSummary;
+
+        let rows = ExportSummary { rows: 2, ..Default::default() };
+        let parts = vec![part(19_000_000, 2_000_000, rows.clone()), part(9, 9, rows)];
+        let ready = Prepare::Ready(prepared(UploadSite::Wdgwars, parts, None));
+        let lines = site_lines(&[(UploadSite::Wdgwars, ready)]);
+        assert_eq!(lines[0], ("WDGWars  0 sightings  4 deduped".to_owned(), Tone::Text));
+        assert_eq!(lines[1], ("  first upload, in 2 uploads".to_owned(), Tone::Hint));
     }
 
     #[test]
