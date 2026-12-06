@@ -1,7 +1,5 @@
 //! What the integration tests share: a store held in memory, and snapshots and the nodes in them.
 
-#![allow(dead_code)]
-
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 

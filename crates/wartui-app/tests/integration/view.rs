@@ -1,7 +1,5 @@
 //! What a front end shows of a snapshot: every rule `View::of` holds, on the typed values.
 
-mod common;
-
 use std::time::Duration;
 
 use chrono::{NaiveDate, NaiveTime};
@@ -30,7 +28,7 @@ use wartui_proto::link::{
 use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes};
 use wartui_proto::reset::ResetCause;
 
-use common::{node, receiver, running, snapshot};
+use crate::common::{node, receiver, running, snapshot};
 
 /// `snapshot` as a run over USB shows it.
 fn usb(snapshot: &Snapshot) -> View {

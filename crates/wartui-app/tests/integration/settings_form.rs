@@ -1,7 +1,7 @@
 //! A settings screen's rules, `settings::form`: each row's seed, step and lock, and the edit the
 //! rows make.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use wartui_proto::link::{SdState, SdStatus};
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
 use wartui_proto::sd::SdSpeed;
 
-use common::{BRIDGE, Fake, running, snapshot};
+use crate::common::{BRIDGE, Fake, running, snapshot};
 
 /// Every row, top to bottom.
 const ROWS: [Row; 11] = [

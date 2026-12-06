@@ -1,8 +1,6 @@
 //! A capture started, followed and stopped through a session, over the simulated fleet, and the
 //! controls a front end steers it with.
 
-mod common;
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +20,7 @@ use wartui_core::ubx;
 use wartui_proto::bus::Version;
 use wartui_proto::link::{BRIDGE_VERSION, BridgeToHost, HostToBridge, Standing, Trial};
 
-use common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
+use crate::common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
 
 /// The longest any wait below may take before the test fails rather than hangs.
 const WAIT: Duration = Duration::from_secs(30);

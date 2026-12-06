@@ -1,8 +1,6 @@
 //! The settings' schema, their rules, and the one path that saves them, against a store held in
 //! memory.
 
-mod common;
-
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +18,7 @@ use wartui_proto::fan::FanDuty;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
-use common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
+use crate::common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
 
 /// Settings kept in `store`, last loaded as `saved`, with the bridge `memory` holds.
 fn kept(store: &Arc<Fake>, saved: Config, memory: &BridgeMemory) -> Settings {
