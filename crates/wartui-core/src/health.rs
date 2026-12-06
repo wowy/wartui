@@ -2,7 +2,9 @@
 //!
 //! The capture host is a HackberryPi CM5 (a Raspberry Pi CM5) in a car, on its own battery and
 //! usually plugged in too. A battery or charger sagging under load and a SoC cooking in a parked
-//! car are what can go wrong with the host, and nothing else in a capture shows them.
+//! car are what can go wrong with the host, and nothing else in a capture shows them. The
+//! temperature is the SoC's on a host with a thermal zone; the Pager, which has none, records its
+//! battery gauge's, the temperature its own About menu shows.
 //!
 //! `throttled` is the Raspberry Pi firmware's `get_throttled` word, as `vcgencmd get_throttled`
 //! prints it. `analyze` reads these bits:

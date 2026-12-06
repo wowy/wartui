@@ -14,10 +14,12 @@
 //! one `unsafe` call in the host workspace, kept to `mailbox_call`.
 //!
 //! `soc_temp_mc` is thermal zone 0, which is the SoC on a Pi and some sensor or other
-//! on anything else running Linux, so a laptop records it too. On a host with no thermal zone it is
-//! the power-supply battery gauge's `temp`, in tenths of a degree: the Pager's bq27546, the reading
-//! its About menu shows in whole degrees. The Pager's Wi-Fi chip has a temperature too, in hwmon,
-//! but the device does not show it, and a capture records what the device shows its owner.
+//! on anything else running Linux, so a laptop records it too. On a host with no
+//! `thermal_zone0` directory it is the power-supply battery gauge's `temp`, in tenths of a degree:
+//! the Pager's bq27546, the reading its About menu shows in whole degrees. A zone that exists but
+//! fails a read gives `None`, not the gauge's, so the column never switches sensors mid-capture.
+//! The Pager's Wi-Fi chip has a temperature too, in hwmon, but the device does not show it, and a
+//! capture records what the device shows its owner.
 //!
 //! `battery_mv` and `battery_ma` come from the battery's fuel gauge, whichever of two the host has:
 //!
@@ -54,10 +56,15 @@ pub fn read() -> Health {
 #[must_use]
 pub fn read_from(root: &Path) -> Health {
     let gauge = Gauge::find(root);
+    let zone = root.join("sys/class/thermal/thermal_zone0");
+    let soc_temp_mc = if zone.exists() {
+        read_int(&zone.join("temp"))
+    } else {
+        gauge.as_ref().and_then(Gauge::temp_mc)
+    };
     Health {
         throttled: None,
-        soc_temp_mc: read_int(&root.join("sys/class/thermal/thermal_zone0/temp"))
-            .or_else(|| gauge.as_ref().and_then(Gauge::temp_mc)),
+        soc_temp_mc,
         battery_mv: gauge.as_ref().and_then(|g| g.read(g.voltage)),
         battery_ma: gauge.as_ref().and_then(Gauge::current),
     }
@@ -396,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn read_from_prefers_thermal_zone_over_battery_temp() {
+    fn read_from_reads_thermal_zone_when_battery_has_temp_too() {
         let dir = tempfile::tempdir().expect("temp dir");
         put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
         put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "11800000\n");
@@ -406,7 +413,18 @@ mod tests {
     }
 
     #[test]
-    fn read_from_reads_no_temp_from_hwmon_battery() {
+    fn read_from_reads_no_temp_when_thermal_zone_unreadable() {
+        // The zone is there but its `temp` is not a number: no temperature, not the battery's.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "11800000\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/temp", "310\n");
+        put(dir.path(), "sys/class/thermal/thermal_zone0/temp", "busy\n");
+        assert_eq!(read_from(dir.path()).soc_temp_mc, None);
+    }
+
+    #[test]
+    fn read_from_reads_no_temp_when_gauge_is_hwmon_battery() {
         // The HackberryPi's MAX17048 has no temperature.
         let dir = tempfile::tempdir().expect("temp dir");
         put(dir.path(), "sys/class/hwmon/hwmon4/name", "battery\n");
