@@ -17,7 +17,7 @@ use wartui_pager::lights::Lights;
 use wartui_pager::screen::{Frame, Item};
 use wartui_proto::bus::NodeBoard;
 
-mod common;
+use crate::common;
 
 /// How long a test waits on a thread.
 const WITHIN: Duration = Duration::from_secs(5);

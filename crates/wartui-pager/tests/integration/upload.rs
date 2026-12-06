@@ -1,8 +1,6 @@
 //! The upload machine: prepare, confirm, send, and the pages it shows on the way, against local
 //! listeners only.
 
-mod common;
-
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,7 +14,7 @@ use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::ui::{Page, PageStage, Tone};
 use wartui_pager::upload::{Report, Reported, Request, Upload};
 
-use common::dated_capture;
+use crate::common::dated_capture;
 
 /// A local server for a site the test should never reach.
 const NOWHERE: &str = "http://127.0.0.1:9";

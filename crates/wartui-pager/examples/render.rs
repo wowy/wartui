@@ -6,7 +6,7 @@
 //! Each goes through `screen::draw` and the device's own painter onto a kept `FakeBackend`, and is
 //! read back as the logical 480×222 frame (`Pager::frame`). It never opens the device.
 
-#[path = "../tests/common/mod.rs"]
+#[path = "../tests/integration/common/mod.rs"]
 mod common;
 
 use std::fs::File;

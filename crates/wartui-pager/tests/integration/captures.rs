@@ -1,7 +1,5 @@
 //! The loot directory's capture rows and the WiGLE CSV export beside a capture.
 
-mod common;
-
 use std::time::Duration;
 use wartui_app::export::ExportError;
 use wartui_app::upload::testing::{EPOCH_MS, sighting};
@@ -11,7 +9,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use wartui_pager::captures::{Uploads, export, rows, spawn_export};
 use wartui_pager::ui::{Page, PageStage, Tone};
 
-use common::dated_capture;
+use crate::common::dated_capture;
 
 fn two_sightings() -> Vec<wartui_core::record::Record> {
     vec![

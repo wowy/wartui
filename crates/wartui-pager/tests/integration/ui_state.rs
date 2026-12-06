@@ -1,12 +1,12 @@
 //! What each button does on each screen, and what reaches the capture through `steer`: each test
 //! that steers builds `Controls::new(tx, settings)` and reads what arrives on `rx`.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::{fleet_of, view};
+use crate::common::{fleet_of, view};
 use pagerctl::Buttons;
 use tokio::sync::mpsc;
 use wartui_app::session::Controls;

@@ -1,9 +1,9 @@
 //! Every screen, drawn from the fixtures as data: the words it shows, that nothing leaves the
 //! screen, and that every character is one the atlas has.
 
-mod common;
+use crate::common;
 
-use common::{
+use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
 };
 use pagerctl::Color;
