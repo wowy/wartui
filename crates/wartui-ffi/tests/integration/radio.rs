@@ -1,8 +1,6 @@
 //! `Radio`, the phone's Bluetooth stack as the link driver's radio, driven as the driver drives
 //! it, against a driver whose every request the test answers by hand.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use wartui_ffi::{
     BridgeNearby, Completion, DriverError, Heard, Radio, RadioDriver, bridges_nearby,
 };
 
-use common::{Loopback, PEER};
+use crate::common::{Loopback, PEER};
 
 /// The longest any wait takes before the test fails rather than hangs.
 const WAIT: Duration = Duration::from_secs(5);

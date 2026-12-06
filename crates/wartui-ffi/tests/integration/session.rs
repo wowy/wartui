@@ -1,8 +1,6 @@
 //! `Session`, a capture started over a `Link` and followed as numbered views: over the simulator,
 //! and over a loopback radio to a `WireSim`, the whole path a phone takes.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +17,7 @@ use wartui_ffi::{
 use wartui_proto::link::PowerOutcome;
 use wartui_proto::plan::ChannelPool;
 
-use common::{
+use crate::common::{
     Loopback, Memory, WAIT, capture, nowhere, saving, start, three_nodes, unmoved, until,
 };
 

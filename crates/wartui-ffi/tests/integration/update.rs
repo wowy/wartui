@@ -1,7 +1,7 @@
 //! The node and bridge updates over a `Link`, and a release's images, over the simulator, the
 //! loopback radio and local listeners only.
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -24,7 +24,7 @@ use wartui_ffi::{
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
-use common::{Loopback, Memory, WAIT, start};
+use crate::common::{Loopback, Memory, WAIT, start};
 
 /// How long a listen gives the simulator's nodes, which heartbeat every second while idle.
 const LISTEN_MS: u32 = 3_000;

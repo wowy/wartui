@@ -1,6 +1,6 @@
 //! `export_wigle_csv`, a capture written out as gzipped WiGLE CSV files.
 
-mod common;
+use crate::common;
 
 use std::io::Read;
 use std::path::Path;
@@ -12,7 +12,7 @@ use wartui_app::position::Fixed;
 use wartui_app::view::NodeRow;
 use wartui_ffi::{ExportError, ExportOptions, Link, PositionSources, Session, Settings};
 
-use common::{Memory, capture, until};
+use crate::common::{Memory, capture, until};
 
 /// No option given: each as `wartui export` defaults.
 fn defaults() -> ExportOptions {

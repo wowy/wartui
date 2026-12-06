@@ -1,8 +1,6 @@
 //! `prepare_upload` and `PreparedUpload::send`, against local listeners only: no test reaches
 //! WDGWars or WiGLE.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,7 +17,7 @@ use wartui_ffi::{
 use wartui_proto::bus::{NodeBoard, NodeBus, Slot};
 use wartui_proto::reset::ResetCause;
 
-use common::Memory;
+use crate::common::Memory;
 
 /// A local port nothing listens on, for a site a test never sends to.
 const NOWHERE: &str = "http://127.0.0.1:9";

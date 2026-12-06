@@ -2,8 +2,6 @@
 //! bridge, settings and secret stores held in memory, edits that move nothing or only the host's
 //! rows, and waits with deadlines.
 
-#![allow(dead_code)] // Each test binary uses its own part of this.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};

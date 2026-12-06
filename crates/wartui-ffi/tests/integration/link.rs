@@ -1,14 +1,12 @@
 //! `Link`, the link to a bridge held between captures.
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
 use wartui_core::store::open_readonly;
 use wartui_ffi::{Link, LinkError, ReadyError, Session, Settings};
 
-use common::{Loopback, Memory, WAIT, capture, nowhere, start, three_nodes, until};
+use crate::common::{Loopback, Memory, WAIT, capture, nowhere, start, three_nodes, until};
 
 /// How long a test gives the bridge to announce itself, in milliseconds.
 const READY_MS: u32 = 15_000;

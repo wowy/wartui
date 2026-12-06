@@ -1,7 +1,5 @@
 //! `Settings` over a phone's `SettingsStore` and `SecretStore`, held in memory here.
 
-mod common;
-
 use std::sync::Arc;
 
 use wartui_app::settings::{ApiKeys, Invalid, SsidRefusal};
@@ -10,7 +8,7 @@ use wartui_ffi::{
     check_excluded_ssid, settings_limits,
 };
 
-use common::{
+use crate::common::{
     Loopback, Memory, PEER, Secrets, WAIT, capture, host_rows, nowhere, three_nodes, until,
 };
 
