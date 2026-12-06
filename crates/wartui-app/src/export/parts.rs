@@ -1,7 +1,7 @@
 //! A capture's WiGLE CSV built to gzip files on disk, split into parts no larger than a cap.
 //!
 //! **Each part is a file, never a buffer.** A part is written through a gzip encoder straight to
-//! its file, so building one costs the deflate state and a write buffer, whatever the capture
+//! its file, so building one costs the deflate state and two write buffers, whatever the capture
 //! holds. The Pager, with 251 MiB of RAM, builds an upload of a whole drive this way.
 //!
 //! **One cap, checked on every write.** [`Counted`] counts the CSV before compression and fails a
@@ -44,6 +44,10 @@ pub const PART_CSV: u64 = 20_000_000;
 
 // Each site takes every part whole.
 const _: () = assert!(PART_CSV < wdgwars::MAX_CSV && PART_CSV < wigle::MAX_FILE);
+
+/// The buffer ahead of the gzip encoder: it runs a deflate call per write, and rows arrive in
+/// fragments.
+const GZ_BUFFER: usize = 64 * 1024;
 
 /// A writer that counts what it passes on, and refuses a write that would take it past `cap`.
 pub struct Counted<W> {
@@ -239,7 +243,8 @@ fn split(
 }
 
 /// Build `range` into `scratch`, or `None` when it passes `cap`. A `.part` that is not a [`Built`]
-/// yet is the caller's to remove; one that is is removed when it drops.
+/// yet is the caller's to remove; one that is is removed when it drops. The cap counts the CSV as
+/// written, ahead of [`GZ_BUFFER`], which gathers the row fragments into large deflate calls.
 fn attempt(
     conn: &Connection,
     range: &ExportFilter,
@@ -251,7 +256,7 @@ fn attempt(
     // shares.
     let file = File::create(scratch).map_err(PartsError::Write)?;
     let gz = GzEncoder::new(BufWriter::new(file), Compression::default());
-    let mut csv = Counted::new(gz, cap);
+    let mut csv = Counted::new(BufWriter::with_capacity(GZ_BUFFER, gz), cap);
     let summary = match wigle_csv(conn, range, &mut csv, app_version) {
         Ok(summary) => summary,
         Err(error) if past_cap(&error) => return Ok(None),
@@ -260,7 +265,9 @@ fn attempt(
     let csv_bytes = csv.bytes();
     let file = csv
         .into_inner()
-        .finish()
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)
+        .and_then(GzEncoder::finish)
         .and_then(|buffered| buffered.into_inner().map_err(io::IntoInnerError::into_error))
         .map_err(PartsError::Write)?;
     let file_bytes = file.metadata().map_err(PartsError::Write)?.len();
