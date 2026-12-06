@@ -455,7 +455,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn desktop_ports_read_times_out_without_blocking_when_nothing_is_queued() {
+    fn desktop_ports_leave_the_tty_nonblocking_when_opened() {
         // `serialport` clears `O_NONBLOCK` on open. A blocking tty hangs the read it makes after
         // `ppoll` reported bytes another reader then took, which no test can time, so the flag is
         // checked directly.
@@ -464,6 +464,8 @@ mod tests {
         assert!(!is_nonblocking(&shared));
         let port = super::tty::port_from(slave).expect("the slave as a port");
         assert!(is_nonblocking(&shared));
+        // An empty tty times out in `serialport`'s `ppoll` before any `read`, blocking or not,
+        // so this shows only that the port answers as a quiet one.
         assert_eq!(read_once(port).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
@@ -483,6 +485,7 @@ mod tests {
         let mut sent = [0; 2];
         master.read_exact(&mut sent).expect("the bytes at the master");
         assert_eq!(&sent, b"ok");
+        // As above: this shows the reader answers as a quiet port, not that it cannot block.
         assert_eq!(read_once(parts.reader).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }
