@@ -286,7 +286,7 @@ the owner, the bonds, the window, the connected central and the C6's Bluetooth c
 The P4 keeps seven settings in the first sector of its `nvs` partition, on every board: the lid
 fan's duty, the channel pool, whether it offers the WardriveESP service, whether it logs to its
 microSD card, the planner and its sparse node count, and the card's bus clock. It reads them once
-at boot and runs them with no host present, or 100 %, `All`, off, on, `even`, `auto` and 8 MHz
+at boot and runs them with no host present, or 100 %, `All`, off, on, `weighted`, `auto` and 8 MHz
 with none stored. A host's `SetFan`, `SetPool`, `SetWardriveEsp`, `SetSdLog`, `SetPlanner` or
 `SetSdSpeed` applies at once and is written only when the sector does not hold it; `SetPlanner`
 sets both the planner and its sparse node count. `Status` reports all seven (`src/settings.rs`). The scan mode is not stored, so the P4 boots

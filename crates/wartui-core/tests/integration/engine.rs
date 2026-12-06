@@ -4561,6 +4561,9 @@ fn planner_status(planner: PlanSettings) -> Event {
     pool_status(ChannelPool::default())
 }
 
+/// The even deal, which no bridge here reports until a test sets it.
+const EVEN: PlanSettings = PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+
 /// The weighted deal with `sparse_nodes`.
 fn weighted(sparse_nodes: SparseNodes) -> PlanSettings {
     PlanSettings { planner: Planner::Weighted, sparse_nodes }
@@ -4571,7 +4574,7 @@ fn engine_sends_set_planner_then_status_poll_when_operator_sets_planner() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
 
-    let asked = weighted(SparseNodes::AUTO);
+    let asked = EVEN;
     let batch = engine.handle(Event::Command(Command::SetPlanner(asked)), clock.at(3));
 
     // The bridge takes the planner before it answers the poll, so the `Status` carries it.
@@ -4598,8 +4601,7 @@ fn engine_snapshot_follows_planner_when_each_status_reports_it() {
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     let three = weighted(SparseNodes::fixed(3).expect("three"));
-    for (at, planner) in [(1, weighted(SparseNodes::AUTO)), (2, three), (3, PlanSettings::DEFAULT)]
-    {
+    for (at, planner) in [(1, weighted(SparseNodes::AUTO)), (2, three), (3, EVEN)] {
         engine.handle(planner_status(planner), clock.at(at));
         assert_eq!(engine.snapshot(clock.at(at), StoreStats::default()).planner, Some(planner));
         assert_eq!(engine.capture_settings().planner, Some(planner));

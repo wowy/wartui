@@ -16,7 +16,9 @@ use wartui_core::engine::{EngineConfig, FleetEngine, Snapshot, StoreStats};
 use wartui_core::runtime::{drive, now};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_proto::bus::RecordKind;
-use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, SCAN_CHANNELS, plan};
+use wartui_proto::plan::{
+    ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SCAN_CHANNELS, SparseNodes, plan,
+};
 
 const NODES: usize = 6;
 
@@ -63,6 +65,8 @@ async fn drive_partitions_us_pool_when_fleet_joins() {
         speed: 60.0,
         ble_chance: 0.8,
         pool: ChannelPool::Us,
+        // `plan` is the even deal, so the bridge deals it too.
+        planner: PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO },
         ..Default::default()
     })
     .start()

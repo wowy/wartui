@@ -939,6 +939,9 @@ async fn next_planner(link: &mut LinkHandle) -> PlanSettings {
     }
 }
 
+/// The even planner.
+const EVEN: PlanSettings = PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+
 /// The weighted planner asking for `sparse_nodes`.
 const fn weighted(sparse_nodes: SparseNodes) -> PlanSettings {
     PlanSettings { planner: Planner::Weighted, sparse_nodes }
@@ -954,8 +957,8 @@ async fn sim_bridge_reports_planner_set_when_host_sets_planner() {
     let planner = weighted(SparseNodes::fixed(3).expect("in range"));
     link.send_bulk(HostToBridge::SetPlanner { planner }).expect("queued");
     assert_eq!(next_planner(&mut link).await, planner);
-    link.send_bulk(HostToBridge::SetPlanner { planner: PlanSettings::DEFAULT }).expect("queued");
-    assert_eq!(next_planner(&mut link).await, PlanSettings::DEFAULT);
+    link.send_bulk(HostToBridge::SetPlanner { planner: EVEN }).expect("queued");
+    assert_eq!(next_planner(&mut link).await, EVEN, "back to the even planner");
 }
 
 #[tokio::test(start_paused = true)]
@@ -964,6 +967,7 @@ async fn sim_bridge_puts_quiet_channels_on_highest_slots_when_planner_is_set_to_
         node_count: 10,
         ble_chance: 0.0,
         pool: ChannelPool::Us,
+        planner: EVEN,
         ..SimConfig::default()
     };
     let mut link = SimTransport::new(config).start().expect("starts");

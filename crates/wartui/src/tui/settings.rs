@@ -949,6 +949,11 @@ mod tests {
         PlanSettings { planner: Planner::Weighted, sparse_nodes }
     }
 
+    /// The even planner, which [`busy`]'s bridge steps to from its default.
+    fn even() -> PlanSettings {
+        PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO }
+    }
+
     /// [`busy`] with the bridge dealing with `planner`.
     fn planner_snapshot(planner: PlanSettings) -> Snapshot {
         Snapshot { planner: Some(planner), ..busy() }
@@ -1012,14 +1017,14 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         select(Field::Planner, &mut ui, &snapshot);
         let planner = |ui: &Ui| ui.modal().expect("open").form.planner().map(|p| p.planner);
-        assert_eq!(planner(&ui), Some(Planner::Even));
+        assert_eq!(planner(&ui), Some(Planner::Weighted));
 
-        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
-        assert_eq!(planner(&ui), Some(Planner::Weighted), "wraps from the start to the end");
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(planner(&ui), Some(Planner::Even), "wraps from the end to the start");
-        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        assert_eq!(planner(&ui), Some(Planner::Weighted));
+        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
+        assert_eq!(planner(&ui), Some(Planner::Weighted), "wraps from the start to the end");
+        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
+        assert_eq!(planner(&ui), Some(Planner::Even));
         assert_eq!(
             ui.modal().expect("open").form.planner().map(|p| p.sparse_nodes),
             Some(SparseNodes::AUTO),
@@ -1051,8 +1056,8 @@ mod tests {
     #[test]
     fn ui_shows_even_deal_and_steps_nothing_on_sparse_nodes_when_planner_is_even() {
         let planner = PlanSettings {
+            planner: Planner::Even,
             sparse_nodes: SparseNodes::fixed(2).expect("two"),
-            ..PlanSettings::DEFAULT
         };
         let snapshot = planner_snapshot(planner);
         let (tx, mut rx) = mpsc::channel(4);
@@ -1086,12 +1091,12 @@ mod tests {
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
-        assert_eq!(rx.try_recv().unwrap(), Command::SetPlanner(weighted(SparseNodes::AUTO)));
+        assert_eq!(rx.try_recv().unwrap(), Command::SetPlanner(even()));
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "settings applied; scan plan weighted, sparse nodes auto sent to the bridge;"
+                "settings applied; scan plan even, sparse nodes auto sent to the bridge;"
             ),
             "{notice}"
         );
@@ -1153,11 +1158,11 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
         assert_eq!(rx.try_recv().unwrap(), Command::SetPool { pool: ChannelPool::Eu });
-        assert_eq!(rx.try_recv().unwrap(), Command::SetPlanner(weighted(SparseNodes::AUTO)));
+        assert_eq!(rx.try_recv().unwrap(), Command::SetPlanner(even()));
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "channels EU sent to the bridge; scan plan weighted, sparse nodes auto sent to the \
+                "channels EU sent to the bridge; scan plan even, sparse nodes auto sent to the \
                  bridge;"
             ),
             "{notice}"
@@ -3139,8 +3144,8 @@ mod tests {
         let row = |y: u16| -> String { (5..53).map(|x| buffer[(x, y)].symbol()).collect() };
         assert!(row(0).starts_with("┌ settings "), "{rendered}");
         assert!(row(1).starts_with("│channels          ◂ All ▸"), "{rendered}");
-        assert!(row(2).starts_with("│scan plan         ◂ even ▸"), "{rendered}");
-        assert!(row(3).starts_with("│sparse nodes        even deal"), "{rendered}");
+        assert!(row(2).starts_with("│scan plan         ◂ weighted ▸"), "{rendered}");
+        assert!(row(3).starts_with("│sparse nodes      ◂ auto ▸"), "{rendered}");
         assert!(row(4).starts_with("│fan "), "{rendered}");
         assert_eq!(row(25), format!("└{}┘", "─".repeat(46)), "{rendered}");
         assert_eq!(row(24), format!("│{FORMAT_TIP:<46}│"), "{rendered}");

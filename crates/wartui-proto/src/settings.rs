@@ -14,8 +14,8 @@
 //! **A full sector erases and rewrites what it holds** ([`sector_log::Write::Erase`]): every
 //! setting [`read`] gives, with the new one in its place, so one setting never costs another. A
 //! power cut between the erase and the rewrite loses them all, and the next boot runs the fan at
-//! [`FanDuty::FULL`], the pool at [`ChannelPool::All`] and the even planner with automatic sparse
-//! nodes ([`crate::plan::PlanSettings::DEFAULT`]), with the WardriveESP, SD log and SD speed
+//! [`FanDuty::FULL`], the pool at [`ChannelPool::All`] and the weighted planner with automatic
+//! sparse nodes ([`crate::plan::PlanSettings::DEFAULT`]), with the WardriveESP, SD log and SD speed
 //! settings unset. The rewrite order is fan, pool, WardriveESP, SD log, planner, sparse nodes,
 //! then SD speed.
 

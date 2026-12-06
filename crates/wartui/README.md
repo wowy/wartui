@@ -1245,7 +1245,7 @@ In `run`, settings' `channels` row shows the pool the bridge last reported. `Ent
 when the row moved; `no bridge` means the link is down or no status has reported a pool yet, so
 there is nothing to send it to. The header shows the pool once the bridge has reported one, and
 `wartui status` and `wartui scan` print a `pool` line too, with a `planner` line under it
-(`planner    even, sparse nodes auto`). The strip's chart draws only that pool's channels.
+(`planner    weighted, sparse nodes auto`). The strip's chart draws only that pool's channels.
 
 The bridge picks the node that scans Bluetooth; see "Bluetooth".
 
@@ -1269,7 +1269,7 @@ $ wartui scan start --bluetooth
 starting the wifi and bluetooth scan on bridge 02:00:5E:10:9D:24
 scan       wifi + bluetooth
 bluetooth  N3
-planner    even, sparse nodes auto
+planner    weighted, sparse nodes auto
 share      N1   21 channels  1,3,5,7,9,11,13,40,48,56,64,104,112,120,128,136,144,153,161,169,177
 share      N2   20 channels  2,4,6,8,10,12,36,44,52,60,100,108,116,124,132,140,149,157,165,173
 share      N3   bluetooth
@@ -1451,8 +1451,8 @@ Set it from settings (`c`) or with `wartui pool`; see "The channel pool".
 
 An assignment's forty-two-bit mask can name any subset, and the bridge deals it with one of two
 planners, set from settings (`c`): `scan plan` and `sparse nodes`. The bridge keeps both in its
-own flash, as it keeps the pool. A bridge with nothing stored deals `even`, with `sparse nodes`
-`auto`.
+own flash, as it keeps the pool. A bridge with nothing stored deals `weighted`, with
+`sparse nodes` `auto`.
 
 **`even` deals round-robin from one order**: 1, 6 and 11, then the rest of the pool ascending.
 Position _k_ of that order goes to sniffing node _k mod n_, so 1, 6 and 11 land on the first
@@ -1497,7 +1497,8 @@ pool is quiet. The deal:
 
 Every busy node holds both bands while each band has a busy channel for it. `eu` has six busy
 5 GHz channels, since it stops at 140, so with more than six busy nodes some hold 2.4 GHz only.
-`weighted` is unmeasured beside `even`, which is why `even` is the default.
+`weighted` is the default because its busy nodes visit the busy channels more often. No drive has
+measured whether it catches more networks than `even`. `even` stays selectable in settings.
 
 A phone linked over the WardriveESP service names its own channels, and its list replaces the pool
 for its scan. The bridge deals it with the same planner, so a short list, or one with no quiet

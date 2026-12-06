@@ -223,7 +223,10 @@ mod tests {
         let (mut link, board) = sim(3).await;
         let lines = act(&mut link, board, Wanted::Start(false)).await.expect("the start");
         assert_eq!(lines[0], "scan       wifi", "{lines:?}");
-        assert_eq!(lines[1], "planner    even, sparse nodes auto", "the deal behind the shares");
+        assert_eq!(
+            lines[1], "planner    weighted, sparse nodes auto",
+            "the deal behind the shares"
+        );
         assert!(lines.iter().all(|line| !line.starts_with("bluetooth")), "{lines:?}");
     }
 
@@ -268,7 +271,7 @@ mod tests {
                 "scan       stopped",
                 "bluetooth  none",
                 "pool       All",
-                "planner    even, sparse nodes auto"
+                "planner    weighted, sparse nodes auto"
             ],
             "{lines:?}"
         );

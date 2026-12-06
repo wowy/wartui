@@ -2,9 +2,9 @@
 //! shorter and visit the busy channels more often.
 //!
 //! Two drives measured 43% of the fleet's radio time on quiet 5 GHz channels that gave about 2%
-//! of the networks (issue #362). Weighting spends that time on the busy channels instead. Whether
-//! it catches more is measured by a comparison drive, so it is a planner beside the even deal, not
-//! a replacement.
+//! of the networks (issue #362). Weighting spends that time on the busy channels instead, which is
+//! why it is the default ([`super::Planner`]). No drive has measured whether it catches more than
+//! the even deal, so [`Even`] stays selectable.
 //!
 //! The rules, over `channels` and `n` shares:
 //!
