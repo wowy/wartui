@@ -11,7 +11,7 @@ use wartui_app::view::{
     HostShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown, Planning,
     PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
     SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
-    ShareShown, SkyDate, SlotShown, View,
+    ShareShown, SkyDate, SlotShown, View, approx,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause};
 use wartui_core::engine::{NodeView, PowerAnswer, SdAnswer, Snapshot};
@@ -1134,4 +1134,32 @@ fn view_notes_older_end_when_bridge_is_a_minor_apart() {
 
     // The same minor says nothing.
     assert!(usb(&running(Vec::new())).notes.is_empty());
+}
+
+#[test]
+fn approx_shortens_to_three_figures_when_count_has_more() {
+    assert_eq!(approx(0), "0");
+    assert_eq!(approx(9_999), "9999");
+    assert_eq!(approx(12_345), "12.3k");
+    assert_eq!(approx(506_360), "506k");
+    assert_eq!(approx(2_350_000), "2.35M");
+    assert_eq!(approx(23_500_000), "23.5M");
+    assert_eq!(approx(506_400_000), "506M");
+    assert_eq!(approx(1_234_000_000), "1.23G");
+    // Each unit judged on the printed figure, so these move up rather than reading as "100.0k"
+    // and "1000k".
+    assert_eq!(approx(99_950), "100k");
+    assert_eq!(approx(999_500), "1.00M");
+    assert_eq!(approx(9_999_999), "10.0M");
+    assert_eq!(approx(999_950_000), "1.00G");
+    assert_eq!(approx(u64::MAX), "18.4E");
+}
+
+#[test]
+fn approx_stays_within_six_characters_when_count_is_any_size() {
+    for shift in 0..64 {
+        for n in [1_u64 << shift, (1_u64 << shift) - 1, u64::MAX >> shift] {
+            assert!(approx(n).len() <= 6, "{n}: {}", approx(n));
+        }
+    }
 }

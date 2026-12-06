@@ -86,26 +86,6 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// `n` in at most six characters, for a tile: `9,999`, then `12.3k`, `123k`, `1.2M` and on to `E`.
-#[must_use]
-pub fn compact(n: u64) -> String {
-    if n < 10_000 {
-        return thousands(n);
-    }
-    let mut value = n as f64;
-    for unit in ["k", "M", "G", "T", "P", "E"] {
-        value /= 1000.0;
-        if value < 999.5 {
-            return if value < 99.95 {
-                format!("{value:.1}{unit}")
-            } else {
-                format!("{value:.0}{unit}")
-            };
-        }
-    }
-    format!("{value:.0}E")
-}
-
 /// A duration as `HH:MM:SS`.
 #[must_use]
 pub fn elapsed(ms: i64) -> String {
@@ -598,18 +578,6 @@ mod tests {
     #[test]
     fn ascii_replaces_control_and_other_characters_when_text_has_them() {
         assert_eq!(ascii("a\nb\u{e9}"), "a b?");
-    }
-
-    #[test]
-    fn compact_fits_six_characters_when_count_is_any_u64() {
-        for n in [0, 9_999, 10_000, 99_949, 99_950, 999_499, 999_500, 12_345_678, u64::MAX] {
-            assert!(compact(n).len() <= 6, "{n}: {}", compact(n));
-        }
-        assert_eq!(compact(9_999), "9,999");
-        assert_eq!(compact(12_345), "12.3k");
-        assert_eq!(compact(123_456), "123k");
-        assert_eq!(compact(999_500), "1.0M");
-        assert_eq!(compact(u64::MAX), "18.4E");
     }
 
     #[test]

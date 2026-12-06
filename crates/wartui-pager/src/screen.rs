@@ -10,16 +10,21 @@
 //! **Text is measured, never guessed**, through the atlas the device draws with (`Fonts::width`
 //! and `Fonts::line`), so a cut lands where the glyphs end.
 //!
-//! **A tile is filled in its node's severity color**, as the terminal colors a block's border:
-//! green for nothing to do, cyan for a notice, yellow for a warning and red for a fault. Its text
-//! is black, and it still spells the state out, since color alone is not the signal. The status
-//! wraps at spaces, so `no heartbeat` reads whole across two lines rather than cut. A tile sits at
-//! its slot's place on the carrier, bus A above bus B, so a node is where the operator looks for
-//! it. A slot with no node is a dim outline.
+//! **The fleet screen is read at a glance from the driver's seat.** The unique AP count is the
+//! biggest thing on it. Node health is a strip of a cell per slot, filled in its node's severity
+//! color as the terminal colors a block's border: green for nothing to do, cyan for a notice,
+//! yellow for a warning and red for a fault. A cell sits at its slot's place on the carrier, bus A
+//! above bus B, so a node is where the operator looks for it, and a slot with no node is a dim
+//! outline. Color alone is not the signal: the problem line under the strip counts the nodes that
+//! are ok and names each that is not, worst first, in the TUI's words, after a stopped scan or a
+//! stalled planner. The figures a glance does not need, the scan and the planner while they run,
+//! and the sightings, are on the capture menu.
 
 use pagerctl::Color;
 use wartui_app::settings::form::Form;
-use wartui_app::view::{NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View};
+use wartui_app::view::{
+    NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
+};
 use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
@@ -48,8 +53,8 @@ pub mod palette {
     pub const HINT: Color = Color::rgb(0x9A, 0x9A, 0x9A);
     /// An empty slot's outline, and separators.
     pub const DIM: Color = Color::rgb(0x50, 0x50, 0x50);
-    /// A tile's text.
-    pub const ON_TILE: Color = Color::BLACK;
+    /// A cell's label.
+    pub const ON_CELL: Color = Color::BLACK;
     /// Nothing to do.
     pub const OK: Color = Color::rgb(0x2E, 0xCC, 0x40);
     /// Worth knowing, needing nothing.
@@ -166,7 +171,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             let title = list
                 .get(*at)
                 .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
-            menu(&mut canvas, &title, &ACTIONS, *cursor, "A pick  B back");
+            menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "A pick  B back");
         }
         (Screen::Upload { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "B cancel")
@@ -191,8 +196,9 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             node(&mut canvas, view, *index);
             bottom(&mut canvas, notice, 3);
         }
-        (Screen::Menu { cursor }, Some(_)) => {
-            menu(&mut canvas, "Capture", &MENU, *cursor, "B back to the fleet");
+        (Screen::Menu { cursor }, Some(view)) => {
+            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), "B back to the fleet");
+            figures(&mut canvas, view);
             bottom(&mut canvas, notice, 3);
         }
         (Screen::Gps, Some(view)) => {
@@ -257,17 +263,20 @@ impl Canvas<'_> {
         self.items.push(Item::Line { x0: 0, y0: y, x1: WIDTH - 1, y1: y, color: palette::DIM });
     }
 
-    /// `segments` left to right on one line at `y`, two spaces apart, the last cut to the edge and
-    /// any after it left out.
-    fn row(&mut self, y: i32, segments: &[(String, Color)], size: u8) {
+    /// `segments` left to right on one line at `y`, two spaces apart, ending by `right`. The line
+    /// ends in `...` when a segment is left out, cut or not: a segment is cut to the room left,
+    /// and one that leaves too little for the next to show takes the dots itself.
+    fn row(&mut self, y: i32, right: i32, segments: &[(String, Color)], size: u8) {
         let gap = self.fonts.width("  ", size);
+        let dots = self.fonts.width("...", size);
         let mut x = MARGIN;
-        for (text, color) in segments {
-            if x >= WIDTH - MARGIN {
-                break;
-            }
-            let drawn = self.text(x, y, WIDTH - MARGIN - x, text, *color, size);
-            if drawn == 0 {
+        for (i, (text, color)) in segments.iter().enumerate() {
+            let room = right - x;
+            let whole = self.fonts.width(&words::ascii(text), size);
+            let crowds = i + 1 < segments.len() && whole + gap + dots > room;
+            let text = if crowds { format!("{text} ...") } else { text.clone() };
+            let drawn = self.text(x, y, room, &text, *color, size);
+            if crowds || drawn < whole {
                 break;
             }
             x += drawn + gap;
@@ -367,8 +376,14 @@ pub const fn severity_color(severity: Severity) -> Color {
     }
 }
 
-/// `items` as a menu under `title`, `>` at `cursor`.
-fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hint: &str) {
+/// `items` as a menu under `title`, `>` at `cursor`, each cut to end by `right`.
+fn menu(
+    canvas: &mut Canvas<'_>,
+    title: &str,
+    items: &[&str],
+    (cursor, right): (usize, i32),
+    hint: &str,
+) {
     let mut y = canvas.title(title) + 4;
     let line = canvas.fonts.line(Fonts::BODY) + 6;
     let indent = canvas.fonts.width("> ", Fonts::BODY);
@@ -376,18 +391,43 @@ fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hin
         let x = MARGIN + 8;
         if i == cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
-            canvas.text(x + indent, y, WIDTH, item, palette::TEXT, Fonts::BODY);
+            canvas.text(x + indent, y, right - x - indent, item, palette::TEXT, Fonts::BODY);
         } else {
-            canvas.text(x + indent, y, WIDTH, item, palette::HINT, Fonts::BODY);
+            canvas.text(x + indent, y, right - x - indent, item, palette::HINT, Fonts::BODY);
         }
         y += line;
     }
     canvas.hint(hint);
 }
 
+/// Where the capture menu's right-hand column starts.
+const FIGURES_X: i32 = WIDTH / 2;
+
+/// The capture menu's right-hand column: the link, the scan, the planner and the sightings, which
+/// the fleet screen leaves out to keep its count big.
+fn figures(canvas: &mut Canvas<'_>, view: &View) {
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let rows = [
+        (words::link(view), link_color(view)),
+        (words::scan(&view.fleet.scan), scan_color(&view.fleet.scan)),
+        (words::planning(view.fleet.planning), planning_color(view.fleet.planning)),
+        (format!("wifi {} sightings", words::thousands(view.totals.wifi_sightings)), palette::TEXT),
+        (
+            format!("ble {} sightings", words::thousands(view.totals.bluetooth_sightings)),
+            palette::TEXT,
+        ),
+    ];
+    let x = FIGURES_X;
+    let mut y = MARGIN + canvas.fonts.line(Fonts::TITLE) + 8;
+    for (text, color) in &rows {
+        canvas.text(x, y, WIDTH - MARGIN - x, text, *color, Fonts::SMALL);
+        y += small;
+    }
+}
+
 /// Home: the menu, and why the last capture ended or did not start.
 fn home(canvas: &mut Canvas<'_>, cursor: usize, notice: Option<&str>) {
-    menu(canvas, "wartui", &HOME, cursor, "up/down move  A pick");
+    menu(canvas, "wartui", &HOME, (cursor, WIDTH), "up/down move  A pick");
     let Some(notice) = notice else { return };
     let small = canvas.fonts.line(Fonts::SMALL);
     // Above the hint, at most three lines.
@@ -634,13 +674,34 @@ fn settings(canvas: &mut Canvas<'_>, form: &Form, cursor: usize, live: &View) {
     canvas.hint("up/down row  left/right change  A apply  B cancel");
 }
 
-/// The header's first line: the link, the run time, the receiver and a missing position.
+/// The link's color: green while it is up, red while it is down.
+const fn link_color(view: &View) -> Color {
+    if view.link.up { palette::OK } else { palette::FAULT }
+}
+
+/// The scan's color: dim before the bridge reports, yellow while nothing or no Bluetooth node
+/// scans.
+const fn scan_color(scan: &ScanShown) -> Color {
+    match scan {
+        ScanShown::Unknown => palette::HINT,
+        ScanShown::Stopped | ScanShown::WifiBluetooth { node: None } => palette::WARNING,
+        ScanShown::Wifi | ScanShown::WifiBluetooth { node: Some(_) } => palette::TEXT,
+    }
+}
+
+/// The planner's color: green while nodes hold shares, yellow while it waits for nodes, red when
+/// none it hears can take one.
+const fn planning_color(planning: Planning) -> Color {
+    match planning {
+        Planning::Shares { .. } => palette::OK,
+        Planning::WaitingForNodes => palette::WARNING,
+        _ => palette::FAULT,
+    }
+}
+
+/// The header's left side: the link, the receiver and a missing position.
 fn link_line(view: &View) -> Vec<(String, Color)> {
-    let link_color = if view.link.up { palette::OK } else { palette::FAULT };
-    let mut segments = vec![
-        (words::link(view), link_color),
-        (words::elapsed(view.now_ms - view.started_at_ms), palette::TEXT),
-    ];
+    let mut segments = vec![(words::link(view), link_color(view))];
     if let Some(receiver) = &view.receiver {
         let color = match receiver.summary {
             ReceiverSummary::Positioning { .. } => palette::OK,
@@ -654,102 +715,147 @@ fn link_line(view: &View) -> Vec<(String, Color)> {
     segments
 }
 
-/// The header's second line: the totals, the scan and the planner.
-fn count_line(view: &View) -> Vec<(String, Color)> {
-    let scan_color = match &view.fleet.scan {
-        ScanShown::Unknown => palette::HINT,
-        ScanShown::Stopped | ScanShown::WifiBluetooth { node: None } => palette::WARNING,
-        ScanShown::Wifi | ScanShown::WifiBluetooth { node: Some(_) } => palette::TEXT,
+/// The problem line: a stopped scan and a stalled planner, then how many nodes are ok, then each
+/// that is not, worst first and then by slot. With no node, what the planner is waiting for.
+fn problem_line(view: &View) -> Vec<(String, Color)> {
+    let planning = view.fleet.planning;
+    if view.nodes.is_empty() {
+        return vec![(words::planning(planning), planning_color(planning))];
+    }
+    let mut segments = Vec::new();
+    let scan = &view.fleet.scan;
+    if matches!(scan, ScanShown::Stopped | ScanShown::WifiBluetooth { node: None }) {
+        segments.push((words::scan(scan), scan_color(scan)));
+    }
+    if !matches!(planning, Planning::Shares { .. }) {
+        segments.push((words::planning(planning), planning_color(planning)));
+    }
+    let rank = |severity: Severity| match severity {
+        Severity::Fault => 0,
+        Severity::Warning => 1,
+        Severity::Notice => 2,
+        Severity::Ok => 3,
     };
-    let planning_color = match view.fleet.planning {
-        Planning::Shares { .. } => palette::OK,
-        Planning::WaitingForNodes => palette::WARNING,
-        _ => palette::FAULT,
-    };
-    vec![
-        (format!("wifi {}", words::thousands(view.totals.wifi_sightings)), palette::TEXT),
-        (format!("ble {}", words::thousands(view.totals.bluetooth_sightings)), palette::TEXT),
-        (words::scan(&view.fleet.scan), scan_color),
-        (words::planning(view.fleet.planning), planning_color),
-    ]
+    let mut problems: Vec<&NodeRow> =
+        view.nodes.iter().filter(|node| node.severity != Severity::Ok).collect();
+    problems.sort_by_key(|node| (rank(node.severity), node.slot.index));
+    let ok = view.nodes.len() - problems.len();
+    if ok > 0 {
+        segments.push((format!("{ok} ok"), palette::OK));
+    }
+    segments.extend(problems.iter().map(|node| {
+        (format!("{} {}", node.name(), words::status(node.status)), severity_color(node.severity))
+    }));
+    segments
 }
 
-/// The tiles' pitch across, a tile and the one-pixel gap after it.
-const TILE_PITCH: i32 = 68;
-/// The tiles' rows' pitch down.
-const ROW_PITCH: i32 = 81;
-/// The space between a tile's edge and its text.
-const TILE_PAD: i32 = 2;
-/// How thick the selected tile's outline is.
+/// The cells' pitch across, a cell and the gap after it.
+const CELL_PITCH: i32 = 68;
+/// A cell's height.
+const CELL_H: i32 = 28;
+/// The gap between the strip's two rows.
+const CELL_GAP: i32 = 3;
+/// How thick the selected cell's outline is.
 const SELECTED_OUTLINE: i32 = 2;
 
-/// The fleet: two header lines, a tile per slot, and the notice, or else the most urgent fault, or
-/// else the first note. While the scan waits for a fix, a box over the tiles says so.
-fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
-    let small = canvas.fonts.line(Fonts::SMALL);
-    canvas.row(1, &link_line(view), Fonts::SMALL);
-    canvas.row(1 + small, &count_line(view), Fonts::SMALL);
-    let top = 2 + 2 * small;
-    canvas.rule(top);
+/// Where the big count's line starts, from the header's rule. The line's top is blank above the
+/// digits, so it starts above the rule and the digits sit just under it.
+const COUNTS_DROP: i32 = -8;
+/// Where `unique APs` starts, from the big count's line, level with the digits' tops.
+const APS_DROP: i32 = 16;
+/// Where the Bluetooth count starts, from the big count's line, so their baselines meet.
+const BLE_DROP: i32 = 44;
+/// Where the strip starts, from the end of the big count's line, which is blank below the digits.
+const STRIP_DROP: i32 = -9;
 
-    let left = (WIDTH - TILE_PITCH * i32::from(GRID_COLUMNS)) / 2;
-    let grid_top = top + 2;
+/// The fleet: a header line; the unique AP count, big, and the Bluetooth count beside it; a strip
+/// of a cell per slot; the problem line; and the notice, or else the most urgent fault, or else
+/// the first note. While the scan waits for a fix, a box under the header says so.
+fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
+    let (small, body) = (canvas.fonts.line(Fonts::SMALL), canvas.fonts.line(Fonts::BODY));
+
+    let time = words::elapsed(view.now_ms - view.started_at_ms);
+    let time_w = canvas.fonts.width(&time, Fonts::SMALL);
+    let time_x = WIDTH - MARGIN - time_w;
+    canvas.text(time_x, 1, time_w, &time, palette::TEXT, Fonts::SMALL);
+    canvas.row(1, time_x - canvas.fonts.width("  ", Fonts::SMALL), &link_line(view), Fonts::SMALL);
+    let rule = 2 + small;
+    canvas.rule(rule);
+
+    let counts_y = rule + COUNTS_DROP;
+    let wifi = format!("~{}", approx(view.totals.unique_wifi));
+    let wifi_w =
+        canvas.text(MARGIN, counts_y, WIDTH - 2 * MARGIN, &wifi, palette::TEXT, Fonts::BIG);
+    let label_x = MARGIN + wifi_w + canvas.fonts.width("  ", Fonts::SMALL);
+    let room = WIDTH - MARGIN - label_x;
+    canvas.text(label_x, counts_y + APS_DROP, room, "unique APs", palette::HINT, Fonts::SMALL);
+    let ble = format!("~{} BLE", approx(view.totals.unique_bluetooth));
+    canvas.text(label_x, counts_y + BLE_DROP, room, &ble, palette::TEXT, Fonts::TITLE);
+
+    let strip = counts_y + canvas.fonts.line(Fonts::BIG) + STRIP_DROP;
+    let left = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
     for slot in 0..BUSES * GRID_COLUMNS {
         let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
-        let (x, y) = (left + col * TILE_PITCH, grid_top + row * ROW_PITCH);
-        let (w, h) = (TILE_PITCH - 1, ROW_PITCH - 1);
+        let (x, y) = (left + col * CELL_PITCH, strip + row * (CELL_H + CELL_GAP));
+        let (w, h) = (CELL_PITCH - 2, CELL_H);
         match view.nodes.iter().find(|node| node.slot.index == slot) {
-            Some(node) => tile(canvas, node, (x, y, w, h), selected == Some(slot)),
+            Some(node) => cell(canvas, node, (x, y, w, h), selected == Some(slot)),
             None => canvas.outline(x, y, w, h, 1, palette::DIM),
         }
     }
-    if view.nodes.is_empty() {
-        let text = words::planning(view.fleet.planning);
-        let x = (WIDTH - canvas.fonts.width(&text, Fonts::BODY)) / 2;
-        let y = grid_top + ROW_PITCH * i32::from(BUSES) / 2 - canvas.fonts.line(Fonts::BODY) / 2;
-        canvas.text(x.max(MARGIN), y, WIDTH - 2 * MARGIN, &text, palette::HINT, Fonts::BODY);
-    }
+    let problems = strip + i32::from(BUSES) * (CELL_H + CELL_GAP);
+    canvas.row(problems, WIDTH - MARGIN, &problem_line(view), Fonts::SMALL);
 
     if view.awaiting_fix {
-        fix_wait(canvas, view, grid_top);
+        // Over the counts and the whole strip, clear of the problem line.
+        fix_wait(canvas, view, rule + 3, problems - 2);
     }
 
-    let footer = HEIGHT - small - 1;
-    canvas.rule(footer - 2);
+    // Fixed for the fault's size, so nothing moves when one appears.
+    canvas.rule(HEIGHT - body - 3);
     match notice {
         Some(notice) => {
-            canvas.text(MARGIN, footer, WIDTH - 2 * MARGIN, notice, palette::NOTICE, Fonts::SMALL);
+            let y = HEIGHT - small - 1;
+            canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, notice, palette::NOTICE, Fonts::SMALL);
         }
-        None => footer_line(canvas, view, footer),
+        None => footer_line(canvas, view),
     }
 }
 
-/// The box over the tiles while the scan waits for a GPS fix, its top at `top`.
-fn fix_wait(canvas: &mut Canvas<'_>, view: &View, top: i32) {
-    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
-    let (x, w) = (MARGIN + 24, WIDTH - 2 * MARGIN - 48);
+/// The box under the header while the scan waits for a GPS fix, from `y` down to `bottom`, its
+/// lines laid out from the top.
+fn fix_wait(canvas: &mut Canvas<'_>, view: &View, y: i32, bottom: i32) {
+    // As wide as the strip, so nothing of it or the count shows beside the box.
+    let x = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
+    let w = WIDTH - 2 * x;
     let inner = w - 16;
     let heading =
         wrap(canvas.fonts, "waiting for a GPS fix before the scan starts", inner, Fonts::BODY);
     let status = format!("gps: {}", words::receiver_status(view.receiver.as_ref()));
-    let lines = i32::try_from(heading.len()).unwrap_or(2);
-    let h = 8 + body * lines + 4 + small + 8 + small + 8;
-    let y = top + 12;
+    let h = bottom - y;
     canvas.fill(x, y, w, h, Color::BLACK);
     canvas.outline(x, y, w, h, 2, palette::WARNING);
+    // Inside the outline, with a pad: a line that would cross it is left out, and those after it.
+    let floor = bottom - 2 - 2;
+    // Each line's text, color, size and the space above it.
+    let mut lines: Vec<(&str, Color, u8, i32)> =
+        heading.iter().map(|line| (line.as_str(), palette::WARNING, Fonts::BODY, 0)).collect();
+    lines.push((&status, palette::TEXT, Fonts::SMALL, 4));
+    lines.push(("A start without a fix  B menu", palette::HINT, Fonts::SMALL, 8));
     let mut line_y = y + 8;
-    for line in &heading {
-        canvas.text(x + 8, line_y, inner, line, palette::WARNING, Fonts::BODY);
-        line_y += body;
+    for (text, color, size, above) in lines {
+        line_y += above;
+        let h = canvas.fonts.line(size);
+        if line_y + h > floor {
+            break;
+        }
+        canvas.text(x + 8, line_y, inner, text, color, size);
+        line_y += h;
     }
-    line_y += 4;
-    canvas.text(x + 8, line_y, inner, &status, palette::TEXT, Fonts::SMALL);
-    line_y += small + 8;
-    canvas.text(x + 8, line_y, inner, "A start without a fix  B menu", palette::HINT, Fonts::SMALL);
 }
 
-/// One node's tile in the box `(x, y, w, h)`: its label, its status wrapped and its sightings.
-fn tile(
+/// One node's cell in the box `(x, y, w, h)`: filled in its severity's color, with its label.
+fn cell(
     canvas: &mut Canvas<'_>,
     node: &NodeRow,
     (x, y, w, h): (i32, i32, i32, i32),
@@ -759,48 +865,34 @@ fn tile(
     if selected {
         canvas.outline(x, y, w, h, SELECTED_OUTLINE, palette::TEXT);
     }
-    let inner = w - 2 * TILE_PAD;
-    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
-    canvas.text(x + TILE_PAD + 1, y + TILE_PAD, inner, node.name(), palette::ON_TILE, Fonts::BODY);
-    let mut lines = wrap(canvas.fonts, &words::status(node.status), inner, Fonts::SMALL);
-    if lines.len() > 2 {
-        let rest = lines.split_off(1).join(" ");
-        lines.push(fit(canvas.fonts, &rest, inner, Fonts::SMALL));
-    }
-    let mut line_y = y + TILE_PAD + body;
-    for line in &lines {
-        canvas.text(x + TILE_PAD, line_y, inner, line, palette::ON_TILE, Fonts::SMALL);
-        line_y += small;
-    }
-    let sightings = words::compact(node.sightings);
-    canvas.text(
-        x + TILE_PAD,
-        y + h - small - TILE_PAD,
-        inner,
-        &sightings,
-        palette::ON_TILE,
-        Fonts::SMALL,
-    );
+    let label_y = y + (h - canvas.fonts.line(Fonts::BODY)) / 2;
+    let inner = w - 2 * CELL_PAD;
+    canvas.text(x + CELL_PAD, label_y, inner, node.name(), palette::ON_CELL, Fonts::BODY);
 }
 
-/// The footer: the most urgent fault, or else the first note, and how many more the faults
-/// screen lists.
-fn footer_line(canvas: &mut Canvas<'_>, view: &View, y: i32) {
-    let (text, color) = match (view.faults.first(), view.notes.first()) {
-        (Some(fault), _) => (words::fault(fault), palette::WARNING),
-        (None, Some(note)) => (words::note(note), palette::TEXT),
+/// The space between a cell's edge and its label.
+const CELL_PAD: i32 = 4;
+
+/// The footer: the most urgent fault at body size, or else the first note, and how many more the
+/// faults screen lists. Both end at the screen's bottom edge.
+fn footer_line(canvas: &mut Canvas<'_>, view: &View) {
+    let (text, color, size) = match (view.faults.first(), view.notes.first()) {
+        (Some(fault), _) => (words::fault(fault), palette::WARNING, Fonts::BODY),
+        (None, Some(note)) => (words::note(note), palette::TEXT, Fonts::SMALL),
         (None, None) => return,
     };
+    let small_y = HEIGHT - canvas.fonts.line(Fonts::SMALL) - 1;
     let more = view.faults.len() + view.notes.len() - 1;
     let mut right = WIDTH - MARGIN;
     if more > 0 {
         let count = format!("+{more}");
         let w = canvas.fonts.width(&count, Fonts::SMALL);
         right -= w;
-        canvas.text(right, y, w, &count, palette::HINT, Fonts::SMALL);
+        canvas.text(right, small_y, w, &count, palette::HINT, Fonts::SMALL);
         right -= canvas.fonts.width(" ", Fonts::SMALL);
     }
-    canvas.text(MARGIN, y, right - MARGIN, &text, color, Fonts::SMALL);
+    let y = HEIGHT - canvas.fonts.line(size) - 1;
+    canvas.text(MARGIN, y, right - MARGIN, &text, color, size);
 }
 
 /// One node: its label, chip and address, then a row each for its state.

@@ -251,6 +251,20 @@ pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
     }
 }
 
+/// [`running`] with `n` nodes from slot A1 up, every one alive and holding its channels.
+pub fn all_alive(n: u8, board: NodeBoard) -> Snapshot {
+    let nodes: Vec<NodeView> =
+        (0..n).map(|slot| node(slot, Kind::Alive, 300 + u64::from(slot) * 1_234)).collect();
+    Snapshot {
+        alive: nodes.len(),
+        assignable: nodes.len(),
+        scan: Some(ScanMode::Wifi),
+        ble_slot: None,
+        nodes,
+        ..fleet_of(n, board)
+    }
+}
+
 /// The widest of everything: fourteen nodes that need an update or have no heartbeat, sightings
 /// near `u64`'s limit, the link down with a long reason, every fault and note at once, and
 /// totals as large as they go.
@@ -281,6 +295,8 @@ pub fn longest() -> Snapshot {
             ble_refused: u64::MAX,
         },
         store: StoreStats { written: u64::MAX, dropped: u64::MAX },
+        unique_wifi_aps: u64::MAX,
+        unique_ble_aps: u64::MAX,
         unreachable: ChannelSet::from_run(IndexRun::new(0, 41)),
         scan: Some(ScanMode::WifiBluetooth),
         position: Fix::none(),

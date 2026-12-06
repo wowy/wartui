@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use common::{capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky};
+use common::{all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky};
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Pager::with_backend(FakeBackend::new(), Config { external_takeover: true, fake: true })?;
 
     let fleet = view(&fleet_of(14, NodeBoard::Carrier14));
+    let all_ok = view(&all_alive(14, NodeBoard::Carrier14));
+    let mut stopped = all_ok.clone();
+    stopped.fleet.scan = wartui_app::view::ScanShown::Stopped;
     let bare = view(&fleet_of(7, NodeBoard::NoCarrier));
     let one = view(&fleet_of(1, NodeBoard::Carrier14));
     let empty = view(&fleet_of(0, NodeBoard::Carrier14));
@@ -131,6 +134,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("connecting", connecting, None),
         ("refused", refused, None),
         ("fleet-14", UiState::at(Screen::Fleet { selected: 2 }), Some(&fleet)),
+        ("fleet-all-ok", UiState::at(Screen::Fleet { selected: 0 }), Some(&all_ok)),
+        ("fleet-scan-stopped", UiState::at(Screen::Fleet { selected: 0 }), Some(&stopped)),
         ("fleet-7-no-carrier", UiState::at(Screen::Fleet { selected: 0 }), Some(&bare)),
         ("fleet-1", UiState::at(Screen::Fleet { selected: 0 }), Some(&one)),
         ("fleet-0", UiState::at(Screen::Fleet { selected: 0 }), Some(&empty)),

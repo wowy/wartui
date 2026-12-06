@@ -209,7 +209,7 @@ fn ui_state_moves_to_neighbor_node_when_up_or_down_is_pressed_on_node() {
 }
 
 #[test]
-fn ui_state_returns_to_node_tile_when_b_is_pressed_on_node() {
+fn ui_state_returns_to_node_cell_when_b_is_pressed_on_node() {
     let view = seven();
     let mut ui = UiState::at(Screen::Fleet { selected: 0 });
     press(&mut ui, &[Buttons::A, Buttons::DOWN, Buttons::DOWN], Some(&view));

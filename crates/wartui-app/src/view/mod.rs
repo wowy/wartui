@@ -372,6 +372,29 @@ fn totals(snapshot: &Snapshot) -> Totals {
     }
 }
 
+/// A count in at most six characters: as it is below 10,000, then three significant figures with a
+/// unit, `12.3k`, `506k`, `2.35M`, up to `18.4E`. The unique counts are estimates with about 0.8%
+/// standard error ([`wartui_core::distinct`]), so later digits are noise.
+#[must_use]
+pub fn approx(n: u64) -> String {
+    if n < 10_000 {
+        return n.to_string();
+    }
+    let mut value = n as f64;
+    for unit in ["k", "M", "G", "T", "P", "E"] {
+        value /= 1e3;
+        // Each step is judged on the figure as it would be printed, not the raw count, so one
+        // that rounds up past its range (99,950 to "100.0k") moves on to the next.
+        for (digits, below) in [(2, 10.0), (1, 100.0), (0, 1000.0)] {
+            let text = format!("{value:.digits$}");
+            if text.parse::<f64>().is_ok_and(|shown| shown < below) {
+                return format!("{text}{unit}");
+            }
+        }
+    }
+    format!("{value:.0}E")
+}
+
 /// The channels each band starts at: 2.4 GHz, then the three 5 GHz runs the table holds.
 const BAND_STARTS: [u8; 4] = [1, 36, 100, 149];
 

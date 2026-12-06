@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use tui_big_text::{BigText, PixelSize};
-use wartui_app::view::Totals;
+use wartui_app::view::{Totals, approx};
 
 use crate::text::thousands;
 
@@ -27,25 +27,6 @@ const WIDE_W: u16 = 29;
 
 /// Below this width, or below [`GROUP_H`] rows, the counts are one line of text.
 const MIN_W: u16 = 24;
-
-/// A count rendered short for a narrow line. Three significant figures, because these are estimates
-/// with about 0.8% standard error ([`wartui_core::distinct`]), so later digits are noise.
-pub(super) fn approx(n: u64) -> String {
-    if n < 10_000 {
-        return n.to_string();
-    }
-    let (k, m) = (n as f64 / 1e3, n as f64 / 1e6);
-    // Each unit is judged on the figure as it would be printed, not the raw count, so one
-    // that rounds up past its unit's range (99,950 to "100.0k") moves on to the next.
-    for (value, digits, below, unit) in [(k, 1, 100.0, "k"), (k, 0, 1000.0, "k"), (m, 2, 10.0, "M")]
-    {
-        let text = format!("{value:.digits$}");
-        if text.parse::<f64>().is_ok_and(|shown| shown < below) {
-            return format!("{text}{unit}");
-        }
-    }
-    format!("{m:.1}M")
-}
 
 /// One kind's count: `~`, the estimate in big glyphs, and two labels beside them.
 struct Group {
@@ -196,21 +177,6 @@ mod tests {
             .build();
         terminal.draw(|frame| frame.render_widget(big, frame.area())).expect("drawing");
         terminal.backend().to_string().lines().map(|l| l.trim_matches('"').to_owned()).collect()
-    }
-
-    #[test]
-    fn approx_shortens_to_three_figures_when_count_has_more() {
-        assert_eq!(approx(0), "0");
-        assert_eq!(approx(9_999), "9999");
-        assert_eq!(approx(12_345), "12.3k");
-        assert_eq!(approx(506_360), "506k");
-        assert_eq!(approx(2_350_000), "2.35M");
-        assert_eq!(approx(23_500_000), "23.5M");
-        // Each unit judged on the printed figure, so these move up rather than
-        // reading as "100.0k" and "1000k".
-        assert_eq!(approx(99_950), "100k");
-        assert_eq!(approx(999_500), "1.00M");
-        assert_eq!(approx(9_999_999), "10.0M");
     }
 
     #[test]
