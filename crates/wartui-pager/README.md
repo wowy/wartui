@@ -159,13 +159,13 @@ in Delete. Each asks first, and B backs out with `not deleted`.
 | Delete DBs | every capture's `.db`, `-wal` and `-shm`; the exports stay |
 | Delete exports | every export in `/root/loot/wartui`; the captures stay |
 | Delete all DBs + exports | both |
-| a capture's Delete | its `.db`, `-wal` and `-shm`, and its export only when "Delete DB and its export" is picked |
+| a capture's Delete | its `.db`, `-wal` and `-shm`, and its export only when "Delete DB and its export" is picked and the `.db` went |
 
 An export delete takes every `.csv.gz` export in the loot, an earlier scan's whose capture is
 already gone included, and its confirm says so in yellow. A capture's own confirm starts on
 "Delete DB only". No delete touches an upload's `.upload` directory. A delete is refused while an
-upload is under way (`an upload is running: nothing deleted`), since the upload reads its
-captures. After a delete the list is read again, with what went on the notice line:
+upload is under way or a canceled one is still stopping (`an upload is running: nothing
+deleted`), since the upload reads its captures. After a delete the list is read again, with what went on the notice line:
 `deleted 7 captures, 4 exports`.
 
 ## Hak5's `pineapd`

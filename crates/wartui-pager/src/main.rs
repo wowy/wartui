@@ -46,10 +46,11 @@
 //! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
 //! an upload still preparing or asking, so a later one never shows its confirm.
 //!
-//! **A delete is refused while an upload is under way**, since the upload reads its captures and
-//! its page can be closed. No capture runs while Captures is up, so a delete never meets one. The
-//! delete runs on a blocking thread, then the captures are read again and the notice says what
-//! went; on Captures a notice stays until A or B, so it is read.
+//! **A delete is refused while an upload is under way, or a canceled prepare's thread lives**,
+//! since both read captures and an upload's page can be closed. No capture runs while Captures is
+//! up, so a delete never meets one. The delete runs on a blocking thread, then the captures are
+//! read again and the notice says what went; on Captures a notice stays until A or B, so it is
+//! read. If the captures cannot be read again, Home's notice says what went and why.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -329,11 +330,14 @@ async fn run(
                         view = None;
                     }
                     Effect::OpenCaptures { cursor } => {
-                        reread(&mut ui, cursor).await;
+                        if let Err(why) = reread(&mut ui, cursor).await {
+                            ui.home(Some(why));
+                        }
                     }
                     Effect::Delete { captures, exports, cursor } => {
-                        // An upload reads its captures, and can outlive its screen.
-                        let said = if upload.under_way() {
+                        // An upload reads its captures, and can outlive its screen. A canceled
+                        // prepare is idle, but its thread reads on until its report arrives.
+                        let said = if upload.under_way() || upload.prepare_lives() {
                             words::DELETE_UPLOADING.to_owned()
                         } else {
                             let deleted = tokio::task::spawn_blocking(move || {
@@ -345,9 +349,10 @@ async fn run(
                                 Err(error) => format!("deleting: {error}"),
                             }
                         };
-                        // Home says why the captures could not be read instead.
-                        if reread(&mut ui, cursor).await {
-                            ui.say(said, None);
+                        match reread(&mut ui, cursor).await {
+                            Ok(()) => ui.say(said, None),
+                            // Home says what went and why the captures could not be read.
+                            Err(why) => ui.home(Some(format!("{said}; {why}"))),
                         }
                     }
                     Effect::Upload(target) => {
@@ -479,18 +484,19 @@ async fn run(
     clean
 }
 
-/// Read the captures and show them, the cursor on `cursor`, or go Home saying why they could not
-/// be read: whether they are shown.
-async fn reread(ui: &mut UiState, cursor: usize) -> bool {
+/// Read the captures and show them, the cursor on `cursor`.
+///
+/// # Errors
+/// Why they could not be read, for the caller to say; the screen is left as it was.
+async fn reread(ui: &mut UiState, cursor: usize) -> Result<(), String> {
     match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR))).await {
         Ok(Ok(list)) => {
             ui.captures(list, cursor);
-            return true;
+            Ok(())
         }
-        Ok(Err(error)) => ui.home(Some(format!("reading {LOOT_DIR}: {error}"))),
-        Err(error) => ui.home(Some(format!("reading {LOOT_DIR}: {error}"))),
+        Ok(Err(error)) => Err(format!("reading {LOOT_DIR}: {error}")),
+        Err(error) => Err(format!("reading {LOOT_DIR}: {error}")),
     }
-    false
 }
 
 /// Put the upload of `target` up: the one under way, or a new one from the config file's keys.

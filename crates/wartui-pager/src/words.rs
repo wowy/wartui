@@ -668,9 +668,19 @@ pub fn deleted(deleted: &Deleted) -> String {
         format!("deleted {}", parts.join(", "))
     };
     if let Some((path, error)) = deleted.failures.first() {
-        let _ = write!(text, ": {}: {error}", file_name(path));
+        let _ = write!(text, ": {}: {}", file_name(path), without_os_error(&error.to_string()));
     }
     ascii(&text)
+}
+
+/// `text` less std's trailing ` (os error N)`, so a failure's reason fits the notice's line.
+fn without_os_error(text: &str) -> &str {
+    let Some((reason, code)) = text.strip_suffix(')').and_then(|t| t.rsplit_once(" (os error "))
+    else {
+        return text;
+    };
+    let numbered = !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit());
+    if numbered { reason } else { text }
 }
 
 #[cfg(test)]
@@ -756,6 +766,23 @@ mod tests {
         );
         let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
         assert!(text.starts_with("deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz: "));
+    }
+
+    #[test]
+    fn deleted_drops_os_error_code_when_failure_is_from_os() {
+        let path = std::path::PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
+        let error = std::io::Error::from_raw_os_error(13);
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
+        assert!(text.contains("Permission denied"), "{text}");
+        assert!(!text.contains("os error"), "{text}");
+    }
+
+    #[test]
+    fn deleted_keeps_reason_whole_when_failure_is_not_from_os() {
+        let path = std::path::PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
+        let error = std::io::Error::other("x (y)");
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
+        assert!(text.ends_with(": x (y)"), "{text}");
     }
 
     #[test]

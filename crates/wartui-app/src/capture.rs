@@ -102,15 +102,17 @@ pub fn exports(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(names.into_iter().map(|name| dir.join(name)).collect())
 }
 
-/// The exports beside the capture at `db`, single and split, sorted by name: none when `db` is
-/// not named for a second, or its directory cannot be read.
-pub fn exports_of(db: &Path) -> Vec<PathBuf> {
+/// The entries of `exports` that are exports of the capture at `db`, single and split, in the
+/// order given and named beside `db`: none when `db` is not named for a second.
+///
+/// It reads nothing, so a list of captures reads its directory's [`exports`] once and passes it
+/// to each.
+pub fn exports_of(db: &Path, exports: &[PathBuf]) -> Vec<PathBuf> {
     let Some(own) = db.file_name().and_then(|name| name.to_str()).and_then(stamp_text) else {
         return Vec::new();
     };
-    let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let Ok(all) = exports(dir) else { return Vec::new() };
-    all.into_iter()
+    exports
+        .iter()
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?;
             (export_of(name) == Some(own)).then(|| db.with_file_name(name))

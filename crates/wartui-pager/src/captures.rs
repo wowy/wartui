@@ -16,9 +16,10 @@
 //!
 //! **A delete takes a capture's `-wal` and `-shm` only once its `.db` is gone**, so a `.db` that
 //! could not be removed keeps the rows its WAL holds. An export is a capture's only when the
-//! operator picks it; the deletes of every export take each one in the loot
-//! (`wartui_app::capture::exports`), a capture of theirs present or not. An upload's `*.upload`
-//! directory is neither, and no delete touches it.
+//! operator picks it, and goes only once its `.db` has, so a capture that stays keeps its export.
+//! The deletes of every export take each one in the loot (`wartui_app::capture::exports`), a
+//! capture of theirs present or not, since the operator asked for all of them. An upload's
+//! `*.upload` directory is neither, and no delete touches it.
 
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use wartui_app::capture::{export_path, exports_of, list};
+use wartui_app::capture::{export_path, exports, exports_of, list};
 use wartui_app::export::{ExportError, OutName, wigle_csv};
 use wartui_app::settings::excluded_ssid_bytes;
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
@@ -72,12 +73,14 @@ pub fn rows(dir: &Path) -> io::Result<Vec<CaptureRow>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    // Read once for every row. Unreadable, the captures are still listed, without exports.
+    let all = exports(dir).unwrap_or_default();
     Ok(paths
         .into_iter()
         .map(|path| {
             let bytes = len(&path) + len(&wal(&path));
             let uploads = uploads(&path);
-            let exports = exports_of(&path);
+            let exports = exports_of(&path, &all);
             CaptureRow { path, bytes, uploads, exports }
         })
         .collect())
@@ -115,7 +118,8 @@ pub struct Deleted {
 }
 
 /// Remove `captures`, each a `.db` with its `-wal` and `-shm`, and `exports` from the loot `dir`.
-/// A file already gone is no failure, except a capture's `.db`.
+/// A file already gone is no failure, except a capture's `.db`. [`Exports::These`] go only when
+/// every `.db` went; [`Exports::All`] go regardless.
 pub fn delete(dir: &Path, captures: &[PathBuf], exports: &Exports) -> Deleted {
     let mut deleted = Deleted::default();
     for db in captures {
@@ -128,9 +132,11 @@ pub fn delete(dir: &Path, captures: &[PathBuf], exports: &Exports) -> Deleted {
             remove(beside, &mut deleted.failures);
         }
     }
+    let every_db_went = deleted.captures == captures.len();
     let exports = match exports {
         Exports::None => Vec::new(),
-        Exports::These(paths) => paths.clone(),
+        Exports::These(paths) if every_db_went => paths.clone(),
+        Exports::These(_) => Vec::new(),
         Exports::All => match wartui_app::capture::exports(dir) {
             Ok(paths) => paths,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),

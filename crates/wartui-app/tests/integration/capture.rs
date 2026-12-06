@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveDateTime};
 use wartui_app::capture::{dated_path, export_path, exports, exports_of, list, newest, started};
@@ -198,11 +198,12 @@ fn capture_exports_lists_every_export_when_directory_mixes_names() {
 fn capture_exports_of_lists_only_own_exports_when_others_are_beside() {
     let dir = tempfile::tempdir().unwrap();
     exported_loot(dir.path());
+    let all = exports(dir.path()).unwrap();
     let single = dir.path().join("wartui-2026-09-18-14-30-05.db");
-    assert_eq!(exports_of(&single), [dir.path().join("wartui-2026-09-18-14-30-05.csv.gz")]);
+    assert_eq!(exports_of(&single, &all), [dir.path().join("wartui-2026-09-18-14-30-05.csv.gz")]);
     let split = dir.path().join("wartui-2026-09-19-10-00-00.db");
     assert_eq!(
-        exports_of(&split),
+        exports_of(&split, &all),
         [
             dir.path().join("wartui-2026-09-19-10-00-00-1.csv.gz"),
             dir.path().join("wartui-2026-09-19-10-00-00-2.csv.gz"),
@@ -215,9 +216,26 @@ fn capture_exports_of_finds_none_when_capture_was_never_exported() {
     let dir = tempfile::tempdir().unwrap();
     exported_loot(dir.path());
     touch(dir.path(), &["wartui-2026-09-21-00-00-00.db"]);
-    assert!(exports_of(&dir.path().join("wartui-2026-09-21-00-00-00.db")).is_empty());
-    assert!(exports_of(&dir.path().join("tonight.db")).is_empty());
-    assert!(
-        exports_of(&dir.path().join("absent").join("wartui-2026-09-18-14-30-05.db")).is_empty()
+    let all = exports(dir.path()).unwrap();
+    assert!(exports_of(&dir.path().join("wartui-2026-09-21-00-00-00.db"), &all).is_empty());
+    assert!(exports_of(&dir.path().join("tonight.db"), &all).is_empty());
+    assert!(exports_of(&dir.path().join("wartui-2026-09-18-14-30-05.db"), &[]).is_empty());
+}
+
+#[test]
+fn capture_exports_of_names_exports_beside_capture_when_given_in_any_order() {
+    // It reads nothing: the names given are matched as they come.
+    let given = [
+        PathBuf::from("wartui-2026-09-19-10-00-00-2.csv.gz"),
+        PathBuf::from("wartui-2026-09-18-14-30-05.csv.gz"),
+        PathBuf::from("wartui-2026-09-19-10-00-00-1.csv.gz"),
+    ];
+    let db = Path::new("/absent/wartui-2026-09-19-10-00-00.db");
+    assert_eq!(
+        exports_of(db, &given),
+        [
+            Path::new("/absent/wartui-2026-09-19-10-00-00-2.csv.gz"),
+            Path::new("/absent/wartui-2026-09-19-10-00-00-1.csv.gz"),
+        ]
     );
 }

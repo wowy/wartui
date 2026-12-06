@@ -251,6 +251,21 @@ fn delete_reports_failure_when_db_is_missing() {
 }
 
 #[test]
+fn delete_keeps_capture_export_when_its_db_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A missing `.db` fails like one that could not be removed.
+    let db = tmp.path().join("wartui-2026-05-01-18-00-00.db");
+    let export = tmp.path().join("wartui-2026-05-01-18-00-00.csv.gz");
+    std::fs::write(&export, b"x").unwrap();
+    let deleted =
+        delete(tmp.path(), std::slice::from_ref(&db), &Exports::These(vec![export.clone()]));
+    assert_eq!((deleted.captures, deleted.exports), (0, 0));
+    assert_eq!(deleted.failures.len(), 1);
+    assert_eq!(deleted.failures[0].0, db);
+    assert!(export.exists());
+}
+
+#[test]
 fn delete_removes_nothing_when_loot_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let deleted = delete(&tmp.path().join("absent"), &[], &Exports::All);
