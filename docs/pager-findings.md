@@ -82,6 +82,8 @@ bytes, and wartui's lock is advisory.
 - **A hung `ports` blocked in `read`**, MIPS syscall 4003, on a blocking descriptor, for 174 s
   until `SIGTERM`. serialport calls `read` only after `ppoll` reports data, so `pineapd` read the
   bytes in between. `timeout` ended the two later hangs at 15 s.
+- **Ports are now read non-blocking (#469).** A reply another reader takes reads as "not
+  answering" rather than a hang.
 - **Stopping `pineapd` does not hold.** procd respawns it at once (`respawn 0 1 0`).
 - **Turning off its GPS does.** After `uci set pineapd.@pineapd[0].pineapgps=0`, left
   uncommitted, a restart starts it with no `--gpsdevice`. Nothing then holds the tty. The bench ran

@@ -6,6 +6,13 @@
 //! sets DTR or RTS.** Moving one modem line without the other is the reset sequence on a P4 board
 //! and on a node ([`wartui_bridge::ports`] has why), so nothing here opens a port any other way.
 //!
+//! **Every port reads and writes non-blocking, and reports "nothing there" as `TimedOut`.**
+//! `serialport` waits in `ppoll` up to the timeout, then calls a plain `read`. Another reader of
+//! the tty (a GPS daemon, a terminal left open on it) can take the bytes `ppoll` reported, and on
+//! a blocking descriptor that `read` then waits with no limit. So on unix `open_port` sets
+//! `O_NONBLOCK` again after `serialport` clears it, and `Tty` turns the resulting `WouldBlock`
+//! into the `TimedOut` every caller already reads as a quiet port ([`wartui_bridge::pipe`]).
+//!
 //! **A port is named by the most stable path the OS offers** ([`with_stable_paths`]): a udev
 //! `by-id` name where it means one device, else its `by-path` name, else the device node. Both
 //! the host link and the GPS search list through the same enumeration.
@@ -22,6 +29,8 @@ use wartui_bridge::ports::{self, PortCandidate};
 use wartui_proto::link::HOST_BAUD;
 
 use crate::gps::{self, ReceiverPorts};
+
+use self::tty::Port;
 
 /// Where udev keeps the names that survive a replug.
 const BY_ID: &str = "/dev/serial/by-id";
@@ -68,18 +77,130 @@ pub fn open_reader(path: &str, baud: u32, timeout: Duration) -> io::Result<Box<d
 }
 
 /// Open a serial port the one way this crate opens one.
-fn open_port(
-    path: &str,
-    baud: u32,
-    timeout: Duration,
-) -> serialport::Result<Box<dyn serialport::SerialPort>> {
-    serialport::new(path, baud)
+fn open_port(path: &str, baud: u32, timeout: Duration) -> serialport::Result<Port> {
+    let builder = serialport::new(path, baud)
         .timeout(timeout)
         // Named rather than left to the default, because it is the setting that
         // keeps the driver from moving RTS on its own; `wartui_bridge::ports` explains
         // why that matters on a board whose reset line is a pair of modem signals.
-        .flow_control(serialport::FlowControl::None)
-        .open()
+        .flow_control(serialport::FlowControl::None);
+    #[cfg(unix)]
+    let port = tty::port_from(builder.open_native()?)?;
+    #[cfg(not(unix))]
+    let port = tty::port_from(builder.open()?);
+    Ok(port)
+}
+
+/// The open port. Its inner `serialport` port is private here, so every handle this file hands
+/// out reads `WouldBlock` as `TimedOut`.
+mod tty {
+    use std::io::{self, Read, Write};
+
+    /// An open port, as every caller here gets one.
+    pub(super) type Port = Tty<Box<dyn serialport::SerialPort>>;
+
+    /// `tty` as a [`Port`]: `O_NONBLOCK` set on its open file description, which its clones
+    /// share.
+    #[cfg(unix)]
+    pub(super) fn port_from(tty: serialport::TTYPort) -> io::Result<Port> {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use std::os::fd::AsRawFd;
+
+        let fd = tty.as_raw_fd();
+        let flags = OFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFL)?);
+        fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+        Ok(Tty(Box::new(tty)))
+    }
+
+    /// `port` as a [`Port`].
+    #[cfg(not(unix))]
+    pub(super) fn port_from(port: Box<dyn serialport::SerialPort>) -> Port {
+        Tty(port)
+    }
+
+    impl Port {
+        /// A second handle on the port, which reads and writes as this one does.
+        pub(super) fn try_clone(&self) -> serialport::Result<Self> {
+            Ok(Tty(self.0.try_clone()?))
+        }
+
+        /// Empty the port's output queue.
+        pub(super) fn clear_output(&self) -> serialport::Result<()> {
+            self.0.clear(serialport::ClearBuffer::Output)
+        }
+    }
+
+    /// A port whose `WouldBlock` is a `TimedOut`: on a non-blocking tty, nothing to read or no
+    /// room to write is the quiet port the callers already wait out.
+    pub(super) struct Tty<P>(P);
+
+    impl<P: Read> Read for Tty<P> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            quiet(self.0.read(buf))
+        }
+    }
+
+    impl<P: Write> Write for Tty<P> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            quiet(self.0.write(buf))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    /// `result`, with `WouldBlock` reported as `TimedOut`.
+    fn quiet(result: io::Result<usize>) -> io::Result<usize> {
+        result.map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, e),
+            _ => e,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{self, Read, Write};
+
+        use super::Tty;
+
+        /// A port that answers every read and write with one result.
+        struct Answers(fn() -> io::Result<usize>);
+
+        impl Read for Answers {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                (self.0)()
+            }
+        }
+
+        impl Write for Answers {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                (self.0)()
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn desktop_ports_report_timed_out_when_the_tty_would_block() {
+            // Every caller waits out `TimedOut` as a quiet port.
+            let mut port = Tty(Answers(|| Err(io::ErrorKind::WouldBlock.into())));
+            assert_eq!(port.read(&mut [0; 4]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(port.write(&[0; 4]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        }
+
+        #[test]
+        fn desktop_ports_pass_results_through_when_the_tty_does_not_block() {
+            let mut port = Tty(Answers(|| Ok(3)));
+            assert_eq!(port.read(&mut [0; 4]).unwrap(), 3);
+            assert_eq!(port.write(&[0; 4]).unwrap(), 3);
+            let mut port = Tty(Answers(|| Err(io::ErrorKind::BrokenPipe.into())));
+            assert_eq!(port.read(&mut [0; 4]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            assert_eq!(port.write(&[0; 4]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        }
+    }
 }
 
 /// Every USB serial port attached, named by the most stable path the OS offers.
@@ -236,7 +357,7 @@ fn to_str(path: &Path) -> Option<String> {
 }
 
 /// An open `serialport` port.
-struct Pipe(Box<dyn serialport::SerialPort>);
+struct Pipe(Port);
 
 impl Read for Pipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -268,16 +389,18 @@ impl SerialPipe for Pipe {
 
 /// The handle that empties the port's output queue. The handles share one open file
 /// description, so this releases a write blocked on another.
-struct Clear(Box<dyn serialport::SerialPort>);
+struct Clear(Port);
 
 impl Abort for Clear {
     fn clear_output(&mut self) {
-        let _ = self.0.clear(serialport::ClearBuffer::Output);
+        let _ = self.0.clear_output();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Read, Write};
+
     use wartui_bridge::TransportError;
     use wartui_bridge::pipe::Ports;
     use wartui_bridge::ports::candidate;
@@ -308,5 +431,61 @@ mod tests {
             matches!(&refused, TransportError::Forbidden { port } if port == "/dev/ttyACM0"),
             "{refused:?}"
         );
+    }
+
+    /// Whether `tty`'s open file description, which every clone of it shares, is non-blocking.
+    #[cfg(unix)]
+    fn is_nonblocking(tty: &serialport::TTYPort) -> bool {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use std::os::fd::AsRawFd;
+
+        let flags = fcntl(tty.as_raw_fd(), FcntlArg::F_GETFL).expect("the tty's flags");
+        OFlag::from_bits_truncate(flags).contains(OFlag::O_NONBLOCK)
+    }
+
+    /// One read on `port`, failing the test rather than hanging it when the read blocks.
+    #[cfg(unix)]
+    fn read_once(mut port: impl Read + Send + 'static) -> io::Result<usize> {
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(port.read(&mut [0; 16]));
+        });
+        read.recv_timeout(std::time::Duration::from_secs(2)).expect("the read blocked")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_ports_leave_the_tty_nonblocking_when_opened() {
+        // `serialport` clears `O_NONBLOCK` on open. A blocking tty hangs the read it makes after
+        // `ppoll` reported bytes another reader then took, which no test can time, so the flag is
+        // checked directly.
+        let (_master, slave) = serialport::TTYPort::pair().expect("a pty pair");
+        let shared = slave.try_clone_native().expect("a second handle on the slave");
+        assert!(!is_nonblocking(&shared));
+        let port = super::tty::port_from(slave).expect("the slave as a port");
+        assert!(is_nonblocking(&shared));
+        // An empty tty times out in `serialport`'s `ppoll` before any `read`, blocking or not,
+        // so this shows only that the port answers as a quiet one.
+        assert_eq!(read_once(port).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_ports_keep_handles_nonblocking_when_split() {
+        // `split` hands out clones of the port, which share its open file description.
+        use wartui_bridge::pipe::SerialPipe;
+
+        let (mut master, slave) = serialport::TTYPort::pair().expect("a pty pair");
+        let shared = slave.try_clone_native().expect("a second handle on the slave");
+        let pipe: Box<dyn SerialPipe> =
+            Box::new(super::Pipe(super::tty::port_from(slave).expect("the slave as a port")));
+        let mut parts = pipe.split().expect("the port split");
+        assert!(is_nonblocking(&shared));
+        parts.writer.write_all(b"ok").expect("a write through the writer");
+        let mut sent = [0; 2];
+        master.read_exact(&mut sent).expect("the bytes at the master");
+        assert_eq!(&sent, b"ok");
+        // As above: this shows the reader answers as a quiet port, not that it cannot block.
+        assert_eq!(read_once(parts.reader).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }
