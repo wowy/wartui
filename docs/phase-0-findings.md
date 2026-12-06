@@ -95,7 +95,7 @@ the split correctly — version 3, index 0 of 2 on indices 0..19, index 1 of 2 o
 each assignment was again retried 31 times with no acknowledgment. (That last
 comparison stopped being possible in Phase 2, when the assignment became
 wartui's own frame; the planner is checked against properties now, in
-`crates/wartui-proto/tests/planner.rs`.)
+`crates/wartui-proto/tests/integration/planner.rs`.)
 
 Neither node adopted it. The decisive evidence is which channels each node
 reported networks on afterwards, since a node can only report an access point

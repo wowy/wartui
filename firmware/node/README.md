@@ -140,10 +140,10 @@ scans nothing else.
 
 `version` in `Cargo.toml` is bumped on every firmware change. Before 1.0, a minor bump may change
 the wire and a patch bump may not. `wartui_proto::bus::NODE_VERSION` mirrors it, and a test in
-`crates/wartui-proto/tests/version.rs` fails when the two differ. The host drives a node on its own
-major and minor at any patch, and so does the bridge's planner. The host shows a node on an older
-major or minor as `needs update`, and one on a newer as `host behind`, and the bridge assigns
-neither.
+`crates/wartui-proto/tests/integration/version.rs` fails when the two differ. The host drives a
+node on its own major and minor at any patch, and so does the bridge's planner. The host shows a
+node on an older major or minor as `needs update`, and one on a newer as `host behind`, and the
+bridge assigns neither.
 
 The heartbeat's prefix and the MAC after it, and the update records, are part of the bus's frozen
 core ([`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-proto/src/bus/mod.rs)
@@ -317,9 +317,9 @@ misread information element found by reflashing is found expensively.
 cargo test -p wartui-proto            # from the repository root
 ```
 
-`crates/wartui-proto/tests/beacon.rs` assembles frames to exercise the classification ladder.
-`tests/beacon_vectors.txt` holds ninety-one real ones, seeded by `tools/beacons/extract.py` from a
-monitor-mode capture.
+`crates/wartui-proto/tests/integration/beacon.rs` assembles frames to exercise the
+classification ladder. `tests/beacon_vectors.txt` holds ninety-one real ones, seeded by
+`tools/beacons/extract.py` from a monitor-mode capture.
 
 **That extractor scrubs, by default.** A capture of the air around you is a geolocation
 fingerprint:

@@ -19,7 +19,7 @@ four hundred copies of the same access point. Radiotap headers are stripped:
 delivers on the node.
 
 Output is `<name> <length> <hex>`, one frame per line, which
-`crates/wartui-proto/tests/beacon.rs` reads.
+`crates/wartui-proto/tests/integration/beacon.rs` reads.
 
 **Frames are scrubbed before they are printed.** A capture of the air around you
 is a geolocation fingerprint: BSSIDs are exactly what WiGLE, Google and Apple

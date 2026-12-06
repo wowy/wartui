@@ -274,8 +274,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --check
 
-cargo test -p wartui-core --test engine                     # one test binary
-cargo test -p wartui-core --test engine engine_ignores_     # tests by name prefix
+cargo test -p wartui-core --test integration engine::       # one file's tests
+cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by name prefix
 
 (cd firmware/node      && cargo clippy --release)
 (cd firmware/p4-radio  && cargo clippy --release)
@@ -284,8 +284,8 @@ cargo test -p wartui-core --test engine engine_ignores_     # tests by name pref
 
 `wartui-proto` is `no_std` so every firmware can use it. That's also why the node's beacon parser,
 dedup ring, and HCI packets live there: `cargo test` covers them, and a fix needs no reflash.
-`crates/wartui-proto/tests/wire.rs` pins the wire format byte-for-byte against hand-written
-vectors, since there is no second implementation to check against.
+`crates/wartui-proto/tests/integration/wire.rs` pins the wire format byte-for-byte against
+hand-written vectors, since there is no second implementation to check against.
 
 Use `--log-file` to see transport logs. The view owns the terminal, so without it nothing is
 logged.
