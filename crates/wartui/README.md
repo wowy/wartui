@@ -130,9 +130,11 @@ than adding to it, so every export, analysis and upload covers exactly one run.
 
 So `wartui export` alone exports the run that just ended, `wartui-2026-09-18-14-30-07.db` to
 `wartui-2026-09-18-14-30-07.csv.gz`. A derived name is never overwritten, since that file may be the
-export already uploaded; name it with `--out` to overwrite it on purpose. `--out tonight.csv` writes
-`tonight.csv.gz`. The export is a view over the store, so it can be re-run after a decoder fix, for
-last week's run, or during a capture.
+export already uploaded; name it with `--out` to overwrite it on purpose. The check runs before the
+capture is read, so a file at the single name or the first split name (`-1.csv.gz`) refuses the
+export, even one that would not split. `--out tonight.csv` writes `tonight.csv.gz`. No name an
+export writes is ever the capture itself, under `--out` or not. The export is a view over the
+store, so it can be re-run after a decoder fix, for last week's run, or during a capture.
 
 **A large export is split**, as an upload is: past 20 MB of CSV it goes in several files of at most
 20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, so each file fits both sites'
@@ -277,9 +279,11 @@ range or more, which resets the `buffer full` baseline.
 
 `upload` sends a capture to every site it has credentials for: the [WDGWars](https://wdgwars.pl)
 leaderboard and [WiGLE](https://wigle.net). `--to` names one site. It builds the same CSV `export`
-would, gzipped, into a file per site in the system's temp directory, and deletes each file once it
-is sent or the upload ends. Each site is sent the file under the capture's name, as
-`wartui-2026-09-18-14-30-07.csv.gz`. Two uploads of one capture at once are not supported.
+would, gzipped, into a file per site, each site's in a directory of its own in the system's temp
+directory, readable only by you. It deletes each file once it is sent or the upload ends, then the
+directory. Each site is sent the file under the capture's name, as
+`wartui-2026-09-18-14-30-07.csv.gz`. An upload that is killed leaves its directory,
+`wartui-2026-09-18-14-30-07.<number>.upload`, for you to remove.
 
 **A large upload is split.** Past 20 MB of CSV, each site's upload goes as several files of at most
 20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, under both sites' limits. Each
@@ -334,11 +338,13 @@ when scoring. A sighting with no position counts as sent once an upload has cove
 
 Every site with something to send is sent to, WDGWars first, whatever happened to the other.
 WDGWars' jobs are followed before the WiGLE send starts. Each error is printed and names its site.
-A split upload prints each part as it goes (`WDGWars upload 2 of 3: sending 18 MB`) and how many
-went (`WDGWars: 2 of 3 uploads sent`). `upload` exits non-zero when some part of a site's upload
-was not sent, or WDGWars reports an import failed, and the last line names each such site
-(`the upload to WiGLE failed`). A rerun is safe: a site that queued the upload reads as everything
-uploaded.
+A split upload prints each part as it goes (`WDGWars upload 2 of 3: sending 18 MB`). Once the site
+ends, it prints a line for each part attempted, naming its job or transaction
+(`WDGWars upload 1 of 3: job 41 done: imported 1,200, captured 17`), then how many went
+(`WDGWars: 2 of 3 uploads sent`). `upload` exits non-zero when some part of a site's upload was not
+sent, WDGWars reports any part's import failed, or how any part ended could not be recorded, and
+the last line names each such site (`the upload to WiGLE failed`). A rerun is safe: a site that
+queued the upload reads as everything uploaded.
 
 #### WDGWars
 
@@ -417,7 +423,9 @@ own, WDGWars first, and each stays until the next `u`:
 | `upload: WiGLE queued as 20261122-00017; see wigle.net/uploads`      | Queued; `; WiGLE warns: …` follows a warning |
 | `upload: WiGLE failed: …`, `upload: WDGWars failed: …`               | Refused, or not queued                       |
 
-A split upload's last line adds how many parts went, `; 2 of 3 uploads sent`. A second `u` while
+A split upload's last line says how its first part to fail ended, else its last, then how many
+parts went and every job or transaction, so none is lost:
+`upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43`. A second `u` while
 one is under way is refused. Quitting abandons an upload still being sent, and the site queues
 nothing; one a site already queued is recorded in the capture.
 

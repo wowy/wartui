@@ -12,7 +12,7 @@ use wartui_core::record::{Observation, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
-use super::{Credentials, Prepare, Prepared};
+use super::{Credentials, PartsDir, Prepare, Prepared};
 use crate::export::parts::Built;
 
 /// The capture's start, and the time the sightings are stamped from.
@@ -78,7 +78,7 @@ pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadReco
     for part in &parts {
         summary.absorb(part.summary());
     }
-    Prepared { credentials, parts, summary, previous }
+    Prepared { credentials, parts, summary, previous, dir: PartsDir::stand_in() }
 }
 
 /// A part of `csv_bytes` of CSV in a file of `file_bytes`, holding `summary`, with no file on

@@ -41,7 +41,9 @@ and `stop`. The link stays open for the next capture, read meanwhile so the brid
 backs up into it, with the bridge it announced. `exportWigleCsv` writes the capture out
 afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exclude, as
 `wartui export` does: `.gz` is added to the path, a split past 20 MB of CSV numbers the files
-(`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them.
+(`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them. A file at the single name or the first
+split name is refused with `Exists`, even when the export would not split, and a name that is the
+capture itself with `IsCapture`.
 `smoke/kotlin/Smoke.kt` and `smoke/swift/main.swift` do exactly that. Under `Link.simulated` the
 view's `link.host` shows the simulator as a bridge on USB, as the terminal does: it describes no
 real link.
@@ -73,11 +75,14 @@ hold and without the networks they exclude, and contacts nothing. A site ready t
 fold into, and the `parts` it goes in. A capture of test data, simulated or placed by a typed-in
 position, is refused for every site.
 
-- **The upload is files in the temporary directory.** Each site's gzipped CSV is built in the
-  directory SQLite's temporary files go in (below), and each file is deleted once sent. Dropping
-  a `PreparedUpload` unsent deletes its files. Past 20 MB of CSV a site's upload is split into
-  `parts` files, sent in turn: `UploadProgress.Part` comes before each, and `UploadOutcome` says
-  how many went (`sent` of `parts`). The first that fails ends that site's upload.
+- **The upload is files in the temporary directory.** Each site's gzipped CSV is built in a
+  directory of its own, made private, in the directory SQLite's temporary files go in (below), and
+  each file is deleted once sent, then the directory. Dropping a `PreparedUpload` unsent deletes
+  them. An app killed mid-upload leaves that `.upload` directory behind; no upload reads it. Past
+  20 MB of CSV a site's upload is split into `parts` files, sent in turn: `UploadProgress.Part`
+  comes before each. The first that fails ends that site's upload. `UploadOutcome.attempted` gives
+  how each part attempted ended, in order, so a screen can name every job and transaction, and
+  `sent` says how many of `parts` went.
 
 - **`send` is the operator's yes.** An upload publishes to the operator's profile and cannot be
   taken back, so call it only from the operator's confirmation of what `shown` showed. It sends
@@ -237,8 +242,8 @@ builds the package and runs that test on `main` and on a PR labeled `bindings`; 
 PR asks for it with `gh workflow run bindings.yml --ref <branch>`.
 
 **SQLite's temporary storage.** An export and an upload sort through temporary files, and an
-upload builds its files there too. An Android app names their directory once, before its first
-export or upload:
+upload builds its files in a directory of its own there too. An Android app names their directory
+once, before its first export or upload:
 
 ```kotlin
 Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)

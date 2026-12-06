@@ -184,6 +184,9 @@ pub enum ExportError {
     /// A file is already at one of the export's names.
     #[error("the export's file exists")]
     Exists,
+    /// One of the export's names, `path`, is the capture itself.
+    #[error("{path} is the capture itself")]
+    IsCapture { path: String },
     /// A file could not be created, written or given its name.
     #[error("creating the export's file: {detail}")]
     Create { detail: String },
@@ -212,6 +215,7 @@ impl From<AppError> for ExportError {
             AppError::Open(StoreError::NotACapture) => Self::NotACapture,
             AppError::Open(error) => Self::Open { detail: chain(&error) },
             AppError::Exists(_) => Self::Exists,
+            AppError::IsCapture(path) => Self::IsCapture { path: path.display().to_string() },
             AppError::Create(error) => Self::Create { detail: chain(&error) },
             AppError::Export(CoreError::Sqlite(error)) => Self::Read { detail: chain(&error) },
             AppError::Export(CoreError::Io(error)) => Self::Write { detail: chain(&error) },
@@ -225,7 +229,8 @@ impl From<AppError> for ExportError {
 /// `.gz` is added to an `out_path` that does not end in `.gz`. Past 20 MB of CSV the export splits,
 /// and each file puts `-{n}` before `.csv.gz`, else before `.gz`: `simulated.csv` gives
 /// `simulated.csv.gz`, or `simulated-1.csv.gz`, `simulated-2.csv.gz`. A file at the single name or
-/// the first split name is refused. [`Exported::files`] names what was written.
+/// the first split name is refused, even by an export that would not have used it, and so is a
+/// name that is the capture itself. [`Exported::files`] names what was written.
 ///
 /// # Errors
 /// The step that failed.

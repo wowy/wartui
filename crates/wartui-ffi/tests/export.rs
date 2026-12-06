@@ -130,3 +130,15 @@ async fn export_refuses_file_when_one_is_at_the_path() {
     assert!(matches!(refused, Err(ExportError::Exists)), "{refused:?}");
     assert_eq!(std::fs::read_to_string(&gz).expect("kept"), "the export already uploaded");
 }
+
+#[tokio::test]
+async fn export_refuses_name_when_it_is_the_capture() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("capture.csv.gz");
+    let session = common::start(&db, &Link::simulated(3)).await;
+    session.stop().await.expect("stopped");
+
+    let refused = export(&Settings::unsaved(), &db, &db).await;
+    let Err(ExportError::IsCapture { path }) = &refused else { panic!("{refused:?}") };
+    assert_eq!(path, &db.display().to_string());
+}

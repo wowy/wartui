@@ -12,8 +12,8 @@ use wartui_app::upload::testing::{
 use wartui_core::record::{BridgeSeen, Heartbeat, NodeSeen, Record};
 use wartui_core::store::UploadSite;
 use wartui_ffi::{
-    PreparedUpload, Settings, SinkError, SiteOutcome, SitePrepared, UploadEndpoints, UploadError,
-    UploadListener, UploadOptions, UploadProgress, UploadRefusal, UploadSendFailure,
+    PartOutcome, PreparedUpload, Settings, SinkError, SitePrepared, UploadEndpoints, UploadError,
+    UploadListener, UploadOptions, UploadOutcome, UploadProgress, UploadRefusal, UploadSendFailure,
     prepare_upload_at,
 };
 use wartui_proto::bus::{NodeBoard, NodeBus, Slot};
@@ -60,11 +60,24 @@ fn one_row(dir: &Path) -> PathBuf {
     capture(dir, vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0))])
 }
 
-/// The gzipped files in `dir`: the parts built there.
-fn gz_files(dir: &Path) -> Vec<String> {
+/// The names in `dir`.
+fn names(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .expect("the directory reads")
         .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The upload directories in `dir`, one a site.
+fn upload_dirs(dir: &Path) -> Vec<String> {
+    names(dir).into_iter().filter(|name| name.ends_with(".upload")).collect()
+}
+
+/// The gzipped files in each upload directory in `dir`: the parts built there.
+fn gz_files(dir: &Path) -> Vec<String> {
+    upload_dirs(dir)
+        .iter()
+        .flat_map(|upload| names(&dir.join(upload)))
         .filter(|name| name.ends_with(".gz"))
         .collect()
 }
@@ -228,7 +241,7 @@ async fn upload_send_queues_at_wigle_and_records_it_when_site_answers() {
     server.join().expect("the listener answered once");
 
     assert!(!sent.failed, "{sent:?}");
-    let SiteOutcome::Wigle { queued, unrecorded: None } = &sent.outcome else {
+    let [PartOutcome::Wigle { queued, unrecorded: None }] = sent.attempted.as_slice() else {
         panic!("not a recorded WiGLE transaction: {sent:?}")
     };
     assert_eq!(queued.trans_id, "20261122-00017");
@@ -267,14 +280,16 @@ async fn upload_send_follows_the_wdgwars_job_and_reports_progress_when_site_queu
             UploadProgress::State { job: 42, state: JobState::Processing },
         ]
     );
-    let SiteOutcome::Wdgwars { job: 42, waited, unrecorded: None, .. } = &sent.outcome else {
+    let [PartOutcome::Wdgwars { job: 42, waited, unrecorded: None, .. }] =
+        sent.attempted.as_slice()
+    else {
         panic!("not a followed WDGWars job: {sent:?}")
     };
     let imported = Count { name: "imported".to_owned(), value: CountValue::Number(1) };
     assert_eq!(waited, &Waited::Done(vec![imported]));
     assert_eq!((sent.parts, sent.sent), (1, 1));
     assert!(!sent.failed);
-    assert!(gz_files(dir.path()).is_empty(), "the sent part's file is left");
+    assert!(upload_dirs(dir.path()).is_empty(), "the sent part's directory is left");
 }
 
 #[tokio::test]
@@ -285,7 +300,7 @@ async fn upload_prepared_removes_its_files_when_dropped_unsent() {
     let upload = ready(prepared.await.expect("prepared"));
     assert_eq!(gz_files(dir.path()), ["wartui.wdgwars.csv.gz"]);
     drop(upload);
-    assert!(gz_files(dir.path()).is_empty(), "the unsent part's file is left");
+    assert!(upload_dirs(dir.path()).is_empty(), "the unsent part's directory is left");
 }
 
 #[tokio::test]
@@ -298,7 +313,8 @@ async fn upload_send_fails_and_asks_for_a_retry_when_site_refuses() {
     server.join().expect("the listener answered once");
 
     assert!(sent.failed, "{sent:?}");
-    let SiteOutcome::SendFailed { failure: UploadSendFailure::Site { error } } = &sent.outcome
+    let [PartOutcome::SendFailed { failure: UploadSendFailure::Site { error } }] =
+        sent.attempted.as_slice()
     else {
         panic!("not refused by the site: {sent:?}")
     };
@@ -318,4 +334,36 @@ async fn upload_send_refuses_a_second_send_when_the_first_went_out() {
     let again = upload.send(None).await;
     assert!(matches!(again, Err(UploadError::AlreadySent)), "{again:?}");
     server.join().expect("one request alone");
+}
+
+#[test]
+fn upload_outcome_keeps_every_part_when_split() {
+    use wartui_app::upload::wdgwars::Waited;
+    use wartui_app::upload::{Outcome, PartOutcome as AppPart};
+    use wartui_core::store::StoreError;
+
+    let job = |job: u64, unrecorded: Option<StoreError>| AppPart::Wdgwars {
+        job,
+        url: String::new(),
+        waited: Waited::Done(Vec::new()),
+        unrecorded,
+    };
+    // The first part's end went unrecorded; the two after it went cleanly.
+    let outcome = Outcome {
+        parts: 3,
+        attempted: vec![job(41, Some(StoreError::NotACapture)), job(42, None), job(43, None)],
+    };
+    let outcome = UploadOutcome::from(outcome);
+    let jobs: Vec<u64> = outcome
+        .attempted
+        .iter()
+        .map(|part| match part {
+            PartOutcome::Wdgwars { job, .. } => *job,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(jobs, [41, 42, 43]);
+    assert!(matches!(outcome.attempted[0], PartOutcome::Wdgwars { unrecorded: Some(_), .. }));
+    assert_eq!((outcome.parts, outcome.sent), (3, 3));
+    assert!(outcome.failed, "{outcome:?}");
 }

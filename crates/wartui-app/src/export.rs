@@ -23,9 +23,18 @@
 //! **A name the front end chose is never written over** ([`OutName::Chosen`]): the operator did not
 //! pick it, and the file it would replace may be the one already uploaded. A file at the single
 //! name or the first split name is refused before the capture is read, so a long drive is not
-//! exported for nothing, and a name taken by the time the parts are published is refused too. A
-//! name the operator gave ([`OutName::Named`]) is replaced. A replaced export that split
-//! differently leaves the earlier export's other files in place.
+//! exported for nothing, and a name taken by the time the parts are published is refused too. The
+//! first check runs before anyone knows whether the export splits, so a file at either name
+//! refuses an export that would not have used it. A name the operator gave ([`OutName::Named`]) is
+//! replaced. A replaced export that split differently leaves the earlier export's other files in
+//! place.
+//!
+//! **No name is ever the capture's** ([`ExportError::IsCapture`]), under either rule. A name the
+//! operator gave is renamed over, so `--db drive.csv.gz --out drive.csv.gz` would replace the
+//! store with its own export, and `--db drive-2.csv.gz --out drive.csv.gz` with a split's second
+//! part. The capture is the one thing here that cannot be taken again. The single name is checked
+//! before the capture is read, and every name before any part takes one. Paths are compared
+//! canonicalized, so a link to the capture counts as the capture.
 //!
 //! [`NodeNames`] are data: each slot's label, and the board it held last.
 
@@ -75,6 +84,9 @@ pub enum ExportError {
     /// A file is already at a name the front end chose: this one.
     #[error("{} exists", .0.display())]
     Exists(PathBuf),
+    /// One of the export's names is the capture itself: this one.
+    #[error("{} is the capture itself", .0.display())]
+    IsCapture(PathBuf),
     /// A file could not be created, written, finished or given its name.
     #[error("creating the export's file")]
     Create(#[source] io::Error),
@@ -118,6 +130,9 @@ fn wigle_csv_capped(
     cap: u64,
 ) -> Result<Exported, ExportError> {
     let single = out_file(out, None).map_err(ExportError::Create)?;
+    if is_the_capture(&single, db) {
+        return Err(ExportError::IsCapture(single));
+    }
     if name == OutName::Chosen {
         let first = out_file(out, Some(1)).map_err(ExportError::Create)?;
         if let Some(taken) = [single.clone(), first].into_iter().find(|path| exists(path)) {
@@ -129,7 +144,7 @@ fn wigle_csv_capped(
     let (scratch, temp) = temporary(&single);
     let parts = build_parts(&conn, filter, cap, &scratch, temp, app_version)?;
     let files = out_paths(out, parts.len()).map_err(ExportError::Create)?;
-    publish_all(&parts, &files, name)?;
+    publish_all(&parts, &files, name, db)?;
     let mut summary = ExportSummary::default();
     for part in &parts {
         summary.absorb(part.summary());
@@ -196,8 +211,17 @@ fn temporary(single: &Path) -> (PathBuf, impl Fn(Option<usize>) -> PathBuf) {
 }
 
 /// Give each of `parts` its name in `files`, in order, as `name` says: a link that refuses a name
-/// taken, or a rename over it. A failure removes the names already given.
-fn publish_all(parts: &[Built], files: &[PathBuf], name: OutName) -> Result<(), ExportError> {
+/// taken, or a rename over it. Refused before any part takes a name when one of `files` is the
+/// capture at `db`. A failure removes the names already given.
+fn publish_all(
+    parts: &[Built],
+    files: &[PathBuf],
+    name: OutName,
+    db: &Path,
+) -> Result<(), ExportError> {
+    if let Some(capture) = files.iter().find(|file| is_the_capture(file, db)) {
+        return Err(ExportError::IsCapture(capture.clone()));
+    }
     for (at, (part, file)) in parts.iter().zip(files).enumerate() {
         let published = match name {
             OutName::Chosen => publish(part.path(), file),
@@ -227,6 +251,15 @@ fn publish(part: &Path, out: &Path) -> Result<(), ExportError> {
         }
         Err(_) if exists(out) => Err(ExportError::Exists(out.to_owned())),
         Err(_) => std::fs::rename(part, out).map_err(ExportError::Create),
+    }
+}
+
+/// Whether `path` names the capture at `db`. A path that does not exist cannot be it, which is
+/// the ordinary case and is what a failed canonicalize means.
+fn is_the_capture(path: &Path, db: &Path) -> bool {
+    match (path.canonicalize(), db.canonicalize()) {
+        (Ok(path), Ok(db)) => path == db,
+        _ => false,
     }
 }
 
@@ -562,6 +595,49 @@ mod tests {
         // `tonight-1.csv.gz` was published, then taken back; no part is left.
         assert!(added(dir.path(), &before).is_empty(), "{:?}", entries(dir.path()));
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "part of another export");
+    }
+
+    #[test]
+    fn export_refuses_when_single_name_is_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 3);
+        let capture = dir.path().join("drive.csv.gz");
+        std::fs::rename(&db, &capture).unwrap();
+        let before = entries(dir.path());
+        // `.` in the path, so only a canonical comparison sees the capture.
+        let out = dir.path().join(".").join("drive.csv.gz");
+
+        let error = wigle_csv(&capture, &out, OutName::Named, &every_row(), "0.1.0").unwrap_err();
+
+        assert!(matches!(&error, ExportError::IsCapture(path) if *path == out), "{error:?}");
+        assert_eq!(entries(dir.path()), before);
+        assert!(csv_of(&capture, &every_row()).contains("02:00:00:00:00:03"));
+    }
+
+    #[test]
+    fn export_refuses_when_a_split_name_is_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        // The capture is at the name a split's second part takes.
+        let capture = dir.path().join("drive-2.csv.gz");
+        std::fs::rename(&db, &capture).unwrap();
+        let before = entries(dir.path());
+        let out = dir.path().join("drive.csv.gz");
+
+        let error =
+            wigle_csv_capped(&capture, &out, OutName::Named, &every_row(), "0.1.0", SMALL_CAP)
+                .unwrap_err();
+
+        assert!(matches!(&error, ExportError::IsCapture(path) if *path == capture), "{error:?}");
+        // No part took a name or was left, and the capture still reads. Reading it left SQLite's
+        // own files beside it.
+        let left: Vec<String> =
+            entries(dir.path()).into_iter().filter(|name| !before.contains(name)).collect();
+        assert!(
+            left.iter().all(|name| name.ends_with("-wal") || name.ends_with("-shm")),
+            "{left:?}"
+        );
+        assert!(csv_of(&capture, &every_row()).contains("02:00:00:00:00:14"));
     }
 
     #[test]

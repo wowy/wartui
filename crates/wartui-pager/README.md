@@ -118,10 +118,13 @@ that ends with its page closed says so on a notice: `upload finished`, `upload: 
 `upload stopped: 2 captures not sent`. On Captures, a notice stays until A or B. Stopping a capture
 drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
 
-An upload builds its files in `/root/loot/wartui`, beside the captures, as
-`wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the upload is
-dropped. Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's
-`last:` line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`.
+An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
+captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
+upload is dropped, then the directory. A Pager that stops mid-upload leaves that directory, named
+`wartui-2026-12-05-14-30-07.<number>.upload`, for you to remove. Past 20 MB of CSV a site's upload
+is split into several files, sent in turn: the confirm's `last:` line ends `, in 3 uploads`, and
+the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent, each part gets a line naming its job
+or transaction (`1/3 WDGWars job 41: imported 1,200`), then `WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
@@ -130,7 +133,8 @@ Export writes the capture's WiGLE CSV beside it, gzipped, as
 `wartui-2026-12-05-14-30-07.csv.gz`, leaving out the excluded SSIDs. Past 20 MB of CSV it is split
 into `-1`, `-2` files, as an upload is. The page shows the sightings and the rows they fold into,
 then each file's path to copy off with `scp`. It refuses to write over an export that is there:
-`already exported`.
+`already exported`. It refuses, too, when the first split name is there, even for an export that
+would not split.
 
 ## Hak5's `pineapd`
 

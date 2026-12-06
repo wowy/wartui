@@ -13,14 +13,24 @@
 //! ([`Options::parts_dir`]): a RAM-backed `/tmp` on the Pager would hold the body in memory after
 //! all. Building costs a fixed amount of memory whatever the capture holds, and the send streams
 //! each file ([`crate::export::parts`]). A [`Prepared`] owns its files and removes them when it is
-//! dropped, so they are gone after the send, a cancel, or a panic. Two uploads of one capture at
-//! once would share file names, and are not supported.
+//! dropped, so they are gone after the send, a cancel, or a panic.
+//!
+//! **Each site's files go in a directory of their own**, made fresh in the parts directory with
+//! mode `0700` and named `{stem}.{pid}-{n}.upload`, where `n` counts the process's uploads. The
+//! parts directory may be the system's `/tmp`, which every user writes: a name made only for this
+//! upload, refused if it exists, keeps another user from planting a link where a part is written,
+//! and the mode keeps them from reading the capture's rows. Two uploads of one capture at once
+//! build apart. The directory goes when its [`Prepared`] drops, after the files in it, or as
+//! [`prepare`] returns when the site has nothing to send. A killed upload leaves its directory in
+//! view for the operator to remove; no upload reads it.
 //!
 //! **An upload past [`PART_CSV`] is split into parts at sighting ids**, each sent as its own file,
 //! `{stem}-{n}.csv.gz`, so the site's list tells them apart. Parts go in order, each only once the
 //! one before it stands: the cutoff is the highest one recorded, so a part that failed behind one
 //! that went would be skipped for good. A site's first part that does not stand ends that site's
-//! upload, its later parts dropped unsent, and a retry rebuilds them from the cutoff.
+//! upload, its later parts dropped unsent, and a retry rebuilds them from the cutoff. [`Outcome`]
+//! keeps how every part attempted ended, so each part's job or transaction reaches the operator,
+//! and an earlier part that calls for a retry is not hidden by a later one that went.
 //!
 //! **Each site gets its own body.** An upload goes to every site with credentials, or to the one
 //! [`Options::to`] names. A site with half its credentials (a WiGLE name and no token) is refused
@@ -46,10 +56,10 @@
 //! **Every ready site is sent to, whatever happened to the other.** A front end finishes each
 //! before starting the next, or runs them side by side; WDGWars' jobs are followed to their end
 //! either way. [`Outcome::failed`] says whether a retry is called for: a part was not sent, or
-//! WDGWars reports its import failed. A WiGLE upload whose `queued` result cannot be written is
-//! none: its row is written, and is a cutoff. The retry is safe: a site that queued reads "nothing
-//! new". The exception is [`SendError::Unrecorded`]: the site holds the rows and the capture holds
-//! no cutoff, so a retry sends them again.
+//! WDGWars reports a part's import failed. A WiGLE upload whose `queued` result cannot be written
+//! is none: its row is written, and is a cutoff. The retry is safe: a site that queued reads
+//! "nothing new". The exception is [`SendError::Unrecorded`]: the site holds the rows and the
+//! capture holds no cutoff, so a retry sends them again.
 //!
 //! **A capture of test data is refused for every site**, whatever the options say: invented
 //! networks or a fixed position would be published as real, WDGWars and WiGLE ban both, and an
@@ -66,7 +76,10 @@ pub mod wdgwars;
 pub mod wigle;
 
 use std::collections::HashSet;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary};
@@ -171,13 +184,50 @@ impl Credentials {
 }
 
 /// What is ready to send to one site: its parts, in the order they go. It cannot be changed once
-/// built, which is what lets a [`Consent`] name it. Dropping it removes its files. Holds the
-/// credentials, so `Debug` is written by hand and prints none of them.
+/// built, which is what lets a [`Consent`] name it. Dropping it removes its files and their
+/// directory. Holds the credentials, so `Debug` is written by hand and prints none of them.
 pub struct Prepared {
     credentials: Credentials,
     parts: Vec<Built>,
     summary: ExportSummary,
     previous: Option<UploadRecord>,
+    /// After `parts`, so it drops once they have emptied it.
+    dir: PartsDir,
+}
+
+/// One site's directory in the parts directory, private to this user. Dropping it removes it,
+/// once its parts' own drops have emptied it: a file left in it, which no part of this upload
+/// owns, keeps it.
+struct PartsDir(PathBuf);
+
+impl PartsDir {
+    /// A new directory in `parent` for an upload of the capture named `stem`.
+    fn create(parent: &Path, stem: &str) -> std::io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{stem}.{}-{n}.upload", std::process::id()));
+        // `create`, not `create_all`: a path that exists is refused, not reused.
+        DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl PartsDir {
+    /// No directory, for a [`Prepared`] whose parts have no files.
+    fn stand_in() -> Self {
+        Self(PathBuf::new())
+    }
+}
+
+impl Drop for PartsDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 impl Prepared {
@@ -322,13 +372,15 @@ fn credentials(keys: &ApiKeys, site: UploadSite) -> Result<Credentials, Missing>
 }
 
 /// Check the credentials, then build each site's parts from what came after its last upload, or
-/// from everything with [`Options::resend`], in [`Options::parts_dir`]. One outcome per site, in
-/// [`SITES`] order. Contacts nothing, so every refusal here costs no request. When every site
-/// named lacks credentials, each is refused without opening the capture.
+/// from everything with [`Options::resend`], each site's in a new directory of its own in
+/// [`Options::parts_dir`]. One outcome per site, in [`SITES`] order. Contacts nothing, so every
+/// refusal here costs no request. When every site named lacks credentials, each is refused
+/// without opening the capture.
 ///
 /// # Errors
 /// [`Refusal`] refuses the whole upload: no site has credentials, the capture holds test data or
-/// cannot be read, or a file cannot be written. Nothing is left in the parts directory.
+/// cannot be read, or a file or directory cannot be written. Nothing is left in the parts
+/// directory.
 pub fn prepare(
     keys: &ApiKeys,
     db: &Path,
@@ -373,7 +425,8 @@ fn prepare_capped(
         .collect()
 }
 
-/// [`prepare`] for the site `credentials` signs in to, its files named for `stem`.
+/// [`prepare`] for the site `credentials` signs in to, its files named for `stem` in a directory
+/// of their own.
 fn prepare_site(
     conn: &Connection,
     stem: &str,
@@ -392,25 +445,26 @@ fn prepare_site(
         Some(site) => last_upload(conn, site).map_err(|error| Refusal::Unread(error.into()))?,
         None => None,
     };
-    let name = |n: Option<usize>| options.parts_dir.join(part_file(stem, n, site));
-    let scratch = options.parts_dir.join(format!("{}.part", part_file(stem, None, site)));
+    let dir = PartsDir::create(&options.parts_dir, stem).map_err(Refusal::Write)?;
+    let name = |n: Option<usize>| dir.path().join(part_file(stem, n, site));
+    let scratch = dir.path().join(format!("{}.part", part_file(stem, None, site)));
+    // Declared after `dir`, so on every return here the parts drop first and empty it.
     let parts = build_parts(conn, &filter, cap, &scratch, name, &options.app_version)?;
     let mut summary = ExportSummary::default();
     for part in &parts {
         summary.absorb(part.summary());
     }
     if summary.rows == 0 {
-        // Dropping the one part removes its file.
         return Ok(match previous {
             Some(previous) => Prepare::NothingNew { previous, summary },
             None => Prepare::NoRows(summary),
         });
     }
-    Ok(Prepare::Ready(Prepared { credentials, parts, summary, previous }))
+    Ok(Prepare::Ready(Prepared { credentials, parts, summary, previous, dir }))
 }
 
-/// A part's file in the parts directory: `{stem}.{site}.csv.gz`, or part `n` of a split,
-/// `{stem}-{n}.{site}.csv.gz`. The site keeps one site's files from the other's.
+/// A part's file in its site's directory: `{stem}.{site}.csv.gz`, or part `n` of a split,
+/// `{stem}-{n}.{site}.csv.gz`.
 fn part_file(stem: &str, n: Option<usize>, site: UploadSite) -> String {
     let site = site.name();
     match n {
@@ -646,18 +700,24 @@ impl PartOutcome {
 pub struct Outcome {
     /// The parts it had.
     pub parts: usize,
-    /// The parts that stand at the site, sent in order before the last one attempted.
-    pub sent: usize,
-    /// How the last part attempted ended: the last part, or the first that did not stand.
-    pub last: PartOutcome,
+    /// How each part attempted ended, in order: every part, or those through the first that did
+    /// not stand. Never empty: an upload refused before its first part went holds the refusal as
+    /// that part's.
+    pub attempted: Vec<PartOutcome>,
 }
 
 impl Outcome {
-    /// Whether a retry is called for: some part was not sent, or the last one attempted calls for
-    /// one ([`PartOutcome::failed`]).
+    /// The parts that stand at the site, in order.
+    #[must_use]
+    pub fn sent(&self) -> usize {
+        self.attempted.iter().take_while(|part| part.stands()).count()
+    }
+
+    /// Whether a retry is called for: some part was not attempted, or any part attempted calls
+    /// for one ([`PartOutcome::failed`]).
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.sent < self.parts || self.last.failed()
+        self.attempted.len() < self.parts || self.attempted.iter().any(PartOutcome::failed)
     }
 }
 
@@ -666,7 +726,7 @@ impl Outcome {
 /// [`wdgwars::wait`] on the real clock and record how it ended. Each part goes only once the one
 /// before it stands. Reports every step through `say`. Blocks until the last part has ended or its
 /// wait has given up. Each part's file is removed once it is sent, and the parts left unsent are
-/// removed with it.
+/// removed with it, then their directory.
 pub fn upload(
     prepared: Prepared,
     consent: Consent,
@@ -690,7 +750,7 @@ fn upload_on(
     now: impl Fn() -> Duration,
 ) -> Outcome {
     let of = prepared.parts.len();
-    let unsent = |error| Outcome { parts: of, sent: 0, last: PartOutcome::SendFailed(error) };
+    let unsent = |error| Outcome { parts: of, attempted: vec![PartOutcome::SendFailed(error)] };
     if !consent.covers(&prepared) {
         return unsent(SendError::NoConsent);
     }
@@ -698,9 +758,8 @@ fn upload_on(
         Ok(conn) => conn,
         Err(error) => return unsent(SendError::Capture(error)),
     };
-    let Prepared { credentials, parts, .. } = prepared;
-    let mut sent = 0;
-    let mut last = None;
+    let Prepared { credentials, parts, dir, .. } = prepared;
+    let mut attempted = Vec::with_capacity(of);
     for (n, part) in (1..).zip(parts) {
         say(Progress::Part { n, of, bytes: part.file_bytes() });
         let outcome = match send(&credentials, &part, &conn, endpoints) {
@@ -721,14 +780,14 @@ fn upload_on(
         // Its file goes now; a part not sent goes when the loop ends.
         drop(part);
         let stands = outcome.stands();
-        last = Some(outcome);
+        attempted.push(outcome);
         if !stands {
             break;
         }
-        sent += 1;
     }
-    let last = last.expect("a ready upload has a part");
-    Outcome { parts: of, sent, last }
+    // Every part's file is gone, so their directory can go.
+    drop(dir);
+    Outcome { parts: of, attempted }
 }
 
 /// Now, in unix milliseconds.
@@ -868,6 +927,11 @@ mod tests {
         capture(dir, records)
     }
 
+    /// The directory `prepared`'s parts are built in.
+    fn built_in(prepared: &Prepared) -> PathBuf {
+        prepared.parts()[0].path().parent().unwrap().to_owned()
+    }
+
     /// The names in `dir`, sorted.
     fn entries(dir: &Path) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(dir)
@@ -962,14 +1026,64 @@ mod tests {
     }
 
     #[test]
-    fn upload_prepare_writes_part_in_parts_dir_when_ready() {
+    fn upload_prepare_builds_parts_in_private_directory_when_ready() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::tempdir().unwrap();
         let parts = tempfile::tempdir().unwrap();
         let db = many(dir.path(), 2);
-        let outcomes = outcomes_of(&both(), &db, &options_in(parts.path()));
-        assert_eq!(entries(parts.path()), ["wartui.wdgwars.csv.gz", "wartui.wigle.csv.gz"]);
-        let wigle = outcome(outcomes, UploadSite::Wigle).ready();
-        assert_eq!(wigle.parts()[0].path(), parts.path().join("wartui.wigle.csv.gz"));
+        let mut outcomes = outcomes_of(&both(), &db, &options_in(parts.path()));
+        let wigle = outcomes.pop().unwrap().1.ready();
+        let wdgwars = outcomes.pop().unwrap().1.ready();
+        // A directory each, named for the capture and this process, beside nothing else.
+        let (wdgwars_dir, wigle_dir) = (built_in(&wdgwars), built_in(&wigle));
+        assert_ne!(wdgwars_dir, wigle_dir);
+        let mut names = Vec::new();
+        for (built, file) in
+            [(&wdgwars_dir, "wartui.wdgwars.csv.gz"), (&wigle_dir, "wartui.wigle.csv.gz")]
+        {
+            assert_eq!(built.parent(), Some(parts.path()));
+            let name = built.file_name().unwrap().to_string_lossy().into_owned();
+            let prefix = format!("wartui.{}-", std::process::id());
+            assert!(name.starts_with(&prefix) && name.ends_with(".upload"), "{name}");
+            let mode = std::fs::metadata(built).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{name}: {mode:o}");
+            assert_eq!(entries(built), [file]);
+            names.push(name);
+        }
+        names.sort();
+        assert_eq!(entries(parts.path()), names);
+    }
+
+    #[test]
+    fn upload_prepared_removes_its_directory_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let prepared = ready_capped(&keyed(), &many(dir.path(), 20), parts.path(), SMALL_CAP);
+        assert!(prepared.parts().len() > 1);
+        assert_eq!(entries(parts.path()).len(), 1);
+        drop(prepared);
+        assert!(entries(parts.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_prepare_leaves_no_directory_when_nothing_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = uploaded_through_second(dir.path());
+        let conn = open_readwrite(&db).unwrap();
+        let id = record_upload(&conn, UploadSite::Wdgwars, 3, EPOCH_MS + 150_000, "8", 1).unwrap();
+        set_upload_result(&conn, id, "done").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let unpositioned =
+            capture(other.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, None)]);
+        let options = options_in(parts.path());
+        // Nothing new for WDGWars, and no rows at all in the other capture.
+        let nothing = outcome(outcomes_of(&keyed(), &db, &options), UploadSite::Wdgwars);
+        assert!(matches!(nothing, Prepare::NothingNew { .. }), "{nothing:?}");
+        let none = outcome(outcomes_of(&keyed(), &unpositioned, &options), UploadSite::Wdgwars);
+        assert!(matches!(none, Prepare::NoRows(_)), "{none:?}");
+        assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
     }
 
     #[test]
@@ -979,7 +1093,7 @@ mod tests {
         let db = many(dir.path(), 20);
         let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
         // Only the parts, each under its name: no `.part` left by the attempts that split them.
-        let names = entries(parts.path());
+        let names = entries(&built_in(&prepared));
         assert_eq!(names.len(), prepared.parts().len());
         assert!(names.iter().all(|name| name.ends_with(".wdgwars.csv.gz")), "{names:?}");
         // With nothing to send, nothing at all.
@@ -1055,9 +1169,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let parts = tempfile::tempdir().unwrap();
         let prepared = ready_capped(&keyed(), &many(dir.path(), 20), parts.path(), SMALL_CAP);
-        assert!(entries(parts.path()).len() > 1);
+        let built = built_in(&prepared);
+        assert!(entries(&built).len() > 1);
         drop(prepared);
         assert!(entries(parts.path()).is_empty());
+        assert!(!built.exists());
     }
 
     #[test]
@@ -1097,7 +1213,7 @@ mod tests {
         assert_eq!(sent_files(&requests), names);
         assert!(matches!(said[0], Progress::Part { n: 1, .. }), "{said:?}");
         assert!(said.contains(&Progress::Queued { job: of as u64 }));
-        assert_eq!((outcome.parts, outcome.sent), (of, of));
+        assert_eq!((outcome.parts, outcome.sent(), outcome.attempted.len()), (of, of, of));
         assert!(!outcome.failed(), "{outcome:?}");
         // Each part is recorded, so nothing is new, and every file is gone.
         assert!(matches!(prepare_one(&keyed(), &db, false), Prepare::NothingNew { .. }));
@@ -1122,9 +1238,12 @@ mod tests {
         let (outcome, _) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
         server.join().unwrap();
 
-        assert_eq!(outcome.sent, 1);
+        assert_eq!(outcome.sent(), 1);
         assert!(outcome.failed());
-        let PartOutcome::Wdgwars { job: 2, waited: wdgwars::Waited::Failed(_), .. } = &outcome.last
+        let [
+            PartOutcome::Wdgwars { job: 1, waited: wdgwars::Waited::Done(_), .. },
+            PartOutcome::Wdgwars { job: 2, waited: wdgwars::Waited::Failed(_), .. },
+        ] = outcome.attempted.as_slice()
         else {
             panic!("{outcome:?}")
         };
@@ -1136,12 +1255,60 @@ mod tests {
     }
 
     #[test]
+    fn upload_fails_when_earlier_part_end_is_unrecorded_and_later_parts_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
+        let of = prepared.parts().len();
+        assert!(of > 2, "{of}");
+        // Writing how job 1 ended fails, as a full disk would; every later write goes.
+        open_readwrite(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_first_result BEFORE UPDATE ON upload WHEN OLD.job = '1' \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+        let queued: Vec<String> =
+            (1..=of).map(|job| format!(r#"{{"ok":true,"job_id":{job}}}"#)).collect();
+        let done: Vec<String> = (1..=of)
+            .map(|job| format!(r#"{{"ok":true,"job_id":{job},"status":"done","result":{{}}}}"#))
+            .collect();
+        let mut answers = Vec::new();
+        for (queued, done) in queued.iter().zip(&done) {
+            answers.push(("202 Accepted", queued.as_str()));
+            answers.push(("200 OK", done.as_str()));
+        }
+        let (base, server) = serve_sequence(&answers);
+        let (outcome, _) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
+        server.join().unwrap();
+
+        // Every part went, and each one's job is kept, the first's unrecorded end with it.
+        assert_eq!((outcome.parts, outcome.sent()), (of, of));
+        let jobs: Vec<u64> = outcome
+            .attempted
+            .iter()
+            .map(|part| match part {
+                PartOutcome::Wdgwars { job, .. } => *job,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(jobs, (1..=of as u64).collect::<Vec<_>>());
+        assert!(
+            matches!(outcome.attempted[0], PartOutcome::Wdgwars { unrecorded: Some(_), .. }),
+            "{outcome:?}"
+        );
+        assert!(outcome.failed(), "{outcome:?}");
+    }
+
+    #[test]
     fn upload_send_names_part_csv_gz_when_file_on_disk_is_site_suffixed() {
         let dir = tempfile::tempdir().unwrap();
         let db = many(dir.path(), 1);
         let options = Options { to: Some(UploadSite::Wigle), ..options_in(dir.path()) };
         let prepared = outcome(outcomes_of(&both(), &db, &options), UploadSite::Wigle).ready();
-        assert_eq!(prepared.parts()[0].path(), dir.path().join("wartui.wigle.csv.gz"));
+        assert_eq!(prepared.parts()[0].path().file_name().unwrap(), "wartui.wigle.csv.gz");
 
         let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
         let (outcome, _) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
@@ -1167,7 +1334,7 @@ mod tests {
         let consent = Consent::to(&one);
         let (outcome, said) = send_with(several, consent, &db, &endpoints(&base, &base));
         assert!(
-            matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)),
+            matches!(outcome.attempted.as_slice(), [PartOutcome::SendFailed(SendError::NoConsent)]),
             "{outcome:?}"
         );
         assert!(said.is_empty(), "{said:?}");
@@ -1395,7 +1562,9 @@ mod tests {
         ]);
         let (outcome, _) = send_now(prepared, &db, &endpoints(&base, NOWHERE));
         server.join().unwrap();
-        let PartOutcome::Wdgwars { job: 42, .. } = outcome.last else { panic!("{outcome:?}") };
+        let [PartOutcome::Wdgwars { job: 42, .. }] = outcome.attempted.as_slice() else {
+            panic!("{outcome:?}")
+        };
 
         // Everything went, so a repeat has nothing to send, and the record names the job.
         assert!(matches!(prepare_one(&keyed(), &db, false), Prepare::NothingNew { .. }));
@@ -1414,7 +1583,7 @@ mod tests {
         let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
         let (sent, said) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
         server.join().unwrap();
-        let PartOutcome::Wigle { queued, unrecorded: None } = &sent.last else {
+        let [PartOutcome::Wigle { queued, unrecorded: None }] = sent.attempted.as_slice() else {
             panic!("not a recorded WiGLE transaction: {sent:?}")
         };
         assert_eq!(queued.trans_id, "20261122-00017");
@@ -1459,7 +1628,8 @@ mod tests {
         let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
         let (outcome, _) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
         server.join().unwrap();
-        let PartOutcome::Wigle { queued, unrecorded: Some(error) } = &outcome.last else {
+        let [PartOutcome::Wigle { queued, unrecorded: Some(error) }] = outcome.attempted.as_slice()
+        else {
             panic!("not a WiGLE transaction with an unrecorded result: {outcome:?}")
         };
         assert_eq!(queued.trans_id, "20261122-00017");
@@ -1494,8 +1664,8 @@ mod tests {
         let (outcome, _) = send_now(prepared, &db, &endpoints(&base, &base));
         assert!(
             matches!(
-                outcome.last,
-                PartOutcome::SendFailed(SendError::Capture(StoreError::ReadOnly(_)))
+                outcome.attempted.as_slice(),
+                [PartOutcome::SendFailed(SendError::Capture(StoreError::ReadOnly(_)))]
             ),
             "{outcome:?}"
         );
@@ -1517,12 +1687,12 @@ mod tests {
         // Consent to WiGLE's upload sends neither WDGWars' nor, rebuilt, a larger one.
         let consent = Consent::to(&wigle);
         let (outcome, _) = send_with(wdgwars, consent, &db, &endpoints(&base, &base));
-        assert!(matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)));
+        assert!(matches!(outcome.attempted[0], PartOutcome::SendFailed(SendError::NoConsent)));
         let summary = wigle.parts()[0].summary();
         let larger = ExportSummary { rows: summary.rows + 1, ..summary.clone() };
         let grown = prepared(UploadSite::Wigle, vec![part(0, 0, larger)], None);
         let (outcome, _) = send_with(grown, Consent::to(&wigle), &db, &endpoints(&base, &base));
-        assert!(matches!(outcome.last, PartOutcome::SendFailed(SendError::NoConsent)));
+        assert!(matches!(outcome.attempted[0], PartOutcome::SendFailed(SendError::NoConsent)));
 
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "the upload was sent anyway");
@@ -1587,7 +1757,9 @@ mod tests {
                 Progress::State { job: 42, state: wdgwars::JobState::Processing },
             ]
         );
-        let PartOutcome::Wdgwars { job: 42, url, waited, unrecorded: None } = &outcome.last else {
+        let [PartOutcome::Wdgwars { job: 42, url, waited, unrecorded: None }] =
+            outcome.attempted.as_slice()
+        else {
             panic!("{outcome:?}")
         };
         assert_eq!(url, &format!("{base}/api/v2/upload-job/42"));
@@ -1605,10 +1777,9 @@ mod tests {
         wigle::Queued { trans_id: "20261122-00017".to_owned(), warning: None }
     }
 
-    /// A one-part upload that ended as `last`, sent when it stands.
+    /// A one-part upload that ended as `last`.
     fn ended(last: PartOutcome) -> Outcome {
-        let sent = usize::from(last.stands());
-        Outcome { parts: 1, sent, last }
+        Outcome { parts: 1, attempted: vec![last] }
     }
 
     /// A WDGWars part that waited to `waited`, its end recorded unless `unrecorded`.
@@ -1640,9 +1811,20 @@ mod tests {
 
     #[test]
     fn upload_outcome_fails_when_a_part_was_not_sent() {
-        // The last part went, but one before it did not.
-        let last = PartOutcome::Wigle { queued: queued(), unrecorded: None };
-        assert!(Outcome { parts: 3, sent: 2, last }.failed());
+        // Two parts went, and the third was never attempted.
+        let went = || PartOutcome::Wigle { queued: queued(), unrecorded: None };
+        let outcome = Outcome { parts: 3, attempted: vec![went(), went()] };
+        assert_eq!(outcome.sent(), 2);
+        assert!(outcome.failed());
+    }
+
+    #[test]
+    fn upload_outcome_fails_when_an_earlier_part_calls_for_a_retry() {
+        let unrecorded = followed(wdgwars::Waited::Done(Vec::new()), true);
+        let done = || followed(wdgwars::Waited::Done(Vec::new()), false);
+        let outcome = Outcome { parts: 3, attempted: vec![unrecorded, done(), done()] };
+        assert_eq!(outcome.sent(), 3);
+        assert!(outcome.failed());
     }
 
     #[test]

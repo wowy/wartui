@@ -14,7 +14,9 @@
 //! their progress. A script that sees a non-zero exit retries, so the exit is non-zero only when
 //! some part of a site's upload was not sent, WDGWars reports an import failed, or how a job ended
 //! could not be recorded ([`Outcome::failed`]). The retry is safe: a site that queued reads
-//! "nothing new". The parts are built in the system's temp directory and removed once sent.
+//! "nothing new". Each site's parts are built in a private directory of its own in the system's
+//! temp directory, and removed once sent. A split upload ends with a line per part, so every job
+//! and transaction reaches the operator.
 
 pub(crate) mod text;
 
@@ -33,8 +35,8 @@ use wartui_core::store::UploadSite;
 
 use crate::export::{Selection, note_excluded, note_quality, note_unknown_kind, note_unpositioned};
 use text::{
-    Site, describe, end_unrecorded_text, import_failed_text, queued_unrecorded_text, refusal_text,
-    send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
+    Site, describe, end_unrecorded_text, import_failed_text, part_text, queued_unrecorded_text,
+    refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
     unfollowed_text, utc_minute,
 };
 
@@ -149,15 +151,27 @@ pub fn run(args: Args) -> Result<()> {
 }
 
 /// Print how the upload to `site` of `db` ended: a finished job's counts on standard output,
-/// everything else on standard error. A split upload adds how many of its parts went.
+/// everything else on standard error. A split upload gives a line per part attempted, each naming
+/// its job or transaction, then how many of its parts went.
 fn report(site: UploadSite, outcome: &Outcome, db: &Path) {
-    report_part(site, &outcome.last, db);
-    if outcome.parts > 1 {
-        eprintln!("{}: {}", site.label(), sent_text(outcome));
+    if outcome.parts == 1 {
+        for part in &outcome.attempted {
+            report_part(site, part, db);
+        }
+        return;
     }
+    for (n, part) in (1..).zip(&outcome.attempted) {
+        let line = part_text(site, n, outcome.parts, part, db);
+        if matches!(part, PartOutcome::Wdgwars { waited: Waited::Done(_), .. }) {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
+    eprintln!("{}: {}", site.label(), sent_text(outcome));
 }
 
-/// Print how the last part sent to `site` ended, as [`report`] does.
+/// Print how the one part of an unsplit upload to `site` ended, as [`report`] does.
 fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
     match outcome {
         PartOutcome::SendFailed(error) => {

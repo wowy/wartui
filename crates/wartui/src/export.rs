@@ -17,8 +17,8 @@
 //! A capture of test data — made with `--sim` or `--lat`/`--lon` — still exports, since
 //! testing is what it is for, but with a warning not to submit the export anywhere.
 //!
-//! Writing the files is `wartui_app::export`'s, and so are the names and the rule a chosen
-//! name follows; the flags and every word are here.
+//! Writing the files is `wartui_app::export`'s, and so are the names, the rule a chosen name
+//! follows and the refusal of a name that is the capture; the flags and every word are here.
 
 use std::path::{Path, PathBuf};
 
@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::Args as ClapArgs;
 use wartui_app::capture::{self, PREFIX, SUFFIX};
-use wartui_app::export::{ExportError, Exported, NodeNames, OutName, out_paths};
+use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
 use wartui_core::store::{Connection, is_simulated, open_readonly};
 
@@ -127,15 +127,6 @@ pub fn run(args: Args) -> Result<()> {
         Some(path) => (path, false),
         None => (capture::export_path(&db), true),
     };
-    let single =
-        out_paths(&out, 1).with_context(|| format!("writing to {}", out.display()))?.remove(0);
-    if is_the_capture(&single, &db) {
-        bail!(
-            "{} is the capture itself, and writing the export there would replace it; \
-             name the export with --out PATH",
-            single.display()
-        );
-    }
     let conn = open_readonly(&db).with_context(|| format!("opening {}", db.display()))?;
     let warning = test_data_note(&conn, &db)?;
     let filter = args.selection.filter(&config);
@@ -356,24 +347,6 @@ fn span(first_ms: i64, last_ms: i64) -> String {
     format!("{} – {end} UTC ({length})", first.format("%Y-%m-%d %H:%M"))
 }
 
-/// Whether `out` names the capture itself.
-///
-/// Worth a syscall because the cost of missing it is the evening: an export under the
-/// operator's name is renamed over what is there, so `--db tonight.csv.gz -o tonight.csv.gz`
-/// would replace the store with its own export, and the capture is the one thing here that
-/// cannot be taken again. Only a capture whose name ends in `.gz` can match, since every
-/// export's does.
-///
-/// Canonicalized, so `./tonight.db` and `tonight.db` are one answer rather than two, and
-/// so a link to the capture is recognized as the capture. A path that is not there yet
-/// cannot be it, which is the ordinary case and is what the failed canonicalize means.
-fn is_the_capture(out: &Path, db: &Path) -> bool {
-    match (out.canonicalize(), db.canonicalize()) {
-        (Ok(out), Ok(db)) => out == db,
-        _ => false,
-    }
-}
-
 /// Write the capture at `db` to the files `path` names (`wartui_app::export::wigle_csv`), each
 /// failure in this command's words.
 ///
@@ -391,6 +364,11 @@ fn into_csv(
         ExportError::Open(source) => {
             anyhow::Error::new(source).context(format!("opening {}", db.display()))
         }
+        ExportError::IsCapture(capture) => anyhow::anyhow!(
+            "{} is the capture itself, and writing the export there would replace it; \
+             name the export with --out PATH",
+            capture.display()
+        ),
         ExportError::Exists(taken) => anyhow::anyhow!(
             "{} already exists, and export will not write over a name it chose itself; \
              name another with --out PATH, or --out {} to replace that export",
@@ -415,8 +393,8 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
 
     use super::{
-        Args, Selection, into_csv, is_the_capture, newest_capture, quality_warnings, report,
-        test_data_note, test_data_warning,
+        Args, Selection, into_csv, newest_capture, quality_warnings, report, test_data_note,
+        test_data_warning,
     };
     use wartui_app::upload::testing::{EPOCH_MS, capture, capture_simulated, sighting};
 
@@ -627,12 +605,18 @@ mod tests {
     }
 
     #[test]
-    fn export_writer_identifies_matching_source_db_when_comparing_paths() {
+    fn export_mgr_refuses_name_when_it_is_the_capture() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("tonight.db");
-        std::fs::write(&db, "a capture").unwrap();
-        assert!(is_the_capture(&dir.path().join(".").join("tonight.db"), &db));
-        assert!(!is_the_capture(&dir.path().join("tonight.csv.gz"), &db));
+        let db = capture(dir.path(), Vec::new());
+        let named = dir.path().join("tonight.csv.gz");
+        std::fs::rename(&db, &named).unwrap();
+        let filter = Selection { db: None, recapture: Some(0), config: None }
+            .filter(&crate::config::Config::default());
+        let out = dir.path().join(".").join("tonight.csv.gz");
+        let error = into_csv(&named, &out, OutName::Named, &filter, "0.1.0").unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("tonight.csv.gz is the capture itself"), "{error}");
+        assert!(error.ends_with("name the export with --out PATH"), "{error}");
     }
 
     #[test]

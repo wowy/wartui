@@ -4,11 +4,11 @@
 //! sends what the command would, to every site with credentials, and records it the same way.
 //!
 //! Each step runs on its own thread, so the view keeps drawing. One thread prepares every site,
-//! since building a body takes seconds on a long capture, in the system's temp directory. After
-//! `y`, each site sends on a thread of its own, because sending takes as long as the uplink and
-//! the two end separately. A split upload's parts go in turn on that thread.
-//! The threads report over a channel the view drains before each frame, so a report shows
-//! within a quarter of a second, and each site keeps a footer line of its own.
+//! since building a body takes seconds on a long capture, each site's in a directory of its own in
+//! the system's temp directory. After `y`, each site sends on a thread of its own, because sending
+//! takes as long as the uplink and the two end separately. A split upload's parts go in turn on
+//! that thread. The threads report over a channel the view drains before each frame, so a report
+//! shows within a quarter of a second, and each site keeps a footer line of its own.
 //!
 //! One confirm covers every site. With one site involved it is that site's full summary; with
 //! two, each gets a compact section, because two full summaries do not fit a short terminal.
@@ -21,8 +21,11 @@
 //! keypress is where each site's [`Consent`] is made.
 //!
 //! Quitting needs no handling. A send still in flight is abandoned with nothing queued at
-//! the site, and an upload the site queued is already recorded in the capture. A part's file left
-//! by quitting mid-send is replaced by the next upload of that capture.
+//! the site, and an upload the site queued is already recorded in the capture. Quitting mid-send
+//! leaves that upload's directory in the temp directory, in view for the operator to remove.
+//!
+//! A split upload's footer line says how it ended at the first part that calls for a retry, else
+//! at the last, then how many parts went and every job or transaction, so none is lost.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -35,8 +38,8 @@ use wartui_app::export::NodeNames;
 use wartui_app::settings::Settings;
 use wartui_app::upload::wdgwars::{Count, Waited};
 use wartui_app::upload::{
-    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, Refusal, involved,
-    prepare, upload, wigle,
+    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, Refusal, SendError,
+    involved, prepare, upload, wigle,
 };
 use wartui_core::store::UploadSite;
 
@@ -381,17 +384,37 @@ fn progress_line(site: UploadSite, progress: &Progress) -> String {
     }
 }
 
-/// `site`'s footer line once its upload of `db` has ended, with how many parts went when it was
-/// split.
+/// `site`'s footer line once its upload of `db` has ended. A split upload's says how its first part
+/// to call for a retry ended, else its last, then how many parts went and every job or
+/// transaction: `; 2 of 3 uploads sent; jobs 41, 42`.
 fn outcome_line(site: UploadSite, outcome: &Outcome, db: &Path) -> String {
-    let mut line = part_line(site, &outcome.last, db);
+    let attempted = &outcome.attempted;
+    let Some(telling) = attempted.iter().find(|part| part.failed()).or(attempted.last()) else {
+        return format!("upload: {} sent nothing", site.label());
+    };
+    let mut line = part_line(site, telling, db);
     if outcome.parts > 1 {
         line.push_str(&format!("; {}", sent_text(outcome)));
+        let ids: Vec<String> = attempted.iter().filter_map(queued_as).collect();
+        let plural = if ids.len() > 1 { "s" } else { "" };
+        if !ids.is_empty() {
+            line.push_str(&format!("; {}{plural} {}", site.job(), ids.join(", ")));
+        }
     }
     line
 }
 
-/// How the last part sent to `site` ended, as [`outcome_line`] says it.
+/// The job or transaction a site queued a part as, recorded or not.
+fn queued_as(part: &PartOutcome) -> Option<String> {
+    match part {
+        PartOutcome::SendFailed(SendError::Unrecorded { job, .. }) => Some(job.clone()),
+        PartOutcome::SendFailed(_) => None,
+        PartOutcome::Wigle { queued, .. } => Some(queued.trans_id.clone()),
+        PartOutcome::Wdgwars { job, .. } => Some(job.to_string()),
+    }
+}
+
+/// How one part sent to `site` ended, as [`outcome_line`] says it.
 fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
     match outcome {
         PartOutcome::SendFailed(error) => {
@@ -776,6 +799,70 @@ mod tests {
             ["upload: WDGWars failed: WDGWars rejected the API key: bad key"]
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn upload_footer_names_every_job_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let done = |job: u64, counts: Vec<Count>| PartOutcome::Wdgwars {
+            job,
+            url: String::new(),
+            waited: Waited::Done(counts),
+            unrecorded: None,
+        };
+        let imported = || Count {
+            name: "imported".to_owned(),
+            value: wartui_app::upload::wdgwars::CountValue::Number(2),
+        };
+        let every = Outcome {
+            parts: 3,
+            attempted: vec![
+                done(41, vec![imported()]),
+                done(42, vec![]),
+                done(43, vec![imported()]),
+            ],
+        };
+        assert_eq!(
+            outcome_line(UploadSite::Wdgwars, &every, db),
+            "upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43"
+        );
+        // The first part to call for a retry tells how it ended, though later parts went.
+        let unrecorded = PartOutcome::Wdgwars {
+            job: 41,
+            url: String::new(),
+            waited: Waited::Done(Vec::new()),
+            unrecorded: Some(wartui_core::store::StoreError::NotACapture),
+        };
+        let earlier =
+            Outcome { parts: 3, attempted: vec![unrecorded, done(42, vec![]), done(43, vec![])] };
+        let line = outcome_line(UploadSite::Wdgwars, &earlier, db);
+        assert!(
+            line.starts_with(
+                "upload: WDGWars job 41 done; WDGWars sent no counts; recording how job 41 ended: "
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with("; 3 of 3 uploads sent; jobs 41, 42, 43"), "{line}");
+    }
+
+    #[test]
+    fn upload_footer_names_every_transaction_when_split_fails_part_way() {
+        let db = Path::new("/tmp/a.db");
+        let queued = |trans_id: &str| PartOutcome::Wigle {
+            queued: wigle::Queued { trans_id: trans_id.to_owned(), warning: None },
+            unrecorded: None,
+        };
+        let failed =
+            PartOutcome::SendFailed(SendError::Site(wartui_app::upload::SiteError::TooLarge));
+        let outcome = Outcome {
+            parts: 4,
+            attempted: vec![queued("20261122-00017"), queued("20261122-00018"), failed],
+        };
+        assert_eq!(
+            outcome_line(UploadSite::Wigle, &outcome, db),
+            "upload: WiGLE failed: WiGLE refused the upload as too large; 2 of 4 uploads sent; \
+             transactions 20261122-00017, 20261122-00018"
+        );
     }
 
     #[test]

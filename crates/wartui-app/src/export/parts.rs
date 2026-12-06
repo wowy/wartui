@@ -247,7 +247,8 @@ fn attempt(
     scratch: &Path,
     app_version: &str,
 ) -> Result<Option<Built>, PartsError> {
-    // `File::create`, so a `.part` a killed process left is replaced.
+    // `File::create`: each attempt of one build rewrites its scratch file, a name no other build
+    // shares.
     let file = File::create(scratch).map_err(PartsError::Write)?;
     let gz = GzEncoder::new(BufWriter::new(file), Compression::default());
     let mut csv = Counted::new(gz, cap);

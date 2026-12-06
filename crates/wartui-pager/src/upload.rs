@@ -15,11 +15,17 @@
 //! report of an upload the operator left behind changes nothing, however late it comes.
 //!
 //! **The parts go in the loot directory** ([`Request::parts_dir`]), on the eMMC beside the
-//! captures, never in RAM: a capture's upload can pass 20 MB of CSV and is then split. Each is
-//! named for its capture and site, and is deleted once sent or when the upload is dropped.
+//! captures, never in RAM: a capture's upload can pass 20 MB of CSV and is then split. Each site's
+//! go in a directory of their own there, named for the capture, and are deleted with it once sent
+//! or when the upload is dropped. A Pager killed mid-upload leaves that directory in the loot for
+//! the operator to remove.
 //!
-//! **One prepare thread at a time.** Two threads preparing one capture would write the same part
-//! files, and one's drop would delete the other's. A cancel, and a start that leaves an upload,
+//! **A split upload's page gives a line per part attempted**, each naming its job or transaction,
+//! then how many parts went, so the operator can look up every one.
+//!
+//! **One prepare thread at a time.** Each prepare reads a whole capture and sorts it through
+//! SQLite's temporary files on the eMMC, so a second at once would contend for the card and the
+//! Pager's RAM over work the operator left behind. A cancel, and a start that leaves an upload,
 //! set the old thread's cancel flag, which it reads between captures: it stops after the capture
 //! it is on and drops what it built. A start while that thread lives waits in its place and is
 //! spawned when the old thread's report arrives, once what that report carries is dropped.
@@ -113,8 +119,8 @@ enum Event {
     /// The prepare thread has ended: every capture, prepared, in the request's order, or `None`
     /// when it was canceled or panicked.
     Prepared(Option<Vec<Found>>),
-    /// The sending page's line `at` now reads `line`.
-    Line { at: usize, line: (String, Tone) },
+    /// The sending page's slot `at` now reads `lines`: one, or a split upload's per part.
+    Line { at: usize, lines: Vec<(String, Tone)> },
     /// `site`'s upload has ended in a failure.
     Failed(UploadSite),
     /// Every send has ended, or the orchestrator `stopped` before some site's did. `unsent` are
@@ -139,8 +145,9 @@ enum Stage {
     Idle,
     Preparing(Context),
     Confirming(Context, Vec<Found>),
-    /// The sending page's lines, each replaced as its site reports, and the sites that failed.
-    Sending(Vec<(String, Tone)>, Vec<UploadSite>),
+    /// The sending page's slots of lines, each replaced as its site reports, and the sites that
+    /// failed.
+    Sending(Vec<Vec<(String, Tone)>>, Vec<UploadSite>),
     Ended(Page),
 }
 
@@ -151,7 +158,7 @@ struct CaptureSend {
 }
 
 struct SiteSend {
-    /// Its line on the sending page.
+    /// Its slot on the sending page.
     at: usize,
     site: UploadSite,
     prepared: Prepared,
@@ -223,7 +230,7 @@ impl Upload {
         }
         self.generation = self.generation.wrapping_add(1);
         self.stop_preparing();
-        // What a confirm holds goes before a new prepare can write the same files.
+        // What a confirm holds, and its files, go before a new prepare builds.
         self.stage = Stage::Idle;
         let Request { captures, keys, excluded_ssids, config, all_new, parts_dir } = request;
         if involved(&keys).is_empty() {
@@ -269,7 +276,7 @@ impl Upload {
         // Whatever its generation, a prepare's report says its thread has ended.
         let prepare_ended = matches!(report.event, Event::Prepared(_));
         if report.generation != self.generation {
-            // Dropped first, so its files are gone before a waiting prepare writes the same.
+            // Dropped first, so its files leave the card before a waiting prepare builds.
             drop(report);
             if prepare_ended {
                 self.prepare_ended();
@@ -292,17 +299,18 @@ impl Upload {
                     stage: PageStage::Ended,
                 });
             }
-            (Stage::Sending(lines, _), Event::Line { at, line }) => {
-                if let Some(slot) = lines.get_mut(at) {
-                    *slot = line;
+            (Stage::Sending(slots, _), Event::Line { at, lines }) => {
+                if let Some(slot) = slots.get_mut(at) {
+                    *slot = lines;
                 }
             }
             (Stage::Sending(_, failed), Event::Failed(site)) => {
                 failed.push(site);
                 return Reported::Ignored;
             }
-            (Stage::Sending(lines, failed), Event::Sent { stopped, unsent }) => {
-                let (mut lines, failed) = (std::mem::take(lines), std::mem::take(failed));
+            (Stage::Sending(slots, failed), Event::Sent { stopped, unsent }) => {
+                let mut lines: Vec<(String, Tone)> = std::mem::take(slots).concat();
+                let failed = std::mem::take(failed);
                 if stopped {
                     lines.push((words::UPLOAD_STOPPED.to_owned(), Tone::Fault));
                 }
@@ -353,7 +361,7 @@ impl Upload {
                 continue;
             }
             if context.all_new {
-                lines.push((words::capture_date(&path), Tone::Text));
+                lines.push(vec![(words::capture_date(&path), Tone::Text)]);
             }
             let first = plan.is_empty();
             let mut sites = Vec::new();
@@ -370,7 +378,7 @@ impl Upload {
                     consent: Consent::to(&prepared),
                     prepared,
                 });
-                lines.push((line, Tone::Text));
+                lines.push(vec![(line, Tone::Text)]);
             }
             plan.push(CaptureSend { db: path, sites });
         }
@@ -414,9 +422,9 @@ impl Upload {
                 stage: PageStage::Working,
             },
             Stage::Confirming(context, found) => confirm(context, found),
-            Stage::Sending(lines, _) => Page {
+            Stage::Sending(slots, _) => Page {
                 title: words::SENDING_TITLE.to_owned(),
-                lines: lines.clone(),
+                lines: slots.concat(),
                 stage: PageStage::Sending,
             },
             Stage::Ended(page) => page.clone(),
@@ -507,7 +515,7 @@ fn orchestrate(
         unsent: Vec::new(),
     };
     let say = |at, line| {
-        let _ = tx.send(Report { generation, event: Event::Line { at, line } });
+        let _ = tx.send(Report { generation, event: Event::Line { at, lines: vec![line] } });
     };
     for CaptureSend { db, sites } in plan {
         if stop.load(Ordering::Relaxed) {
@@ -524,11 +532,11 @@ fn orchestrate(
                 say(at, (sending_first(&prepared), Tone::Text));
                 let (tx, db, endpoints) = (tx.clone(), db.clone(), endpoints.clone());
                 let thread = std::thread::spawn(move || {
-                    let say = |line| {
-                        let _ = tx.send(Report { generation, event: Event::Line { at, line } });
+                    let say = |lines| {
+                        let _ = tx.send(Report { generation, event: Event::Line { at, lines } });
                     };
                     let outcome = upload(prepared, consent, &db, &endpoints, |progress| {
-                        say((words::progress(site, &progress), Tone::Text));
+                        say(vec![(words::progress(site, &progress), Tone::Text)]);
                     });
                     if outcome.failed() {
                         let _ = tx.send(Report { generation, event: Event::Failed(site) });
@@ -551,7 +559,7 @@ fn sending_first(prepared: &Prepared) -> String {
     words::sending(prepared.site(), 1, prepared.parts().len(), bytes)
 }
 
-/// Wait for `site`'s send, on line `at`. One that panicked said no outcome, so it is counted
+/// Wait for `site`'s send, in slot `at`. One that panicked said no outcome, so it is counted
 /// failed and its line says so; the next capture still goes.
 fn join_site(
     thread: JoinHandle<()>,
@@ -562,8 +570,8 @@ fn join_site(
 ) {
     if thread.join().is_err() {
         let _ = tx.send(Report { generation, event: Event::Failed(site) });
-        let line = (words::site_stopped(site), Tone::Fault);
-        let _ = tx.send(Report { generation, event: Event::Line { at, line } });
+        let lines = vec![(words::site_stopped(site), Tone::Fault)];
+        let _ = tx.send(Report { generation, event: Event::Line { at, lines } });
     }
 }
 
@@ -814,7 +822,8 @@ mod tests {
         let mut upload = Upload::new(Endpoints::live(), tx.clone());
         let lines =
             vec![("WDGWars sent".to_owned(), Tone::Ok), ("WiGLE sending".to_owned(), Tone::Text)];
-        upload.stage = Stage::Sending(lines.clone(), Vec::new());
+        let slots = lines.iter().map(|line| vec![line.clone()]).collect();
+        upload.stage = Stage::Sending(slots, Vec::new());
         // WDGWars was joined; WiGLE's send was under way when the orchestrator panicked.
         let sites = vec![UploadSite::Wdgwars, UploadSite::Wigle];
         let ended =
@@ -838,7 +847,7 @@ mod tests {
         let (tx, mut rx) = unbounded_channel();
         let mut upload = Upload::new(Endpoints::live(), tx.clone());
         let lines = vec![("WiGLE sent".to_owned(), Tone::Ok)];
-        upload.stage = Stage::Sending(lines.clone(), Vec::new());
+        upload.stage = Stage::Sending(vec![lines.clone()], Vec::new());
         let sites = vec![UploadSite::Wigle];
         drop(SendEnded { tx, generation: upload.generation, sites, joined: 1, unsent: Vec::new() });
         let finished = Reported::Finished { failed: Vec::new(), unsent: Vec::new() };
@@ -868,7 +877,7 @@ mod tests {
         assert!(matches!(failed.event, Event::Failed(UploadSite::Wigle)), "{failed:?}");
         let line = next(&mut rx);
         assert_eq!(line.generation, 7);
-        let Event::Line { at, line } = line.event else { panic!("not a line") };
-        assert_eq!((at, line), (3, (words::site_stopped(UploadSite::Wigle), Tone::Fault)));
+        let Event::Line { at, lines } = line.event else { panic!("not a line") };
+        assert_eq!((at, lines), (3, vec![(words::site_stopped(UploadSite::Wigle), Tone::Fault)]));
     }
 }

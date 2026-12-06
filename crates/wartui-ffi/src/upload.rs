@@ -6,8 +6,9 @@
 //! [`PreparedUpload::send`] is the operator's yes.
 //!
 //! **The parts are files in the directory SQLite sorts in** ([`temp`]), the one the app already
-//! names for an export, so the binding adds no setting. A [`PreparedUpload`] owns them: they are
-//! removed as each is sent, or when the phone drops it unsent.
+//! names for an export, so the binding adds no setting. Each site's go in a directory of their own
+//! there. A [`PreparedUpload`] owns them: they are removed as each is sent, or when the phone drops
+//! it unsent, and their directory after them.
 //!
 //! **The consent is built inside `send` and nowhere else.** An upload publishes to the operator's
 //! profile and cannot be taken back, so the app layer sends only with a `Consent` naming the very
@@ -30,8 +31,8 @@ use wartui_app::export::{Exported as AppExported, NodeNames};
 use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::wigle::Queued;
 use wartui_app::upload::{
-    self as app, Consent, Endpoints, Missing, Outcome, PartOutcome, Prepare, Prepared, Progress,
-    Refusal, SendError, SiteError, SiteRefusal,
+    self as app, Consent, Endpoints, Missing, Outcome, Prepare, Prepared, Progress, Refusal,
+    SendError, SiteError, SiteRefusal,
 };
 use wartui_core::export::ExportError as CoreError;
 use wartui_core::store::{UploadRecord, UploadSite, open_readonly};
@@ -341,9 +342,9 @@ impl From<SendError> for UploadSendFailure {
     }
 }
 
-/// What one site's upload came to.
+/// How one part of a site's upload ended.
 #[derive(Debug, PartialEq, uniffi::Enum)]
-pub enum SiteOutcome {
+pub enum PartOutcome {
     /// The send did not end with the upload recorded.
     SendFailed { failure: UploadSendFailure },
     /// WiGLE queued it. `unrecorded`: the store's account of why its `queued` result could not be
@@ -354,37 +355,44 @@ pub enum SiteOutcome {
     Wdgwars { job: u64, url: String, waited: Waited, unrecorded: Option<String> },
 }
 
+impl From<app::PartOutcome> for PartOutcome {
+    fn from(outcome: app::PartOutcome) -> Self {
+        match outcome {
+            app::PartOutcome::SendFailed(error) => Self::SendFailed { failure: error.into() },
+            app::PartOutcome::Wigle { queued, unrecorded } => {
+                Self::Wigle { queued, unrecorded: unrecorded.map(|error| chain(&error)) }
+            }
+            app::PartOutcome::Wdgwars { job, url, waited, unrecorded } => Self::Wdgwars {
+                job,
+                url,
+                waited,
+                unrecorded: unrecorded.map(|error| chain(&error)),
+            },
+        }
+    }
+}
+
 /// What a send came to, and whether a retry is called for.
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct UploadOutcome {
-    /// How the last part sent ended: the last part, or the first that did not stand.
-    pub outcome: SiteOutcome,
+    /// How each part attempted ended, in order: every part, or those through the first that did
+    /// not stand. Never empty, so each part's job or transaction reaches the operator.
+    pub attempted: Vec<PartOutcome>,
     /// The parts the upload had.
     pub parts: u32,
-    /// The parts the site holds, sent in order before the last one attempted.
+    /// The parts that stand at the site, in order.
     pub sent: u32,
-    /// A retry is called for: a part was not sent, sent and left unrecorded, an import failed, or
-    /// its end is unrecorded.
+    /// A retry is called for: a part was not sent, or any part was sent and left unrecorded, its
+    /// import failed, or its end is unrecorded.
     pub failed: bool,
 }
 
 impl From<Outcome> for UploadOutcome {
     fn from(outcome: Outcome) -> Self {
         let failed = outcome.failed();
-        let (parts, sent) = (narrow(outcome.parts), narrow(outcome.sent));
-        let outcome = match outcome.last {
-            PartOutcome::SendFailed(error) => SiteOutcome::SendFailed { failure: error.into() },
-            PartOutcome::Wigle { queued, unrecorded } => {
-                SiteOutcome::Wigle { queued, unrecorded: unrecorded.map(|error| chain(&error)) }
-            }
-            PartOutcome::Wdgwars { job, url, waited, unrecorded } => SiteOutcome::Wdgwars {
-                job,
-                url,
-                waited,
-                unrecorded: unrecorded.map(|error| chain(&error)),
-            },
-        };
-        Self { outcome, parts, sent, failed }
+        let (parts, sent) = (narrow(outcome.parts), narrow(outcome.sent()));
+        let attempted = outcome.attempted.into_iter().map(PartOutcome::from).collect();
+        Self { attempted, parts, sent, failed }
     }
 }
 

@@ -6,9 +6,9 @@ use std::path::Path;
 
 use chrono::DateTime;
 use wartui_app::export::NodeNames;
-use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed};
+use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
-    Missing, Outcome, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal,
+    Missing, Outcome, PartOutcome, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal,
 };
 use wartui_core::store::{StoreError, UploadSite, open_readonly};
 
@@ -99,7 +99,58 @@ fn rows_line(prepared: &Prepared) -> String {
 
 /// How many of a split upload's parts went: `2 of 3 uploads sent`.
 pub(crate) fn sent_text(outcome: &Outcome) -> String {
-    format!("{} of {} uploads sent", outcome.sent, outcome.parts)
+    format!("{} of {} uploads sent", outcome.sent(), outcome.parts)
+}
+
+/// How part `n` of a split upload's `of` to `site` ended, on one line that names its job or
+/// transaction: `WDGWars upload 2 of 3: job 42 done: imported 1,200, captured 17`.
+pub(crate) fn part_text(
+    site: UploadSite,
+    n: usize,
+    of: usize,
+    part: &PartOutcome,
+    db: &Path,
+) -> String {
+    let head = format!("{} upload {n} of {of}", site.label());
+    match part {
+        PartOutcome::SendFailed(error) => {
+            format!("{head} failed: {}", send_error_text(site, error, db))
+        }
+        PartOutcome::Wigle { queued, unrecorded } => {
+            let mut line = format!("{head}: queued as transaction {}", queued.trans_id);
+            if let Some(warning) = &queued.warning {
+                line.push_str(&format!("; WiGLE warns: {warning}"));
+            }
+            if let Some(error) = unrecorded {
+                line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
+            }
+            line
+        }
+        PartOutcome::Wdgwars { job, url, waited, unrecorded } => {
+            let mut line = match waited {
+                Waited::Done(counts) if counts.is_empty() => {
+                    format!("{head}: job {job} done; WDGWars sent no counts")
+                }
+                Waited::Done(counts) => {
+                    let counts: Vec<String> = counts
+                        .iter()
+                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
+                        .collect();
+                    format!("{head}: job {job} done: {}", counts.join(", "))
+                }
+                Waited::Unfollowed(reason) => format!(
+                    "{head}: job {job} queued; check {url} for the result. wartui stopped \
+                     following it: {}",
+                    unfollowed_text(reason)
+                ),
+                Waited::Failed(message) => format!("{head}: job {job} could not import: {message}"),
+            };
+            if let Some(error) = unrecorded {
+                line.push_str(&format!("; {}", end_unrecorded_text(*job, error)));
+            }
+            line
+        }
+    }
 }
 
 fn sizes(prepared: &Prepared) -> String {
@@ -313,17 +364,17 @@ mod tests {
     use std::path::Path;
 
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
-    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed};
+    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
     use wartui_app::upload::{
-        Missing, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal,
+        Missing, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal, wigle,
     };
     use wartui_core::export::{ExportSummary, KindStats};
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
     use super::{
-        brief, describe, end_unrecorded_text, import_failed_text, outcome, queued_unrecorded_text,
-        refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size,
-        unfollowed_text,
+        brief, describe, end_unrecorded_text, import_failed_text, outcome, part_text,
+        queued_unrecorded_text, refusal_text, send_error_text, sent_text, site_error_text,
+        site_refusal_text, size, unfollowed_text,
     };
     use wartui_app::export::NodeNames;
 
@@ -376,10 +427,77 @@ mod tests {
         assert!(text.contains("  csv        19.0 MB\n"), "{text}");
     }
 
+    /// WDGWars' part that ended as `waited`, as job `job`.
+    fn job(job: u64, waited: Waited) -> PartOutcome {
+        let url = format!("http://127.0.0.1:9/api/v2/upload-job/{job}");
+        PartOutcome::Wdgwars { job, url, waited, unrecorded: None }
+    }
+
+    /// WiGLE's part that WiGLE queued as `trans_id`.
+    fn transaction(trans_id: &str) -> PartOutcome {
+        let queued = wigle::Queued { trans_id: trans_id.to_owned(), warning: None };
+        PartOutcome::Wigle { queued, unrecorded: None }
+    }
+
     #[test]
     fn upload_sent_text_counts_parts_when_split() {
-        let last = PartOutcome::SendFailed(SendError::NoConsent);
-        assert_eq!(sent_text(&Outcome { parts: 3, sent: 1, last }), "1 of 3 uploads sent");
+        let done = job(41, Waited::Done(Vec::new()));
+        let failed = PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge));
+        let outcome = Outcome { parts: 3, attempted: vec![done, failed] };
+        assert_eq!(sent_text(&outcome), "1 of 3 uploads sent");
+    }
+
+    #[test]
+    fn upload_part_text_names_each_part_job_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let imported = Count { name: "imported".to_owned(), value: CountValue::Number(1200) };
+        let captured = Count { name: "captured".to_owned(), value: CountValue::Number(17) };
+        let attempted = [
+            job(41, Waited::Done(vec![imported, captured])),
+            PartOutcome::Wdgwars {
+                job: 42,
+                url: String::new(),
+                waited: Waited::Done(Vec::new()),
+                unrecorded: Some(StoreError::NotACapture),
+            },
+            job(43, Waited::Failed("bad rows".to_owned())),
+        ];
+        let lines: Vec<String> =
+            (1..).zip(&attempted).map(|(n, part)| part_text(W, n, 4, part, db)).collect();
+        assert_eq!(lines[0], "WDGWars upload 1 of 4: job 41 done: imported 1,200, captured 17");
+        assert!(
+            lines[1].starts_with(
+                "WDGWars upload 2 of 4: job 42 done; WDGWars sent no counts; recording how job 42 \
+                 ended: "
+            ),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(lines[2], "WDGWars upload 3 of 4: job 43 could not import: bad rows");
+    }
+
+    #[test]
+    fn upload_part_text_names_each_part_transaction_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let attempted = [
+            transaction("20261122-00017"),
+            transaction("20261122-00018"),
+            PartOutcome::SendFailed(SendError::Unrecorded {
+                job: "20261122-00019".to_owned(),
+                error: StoreError::NotACapture,
+            }),
+        ];
+        let lines: Vec<String> =
+            (1..).zip(&attempted).map(|(n, part)| part_text(G, n, 3, part, db)).collect();
+        assert_eq!(lines[0], "WiGLE upload 1 of 3: queued as transaction 20261122-00017");
+        assert_eq!(lines[1], "WiGLE upload 2 of 3: queued as transaction 20261122-00018");
+        assert!(
+            lines[2].starts_with(
+                "WiGLE upload 3 of 3 failed: recording transaction 20261122-00019 in /tmp/a.db: "
+            ),
+            "{}",
+            lines[2]
+        );
     }
 
     #[test]
