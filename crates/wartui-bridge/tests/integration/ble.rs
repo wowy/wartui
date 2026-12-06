@@ -1,6 +1,6 @@
 //! The Bluetooth transport's pure parts: matching the advertised id, where it looks, writes, and
 //! what a subscription admits. The desktop adapter's reading of the OS's words is
-//! `wartui-desktop`'s (`crates/wartui-desktop/tests/radio.rs`).
+//! `wartui-desktop`'s (`crates/wartui-desktop/tests/integration/radio.rs`).
 //!
 //! The driver's finding, connecting and serving run against a fake radio in its unit tests
 //! (`src/ble/link_tests.rs`). The btleplug adapter itself is checked on the bench.
