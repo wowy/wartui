@@ -67,7 +67,7 @@ protocol document, which is vendored with its license in
 No hardware needed. The simulator runs a fake fleet on a fake clock:
 
 ```sh
-cargo run -p wartui -- --sim 3 --lat 37.7749 --lon -122.4194
+cargo run -- --sim 3 --lat 37.7749 --lon -122.4194
 ```
 
 The simulated nodes behave like the firmware: they idle until assigned, ignore a repeated

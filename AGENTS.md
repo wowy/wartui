@@ -39,7 +39,7 @@ cargo machete                                              # unused dependencies
 cargo test -p wartui-core --test integration engine::      # one file's tests
 cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by name prefix
 
-cargo run --release -p wartui -- bench --db bench.db --fresh  # store I/O, sim-driven; see docs/store-io-findings.md
+cargo run --release -- bench --db bench.db --fresh           # store I/O, sim-driven; see docs/store-io-findings.md
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-linux-android
@@ -57,6 +57,9 @@ cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
 
+A bare cargo command covers only `wartui`, the workspace's `default-members`. Pass `--workspace`
+or `-p` to reach the other crates.
+
 The Android check compiles bundled SQLite, so it needs the NDK's API 31 clang,
 `aarch64-linux-android31-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
 `AR_aarch64_linux_android`). The three Android builds share `tools/android/ndk.sh`, which finds
@@ -66,9 +69,9 @@ the NDK and sets all of that. Each on-device test runs what its `build.sh` place
 Run it without hardware — the simulator runs a fake fleet on a fake clock:
 
 ```sh
-cargo run -p wartui -- --sim 3 --lat 37.7749 --lon -122.4194
-cargo run -p wartui -- ports | status | sniff        # with a bridge plugged in
-cargo run -p wartui -- --log-file wartui.log run     # the only way to see transport logs
+cargo run -- --sim 3 --lat 37.7749 --lon -122.4194
+cargo run -- ports | status | sniff        # with a bridge plugged in
+cargo run -- --log-file wartui.log run     # the only way to see transport logs
 ```
 
 See the Pager's screens without a Pager, a PNG each, drawn from the test fixtures:

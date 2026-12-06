@@ -56,10 +56,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Build
-        run: cargo build --all-targets --all-features --locked --verbose
+        run: cargo build --workspace --all-targets --all-features --locked --verbose
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       # nextest, for the JUnit file libtest writes only on nightly. Its `ci` profile is in
       # `.config/nextest.toml`.
@@ -69,7 +69,7 @@ jobs:
 
       - name: Run tests
         id: tests
-        run: cargo nextest run --all-targets --all-features --locked --profile ci
+        run: cargo nextest run --workspace --all-targets --all-features --locked --profile ci
 
       # The count in the run's summary, and a failure when no test ran. A failed test step still
       # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
