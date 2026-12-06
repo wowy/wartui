@@ -45,6 +45,12 @@
 //! page on a channel the loop reads beside the buttons, so a stop signal during an export exits at
 //! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
 //! an upload still preparing or asking, so a later one never shows its confirm.
+//!
+//! **A delete is refused while an upload is under way, or a canceled prepare's thread lives**,
+//! since both read captures and an upload's page can be closed. No capture runs while Captures is
+//! up, so a delete never meets one. The delete runs on a blocking thread, then the captures are
+//! read again and the notice says what went; on Captures a notice stays until A or B, so it is
+//! read. If the captures cannot be read again, Home's notice says what went and why.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -324,14 +330,29 @@ async fn run(
                         view = None;
                     }
                     Effect::OpenCaptures { cursor } => {
-                        match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR)))
-                            .await
-                        {
-                            Ok(Ok(list)) => ui.captures(list, cursor),
-                            Ok(Err(error)) => {
-                                ui.home(Some(format!("reading {LOOT_DIR}: {error}")));
+                        if let Err(why) = reread(&mut ui, cursor).await {
+                            ui.home(Some(why));
+                        }
+                    }
+                    Effect::Delete { captures, exports, cursor } => {
+                        // An upload reads its captures, and can outlive its screen. A canceled
+                        // prepare is idle, but its thread reads on until its report arrives.
+                        let said = if upload.under_way() || upload.prepare_lives() {
+                            words::DELETE_UPLOADING.to_owned()
+                        } else {
+                            let deleted = tokio::task::spawn_blocking(move || {
+                                captures::delete(Path::new(LOOT_DIR), &captures, &exports)
+                            })
+                            .await;
+                            match deleted {
+                                Ok(deleted) => words::deleted(&deleted),
+                                Err(error) => format!("deleting: {error}"),
                             }
-                            Err(error) => ui.home(Some(format!("reading {LOOT_DIR}: {error}"))),
+                        };
+                        match reread(&mut ui, cursor).await {
+                            Ok(()) => ui.say(said, None),
+                            // Home says what went and why the captures could not be read.
+                            Err(why) => ui.home(Some(format!("{said}; {why}"))),
                         }
                     }
                     Effect::Upload(target) => {
@@ -461,6 +482,21 @@ async fn run(
         device.send(lights.finish());
     }
     clean
+}
+
+/// Read the captures and show them, the cursor on `cursor`.
+///
+/// # Errors
+/// Why they could not be read, for the caller to say; the screen is left as it was.
+async fn reread(ui: &mut UiState, cursor: usize) -> Result<(), String> {
+    match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR))).await {
+        Ok(Ok(list)) => {
+            ui.captures(list, cursor);
+            Ok(())
+        }
+        Ok(Err(error)) => Err(format!("reading {LOOT_DIR}: {error}")),
+        Err(error) => Err(format!("reading {LOOT_DIR}: {error}")),
+    }
 }
 
 /// Put the upload of `target` up: the one under way, or a new one from the config file's keys.

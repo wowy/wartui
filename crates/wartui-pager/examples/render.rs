@@ -23,7 +23,10 @@ use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
-use wartui_pager::ui::{Back, Page, PageStage, ROWS, Screen, Tone, UiState};
+use wartui_pager::ui::{
+    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, Page, PageStage, ROWS,
+    Screen, Tone, UiState,
+};
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
 
@@ -129,6 +132,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("/root/loot/wartui/wartui-2026-12-05-14-30-07-2.csv.gz", Tone::Text),
         ],
     );
+    // The second capture exported in two files, the others never.
+    let mut exported_rows = capture_rows(3);
+    exported_rows[1].exports = ["-1.csv.gz", "-2.csv.gz"]
+        .map(|tail| PathBuf::from(format!("/root/loot/wartui/wartui-2026-12-02-14-30-07{tail}")))
+        .to_vec();
+    let confirm_delete =
+        |list, what, cursor| UiState::at(Screen::ConfirmDelete { list, what, cursor });
+    let mut not_deleted =
+        UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: ACTION_DELETE });
+    not_deleted.say(words::NOT_DELETED.to_owned(), None);
+    let mut deleted =
+        UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH });
+    deleted.say("deleted 7 captures, 4 exports".to_owned(), None);
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
@@ -163,10 +179,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
         ("summary", summary, None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
-        ("captures", UiState::at(Screen::Captures { list: capture_rows(20), cursor: 2 }), None),
+        (
+            "captures",
+            UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_FIRST + 2 }),
+            None,
+        ),
+        (
+            "captures-delete-rows",
+            UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH }),
+            None,
+        ),
+        ("captures-deleted", deleted, None),
         (
             "captures-scrolled",
-            UiState::at(Screen::Captures { list: capture_rows(20), cursor: 18 }),
+            UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_FIRST + 18 }),
             None,
         ),
         (
@@ -174,6 +200,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 }),
             None,
         ),
+        ("capture-actions-not-deleted", not_deleted, None),
+        ("delete-one", confirm_delete(capture_rows(3), Deleting::One(1), 0), None),
+        ("delete-one-exported", confirm_delete(exported_rows.clone(), Deleting::One(1), 0), None),
+        ("delete-one-exported-both", confirm_delete(exported_rows, Deleting::One(1), 1), None),
+        ("delete-dbs", confirm_delete(capture_rows(20), Deleting::Dbs, 0), None),
+        ("delete-exports", confirm_delete(capture_rows(20), Deleting::Exports, 0), None),
+        ("delete-both", confirm_delete(capture_rows(20), Deleting::DbsAndExports, 0), None),
         (
             "upload-working",
             upload(page(

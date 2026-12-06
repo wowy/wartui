@@ -5,7 +5,7 @@ wartui on Hak5's WiFi Pineapple Pager: the fleet drawn on the Pager's 480×222 s
 capture as the terminal view, from `wartui_app::view::View`.
 
 It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It uploads
-captures to WDGWars and WiGLE and exports them as WiGLE CSVs.
+captures to WDGWars and WiGLE, exports them as WiGLE CSVs, and deletes them.
 
 ## Installing
 
@@ -78,8 +78,9 @@ since the bridge keeps no scan mode, so Home opens on Start WiFi capture.
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
-| Captures | move | row 1: upload every capture's new rows; else the capture's actions | Home |
-| Capture actions | move | Upload or Export | Captures, on the same row |
+| Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
+| Capture actions | move | Upload, Export, or Delete after a confirm | Captures, on the same row |
+| Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
 | Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
@@ -147,6 +148,25 @@ into `-1`, `-2` files, as an upload is. The page shows the sightings and the row
 then each file's path to copy off with `scp`. It refuses to write over an export that is there:
 `already exported`. It refuses, too, when the first split name is there, even for an export that
 would not split.
+
+### Deleting
+
+Captures' rows 2 to 4, under "Upload all new", delete from the loot, and a capture's actions end
+in Delete. Each asks first, and B backs out with `not deleted`.
+
+| Row | Deletes |
+|---|---|
+| Delete DBs | every capture's `.db`, `-wal` and `-shm`; the exports stay |
+| Delete exports | every export in `/root/loot/wartui`; the captures stay |
+| Delete all DBs + exports | both |
+| a capture's Delete | its `.db`, `-wal` and `-shm`, and its export only when "Delete DB and its export" is picked and the `.db` went |
+
+An export delete takes every `.csv.gz` export in the loot, an earlier scan's whose capture is
+already gone included, and its confirm says so in yellow. A capture's own confirm starts on
+"Delete DB only". No delete touches an upload's `.upload` directory. A delete is refused while an
+upload is under way or a canceled one is still stopping (`an upload is running: nothing
+deleted`), since the upload reads its captures. After a delete the list is read again, with what went on the notice line:
+`deleted 7 captures, 4 exports`.
 
 ## Hak5's `pineapd`
 
