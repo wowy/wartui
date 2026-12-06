@@ -166,9 +166,9 @@ pub struct HostStatus {
     pub throttled: Option<u32>,
     /// SoC temperature in thousandths of a degree Celsius, or `None` when unreadable.
     pub soc_temp_mc: Option<i32>,
-    /// Battery voltage in millivolts, or `None` when the host has no `battery` hwmon.
+    /// Battery voltage in millivolts, or `None` when the host has no battery fuel gauge.
     pub battery_mv: Option<i32>,
-    /// Battery current in milliamps, signed as the driver reports it, `None` as for `battery_mv`.
+    /// Battery current in milliamps, positive while charging, `None` as for `battery_mv`.
     pub battery_ma: Option<i32>,
 }
 

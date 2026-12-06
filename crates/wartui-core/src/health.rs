@@ -26,9 +26,9 @@ pub struct Health {
     pub throttled: Option<u32>,
     /// Thermal zone 0, in thousandths of a degree Celsius.
     pub soc_temp_mc: Option<i32>,
-    /// Battery voltage in millivolts, from the hwmon device named `battery`.
+    /// Battery voltage in millivolts, from the battery's fuel gauge.
     pub battery_mv: Option<i32>,
-    /// Battery current in milliamps, from the same device, signed as its driver reports it.
+    /// Battery current in milliamps, from the same gauge, positive while charging.
     pub battery_ma: Option<i32>,
 }
 

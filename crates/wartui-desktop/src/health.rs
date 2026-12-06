@@ -14,16 +14,30 @@
 //! one `unsafe` call in the host workspace, kept to `mailbox_call`.
 //!
 //! `soc_temp_mc` is thermal zone 0, which is the SoC on a Pi and some sensor or other
-//! on anything else running Linux, so a laptop records it too.
+//! on anything else running Linux, so a laptop records it too. The WiFi Pineapple Pager has no
+//! thermal zone, so its temperature is `None`.
 //!
-//! `battery_mv` and `battery_ma` are the HackberryPi's MAX17048 fuel gauge, hwmon device `battery`:
-//! `in0_input` and `curr1_input`. hwmon numbers change between boots, so each sample finds it by
-//! its `name` file.
+//! `battery_mv` and `battery_ma` come from the battery's fuel gauge, whichever of two the host has:
+//!
+//! - hwmon device `battery`, the HackberryPi's MAX17048: `in0_input` in mV and `curr1_input` in mA.
+//! - failing that, the first `power_supply` of type `Battery`, the Pager's bq27546: `voltage_now`
+//!   in µV and `current_now` in µA, scaled to mV and mA.
+//!
+//! Both read current positive while charging. Some power-supply drivers, such as a laptop's ACPI
+//! `BAT0`, report current unsigned, so a power-supply gauge takes its sign from `status` when that
+//! reads `Charging` or `Discharging`.
+//!
+//! Linux gives type `Battery` to a mouse's, keyboard's or controller's battery too. Those carry a
+//! `scope` of `Device`, so the reader skips them; the Pager's gauge has no `scope` at all. It also
+//! skips a battery with no `voltage_now`, which has nothing to record.
+//!
+//! Device numbers and names change between boots and boards, so each sample finds the gauge by its
+//! `name` or `type` file.
 //!
 //! Anything missing or unreadable is `None` rather than an error: off a Pi, or off Linux,
 //! there is nothing to say, and the capture carries on either way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use wartui_core::health::Health;
 
@@ -37,31 +51,97 @@ pub fn read() -> Health {
 /// throttle word comes from a device, not a file, so it is `None` here.
 #[must_use]
 pub fn read_from(root: &Path) -> Health {
-    let battery = hwmon_named(root, "battery");
-    let battery_value = |file: &str| battery.as_ref().and_then(|dir| read_int(&dir.join(file)));
+    let gauge = Gauge::find(root);
     Health {
         throttled: None,
         soc_temp_mc: read_int(&root.join("sys/class/thermal/thermal_zone0/temp")),
-        battery_mv: battery_value("in0_input"),
-        battery_ma: battery_value("curr1_input"),
+        battery_mv: gauge.as_ref().and_then(|g| g.read(g.voltage)),
+        battery_ma: gauge.as_ref().and_then(Gauge::current),
     }
 }
 
-fn read_int(path: &Path) -> Option<i32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+/// The battery's fuel gauge: its directory, the files holding voltage and current, what their
+/// values are divided by to give mV and mA, and whether `status` gives the current's sign.
+struct Gauge {
+    dir: PathBuf,
+    voltage: &'static str,
+    current: &'static str,
+    divisor: i32,
+    sign_from_status: bool,
 }
 
-/// The first `<root>/sys/class/hwmon/*` directory whose `name` file reads exactly `name`.
-fn hwmon_named(root: &Path, name: &str) -> Option<std::path::PathBuf> {
-    let mut dirs: Vec<_> = std::fs::read_dir(root.join("sys/class/hwmon"))
+impl Gauge {
+    /// hwmon `battery` if there is one, else the first system `power_supply` of type `Battery`
+    /// with a voltage.
+    fn find(root: &Path) -> Option<Self> {
+        let hwmon = || {
+            let dir = class_entry(root, "hwmon", |dir| reads(dir, "name", "battery"))?;
+            Some(Gauge {
+                dir,
+                voltage: "in0_input",
+                current: "curr1_input",
+                divisor: 1,
+                sign_from_status: false,
+            })
+        };
+        let power_supply = || {
+            let dir = class_entry(root, "power_supply", |dir| {
+                reads(dir, "type", "Battery")
+                    && !reads(dir, "scope", "Device")
+                    && dir.join("voltage_now").is_file()
+            })?;
+            Some(Gauge {
+                dir,
+                voltage: "voltage_now",
+                current: "current_now",
+                divisor: 1000,
+                sign_from_status: true,
+            })
+        };
+        hwmon().or_else(power_supply)
+    }
+
+    fn read(&self, file: &str) -> Option<i32> {
+        read_int(&self.dir.join(file)).map(|value| value / self.divisor)
+    }
+
+    /// The current in mA, positive while charging.
+    fn current(&self) -> Option<i32> {
+        let ma = self.read(self.current)?;
+        if !self.sign_from_status {
+            return Some(ma);
+        }
+        Some(match read_text(&self.dir.join("status")).as_deref() {
+            Some("Discharging") => -ma.saturating_abs(),
+            Some("Charging") => ma.saturating_abs(),
+            _ => ma,
+        })
+    }
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
+}
+
+fn read_int(path: &Path) -> Option<i32> {
+    read_text(path)?.parse().ok()
+}
+
+/// Whether `dir`'s `file` reads exactly `value`.
+fn reads(dir: &Path, file: &str, value: &str) -> bool {
+    read_text(&dir.join(file)).is_some_and(|text| text == value)
+}
+
+/// The first `<root>/sys/class/<class>/*` directory that `matches`.
+fn class_entry(root: &Path, class: &str, matches: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut dirs: Vec<_> = std::fs::read_dir(root.join("sys/class").join(class))
         .ok()?
         .flatten()
         .map(|entry| entry.path())
         .collect();
     // Sorted, so which one is found does not depend on directory order.
     dirs.sort();
-    dirs.into_iter()
-        .find(|dir| std::fs::read_to_string(dir.join("name")).is_ok_and(|text| text.trim() == name))
+    dirs.into_iter().find(|dir| matches(dir))
 }
 
 // The guarded items from here to `parse_throttled` serve the Linux `throttled`. `test` keeps
@@ -265,6 +345,107 @@ mod tests {
         put(dir.path(), "sys/class/hwmon/hwmon5/in0_input", "5000\n");
         put(dir.path(), "sys/class/thermal/thermal_zone0/temp", "48000\n");
         assert_eq!(read_from(dir.path()), Health { soc_temp_mc: Some(48000), ..Health::default() });
+    }
+
+    #[test]
+    fn read_from_reads_power_supply_battery_when_no_hwmon_battery() {
+        // The Pager: a radio's hwmon, no thermal zone, and a power-supply gauge in µV and µA.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/hwmon/hwmon0/name", "mt7921_phy1\n");
+        put(dir.path(), "sys/class/hwmon/hwmon0/temp1_input", "61000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/status", "Charging\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/voltage_now", "4171000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/current_now", "989000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(4171), battery_ma: Some(989), ..Health::default() }
+        );
+    }
+
+    #[test]
+    fn read_from_skips_device_scoped_battery() {
+        // A mouse's battery is type `Battery` too, scoped to the device it powers.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/hidpp_battery_0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/hidpp_battery_0/scope", "Device\n");
+        put(dir.path(), "sys/class/power_supply/hidpp_battery_0/voltage_now", "3900000\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/scope", "System\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/voltage_now", "3700000\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/current_now", "-400000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(3700), battery_ma: Some(-400), ..Health::default() }
+        );
+    }
+
+    #[test]
+    fn read_from_skips_power_supply_battery_without_voltage() {
+        // A HID battery may report only a capacity. It sorts before the gauge here.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/hid-aa-battery/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/hid-aa-battery/capacity", "80\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/voltage_now", "3810000\n");
+        put(dir.path(), "sys/class/power_supply/max170xx_battery/current_now", "-250000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(3810), battery_ma: Some(-250), ..Health::default() }
+        );
+    }
+
+    #[test]
+    fn read_from_signs_current_from_status_when_driver_reports_unsigned() {
+        // A laptop's ACPI battery reports current positive in both directions.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/status", "Discharging\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "11800000\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/current_now", "1500000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(11800), battery_ma: Some(-1500), ..Health::default() }
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/status", "Charging\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "12100000\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/current_now", "-989000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(12100), battery_ma: Some(989), ..Health::default() }
+        );
+    }
+
+    #[test]
+    fn read_from_prefers_hwmon_battery_when_both_exist() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/hwmon/hwmon4/name", "battery\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/in0_input", "3900\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/curr1_input", "-150\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/voltage_now", "4171000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/current_now", "989000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(3900), battery_ma: Some(-150), ..Health::default() }
+        );
+    }
+
+    #[test]
+    fn read_from_skips_power_supply_that_is_not_a_battery() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/ac/type", "Mains\n");
+        put(dir.path(), "sys/class/power_supply/ac/voltage_now", "5000000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/voltage_now", "3780000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/current_now", "-512000\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health { battery_mv: Some(3780), battery_ma: Some(-512), ..Health::default() }
+        );
     }
 
     #[test]

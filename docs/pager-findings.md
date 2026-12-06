@@ -226,7 +226,8 @@ certificates against, is right.
 - **The battery is a power-supply device, not hwmon.** `/sys/class/power_supply/bq27546-0` is a
   TI bq27546 gauge: `VOLTAGE_NOW` 4171000 µV, `CURRENT_NOW`, `CAPACITY` 100, `TEMP`,
   `CHARGE_FULL_DESIGN` 2000000 µAh. The only hwmon device is `mt7921_phy1`. wartui's health
-  reader looks for hwmon `battery`, so it records no battery on the Pager.
+  reader looks for hwmon `battery`, so it records no battery on the Pager. Since #468 the reader
+  falls back to the power-supply battery, so Pager captures record it.
 - **There is no thermal zone**, so the SoC temperature is not recorded either.
 
 ## Bluetooth
