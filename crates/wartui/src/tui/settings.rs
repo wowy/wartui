@@ -10,7 +10,7 @@
 //! The rows' rules are [`Form`]'s (`wartui_app::settings::form` `//!`): what each is seeded from,
 //! how it steps, when it is locked and what `Enter` sends. The modal words them, and adds the
 //! pages, the typed rows and the format row. The bridge's rows are never written to
-//! `wartui.toml`. The bridge keeps no scan mode, so the bluetooth row is held by the run, which
+//! `wartui.toml`. The bridge keeps no scan mode, so the scan bt row is held by the run, which
 //! starts the scan in that mode again after the bridge reboots. The bridge picks which node scans
 //! Bluetooth.
 //!
@@ -390,7 +390,7 @@ pub(super) fn apply(
         text.push_str(&format!("; fan {duty} sent to the bridge"));
     }
     if let Some(on) = edit.bluetooth {
-        text.push_str(if on { "; bluetooth on" } else { "; bluetooth off" });
+        text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
@@ -401,9 +401,9 @@ pub(super) fn apply(
     }
     if let Some(on) = edit.sd_log {
         text.push_str(if on {
-            "; sd log on sent to the bridge"
+            "; sd debug log on sent to the bridge"
         } else {
-            "; sd log off sent to the bridge"
+            "; sd debug log off sent to the bridge"
         });
     }
     if let Some(speed) = edit.sd_speed {
@@ -586,8 +586,8 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (
             Some(Field::Bluetooth),
             match modal.form.bluetooth() {
-                Some(on) => row("bluetooth", &on_off(on), Field::Bluetooth),
-                None => locked("bluetooth", Field::Bluetooth),
+                Some(on) => row("scan bt", &on_off(on), Field::Bluetooth),
+                None => locked("scan bt", Field::Bluetooth),
             },
         ),
         (
@@ -634,8 +634,8 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (
             Some(Field::SdLog),
             match modal.form.sd_log() {
-                Some(on) => row("log", &on_off(on), Field::SdLog),
-                None => locked("log", Field::SdLog),
+                Some(on) => row("debug log", &on_off(on), Field::SdLog),
+                None => locked("debug log", Field::SdLog),
             },
         ),
         (
@@ -1441,7 +1441,7 @@ mod tests {
         tx.try_send(Command::StopScan).unwrap();
         let mut ui = steering(&tx, saving_to(&target));
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
-        // The pool, planner, fan and bluetooth rows moved, so the modal sends four commands.
+        // The pool, planner, fan and scan bt rows moved, so the modal sends four commands.
         for row in [Field::Pool, Field::Planner, Field::Fan, Field::Bluetooth] {
             while ui.modal().expect("open").selected != row {
                 ui.on_modal_key(key(KeyCode::Char('j')), &snapshot);
@@ -2642,7 +2642,7 @@ mod tests {
 
         let lines: Vec<&str> = screen.lines().collect();
         let at = |text: &str| lines.iter().position(|line| line.contains(text)).expect(text);
-        let log = at("log               ◂ on ▸");
+        let log = at("debug log         ◂ on ▸");
         assert_eq!(at("sd card"), log - 1, "{screen}");
         assert_eq!(at("speed             ◂ 8 MHz ▸"), log + 1, "{screen}");
         assert_eq!(at("format              "), log + 2, "{screen}");
@@ -2661,7 +2661,7 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(ui.modal().expect("open").form.sd_log(), Some(false));
         let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("log               ◂ off ▸"), "{screen}");
+        assert!(screen.contains("debug log         ◂ off ▸"), "{screen}");
 
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
         assert_eq!(ui.modal().expect("open").form.sd_log(), Some(true));
@@ -2682,7 +2682,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetSdLog(false));
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("sd log off sent to the bridge"), "{notice}");
+        assert!(notice.contains("sd debug log off sent to the bridge"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
         assert!(!file.contains("log"), "the bridge keeps it, not the file: {file}");
     }
@@ -2701,7 +2701,7 @@ mod tests {
 
         assert!(rx.try_recv().is_err(), "no SetSdLog");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(!notice.contains("sd log"), "{notice}");
+        assert!(!notice.contains("sd debug log"), "{notice}");
     }
 
     #[test]
@@ -2715,8 +2715,8 @@ mod tests {
             ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
             assert_eq!(ui.modal().expect("open").form.sd_log(), None, "{value}");
             let screen = modal_screen(&snapshot, &mut ui);
-            let row = line_with(&screen, "log    ");
-            assert!(row.contains(&format!("log                 {value}")), "{value}: {screen}");
+            let row = line_with(&screen, "debug log    ");
+            assert!(row.contains(&format!("debug log           {value}")), "{value}: {screen}");
             // Nothing steps it, so it never shows arrows.
             assert!(!row.contains('◂') && !row.contains('▸'), "{value}: {screen}");
 
@@ -2835,7 +2835,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let mut ui = steering(&tx, saving_to(&target));
         select(Field::Bluetooth, &mut ui, &snapshot);
-        assert!(modal_screen(&snapshot, &mut ui).contains("bluetooth         ◂ off ▸"));
+        assert!(modal_screen(&snapshot, &mut ui).contains("scan bt           ◂ off ▸"));
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
@@ -2843,7 +2843,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetBluetooth(true));
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("bluetooth on"), "{notice}");
+        assert!(notice.contains("scan bt on"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
         assert!(!file.contains("bluetooth"), "the bridge's scan, not the file's: {file}");
     }
@@ -2855,14 +2855,14 @@ mod tests {
         let mut ui = steering(&tx, Settings::default());
         select(Field::Bluetooth, &mut ui, &snapshot);
         let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("bluetooth         ◂ on ▸"), "{screen}");
+        assert!(screen.contains("scan bt           ◂ on ▸"), "{screen}");
         ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
         assert_eq!(rx.try_recv().unwrap(), Command::SetBluetooth(false));
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("bluetooth off"), "{notice}");
+        assert!(notice.contains("scan bt off"), "{notice}");
     }
 
     #[test]
@@ -2879,7 +2879,7 @@ mod tests {
 
         assert!(rx.try_recv().is_err(), "no SetBluetooth");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(!notice.contains("bluetooth"), "{notice}");
+        assert!(!notice.contains("scan bt"), "{notice}");
     }
 
     #[test]
@@ -2893,7 +2893,7 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(ui.modal().expect("open").form.bluetooth(), None);
         let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("bluetooth           scan stopped"), "{screen}");
+        assert!(screen.contains("scan bt             scan stopped"), "{screen}");
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
@@ -3146,7 +3146,7 @@ mod tests {
         assert!(row(23).trim_matches('│').trim().is_empty(), "{rendered}");
         assert!(row(22).starts_with("│format              53.7 of 58.9 GB free"), "{rendered}");
         assert!(row(21).starts_with("│speed             ◂ 8 MHz ▸"), "{rendered}");
-        assert!(row(20).starts_with("│log               ◂ on ▸"), "{rendered}");
+        assert!(row(20).starts_with("│debug log         ◂ on ▸"), "{rendered}");
         assert!(row(19).starts_with("│sd card "), "{rendered}");
         assert!(row(12).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
         assert!(row(11).starts_with("│wait for gps      ◂ on ▸"), "{rendered}");
@@ -3204,7 +3204,7 @@ mod tests {
         "planner",
         "sparse nodes",
         "fan",
-        "bluetooth",
+        "scan bt",
         "wardrive esp",
         "remember bridge",
         "excluded ssids",
@@ -3221,7 +3221,7 @@ mod tests {
         "wigle token",
         "",
         "sd card",
-        "log",
+        "debug log",
         "speed",
         "format",
     ];
@@ -3255,7 +3255,7 @@ mod tests {
             "wigle token",
             "",
             "sd card",
-            "log",
+            "debug log",
             "speed",
             "",
             "enter save · esc cancel",

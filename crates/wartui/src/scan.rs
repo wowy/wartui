@@ -13,7 +13,7 @@
 //! a second joins. Without an action, nothing is sent but a status request.
 //!
 //! The bridge is resolved to one board as `wartui pool` resolves it. A `wartui run` holds the
-//! port, so this runs only while none is attached; in `run`, settings' `bluetooth` row toggles
+//! port, so this runs only while none is attached; in `run`, settings' `scan bt` row toggles
 //! it and quitting stops the scan.
 
 use anyhow::{Context, Result, bail};

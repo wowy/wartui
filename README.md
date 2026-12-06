@@ -206,16 +206,16 @@ the pop-up again if the run still waits.
 
 ### In settings (`c`)
 
-| Key                 | What it does                                                                                                                         |
-|---------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                    |
-| `←` `→` / `h` `l`   | Change the selected row; the pool, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends               |
-| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                 |
-| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                           |
-| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                       |
-| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, bluetooth, wardrive esp, sd log and sd speed to the bridge, rest to `wartui.toml` |
-| `Esc` / `q`         | Close without changing anything                                                                                                      |
-| `ctrl-c`            | Quit                                                                                                                                 |
+| Key                 | What it does                                                                                                                             |
+|---------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                        |
+| `←` `→` / `h` `l`   | Change the selected row; the pool, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                     |
+| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                               |
+| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                           |
+| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
+| `Esc` / `q`         | Close without changing anything                                                                                                          |
+| `ctrl-c`            | Quit                                                                                                                                     |
 
 On the `excluded ssids` page:
 
@@ -232,7 +232,7 @@ On the `excluded ssids` page:
 The bridge splits the channel pool across its nodes, and re-splits it whenever a node joins or
 leaves. That split is what the fleet is for. `run` starts the bridge's scan once a GPS receiver
 holds a fix, and a clean quit stops it; a run that is killed leaves the fleet scanning, and the
-next `run` restarts it clean. No key or flag assigns channels to a node. The settings' `bluetooth`
+next `run` restarts it clean. No key or flag assigns channels to a node. The settings' `scan bt`
 row only adds Bluetooth to the scan or takes it off; the bridge picks the node and shares that
 node's channels among the rest.
 
@@ -247,7 +247,7 @@ The default, `all`, is every channel a node can tune; `us` and `eu` are what the
 permit ([§ "Channel pools"](crates/wartui/README.md#channel-pools)).
 
 At most one node scans Bluetooth, and none does by default. That node scans back to back, does no
-Wi-Fi, and its block's `channels` line reads `bluetooth`. The settings' `bluetooth` row asks the
+Wi-Fi, and its block's `channels` line reads `bluetooth`. The settings' `scan bt` row asks the
 bridge for the scan, which it gives to one node once two can scan.
 
 **Fleet states, GPS, channel-pool detail, and troubleshooting are in
