@@ -48,7 +48,7 @@ about the machine. `--config` passed through `-- ARGS` is used instead. A bare `
 has no remembered bridge and finds the board by sweeping the attached P4 bridges, so naming the
 bridge is the way to avoid opening another one. A `--bridge` render also drives the real fleet:
 `run` starts the bridge's scan on the pool it holds, on otherwise default host settings, so
-the screen is not the operator's own setup, and the settings' `bluetooth` row toggles the
+the screen is not the operator's own setup, and the settings' `scan bt` row toggles the
 bridge's Bluetooth scan. Its closing `q` stops the scan.
 """
 

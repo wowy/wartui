@@ -1339,13 +1339,13 @@ move nor close; `↑` and `↓` leave it, and the footer shows the `ctrl-u` tip 
 text. `wigle name` shows in full, cut short with `…` when it is wider than the row. `wdgwars` and
 `wigle token` show their last three characters, up to six bullets before them, and from ten
 characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
-but the pool, the planner, `sparse nodes`, the fan, `scan bt`, `wardrive esp`, `debug log` and
+but `channels`, `scan plan`, `sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and
 `speed` to `excluded-ssids`, `[bridge]`, `[gps]` and `[api-keys]`, whatever was there, and settings
 closes. `update rate` goes to the engine only when it moved, which sets the receiver at once;
-unmoved, `bridge-rate-hz` stays as the file had it. The pool, the planner, `sparse nodes`, the fan,
+unmoved, `bridge-rate-hz` stays as the file had it. `channels`, `scan plan`, `sparse nodes`, `fan`,
 `scan bt`, `wardrive esp`, `debug log` and `speed` go to the bridge only when their rows moved, and
-none is written to `wartui.toml`; the planner and `sparse nodes` go together when either moved. The
-bridge keeps the pool, the planner, `sparse nodes`, the fan, `wardrive esp`, `debug log` and
+none is written to `wartui.toml`; `scan plan` and `sparse nodes` go together when either moved. The
+bridge keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
 `speed`; the run keeps `scan bt` and asks for it again when the bridge reboots. While the bridge
 reports the scan stopped, `scan bt` reads `scan stopped` and does not step, since the run starts the
 scan once the bridge answers. Before the bridge has reported a scan, it reads `off`, and the run
