@@ -173,7 +173,7 @@ Two things fall out that are worth measuring for their own sake:
   `Bob, Alice "and" Co` reached the CSV as `"Bob, Alice ""and"" Co"` — quoted,
   both characters intact, where the vendor line would have delivered
   `Bob_ Alice`. The encoding half of that is pinned in
-  `crates/wartui-proto/tests/wire.rs`.
+  `crates/wartui-proto/tests/integration/wire.rs`.
 
 ## Found on the bench, fixed after it
 

@@ -11,7 +11,7 @@
 //! deals a [`ChannelSet`]: a pool's channels, or a phone's list.
 //!
 //! **A [`Dealer`] cuts the set into one share per Wi-Fi slot**, and each deal is its own type, so
-//! each is tested alone and all of them pass one contract suite (`tests/planner.rs`):
+//! each is tested alone and all of them pass one contract suite (`tests/integration/planner.rs`):
 //!
 //! - [`Even`] deals one order, 1, 6 and 11 first, round-robin, so shares differ by at most one
 //!   channel and sweep times stay within one dwell of each other.

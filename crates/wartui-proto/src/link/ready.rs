@@ -40,9 +40,10 @@ pub const READY_CORE_LEN: usize = 46;
 
 /// The bridge firmware this tree builds, and the version its `Ready` carries.
 ///
-/// Mirrors `version` in `firmware/p4-bridge/Cargo.toml`; `crates/wartui-proto/tests/version.rs`
-/// fails when the two differ. It follows semantic versioning for the link's unfrozen messages
-/// (`crate::link` `//!`): a changed message is a major, a new one a minor.
+/// Mirrors `version` in `firmware/p4-bridge/Cargo.toml`;
+/// `crates/wartui-proto/tests/integration/version.rs` fails when the two differ. It follows
+/// semantic versioning for the link's unfrozen messages (`crate::link` `//!`): a changed message
+/// is a major, a new one a minor.
 pub const BRIDGE_VERSION: Version = Version::new(3, 0, 0);
 
 const MAC: usize = 1;

@@ -36,8 +36,8 @@ cargo clippy --workspace --all-targets
 cargo fmt --check
 cargo machete                                              # unused dependencies, firmware included; CI runs it
 
-cargo test -p wartui-core --test engine                    # one test binary
-cargo test -p wartui-core --test engine engine_ignores_    # tests by name prefix
+cargo test -p wartui-core --test integration engine::      # one file's tests
+cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by name prefix
 
 cargo run --release -p wartui -- bench --db bench.db --fresh  # store I/O, sim-driven; see docs/store-io-findings.md
 
@@ -398,12 +398,13 @@ the bottom one and a crate of its own.
 and unix millis), touches no socket, opens no file. `wartui_core::runtime::drive` is the only
 place that reads a clock and performs actions. This is what makes liveness aging, reboot
 detection, adoption against the P4's reported plan and the run's scan start and restart rules
-testable in microseconds against a clock the test invents (`crates/wartui-core/tests/engine.rs`).
-Do not reach for `Instant::now()`, I/O or `async` inside `engine`. An over-the-air update is split
-the same way: `ota::OtaSession` is the pure state machine and `runtime::drive_fleet` its driver,
-running every node's session at once (`crates/wartui-core/tests/ota.rs`). So is the P4's planner:
+testable in microseconds against a clock the test invents
+(`crates/wartui-core/tests/integration/engine.rs`). Do not reach for `Instant::now()`, I/O or
+`async` inside `engine`. An over-the-air update is split the same way: `ota::OtaSession` is the
+pure state machine and `runtime::drive_fleet` its driver, running every node's session at once
+(`crates/wartui-core/tests/integration/ota.rs`). So is the P4's planner:
 `wartui_proto::fleet::Fleet` is pure, `firmware/p4-bridge/src/fleet.rs` drives it, and
-`crates/wartui-proto/tests/fleet.rs` tests it.
+`crates/wartui-proto/tests/integration/fleet.rs` tests it.
 
 Operator keypresses are `Event::Command`, not methods — a keypress and a heartbeat have to be
 ordered against each other. Only `c`, `p` and the waiting-for-GPS pop-up's `Enter` get that
@@ -460,8 +461,9 @@ is here rather than only in a `//!`.
   its planner, authors every `Assign` and `Stop`, and builds the `UpdateChunk`s from its node image
   cache; the host sends a node only an update's other records. Encode/decode is written out by
   hand, never by
-  transmuting a packed struct, and pinned byte-for-byte in `crates/wartui-proto/tests/bus.rs` and
-  `tests/wire.rs`. Link frames are up to 1152 bytes each way. `docs/node-bus.md` has the table.
+  transmuting a packed struct, and pinned byte-for-byte in
+  `crates/wartui-proto/tests/integration/bus.rs` and `tests/integration/wire.rs`. Link frames are
+  up to 1152 bytes each way. `docs/node-bus.md` has the table.
 - **A wire change means updating every node at once.** `wartui-proto` is a path dependency of every
   firmware. A record whose body is not its type's length is counted as `incompatible` and named in
   the footer (`N frames from an older firmware — update`), never admitted to the node table and
@@ -488,12 +490,12 @@ is here rather than only in a `//!`.
   identity, and `wartui ota` updates it, so update the fleet together. The node
   firmware's `version` in `firmware/node/Cargo.toml` is bumped on every change to what its image
   builds from, Markdown aside: before 1.0 a minor bump may break the wire and a patch bump may not.
-  `bus::NODE_VERSION` mirrors it, and `crates/wartui-proto/tests/version.rs` fails when they differ.
-  `firmware/p4-bridge`'s version follows semantic versioning instead, for the host link's
-  unfrozen messages: a changed message's bytes is a major, a new message a minor, and a patch
-  changes none. `link::BRIDGE_VERSION` mirrors it, `tests/version.rs` fails when they differ, and
-  `crates/wartui-proto/tests/link_messages.txt` holds every message's bytes, so a change without
-  its bump fails a test.
+  `bus::NODE_VERSION` mirrors it, and `crates/wartui-proto/tests/integration/version.rs` fails
+  when they differ. `firmware/p4-bridge`'s version follows semantic versioning instead, for the
+  host link's unfrozen messages: a changed message's bytes is a major, a new message a minor, and
+  a patch changes none. `link::BRIDGE_VERSION` mirrors it, `tests/integration/version.rs` fails
+  when they differ, and `crates/wartui-proto/tests/link_messages.txt` holds every message's bytes,
+  so a change without its bump fails a test.
   The node's `trial` sector layout, which one image writes and the next reads, is frozen with the
   bus's core (`crates/wartui-proto/src/ota/trial.rs`). **No version marker but
   `store::SCHEMA_VERSION` moves until 1.0**, whatever a layout does. The workspace version in the
@@ -728,8 +730,8 @@ edit stops; follow the pointer before changing the rule.
   delete marks the entry `0xE5` before it frees the chain. A host's file requests are served
   between the writer's tasks: reads go through `sd::read`, which checks the file's entry again
   after its data and writes nothing, and deletes through the appender's own delete. In
-  `crates/wartui-proto/tests/sd_append.rs` the flush-step test pins the flush's order, the
-  deleted-entry test the one cache, and the power-cut replay, which cuts after every write, an
+  `crates/wartui-proto/tests/integration/sd_append.rs` the flush-step test pins the flush's order,
+  the deleted-entry test the one cache, and the power-cut replay, which cuts after every write, an
   oldest-file or a named delete's included, the rest. Changing one needs that replay to pass.
   → `crates/wartui-proto/src/sd/append.rs` `//!`, `firmware/p4-bridge/src/sd_log.rs` `//!`,
   `firmware/p4-bridge/src/sd.rs` `//!`
@@ -892,7 +894,7 @@ edit stops; follow the pointer before changing the rule.
   Exception: `README.md` carries the full keyboard list, settings modal included, and surfaces
   any other key usage an operator needs at a glance. Keep its tables identical to
   `crates/wartui/README.md` § "Keyboard commands", and change both together;
-  `crates/wartui/tests/readme.rs` fails when they differ.
+  `crates/wartui/tests/integration/readme.rs` fails when they differ.
 - **The wartui-carrier's design stays private.** Its PCB designs and layouts are proprietary.
   The P4's and the C5s' pinouts are public, so others can write code for the boards with this
   repo as the example. Docs, comments, commit messages and PRs may give:

@@ -1,0 +1,1113 @@
+//! The settings' schema, their rules, and the one path that saves them, against a store held in
+//! memory.
+
+use std::error::Error;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::mpsc;
+use wartui_app::session::Controls;
+use wartui_app::settings::form::Form;
+use wartui_app::settings::{
+    ApiKeys, Bridge, Config, Gps, Link, SaveError, SecretStore, Settings, SettingsEdit,
+    SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+};
+use wartui_app::view::View;
+use wartui_bridge::remember::BridgeMemory;
+use wartui_core::engine::{Command, Snapshot};
+use wartui_proto::fan::FanDuty;
+use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::sd::SdSpeed;
+
+use crate::common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
+
+/// Settings kept in `store`, last loaded as `saved`, with the bridge `memory` holds.
+fn kept(store: &Arc<Fake>, saved: Config, memory: &BridgeMemory) -> Settings {
+    Settings::new(Some(store.clone() as Arc<dyn SettingsStore>), saved, memory.clone())
+}
+
+/// What a store holding `text` refuses, as anyhow's `{:#}` prints it: each error in the chain,
+/// joined by `: `.
+fn load_error(text: &str) -> String {
+    let error = load(Fake::holding(text).as_ref()).unwrap_err();
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        chain.push_str(&format!(": {next}"));
+        source = next.source();
+    }
+    chain
+}
+
+/// Controls sending on `tx` and saving through `settings`.
+fn controls(tx: &mpsc::Sender<Command>, settings: &Settings) -> Controls {
+    Controls::new(tx.clone(), settings.clone())
+}
+
+/// [`Controls::follow`] over `settings`, as a session's follow task calls it.
+fn follow(settings: &Settings, snapshot: &Snapshot) {
+    let (tx, _rx) = mpsc::channel(4);
+    controls(&tx, settings).follow(snapshot);
+}
+
+/// The settings modal's rows, unmoved, over `saved` with remembering `on`.
+fn unmoved(saved: &Config, on: bool) -> SettingsEdit {
+    SettingsEdit {
+        remember_bridge: on,
+        wait_for_fix: saved.gps.waits_for_fix(),
+        api_keys: saved.api_keys.clone(),
+        excluded_ssids: saved.excluded_ssids.clone(),
+        ..SettingsEdit::default()
+    }
+}
+
+/// A `Config` holding every key the settings modal saves.
+fn full() -> Config {
+    Config {
+        excluded_ssids: vec!["HomeNet".to_owned(), "Pixel 9".to_owned()],
+        bridge: Bridge {
+            remember: Some(true),
+            mac: Some([0xAA, 0xBB, 0xCC, 1, 2, 3]),
+            serial: Some("AAAAAAAAAA".to_owned()),
+            bluetooth_address: Some("02:00:5E:10:44:C1".to_owned()),
+            link: Some(Link::Bluetooth),
+        },
+        gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) },
+        api_keys: ApiKeys {
+            wdgwars: "abc123def456".to_owned(),
+            wigle_name: "AIDexamplename".to_owned(),
+            wigle_token: "exampletoken789".to_owned(),
+        },
+    }
+}
+
+/// A `Config` with only the bridge's GPS rate set.
+fn rate_only(rate: u8) -> Config {
+    Config { gps: Gps { bridge_rate_hz: Some(rate), wait_for_fix: None }, ..Config::default() }
+}
+
+/// `config` written and read back.
+fn round_trip(config: &Config) -> Config {
+    parse(&serialize(config).expect("valid settings")).expect("text that parses")
+}
+
+#[test]
+fn settings_load_returns_default_when_store_holds_nothing() {
+    assert_eq!(load(Fake::empty().as_ref()).unwrap(), Config::default());
+}
+
+#[test]
+fn settings_load_points_at_pool_command_when_text_has_pool_key() {
+    // The bridge holds the pool, so the settings have no key for it.
+    let chain = load_error("pool = \"us\"\n");
+    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
+    assert!(chain.contains("set it with `wartui pool`"), "{chain}");
+    assert!(chain.contains("line 1"), "the parse error still names the line: {chain}");
+}
+
+#[test]
+fn settings_load_points_at_scan_command_when_text_has_bluetooth_table() {
+    // The bridge picks the node that scans Bluetooth, so the table is as unknown as any other.
+    let chain = load_error("[bluetooth]\nremember = true\n");
+    assert!(chain.contains("wartui.toml"), "{chain}");
+    assert!(chain.contains("`wartui scan start --bluetooth`"), "{chain}");
+}
+
+#[test]
+fn settings_load_adds_no_bridge_hint_when_unknown_table_is_another() {
+    let chain = load_error("[not-a-real-table]\nx = 1\n");
+    assert!(!chain.contains("the bridge"), "{chain}");
+}
+
+#[test]
+fn settings_load_names_store_when_settings_are_refused() {
+    let error = load(Fake::holding("[gps]\nbridge-rate-hz = 9\n").as_ref()).unwrap_err();
+    assert_eq!(error.to_string(), "in wartui.toml");
+}
+
+#[test]
+fn settings_parse_accepts_empty_text() {
+    assert!(parse("").unwrap().excluded_ssids.is_empty());
+}
+
+#[test]
+fn settings_parse_rejects_unknown_key() {
+    assert!(parse("[bridge]\nremember = true\ntypo = 1\n").is_err());
+}
+
+#[test]
+fn settings_parse_rejects_unknown_table() {
+    assert!(parse("[not-a-real-table]\nx = 1\n").is_err());
+}
+
+#[test]
+fn settings_parse_reads_bridge_rate_when_gps_table_present() {
+    assert_eq!(parse("[gps]\nbridge-rate-hz = 2\n").unwrap().gps.bridge_rate_hz, Some(2));
+}
+
+#[test]
+fn settings_load_rejects_bridge_rate_when_out_of_range() {
+    for rate in [0, 6] {
+        let chain = load_error(&format!("[gps]\nbridge-rate-hz = {rate}\n"));
+        assert!(chain.contains("gps.bridge-rate-hz"), "{chain}");
+    }
+}
+
+#[test]
+fn settings_parse_rejects_unknown_key_when_under_gps_table() {
+    assert!(parse("[gps]\nrate = 2\n").is_err());
+}
+
+#[test]
+fn settings_parse_reads_wait_for_fix_when_gps_table_present() {
+    assert_eq!(parse("[gps]\nwait-for-fix = false\n").unwrap().gps.wait_for_fix, Some(false));
+}
+
+#[test]
+fn settings_serialize_writes_wait_for_fix_that_reloads_when_set() {
+    let skip = Config {
+        gps: Gps { bridge_rate_hz: None, wait_for_fix: Some(false) },
+        ..Config::default()
+    };
+    let text = serialize(&skip).unwrap();
+    assert!(text.contains("[gps]\nwait-for-fix = false"), "{text}");
+    assert_eq!(parse(&text).unwrap().gps.wait_for_fix, Some(false));
+}
+
+#[test]
+fn settings_serialize_omits_gps_table_when_rate_is_unset() {
+    let text = serialize(&Config::default()).unwrap();
+    assert!(!text.contains("[gps]"), "{text}");
+}
+
+#[test]
+fn settings_serialize_writes_gps_table_that_reloads_when_rate_is_set() {
+    assert_eq!(round_trip(&full()).gps.bridge_rate_hz, Some(2));
+}
+
+#[test]
+fn settings_serialize_writes_every_key_that_reloads_when_all_are_set() {
+    let saved = round_trip(&full());
+    assert_eq!(saved.gps.bridge_rate_hz, Some(2));
+    assert_eq!(saved.excluded_ssids, ["HomeNet", "Pixel 9"]);
+    assert_eq!(saved.api_keys.wdgwars, "abc123def456");
+    assert_eq!(saved.api_keys.wigle_name, "AIDexamplename");
+    assert_eq!(saved.api_keys.wigle_token, "exampletoken789");
+    assert_eq!(saved.bridge.link, Some(Link::Bluetooth));
+    assert_eq!(saved.bridge.bluetooth_address.as_deref(), Some("02:00:5E:10:44:C1"));
+}
+
+#[test]
+fn settings_parse_reads_link_when_bridge_table_names_one() {
+    assert_eq!(
+        parse("[bridge]\nlink = \"bluetooth\"\n").unwrap().bridge.link,
+        Some(Link::Bluetooth)
+    );
+    assert_eq!(parse("[bridge]\nlink = \"usb\"\n").unwrap().bridge.link, Some(Link::Usb));
+}
+
+#[test]
+fn settings_parse_rejects_link_when_it_names_no_link() {
+    assert!(parse("[bridge]\nlink = \"wifi\"\n").is_err());
+}
+
+#[test]
+fn settings_load_rejects_bluetooth_address_when_remember_is_off() {
+    let chain =
+        load_error("[bridge]\nremember = false\nbluetooth-address = \"02:00:5E:10:44:C1\"\n");
+    assert!(chain.contains("bluetooth-address"), "{chain}");
+}
+
+#[test]
+fn settings_serialize_writes_excluded_ssids_that_reload() {
+    let text = serialize(&full()).unwrap();
+    assert_eq!(parse(&text).unwrap().excluded_ssids, ["HomeNet", "Pixel 9"]);
+    assert!(text.contains("excluded-ssids = [\"HomeNet\", \"Pixel 9\"]"), "{text}");
+}
+
+#[test]
+fn settings_excluded_ssid_bytes_yields_each_entry_as_bytes_when_list_is_set() {
+    let config = full();
+    let bytes: Vec<Vec<u8>> = excluded_ssid_bytes(&config.excluded_ssids).collect();
+    assert_eq!(bytes, [b"HomeNet".to_vec(), b"Pixel 9".to_vec()]);
+}
+
+#[test]
+fn settings_serialize_omits_excluded_ssids_when_list_is_empty() {
+    let text = serialize(&rate_only(3)).unwrap();
+    assert!(!text.contains("excluded-ssids"), "{text}");
+}
+
+#[test]
+fn settings_load_rejects_excluded_ssid_when_entry_is_empty() {
+    let chain = load_error("excluded-ssids = [\"HomeNet\", \"\"]\n");
+    assert!(chain.contains("excluded-ssids: an entry is empty"), "{chain}");
+}
+
+#[test]
+fn settings_load_rejects_excluded_ssid_when_entry_is_over_32_bytes() {
+    let chain = load_error(&format!("excluded-ssids = [\"{}\"]\n", "x".repeat(33)));
+    assert!(chain.contains("longer than 32 bytes"), "{chain}");
+}
+
+#[test]
+fn settings_load_rejects_excluded_ssid_when_entry_is_listed_twice() {
+    let chain = load_error("excluded-ssids = [\"HomeNet\", \"Pixel 9\", \"HomeNet\"]\n");
+    assert!(chain.contains("\"HomeNet\" is listed twice"), "{chain}");
+}
+
+#[test]
+fn settings_serialize_omits_bridge_table_when_remember_is_unset() {
+    let text = serialize(&rate_only(3)).unwrap();
+    assert!(!text.contains("[bridge]"), "{text}");
+}
+
+#[test]
+fn settings_serialize_writes_bridge_table_that_reloads_when_remember_is_off() {
+    let config = Config {
+        bridge: Bridge { remember: Some(false), ..Bridge::default() },
+        ..Config::default()
+    };
+    let text = serialize(&config).unwrap();
+    assert!(text.contains("[bridge]\nremember = false"), "{text}");
+    assert_eq!(parse(&text).unwrap().bridge.remember, Some(false));
+}
+
+#[test]
+fn settings_parse_rejects_unknown_key_when_under_bridge_table() {
+    assert!(parse("[bridge]\nremember = true\nport = \"/dev/ttyACM0\"\n").is_err());
+}
+
+#[test]
+fn settings_parse_reads_bridge_table_when_mac_is_set() {
+    let config = parse("[bridge]\nmac = \"aa:BB:cc:01:02:03\"\n").unwrap();
+    assert_eq!(config.bridge.remember, None);
+    assert_eq!(config.bridge.mac, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
+}
+
+#[test]
+fn settings_serialize_writes_bridge_table_that_reloads_when_mac_is_set() {
+    let text = serialize(&full()).unwrap();
+    let saved = parse(&text).unwrap();
+    assert_eq!(saved.bridge.remember, Some(true));
+    assert_eq!(saved.bridge.mac, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
+    assert!(
+        text.contains("[bridge]\nremember = true\nmac = \"AA:BB:CC:01:02:03\""),
+        "as `wartui ports` prints it: {text}"
+    );
+    assert_eq!(saved.bridge.serial.as_deref(), Some("AAAAAAAAAA"));
+}
+
+#[test]
+fn settings_load_rejects_bridge_mac_when_malformed() {
+    let chain = load_error("[bridge]\nmac = \"AA:BB:CC\"\n");
+    assert!(chain.contains("bridge.mac"), "{chain}");
+}
+
+#[test]
+fn settings_refuses_bridge_mac_when_remember_is_off() {
+    let chain = load_error("[bridge]\nremember = false\nmac = \"AA:BB:CC:01:02:03\"\n");
+    assert!(chain.contains("bridge.mac"), "{chain}");
+    let forgetting = Config {
+        bridge: Bridge { remember: Some(false), mac: Some(BRIDGE), ..Bridge::default() },
+        ..Config::default()
+    };
+    assert!(serialize(&forgetting).is_err(), "a save is refused the same way");
+}
+
+#[test]
+fn settings_bridge_memory_holds_saved_bridge_when_remember_is_unset() {
+    let saved = Bridge {
+        mac: Some(BRIDGE),
+        serial: Some("AAAAAAAAAA".to_owned()),
+        bluetooth_address: Some("02:00:5E:10:9D:25".to_owned()),
+        ..Bridge::default()
+    };
+    let memory = saved.memory();
+    assert!(memory.is_enabled());
+    assert_eq!(memory.recall(), Some(BRIDGE));
+    assert_eq!(memory.recall_serial().as_deref(), Some("AAAAAAAAAA"));
+    assert_eq!(memory.recall_bluetooth().as_deref(), Some("02:00:5E:10:9D:25"));
+}
+
+#[test]
+fn settings_bridge_memory_remembers_nothing_when_remember_is_off() {
+    let memory = Bridge { remember: Some(false), ..Bridge::default() }.memory();
+    assert!(!memory.is_enabled());
+    memory.remember_on(BRIDGE, None);
+    assert_eq!(memory.recall(), None, "nothing is remembered while off");
+}
+
+#[test]
+fn settings_load_rejects_bridge_serial_when_remember_is_off() {
+    let chain = load_error("[bridge]\nremember = false\nserial = \"AAAAAAAAAA\"\n");
+    assert!(chain.contains("bridge.serial"), "{chain}");
+}
+
+#[test]
+fn settings_serialize_writes_empty_api_keys_when_config_is_default() {
+    let text = serialize(&Config::default()).unwrap();
+    assert_eq!(text, "[api-keys]\nwdgwars = \"\"\nwigle-name = \"\"\nwigle-token = \"\"\n");
+}
+
+#[test]
+fn settings_parse_reads_api_keys_table() {
+    assert_eq!(parse("[api-keys]\nwdgwars = \"abc\"\n").unwrap().api_keys.wdgwars, "abc");
+}
+
+#[test]
+fn settings_parse_reads_wigle_keys_when_api_keys_table_holds_them() {
+    let text = "[api-keys]\nwigle-name = \"AIDexamplename\"\nwigle-token = \"tok\"\n";
+    let keys = parse(text).unwrap().api_keys;
+    assert_eq!(keys.wigle_name, "AIDexamplename");
+    assert_eq!(keys.wigle_token, "tok");
+    assert_eq!(keys.wdgwars, "", "an absent key reads as not set");
+}
+
+#[test]
+fn settings_parse_returns_empty_api_key_when_table_absent() {
+    assert_eq!(parse("[gps]\nbridge-rate-hz = 2\n").unwrap().api_keys.wdgwars, "");
+}
+
+#[test]
+fn settings_parse_rejects_unknown_key_when_under_api_keys_table() {
+    assert!(parse("[api-keys]\nbeacondb = \"abc\"\n").is_err());
+}
+
+/// `error` and every source under it, joined by `: `.
+fn chain_of(error: &dyn Error) -> String {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        chain.push_str(&format!(": {next}"));
+        source = next.source();
+    }
+    chain
+}
+
+#[test]
+fn api_keys_debug_prints_no_key_when_keys_set() {
+    // A `?` field on any type holding the keys would put them in a log.
+    let keys = full().api_keys;
+    let secrets = [&keys.wdgwars, &keys.wigle_name, &keys.wigle_token];
+    let settings = kept(&Fake::empty(), full(), &BridgeMemory::default());
+    let form = Form::open(&View::of(&snapshot(None), Link::Usb), &settings);
+    let edit = SettingsEdit { api_keys: keys.clone(), ..SettingsEdit::default() };
+    let printed = [
+        format!("{keys:?}"),
+        format!("{:?}", full()),
+        format!("{edit:?}"),
+        format!("{form:?}"),
+        format!("{settings:?}"),
+    ];
+    for text in printed {
+        assert!(text.contains("wdgwars: set"), "{text}");
+        for secret in secrets {
+            assert!(!text.contains(secret.as_str()), "{text}");
+        }
+    }
+}
+
+/// What [`parse`] says of `text`, which it refuses, with every source under it.
+fn parse_error(text: &str) -> String {
+    chain_of(&parse(text).unwrap_err())
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_unquoted() {
+    let chain = parse_error("[api-keys]\nwdgwars = abc123\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_name_misspelled() {
+    let chain = parse_error("[api-keys]\nwigle = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_key_is_a_number() {
+    // serde's own refusal of a number quotes it, and a key can be all digits.
+    let chain = parse_error("[api-keys]\nwdgwars = 123456\n");
+    assert!(!chain.contains("123456"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_names_no_field_when_api_keys_field_unknown() {
+    // A key pasted in the name's place would reach a log in serde's refusal.
+    let chain = parse_error("[api-keys]\nAIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_names_no_field_when_top_level_field_unknown() {
+    let chain = parse_error("AIDc0ffee1234 = \"abc123\"\n[api-keys]\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
+fn settings_parse_quotes_no_value_when_api_keys_not_a_table() {
+    // serde's own refusal of a string as the table quotes it.
+    let chain = parse_error("api-keys = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
+fn settings_serialize_writes_api_key_that_reloads_when_set() {
+    assert_eq!(round_trip(&full()).api_keys.wdgwars, "abc123def456");
+}
+
+#[test]
+fn settings_serialize_writes_wigle_keys_that_reload_when_set() {
+    let config = Config {
+        api_keys: ApiKeys {
+            wigle_name: "AIDexamplename".to_owned(),
+            wigle_token: "exampletoken789".to_owned(),
+            ..ApiKeys::default()
+        },
+        ..Config::default()
+    };
+    let keys = round_trip(&config).api_keys;
+    assert_eq!(keys.wigle_name, "AIDexamplename");
+    assert_eq!(keys.wigle_token, "exampletoken789");
+    assert_eq!(keys.wdgwars, "");
+}
+
+#[test]
+fn settings_save_reports_nowhere_when_there_is_no_store() {
+    let settings = Settings::new(None, Config::default(), BridgeMemory::default());
+    assert!(settings.place().is_none());
+
+    assert!(matches!(settings.save_wait_for_fix(false), Err(SaveError::Nowhere)));
+    let (tx, mut rx) = mpsc::channel(4);
+    let applied = controls(&tx, &settings)
+        .apply(&unmoved(&Config::default(), true), &snapshot(None))
+        .unwrap();
+    assert!(matches!(applied.saved, Err(SaveError::Nowhere)), "{applied:?}");
+    let excluded = controls(&tx, &settings).apply_excluded(&[]);
+    assert!(matches!(excluded, Ok(Err(SaveError::Nowhere))));
+    let saved = settings.save(&unmoved(&Config::default(), true), None);
+    assert!(matches!(saved, Err(SaveError::Nowhere)));
+    assert!(matches!(rx.try_recv(), Ok(Command::SetExcludedSsids { .. })), "applied anyway");
+    assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");
+}
+
+/// A store that reads the settings it saves for from inside its `save`, as a phone's code may.
+#[derive(Debug, Default)]
+struct CallsBack {
+    settings: std::sync::OnceLock<Settings>,
+    /// What each `save` read back: the saved copy's wait for a fix, and the place.
+    read: std::sync::Mutex<Vec<(bool, Option<String>)>>,
+}
+
+impl SettingsStore for CallsBack {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn save(&self, _text: &str, _secret: bool) -> std::io::Result<()> {
+        let settings = self.settings.get().expect("given before the save");
+        let read = (settings.saved().gps.waits_for_fix(), settings.place());
+        self.read.lock().unwrap().push(read);
+        Ok(())
+    }
+
+    fn place(&self) -> String {
+        "calls back".to_owned()
+    }
+}
+
+#[test]
+fn settings_save_lets_the_store_read_settings_when_it_calls_back() {
+    let store = Arc::new(CallsBack::default());
+    let settings = Settings::new(
+        Some(store.clone() as Arc<dyn SettingsStore>),
+        Config::default(),
+        BridgeMemory::default(),
+    );
+    store.settings.set(settings.clone()).expect("set once");
+    // On a thread of its own, so a deadlock fails the test rather than hanging it.
+    let (done, saved) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(settings.save_wait_for_fix(false).map_err(|error| error.to_string()));
+    });
+    let saved = saved.recv_timeout(std::time::Duration::from_secs(5)).expect("the save completes");
+    assert_eq!(saved.as_deref(), Ok("calls back"));
+    // Read before the save landed, so the copy is the one before it.
+    let read = store.read.lock().unwrap().clone();
+    assert_eq!(read, [(true, Some("calls back".to_owned()))]);
+}
+
+#[test]
+fn settings_save_keeps_link_as_store_had_it_when_bridge_has_not_announced_itself() {
+    let store = Fake::holding("[bridge]\nlink = \"usb\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved, &BridgeMemory::default()).over(Link::Bluetooth);
+
+    settings.save_wait_for_fix(false).unwrap();
+    assert_eq!(store.config().bridge.link, Some(Link::Usb));
+
+    let store = Fake::holding("");
+    let settings = kept(&store, Config::default(), &BridgeMemory::default()).over(Link::Bluetooth);
+    settings.save_wait_for_fix(true).unwrap();
+    assert_eq!(store.config().bridge.link, None, "an absent key stays absent");
+}
+
+#[test]
+fn settings_follow_saves_link_when_bridge_announces_itself() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default()).over(Link::Bluetooth);
+    follow(&settings, &snapshot(None));
+    assert_eq!(store.saves(), 0, "not before it connects");
+
+    follow(&settings, &snapshot(Some(BRIDGE)));
+
+    assert_eq!(store.config().bridge.link, Some(Link::Bluetooth));
+    assert_eq!(settings.saved().bridge.link, Some(Link::Bluetooth));
+}
+
+#[test]
+fn settings_follow_writes_nothing_when_run_is_over_usb_and_store_names_no_link() {
+    // Absent means USB, so there is nothing to change.
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default()).over(Link::Usb);
+    follow(&settings, &snapshot(Some(BRIDGE)));
+    assert_eq!(store.saves(), 0);
+}
+
+#[test]
+fn settings_follow_saves_usb_when_store_names_bluetooth_and_run_is_over_usb() {
+    let store = Fake::holding("[bridge]\nlink = \"bluetooth\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved, &BridgeMemory::default()).over(Link::Usb);
+
+    follow(&settings, &snapshot(Some(BRIDGE)));
+
+    assert_eq!(store.config().bridge.link, Some(Link::Usb));
+}
+
+#[test]
+fn settings_follow_saves_no_link_when_link_is_the_simulator() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default()).simulated();
+    follow(&settings, &snapshot(Some(BRIDGE)));
+    assert_eq!(store.saves(), 0);
+}
+
+#[test]
+fn settings_follow_saves_bluetooth_address_when_transport_remembers_one() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    memory.remember_bluetooth(OTHER_BRIDGE, "02:00:5E:10:44:C1".to_owned());
+
+    follow(&settings, &snapshot(None));
+
+    let saved = store.config().bridge;
+    assert_eq!(saved.mac, Some(OTHER_BRIDGE));
+    assert_eq!(saved.bluetooth_address.as_deref(), Some("02:00:5E:10:44:C1"));
+}
+
+#[test]
+fn settings_follow_saves_bridge_once_when_transport_remembers_it() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    follow(&settings, &snapshot(None));
+    assert_eq!(store.saves(), 0, "nothing changed, nothing written");
+
+    memory.remember_on(OTHER_BRIDGE, None); // As the transport does on connecting.
+    follow(&settings, &snapshot(None));
+    follow(&settings, &snapshot(None));
+
+    assert_eq!(store.saves(), 1, "saved once, not every frame");
+    assert_eq!(store.config().bridge.mac, Some(OTHER_BRIDGE));
+    assert_eq!(settings.saved().bridge.mac, Some(OTHER_BRIDGE), "the saved copy knows it too");
+}
+
+#[test]
+fn settings_follow_saves_removal_when_transport_forgets_bridge() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+
+    memory.forget(); // As the transport does when the remembered board goes quiet.
+    follow(&settings, &snapshot(None));
+
+    assert_eq!(store.config().bridge.mac, None);
+}
+
+#[test]
+fn settings_follow_saves_remember_on_with_bridge_when_saved_copy_still_says_off() {
+    // As after turning remember on in the modal with a save that failed.
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let saved = Config {
+        bridge: Bridge { remember: Some(false), ..Bridge::default() },
+        ..Config::default()
+    };
+    let settings = kept(&store, saved, &memory);
+    memory.remember_on(OTHER_BRIDGE, None);
+
+    follow(&settings, &snapshot(None));
+
+    let bridge = store.config().bridge;
+    assert_eq!(bridge.remember, Some(true));
+    assert_eq!(bridge.mac, Some(OTHER_BRIDGE));
+}
+
+#[test]
+fn settings_follow_saves_remember_off_without_bridge_when_saved_copy_still_says_on() {
+    // As after turning remember off in the modal with a save that failed.
+    let store = Fake::empty();
+    let memory = BridgeMemory::holding(Some(OTHER_BRIDGE));
+    let saved = Config {
+        bridge: Bridge { remember: Some(true), mac: Some(OTHER_BRIDGE), ..Bridge::default() },
+        ..Config::default()
+    };
+    let settings = kept(&store, saved, &memory);
+    memory.set_enabled(false);
+
+    follow(&settings, &snapshot(None));
+
+    let bridge = store.config().bridge;
+    assert_eq!(bridge.remember, Some(false));
+    assert_eq!(bridge.mac, None);
+}
+
+#[test]
+fn settings_follow_leaves_store_alone_when_remembered_bridge_unchanged() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+    // A hand edit after the save. Only a change to the bridge rewrites the store.
+    *store.text.lock().unwrap() = Some("# mine\n".to_owned());
+
+    follow(&settings, &snapshot(None));
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+
+    assert_eq!(store.text().as_deref(), Some("# mine\n"));
+}
+
+#[test]
+fn settings_follow_tries_failed_bridge_save_again_when_bridge_changes() {
+    let store = Fake::empty();
+    store.fail(true);
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+    assert_eq!(settings.saved().bridge.mac, None, "the save failed");
+
+    // Now the save would succeed, but the bridge has not changed since it failed.
+    store.fail(false);
+    follow(&settings, &snapshot(None));
+    assert_eq!(store.saves(), 0, "not retried every frame");
+
+    memory.remember_on(BRIDGE, None);
+    follow(&settings, &snapshot(None));
+    assert_eq!(store.config().bridge.mac, Some(BRIDGE), "a new bridge is tried again");
+}
+
+#[test]
+fn settings_follow_saves_bridge_when_it_returns_after_a_failed_save() {
+    let store = Fake::empty();
+    store.fail(true);
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+    assert_eq!(settings.saved().bridge.mac, None, "the save failed");
+
+    // Back to what the store holds, which clears the failed attempt.
+    memory.forget();
+    follow(&settings, &snapshot(None));
+    store.fail(false);
+    memory.remember_on(OTHER_BRIDGE, None);
+    follow(&settings, &snapshot(None));
+
+    assert_eq!(store.config().bridge.mac, Some(OTHER_BRIDGE));
+}
+
+#[test]
+fn settings_apply_saves_remember_on_without_bridge_when_link_is_simulated() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    memory.set_enabled(false);
+    let settings = kept(&store, Config::default(), &memory).simulated();
+    let (tx, _rx) = mpsc::channel(4);
+
+    let applied = controls(&tx, &settings)
+        .apply(&unmoved(&Config::default(), true), &snapshot(Some(BRIDGE)))
+        .unwrap();
+
+    assert_eq!(applied.remember, Some(true));
+    assert!(memory.is_enabled());
+    assert_eq!(memory.recall(), None, "the simulator's bridge is not a board");
+    let bridge = store.config().bridge;
+    assert_eq!(bridge.remember, Some(true));
+    assert_eq!(bridge.mac, None);
+}
+
+#[test]
+fn settings_apply_sends_sd_speed_when_its_row_moved() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    let (tx, mut rx) = mpsc::channel(4);
+    let edit = SettingsEdit {
+        sd_speed: Some(SdSpeed::Mhz20),
+        ..unmoved(&Config::default(), memory.is_enabled())
+    };
+
+    controls(&tx, &settings).apply(&edit, &snapshot(Some(BRIDGE))).unwrap();
+
+    assert_eq!(rx.try_recv().unwrap(), Command::SetSdSpeed(SdSpeed::Mhz20));
+    assert!(rx.try_recv().is_err(), "nothing else was sent");
+}
+
+#[test]
+fn settings_apply_sends_nothing_when_command_queue_is_full() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    let settings = kept(&store, Config::default(), &memory);
+    // Room for one of the edit's two commands.
+    let (tx, mut rx) = mpsc::channel(2);
+    tx.try_send(Command::StopScan).unwrap();
+    let edit = SettingsEdit {
+        pool: Some(ChannelPool::Eu),
+        gps_rate: Some(3),
+        ..unmoved(&Config::default(), false)
+    };
+
+    assert!(controls(&tx, &settings).apply(&edit, &snapshot(Some(BRIDGE))).is_err());
+
+    assert_eq!(rx.try_recv().unwrap(), Command::StopScan);
+    assert!(rx.try_recv().is_err(), "nothing else was sent");
+    assert!(memory.is_enabled(), "the remember switch did not move");
+    assert_eq!(store.saves(), 0, "nothing was saved");
+}
+
+#[test]
+fn settings_take_the_latest_run_when_one_handle_serves_a_simulated_run_then_a_real_one() {
+    let settings = kept(&Fake::empty(), Config::default(), &BridgeMemory::none());
+
+    let simulated = settings.clone().over(Link::Bluetooth).simulated();
+    assert_eq!(simulated.link(), None, "the simulator has no link to save");
+
+    let real = settings.clone().simulated().over(Link::Bluetooth);
+    assert_eq!(real.link(), Some(Link::Bluetooth));
+    assert_eq!(settings.link(), Some(Link::Bluetooth), "clones share the state");
+}
+
+#[test]
+fn settings_save_writes_each_host_row_when_no_capture_runs() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::none());
+    let edit = SettingsEdit {
+        gps_rate: Some(2),
+        remember_bridge: true,
+        wait_for_fix: false,
+        api_keys: ApiKeys {
+            wdgwars: " abc123def456 ".to_owned(),
+            wigle_name: "AIDexamplename".to_owned(),
+            wigle_token: "exampletoken789\n".to_owned(),
+        },
+        excluded_ssids: vec!["HomeNet".to_owned()],
+        ..SettingsEdit::default()
+    };
+
+    assert_eq!(settings.save(&edit, None).unwrap(), "wartui.toml");
+
+    let saved = store.config();
+    assert_eq!(saved.gps, Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) });
+    assert_eq!(saved.bridge.remember, Some(true));
+    assert_eq!(saved.excluded_ssids, ["HomeNet"]);
+    let keys = ApiKeys {
+        wdgwars: "abc123def456".to_owned(),
+        wigle_name: "AIDexamplename".to_owned(),
+        wigle_token: "exampletoken789".to_owned(),
+    };
+    assert_eq!(saved.api_keys, keys, "trimmed");
+    assert_eq!(settings.saved(), saved);
+}
+
+#[test]
+fn settings_save_changes_nothing_when_only_bridge_rows_move() {
+    let store = Fake::empty();
+    let memory = full().bridge.memory();
+    let settings = kept(&store, full(), &memory);
+    let edit = SettingsEdit {
+        pool: Some(ChannelPool::Eu),
+        planner: Some(PlanSettings::DEFAULT),
+        fan: FanDuty::new(40),
+        bluetooth: Some(true),
+        wardrive_esp: Some(true),
+        sd_log: Some(false),
+        sd_speed: Some(SdSpeed::Mhz20),
+        ..unmoved(&full(), true)
+    };
+
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config(), full(), "the rate unmoved keeps the saved one too");
+}
+
+#[test]
+fn settings_save_forgets_remembered_bridge_when_remember_bridge_is_off() {
+    let store = Fake::empty();
+    let memory = full().bridge.memory();
+    let settings = kept(&store, full(), &memory);
+
+    settings.save(&unmoved(&full(), false), None).unwrap();
+
+    assert!(!memory.is_enabled());
+    let bridge = store.config().bridge;
+    assert_eq!(bridge.remember, Some(false));
+    assert_eq!((bridge.mac, bridge.serial, bridge.bluetooth_address), (None, None, None));
+    assert_eq!(bridge.link, Some(Link::Bluetooth), "not a row, so kept");
+}
+
+#[test]
+fn settings_save_remembers_connected_bridge_when_remember_turns_on() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::none();
+    memory.set_enabled(false);
+    let settings = kept(&store, Config::default(), &memory).over(Link::Bluetooth);
+
+    settings.save(&unmoved(&Config::default(), true), Some(BRIDGE)).unwrap();
+
+    assert_eq!(memory.recall(), Some(BRIDGE));
+    let bridge = store.config().bridge;
+    assert_eq!(bridge.remember, Some(true));
+    assert_eq!(bridge.mac, Some(BRIDGE));
+}
+
+#[test]
+fn settings_save_keeps_held_bridge_when_remember_is_already_on() {
+    let store = Fake::empty();
+    let memory = BridgeMemory::holding(Some(OTHER_BRIDGE));
+    let settings = kept(&store, Config::default(), &memory).over(Link::Bluetooth);
+
+    settings.save(&unmoved(&Config::default(), true), Some(BRIDGE)).unwrap();
+
+    assert_eq!(memory.recall(), Some(OTHER_BRIDGE));
+    assert_eq!(store.config().bridge.mac, Some(OTHER_BRIDGE));
+}
+
+/// A secret store held in memory, which fails its saves while `failing`.
+#[derive(Debug, Default)]
+struct Secrets {
+    text: Mutex<Option<String>>,
+    failing: Mutex<bool>,
+}
+
+impl Secrets {
+    fn holding(text: &str) -> Arc<Self> {
+        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), ..Self::default() })
+    }
+
+    fn text(&self) -> Option<String> {
+        self.text.lock().unwrap().clone()
+    }
+}
+
+impl SecretStore for Secrets {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(self.text())
+    }
+
+    fn save(&self, text: &str) -> std::io::Result<()> {
+        if *self.failing.lock().unwrap() {
+            return Err(std::io::Error::other("the keychain is locked"));
+        }
+        *self.text.lock().unwrap() = Some(text.to_owned());
+        Ok(())
+    }
+}
+
+/// `settings` and `secrets` split, as a phone keeps them.
+fn split(settings: &Arc<Fake>, secrets: &Arc<Secrets>) -> Split {
+    Split::new(settings.clone(), secrets.clone())
+}
+
+/// [`full`]'s keys alone, as the secret store keeps them.
+fn full_keys() -> Config {
+    Config { api_keys: full().api_keys, ..Config::default() }
+}
+
+#[test]
+fn settings_split_keeps_keys_only_in_secret_store_when_saving() {
+    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+
+    split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap();
+
+    let secret = secrets.text().expect("the keys saved");
+    assert_eq!(parse(&secret).unwrap(), full_keys(), "the keys and nothing else: {secret}");
+}
+
+#[test]
+fn settings_split_leaves_no_key_in_settings_text_when_saving() {
+    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+
+    split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap();
+
+    let text = settings.text().expect("the rest saved");
+    assert!(!text.contains("api-keys"), "{text}");
+    assert_eq!(parse(&text).unwrap(), Config { api_keys: ApiKeys::default(), ..full() });
+}
+
+#[test]
+fn settings_split_merges_secret_keys_when_loading() {
+    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+    let store = split(&settings, &secrets);
+    store.save(&serialize(&full()).unwrap(), true).unwrap();
+
+    assert_eq!(load(&store).unwrap(), full());
+    let secrets_only = split(&Fake::empty(), &secrets);
+    assert_eq!(load(&secrets_only).unwrap(), full_keys(), "with no other settings stored");
+}
+
+#[test]
+fn settings_split_moves_keys_to_secret_store_when_settings_text_holds_them() {
+    // Written before the split, or by hand.
+    let settings = Fake::holding(&serialize(&full()).unwrap());
+    let secrets = Secrets::holding("[api-keys]\nwdgwars = \"fromkeychain\"\n");
+    let store: Arc<dyn SettingsStore> = Arc::new(split(&settings, &secrets));
+
+    let loaded = load(store.as_ref()).unwrap();
+    assert_eq!(loaded.api_keys.wdgwars, "fromkeychain", "the secret store's wins");
+    assert_eq!(loaded.api_keys.wigle_name, full().api_keys.wigle_name, "the text's survives");
+    let saved = Settings::new(Some(store), loaded.clone(), full().bridge.memory());
+    saved.save_wait_for_fix(false).unwrap();
+
+    assert!(!settings.text().unwrap().contains("wigle"), "moved out of the settings");
+    let secret = parse(&secrets.text().unwrap()).unwrap();
+    assert_eq!(secret.api_keys, loaded.api_keys);
+}
+
+#[test]
+fn settings_split_clears_key_in_secret_store_when_key_is_cleared() {
+    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+    let store = split(&settings, &secrets);
+    store.save(&serialize(&full()).unwrap(), true).unwrap();
+    let cleared =
+        Config { api_keys: ApiKeys { wdgwars: String::new(), ..full().api_keys }, ..full() };
+
+    store.save(&serialize(&cleared).unwrap(), true).unwrap();
+
+    assert_eq!(parse(&secrets.text().unwrap()).unwrap().api_keys.wdgwars, "");
+    assert_eq!(load(&store).unwrap(), cleared);
+}
+
+#[test]
+fn settings_split_fails_save_and_keeps_settings_text_when_secret_store_fails() {
+    let settings = Fake::holding("excluded-ssids = [\"HomeNet\"]\n");
+    let secrets = Arc::new(Secrets::default());
+    *secrets.failing.lock().unwrap() = true;
+
+    let error = split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap_err();
+
+    assert_eq!(error.to_string(), "the keychain is locked");
+    assert_eq!(settings.saves(), 0);
+    assert_eq!(settings.text().as_deref(), Some("excluded-ssids = [\"HomeNet\"]\n"));
+}
+
+#[test]
+fn settings_split_fails_load_when_secret_text_is_malformed() {
+    for text in ["wdgwars = ", "[api-keys]\nwdgwars = \"a\"\n[gps]\nwait-for-fix = false\n"] {
+        let store = split(&Fake::empty(), &Secrets::holding(text));
+        let error = store.load().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text:?}");
+    }
+}
+
+/// What a split store refuses to load when its secret store holds `text`, with every source
+/// under it.
+fn secret_load_error(text: &str) -> String {
+    let error = load(&split(&Fake::empty(), &Secrets::holding(text))).unwrap_err();
+    assert!(matches!(error, SettingsError::Read { .. }), "{error:?}");
+    chain_of(&error)
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_key_unquoted() {
+    let chain = secret_load_error("[api-keys]\nwdgwars = abc123\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_key_name_misspelled() {
+    let chain = secret_load_error("[api-keys]\nwigle = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_names_no_field_when_secret_api_keys_field_unknown() {
+    let chain = secret_load_error("[api-keys]\nAIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_names_no_field_when_secret_top_level_field_unknown() {
+    let chain = secret_load_error("AIDc0ffee1234 = \"abc123\"\n");
+    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_secret_api_keys_not_a_table() {
+    let chain = secret_load_error("api-keys = \"abc123\"\n");
+    assert!(!chain.contains("abc123"), "{chain}");
+    assert!(chain.contains("line 1, column "), "{chain}");
+}
+
+#[test]
+fn settings_split_load_quotes_no_value_when_settings_api_keys_not_a_table() {
+    // The merge gives text whose keys do not read back, so `load` refuses it with the place.
+    let settings = Fake::holding("api-keys = \"abc123\"\n");
+    let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
+    let chain = load_error_of(&store);
+    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
+    assert!(!chain.contains("abc123"), "{chain}");
+}
+
+#[test]
+fn settings_split_hands_back_settings_text_when_it_does_not_parse() {
+    // So `load` refuses it with the place, as it does for a file.
+    let settings = Fake::holding("pool = \"eu\"\n");
+    let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
+    assert!(load_error_of(&store).contains("wartui pool"), "{}", load_error_of(&store));
+    let unparsable =
+        split(&Fake::holding("[gps"), &Secrets::holding(&serialize(&full_keys()).unwrap()));
+    assert_eq!(unparsable.load().unwrap().as_deref(), Some("[gps"));
+}
+
+/// What `store` refuses to load, each error in the chain joined by `: `.
+fn load_error_of(store: &dyn SettingsStore) -> String {
+    let error = load(store).unwrap_err();
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        chain.push_str(&format!(": {next}"));
+        source = next.source();
+    }
+    chain
+}
