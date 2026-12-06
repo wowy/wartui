@@ -163,6 +163,8 @@ pub struct Health {
     pub battery_mv: Option<i32>,
     /// Battery current in milliamps, signed as the platform reports it.
     pub battery_ma: Option<i32>,
+    /// Battery charge in percent, 0–100.
+    pub battery_pct: Option<u8>,
 }
 
 /// The host's latest health reading.
@@ -208,7 +210,8 @@ mod tests {
     fn health_feed_reader_reads_latest_when_set_after_it_was_made() {
         let feed = HealthFeed::new();
         let mut read = feed.reader();
-        let reading = Health { battery_mv: Some(3_900), ..Health::default() };
+        let reading =
+            Health { battery_mv: Some(3_900), battery_pct: Some(76), ..Health::default() };
         feed.set(reading);
         assert_eq!(read(), reading);
     }

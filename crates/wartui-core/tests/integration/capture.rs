@@ -531,7 +531,7 @@ async fn drive_ends_on_host_row_with_final_counts_when_stopped() {
 
 /// The host's health as each `host_status` row of a short simulated capture recorded it, read
 /// through `health`.
-async fn host_health_rows(health: Option<HealthReader>) -> Vec<[Option<i64>; 4]> {
+async fn host_health_rows(health: Option<HealthReader>) -> Vec<[Option<i64>; 5]> {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("wartui.db");
 
@@ -558,10 +558,11 @@ async fn host_health_rows(health: Option<HealthReader>) -> Vec<[Option<i64>; 4]>
     let conn = open_readonly(&path).expect("reopening the capture");
     let mut rows = conn
         .prepare(
-            "SELECT throttled, soc_temp_mc, battery_mv, battery_ma FROM host_status ORDER BY id",
+            "SELECT throttled, soc_temp_mc, battery_mv, battery_ma, battery_pct
+             FROM host_status ORDER BY id",
         )
         .expect("preparing");
-    rows.query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))
+    rows.query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))
         .expect("reading host rows")
         .collect::<Result<_, _>>()
         .expect("each host row")
@@ -574,6 +575,7 @@ async fn drive_records_injected_health_when_a_reader_is_given() {
         soc_temp_mc: Some(61_234),
         battery_mv: Some(4_185),
         battery_ma: Some(-21),
+        battery_pct: Some(76),
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
@@ -585,7 +587,7 @@ async fn drive_records_injected_health_when_a_reader_is_given() {
     assert!(rows.len() >= 2, "a row at the start and one at shutdown: {rows:?}");
     assert_eq!(calls.load(Ordering::Relaxed), rows.len(), "read once per host sample");
     for row in rows {
-        assert_eq!(row, [Some(0x5_0005), Some(61_234), Some(4_185), Some(-21)]);
+        assert_eq!(row, [Some(0x5_0005), Some(61_234), Some(4_185), Some(-21), Some(76)]);
     }
 }
 
@@ -594,7 +596,7 @@ async fn drive_records_no_health_when_no_reader_is_given() {
     let rows = host_health_rows(None).await;
     assert!(rows.len() >= 2, "a row at the start and one at shutdown: {rows:?}");
     for row in rows {
-        assert_eq!(row, [None; 4]);
+        assert_eq!(row, [None; 5]);
     }
 }
 

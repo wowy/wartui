@@ -32,7 +32,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -1234,7 +1234,8 @@ def host(db, ctx):
     section("host status")
     order = ["at", "frames", "duplicate_batches", "garbled", "undecodable", "incompatible",
              "lag_peak_us", "store_written", "store_dropped", "store_queue_peak",
-             "store_commit_peak_us", "throttled", "soc_temp_mc", "battery_mv", "battery_ma"]
+             "store_commit_peak_us", "throttled", "soc_temp_mc", "battery_mv", "battery_ma",
+             "battery_pct"]
     rows = [dict(zip(order, r)) for r in db.q(f"SELECT {', '.join(order)} FROM host_status "
                                                "ORDER BY id")]
     if not rows:
@@ -1289,6 +1290,9 @@ def host(db, ctx):
     if mv:
         print(f"  battery V  first {mv[0] / 1000:.2f}  last {mv[-1] / 1000:.2f}  "
               f"min {min(mv) / 1000:.2f}")
+    charge = [r["battery_pct"] for r in rows if r["battery_pct"] is not None]
+    if charge:
+        print(f"  battery %  first {charge[0]}  last {charge[-1]}  min {min(charge)}")
     ma = [r["battery_ma"] for r in rows if r["battery_ma"] is not None]
     if ma:
         discharging = sum(1 for a in ma if a < 0)

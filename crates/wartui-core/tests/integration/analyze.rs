@@ -778,6 +778,7 @@ fn host_row(
         soc_temp_mc: temp,
         battery_mv,
         battery_ma: battery_mv.map(|_| 21),
+        battery_pct: None,
     })
 }
 

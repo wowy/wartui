@@ -1,4 +1,4 @@
-SCHEMA_VERSION 10
+SCHEMA_VERSION 11
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -140,7 +140,8 @@ CREATE TABLE host_status (
   throttled INTEGER,
   soc_temp_mc INTEGER,
   battery_mv INTEGER,
-  battery_ma INTEGER
+  battery_ma INTEGER,
+  battery_pct INTEGER
 )
 
 CREATE TABLE kv (

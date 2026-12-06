@@ -270,8 +270,8 @@ bridge at the first and last reply, since a reply overtakes them. On the `host` 
 
 `under-voltage` and `throttled` count samples with that bit of `vcgencmd get_throttled` set now;
 `since boot` lists what the last sample says happened at any time since the Pi booted.
-`battery min` is the lowest voltage the battery's fuel gauge read; its current draw is stored as
-`battery_ma` for queries but not printed.
+`battery min` is the lowest voltage the battery's fuel gauge read; its current draw and charge are
+stored as `battery_ma` and `battery_pct` for queries but not printed.
 
 `heartbeats` per node is the heartbeats the capture holds. A heartbeat carries no sequence number
 of its own, so a lost one is not counted. A restart is the node's sweep counter falling by half its

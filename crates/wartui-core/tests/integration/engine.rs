@@ -2626,6 +2626,7 @@ fn engine_records_host_status_when_host_sample_arrives() {
             soc_temp_mc: Some(61_234),
             battery_mv: Some(4_185),
             battery_ma: Some(-21),
+            battery_pct: Some(76),
         },
     };
     let row = host_status(&engine.handle(Event::HostSample(sample), clock.at(5)));
@@ -2644,6 +2645,7 @@ fn engine_records_host_status_when_host_sample_arrives() {
             soc_temp_mc: Some(61_234),
             battery_mv: Some(4_185),
             battery_ma: Some(-21),
+            battery_pct: Some(76),
             ..row
         }
     );

@@ -371,6 +371,7 @@ impl FleetEngine {
             soc_temp_mc: sample.health.soc_temp_mc,
             battery_mv: sample.health.battery_mv,
             battery_ma: sample.health.battery_ma,
+            battery_pct: sample.health.battery_pct,
         }));
     }
 

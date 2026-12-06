@@ -31,6 +31,9 @@
 //! `BAT0`, report current unsigned, so a power-supply gauge takes its sign from `status` when that
 //! reads `Charging` or `Discharging`.
 //!
+//! `battery_pct` is the power-supply gauge's `capacity`, kept only when it reads 0 to 100. The
+//! hwmon gauge has none.
+//!
 //! Linux gives type `Battery` to a mouse's, keyboard's or controller's battery too. Those carry a
 //! `scope` of `Device`, so the reader skips them; the Pager's gauge has no `scope` at all. It also
 //! skips a battery with no `voltage_now`, which has nothing to record.
@@ -67,18 +70,20 @@ pub fn read_from(root: &Path) -> Health {
         soc_temp_mc,
         battery_mv: gauge.as_ref().and_then(|g| g.read(g.voltage)),
         battery_ma: gauge.as_ref().and_then(Gauge::current),
+        battery_pct: gauge.as_ref().and_then(Gauge::pct),
     }
 }
 
 /// The battery's fuel gauge: its directory, the files holding voltage and current, what their
-/// values are divided by to give mV and mA, the file holding its temperature in tenths of a degree
-/// if it has one, and whether `status` gives the current's sign.
+/// values are divided by to give mV and mA, the files holding its temperature in tenths of a degree
+/// and its charge in percent if it has them, and whether `status` gives the current's sign.
 struct Gauge {
     dir: PathBuf,
     voltage: &'static str,
     current: &'static str,
     divisor: i32,
     temp: Option<&'static str>,
+    capacity: Option<&'static str>,
     sign_from_status: bool,
 }
 
@@ -94,6 +99,7 @@ impl Gauge {
                 current: "curr1_input",
                 divisor: 1,
                 temp: None,
+                capacity: None,
                 sign_from_status: false,
             })
         };
@@ -109,6 +115,7 @@ impl Gauge {
                 current: "current_now",
                 divisor: 1000,
                 temp: Some("temp"),
+                capacity: Some("capacity"),
                 sign_from_status: true,
             })
         };
@@ -122,6 +129,13 @@ impl Gauge {
     /// The temperature in thousandths of a degree Celsius, from tenths.
     fn temp_mc(&self) -> Option<i32> {
         read_int(&self.dir.join(self.temp?))?.checked_mul(100)
+    }
+
+    /// The charge in percent, or `None` when the file is missing, not a number (a driver that
+    /// cannot tell writes `Unknown`) or past 100.
+    fn pct(&self) -> Option<u8> {
+        let pct: u8 = read_text(&self.dir.join(self.capacity?))?.parse().ok()?;
+        (pct <= 100).then_some(pct)
     }
 
     /// The current in mA, positive while charging.
@@ -353,6 +367,7 @@ mod tests {
                 soc_temp_mc: Some(61234),
                 battery_mv: Some(4185),
                 battery_ma: Some(-21),
+                battery_pct: None,
             }
         );
     }
@@ -431,6 +446,52 @@ mod tests {
         put(dir.path(), "sys/class/hwmon/hwmon4/in0_input", "3900\n");
         put(dir.path(), "sys/class/hwmon/hwmon4/temp1_input", "30000\n");
         assert_eq!(read_from(dir.path()).soc_temp_mc, None);
+    }
+
+    /// A Pager-style power-supply gauge whose `capacity` reads `capacity`.
+    fn pager_with_capacity(capacity: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/voltage_now", "4171000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/current_now", "-512000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/capacity", capacity);
+        dir
+    }
+
+    #[test]
+    fn read_from_reads_power_supply_capacity_when_gauge_reports_one() {
+        let dir = pager_with_capacity("87\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health {
+                battery_mv: Some(4171),
+                battery_ma: Some(-512),
+                battery_pct: Some(87),
+                ..Health::default()
+            }
+        );
+    }
+
+    #[test]
+    fn read_from_reads_no_capacity_when_gauge_reports_unknown() {
+        let dir = pager_with_capacity("Unknown\n");
+        assert_eq!(read_from(dir.path()).battery_pct, None);
+    }
+
+    #[test]
+    fn read_from_reads_no_capacity_when_gauge_reports_past_100() {
+        let dir = pager_with_capacity("150\n");
+        assert_eq!(read_from(dir.path()).battery_pct, None);
+    }
+
+    #[test]
+    fn read_from_reads_no_capacity_when_gauge_is_hwmon_battery() {
+        // The HackberryPi's MAX17048 reports no charge, so a stray `capacity` is not read.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/hwmon/hwmon4/name", "battery\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/in0_input", "3900\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/capacity", "87\n");
+        assert_eq!(read_from(dir.path()).battery_pct, None);
     }
 
     #[test]
