@@ -1,4 +1,7 @@
-//! Test helpers shared by the test binaries.
+//! Test helpers shared by the integration tests.
+
+pub mod sd_card;
+pub mod status;
 
 /// The multiplicative hash `MacIndex` builds, the index behind both `MacRing` and `Pending`.
 /// Used only to find addresses that collide.

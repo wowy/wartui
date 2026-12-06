@@ -87,6 +87,7 @@ impl fmt::Display for Version {
 
 /// The node firmware this tree builds, and the version its heartbeats announce.
 ///
-/// Mirrors `version` in `firmware/node/Cargo.toml`; `crates/wartui-proto/tests/version.rs`
-/// fails when the two differ, so every firmware bump edits both.
+/// Mirrors `version` in `firmware/node/Cargo.toml`;
+/// `crates/wartui-proto/tests/integration/version.rs` fails when the two differ, so every firmware
+/// bump edits both.
 pub const NODE_VERSION: Version = Version::new(0, 7, 3);

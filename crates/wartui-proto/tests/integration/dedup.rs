@@ -1,8 +1,6 @@
 //! The ring that keeps a node from reporting the same access point forever.
 
-mod common;
-
-use common::{Lcg, hash_for_test};
+use crate::common::{Lcg, hash_for_test};
 use wartui_proto::dedup::{
     DEDUP_REFRESH_MS, DEDUP_RING, DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB, DedupRing,
     MacRing,

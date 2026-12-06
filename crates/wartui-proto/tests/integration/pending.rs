@@ -1,9 +1,7 @@
 //! The buffers one dwell's sightings and one scan's reports wait in, and the count of
 //! what a full one turns away.
 
-mod common;
-
-use common::{Lcg, hash_for_test};
+use crate::common::{Lcg, hash_for_test};
 use wartui_proto::pending::Refused;
 
 /// The per-entry rules, written out here rather than called from the crate, so the model

@@ -12,9 +12,7 @@ use wartui_proto::sd::format::plan;
 use wartui_proto::sd::inspect::{Volume, volume};
 use wartui_proto::sd::read::{Missing, Reader, Step};
 
-#[path = "common/sd_card.rs"]
-mod sd_card;
-use sd_card::{Card, Driver};
+use crate::common::sd_card::{Card, Driver};
 
 /// A seeded xorshift, so every random test is reproducible.
 struct Rng(u64);

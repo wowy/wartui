@@ -31,9 +31,7 @@ use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::reset::ResetCause;
 use wartui_proto::sd::SdSpeed;
 
-#[path = "common/status.rs"]
-mod status;
-use status::largest_status;
+use crate::common::status::largest_status;
 
 fn sample_commands() -> Vec<HostToBridge, 24> {
     let assign = Assign { epoch: 3, flags: 0, channels: wartui_proto::plan::ChannelSet::empty() };
@@ -2294,7 +2292,7 @@ fn link_names_every_message_when_minor_unchanged() {
 }
 
 /// Regenerates `tests/link_messages.txt` from the samples:
-/// `cargo test -p wartui-proto --test link -- --ignored link_regenerates_messages`.
+/// `cargo test -p wartui-proto --test integration -- --ignored link::link_regenerates_messages`.
 ///
 /// **Regenerating is the version bump.** A changed line, or a new line under a code the file
 /// holds, needs a major in `BRIDGE_VERSION` and `firmware/p4-bridge/Cargo.toml`, and an added code

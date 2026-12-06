@@ -15,9 +15,7 @@ use wartui_proto::sd::format::plan;
 use wartui_proto::sd::inspect::{Volume, volume};
 use wartui_proto::sd::log::{Kind, RECORD_MAX, decode, encode, records};
 
-#[path = "common/sd_card.rs"]
-mod sd_card;
-use sd_card::{Card, Driver};
+use crate::common::sd_card::{Card, Driver};
 
 /// The bridge's sizes: 64 MiB files, 256 MiB kept free.
 const POLICY: Policy = Policy { file_max: 64 << 20, keep_free_mb: 256 };

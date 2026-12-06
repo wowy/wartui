@@ -9,9 +9,7 @@ use wartui_proto::sd::format::{FormatError, Layout, Op, plan};
 use wartui_proto::sd::inspect::{partition, volume};
 use wartui_proto::sd::mib;
 
-#[path = "common/sd_card.rs"]
-mod sd_card;
-use sd_card::Card;
+use crate::common::sd_card::Card;
 
 /// One card size and the geometry its plan pins.
 struct Geometry {

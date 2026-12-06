@@ -466,7 +466,7 @@ fn sighting_msg_survives_wire_round_trip_when_parsed_from_beacon() {
 }
 
 /// Real frames, appended by `tools/beacons/extract.py`.
-const CAPTURED: &str = include_str!("beacon_vectors.txt");
+const CAPTURED: &str = include_str!("../beacon_vectors.txt");
 
 #[test]
 fn beacon_parser_yields_usable_observation_when_processing_captured_beacons() {

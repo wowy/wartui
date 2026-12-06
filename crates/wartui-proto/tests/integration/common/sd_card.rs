@@ -1,8 +1,6 @@
 //! A sparse in-memory SD card, the stream `fatfs` reads a volume on it through, and a driver that
 //! carries out an `Appender`'s and a `Reader`'s steps on it the way the bridge does. Each test
-//! binary uses part of it.
-
-#![allow(dead_code)]
+//! file uses part of it.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};

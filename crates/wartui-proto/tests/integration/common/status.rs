@@ -1,4 +1,4 @@
-//! The largest `Status` a bridge sends, shared by the test binaries that check what fits.
+//! The largest `Status` a bridge sends, shared by the tests that check what fits.
 
 use wartui_proto::ChannelPool;
 use wartui_proto::bus::{DieTemp, Slot, Vdd};

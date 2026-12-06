@@ -44,7 +44,7 @@ use crate::wardrive_esp::beacon::Beacon;
 /// carries.
 ///
 /// Not frozen. Held at 1 until 1.0: both firmwares are flashed from one tree, since the P4's image
-/// carries the C6's. `radio_link_revision_golden_bytes` in `tests/radio_link.rs` pins
+/// carries the C6's. `radio_link_revision_golden_bytes` in `tests/integration/radio_link.rs` pins
 /// the encoding, and is re-pinned when these types change shape.
 pub const LINK_REVISION: u16 = 1;
 

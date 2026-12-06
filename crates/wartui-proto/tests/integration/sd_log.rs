@@ -21,9 +21,7 @@ use wartui_proto::sd::log::{
 };
 use wartui_proto::wardrive_esp::session::Class;
 
-#[path = "common/status.rs"]
-mod status;
-use status::largest_status;
+use crate::common::status::largest_status;
 
 fn opened() -> Opened {
     Opened {
