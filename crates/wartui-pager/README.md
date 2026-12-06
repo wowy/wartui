@@ -151,12 +151,9 @@ command takes about 0.4 s of the second the firmware allows.
 - **No bridge found.** Check that the cable goes to the board's DATA port.
 - **The screen stays taken after the app.** A stop that overruns the firmware's second kills the
   payload before it gives the screen back. Run `UI_RELEASE` over SSH.
-- **"wartui is already running".** A copy still runs. A hard stop leaves its lock,
-  `/tmp/wartui-pager.lock`, behind, and the next launch takes it over once that app is gone.
 - **Stopping it from SSH.** Send `SIGINT` to the payload's process group, as the firmware does:
-  `kill -INT -<pgid>`. Busybox's `kill` takes no `--`. The lock holds the app's PID, and field 5
-  of `/proc/<pid>/stat` is its group:
-  `kill -INT -$(cut -d' ' -f5 /proc/$(cat /tmp/wartui-pager.lock/pid)/stat)`.
+  `kill -INT -<pgid>`. Busybox's `kill` takes no `--`. Field 5 of `/proc/<pid>/stat` is the app's
+  group: `kill -INT -$(cut -d' ' -f5 /proc/$(pidof wartui-pager)/stat)`.
 
 [`docs/pager-findings.md`](../../docs/pager-findings.md) has what the bench measured.
 

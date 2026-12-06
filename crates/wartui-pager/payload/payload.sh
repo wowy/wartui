@@ -34,19 +34,6 @@ fi
 # A zip install drops the bit.
 chmod +x ./wartui-pager
 
-# Two copies would fight over the screen and the bridge's port. The lock holds the app's PID, not
-# this shell's: a stop that overruns the second kills the shell before its EXIT trap, and leaves
-# the lock behind. A lock whose PID is gone is taken over.
-lock=/tmp/wartui-pager.lock
-if ! mkdir "$lock" 2>/dev/null; then
-  held=$(cat "$lock/pid" 2>/dev/null)
-  if [ -n "$held" ] && kill -0 "$held" 2>/dev/null; then
-    ERROR_DIALOG "wartui is already running"
-    exit 1
-  fi
-fi
-echo $$ > "$lock/pid"
-
 UI_TAKEOVER
 # The app leaves the screen to this script.
 export PAGERCTL_EXTERNAL_TAKEOVER=1
@@ -55,11 +42,10 @@ export PAGERCTL_EXTERNAL_TAKEOVER=1
 # SIGKILL to this group does not cut them short (`docs/pager-findings.md` § "`wartui-pager` over
 # USB"). The app sends no `LED FINISH` on a signal, leaving it to this; after an exit of its own
 # the app has sent one already, and the repeat is harmless.
-trap 'rm -rf "$lock"; setsid sh -c "UI_RELEASE; LED FINISH" >/dev/null 2>&1 </dev/null &' EXIT
+trap 'setsid sh -c "UI_RELEASE; LED FINISH" >/dev/null 2>&1 </dev/null &' EXIT
 
 ./wartui-pager &
 pid=$!
-echo "$pid" > "$lock/pid"
 
 # The group's SIGINT reaches the app too; TERM covers a stop sent to this shell alone.
 trap 'kill -TERM "$pid" 2>/dev/null' INT TERM
