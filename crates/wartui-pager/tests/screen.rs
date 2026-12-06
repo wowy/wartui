@@ -4,19 +4,19 @@
 mod common;
 
 use common::{
-    BOARDS, SIZES, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
+    BOARDS, SIZES, all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
 };
 use pagerctl::Color;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
-use wartui_app::view::View;
+use wartui_app::view::{NodeStatus, Severity, View, approx};
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{Back, Page, PageStage, ROWS, Screen, Tone, UiState};
 use wartui_pager::words;
-use wartui_proto::bus::Slot;
+use wartui_proto::bus::{NodeBoard, Slot};
 
 fn fonts() -> Fonts {
     Fonts::load().expect("the atlas")
@@ -137,8 +137,18 @@ fn every_view() -> Vec<View> {
     views
 }
 
+/// A severity's place in the problem line: faults first.
+fn rank(severity: Severity) -> u8 {
+    match severity {
+        Severity::Fault => 0,
+        Severity::Warning => 1,
+        Severity::Notice => 2,
+        Severity::Ok => 3,
+    }
+}
+
 #[test]
-fn screen_shows_every_label_and_status_when_fleet_is_up() {
+fn screen_shows_every_label_and_worst_status_when_fleet_is_up() {
     for board in BOARDS {
         for n in SIZES {
             let view = view(&fleet_of(n, board));
@@ -146,15 +156,102 @@ fn screen_shows_every_label_and_status_when_fleet_is_up() {
             let shown = texts(&frame);
             for node in &view.nodes {
                 assert!(shown.contains(&node.name()), "{board} {n}: {} in {shown:?}", node.name());
-                // Wrapped at spaces, so each word is whole on some line.
-                for word in words::status(node.status).split(' ') {
-                    let whole = |text: &&str| text.split(' ').any(|w| w == word);
-                    assert!(shown.iter().any(whole), "{board} {n}: {word} in {shown:?}");
-                }
-                assert!(shown.contains(&words::compact(node.sightings).as_str()), "{shown:?}");
             }
-            assert!(joined(&frame).contains("wifi "), "{shown:?}");
-            assert!(joined(&frame).contains("scan wifi"), "{shown:?}");
+            let worst = view
+                .nodes
+                .iter()
+                .filter(|node| node.severity != Severity::Ok)
+                .min_by_key(|node| (rank(node.severity), node.slot.index));
+            if let Some(node) = worst {
+                let line = format!("{} {}", node.name(), words::status(node.status));
+                assert!(shown.contains(&line.as_str()), "{board} {n}: {line} in {shown:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_lists_problems_worst_first_when_nodes_are_not_ok() {
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view(&fleet_of(14, NodeBoard::Carrier14)));
+    let shown = texts(&frame);
+    let at = shown.iter().position(|text| *text == "8 ok").expect("the ok count");
+    // The two faults by slot, then the warnings.
+    assert_eq!(shown[at + 1..at + 4], ["N10 needs update", "N13 host behind", "N5 stale"]);
+    assert!(shown.last().is_some_and(|text| text.ends_with("...")), "{shown:?}");
+}
+
+#[test]
+fn screen_shows_unique_wifi_in_largest_size_when_fleet_is_up() {
+    for view in every_view() {
+        let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+        let count = format!("~{}", approx(view.totals.unique_wifi));
+        let big = frame.items.iter().any(|item| {
+            matches!(item, Item::Text { text, size, .. } if *text == count && *size == Fonts::BIG)
+        });
+        assert!(big, "{count} in {:?}", texts(&frame));
+        for item in &frame.items {
+            if let Item::Text { text, size, .. } = item {
+                assert!(*size < Fonts::BIG || *text == count, "{item:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_shows_fault_when_a_node_faults() {
+    let ok = view(&all_alive(7, NodeBoard::Carrier14));
+    let mut faulted = ok.clone();
+    faulted.nodes[3].severity = Severity::Fault;
+    faulted.nodes[3].status = NodeStatus::NeedsUpdate;
+    let red = |frame: &Frame| {
+        let fill = frame.items.iter().any(
+            |item| matches!(item, Item::Fill { color, .. } if *color == screen::palette::FAULT),
+        );
+        let named = frame.items.iter().any(|item| {
+            matches!(item, Item::Text { text, color, .. }
+                if *color == screen::palette::FAULT && text.starts_with("N4 "))
+        });
+        (fill, named)
+    };
+    assert_eq!(red(&drawn(Screen::Fleet { selected: 0 }, &faulted)), (true, true));
+    assert_eq!(red(&drawn(Screen::Fleet { selected: 0 }, &ok)), (false, false));
+}
+
+#[test]
+fn screen_shows_fault_footer_at_body_size_when_a_fault_is_listed() {
+    for view in with_each_fault() {
+        let lead = words::fault(&view.faults[0]);
+        let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+        let footer = frame.items.iter().find_map(|item| match item {
+            Item::Text { text, color, size, y, h, .. }
+                if *color == screen::palette::WARNING && *size == Fonts::BODY =>
+            {
+                Some((text.as_str(), y + h))
+            }
+            _ => None,
+        });
+        let (text, bottom) = footer.expect("a footer at body size");
+        assert!(lead.starts_with(text.trim_end_matches("...")), "{lead:?} starts {text:?}");
+        assert!(bottom <= HEIGHT && bottom > HEIGHT - 4, "{bottom}");
+    }
+}
+
+#[test]
+fn screen_shows_scan_planner_and_sightings_when_menu_is_up() {
+    for board in BOARDS {
+        for n in SIZES {
+            let view = view(&fleet_of(n, board));
+            let frame = drawn(Screen::Menu { cursor: 0 }, &view);
+            let shown = texts(&frame);
+            for expected in [
+                words::link(&view),
+                words::scan(&view.fleet.scan),
+                words::planning(view.fleet.planning),
+                format!("wifi {} sightings", words::thousands(view.totals.wifi_sightings)),
+                format!("ble {} sightings", words::thousands(view.totals.bluetooth_sightings)),
+            ] {
+                assert!(shown.contains(&expected.as_str()), "{board} {n}: {expected} in {shown:?}");
+            }
         }
     }
 }
@@ -168,7 +265,7 @@ fn screen_says_waiting_for_nodes_when_fleet_is_empty() {
 }
 
 #[test]
-fn screen_outlines_selected_tile_when_fleet_is_up() {
+fn screen_outlines_selected_cell_when_fleet_is_up() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let white = |frame: &Frame| {
         frame.items.iter().any(|item| matches!(item, Item::Fill { color: Color::WHITE, .. }))
@@ -427,15 +524,17 @@ fn screen_leads_footer_with_fault_when_each_fault_kind_is_first() {
     for view in with_each_fault() {
         let lead = words::fault(&view.faults[0]);
         let frame = drawn(Screen::Fleet { selected: 0 }, &view);
-        // The footer is the lowest line, cut to fit beside its count.
+        // The footer is the lowest body line, cut to fit beside its count.
         let footer = frame
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Text { y, text, .. } => Some((*y, text.as_str())),
+                Item::Text { y, text, size, .. } if *size == Fonts::BODY => {
+                    Some((*y, text.as_str()))
+                }
                 _ => None,
             })
-            .max_by_key(|(y, text)| (*y, text.len()))
+            .max_by_key(|(y, _)| *y)
             .map(|(_, text)| text)
             .expect("a footer");
         let kept = footer.trim_end_matches("...");

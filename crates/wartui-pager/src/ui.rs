@@ -77,7 +77,7 @@ pub enum Screen {
         /// Why.
         why: String,
     },
-    /// The capture's home: a tile per node.
+    /// The capture's home: a cell per node.
     Fleet {
         /// The selected node's slot byte. A slot with no node selects the first present.
         selected: u8,
@@ -283,7 +283,7 @@ pub const ROWS: [Row; 11] = [
 /// How long a notice said on a capture screen stays up, by the view's clock.
 pub const NOTICE_MS: i64 = 10_000;
 
-/// The tiles in a row of the fleet's grid: one bus's slots, since a slot's byte is
+/// The cells in a row of the fleet's strip: one bus's slots, since a slot's byte is
 /// `bus * PER_BUS + index`.
 pub const GRID_COLUMNS: u8 = wartui_proto::bus::PER_BUS;
 
@@ -537,7 +537,7 @@ impl UiState {
                 self.selected = *selected;
                 Screen::Menu { cursor: MENU_GPS }
             }
-            // The fix wait's box covers the tiles.
+            // The fix wait's box covers the strip.
             (Screen::Fleet { .. }, _) if view.is_some_and(|view| view.awaiting_fix) => {
                 return Effect::None;
             }
@@ -778,7 +778,7 @@ pub fn present(selected: u8, view: &View) -> Option<u8> {
     slots().find(|&slot| slot == selected).or_else(|| slots().min())
 }
 
-/// The present tile the d-pad reaches from `selected`: the nearest one along its row for LEFT and
+/// The present cell the d-pad reaches from `selected`: the nearest one along its row for LEFT and
 /// RIGHT, and the one nearest its column in the other row for UP and DOWN.
 fn step(selected: u8, dpad: Buttons, view: &View) -> Option<u8> {
     let from = present(selected, view)?;
@@ -794,7 +794,7 @@ fn step(selected: u8, dpad: Buttons, view: &View) -> Option<u8> {
         }
         _ => None,
     };
-    // Off the edge, the selection stays, and settles on a present tile.
+    // Off the edge, the selection stays, and settles on a present cell.
     Some(picked.unwrap_or(from))
 }
 

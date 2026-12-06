@@ -2,10 +2,10 @@
 //!
 //! The atlas is embedded, so the payload is one binary and a build needs no FreeType.
 //! `tools/pager/fonts.sh` renders it from a pinned release at exactly [`Fonts::SMALL`],
-//! [`Fonts::BODY`] and [`Fonts::TITLE`], for the landscape rotation only: an atlas holds every size
-//! and rotation it was rendered for, and a size it lacks is drawn at the nearest it has, which
-//! would break the screens' measurements. Bold, monospaced and no smaller than 12 px, so it reads
-//! at arm's length in a car.
+//! [`Fonts::BODY`], [`Fonts::TITLE`] and [`Fonts::BIG`], for the landscape rotation only: an atlas
+//! holds every size and rotation it was rendered for, and a size it lacks is drawn at the nearest
+//! it has, which would break the screens' measurements. Bold, monospaced and no smaller than 12 px,
+//! so it reads at arm's length in a car.
 //!
 //! The atlas holds ASCII 32 to 126 and `°`. pagerctl skips any other character without moving the
 //! pen, so `crate::words` writes nothing else.
@@ -24,12 +24,14 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// Headers, tiles, footers and lists.
+    /// Headers, footers, lists and the fleet's problem line.
     pub const SMALL: u8 = 12;
-    /// A screen's rows and a tile's label.
+    /// A screen's rows, a strip cell's label and the fleet's first fault.
     pub const BODY: u8 = 16;
     /// A screen's title.
     pub const TITLE: u8 = 20;
+    /// The fleet's unique AP count, read at a glance from the driver's seat.
+    pub const BIG: u8 = 64;
 
     /// The embedded atlas.
     ///
@@ -72,7 +74,7 @@ mod tests {
     #[test]
     fn fonts_load_when_atlas_is_embedded() {
         let fonts = Fonts::load().expect("the embedded atlas parses");
-        for size in [Fonts::SMALL, Fonts::BODY, Fonts::TITLE] {
+        for size in [Fonts::SMALL, Fonts::BODY, Fonts::TITLE, Fonts::BIG] {
             assert!(fonts.line(size) > 0, "size {size}");
         }
     }
@@ -82,8 +84,9 @@ mod tests {
         // Each size is its own in the atlas: a missing one falls back to the nearest, and two
         // sizes would measure alike.
         let fonts = Fonts::load().unwrap();
-        let widths = [Fonts::SMALL, Fonts::BODY, Fonts::TITLE].map(|size| fonts.width("N14", size));
-        assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+        let widths = [Fonts::SMALL, Fonts::BODY, Fonts::TITLE, Fonts::BIG]
+            .map(|size| fonts.width("N14", size));
+        assert!(widths.windows(2).all(|pair| pair[0] < pair[1]), "{widths:?}");
     }
 
     #[test]

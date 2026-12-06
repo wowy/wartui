@@ -83,6 +83,10 @@ that cannot be created shows Capture not started.
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
+The fleet screen shows the unique AP and Bluetooth counts, a cell per slot in its node's color,
+and a line naming each node that is not ok, worst first. The capture menu shows the link, the
+scan, the planner and the sightings beside its items.
+
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them. A row with nothing to change says why, in the terminal's words. Each
 press that does something says so on the bottom line for 10 s. The Summary gives the capture's

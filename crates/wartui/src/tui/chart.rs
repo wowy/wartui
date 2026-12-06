@@ -15,9 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use tui_bar_graph::{BarGraph, BarStyle, ColorMode};
-use wartui_app::view::ChannelBar;
-
-use super::counts::approx;
+use wartui_app::view::{ChannelBar, approx};
 
 /// The columns the bars are laid out in: what each column holds, from 0 to 1, and the first
 /// column of each bar.

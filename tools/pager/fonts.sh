@@ -17,7 +17,7 @@ set -euo pipefail
 
 version=2.304
 sha256=6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf
-sizes=12,16,20
+sizes=12,16,20,64
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
