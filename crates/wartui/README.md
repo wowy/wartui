@@ -1209,12 +1209,11 @@ it differs from the one it stored. One it could not save holds until its next re
 `wartui pool` prints the bridge's `fault` line saying so. Setting the same pool again retries the
 save.
 
-In `run`, settings' `pool` row shows the pool the bridge last reported. `Enter` sends it only when
-the row moved; `no bridge` means the link is down or no status has reported a pool yet, so there is
-nothing to send it to. The header shows the
-pool once the bridge has reported one, and `wartui status` and `wartui scan` print a `pool` line
-too, with a `planner` line under it (`planner    even, sparse nodes auto`). The strip's chart draws
-only that pool's channels.
+In `run`, settings' `channels` row shows the pool the bridge last reported. `Enter` sends it only
+when the row moved; `no bridge` means the link is down or no status has reported a pool yet, so
+there is nothing to send it to. The header shows the pool once the bridge has reported one, and
+`wartui status` and `wartui scan` print a `pool` line too, with a `planner` line under it
+(`planner    even, sparse nodes auto`). The strip's chart draws only that pool's channels.
 
 The bridge picks the node that scans Bluetooth; see "Bluetooth".
 
@@ -1296,16 +1295,16 @@ key help for a few seconds; see "Power-cycling a node".
 
 ### In settings (`c`)
 
-| Key                 | What it does                                                                                                                             |
-|---------------------|------------------------------------------------------------------------------------------------------------------------------------------|
-| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                        |
-| `←` `→` / `h` `l`   | Change the selected row; the pool, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
-| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                     |
-| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                               |
-| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                           |
-| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
-| `Esc` / `q`         | Close without changing anything                                                                                                          |
-| `ctrl-c`            | Quit                                                                                                                                     |
+| Key                 | What it does                                                                                                                                 |
+|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                            |
+| `←` `→` / `h` `l`   | Change the selected row; the channels, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                         |
+| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                   |
+| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                               |
+| `Enter`             | Apply every row; channels, planner, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
+| `Esc` / `q`         | Close without changing anything                                                                                                              |
+| `ctrl-c`            | Quit                                                                                                                                         |
 
 On the `excluded ssids` page:
 
@@ -1319,16 +1318,17 @@ On the `excluded ssids` page:
 | `Enter`                | Apply and save the list to `wartui.toml`, then return to the rows |
 | `Esc` / `q`            | Exit this menu, dropping this page's edits                        |
 
-The rows are the `pool` (`all → eu → us`; see "The channel pool"), the `planner` (`even`,
-`weighted`; see "Channel pools"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks for),
-the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; see "Bluetooth"),
-`wardrive esp` (`off`, `on`; lets a phone link to the bridge as a WardriveESP board with no pairing;
-see "The Bluetooth link"), `remember bridge` (`off`, `on`), `excluded ssids`, under `gps` the
-`wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
-to 5 Hz; the bridge receiver's fixes a second, at once), the API keys: `wdgwars`, `wigle name` and
-`wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the bridge logs to
-its microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the
-`format` row, which formats the card (see "The SD card"). `planner` and `sparse nodes` read
+The rows are `channels`, the pool (`all → eu → us`; see "The channel pool"), the `planner`
+(`even`, `weighted`; see "Channel pools"), `sparse nodes` (`auto`, 1 to 4; the count `weighted`
+asks for), the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; see
+"Bluetooth"), `wardrive esp` (`off`, `on`; lets a phone link to the bridge as a WardriveESP board
+with no pairing; see "The Bluetooth link"), `remember bridge` (`off`, `on`), `excluded ssids`,
+under `gps` the `wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the
+`update rate` row (1 to 5 Hz; the bridge receiver's fixes a second, at once), the API keys:
+`wdgwars`, `wigle name` and `wigle token`, and under `sd card` the `debug log` row (`off`, `on`;
+whether the bridge logs to its microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's
+bus clock), then the `format` row, which formats the card (see "The SD card"). `planner` and
+`sparse nodes` read
 `no bridge` while the link is down, and `sparse nodes` reads `even deal` under `even`; neither
 steps then. `debug log` and `speed` read `no bridge` while the link is down and `no slot` on a
 bridge with no card slot, and do not step. `excluded ssids` shows how many are listed, or `none`,

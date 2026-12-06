@@ -378,7 +378,7 @@ pub(super) fn apply(
     let edit = modal.form.edit();
     let applied = controls.apply(&edit, snapshot).map_err(|Busy| ENGINE_BUSY)?;
     let mut text = match edit.pool {
-        Some(pool) => format!("pool {pool} sent to the bridge"),
+        Some(pool) => format!("channels {pool} sent to the bridge"),
         None => "settings applied".to_owned(),
     };
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
@@ -556,8 +556,8 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (
             Some(Field::Pool),
             match modal.form.pool() {
-                Some(pool) => row("pool", &pool, Field::Pool),
-                None => locked("pool", Field::Pool),
+                Some(pool) => row("channels", &pool, Field::Pool),
+                None => locked("channels", Field::Pool),
             },
         ),
         (
@@ -879,7 +879,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
-        assert!(rendered.contains("pool                no bridge"), "{rendered}");
+        assert!(rendered.contains("channels            no bridge"), "{rendered}");
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
         assert!(rx.try_recv().is_err(), "no pool to send");
@@ -1157,7 +1157,8 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "pool EU sent to the bridge; planner weighted, sparse nodes auto sent to the bridge;"
+                "channels EU sent to the bridge; planner weighted, sparse nodes auto sent to the \
+                 bridge;"
             ),
             "{notice}"
         );
@@ -1195,7 +1196,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetPool { pool: ChannelPool::Eu });
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.starts_with("pool EU sent to the bridge;"), "{notice}");
+        assert!(notice.starts_with("channels EU sent to the bridge;"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
         assert!(!file.contains("pool"), "the bridge keeps it, not the file: {file}");
     }
@@ -1558,7 +1559,7 @@ mod tests {
 
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(notice.starts_with("settings applied;"), "{notice}");
-        assert!(!notice.contains("pool"), "{notice}");
+        assert!(!notice.contains("channels"), "{notice}");
     }
 
     #[test]
@@ -1573,7 +1574,7 @@ mod tests {
 
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(notice.contains("use --config"), "{notice}");
-        assert!(notice.contains("pool EU"), "the moved pool row is applied anyway: {notice}");
+        assert!(notice.contains("channels EU"), "the moved pool row is applied anyway: {notice}");
     }
 
     #[test]
@@ -1725,7 +1726,7 @@ mod tests {
         let rendered = terminal.backend().to_string();
 
         assert!(rendered.contains("settings"), "{rendered}");
-        assert!(rendered.contains("pool"), "{rendered}");
+        assert!(rendered.contains("channels          ◂ All ▸"), "{rendered}");
         assert!(!rendered.contains("remember bt node"), "the bridge keeps that: {rendered}");
         assert!(!rendered.contains("tx power"), "{rendered}");
         assert!(rendered.contains("remember bridge"), "{rendered}");
@@ -2501,7 +2502,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
-        assert!(rendered.contains("pool                no bridge"), "{rendered}");
+        assert!(rendered.contains("channels            no bridge"), "{rendered}");
         assert!(rendered.contains("fan                 no bridge"), "{rendered}");
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
@@ -3137,7 +3138,7 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let row = |y: u16| -> String { (5..53).map(|x| buffer[(x, y)].symbol()).collect() };
         assert!(row(0).starts_with("┌ settings "), "{rendered}");
-        assert!(row(1).starts_with("│pool              ◂ All ▸"), "{rendered}");
+        assert!(row(1).starts_with("│channels          ◂ All ▸"), "{rendered}");
         assert!(row(2).starts_with("│planner           ◂ even ▸"), "{rendered}");
         assert!(row(3).starts_with("│sparse nodes        even deal"), "{rendered}");
         assert!(row(4).starts_with("│fan "), "{rendered}");
@@ -3200,7 +3201,7 @@ mod tests {
     }
 
     const TOP_ROWS: [&str; 8] = [
-        "pool",
+        "channels",
         "planner",
         "sparse nodes",
         "fan",
@@ -3279,7 +3280,7 @@ mod tests {
         let mut expected = BOTTOM_ROWS.to_vec();
         expected.extend(["", FORMAT_TIP]);
         assert_rows(&drawn.inside, &expected, &drawn.rendered);
-        assert!(!drawn.inside.iter().any(|row| row.starts_with("pool")), "{}", drawn.rendered);
+        assert!(!drawn.inside.iter().any(|row| row.starts_with("channels")), "{}", drawn.rendered);
         // At the largest offset the thumb ends on the last row that scrolls.
         let rendered = &drawn.rendered;
         let [first, .., last_row, blank, tip] = drawn.bar.as_slice() else { panic!("{rendered}") };

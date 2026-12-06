@@ -462,7 +462,7 @@ pub fn not_ready(why: &NotReady) -> String {
 #[must_use]
 pub const fn row(row: Row) -> &'static str {
     match row {
-        Row::Pool => "pool",
+        Row::Pool => "channels",
         Row::Planner => "planner",
         Row::SparseNodes => "sparse nodes",
         Row::Fan => "fan",
@@ -515,7 +515,7 @@ pub const fn lock(lock: Lock) -> &'static str {
 #[must_use]
 pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     let mut text = match edit.pool {
-        Some(pool) => format!("pool {pool} sent to the bridge"),
+        Some(pool) => format!("channels {pool} sent to the bridge"),
         None => "settings applied".to_owned(),
     };
     // Writing into a `String` cannot fail.
