@@ -406,7 +406,7 @@ card made `flash-bridge` updates restart or hang the P4.
 
 The P4 logs its diagnostics to the card (`src/sd_log.rs`), by default. The SD log setting, tagged
 `L` in the settings sector (§ "Settings"), turns it on or off: `wartui sd log on|off`, or the
-settings modal's `log` row. `wartui sd-log` prints the files as text
+settings modal's `debug log` row. `wartui sd-log` prints the files as text
 ([`crates/wartui/README.md`](../../crates/wartui/README.md) § "Reading the SD log").
 
 It logs whoever owns the host queue, and with no host at all:

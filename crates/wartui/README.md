@@ -1038,7 +1038,7 @@ sd speed   8 MHz
 `wartui status` prints an `sd speed` line after `sd log`, or `no slot` for a bridge with no card
 slot.
 
-In `run`, settings' `log` and `speed` rows, under `sd card`, set the log and the clock as
+In `run`, settings' `debug log` and `speed` rows, under `sd card`, set the log and the clock as
 `wartui sd log` and `wartui sd speed` do; see "In settings (`c`)". The `format` row below them
 shows the card as the bridge reports it, and changes while settings is open. `Enter` on it opens a confirm naming the card's size; `y` sends the
 format, and any other key cancels. Settings stays open behind the confirm, its edits kept. The
@@ -1209,12 +1209,11 @@ it differs from the one it stored. One it could not save holds until its next re
 `wartui pool` prints the bridge's `fault` line saying so. Setting the same pool again retries the
 save.
 
-In `run`, settings' `pool` row shows the pool the bridge last reported. `Enter` sends it only when
-the row moved; `no bridge` means the link is down or no status has reported a pool yet, so there is
-nothing to send it to. The header shows the
-pool once the bridge has reported one, and `wartui status` and `wartui scan` print a `pool` line
-too, with a `planner` line under it (`planner    even, sparse nodes auto`). The strip's chart draws
-only that pool's channels.
+In `run`, settings' `channels` row shows the pool the bridge last reported. `Enter` sends it only
+when the row moved; `no bridge` means the link is down or no status has reported a pool yet, so
+there is nothing to send it to. The header shows the pool once the bridge has reported one, and
+`wartui status` and `wartui scan` print a `pool` line too, with a `planner` line under it
+(`planner    even, sparse nodes auto`). The strip's chart draws only that pool's channels.
 
 The bridge picks the node that scans Bluetooth; see "Bluetooth".
 
@@ -1253,7 +1252,7 @@ bridge gives Bluetooth to a node once a second joins.
 
 `run` holds the bridge's port, so `wartui scan` reaches a bridge only while no `run` is attached.
 In `run`, the scan starts on connecting, once a GPS receiver holds a fix (§ "How channels are
-assigned"), the settings' `bluetooth` row toggles Bluetooth, and quitting stops it.
+assigned"), the settings' `scan bt` row toggles Bluetooth, and quitting stops it.
 
 ## Keyboard commands
 
@@ -1296,16 +1295,16 @@ key help for a few seconds; see "Power-cycling a node".
 
 ### In settings (`c`)
 
-| Key                 | What it does                                                                                                                         |
-|---------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                    |
-| `←` `→` / `h` `l`   | Change the selected row; the pool, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends               |
-| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                 |
-| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                           |
-| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                       |
-| `Enter`             | Apply every row; pool, planner, sparse nodes, fan, bluetooth, wardrive esp, sd log and sd speed to the bridge, rest to `wartui.toml` |
-| `Esc` / `q`         | Close without changing anything                                                                                                      |
-| `ctrl-c`            | Quit                                                                                                                                 |
+| Key                 | What it does                                                                                                                                   |
+|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                              |
+| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
+| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
+| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
+| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
+| `Esc` / `q`         | Close without changing anything                                                                                                                |
+| `ctrl-c`            | Quit                                                                                                                                           |
 
 On the `excluded ssids` page:
 
@@ -1319,42 +1318,41 @@ On the `excluded ssids` page:
 | `Enter`                | Apply and save the list to `wartui.toml`, then return to the rows |
 | `Esc` / `q`            | Exit this menu, dropping this page's edits                        |
 
-The rows are the `pool` (`all → eu → us`; see "The channel pool"), the `planner` (`even`,
-`weighted`; see "Channel pools"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks for),
-the `fan` (0 to 100 %, by 5; see "The lid fan"), `bluetooth` (`off`, `on`; see "Bluetooth"),
+The rows are `channels`, the pool (`all → eu → us`; see "The channel pool"), the `scan plan`
+(`even`, `weighted`; see "Channel pools"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks
+for), the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; see "Bluetooth"),
 `wardrive esp` (`off`, `on`; lets a phone link to the bridge as a WardriveESP board with no pairing;
 see "The Bluetooth link"), `remember bridge` (`off`, `on`), `excluded ssids`, under `gps` the
 `wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
 to 5 Hz; the bridge receiver's fixes a second, at once), the API keys: `wdgwars`, `wigle name` and
-`wigle token`, and under `sd card` the `log` row (`off`, `on`; whether the bridge logs to its
+`wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the bridge logs to its
 microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the `format` row,
-which formats the card (see "The SD card"). `planner` and `sparse nodes` read `no bridge` while the
-link is down, and `sparse nodes` reads `even deal` under `even`; neither steps then. `log` and
-`speed` read `no bridge` while the link is down and `no slot` on a bridge with no card slot, and do
-not step. `excluded ssids` shows how many are listed, or `none`, and
-opens a page that lists them. While an SSID is being typed there, every letter types, spaces
-included. `Enter` refuses one that is empty, over 32 bytes, or already listed, and says why. `Enter`
-in the list sends it to the engine, writes `excluded-ssids` and the remembered bridge but none of
-the rows, and returns to the rows; edits to the rows stay pending. On a key row, letters type, so
-`h` `j` `k` `l` `q` neither move nor close; `↑` and `↓` leave it, and the footer shows the `ctrl-u`
-tip while the row holds text. `wigle name` shows in full, cut short with `…` when it is wider than
-the row. `wdgwars` and `wigle token` show their last three characters, up to six bullets before
-them, and from ten characters their first one to three. `Enter` sends the rows to the engine and
-writes every row shown but the pool, the planner, `sparse nodes`, the fan, `bluetooth`,
-`wardrive esp`, `log` and `speed` to `excluded-ssids`, `[bridge]`, `[gps]` and `[api-keys]`, whatever was
-there, and settings closes. `update rate` goes to the engine only when it moved, which sets the
-receiver at once; unmoved, `bridge-rate-hz` stays as the file had it. The pool, the planner,
-`sparse nodes`, the fan, `bluetooth`, `wardrive esp`, `log` and `speed` go to the bridge only when
-their rows moved, and none is written to `wartui.toml`; the planner and `sparse nodes` go together
-when either moved. The bridge keeps the pool, the planner, `sparse nodes`, the fan, `wardrive esp`,
-`log` and `speed`;
-the run keeps `bluetooth` and asks for it again when the bridge reboots. While the bridge reports
-the scan stopped, `bluetooth` reads `scan stopped` and does not step, since the run starts the scan
-once the bridge answers. Before the bridge has reported a scan, it reads `off`, and the run starts
-the scan in the mode it holds. If the engine is not accepting commands, nothing is sent or written,
-and settings stays open with its edits. The bridge re-cuts the fleet as soon as it takes a new pool
-or planner, and sends each node its new share at once. A node empties its dedup ring when its share
-changes, and its next heartbeat shows the share held.
+which formats the card (see "The SD card"). `scan plan` and `sparse nodes` read `no bridge` while
+the link is down, and `sparse nodes` reads `even deal` under `even`; neither steps then. `debug log`
+and `speed` read `no bridge` while the link is down and `no slot` on a bridge with no card slot, and
+do not step. `excluded ssids` shows how many are listed, or `none`, and opens a page that lists
+them. While an SSID is being typed there, every letter types, spaces included. `Enter` refuses one
+that is empty, over 32 bytes, or already listed, and says why. `Enter` in the list sends it to the
+engine, writes `excluded-ssids` and the remembered bridge but none of the rows, and returns to the
+rows; edits to the rows stay pending. On a key row, letters type, so `h` `j` `k` `l` `q` neither
+move nor close; `↑` and `↓` leave it, and the footer shows the `ctrl-u` tip while the row holds
+text. `wigle name` shows in full, cut short with `…` when it is wider than the row. `wdgwars` and
+`wigle token` show their last three characters, up to six bullets before them, and from ten
+characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
+but `channels`, `scan plan`, `sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and
+`speed` to `excluded-ssids`, `[bridge]`, `[gps]` and `[api-keys]`, whatever was there, and settings
+closes. `update rate` goes to the engine only when it moved, which sets the receiver at once;
+unmoved, `bridge-rate-hz` stays as the file had it. `channels`, `scan plan`, `sparse nodes`, `fan`,
+`scan bt`, `wardrive esp`, `debug log` and `speed` go to the bridge only when their rows moved, and
+none is written to `wartui.toml`; `scan plan` and `sparse nodes` go together when either moved. The
+bridge keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
+`speed`; the run keeps `scan bt` and asks for it again when the bridge reboots. While the bridge
+reports the scan stopped, `scan bt` reads `scan stopped` and does not step, since the run starts the
+scan once the bridge answers. Before the bridge has reported a scan, it reads `off`, and the run
+starts the scan in the mode it holds. If the engine is not accepting commands, nothing is sent or
+written, and settings stays open with its edits. The bridge re-cuts the fleet as soon as it takes a
+new pool or planner, and sends each node its new share at once. A node empties its dedup ring when
+its share changes, and its next heartbeat shows the share held.
 
 ## How channels are assigned
 
@@ -1384,7 +1382,7 @@ dozen scattered channels, too many for one line.
 ## Bluetooth
 
 **At most one node scans Bluetooth, none by default, and it is that node's whole job.** The
-`bluetooth` row in settings asks the bridge to add Bluetooth to the scan, or take it off, and
+`scan bt` row in settings asks the bridge to add Bluetooth to the scan, or take it off, and
 `wartui scan start --bluetooth` does the same with no run attached. The bridge picks the node: the
 highest slot that can scan, kept while that node stays, and none while only one node can scan.
 That node's block reads `bluetooth` where its channels would be, since it is dealt no channels, or
@@ -1420,8 +1418,9 @@ no pool; `esp-radio` cannot reach it.
 Set it from settings (`c`) or with `wartui pool`; see "The channel pool".
 
 An assignment's forty-two-bit mask can name any subset, and the bridge deals it with one of two
-planners, set from settings (`c`): `planner` and `sparse nodes`. The bridge keeps both in its own
-flash, as it keeps the pool. A bridge with nothing stored deals `even`, with `sparse nodes` `auto`.
+planners, set from settings (`c`): `scan plan` and `sparse nodes`. The bridge keeps both in its
+own flash, as it keeps the pool. A bridge with nothing stored deals `even`, with `sparse nodes`
+`auto`.
 
 **`even` deals round-robin from one order**: 1, 6 and 11, then the rest of the pool ascending.
 Position _k_ of that order goes to sniffing node _k mod n_, so 1, 6 and 11 land on the first

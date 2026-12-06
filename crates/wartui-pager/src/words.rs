@@ -442,16 +442,16 @@ pub fn not_ready(why: &NotReady) -> String {
 #[must_use]
 pub const fn row(row: Row) -> &'static str {
     match row {
-        Row::Pool => "pool",
-        Row::Planner => "planner",
+        Row::Pool => "channels",
+        Row::Planner => "scan plan",
         Row::SparseNodes => "sparse nodes",
         Row::Fan => "fan",
-        Row::Bluetooth => "bluetooth",
+        Row::Bluetooth => "scan bt",
         Row::WardriveEsp => "wardrive esp",
         Row::RememberBridge => "remember bridge",
         Row::WaitForFix => "wait for gps",
         Row::GpsRate => "update rate",
-        Row::SdLog => "sd log",
+        Row::SdLog => "sd debug log",
         Row::SdSpeed => "sd speed",
     }
 }
@@ -495,18 +495,19 @@ pub const fn lock(lock: Lock) -> &'static str {
 #[must_use]
 pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     let mut text = match edit.pool {
-        Some(pool) => format!("pool {pool} sent to the bridge"),
+        Some(pool) => format!("channels {pool} sent to the bridge"),
         None => "settings applied".to_owned(),
     };
     // Writing into a `String` cannot fail.
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
-        let _ = write!(text, "; planner {planner}, sparse nodes {sparse_nodes} sent to the bridge");
+        let _ =
+            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the bridge");
     }
     if let Some(duty) = edit.fan {
         let _ = write!(text, "; fan {duty} sent to the bridge");
     }
     if let Some(on) = edit.bluetooth {
-        text.push_str(if on { "; bluetooth on" } else { "; bluetooth off" });
+        text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
@@ -517,9 +518,9 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     }
     if let Some(on) = edit.sd_log {
         text.push_str(if on {
-            "; sd log on sent to the bridge"
+            "; sd debug log on sent to the bridge"
         } else {
-            "; sd log off sent to the bridge"
+            "; sd debug log off sent to the bridge"
         });
     }
     if let Some(speed) = edit.sd_speed {

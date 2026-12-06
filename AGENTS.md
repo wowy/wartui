@@ -667,7 +667,7 @@ edit stops; follow the pointer before changing the rule.
   indices are the wire format. → `crates/wartui-proto/src/plan/channels.rs`, `UNSUPPORTED_INDEX`
 - **At most one node scans Bluetooth, by default none does, and it is that node's whole job.**
   `ASSIGN_FLAG_BLE` is never a property of the flashed firmware. Whether a node scans Bluetooth is
-  the operator's choice of scan mode (the settings' `bluetooth` row,
+  the operator's choice of scan mode (the settings' `scan bt` row,
   `wartui scan start --bluetooth`); which node is the P4's pick: none below two members, so a lone
   node keeps Wi-Fi, the current pick while it stays a member, and else the highest member slot.
   The node holding it is dealt no channels and is counted in `Plan::node_count` anyway, because
