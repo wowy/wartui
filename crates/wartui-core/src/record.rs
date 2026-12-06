@@ -164,7 +164,8 @@ pub struct HostStatus {
     pub store_commit_peak_us: u64,
     /// The Raspberry Pi firmware's throttle word, `None` off a Pi ([`crate::health`] has its bits).
     pub throttled: Option<u32>,
-    /// SoC temperature in thousandths of a degree Celsius, or `None` when unreadable.
+    /// The host's temperature in thousandths of a degree Celsius ([`crate::health::Health`] says
+    /// which sensor), or `None` when unreadable.
     pub soc_temp_mc: Option<i32>,
     /// Battery voltage in millivolts, or `None` when the host has no battery fuel gauge.
     pub battery_mv: Option<i32>,

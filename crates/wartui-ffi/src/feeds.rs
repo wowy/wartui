@@ -156,7 +156,8 @@ impl LocationFeed {
 pub struct Health {
     /// The Raspberry Pi firmware's `get_throttled` word. `None` off a Pi.
     pub throttled: Option<u32>,
-    /// The SoC's temperature, in thousandths of a degree Celsius.
+    /// The host's temperature, in thousandths of a degree Celsius: thermal zone 0, or the battery
+    /// gauge's on a host with none.
     pub soc_temp_mc: Option<i32>,
     /// Battery voltage in millivolts.
     pub battery_mv: Option<i32>,
