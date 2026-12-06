@@ -426,8 +426,9 @@ own, WDGWars first, and each stays until the next `u`:
 A split upload's last line says how its first part to fail ended, else its last, then how many
 parts went and every job or transaction, so none is lost:
 `upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43`. A second `u` while
-one is under way is refused. Quitting abandons an upload still being sent, and the site queues
-nothing; one a site already queued is recorded in the capture.
+one is under way is refused. Quitting while `u` prepares stops the prepare and waits up to 10 s,
+on `upload: stopping…`, for it to delete its files. Quitting abandons an upload still being sent,
+and the site queues nothing; one a site already queued is recorded in the capture.
 
 ### Config file
 

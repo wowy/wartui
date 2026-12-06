@@ -25,6 +25,8 @@ use crate::ui::Tone;
 pub const PREPARING_TITLE: &str = "Preparing";
 /// And its line.
 pub const PREPARING: &str = "preparing the upload...";
+/// What Exit shows while a canceled prepare deletes what it built.
+pub const STOPPING_UPLOAD: &str = "stopping the upload...";
 /// The title when no site has keys.
 pub const NO_KEYS_TITLE: &str = "No upload keys";
 /// The title when the capture holds test data.
@@ -686,6 +688,11 @@ mod tests {
         );
         let io = std::io::Error::other("disk full");
         assert_eq!(refusal(&Refusal::Write(io)), "writing the upload's file: disk full");
+    }
+
+    #[test]
+    fn upload_words_say_canceled_when_prepare_was_canceled() {
+        assert_eq!(refusal(&Refusal::Canceled), "canceled");
     }
 
     #[test]

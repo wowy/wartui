@@ -20,15 +20,21 @@
 //! works without a restart. Nothing is sent until the operator presses `y` on what will go: the
 //! keypress is where each site's [`Consent`] is made.
 //!
-//! Quitting needs no handling. A send still in flight is abandoned with nothing queued at
-//! the site, and an upload the site queued is already recorded in the capture. Quitting mid-send
-//! leaves that upload's directory in the temp directory, in view for the operator to remove.
+//! Quitting during a prepare cancels it ([`Options::cancel`]) and waits up to
+//! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. Ctrl-c and a
+//! stop signal quit the same way: a desktop gives a stop signal longer than that. A send is not
+//! interrupted: one still in flight is abandoned with nothing queued at the site, and an upload
+//! the site queued is already recorded in the capture. Quitting mid-send leaves that upload's
+//! directory in the temp directory, in view for the operator to remove.
 //!
 //! A split upload's footer line says how it ended at the first part that calls for a retry, else
 //! at the last, then how many parts went and every job or transaction, so none is lost.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -100,12 +106,10 @@ struct Found {
 enum Stage {
     #[default]
     Idle,
-    Preparing(Receiver<Found>),
+    /// The prepare thread's report, and its cancel flag, which is its [`Options::cancel`].
+    Preparing(Receiver<Found>, Arc<AtomicBool>),
     /// Every site involved, at least one of them ready.
-    Confirming {
-        outcomes: Vec<(UploadSite, Prepare)>,
-        names: NodeNames,
-    },
+    Confirming { outcomes: Vec<(UploadSite, Prepare)>, names: NodeNames },
     /// Each line a site's thread sends replaces that site's line. The stage ends when every
     /// thread has hung up.
     Sending(Receiver<(UploadSite, String)>),
@@ -116,7 +120,7 @@ impl std::fmt::Debug for Upload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let stage = match self.stage {
             Stage::Idle => "idle",
-            Stage::Preparing(_) => "preparing",
+            Stage::Preparing(..) => "preparing",
             Stage::Confirming { .. } => "confirming",
             Stage::Sending(_) => "sending",
         };
@@ -151,8 +155,10 @@ impl Upload {
         // Only named in a refusal, so the place serves as the path.
         let config = settings.place().map(PathBuf::from);
         let db = target.db.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
         let options = Options {
             excluded_ssids: config::excluded_ssid_bytes(excluded).collect(),
+            cancel: Some(Arc::clone(&cancel)),
             ..Options::new(env!("CARGO_PKG_VERSION"), target.parts_dir.clone())
         };
         let (tx, rx) = channel();
@@ -164,7 +170,7 @@ impl Upload {
             };
             let _ = tx.send(Found { outcomes, names, db, config });
         });
-        self.stage = Stage::Preparing(rx);
+        self.stage = Stage::Preparing(rx, cancel);
         self.general = Some("upload: preparing…".to_owned());
         None
     }
@@ -172,7 +178,7 @@ impl Upload {
     /// Take what the threads have reported. Returns the notice to show, if any.
     pub(super) fn poll(&mut self) -> Option<String> {
         match &self.stage {
-            Stage::Preparing(rx) => match rx.try_recv() {
+            Stage::Preparing(rx, _) => match rx.try_recv() {
                 Ok(found) => self.prepared(found),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
@@ -229,6 +235,17 @@ impl Upload {
             return None;
         }
         nothing_to_send(&outcomes)
+    }
+
+    /// Quitting: cancel the prepare under way, if any, and say so in the footer. Returns its
+    /// thread's report to wait for.
+    pub(super) fn cancel_prepare(&mut self) -> Option<CanceledPrepare> {
+        let Stage::Preparing(found, cancel) = std::mem::take(&mut self.stage) else {
+            return None;
+        };
+        cancel.store(true, Ordering::Relaxed);
+        self.general = Some("upload: stopping…".to_owned());
+        Some(CanceledPrepare(found))
     }
 
     /// The footer line of `site`.
@@ -320,6 +337,18 @@ impl Upload {
             .into_iter()
             .filter_map(Option::as_deref)
             .collect()
+    }
+}
+
+/// A canceled prepare's thread, still deleting what it built.
+pub(super) struct CanceledPrepare(Receiver<Found>);
+
+impl CanceledPrepare {
+    /// Wait up to `within` for the thread's report, and drop it, its files with it. Returns
+    /// whether it came: false when the wait ran out.
+    pub(super) fn wait(self, within: Duration) -> bool {
+        // A thread that hung up without a report panicked, and its files dropped as it unwound.
+        !matches!(self.0.recv_timeout(within), Err(std::sync::mpsc::RecvTimeoutError::Timeout))
     }
 }
 
@@ -489,6 +518,8 @@ mod tests {
     use wartui_bridge::remember::BridgeMemory;
     use wartui_core::engine::Snapshot;
 
+    use wartui_app::upload::CANCEL_WAIT;
+
     use super::*;
     use crate::config;
     use crate::tui::draw;
@@ -567,6 +598,25 @@ mod tests {
     /// Whether `ui`'s footer holds a line starting with `prefix`.
     fn has_line(ui: &Ui, prefix: &str) -> bool {
         ui.upload().status_lines().iter().any(|line| line.starts_with(prefix))
+    }
+
+    #[test]
+    fn upload_cancel_prepare_waits_until_its_files_are_gone_when_quitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = busy();
+        let mut ui = view(two_rows(&dir), both(true), NOWHERE, NOWHERE);
+        press_u(&mut ui, &snapshot);
+        let canceled = ui.upload_mut().cancel_prepare().expect("a prepare under way");
+        assert!(has_line(&ui, "upload: stopping…"), "{:?}", ui.upload());
+        // Canceled mid-build or finished first, the report deletes what it holds as it drops.
+        assert!(canceled.wait(CANCEL_WAIT));
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".upload"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(ui.upload_mut().cancel_prepare().is_none());
     }
 
     #[test]

@@ -155,6 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),
         ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
+        ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
         ("summary", summary, None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         ("captures", UiState::at(Screen::Captures { list: capture_rows(20), cursor: 2 }), None),

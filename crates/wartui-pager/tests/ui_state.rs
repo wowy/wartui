@@ -126,6 +126,7 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Gps,
         Screen::Faults { scroll: 0 },
         Screen::Stopping,
+        Screen::StoppingUpload,
         Screen::Connecting,
         Screen::ConfirmStop,
         Screen::Summary(Summary::default()),

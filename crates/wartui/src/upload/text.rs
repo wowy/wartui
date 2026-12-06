@@ -206,6 +206,7 @@ pub(crate) fn refusal_text(refusal: &Refusal, db: &Path, config: Option<&Path>) 
         Refusal::Unread(error) => format!("reading {db}: {error}"),
         Refusal::Export(error) => error.to_string(),
         Refusal::Write(error) => format!("writing the upload's file: {error}"),
+        Refusal::Canceled => "the upload was canceled".to_owned(),
     }
 }
 
@@ -547,6 +548,12 @@ mod tests {
         let export = wartui_core::export::ExportError::Io(std::io::Error::other("disk full"));
         let text = refusal_text(&Refusal::Export(export), db, None);
         assert_eq!(text, "could not write the export: disk full");
+    }
+
+    #[test]
+    fn upload_refusal_text_says_canceled_when_prepare_was_canceled() {
+        let text = refusal_text(&Refusal::Canceled, Path::new("/tmp/a.db"), None);
+        assert_eq!(text, "the upload was canceled");
     }
 
     #[test]

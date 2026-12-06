@@ -77,7 +77,7 @@ const STAGES: [PageStage; 4] =
     [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
 
 /// Every screen `view` can put up: Home, Connecting, Refused, the fleet, each node, its confirm,
-/// the menu, GPS, settings, faults, the stop confirm, Stopping and Summary.
+/// the menu, GPS, settings, faults, the stop confirm, Stopping, Stopping the upload and Summary.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: 1 },
@@ -98,6 +98,7 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
         Screen::Stopping,
+        Screen::StoppingUpload,
         Screen::Summary(long_summary()),
         Screen::Captures { list: Vec::new(), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: 0 },
@@ -522,6 +523,13 @@ fn screen_says_capture_is_stopping_when_stopping_is_up() {
         let frame = screen::draw(&ui, view, &fonts());
         assert_eq!(texts(&frame), ["stopping the capture..."]);
     }
+}
+
+#[test]
+fn screen_says_upload_is_stopping_when_stopping_upload_is_up() {
+    let ui = UiState::at(Screen::StoppingUpload);
+    let frame = screen::draw(&ui, None, &fonts());
+    assert_eq!(texts(&frame), [words::STOPPING_UPLOAD]);
 }
 
 #[test]

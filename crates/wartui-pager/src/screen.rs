@@ -116,8 +116,9 @@ pub enum Item {
     },
 }
 
-/// The screen `ui` has up, drawn from `view`. Home, Connecting, Refused, the confirms, Stopping
-/// and Summary need no view; another capture screen without one says the capture is starting.
+/// The screen `ui` has up, drawn from `view`. Home, Connecting, Refused, the confirms, both
+/// Stopping screens and Summary need no view; another capture screen without one says the capture
+/// is starting.
 #[must_use]
 pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
@@ -137,6 +138,9 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 palette::HINT,
                 Fonts::BODY,
             );
+        }
+        (Screen::StoppingUpload, _) => {
+            canvas.text(MARGIN, MARGIN, WIDTH, words::STOPPING_UPLOAD, palette::HINT, Fonts::BODY);
         }
         (Screen::Summary(summary), _) => summary_screen(&mut canvas, summary),
         (Screen::PowerCycle { label, .. }, _) => {

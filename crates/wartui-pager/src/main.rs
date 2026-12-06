@@ -37,7 +37,9 @@
 //! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
 //! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
 //! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
-//! as the terminal's do; a send that finished is already recorded in its capture. The keys are
+//! as the terminal's do; a send that finished is already recorded in its capture. Exit during a
+//! prepare cancels it and waits up to `upload::CANCEL_WAIT` for it to delete what it built; a stop
+//! signal exits at once, within the second before `SIGKILL`, and leaves it. The keys are
 //! read from the config file as each upload starts, and an export reads the excluded SSIDs the
 //! same way. An export's screen is up from the press, and the export runs on a thread that sends its
 //! page on a channel the loop reads beside the buttons, so a stop signal during an export exits at
@@ -56,7 +58,7 @@ use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, Settings, SettingsStore};
-use wartui_app::upload::Endpoints;
+use wartui_app::upload::{CANCEL_WAIT, Endpoints};
 use wartui_app::view::View;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
@@ -429,6 +431,28 @@ async fn run(
             clean &= !summary.failed;
         }
         other => let_go(other, !signal).await,
+    }
+    // Exit lets a prepare delete what it built; a signal has no time to (the module's `//!`).
+    if !signal && upload.cancel_prepare() {
+        ui.screen = Screen::StoppingUpload;
+        draw(&ui, None);
+        let ended = async {
+            while upload.prepare_lives() {
+                let Some(report) = reports.recv().await else { break };
+                upload.on_report(report);
+            }
+        };
+        tokio::select! {
+            waited = tokio::time::timeout(CANCEL_WAIT, ended) => {
+                if waited.is_err() {
+                    tracing::warn!("the upload's prepare did not stop; its files stay in the loot");
+                }
+            }
+            () = terminate.recv() => {
+                tracing::info!("stop signal received");
+                signal = true;
+            }
+        }
     }
     // A signal stop leaves the LED to whoever sent the signal (the module's `//!`).
     if !signal {

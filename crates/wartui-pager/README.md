@@ -120,8 +120,10 @@ drops an upload still preparing or asking. A `--sim` capture holds test data and
 
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
-upload is dropped, then the directory. A Pager that stops mid-upload leaves that directory, named
-`wartui-2026-12-05-14-30-07.<number>.upload`, for you to remove. Past 20 MB of CSV a site's upload
+upload is dropped, then the directory. Exit while an upload prepares stops it and waits up to
+10 s, on `stopping the upload...`, for it to delete its files. A stop signal, or an exit while an
+upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`, for you
+to remove. Past 20 MB of CSV a site's upload
 is split into several files, sent in turn: the confirm's `last:` line ends `, in 3 uploads`, and
 the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent, each part gets a line naming its job
 or transaction (`1/3 WDGWars job 41: imported 1,200`), then `WDGWars 3/3 sent`.

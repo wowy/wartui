@@ -15,7 +15,7 @@ indexmap = "2.14.2"
 # 32-bit MIPS has no 64-bit atomics, so std has no `AtomicU64` there; portable-atomic's is the
 # native one elsewhere.
 portable-atomic = "1.15.0"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks"] }
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1.44"

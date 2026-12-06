@@ -191,6 +191,7 @@ impl UploadOptions {
             excluded_ssids: wartui_app::settings::excluded_ssid_bytes(excluded).collect(),
             app_version: self.app_version,
             parts_dir,
+            cancel: None,
         }
     }
 }
@@ -276,6 +277,9 @@ pub enum UploadRefusal {
     /// The work preparing it panicked.
     #[error("preparing the upload panicked")]
     Panicked,
+    /// The prepare was canceled. The binding cancels none, so it never refuses with this.
+    #[error("canceled")]
+    Canceled,
 }
 
 impl From<Refusal> for UploadRefusal {
@@ -288,6 +292,7 @@ impl From<Refusal> for UploadRefusal {
             Refusal::Export(CoreError::Sqlite(error)) => Self::Export { detail: chain(&error) },
             Refusal::Export(CoreError::Io(error)) => Self::Export { detail: chain(&error) },
             Refusal::Write(error) => Self::Write { detail: chain(&error) },
+            Refusal::Canceled => Self::Canceled,
         }
     }
 }

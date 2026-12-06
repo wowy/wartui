@@ -17,8 +17,9 @@
 //! **The parts go in the loot directory** ([`Request::parts_dir`]), on the eMMC beside the
 //! captures, never in RAM: a capture's upload can pass 20 MB of CSV and is then split. Each site's
 //! go in a directory of their own there, named for the capture, and are deleted with it once sent
-//! or when the upload is dropped. A Pager killed mid-upload leaves that directory in the loot for
-//! the operator to remove.
+//! or when the upload is dropped. Exit during a prepare cancels it and waits up to
+//! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. A stop signal,
+//! a kill, or an exit mid-send leaves that directory in the loot for the operator to remove.
 //!
 //! **A split upload's page gives a line per part attempted**, each naming its job or transaction,
 //! then how many parts went, so the operator can look up every one.
@@ -26,12 +27,12 @@
 //! **One prepare thread at a time.** Each prepare reads a whole capture and sorts it through
 //! SQLite's temporary files on the eMMC, so a second at once would contend for the card and the
 //! Pager's RAM over work the operator left behind. A cancel, and a start that leaves an upload,
-//! set the old thread's cancel flag, which it reads between captures: it stops after the capture
-//! it is on and drops what it built. A start while that thread lives waits in its place and is
-//! spawned when the old thread's report arrives, once what that report carries is dropped.
-//! Joining the old thread instead would hold the loop, and its stop signal, for up to a capture's
-//! prepare. Every prepare thread reports once as it ends, panic included, so a waiting start is
-//! never stranded.
+//! set the old thread's cancel flag, which is also its prepare's [`Options::cancel`]: it stops
+//! the capture under way within moments, skips the rest, and drops what it built. A start while
+//! that thread lives waits in its place and is spawned when the old thread's report arrives, once
+//! what that report carries is dropped. Joining the old thread instead would hold the loop, and
+//! its stop signal, until the cancel lands. Every prepare thread reports once as it ends, panic
+//! included, so a waiting start is never stranded.
 //!
 //! **Nothing is sent until A on the confirm**, where each site's [`Consent`] is made. B there
 //! drops what was prepared. B while sending ([`Upload::stop`]) stops the upload before its next
@@ -263,8 +264,9 @@ impl Upload {
     }
 
     /// Prepare `job` on a thread of its own, for the current generation.
-    fn spawn_prepare(&mut self, job: PrepareJob) {
+    fn spawn_prepare(&mut self, mut job: PrepareJob) {
         let cancel = Arc::new(AtomicBool::new(false));
+        job.options.cancel = Some(Arc::clone(&cancel));
         let flag = Arc::clone(&cancel);
         let ended = PrepareEnded { tx: self.tx.clone(), generation: self.generation, found: None };
         std::thread::spawn(move || ended.with(prepare_each(job, &flag)));
@@ -328,6 +330,21 @@ impl Upload {
             _ => return Reported::Ignored,
         }
         Reported::Changed
+    }
+
+    /// Exit: drop the upload if it is preparing or asking, tell the live prepare thread to stop,
+    /// and drop the one waiting for it. Returns whether that thread lives: its report, which
+    /// [`Upload::on_report`] takes, comes once it has deleted what it built.
+    pub fn cancel_prepare(&mut self) -> bool {
+        self.cancel();
+        self.stop_preparing();
+        self.prepare_lives()
+    }
+
+    /// Whether a prepare thread lives: its report has not arrived.
+    #[must_use]
+    pub fn prepare_lives(&self) -> bool {
+        self.preparing.is_some()
     }
 
     /// The live prepare thread has ended: spawn the one waiting for it.
@@ -481,8 +498,8 @@ impl Drop for SendEnded {
     }
 }
 
-/// Prepare each of `job`'s captures in turn, or `None` once `cancel` is set, checked between
-/// captures, dropping what was built.
+/// Prepare each of `job`'s captures in turn, or `None` once `cancel` is set, dropping what was
+/// built. `job`'s options carry the same flag, which stops the capture under way.
 fn prepare_each(job: PrepareJob, cancel: &AtomicBool) -> Option<Vec<Found>> {
     let PrepareJob { captures, keys, options } = job;
     let mut found = Vec::with_capacity(captures.len());
@@ -776,6 +793,22 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let found = prepare_each(job(3), &cancel).expect("prepared");
         assert_eq!(found.len(), 3);
+    }
+
+    #[test]
+    fn upload_cancel_prepare_reports_thread_live_until_its_report_arrives() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut upload = Upload::new(Endpoints::live(), tx);
+        assert!(!upload.cancel_prepare(), "no prepare thread yet");
+        upload.start(request());
+        let flag = upload.preparing.clone().expect("a prepare thread");
+        assert!(upload.cancel_prepare());
+        assert!(flag.load(Ordering::Relaxed), "the thread was not told");
+        assert!(!upload.under_way());
+        // Its report says it has ended, and changes no page.
+        assert_eq!(upload.on_report(next(&mut rx)), Reported::Ignored);
+        assert!(!upload.prepare_lives());
+        assert!(!upload.cancel_prepare());
     }
 
     #[test]

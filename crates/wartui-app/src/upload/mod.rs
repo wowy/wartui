@@ -68,6 +68,13 @@
 //! **Every function blocks.** Preparing reads the whole capture, sending takes as long as the
 //! uplink, and following a WDGWars job takes up to two minutes a part. The front end picks the
 //! thread. [`prepare`] builds and [`upload`] sends, reporting each step through a callback.
+//!
+//! **A prepare stops within moments of its cancel** ([`Options::cancel`]), so a front end that
+//! exits waits for it to drop what it built rather than leave its directory. A SQLite progress
+//! handler reads the flag as each statement steps, and ends the statement under way when it is
+//! set; one step of the sort is the longest the flag goes unread, which [`CANCEL_WAIT`] bounds.
+//! Any failure of a canceled prepare is [`Refusal::Canceled`]. A send is never interrupted: a
+//! part the site took cannot be taken back.
 
 mod http;
 #[cfg(any(test, feature = "testing"))]
@@ -76,10 +83,12 @@ pub mod wdgwars;
 pub mod wigle;
 
 use std::collections::HashSet;
+use std::ffi::c_int;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary};
@@ -95,6 +104,13 @@ use crate::settings::ApiKeys;
 
 /// Every site, in the order an upload goes to them.
 pub const SITES: [UploadSite; 2] = [UploadSite::Wdgwars, UploadSite::Wigle];
+
+/// How long a front end that exits waits for a canceled prepare to drop what it built. The cancel
+/// lands between SQLite's steps, and one step of the sort can take seconds on the Pager's eMMC.
+pub const CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+/// The SQLite steps between reads of [`Options::cancel`] as a statement runs.
+const CANCEL_EVERY_STEPS: c_int = 1_000;
 
 /// How long a network's sightings fold into one row for `site` when no window is given.
 #[must_use]
@@ -135,6 +151,8 @@ pub struct Options {
     pub app_version: String,
     /// Where each site's files are built and wait to be sent: disk, not RAM.
     pub parts_dir: PathBuf,
+    /// Once set, a prepare under way stops within moments and drops what it built.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Options {
@@ -149,7 +167,13 @@ impl Options {
             excluded_ssids: HashSet::new(),
             app_version: app_version.into(),
             parts_dir: parts_dir.into(),
+            cancel: None,
         }
+    }
+
+    /// Whether [`Options::cancel`] is set.
+    fn canceled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
     }
 }
 
@@ -336,6 +360,9 @@ pub enum Refusal {
     /// A file in the parts directory could not be written, as on a full disk.
     #[error("writing the upload's file")]
     Write(#[source] std::io::Error),
+    /// The prepare was canceled through [`Options::cancel`].
+    #[error("canceled")]
+    Canceled,
 }
 
 impl From<PartsError> for Refusal {
@@ -379,8 +406,8 @@ fn credentials(keys: &ApiKeys, site: UploadSite) -> Result<Credentials, Missing>
 ///
 /// # Errors
 /// [`Refusal`] refuses the whole upload: no site has credentials, the capture holds test data or
-/// cannot be read, or a file or directory cannot be written. Nothing is left in the parts
-/// directory.
+/// cannot be read, a file or directory cannot be written, or [`Options::cancel`] was set. Nothing
+/// is left in the parts directory.
 pub fn prepare(
     keys: &ApiKeys,
     db: &Path,
@@ -391,6 +418,25 @@ pub fn prepare(
 
 /// [`prepare`], each part at most `cap` bytes of CSV.
 fn prepare_capped(
+    keys: &ApiKeys,
+    db: &Path,
+    options: &Options,
+    cap: u64,
+) -> Result<Vec<(UploadSite, Prepare)>, Refusal> {
+    canceled_when_set(prepare_uncanceled(keys, db, options, cap), options)
+}
+
+/// `prepared`, or [`Refusal::Canceled`] for any failure once `options`' cancel is set: an
+/// interrupted statement fails as whatever step it was.
+fn canceled_when_set<T>(prepared: Result<T, Refusal>, options: &Options) -> Result<T, Refusal> {
+    match prepared {
+        Err(_) if options.canceled() => Err(Refusal::Canceled),
+        prepared => prepared,
+    }
+}
+
+/// [`prepare_capped`], its failures as they come.
+fn prepare_uncanceled(
     keys: &ApiKeys,
     db: &Path,
     options: &Options,
@@ -408,7 +454,10 @@ fn prepare_capped(
         });
         return Ok(refused.collect());
     }
-    let conn = open_readonly(db).map_err(Refusal::Unopened)?;
+    let mut conn = open_readonly(db).map_err(Refusal::Unopened)?;
+    if let Some(cancel) = &options.cancel {
+        interrupt_when_set(&mut conn, cancel)?;
+    }
     if is_simulated(&conn).map_err(|error| Refusal::Unread(error.into()))? {
         return Err(Refusal::TestData);
     }
@@ -416,13 +465,26 @@ fn prepare_capped(
     signed
         .into_iter()
         .map(|(site, credentials)| {
+            // A flag set between statements, which no progress handler call reads.
+            if options.canceled() {
+                return Err(Refusal::Canceled);
+            }
             let outcome = match credentials {
                 Ok(credentials) => prepare_site(&conn, &stem, credentials, options, cap)?,
                 Err(missing) => Prepare::Refused(SiteRefusal::Missing(missing)),
             };
             Ok((site, outcome))
         })
+        // On a failure the sites already built drop here, each its parts and then its directory.
         .collect()
+}
+
+/// End each statement on `conn` with `SQLITE_INTERRUPT` once `cancel` is set, read every
+/// [`CANCEL_EVERY_STEPS`] steps.
+fn interrupt_when_set(conn: &mut Connection, cancel: &Arc<AtomicBool>) -> Result<(), Refusal> {
+    let cancel = Arc::clone(cancel);
+    conn.progress_handler(CANCEL_EVERY_STEPS, Some(move || cancel.load(Ordering::Relaxed)))
+        .map_err(|error| Refusal::Unread(error.into()))
 }
 
 /// [`prepare`] for the site `credentials` signs in to, its files named for `stem` in a directory
@@ -803,6 +865,8 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use flate2::read::GzDecoder;
@@ -816,9 +880,10 @@ mod tests {
         EPOCH_MS, capture, capture_simulated, part, prepared, serve_once, serve_sequence, sighting,
     };
     use super::{
-        Consent, Endpoints, Job, Missing, Options, Outcome, PartOutcome, Prepare, Prepared,
-        Progress, Refusal, SendError, SiteError, SiteRefusal, finish, prepare, prepare_capped,
-        sent_name, upload_on, wdgwars, wigle,
+        Consent, Credentials, Endpoints, Job, Missing, Options, Outcome, PartOutcome, Prepare,
+        Prepared, Progress, Refusal, SendError, SiteError, SiteRefusal, canceled_when_set, finish,
+        interrupt_when_set, prepare, prepare_capped, prepare_site, sent_name, upload_on, wdgwars,
+        wigle,
     };
     use crate::export::parts::Counted;
     use crate::settings::ApiKeys;
@@ -1117,6 +1182,42 @@ mod tests {
         let refusal = prepare(&keyed(), &db, &options_in(parts.path()));
         assert!(matches!(refusal, Err(Refusal::Export(_))), "{refusal:?}");
         assert!(entries(parts.path()).is_empty());
+    }
+
+    /// [`options_in`] `dir`, with a cancel flag already set.
+    fn canceled_in(dir: &Path) -> Options {
+        let cancel = Arc::new(AtomicBool::new(true));
+        Options { cancel: Some(cancel), ..options_in(dir) }
+    }
+
+    #[test]
+    fn upload_prepare_refuses_as_canceled_when_cancel_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let refusal = prepare(&both(), &db, &canceled_in(parts.path()));
+        assert!(matches!(refusal, Err(Refusal::Canceled)), "{refusal:?}");
+        assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
+    }
+
+    #[test]
+    fn upload_prepare_interrupts_export_and_removes_its_files_when_canceled_mid_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 200);
+        // `resend` skips the cutoff's read, so the site's first statement is the export's, after
+        // its directory and scratch file are made. The flag is set before it, and `prepare_site`
+        // has no check of its own, so only the progress handler can stop it.
+        let options = Options { resend: true, ..canceled_in(parts.path()) };
+        let mut conn = open_readonly(&db).unwrap();
+        interrupt_when_set(&mut conn, options.cancel.as_ref().unwrap()).unwrap();
+        let credentials = Credentials::Wdgwars { key: "secret".to_owned() };
+        let built = prepare_site(&conn, "wartui", credentials, &options, SMALL_CAP);
+
+        let Err(Refusal::Export(error)) = &built else { panic!("not interrupted: {built:?}") };
+        assert!(error.to_string().contains("interrupted"), "{error}");
+        assert!(matches!(canceled_when_set(built, &options), Err(Refusal::Canceled)));
+        assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
     }
 
     #[test]

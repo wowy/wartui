@@ -22,6 +22,7 @@
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
+//! | Stopping the upload | nothing | nothing |
 //! | Summary | open the captures | Home |
 //! | Captures | row 0: upload every capture's new rows; else the capture's actions | Home |
 //! | Capture actions | Upload or Export | the captures, on the same row |
@@ -119,6 +120,9 @@ pub enum Screen {
     ConfirmStop,
     /// The capture is stopping: the loop no longer reads the buttons.
     Stopping,
+    /// Exit waits for a canceled prepare to delete what it built: the loop no longer reads the
+    /// buttons.
+    StoppingUpload,
     /// What the stopped capture wrote.
     Summary(Summary),
     /// The captures in the loot.
