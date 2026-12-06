@@ -61,8 +61,27 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
+      # nextest, for the JUnit file libtest writes only on nightly. Its `ci` profile is in
+      # `.config/nextest.toml`.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+
       - name: Run tests
-        run: cargo test --all-targets --all-features --locked --verbose
+        id: tests
+        run: cargo nextest run --all-targets --all-features --locked --profile ci
+
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
+      # job needs no more than `contents: read`.
+      - name: Report the test count
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: target/nextest/ci/junit.xml
+          check_name: Rust tests
+          annotate_only: true
+          require_tests: true
 
   # Every manifest in the tree, the firmware workspaces' included: machete reads the source and
   # builds nothing, so one job covers them all. Plain mode, not `--with-metadata`, which flags

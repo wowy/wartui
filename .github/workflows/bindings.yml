@@ -122,19 +122,45 @@ jobs:
       # Booted only now, after the builds: a first boot starts hundreds of processes (the home
       # screen, its widgets, diagnosticd, apsd) and loads the runner for minutes, so booted earlier
       # it slows every build beside it more than it saves. Booted before the test asks for it:
-      # `xcodebuild` gives up on a test runner that is still starting with its simulator. The
-      # timestamps show how long the boot and the wait after it take.
-      - name: Run the test in the simulator
-        working-directory: crates/wartui-ffi/swift
+      # `xcodebuild` gives up on a test runner that is still starting with its simulator. A step of
+      # its own, so a boot that fails skips the test and its report. The timestamps show how long
+      # the boot and the wait after it take.
+      - name: Boot the simulator
         run: |
           echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+
+      - name: Run the test in the simulator
+        id: swift-tests
+        working-directory: crates/wartui-ffi/swift
+        run: |
           status=0
           xcodebuild test-without-building -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$SIMULATOR" || status=$?
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -resultBundlePath "$RUNNER_TEMP/swift-tests.xcresult" || status=$?
           echo "[$(date -u +%H:%M:%S)] xcodebuild finished"
           exit "$status"
+
+      # `xcodebuild` writes no JUnit, and `swift test --xunit-output` cannot run the suite: the
+      # XCFramework has no macOS slice. The result bundle, converted, gives the count.
+      - name: Convert the test results to JUnit
+        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
+        run: |
+          python3 -I tools/ci/xcresult-junit.py "$RUNNER_TEMP/swift-tests.xcresult" \
+            "$RUNNER_TEMP/swift-junit.xml"
+
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one that never ran does not. `annotate_only` makes no check run, so the job needs
+      # no more than `contents: read`.
+      - name: Report the test count
+        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: ${{ runner.temp }}/swift-junit.xml
+          check_name: Swift package in the simulator
+          annotate_only: true
+          require_tests: true
 
       - name: Zip the XCFramework with the Swift
         run: |
@@ -191,8 +217,22 @@ jobs:
           if-no-files-found: error
 
       - name: Run the terminal app's unit tests
+        id: unit-tests
         working-directory: crates/wartui-ffi/android
         run: ./gradlew :wartui-terminal:testDebugUnitTest
+
+      # Each suite's count in the run's summary, and a failure when it ran no test; one step per
+      # suite, so that guard holds for each. A failed test step still reports, a test that did not
+      # compile among them; one that never ran does not. `annotate_only` makes no check run, so the
+      # job needs no more than `contents: read`.
+      - name: Report the unit test count
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: crates/wartui-ffi/android/wartui-terminal/build/test-results/testDebugUnitTest/TEST-*.xml
+          check_name: Terminal app unit tests
+          annotate_only: true
+          require_tests: true
 
       # API 31 is the minimum both claim, and x86_64 is what this runner emulates.
       - name: Let the runner user open KVM
@@ -238,6 +278,25 @@ jobs:
         id: emulator-tests
         working-directory: crates/wartui-ffi/android
         run: ./gradlew --continue :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
+
+      # As for the unit tests above, one step per module.
+      - name: Report the AAR's test count
+        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: crates/wartui-ffi/android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          check_name: AAR on the emulator
+          annotate_only: true
+          require_tests: true
+
+      - name: Report the terminal app's test count
+        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: crates/wartui-ffi/android/wartui-terminal/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          check_name: Terminal app on the emulator
+          annotate_only: true
+          require_tests: true
 
       # Gradle names no failing test of a connected run, so the results it wrote say which.
       - name: Name the failing tests
