@@ -1,4 +1,4 @@
-# Real 802.11 beacons and probe responses, for tests/beacon.rs.
+# Real 802.11 beacons and probe responses, for tests/integration/beacon.rs.
 #
 # Produced by tools/beacons/extract.py from a monitor-mode capture:
 #
@@ -9,7 +9,7 @@
 # Format: <name> <length> <hex>. Lines starting with # are ignored, so a
 # capture can be appended unedited.
 #
-# The assembled frames in tests/beacon.rs check the classification ladder
+# The assembled frames in tests/integration/beacon.rs check the classification ladder
 # against a reading of the auth-mode rules. These check it against the air,
 # which is a different question and the one that has caught things before.
 #
