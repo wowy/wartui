@@ -14,8 +14,12 @@
 //! one `unsafe` call in the host workspace, kept to `mailbox_call`.
 //!
 //! `soc_temp_mc` is thermal zone 0, which is the SoC on a Pi and some sensor or other
-//! on anything else running Linux, so a laptop records it too. The WiFi Pineapple Pager has no
-//! thermal zone, so its temperature is `None`.
+//! on anything else running Linux, so a laptop records it too. On a host with no
+//! `thermal_zone0` directory it is the power-supply battery gauge's `temp`, in tenths of a degree:
+//! the Pager's bq27546, the reading its About menu shows in whole degrees. A zone that exists but
+//! fails a read gives `None`, not the gauge's, so the column never switches sensors mid-capture.
+//! The Pager's Wi-Fi chip has a temperature too, in hwmon, but the device does not show it, and a
+//! capture records what the device shows its owner.
 //!
 //! `battery_mv` and `battery_ma` come from the battery's fuel gauge, whichever of two the host has:
 //!
@@ -52,21 +56,29 @@ pub fn read() -> Health {
 #[must_use]
 pub fn read_from(root: &Path) -> Health {
     let gauge = Gauge::find(root);
+    let zone = root.join("sys/class/thermal/thermal_zone0");
+    let soc_temp_mc = if zone.exists() {
+        read_int(&zone.join("temp"))
+    } else {
+        gauge.as_ref().and_then(Gauge::temp_mc)
+    };
     Health {
         throttled: None,
-        soc_temp_mc: read_int(&root.join("sys/class/thermal/thermal_zone0/temp")),
+        soc_temp_mc,
         battery_mv: gauge.as_ref().and_then(|g| g.read(g.voltage)),
         battery_ma: gauge.as_ref().and_then(Gauge::current),
     }
 }
 
 /// The battery's fuel gauge: its directory, the files holding voltage and current, what their
-/// values are divided by to give mV and mA, and whether `status` gives the current's sign.
+/// values are divided by to give mV and mA, the file holding its temperature in tenths of a degree
+/// if it has one, and whether `status` gives the current's sign.
 struct Gauge {
     dir: PathBuf,
     voltage: &'static str,
     current: &'static str,
     divisor: i32,
+    temp: Option<&'static str>,
     sign_from_status: bool,
 }
 
@@ -81,6 +93,7 @@ impl Gauge {
                 voltage: "in0_input",
                 current: "curr1_input",
                 divisor: 1,
+                temp: None,
                 sign_from_status: false,
             })
         };
@@ -95,6 +108,7 @@ impl Gauge {
                 voltage: "voltage_now",
                 current: "current_now",
                 divisor: 1000,
+                temp: Some("temp"),
                 sign_from_status: true,
             })
         };
@@ -103,6 +117,11 @@ impl Gauge {
 
     fn read(&self, file: &str) -> Option<i32> {
         read_int(&self.dir.join(file)).map(|value| value / self.divisor)
+    }
+
+    /// The temperature in thousandths of a degree Celsius, from tenths.
+    fn temp_mc(&self) -> Option<i32> {
+        read_int(&self.dir.join(self.temp?))?.checked_mul(100)
     }
 
     /// The current in mA, positive while charging.
@@ -349,7 +368,8 @@ mod tests {
 
     #[test]
     fn read_from_reads_power_supply_battery_when_no_hwmon_battery() {
-        // The Pager: a radio's hwmon, no thermal zone, and a power-supply gauge in µV and µA.
+        // The Pager: a radio's hwmon, no thermal zone, and a power-supply gauge in µV and µA, here
+        // with no `temp`, so no temperature either: not the radio's.
         let dir = tempfile::tempdir().expect("temp dir");
         put(dir.path(), "sys/class/hwmon/hwmon0/name", "mt7921_phy1\n");
         put(dir.path(), "sys/class/hwmon/hwmon0/temp1_input", "61000\n");
@@ -361,6 +381,56 @@ mod tests {
             read_from(dir.path()),
             Health { battery_mv: Some(4171), battery_ma: Some(989), ..Health::default() }
         );
+    }
+
+    #[test]
+    fn read_from_reads_power_supply_temp_when_no_thermal_zone() {
+        // The Pager: its gauge reads tenths of a degree, 566 where About shows 56.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/voltage_now", "4171000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/current_now", "-512000\n");
+        put(dir.path(), "sys/class/power_supply/bq27546-0/temp", "566\n");
+        assert_eq!(
+            read_from(dir.path()),
+            Health {
+                soc_temp_mc: Some(56_600),
+                battery_mv: Some(4171),
+                battery_ma: Some(-512),
+                ..Health::default()
+            }
+        );
+    }
+
+    #[test]
+    fn read_from_reads_thermal_zone_when_battery_has_temp_too() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "11800000\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/temp", "310\n");
+        put(dir.path(), "sys/class/thermal/thermal_zone0/temp", "48000\n");
+        assert_eq!(read_from(dir.path()).soc_temp_mc, Some(48000));
+    }
+
+    #[test]
+    fn read_from_reads_no_temp_when_thermal_zone_unreadable() {
+        // The zone is there but its `temp` is not a number: no temperature, not the battery's.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/power_supply/BAT0/type", "Battery\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/voltage_now", "11800000\n");
+        put(dir.path(), "sys/class/power_supply/BAT0/temp", "310\n");
+        put(dir.path(), "sys/class/thermal/thermal_zone0/temp", "busy\n");
+        assert_eq!(read_from(dir.path()).soc_temp_mc, None);
+    }
+
+    #[test]
+    fn read_from_reads_no_temp_when_gauge_is_hwmon_battery() {
+        // The HackberryPi's MAX17048 has no temperature.
+        let dir = tempfile::tempdir().expect("temp dir");
+        put(dir.path(), "sys/class/hwmon/hwmon4/name", "battery\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/in0_input", "3900\n");
+        put(dir.path(), "sys/class/hwmon/hwmon4/temp1_input", "30000\n");
+        assert_eq!(read_from(dir.path()).soc_temp_mc, None);
     }
 
     #[test]

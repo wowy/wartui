@@ -1281,10 +1281,10 @@ def host(db, ctx):
                  "SELECT at, throttled FROM host_status WHERE throttled & 1")
     temps = [r["soc_temp_mc"] for r in rows if r["soc_temp_mc"] is not None]
     if temps:
-        print(f"  soc temp C  max {max(temps) / 1000:.1f}  p50 "
+        print(f"  host temp C  max {max(temps) / 1000:.1f}  p50 "
               f"{statistics.median(temps) / 1000:.1f}")
         if max(temps) > 80_000:
-            flag("WARN", "power", f"SoC reached {max(temps) / 1000:.1f} C")
+            flag("WARN", "power", f"host reached {max(temps) / 1000:.1f} C")
     mv = [r["battery_mv"] for r in rows if r["battery_mv"] is not None]
     if mv:
         print(f"  battery V  first {mv[0] / 1000:.2f}  last {mv[-1] / 1000:.2f}  "
