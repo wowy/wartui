@@ -63,7 +63,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 10;
+pub const SCHEMA_VERSION: i32 = 11;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -307,6 +307,8 @@ CREATE TABLE IF NOT EXISTS bridge_bluetooth (
 -- the host's temperature in milli-degrees Celsius, thermal zone 0 or the battery gauge's on a host
 -- with none (the Pager), NULL when unreadable. `battery_mv` and `battery_ma` are the battery fuel
 -- gauge's voltage and current, current positive while charging, NULL on a host without one.
+-- `battery_pct` is the battery's charge in percent, 0–100, NULL on a host without a gauge that
+-- reports one.
 CREATE TABLE IF NOT EXISTS host_status (
   id INTEGER PRIMARY KEY,
   at INTEGER NOT NULL,
@@ -323,7 +325,8 @@ CREATE TABLE IF NOT EXISTS host_status (
   throttled INTEGER,
   soc_temp_mc INTEGER,
   battery_mv INTEGER,
-  battery_ma INTEGER
+  battery_ma INTEGER,
+  battery_pct INTEGER
 );
 
 -- One row per gap in a slot's batch `seq`. `slot` is the bus name, as in `heartbeat`.
@@ -1477,8 +1480,9 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     "INSERT INTO host_status
                        (at, frames, duplicate_batches, garbled, undecodable, incompatible,
                         lag_peak_us, store_written, store_dropped, store_queue_peak,
-                        store_commit_peak_us, throttled, soc_temp_mc, battery_mv, battery_ma)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                        store_commit_peak_us, throttled, soc_temp_mc, battery_mv, battery_ma,
+                        battery_pct)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 )?
                 .execute(params![
                     host.at_ms,
@@ -1496,6 +1500,7 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     host.soc_temp_mc,
                     host.battery_mv,
                     host.battery_ma,
+                    host.battery_pct,
                 ])?;
             }
             Record::BatchGap(gap) => {

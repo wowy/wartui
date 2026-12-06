@@ -1,4 +1,4 @@
-//! The host's own health: firmware throttling, temperature and battery.
+//! The host's own health: firmware throttling, temperature, and the battery and its charge.
 //!
 //! The capture host is a HackberryPi CM5 (a Raspberry Pi CM5) in a car, on its own battery and
 //! usually plugged in too. A battery or charger sagging under load and a SoC cooking in a parked
@@ -33,6 +33,9 @@ pub struct Health {
     pub battery_mv: Option<i32>,
     /// Battery current in milliamps, from the same gauge, positive while charging.
     pub battery_ma: Option<i32>,
+    /// The battery's charge in percent, 0–100, from the fuel gauge or whatever source the front
+    /// end has. A capture records anything past 100 as unknown.
+    pub battery_pct: Option<u8>,
 }
 
 /// What reads the host's health, once per host sample ([`crate::runtime::HOST_SAMPLE`]). A front

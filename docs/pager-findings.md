@@ -227,7 +227,8 @@ certificates against, is right.
   TI bq27546 gauge: `VOLTAGE_NOW` 4171000 µV, `CURRENT_NOW`, `CAPACITY` 100, `TEMP`,
   `CHARGE_FULL_DESIGN` 2000000 µAh. The only hwmon device is `mt7921_phy1`. wartui's health
   reader looks for hwmon `battery`, so it records no battery on the Pager. Since #468 the reader
-  falls back to the power-supply battery, so Pager captures record it.
+  falls back to the power-supply battery, so Pager captures record it. The reader records the
+  gauge's `capacity` as `battery_pct`.
 - **There is no thermal zone**; the SoC is an MT7628AN. Two sensors exist: the Wi-Fi chip's
   hwmon `mt7921_phy1` `temp1_input`, and the battery gauge's `temp`. The About menu's temperature
   is the battery gauge's: on 2026-12-06 the gauge read 566 (56.6 °C) while About showed 56, and

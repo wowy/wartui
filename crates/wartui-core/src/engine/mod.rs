@@ -371,6 +371,9 @@ impl FleetEngine {
             soc_temp_mc: sample.health.soc_temp_mc,
             battery_mv: sample.health.battery_mv,
             battery_ma: sample.health.battery_ma,
+            // Checked here because any front end supplies it, a phone's included. Past 100 it is
+            // not a charge, so it is recorded as unknown rather than clamped.
+            battery_pct: sample.health.battery_pct.filter(|pct| *pct <= 100),
         }));
     }
 

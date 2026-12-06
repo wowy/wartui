@@ -2626,6 +2626,7 @@ fn engine_records_host_status_when_host_sample_arrives() {
             soc_temp_mc: Some(61_234),
             battery_mv: Some(4_185),
             battery_ma: Some(-21),
+            battery_pct: Some(76),
         },
     };
     let row = host_status(&engine.handle(Event::HostSample(sample), clock.at(5)));
@@ -2644,10 +2645,35 @@ fn engine_records_host_status_when_host_sample_arrives() {
             soc_temp_mc: Some(61_234),
             battery_mv: Some(4_185),
             battery_ma: Some(-21),
+            battery_pct: Some(76),
             ..row
         }
     );
     assert_eq!((row.undecodable, row.incompatible), (0, 0));
+}
+
+#[test]
+fn engine_records_no_battery_pct_when_sample_reads_past_100() {
+    // A phone app passes the charge through unchecked; past 100 it is no charge at all.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let sample = |pct| HostSample {
+        store: StoreStats::default(),
+        peaks: StorePeaks::default(),
+        health: Health {
+            battery_mv: Some(4_185),
+            battery_ma: Some(-21),
+            battery_pct: Some(pct),
+            ..Health::default()
+        },
+    };
+    let past = host_status(&engine.handle(Event::HostSample(sample(150)), clock.at(1)));
+    assert_eq!(
+        (past.battery_mv, past.battery_ma, past.battery_pct),
+        (Some(4_185), Some(-21), None)
+    );
+    let full = host_status(&engine.handle(Event::HostSample(sample(100)), clock.at(2)));
+    assert_eq!(full.battery_pct, Some(100), "100 is a full charge");
 }
 
 fn garbled() -> Event {

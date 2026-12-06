@@ -171,6 +171,8 @@ pub struct HostStatus {
     pub battery_mv: Option<i32>,
     /// Battery current in milliamps, positive while charging, `None` as for `battery_mv`.
     pub battery_ma: Option<i32>,
+    /// The battery's charge in percent, 0–100, `None` as for `battery_mv`.
+    pub battery_pct: Option<u8>,
 }
 
 /// A run of batches missing from one slot's sequence, found when the next batch arrived.

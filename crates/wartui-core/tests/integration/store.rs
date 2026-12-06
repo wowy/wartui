@@ -1001,6 +1001,7 @@ fn host_status(
     soc_temp_mc: Option<i32>,
     battery_mv: Option<i32>,
     battery_ma: Option<i32>,
+    battery_pct: Option<u8>,
 ) -> HostStatus {
     HostStatus {
         at_ms: EPOCH_MS + 5_000,
@@ -1018,6 +1019,7 @@ fn host_status(
         soc_temp_mc,
         battery_mv,
         battery_ma,
+        battery_pct,
     }
 }
 
@@ -1027,8 +1029,14 @@ fn store_round_trips_every_column_when_host_status_written() {
     let conn = write(
         &dir,
         vec![
-            Record::HostStatus(host_status(Some(0x50005), Some(61_234), Some(4_185), Some(-21))),
-            Record::HostStatus(host_status(None, None, None, None)),
+            Record::HostStatus(host_status(
+                Some(0x50005),
+                Some(61_234),
+                Some(4_185),
+                Some(-21),
+                Some(76),
+            )),
+            Record::HostStatus(host_status(None, None, None, None, None)),
         ],
     );
 
@@ -1036,7 +1044,8 @@ fn store_round_trips_every_column_when_host_status_written() {
         .prepare(
             "SELECT at, frames, duplicate_batches, garbled, undecodable, incompatible,
                     lag_peak_us, store_written, store_dropped, store_queue_peak,
-                    store_commit_peak_us, throttled, soc_temp_mc, battery_mv, battery_ma
+                    store_commit_peak_us, throttled, soc_temp_mc, battery_mv, battery_ma,
+                    battery_pct
              FROM host_status ORDER BY id",
         )
         .unwrap();
@@ -1059,6 +1068,7 @@ fn store_round_trips_every_column_when_host_status_written() {
                 soc_temp_mc: r.get(12)?,
                 battery_mv: r.get(13)?,
                 battery_ma: r.get(14)?,
+                battery_pct: r.get(15)?,
             })
         })
         .unwrap()
@@ -1067,8 +1077,8 @@ fn store_round_trips_every_column_when_host_status_written() {
     assert_eq!(
         rows,
         vec![
-            host_status(Some(0x50005), Some(61_234), Some(4_185), Some(-21)),
-            host_status(None, None, None, None)
+            host_status(Some(0x50005), Some(61_234), Some(4_185), Some(-21), Some(76)),
+            host_status(None, None, None, None, None)
         ],
         "NULL health reads back as None"
     );
