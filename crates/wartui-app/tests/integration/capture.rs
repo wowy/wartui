@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use wartui_app::capture::{dated_path, export_path, list, newest, started};
+use wartui_app::capture::{dated_path, export_path, exports, exports_of, list, newest, started};
 
 fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(year, month, day)
@@ -151,4 +151,73 @@ fn capture_reads_start_from_name_when_dated_path_wrote_it() {
     assert_eq!(started(&Path::new("/root/loot").join(dated_path(written))), Some(written));
     assert_eq!(started(Path::new("wartui-2026-9-8-14-30-07.db")), None);
     assert_eq!(started(Path::new("tonight.db")), None);
+}
+
+/// A loot directory of two captures, one exported whole and one split, an export whose capture
+/// is gone, and files and a directory that are not exports.
+fn exported_loot(dir: &Path) {
+    touch(
+        dir,
+        &[
+            "wartui-2026-09-18-14-30-05.db",
+            "wartui-2026-09-18-14-30-05.csv.gz",
+            "wartui-2026-09-19-10-00-00.db",
+            "wartui-2026-09-19-10-00-00-1.csv.gz",
+            "wartui-2026-09-19-10-00-00-2.csv.gz",
+            // Its capture was deleted.
+            "wartui-2026-09-01-08-00-00.csv.gz",
+            "tonight.csv.gz",
+            "wartui-2026-09-18-14-30-05.csv.gz.99999-0.part",
+        ],
+    );
+    std::fs::create_dir(dir.join("wartui-2026-09-20-00-00-00.csv.gz")).unwrap();
+    std::fs::create_dir(dir.join("wartui-2026-09-18-14-30-05.12345.upload")).unwrap();
+}
+
+#[test]
+fn capture_exports_lists_every_export_when_directory_mixes_names() {
+    let dir = tempfile::tempdir().unwrap();
+    exported_loot(dir.path());
+    let names: Vec<_> = exports(dir.path())
+        .unwrap()
+        .into_iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "wartui-2026-09-01-08-00-00.csv.gz",
+            "wartui-2026-09-18-14-30-05.csv.gz",
+            "wartui-2026-09-19-10-00-00-1.csv.gz",
+            "wartui-2026-09-19-10-00-00-2.csv.gz",
+        ]
+    );
+}
+
+#[test]
+fn capture_exports_of_lists_only_own_exports_when_others_are_beside() {
+    let dir = tempfile::tempdir().unwrap();
+    exported_loot(dir.path());
+    let single = dir.path().join("wartui-2026-09-18-14-30-05.db");
+    assert_eq!(exports_of(&single), [dir.path().join("wartui-2026-09-18-14-30-05.csv.gz")]);
+    let split = dir.path().join("wartui-2026-09-19-10-00-00.db");
+    assert_eq!(
+        exports_of(&split),
+        [
+            dir.path().join("wartui-2026-09-19-10-00-00-1.csv.gz"),
+            dir.path().join("wartui-2026-09-19-10-00-00-2.csv.gz"),
+        ]
+    );
+}
+
+#[test]
+fn capture_exports_of_finds_none_when_capture_was_never_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    exported_loot(dir.path());
+    touch(dir.path(), &["wartui-2026-09-21-00-00-00.db"]);
+    assert!(exports_of(&dir.path().join("wartui-2026-09-21-00-00-00.db")).is_empty());
+    assert!(exports_of(&dir.path().join("tonight.db")).is_empty());
+    assert!(
+        exports_of(&dir.path().join("absent").join("wartui-2026-09-18-14-30-05.db")).is_empty()
+    );
 }

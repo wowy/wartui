@@ -23,8 +23,9 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{
-    Back, Effect, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page, PageStage, ROWS, Screen, Target,
-    Tone, UiState,
+    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
+    CAPTURES_FIRST, Deleting, Effect, Exports, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page,
+    PageStage, ROWS, Screen, Target, Tone, UiState,
 };
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -348,6 +349,7 @@ fn rows() -> Vec<CaptureRow> {
             path: PathBuf::from("/root/loot/wartui").join(name),
             bytes: 12_300_000,
             uploads: Uploads::Read { wdgwars: None, wigle: None },
+            exports: Vec::new(),
         })
         .to_vec()
 }
@@ -356,21 +358,31 @@ fn paths(list: &[CaptureRow]) -> Vec<PathBuf> {
     list.iter().map(|row| row.path.clone()).collect()
 }
 
+/// The Captures row of `rows()[i]`.
+const fn row_of(i: usize) -> usize {
+    CAPTURES_FIRST + i
+}
+
 #[test]
 fn ui_state_clamps_cursor_when_captures_are_shown() {
     let mut ui = UiState::new();
     ui.captures(rows(), 9);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
-    ui.captures(Vec::new(), 3);
-    assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: 0 });
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+    // With no captures, the last row is the last delete.
+    ui.captures(Vec::new(), 9);
+    assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_BOTH });
 }
 
 #[test]
 fn ui_state_moves_cursor_within_captures_when_up_or_down_is_pressed() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
-    press(&mut ui, &[Buttons::DOWN; 4], None);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+    for cursor in 1..=row_of(1) {
+        assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor });
+    }
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
 }
 
 #[test]
@@ -391,7 +403,7 @@ fn ui_state_asks_upload_of_all_new_when_a_is_pressed_on_first_row() {
 
 #[test]
 fn ui_state_opens_actions_when_a_is_pressed_on_capture_row() {
-    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 2 });
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(1) });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
     assert_eq!(ui.screen, Screen::CaptureActions { list: rows(), at: 1, cursor: 0 });
 }
@@ -400,7 +412,7 @@ fn ui_state_opens_actions_when_a_is_pressed_on_capture_row() {
 fn ui_state_returns_to_same_row_when_b_is_pressed_on_actions() {
     let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 1 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
 }
 
 #[test]
@@ -409,14 +421,13 @@ fn ui_state_asks_upload_of_capture_when_upload_is_picked() {
     let path = rows()[1].path.clone();
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(path)));
     let Screen::Upload { back, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
-    assert_eq!(*back, Back::Captures { list: rows(), cursor: 2 });
+    assert_eq!(*back, Back::Captures { list: rows(), cursor: row_of(1) });
 }
 
 #[test]
 fn ui_state_asks_export_when_export_is_picked() {
     let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 0 });
     assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Export(rows()[0].path.clone()));
 }
 
@@ -440,7 +451,7 @@ fn ui_state_opens_captures_on_same_row_when_exported_page_is_left() {
             Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
         ui.exported(page);
         assert!(matches!(ui.screen, Screen::Exported { at: 0, .. }), "{:?}", ui.screen);
-        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: 1 });
+        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: row_of(0) });
     }
 }
 
@@ -503,7 +514,7 @@ fn upload_at(stage: PageStage, back: Back) -> UiState {
 }
 
 fn from_captures() -> Back {
-    Back::Captures { list: rows(), cursor: 2 }
+    Back::Captures { list: rows(), cursor: row_of(1) }
 }
 
 #[test]
@@ -511,7 +522,7 @@ fn ui_state_cancels_and_goes_back_when_b_is_pressed_on_working() {
     let mut ui = upload_at(PageStage::Working, from_captures());
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
 }
 
 #[test]
@@ -534,14 +545,14 @@ fn ui_state_stops_upload_after_its_capture_when_b_is_pressed_while_sending() {
     let mut ui = upload_at(PageStage::Sending, from_captures());
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::StopUpload);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: 2 });
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
 }
 
 #[test]
 fn ui_state_rereads_captures_when_upload_has_ended() {
     for button in [Buttons::A, Buttons::B] {
         let mut ui = upload_at(PageStage::Ended, from_captures());
-        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: 2 });
+        assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: row_of(1) });
     }
 }
 
@@ -838,7 +849,7 @@ fn ui_state_keeps_notice_when_cursor_moves_on_captures() {
 #[test]
 fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
     for button in [Buttons::A, Buttons::B] {
-        let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
+        let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(0) });
         ui.upload_ended(&[UploadSite::Wigle], &[], None);
         ui.on_button(Buttons::DOWN, None);
         assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
@@ -854,4 +865,155 @@ fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
     assert_eq!(ui.screen, Screen::Home { cursor: 3 });
     press(&mut ui, &[Buttons::UP], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+}
+
+/// `rows()`, the second exported in two files.
+fn exported_rows() -> Vec<CaptureRow> {
+    let mut list = rows();
+    list[1].exports = ["-1.csv.gz", "-2.csv.gz"]
+        .map(|tail| PathBuf::from(format!("/root/loot/wartui/wartui-2026-12-04-09-00-00{tail}")))
+        .to_vec();
+    list
+}
+
+#[test]
+fn ui_state_moves_through_delete_rows_to_last_capture_when_down_is_pressed() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
+    let mut seen = Vec::new();
+    while ui.on_button(Buttons::DOWN, None) == Effect::Redraw {
+        let Screen::Captures { cursor, .. } = ui.screen else { panic!("{:?}", ui.screen) };
+        seen.push(cursor);
+    }
+    assert_eq!(
+        seen,
+        [CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_DELETE_BOTH, row_of(0), row_of(1)]
+    );
+}
+
+#[test]
+fn ui_state_asks_each_delete_when_a_is_pressed_on_its_row() {
+    for (cursor, what) in [
+        (CAPTURES_DELETE_DBS, Deleting::Dbs),
+        (CAPTURES_DELETE_EXPORTS, Deleting::Exports),
+        (CAPTURES_DELETE_BOTH, Deleting::DbsAndExports),
+    ] {
+        let mut ui = UiState::at(Screen::Captures { list: rows(), cursor });
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::ConfirmDelete { list: rows(), what, cursor: 0 });
+    }
+}
+
+#[test]
+fn ui_state_says_no_captures_and_asks_nothing_when_delete_dbs_finds_none() {
+    let mut ui = UiState::at(Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_DBS });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_DBS });
+    assert_eq!(ui.notice(None), Some(words::NO_CAPTURES_TO_DELETE));
+}
+
+#[test]
+fn ui_state_asks_export_deletes_when_list_is_empty() {
+    // An export can outlive its capture, so the list being empty proves nothing.
+    for (cursor, what) in [
+        (CAPTURES_DELETE_EXPORTS, Deleting::Exports),
+        (CAPTURES_DELETE_BOTH, Deleting::DbsAndExports),
+    ] {
+        let mut ui = UiState::at(Screen::Captures { list: Vec::new(), cursor });
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::ConfirmDelete { list: Vec::new(), what, cursor: 0 });
+    }
+}
+
+#[test]
+fn ui_state_asks_delete_of_capture_when_delete_is_picked_on_actions() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: 0 });
+    press(&mut ui, &[Buttons::DOWN; 3], None);
+    assert_eq!(ui.screen, Screen::CaptureActions { list: rows(), at: 1, cursor: ACTION_DELETE });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+    assert_eq!(
+        ui.screen,
+        Screen::ConfirmDelete { list: rows(), what: Deleting::One(1), cursor: 0 }
+    );
+}
+
+#[test]
+fn ui_state_deletes_only_db_when_capture_has_no_export() {
+    let mut ui =
+        UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::One(1), cursor: 0 });
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    let effect = ui.on_button(Buttons::A, None);
+    let captures = vec![rows()[1].path.clone()];
+    assert_eq!(effect, Effect::Delete { captures, exports: Exports::None, cursor: row_of(1) });
+}
+
+#[test]
+fn ui_state_deletes_only_db_when_a_is_pressed_at_once_on_exported_capture() {
+    let list = exported_rows();
+    let mut ui = UiState::at(Screen::ConfirmDelete { list, what: Deleting::One(1), cursor: 0 });
+    let captures = vec![rows()[1].path.clone()];
+    let effect = ui.on_button(Buttons::A, None);
+    assert_eq!(effect, Effect::Delete { captures, exports: Exports::None, cursor: row_of(1) });
+}
+
+#[test]
+fn ui_state_deletes_db_and_export_when_second_item_is_picked() {
+    let list = exported_rows();
+    let exports = list[1].exports.clone();
+    let mut ui = UiState::at(Screen::ConfirmDelete {
+        list: list.clone(),
+        what: Deleting::One(1),
+        cursor: 0,
+    });
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert_eq!(ui.screen, Screen::ConfirmDelete { list, what: Deleting::One(1), cursor: 1 });
+    let effect = ui.on_button(Buttons::A, None);
+    let captures = vec![rows()[1].path.clone()];
+    let exports = Exports::These(exports);
+    assert_eq!(effect, Effect::Delete { captures, exports, cursor: row_of(1) });
+}
+
+#[test]
+fn ui_state_deletes_as_asked_when_a_is_pressed_on_each_list_confirm() {
+    let every = paths(&rows());
+    for (what, captures, exports, cursor) in [
+        (Deleting::Dbs, every.clone(), Exports::None, CAPTURES_DELETE_DBS),
+        (Deleting::Exports, Vec::new(), Exports::All, CAPTURES_DELETE_EXPORTS),
+        (Deleting::DbsAndExports, every.clone(), Exports::All, CAPTURES_DELETE_BOTH),
+    ] {
+        let mut ui = UiState::at(Screen::ConfirmDelete { list: rows(), what, cursor: 0 });
+        assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None, "{what:?}");
+        let effect = ui.on_button(Buttons::A, None);
+        assert_eq!(effect, Effect::Delete { captures, exports, cursor }, "{what:?}");
+    }
+}
+
+#[test]
+fn ui_state_says_not_deleted_and_goes_back_when_b_is_pressed_on_confirm() {
+    for (what, back) in [
+        (Deleting::One(1), Screen::CaptureActions { list: rows(), at: 1, cursor: ACTION_DELETE }),
+        (Deleting::Dbs, Screen::Captures { list: rows(), cursor: CAPTURES_DELETE_DBS }),
+        (Deleting::Exports, Screen::Captures { list: rows(), cursor: CAPTURES_DELETE_EXPORTS }),
+        (Deleting::DbsAndExports, Screen::Captures { list: rows(), cursor: CAPTURES_DELETE_BOTH }),
+    ] {
+        let mut ui = UiState::at(Screen::ConfirmDelete { list: rows(), what, cursor: 0 });
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw, "{what:?}");
+        assert_eq!(ui.screen, back, "{what:?}");
+        assert_eq!(ui.notice(None), Some(words::NOT_DELETED), "{what:?}");
+    }
+}
+
+#[test]
+fn ui_state_clears_notice_when_a_or_b_is_pressed_on_actions() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui =
+            UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::One(0), cursor: 0 });
+        ui.on_button(Buttons::B, None);
+        assert_eq!(ui.notice(None), Some(words::NOT_DELETED));
+        ui.on_button(Buttons::UP, None);
+        assert_eq!(ui.notice(None), Some(words::NOT_DELETED), "moving keeps it");
+        ui.on_button(button, None);
+        assert_eq!(ui.notice(None), None, "{button:?}");
+    }
 }

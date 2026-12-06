@@ -20,9 +20,11 @@
 //! `Display` from `wartui-proto`, goes through [`ascii`], which every text item on screen passes
 //! (`crate::screen`).
 //!
-//! An upload's and an export's wording is in [`upload`], and read from here.
+//! An upload's and an export's wording is in [`upload`], and read from here. A delete's is below,
+//! beside the rest.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
@@ -39,6 +41,8 @@ use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
 use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
+
+use crate::captures::{CaptureRow, Deleted};
 
 pub mod upload;
 pub use upload::*;
@@ -580,6 +584,95 @@ pub fn held_port(path: &str) -> String {
     ascii(&format!("{path} has not closed; unplug and replug the bridge's USB cable"))
 }
 
+/// The Captures row that deletes every capture's DB.
+pub const DELETE_DBS: &str = "Delete DBs";
+/// The Captures row that deletes every export.
+pub const DELETE_EXPORTS: &str = "Delete exports";
+/// The Captures row that deletes both.
+pub const DELETE_BOTH: &str = "Delete all DBs + exports";
+/// The notice when B leaves a delete's confirm.
+pub const NOT_DELETED: &str = "not deleted";
+/// The notice when "Delete DBs" finds no capture.
+pub const NO_CAPTURES_TO_DELETE: &str = "no captures to delete";
+/// The notice when a delete is asked while an upload, which reads the captures, is under way.
+pub const DELETE_UPLOADING: &str = "an upload is running: nothing deleted";
+/// The body of both confirms that delete every export.
+pub const ALL_EXPORTS_WARNING: &str = "This deletes ALL exports in the loot, even those from \
+     previous scans whose DB is already gone. This cannot be undone.";
+/// A delete confirm's hint.
+pub const DELETE_HINT: &str = "A delete  B cancel";
+/// The hint of a delete confirm that asks whether a capture's export goes too.
+pub const DELETE_CHOICE_HINT: &str = "up/down move  A delete  B cancel";
+/// A single capture's delete confirm's title.
+pub const DELETE_ONE_TITLE: &str = "Delete this capture?";
+/// Its items when the capture has an export, in order.
+pub const DELETE_ONE_ITEMS: [&str; 2] = ["Delete DB only", "Delete DB and its export"];
+/// "Delete DBs"' body.
+pub const DELETE_DBS_BODY: &str = "Their exports stay. This cannot be undone.";
+/// "Delete exports"' title.
+pub const DELETE_EXPORTS_TITLE: &str = "Delete ALL exports?";
+
+/// `n` and `noun`, plural but for one: `1 capture`, `7 captures`.
+fn counted(n: usize, noun: &str) -> String {
+    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+}
+
+/// A single capture's delete confirm's body: its date and size, then, when it has an export, how
+/// many files that is, else that a delete is for good.
+#[must_use]
+pub fn delete_one(row: &CaptureRow) -> String {
+    let what = format!("{}, {}.", capture_date(&row.path), size(row.bytes));
+    match row.exports.len() {
+        0 => format!("{what} This cannot be undone."),
+        n => format!("{what} It has an export ({}).", counted(n, "file")),
+    }
+}
+
+/// "Delete DBs"' title, for `n` captures: `Delete 7 DBs?`.
+#[must_use]
+pub fn delete_dbs_title(n: usize) -> String {
+    format!("Delete {}?", counted(n, "DB"))
+}
+
+/// "Delete all DBs + exports"' title, for `n` captures: `Delete all 7 DBs and ALL exports?`.
+#[must_use]
+pub fn delete_both_title(n: usize) -> String {
+    format!("Delete all {} and ALL exports?", counted(n, "DB"))
+}
+
+/// What a delete removed: `deleted 7 captures, 4 exports`, `nothing to delete`, or with a
+/// failure, `deleted 5 of 7 captures: <file>: <error>`, naming the first.
+#[must_use]
+pub fn deleted(deleted: &Deleted) -> String {
+    let failed = |is: fn(&Path) -> bool| deleted.failures.iter().filter(|(p, _)| is(p)).count();
+    let captures_failed = failed(|path| path.extension().is_some_and(|ext| ext == "db"));
+    let exports_failed = failed(|path| path.to_string_lossy().ends_with(".csv.gz"));
+    let part = |done: usize, failed: usize, noun: &str| match (done + failed, failed) {
+        (0, _) => None,
+        (_, 0) => Some(counted(done, noun)),
+        (of, _) => Some(format!("{done} of {}", counted(of, noun))),
+    };
+    let parts: Vec<String> = [
+        part(deleted.captures, captures_failed, "capture"),
+        part(deleted.exports, exports_failed, "export"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut text = if parts.is_empty() {
+        // Only the loot itself, unreadable, can fail with nothing counted.
+        let none =
+            if deleted.failures.is_empty() { "nothing to delete" } else { "nothing deleted" };
+        none.to_owned()
+    } else {
+        format!("deleted {}", parts.join(", "))
+    };
+    if let Some((path, error)) = deleted.failures.first() {
+        let _ = write!(text, ": {}: {error}", file_name(path));
+    }
+    ascii(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +720,50 @@ mod tests {
     #[test]
     fn battery_reads_percent_when_charge_is_known() {
         assert_eq!(battery(56), "56%");
+    }
+
+    fn with(captures: usize, exports: usize, failed: &[&str]) -> Deleted {
+        let failures = failed
+            .iter()
+            .map(|name| {
+                let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                (std::path::PathBuf::from("/root/loot/wartui").join(name), error)
+            })
+            .collect();
+        Deleted { captures, exports, failures }
+    }
+
+    #[test]
+    fn deleted_counts_captures_and_exports_when_all_went() {
+        assert_eq!(deleted(&with(1, 0, &[])), "deleted 1 capture");
+        assert_eq!(deleted(&with(7, 0, &[])), "deleted 7 captures");
+        assert_eq!(deleted(&with(0, 4, &[])), "deleted 4 exports");
+        assert_eq!(deleted(&with(7, 4, &[])), "deleted 7 captures, 4 exports");
+    }
+
+    #[test]
+    fn deleted_says_nothing_to_delete_when_nothing_was_there() {
+        assert_eq!(deleted(&with(0, 0, &[])), "nothing to delete");
+    }
+
+    #[test]
+    fn deleted_names_first_failure_when_a_file_stayed() {
+        let failed = ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"];
+        let text = deleted(&with(5, 0, &failed));
+        assert!(
+            text.starts_with("deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db: "),
+            "{text}"
+        );
+        let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
+        assert!(text.starts_with("deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz: "));
+    }
+
+    #[test]
+    fn deleted_counts_capture_when_only_its_wal_stayed() {
+        let text = deleted(&with(1, 0, &["wartui-2026-12-05-14-30-07.db-wal"]));
+        assert!(
+            text.starts_with("deleted 1 capture: wartui-2026-12-05-14-30-07.db-wal: "),
+            "{text}"
+        );
     }
 }

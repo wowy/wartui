@@ -1,4 +1,5 @@
-//! The captures in the loot directory, as the Pager lists them, and their WiGLE CSV export.
+//! The captures in the loot directory, as the Pager lists them, their WiGLE CSV export, and their
+//! deletion.
 //!
 //! A row reads each capture read-only, so a capture still running or written by another build
 //! never blocks the list: any open or query failure marks that row [`Uploads::Unreadable`] and
@@ -12,6 +13,12 @@
 //! so a large capture's seconds of writing never hold the loop's stop signal or its buttons. The
 //! Exporting page takes the buttons until that page arrives, so a second export cannot start
 //! beside it. A panic in the export still sends a page, so the Exporting page always ends.
+//!
+//! **A delete takes a capture's `-wal` and `-shm` only once its `.db` is gone**, so a `.db` that
+//! could not be removed keeps the rows its WAL holds. An export is a capture's only when the
+//! operator picks it; the deletes of every export take each one in the loot
+//! (`wartui_app::capture::exports`), a capture of theirs present or not. An upload's `*.upload`
+//! directory is neither, and no delete touches it.
 
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -19,13 +26,13 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use wartui_app::capture::{export_path, list};
+use wartui_app::capture::{export_path, exports_of, list};
 use wartui_app::export::{ExportError, OutName, wigle_csv};
 use wartui_app::settings::excluded_ssid_bytes;
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
 use wartui_core::store::{UploadRecord, UploadSite, last_upload, open_readonly};
 
-use crate::ui::{Page, PageStage, Tone};
+use crate::ui::{Exports, Page, PageStage, Tone};
 use crate::words;
 
 /// One capture in the loot directory.
@@ -37,6 +44,8 @@ pub struct CaptureRow {
     pub bytes: u64,
     /// What each site was last sent of it.
     pub uploads: Uploads,
+    /// Its export's files, as the list was read: none when it was never exported.
+    pub exports: Vec<PathBuf>,
 }
 
 /// What the capture records of its uploads.
@@ -68,7 +77,8 @@ pub fn rows(dir: &Path) -> io::Result<Vec<CaptureRow>> {
         .map(|path| {
             let bytes = len(&path) + len(&wal(&path));
             let uploads = uploads(&path);
-            CaptureRow { path, bytes, uploads }
+            let exports = exports_of(&path);
+            CaptureRow { path, bytes, uploads, exports }
         })
         .collect())
 }
@@ -84,6 +94,70 @@ fn wal(db: &Path) -> PathBuf {
     let mut wal = db.as_os_str().to_owned();
     wal.push("-wal");
     PathBuf::from(wal)
+}
+
+/// The shared-memory index beside capture `db`.
+fn shm(db: &Path) -> PathBuf {
+    let mut shm = db.as_os_str().to_owned();
+    shm.push("-shm");
+    PathBuf::from(shm)
+}
+
+/// What a delete removed.
+#[derive(Debug, Default)]
+pub struct Deleted {
+    /// The captures whose `.db` it removed.
+    pub captures: usize,
+    /// The exports it removed.
+    pub exports: usize,
+    /// Each file it could not remove, and why.
+    pub failures: Vec<(PathBuf, io::Error)>,
+}
+
+/// Remove `captures`, each a `.db` with its `-wal` and `-shm`, and `exports` from the loot `dir`.
+/// A file already gone is no failure, except a capture's `.db`.
+pub fn delete(dir: &Path, captures: &[PathBuf], exports: &Exports) -> Deleted {
+    let mut deleted = Deleted::default();
+    for db in captures {
+        if let Err(error) = std::fs::remove_file(db) {
+            deleted.failures.push((db.clone(), error));
+            continue;
+        }
+        deleted.captures += 1;
+        for beside in [wal(db), shm(db)] {
+            remove(beside, &mut deleted.failures);
+        }
+    }
+    let exports = match exports {
+        Exports::None => Vec::new(),
+        Exports::These(paths) => paths.clone(),
+        Exports::All => match wartui_app::capture::exports(dir) {
+            Ok(paths) => paths,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => {
+                deleted.failures.push((dir.to_path_buf(), error));
+                Vec::new()
+            }
+        },
+    };
+    for export in exports {
+        if remove(export, &mut deleted.failures) {
+            deleted.exports += 1;
+        }
+    }
+    deleted
+}
+
+/// Remove `path`: whether it was there to remove. A failure but `NotFound` joins `failures`.
+fn remove(path: PathBuf, failures: &mut Vec<(PathBuf, io::Error)>) -> bool {
+    match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            failures.push((path, error));
+            false
+        }
+    }
 }
 
 fn uploads(path: &Path) -> Uploads {

@@ -257,9 +257,9 @@ the bottom one and a crate of its own.
   release's image fetched against its `SHA256SUMS`, the node plan and its fleets, and the bridge's
   update, stopped with `Abort` while it sends and read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
-  desktop and a phone alike) and `capture` (what a capture is named, and the captures in a
-  directory, newest first). It words nothing for the operator, and names no desktop I/O and no
-  terminal.
+  desktop and a phone alike) and `capture` (what a capture is named, the captures in a
+  directory, newest first, and their exports). It words nothing for the operator, and names no
+  desktop I/O and no terminal.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
@@ -313,10 +313,10 @@ the bottom one and a crate of its own.
   `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
   uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
   the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
-  the TUI's terms and the atlas's characters; `captures` lists the loot's captures and exports one,
-  and `upload` sends them to WDGWars and WiGLE through `wartui_app::upload`, on threads that report
-  to the loop. Its font is an embedded atlas that
-  `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  the TUI's terms and the atlas's characters; `captures` lists the loot's captures, exports one
+  and deletes them, and `upload` sends them to WDGWars and WiGLE through `wartui_app::upload`, on
+  threads that report to the loop. Its font is an embedded atlas that `tools/pager/fonts.sh`
+  builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
   binary, packaged as `libwartui.so` because Android runs a program only from an app's native

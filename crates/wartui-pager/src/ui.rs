@@ -25,8 +25,12 @@
 //! | Stopping | nothing | nothing |
 //! | Stopping the upload | nothing | nothing |
 //! | Summary | open the captures | Home |
-//! | Captures | row 0: upload every capture's new rows; else the capture's actions | Home |
-//! | Capture actions | Upload or Export | the captures, on the same row |
+//! | Captures | row 0: upload every capture's new rows; rows 1 to 3: a delete; else the capture's actions | Home |
+//! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
+//! | Captures "Delete exports", "Delete all DBs + exports" | ask to delete | Home |
+//! | Capture actions | Upload, Export, or ask to Delete | the captures, on the same row |
+//! | Delete confirm | delete, then the captures reread | where it was asked from, saying `not deleted` |
+//! | Delete confirm, a capture with an export | as the item says: the DB only, or the DB and its export | the capture's actions, saying `not deleted` |
 //! | Capture menu "Upload this capture" | upload the running capture | nothing |
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
@@ -37,9 +41,9 @@
 //!
 //! "Back" is where the upload was asked from: the captures list, or the capture menu's
 //! upload item. A press that asks the loop for work ([`Effect::Upload`], [`Effect::Export`],
-//! [`Effect::OpenCaptures`]) leaves the screen for the loop to fill: [`UiState::captures`],
-//! [`UiState::upload_page`] and [`UiState::exported`]. An upload's screen is up from the press, so
-//! the loop only replaces its page.
+//! [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop to fill:
+//! [`UiState::captures`], [`UiState::upload_page`] and [`UiState::exported`]. An upload's screen
+//! is up from the press, so the loop only replaces its page.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The GPS screen asks the session for the
@@ -48,8 +52,14 @@
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
-//! or Connecting, stays until replaced. On Captures, A or B clears it, since either leaves the
-//! screen; moving the cursor does not, so `upload: WiGLE failed` stays to be read.
+//! or Connecting, stays until replaced. On Captures and a capture's actions, A or B clears it,
+//! since either leaves the screen; moving the cursor does not, so `upload: WiGLE failed` stays to
+//! be read.
+//!
+//! **A delete asks first, and its cursor starts on the lesser delete.** A capture with an export
+//! asks whether the export goes too, on "Delete DB only", so a quick A never takes it. The two
+//! deletes of every export take each one in the loot, an earlier scan's whose capture is gone
+//! included, since the list knows only the exports of the captures it shows.
 
 use std::path::PathBuf;
 
@@ -130,7 +140,8 @@ pub enum Screen {
     Captures {
         /// Newest first.
         list: Vec<CaptureRow>,
-        /// The row under the cursor: 0 is "Upload all new", `i + 1` is `list[i]`.
+        /// The row under the cursor: 0 is "Upload all new", 1 to 3 the deletes
+        /// ([`CAPTURES_DELETE_DBS`] and on), `i + CAPTURES_FIRST` is `list[i]`.
         cursor: usize,
     },
     /// What to do with one capture.
@@ -140,6 +151,16 @@ pub enum Screen {
         /// The capture, an index into `list`.
         at: usize,
         /// The item under the cursor, an index into [`ACTIONS`].
+        cursor: usize,
+    },
+    /// Asking whether to delete.
+    ConfirmDelete {
+        /// The captures, kept to return to.
+        list: Vec<CaptureRow>,
+        /// What it deletes.
+        what: Deleting,
+        /// On a [`Deleting::One`] whose capture has an export, "Delete DB only" (0) or "Delete DB
+        /// and its export" (1); unused otherwise.
         cursor: usize,
     },
     /// An upload: preparing, asking, sending or done.
@@ -186,6 +207,30 @@ impl Back {
             Self::Menu => Screen::Menu { cursor: MENU_UPLOAD },
         }
     }
+}
+
+/// What a delete takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleting {
+    /// One capture, an index into the list.
+    One(usize),
+    /// Every capture's DB.
+    Dbs,
+    /// Every export in the loot.
+    Exports,
+    /// Both.
+    DbsAndExports,
+}
+
+/// Which exports a delete takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exports {
+    /// None.
+    None,
+    /// These files.
+    These(Vec<PathBuf>),
+    /// Every export in the loot.
+    All,
 }
 
 /// What an upload sends.
@@ -245,6 +290,16 @@ pub enum Effect {
     StopUpload,
     /// Export the capture at the path.
     Export(PathBuf),
+    /// Delete these captures' files and `exports`, then read the captures again, the cursor on
+    /// `cursor`.
+    Delete {
+        /// Each capture's `.db`.
+        captures: Vec<PathBuf>,
+        /// The exports.
+        exports: Exports,
+        /// The row, as [`Screen::Captures`] numbers them.
+        cursor: usize,
+    },
     /// Stop the capture and show its summary.
     StopCapture,
     /// Exit.
@@ -259,7 +314,19 @@ pub const MENU: [&str; 5] =
     ["GPS", "Settings", "Upload this capture", "Faults and notes", "Stop capture"];
 
 /// A capture's actions, in order.
-pub const ACTIONS: [&str; 2] = ["Upload", "Export"];
+pub const ACTIONS: [&str; 3] = ["Upload", "Export", "Delete"];
+
+/// [`ACTIONS`]' delete item.
+pub const ACTION_DELETE: usize = 2;
+
+/// The Captures row "Delete DBs".
+pub const CAPTURES_DELETE_DBS: usize = 1;
+/// The Captures row "Delete exports".
+pub const CAPTURES_DELETE_EXPORTS: usize = 2;
+/// The Captures row "Delete all DBs + exports".
+pub const CAPTURES_DELETE_BOTH: usize = 3;
+/// The Captures row of the first capture.
+pub const CAPTURES_FIRST: usize = 4;
 
 /// [`MENU`]'s GPS item.
 const MENU_GPS: usize = 0;
@@ -429,7 +496,7 @@ impl UiState {
 
     /// The captures read: show them, the cursor on `cursor` or the last row.
     pub fn captures(&mut self, list: Vec<CaptureRow>, cursor: usize) {
-        let cursor = cursor.min(list.len());
+        let cursor = cursor.min(list.len() + CAPTURES_FIRST - 1);
         self.screen = Screen::Captures { list, cursor };
     }
 
@@ -464,7 +531,7 @@ impl UiState {
     pub fn on_button(&mut self, button: Buttons, view: Option<&View>) -> Effect {
         let now = view.map(|view| view.now_ms);
         // A notice on the captures, such as `not uploaded`, goes with the screen.
-        if matches!(self.screen, Screen::Captures { .. })
+        if matches!(self.screen, Screen::Captures { .. } | Screen::CaptureActions { .. })
             && matches!(button, Buttons::A | Buttons::B)
         {
             self.notice = None;
@@ -490,13 +557,13 @@ impl UiState {
             }
             (Screen::Captures { list, cursor }, Buttons::A) => {
                 let (list, cursor) = (std::mem::take(list), *cursor);
-                return self.pick_capture(list, cursor);
+                return self.pick_capture(list, cursor, now);
             }
             (Screen::Captures { list, cursor }, Buttons::UP | Buttons::DOWN) => {
                 let moved = if button == Buttons::UP {
                     cursor.saturating_sub(1)
                 } else {
-                    (*cursor + 1).min(list.len())
+                    (*cursor + 1).min(list.len() + CAPTURES_FIRST - 1)
                 };
                 let changed = moved != *cursor;
                 *cursor = moved;
@@ -505,17 +572,26 @@ impl UiState {
             (Screen::CaptureActions { list, at, cursor }, Buttons::A) => {
                 let Some(row) = list.get(*at) else { return Effect::None };
                 let path = row.path.clone();
-                if *cursor == 0 {
-                    let back = Back::Captures { list: std::mem::take(list), cursor: *at + 1 };
-                    self.screen = upload_screen(back);
-                    return Effect::Upload(Target::Capture(path));
-                }
                 let (list, at) = (std::mem::take(list), *at);
-                self.screen = exporting_screen(list, at);
-                return Effect::Export(path);
+                match *cursor {
+                    0 => {
+                        let back = Back::Captures { list, cursor: at + CAPTURES_FIRST };
+                        self.screen = upload_screen(back);
+                        return Effect::Upload(Target::Capture(path));
+                    }
+                    ACTION_DELETE => {
+                        self.screen =
+                            Screen::ConfirmDelete { list, what: Deleting::One(at), cursor: 0 };
+                        return Effect::Redraw;
+                    }
+                    _ => {
+                        self.screen = exporting_screen(list, at);
+                        return Effect::Export(path);
+                    }
+                }
             }
             (Screen::CaptureActions { list, at, .. }, Buttons::B) => {
-                Screen::Captures { list: std::mem::take(list), cursor: *at + 1 }
+                Screen::Captures { list: std::mem::take(list), cursor: *at + CAPTURES_FIRST }
             }
             (Screen::CaptureActions { cursor, .. }, Buttons::UP | Buttons::DOWN) => {
                 let moved = if button == Buttons::UP {
@@ -523,6 +599,33 @@ impl UiState {
                 } else {
                     (*cursor + 1).min(ACTIONS.len() - 1)
                 };
+                let changed = moved != *cursor;
+                *cursor = moved;
+                return redraw_if(changed);
+            }
+            (Screen::ConfirmDelete { list, what, cursor }, Buttons::A) => {
+                return confirm_delete(list, *what, *cursor);
+            }
+            (Screen::ConfirmDelete { list, what, .. }, Buttons::B) => {
+                let (list, what) = (std::mem::take(list), *what);
+                self.say(words::NOT_DELETED.to_owned(), now);
+                match what {
+                    Deleting::One(at) => Screen::CaptureActions { list, at, cursor: ACTION_DELETE },
+                    Deleting::Dbs => Screen::Captures { list, cursor: CAPTURES_DELETE_DBS },
+                    Deleting::Exports => Screen::Captures { list, cursor: CAPTURES_DELETE_EXPORTS },
+                    Deleting::DbsAndExports => {
+                        Screen::Captures { list, cursor: CAPTURES_DELETE_BOTH }
+                    }
+                }
+            }
+            (Screen::ConfirmDelete { list, what: Deleting::One(at), cursor }, dpad)
+                if matches!(dpad, Buttons::UP | Buttons::DOWN) =>
+            {
+                // Only a capture with an export has a second item.
+                if list.get(*at).is_none_or(|row| row.exports.is_empty()) {
+                    return Effect::None;
+                }
+                let moved = usize::from(dpad == Buttons::DOWN);
                 let changed = moved != *cursor;
                 *cursor = moved;
                 return redraw_if(changed);
@@ -538,7 +641,7 @@ impl UiState {
                 if page.stage == PageStage::Working {
                     return Effect::None;
                 }
-                return Effect::OpenCaptures { cursor: *at + 1 };
+                return Effect::OpenCaptures { cursor: *at + CAPTURES_FIRST };
             }
             (Screen::Exported { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
                 return scroll_page(page, scroll, button == Buttons::UP);
@@ -673,14 +776,32 @@ impl UiState {
         self.go(next)
     }
 
-    /// A on the captures' row `cursor`: "Upload all new", or the capture's actions.
-    fn pick_capture(&mut self, list: Vec<CaptureRow>, cursor: usize) -> Effect {
-        if cursor == 0 {
-            let paths = list.iter().map(|row| row.path.clone()).collect();
-            self.screen = upload_screen(Back::Captures { list, cursor: 0 });
-            return Effect::Upload(Target::AllNew(paths));
-        }
-        self.screen = Screen::CaptureActions { list, at: cursor - 1, cursor: 0 };
+    /// A on the captures' row `cursor`: "Upload all new", a delete's confirm, or the capture's
+    /// actions.
+    fn pick_capture(&mut self, list: Vec<CaptureRow>, cursor: usize, now: Option<i64>) -> Effect {
+        let what = match cursor {
+            0 => {
+                let paths = list.iter().map(|row| row.path.clone()).collect();
+                self.screen = upload_screen(Back::Captures { list, cursor: 0 });
+                return Effect::Upload(Target::AllNew(paths));
+            }
+            CAPTURES_DELETE_DBS if list.is_empty() => {
+                self.screen = Screen::Captures { list, cursor };
+                self.say(words::NO_CAPTURES_TO_DELETE.to_owned(), now);
+                return Effect::Redraw;
+            }
+            CAPTURES_DELETE_DBS => Deleting::Dbs,
+            // Asked with no captures too: an export outlives its capture, and the list cannot
+            // see it.
+            CAPTURES_DELETE_EXPORTS => Deleting::Exports,
+            CAPTURES_DELETE_BOTH => Deleting::DbsAndExports,
+            _ => {
+                let at = cursor - CAPTURES_FIRST;
+                self.screen = Screen::CaptureActions { list, at, cursor: 0 };
+                return Effect::Redraw;
+            }
+        };
+        self.screen = Screen::ConfirmDelete { list, what, cursor: 0 };
         Effect::Redraw
     }
 
@@ -747,6 +868,27 @@ impl UiState {
         self.screen = next;
         Effect::Redraw
     }
+}
+
+/// A on a delete's confirm for `what` over `list`, `cursor` on its item: the delete to run. The
+/// screen stays until the loop reads the captures again.
+fn confirm_delete(list: &[CaptureRow], what: Deleting, cursor: usize) -> Effect {
+    let every = || list.iter().map(|row| row.path.clone()).collect();
+    let (captures, exports, cursor) = match what {
+        Deleting::One(at) => {
+            let Some(row) = list.get(at) else { return Effect::None };
+            let exports = if cursor == 1 && !row.exports.is_empty() {
+                Exports::These(row.exports.clone())
+            } else {
+                Exports::None
+            };
+            (vec![row.path.clone()], exports, at + CAPTURES_FIRST)
+        }
+        Deleting::Dbs => (every(), Exports::None, CAPTURES_DELETE_DBS),
+        Deleting::Exports => (Vec::new(), Exports::All, CAPTURES_DELETE_EXPORTS),
+        Deleting::DbsAndExports => (every(), Exports::All, CAPTURES_DELETE_BOTH),
+    };
+    Effect::Delete { captures, exports, cursor }
 }
 
 /// An upload's screen, up from the press while the loop starts it.

@@ -465,6 +465,7 @@ pub fn capture_rows(n: usize) -> Vec<wartui_pager::captures::CaptureRow> {
                 )),
                 bytes: if i == 2 { u64::MAX } else { 12_300_000 + i as u64 * 1_000 },
                 uploads,
+                exports: Vec::new(),
             }
         })
         .collect()

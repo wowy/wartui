@@ -16,7 +16,10 @@ use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
-use wartui_pager::ui::{Back, Page, PageStage, ROWS, Screen, Tone, UiState};
+use wartui_pager::ui::{
+    Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
+    Deleting, Page, PageStage, ROWS, Screen, Tone, UiState,
+};
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
 
@@ -104,9 +107,15 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Summary(long_summary()),
         Screen::Captures { list: Vec::new(), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: 0 },
-        Screen::Captures { list: capture_rows(20), cursor: 20 },
-        Screen::Captures { list: capture_rows(5), cursor: 5 },
+        Screen::Captures { list: capture_rows(20), cursor: CAPTURES_FIRST + 19 },
+        Screen::Captures { list: capture_rows(5), cursor: CAPTURES_FIRST + 4 },
+        Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_BOTH },
         Screen::CaptureActions { list: capture_rows(3), at: 2, cursor: 1 },
+        Screen::ConfirmDelete { list: capture_rows(3), what: Deleting::One(2), cursor: 0 },
+        Screen::ConfirmDelete { list: exported_rows(3), what: Deleting::One(2), cursor: 1 },
+        Screen::ConfirmDelete { list: capture_rows(20), what: Deleting::Dbs, cursor: 0 },
+        Screen::ConfirmDelete { list: capture_rows(20), what: Deleting::Exports, cursor: 0 },
+        Screen::ConfirmDelete { list: capture_rows(20), what: Deleting::DbsAndExports, cursor: 0 },
         Screen::Exported {
             page: longest_page(PageStage::Ended),
             scroll: 0,
@@ -729,24 +738,43 @@ fn captures_at(list: Vec<wartui_pager::captures::CaptureRow>, cursor: usize) -> 
     screen::draw(&UiState::at(Screen::Captures { list, cursor }), None, &fonts())
 }
 
+/// The label of the Captures row `row` above the first capture.
+fn top_row(row: usize) -> &'static str {
+    match row {
+        CAPTURES_DELETE_DBS => words::DELETE_DBS,
+        CAPTURES_DELETE_EXPORTS => words::DELETE_EXPORTS,
+        CAPTURES_DELETE_BOTH => words::DELETE_BOTH,
+        _ => "Upload all new",
+    }
+}
+
 #[test]
 fn screen_keeps_cursor_row_on_screen_when_captures_list_is_long() {
     let list = capture_rows(20);
-    for cursor in 0..=list.len() {
+    for cursor in 0..list.len() + CAPTURES_FIRST {
         let frame = captures_at(list.clone(), cursor);
         let shown = texts(&frame);
-        let place = format!("{} of {}", cursor + 1, list.len() + 1);
+        let place = format!("{} of {}", cursor + 1, list.len() + CAPTURES_FIRST);
         assert!(shown.contains(&place.as_str()), "{place} in {shown:?}");
-        let row = match cursor.checked_sub(1) {
+        let row = match cursor.checked_sub(CAPTURES_FIRST) {
             Some(i) => words::capture_line(&list[i]),
-            None => "Upload all new".to_owned(),
+            None => top_row(cursor).to_owned(),
         };
         assert!(shown.contains(&row.as_str()), "{row} in {shown:?}");
-        if let Some(i) = cursor.checked_sub(1) {
+        if let Some(i) = cursor.checked_sub(CAPTURES_FIRST) {
             let (detail, _) = words::last_uploads(&list[i].uploads);
             assert!(shown.contains(&detail.as_str()), "{detail} in {shown:?}");
         }
     }
+}
+
+#[test]
+fn screen_shows_delete_rows_and_counts_them_when_captures_are_listed() {
+    let shown = texts(&captures_at(capture_rows(2), 0)).join("\n");
+    for expected in ["Upload all new", "Delete DBs", "Delete exports", "Delete all DBs + exports"] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    assert!(shown.contains("1 of 6"), "{shown}");
 }
 
 #[test]
@@ -760,7 +788,7 @@ fn screen_shows_dates_sizes_and_last_uploads_when_captures_are_listed() {
 
 #[test]
 fn screen_marks_unreadable_capture_as_warning_when_it_cannot_be_read() {
-    let frame = captures_at(capture_rows(5), 5);
+    let frame = captures_at(capture_rows(5), CAPTURES_FIRST + 4);
     let warned = frame.items.iter().any(|item| {
         matches!(item, Item::Text { text, color, .. }
             if text == "unreadable" && *color == screen::palette::WARNING)
@@ -770,8 +798,17 @@ fn screen_marks_unreadable_capture_as_warning_when_it_cannot_be_read() {
 
 #[test]
 fn screen_says_no_captures_when_loot_is_empty() {
-    let shown = joined(&captures_at(Vec::new(), 0));
+    let frame = captures_at(Vec::new(), 0);
+    let shown = joined(&frame);
     assert!(shown.contains("Upload all new") && shown.contains("no captures yet"), "{shown}");
+    // Under the last delete row.
+    let y_of = |needle: &str| {
+        frame.items.iter().find_map(|item| match item {
+            Item::Text { y, text, .. } if text == needle => Some(*y),
+            _ => None,
+        })
+    };
+    assert!(y_of(words::NO_CAPTURES) > y_of(words::DELETE_BOTH), "{shown}");
 }
 
 #[test]
@@ -782,7 +819,7 @@ fn screen_shows_actions_under_capture_date_when_capture_is_picked() {
         &fonts(),
     );
     let shown = joined(&frame);
-    for expected in ["2026-12-01 14:30:07", "Upload", "Export", ">"] {
+    for expected in ["2026-12-01 14:30:07", "Upload", "Export", "Delete", ">"] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
 }
@@ -909,4 +946,118 @@ fn screen_shows_place_only_when_page_lines_overflow() {
     let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
     let over = texts(&screen::draw(&ui, None, &fonts())).join(" ");
     assert!(over.contains("1 of 30"), "{over}");
+}
+
+/// `capture_rows(n)`, each exported in two files.
+fn exported_rows(n: usize) -> Vec<wartui_pager::captures::CaptureRow> {
+    let mut list = capture_rows(n);
+    for row in &mut list {
+        row.exports = ["-1.csv.gz", "-2.csv.gz"]
+            .map(|tail| {
+                let stem = row.path.with_extension("");
+                std::path::PathBuf::from(format!("{}{tail}", stem.display()))
+            })
+            .to_vec();
+    }
+    list
+}
+
+/// A delete's confirm for `what` over `list`, the cursor on `cursor`, drawn.
+fn confirm_delete(
+    list: Vec<wartui_pager::captures::CaptureRow>,
+    what: Deleting,
+    cursor: usize,
+) -> Frame {
+    screen::draw(&UiState::at(Screen::ConfirmDelete { list, what, cursor }), None, &fonts())
+}
+
+#[test]
+fn screen_asks_plainly_when_capture_has_no_export() {
+    // A wrapped body reads back joined by spaces.
+    let shown = texts(&confirm_delete(capture_rows(3), Deleting::One(0), 0)).join(" ");
+    for expected in [
+        "Delete this capture?",
+        "2026-12-01 14:30:07, 12.3 MB. This cannot be undone.",
+        "A delete  B cancel",
+    ] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    assert!(!shown.contains("Delete DB only") && !shown.contains('>'), "{shown}");
+}
+
+#[test]
+fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
+    for cursor in [0, 1] {
+        let frame = confirm_delete(exported_rows(3), Deleting::One(0), cursor);
+        let shown = texts(&frame).join(" ");
+        for expected in [
+            "Delete this capture?",
+            "2026-12-01 14:30:07, 12.3 MB. It has an export (2 files).",
+            "up/down move  A delete  B cancel",
+        ] {
+            assert!(shown.contains(expected), "{expected} in {shown}");
+        }
+        // `>` sits on the cursor's item, level with it.
+        let y_of = |needle: &str| {
+            frame.items.iter().find_map(|item| match item {
+                Item::Text { y, text, .. } if text == needle => Some(*y),
+                _ => None,
+            })
+        };
+        let items = words::DELETE_ONE_ITEMS;
+        assert!(y_of(items[0]).is_some() && y_of(items[1]).is_some(), "{shown}");
+        assert_eq!(y_of(">"), y_of(items[cursor]), "{shown}");
+    }
+}
+
+#[test]
+fn screen_counts_captures_when_list_delete_confirm_is_up() {
+    let shown = joined(&confirm_delete(capture_rows(7), Deleting::Dbs, 0));
+    for expected in
+        ["Delete 7 DBs?", "Their exports stay. This cannot be undone.", "A delete  B cancel"]
+    {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    let shown = joined(&confirm_delete(capture_rows(1), Deleting::Dbs, 0));
+    assert!(shown.contains("Delete 1 DB?"), "{shown}");
+}
+
+#[test]
+fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
+    let fonts = fonts();
+    for (what, title) in [
+        (Deleting::Exports, "Delete ALL exports?"),
+        (Deleting::DbsAndExports, "Delete all 7 DBs and ALL exports?"),
+    ] {
+        let mut ui = UiState::at(Screen::ConfirmDelete { list: capture_rows(7), what, cursor: 0 });
+        // A notice takes the line above the hint, and the warning still shows whole.
+        ui.say(words::NOT_DELETED.to_owned(), None);
+        let frame = screen::draw(&ui, None, &fonts);
+        let warned: Vec<&str> = frame
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text { text, color, .. } if *color == screen::palette::WARNING => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warned.join(" "), words::ALL_EXPORTS_WARNING, "{what:?}");
+        assert!(
+            warned.last().is_some_and(|line| line.ends_with("cannot be undone.")),
+            "{warned:?}"
+        );
+        let shown = texts(&frame);
+        assert!(shown.contains(&title) && shown.contains(&"A delete  B cancel"), "{shown:?}");
+        assert!(shown.contains(&words::NOT_DELETED), "{shown:?}");
+    }
+}
+
+#[test]
+fn screen_shows_notice_above_hint_when_actions_are_up() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor: 2 });
+    ui.say(words::NOT_DELETED.to_owned(), None);
+    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
+    assert!(shown.contains(words::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
 }

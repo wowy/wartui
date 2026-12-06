@@ -68,6 +68,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::CancelUpload
         | Effect::StopUpload
         | Effect::Export(_)
+        | Effect::Delete { .. }
         | Effect::StopCapture
         | Effect::Quit => {}
     }

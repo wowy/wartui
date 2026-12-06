@@ -1,4 +1,4 @@
-//! The loot directory's capture rows and the WiGLE CSV export beside a capture.
+//! The loot directory's capture rows, the WiGLE CSV export beside a capture, and deletes.
 
 use std::time::Duration;
 use wartui_app::export::ExportError;
@@ -6,8 +6,8 @@ use wartui_app::upload::testing::{EPOCH_MS, sighting};
 use wartui_core::store::{Connection, UploadRecord, UploadSite, open_readwrite, record_upload};
 
 use tokio::sync::mpsc::unbounded_channel;
-use wartui_pager::captures::{Uploads, export, rows, spawn_export};
-use wartui_pager::ui::{Page, PageStage, Tone};
+use wartui_pager::captures::{Uploads, delete, export, rows, spawn_export};
+use wartui_pager::ui::{Exports, Page, PageStage, Tone};
 
 use crate::common::dated_capture;
 
@@ -117,4 +117,170 @@ fn export_sends_page_when_spawned_export_ends() {
     let again = exported_page(&db);
     assert_eq!(again.title, "Not exported");
     assert_eq!(again.lines, [("already exported".to_owned(), Tone::Fault)]);
+}
+
+/// A loot of two captures, each with its `-wal` and `-shm`: the first exported whole, the
+/// second split. Beside them, an export whose capture is gone, an upload's directory and an
+/// unrelated file.
+fn loot() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in [
+        "wartui-2026-05-01-18-00-00.db",
+        "wartui-2026-05-01-18-00-00.db-wal",
+        "wartui-2026-05-01-18-00-00.db-shm",
+        "wartui-2026-05-01-18-00-00.csv.gz",
+        "wartui-2026-05-02-18-00-00.db",
+        "wartui-2026-05-02-18-00-00.db-wal",
+        "wartui-2026-05-02-18-00-00.db-shm",
+        "wartui-2026-05-02-18-00-00-1.csv.gz",
+        "wartui-2026-05-02-18-00-00-2.csv.gz",
+        "wartui-2026-04-30-18-00-00.csv.gz",
+        "notes.txt",
+    ] {
+        std::fs::write(tmp.path().join(name), b"x").unwrap();
+    }
+    let upload = tmp.path().join("wartui-2026-05-01-18-00-00.12345.upload");
+    std::fs::create_dir(&upload).unwrap();
+    std::fs::write(upload.join("wartui-2026-05-01-18-00-00.wigle.csv.gz"), b"x").unwrap();
+    tmp
+}
+
+/// The names left in `dir`, sorted.
+fn left(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn dbs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    ["wartui-2026-05-02-18-00-00.db", "wartui-2026-05-01-18-00-00.db"]
+        .map(|name| dir.join(name))
+        .to_vec()
+}
+
+#[test]
+fn delete_removes_dbs_and_their_wal_and_shm_when_exports_stay() {
+    let tmp = loot();
+    let deleted = delete(tmp.path(), &dbs(tmp.path()), &Exports::None);
+    assert_eq!((deleted.captures, deleted.exports), (2, 0));
+    assert!(deleted.failures.is_empty(), "{:?}", deleted.failures);
+    assert_eq!(
+        left(tmp.path()),
+        [
+            "notes.txt",
+            "wartui-2026-04-30-18-00-00.csv.gz",
+            "wartui-2026-05-01-18-00-00.12345.upload",
+            "wartui-2026-05-01-18-00-00.csv.gz",
+            "wartui-2026-05-02-18-00-00-1.csv.gz",
+            "wartui-2026-05-02-18-00-00-2.csv.gz",
+        ]
+    );
+}
+
+#[test]
+fn delete_removes_every_export_when_all_are_asked() {
+    let tmp = loot();
+    let deleted = delete(tmp.path(), &[], &Exports::All);
+    // The one whose capture is gone too.
+    assert_eq!((deleted.captures, deleted.exports), (0, 4));
+    assert!(deleted.failures.is_empty(), "{:?}", deleted.failures);
+    assert_eq!(
+        left(tmp.path()),
+        [
+            "notes.txt",
+            "wartui-2026-05-01-18-00-00.12345.upload",
+            "wartui-2026-05-01-18-00-00.db",
+            "wartui-2026-05-01-18-00-00.db-shm",
+            "wartui-2026-05-01-18-00-00.db-wal",
+            "wartui-2026-05-02-18-00-00.db",
+            "wartui-2026-05-02-18-00-00.db-shm",
+            "wartui-2026-05-02-18-00-00.db-wal",
+        ]
+    );
+}
+
+#[test]
+fn delete_leaves_upload_dir_and_other_files_when_dbs_and_exports_go() {
+    let tmp = loot();
+    let deleted = delete(tmp.path(), &dbs(tmp.path()), &Exports::All);
+    assert_eq!((deleted.captures, deleted.exports), (2, 4));
+    assert_eq!(left(tmp.path()), ["notes.txt", "wartui-2026-05-01-18-00-00.12345.upload"]);
+    let upload = tmp.path().join("wartui-2026-05-01-18-00-00.12345.upload");
+    assert_eq!(left(&upload), ["wartui-2026-05-01-18-00-00.wigle.csv.gz"]);
+}
+
+#[test]
+fn delete_removes_only_listed_export_when_one_capture_takes_its_own() {
+    let tmp = loot();
+    let db = tmp.path().join("wartui-2026-05-02-18-00-00.db");
+    let own = rows(tmp.path()).unwrap().into_iter().find(|row| row.path == db).unwrap().exports;
+    let deleted = delete(tmp.path(), &[db], &Exports::These(own));
+    assert_eq!((deleted.captures, deleted.exports), (1, 2));
+    let names = left(tmp.path());
+    assert!(names.contains(&"wartui-2026-05-01-18-00-00.csv.gz".to_owned()), "{names:?}");
+    assert!(names.contains(&"wartui-2026-04-30-18-00-00.csv.gz".to_owned()), "{names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("wartui-2026-05-02")), "{names:?}");
+}
+
+#[test]
+fn delete_counts_no_failure_when_wal_and_shm_are_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("wartui-2026-05-01-18-00-00.db");
+    std::fs::write(&db, b"x").unwrap();
+    let deleted = delete(tmp.path(), &[db], &Exports::None);
+    assert_eq!(deleted.captures, 1);
+    assert!(deleted.failures.is_empty(), "{:?}", deleted.failures);
+}
+
+#[test]
+fn delete_reports_failure_when_db_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("wartui-2026-05-01-18-00-00.db");
+    // Its WAL stays: a capture whose `.db` was not removed keeps its rows.
+    let mut wal = db.clone().into_os_string();
+    wal.push("-wal");
+    std::fs::write(&wal, b"x").unwrap();
+    let deleted = delete(tmp.path(), std::slice::from_ref(&db), &Exports::None);
+    assert_eq!(deleted.captures, 0);
+    assert_eq!(deleted.failures.len(), 1);
+    assert_eq!(deleted.failures[0].0, db);
+    assert!(std::path::Path::new(&wal).exists());
+}
+
+#[test]
+fn delete_removes_nothing_when_loot_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deleted = delete(&tmp.path().join("absent"), &[], &Exports::All);
+    assert_eq!((deleted.captures, deleted.exports), (0, 0));
+    assert!(deleted.failures.is_empty(), "{:?}", deleted.failures);
+}
+
+#[test]
+fn captures_lists_exports_when_capture_was_exported() {
+    let tmp = loot();
+    std::fs::write(tmp.path().join("wartui-2026-05-03-18-00-00.db"), b"x").unwrap();
+    let listed = rows(tmp.path()).unwrap();
+    let exports: Vec<Vec<String>> = listed
+        .iter()
+        .map(|row| {
+            row.exports
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        exports,
+        [
+            vec![],
+            vec!["wartui-2026-05-02-18-00-00-1.csv.gz", "wartui-2026-05-02-18-00-00-2.csv.gz"],
+            vec!["wartui-2026-05-01-18-00-00.csv.gz"],
+        ]
+    );
+    for row in &listed {
+        assert!(row.exports.iter().all(|path| path.parent() == Some(tmp.path())), "{row:?}");
+    }
 }

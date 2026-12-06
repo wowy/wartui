@@ -1,4 +1,5 @@
-//! What a capture is called, and how a front end finds the captures in a directory.
+//! What a capture is called, and how a front end finds the captures in a directory and their
+//! exports.
 //!
 //! A capture is one wardriving run, and the file is named for the second the run started,
 //! so a directory of them reads as a log. Two runs begun inside the same second get the
@@ -83,19 +84,120 @@ pub fn started(path: &Path) -> Option<NaiveDateTime> {
     path.file_name()?.to_str().and_then(stamp)
 }
 
+/// Every export in `dir`, single and split, whether or not its capture is still there, sorted
+/// by name. An entry that cannot be read is skipped.
+///
+/// An export is named as [`export_path`] and `wartui_app::export::out_paths` name one: the
+/// capture's stamp, then `.csv.gz`, or `-<n>.csv.gz` for a split's part. A `.part` file an
+/// export is still building, or one a killed export left, is not an export.
+pub fn exports(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_str().and_then(export_of).is_some())
+        // A directory carrying an export's name is not one, as in [`list`].
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name())
+        .collect();
+    names.sort_unstable();
+    Ok(names.into_iter().map(|name| dir.join(name)).collect())
+}
+
+/// The exports beside the capture at `db`, single and split, sorted by name: none when `db` is
+/// not named for a second, or its directory cannot be read.
+pub fn exports_of(db: &Path) -> Vec<PathBuf> {
+    let Some(own) = db.file_name().and_then(|name| name.to_str()).and_then(stamp_text) else {
+        return Vec::new();
+    };
+    let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let Ok(all) = exports(dir) else { return Vec::new() };
+    all.into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            (export_of(name) == Some(own)).then(|| db.with_file_name(name))
+        })
+        .collect()
+}
+
 /// Whether `name` is one [`dated_path`] could have produced.
 fn is_capture_name(name: &str) -> bool {
     stamp(name).is_some()
 }
 
 /// The time in `name`, when [`dated_path`] could have produced it.
+fn stamp(name: &str) -> Option<NaiveDateTime> {
+    parse_stamp(name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?)
+}
+
+/// The stamp text of capture `name`, when [`dated_path`] could have produced it.
+fn stamp_text(name: &str) -> Option<&str> {
+    let text = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    parse_stamp(text).map(|_| text)
+}
+
+/// The stamp of the capture `name` is an export of: `PREFIX`, the stamp and `.csv.gz`, or the
+/// stamp, `-<n>` and `.csv.gz` for a split's part.
+fn export_of(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(PREFIX)?.strip_suffix(EXPORT_SUFFIX)?;
+    if parse_stamp(rest).is_some() {
+        return Some(rest);
+    }
+    let (stamp, n) = rest.rsplit_once('-')?;
+    let numbered = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (numbered && parse_stamp(stamp).is_some()).then_some(stamp)
+}
+
+/// What an export's name ends with, after its stamp and any part number.
+const EXPORT_SUFFIX: &str = ".csv.gz";
+
+/// The time `stamp` spells, when it is spelled as [`dated_path`] spells one.
 ///
 /// The stamp is parsed and written back out rather than only parsed: chrono reads an
 /// unpadded `2026-9-8` for `%Y-%m-%d` quite happily, and a name spelled that way sorts
 /// above every padded one. Only the canonical spelling is a capture.
-fn stamp(name: &str) -> Option<NaiveDateTime> {
-    let stamp = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+fn parse_stamp(stamp: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(stamp, STAMP)
         .ok()
         .filter(|parsed| parsed.format(STAMP).to_string() == stamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export_of;
+
+    const STAMP: &str = "2026-09-18-14-30-07";
+
+    #[test]
+    fn export_of_names_stamp_when_export_is_single() {
+        assert_eq!(export_of(&format!("wartui-{STAMP}.csv.gz")), Some(STAMP));
+    }
+
+    #[test]
+    fn export_of_names_stamp_when_export_is_split() {
+        assert_eq!(export_of(&format!("wartui-{STAMP}-1.csv.gz")), Some(STAMP));
+        assert_eq!(export_of(&format!("wartui-{STAMP}-12.csv.gz")), Some(STAMP));
+    }
+
+    #[test]
+    fn export_of_names_other_stamp_when_export_is_another_captures() {
+        let other = "2026-09-18-14-30-08";
+        assert_eq!(export_of(&format!("wartui-{other}-2.csv.gz")), Some(other));
+    }
+
+    #[test]
+    fn export_of_refuses_name_when_it_is_no_export() {
+        for name in [
+            "tonight.csv.gz".to_owned(),
+            "wartui-notes.csv.gz".to_owned(),
+            format!("wartui-{STAMP}.db"),
+            format!("wartui-{STAMP}-.csv.gz"),
+            format!("wartui-{STAMP}-x.csv.gz"),
+            format!("wartui-{STAMP}.wigle.csv.gz"),
+            format!("wartui-{STAMP}.csv.gz.99999-0.part"),
+            format!("wartui-{STAMP}.csv.gz.99999-0.build.part"),
+            // Unpadded: not a stamp `dated_path` writes.
+            "wartui-2026-9-18-14-30-07.csv.gz".to_owned(),
+        ] {
+            assert_eq!(export_of(&name), None, "{name}");
+        }
+    }
 }

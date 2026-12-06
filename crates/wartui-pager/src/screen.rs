@@ -31,7 +31,8 @@ use crate::capture::Summary;
 use crate::captures::CaptureRow;
 use crate::fonts::Fonts;
 use crate::ui::{
-    ACTIONS, GRID_COLUMNS, HOME, MENU, Page, PageStage, ROWS, Screen, Tone, UiState, present,
+    ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
+    Deleting, GRID_COLUMNS, HOME, MENU, Page, PageStage, ROWS, Screen, Tone, UiState, present,
 };
 use crate::words;
 
@@ -176,6 +177,11 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 .get(*at)
                 .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
             menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "A pick  B back");
+            above_hint(&mut canvas, notice, 1);
+        }
+        (Screen::ConfirmDelete { list, what, cursor }, _) => {
+            confirm_delete(&mut canvas, list, *what, *cursor);
+            above_hint(&mut canvas, notice, 1);
         }
         (Screen::Upload { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "B cancel")
@@ -388,7 +394,14 @@ fn menu(
     (cursor, right): (usize, i32),
     hint: &str,
 ) {
-    let mut y = canvas.title(title) + 4;
+    let y = canvas.title(title) + 4;
+    menu_items(canvas, items, (cursor, right), y);
+    canvas.hint(hint);
+}
+
+/// `items` from `y` down, `>` at `cursor`, each cut to end by `right`.
+fn menu_items(canvas: &mut Canvas<'_>, items: &[&str], (cursor, right): (usize, i32), y: i32) {
+    let mut y = y;
     let line = canvas.fonts.line(Fonts::BODY) + 6;
     let indent = canvas.fonts.width("> ", Fonts::BODY);
     for (i, item) in items.iter().enumerate() {
@@ -401,7 +414,6 @@ fn menu(
         }
         y += line;
     }
-    canvas.hint(hint);
 }
 
 /// Where the capture menu's right-hand column starts.
@@ -485,7 +497,14 @@ fn above_hint(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
 
 /// A screen of one message: `title`, `body` wrapped below it in `color`, and `hint`.
 fn message(canvas: &mut Canvas<'_>, title: &str, body: &str, color: Color, hint: &str) {
-    let mut y = canvas.title(title) + 4;
+    let y = canvas.title(title) + 4;
+    paragraph(canvas, body, y, color);
+    canvas.hint(hint);
+}
+
+/// `body` wrapped from `y` down in `color`, as far as the hint leaves room: the y below it.
+fn paragraph(canvas: &mut Canvas<'_>, body: &str, y: i32, color: Color) -> i32 {
+    let mut y = y;
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;
     for line in wrap(canvas.fonts, &words::ascii(body), WIDTH - 2 * MARGIN - 4, Fonts::BODY) {
@@ -495,7 +514,42 @@ fn message(canvas: &mut Canvas<'_>, title: &str, body: &str, color: Color, hint:
         canvas.text(MARGIN + 4, y, WIDTH, &line, color, Fonts::BODY);
         y += canvas.fonts.line(Fonts::BODY);
     }
-    canvas.hint(hint);
+    y
+}
+
+/// A delete's confirm for `what` over `list`. A capture with an export asks which delete, `>` at
+/// `cursor`; the deletes of every export say so in the warning's color.
+fn confirm_delete(canvas: &mut Canvas<'_>, list: &[CaptureRow], what: Deleting, cursor: usize) {
+    let (title, body, color) = match what {
+        Deleting::One(at) => {
+            let Some(row) = list.get(at) else {
+                message(canvas, words::DELETE_ONE_TITLE, "", palette::TEXT, words::DELETE_HINT);
+                return;
+            };
+            if !row.exports.is_empty() {
+                let y = canvas.title(words::DELETE_ONE_TITLE) + 4;
+                let y = paragraph(canvas, &words::delete_one(row), y, palette::TEXT);
+                menu_items(canvas, &words::DELETE_ONE_ITEMS, (cursor, WIDTH), y + 6);
+                canvas.hint(words::DELETE_CHOICE_HINT);
+                return;
+            }
+            (words::DELETE_ONE_TITLE.to_owned(), words::delete_one(row), palette::TEXT)
+        }
+        Deleting::Dbs => {
+            (words::delete_dbs_title(list.len()), words::DELETE_DBS_BODY.to_owned(), palette::TEXT)
+        }
+        Deleting::Exports => (
+            words::DELETE_EXPORTS_TITLE.to_owned(),
+            words::ALL_EXPORTS_WARNING.to_owned(),
+            palette::WARNING,
+        ),
+        Deleting::DbsAndExports => (
+            words::delete_both_title(list.len()),
+            words::ALL_EXPORTS_WARNING.to_owned(),
+            palette::WARNING,
+        ),
+    };
+    message(canvas, &title, &body, color, words::DELETE_HINT);
 }
 
 /// Connecting: what it looks for, and the transport's latest reason.
@@ -546,16 +600,17 @@ fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
     canvas.hint("A captures  B home");
 }
 
-/// Captures: "Upload all new", then two lines a capture, the cursor's row kept on screen.
+/// Captures: "Upload all new" and the three deletes, then two lines a capture, the cursor's row
+/// kept on screen.
 fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
     let top = canvas.title("Captures") + 2;
-    let place = format!("{} of {}", cursor + 1, list.len() + 1);
+    let place = format!("{} of {}", cursor + 1, list.len() + CAPTURES_FIRST);
     let w = canvas.fonts.width(&place, Fonts::SMALL);
     canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
     let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
     let bottom = HEIGHT - small - 3;
-    // Row 0 is one line, a capture two.
-    let height = |row: usize| if row == 0 { body + 4 } else { body + small + 4 };
+    // The rows above the first capture are one line, a capture two.
+    let height = |row: usize| if row < CAPTURES_FIRST { body + 4 } else { body + small + 4 };
     // The first row shown is the earliest that still leaves the cursor's whole row on screen.
     let mut first = cursor;
     let mut used = height(cursor);
@@ -566,7 +621,7 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
     let indent = canvas.fonts.width("> ", Fonts::BODY);
     let x = MARGIN + 4;
     let mut y = top;
-    for row in first..=list.len() {
+    for row in first..list.len() + CAPTURES_FIRST {
         if y + height(row) > bottom {
             break;
         }
@@ -574,11 +629,19 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
         if row == cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
         }
-        let (line, detail) = match row.checked_sub(1).and_then(|i| list.get(i)) {
+        let (line, detail) = match row.checked_sub(CAPTURES_FIRST).and_then(|i| list.get(i)) {
             Some(capture) => {
                 (words::capture_line(capture), Some(words::last_uploads(&capture.uploads)))
             }
-            None => ("Upload all new".to_owned(), None),
+            None => {
+                let label = match row {
+                    CAPTURES_DELETE_DBS => words::DELETE_DBS,
+                    CAPTURES_DELETE_EXPORTS => words::DELETE_EXPORTS,
+                    CAPTURES_DELETE_BOTH => words::DELETE_BOTH,
+                    _ => "Upload all new",
+                };
+                (label.to_owned(), None)
+            }
         };
         canvas.text(x + indent, y, WIDTH - MARGIN - x - indent, &line, color, Fonts::BODY);
         if let Some((text, tone)) = detail {
@@ -588,7 +651,7 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
         y += height(row);
     }
     if list.is_empty() {
-        let at = top + height(0);
+        let at = top + (0..CAPTURES_FIRST).map(height).sum::<i32>();
         canvas.text(x + indent, at, WIDTH, words::NO_CAPTURES, palette::HINT, Fonts::SMALL);
     }
     canvas.hint("up/down move  A pick  B home");
