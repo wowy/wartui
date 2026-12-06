@@ -48,12 +48,20 @@ fn press(ui: &mut UiState, buttons: &[Buttons], view: Option<&View>) -> Effect {
 }
 
 #[test]
-fn ui_state_starts_capture_when_a_is_pressed_on_start() {
+fn ui_state_starts_wifi_capture_when_a_is_pressed_on_first_item() {
     let mut ui = UiState::new();
-    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: false });
     assert_eq!(ui.screen, Screen::Connecting);
     ui.started();
     assert_eq!(ui.screen, Screen::Fleet { selected: 0 });
+}
+
+#[test]
+fn ui_state_starts_wifi_bt_capture_when_a_is_pressed_on_second_item() {
+    let mut ui = UiState::new();
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: true });
+    assert_eq!(ui.screen, Screen::Connecting);
 }
 
 #[test]
@@ -67,8 +75,8 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    press(&mut ui, &[Buttons::DOWN; 3], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
 
@@ -76,8 +84,8 @@ fn ui_state_quits_when_a_is_pressed_on_exit() {
 fn ui_state_keeps_home_cursor_in_menu_when_moved_past_either_end() {
     let mut ui = UiState::new();
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
-    press(&mut ui, &[Buttons::DOWN; 3], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    press(&mut ui, &[Buttons::DOWN; 4], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
 }
 
 #[test]
@@ -327,7 +335,8 @@ fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
 #[test]
 fn ui_state_opens_captures_when_picked_on_home() {
     let mut ui = UiState::new();
-    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    press(&mut ui, &[Buttons::DOWN; 2], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
 }
@@ -841,8 +850,8 @@ fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
 #[test]
 fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 4], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    press(&mut ui, &[Buttons::DOWN; 5], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
     press(&mut ui, &[Buttons::UP], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
 }

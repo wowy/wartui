@@ -16,6 +16,7 @@ use wartui_core::store::open_readonly;
 use wartui_pager::capture;
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, MENU_SETTINGS, Screen, UiState};
+use wartui_proto::fleet::ScanMode;
 use wartui_proto::plan::ChannelPool;
 
 /// The longest any wait below may take before the test fails rather than hangs.
@@ -44,7 +45,7 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
         .start()
         .expect("starting the simulator");
-    let session = capture::start(link, None, planned, Settings::default().simulated())
+    let session = capture::start(link, None, planned, Settings::default().simulated(), false)
         .map_err(|refused| refused.why)
         .expect("started");
 
@@ -73,6 +74,37 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let ended: Option<i64> =
         conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
     assert!(ended.is_some(), "a stopped capture closes its capture row out");
+}
+
+/// Start a simulated capture of three nodes in `dir`, scanning Bluetooth when `bluetooth`, wait
+/// for the bridge to report `mode`, then stop it.
+async fn starts_in(dir: &std::path::Path, bluetooth: bool, mode: ScanMode) {
+    let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+    let planned = capture::session_config(dir, now.expect("a time"), &Config::default(), true)
+        .expect("the directory is created");
+    let path = planned.path.clone();
+    let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
+        .start()
+        .expect("starting the simulator");
+    let session = capture::start(link, None, planned, Settings::default().simulated(), bluetooth)
+        .map_err(|refused| refused.why)
+        .expect("started");
+    seen(&session, |s| s.scan == Some(mode)).await;
+    let summary =
+        timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
+    assert!(!summary.failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_scans_wifi_and_bluetooth_when_started_with_bluetooth() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    starts_in(dir.path(), true, ScanMode::WifiBluetooth).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_scans_wifi_only_when_started_without_bluetooth() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    starts_in(dir.path(), false, ScanMode::Wifi).await;
 }
 
 #[test]

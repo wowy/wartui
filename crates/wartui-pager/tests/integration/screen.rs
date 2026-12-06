@@ -412,10 +412,12 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
 }
 
 #[test]
-fn screen_shows_start_and_exit_when_home_is_up() {
+fn screen_shows_every_home_item_when_home_is_up() {
     let ui = UiState::new();
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    assert!(shown.contains("Start capture") && shown.contains("Exit"), "{shown}");
+    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Exit"] {
+        assert!(shown.contains(item), "{item} in {shown}");
+    }
 }
 
 #[test]

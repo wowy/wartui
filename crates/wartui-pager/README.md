@@ -54,15 +54,19 @@ one. The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL
 binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary
 takes the screen itself.
 
-Start capture waits on Connecting until the bridge announces itself, showing each reason the
+Either start waits on Connecting until the bridge announces itself, showing each reason the
 link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
 No capture file exists until then. For a bridge on another firmware, Connecting shows the fix
 (update it with `flash-bridge` on a desktop) and keeps waiting, and B goes Home. A capture file
 that cannot be created shows Capture not started.
 
+Start WiFi + BT capture adds Bluetooth to the scan, on the node the bridge picks. The settings'
+`scan bt` row shows the mode and still toggles it during the capture. The choice is not kept,
+since the bridge keeps no scan mode, so Home opens on Start WiFi capture.
+
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | move | pick: Start capture, Captures or Exit | nothing |
+| Home | move | pick: Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
 | Connecting | nothing | nothing | Home |
 | Capture not started | nothing | nothing | Home |
 | Fleet | move between nodes | open the node | capture menu |
