@@ -577,8 +577,7 @@ fn fleet_sends_nothing_when_dealer_changes_on_three_members() {
 
 #[test]
 fn fleet_puts_quiet_channels_on_sparse_nodes_when_weighted_phone_list_holds_them() {
-    let mut rig = settled(10);
-    rig.fleet.set_dealer(WEIGHTED, rig.now);
+    let mut rig = settled_with(WEIGHTED, 10);
     let busy = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 44, 157, 100, 149, 153, 48, 40, 161, 112];
     let list = channel_set(&[&busy[..], &[52, 56, 60, 64]].concat());
     rig.fleet.set_channels(Some(list), rig.now);

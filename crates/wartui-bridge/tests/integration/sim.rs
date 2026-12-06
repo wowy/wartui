@@ -957,8 +957,8 @@ async fn sim_bridge_reports_planner_set_when_host_sets_planner() {
     let planner = weighted(SparseNodes::fixed(3).expect("in range"));
     link.send_bulk(HostToBridge::SetPlanner { planner }).expect("queued");
     assert_eq!(next_planner(&mut link).await, planner);
-    link.send_bulk(HostToBridge::SetPlanner { planner: PlanSettings::DEFAULT }).expect("queued");
-    assert_eq!(next_planner(&mut link).await, PlanSettings::DEFAULT);
+    link.send_bulk(HostToBridge::SetPlanner { planner: EVEN }).expect("queued");
+    assert_eq!(next_planner(&mut link).await, EVEN, "back to the even planner");
 }
 
 #[tokio::test(start_paused = true)]
