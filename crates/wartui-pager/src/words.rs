@@ -597,8 +597,7 @@ pub const NO_CAPTURES_TO_DELETE: &str = "no captures to delete";
 /// The notice when a delete is asked while an upload, which reads the captures, is under way.
 pub const DELETE_UPLOADING: &str = "an upload is running: nothing deleted";
 /// The body of both confirms that delete every export.
-pub const ALL_EXPORTS_WARNING: &str = "This deletes ALL exports in the loot, even those from \
-     previous scans whose DB is already gone. This cannot be undone.";
+pub const ALL_EXPORTS_WARNING: &str = "This deletes ALL previous exports, even those whose DB is already gone. This cannot be undone.";
 /// A delete confirm's hint.
 pub const DELETE_HINT: &str = "A delete  B cancel";
 /// The hint of a delete confirm that asks whether a capture's export goes too.

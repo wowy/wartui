@@ -1044,10 +1044,7 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
             })
             .collect();
         assert_eq!(warned.join(" "), words::ALL_EXPORTS_WARNING, "{what:?}");
-        assert!(
-            warned.last().is_some_and(|line| line.ends_with("cannot be undone.")),
-            "{warned:?}"
-        );
+        assert!(warned.last().is_some_and(|line| line.ends_with("undone.")), "{warned:?}");
         let shown = texts(&frame);
         assert!(shown.contains(&title) && shown.contains(&"A delete  B cancel"), "{shown:?}");
         assert!(shown.contains(&words::NOT_DELETED), "{shown:?}");
