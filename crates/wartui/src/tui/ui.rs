@@ -7,7 +7,7 @@ use wartui_proto::bus::Slot;
 
 use super::gps;
 use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, unsaved};
-use super::upload::{Upload, UploadTarget};
+use super::upload::{CanceledPrepare, Upload, UploadTarget};
 use crate::config;
 use crate::text::gb;
 
@@ -143,6 +143,11 @@ impl Ui {
     /// The upload `u` started.
     pub(super) fn upload(&self) -> &Upload {
         &self.upload
+    }
+
+    /// Quitting: cancel the upload's prepare under way, if any, for the caller to wait on.
+    pub(super) fn cancel_upload_prepare(&mut self) -> Option<CanceledPrepare> {
+        self.upload.cancel_prepare()
     }
 
     /// The upload `u` started, to set by hand.

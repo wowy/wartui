@@ -4,7 +4,7 @@
 mod common;
 
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -48,12 +48,42 @@ fn wigle_only() -> ApiKeys {
     keys("", "AIDexamplename", "exampletoken789")
 }
 
+/// Where `captures` build their parts: beside the first, as the Pager's loot holds both.
+fn parts_dir(captures: &[PathBuf]) -> PathBuf {
+    captures.first().and_then(|db| db.parent()).map_or_else(std::env::temp_dir, Path::to_owned)
+}
+
 fn single(db: PathBuf, keys: ApiKeys) -> Request {
-    Request { captures: vec![db], keys, excluded_ssids: Vec::new(), config: None, all_new: false }
+    let parts_dir = parts_dir(std::slice::from_ref(&db));
+    let captures = vec![db];
+    Request { captures, keys, excluded_ssids: Vec::new(), config: None, all_new: false, parts_dir }
 }
 
 fn all_new(captures: Vec<PathBuf>, keys: ApiKeys) -> Request {
-    Request { captures, keys, excluded_ssids: Vec::new(), config: None, all_new: true }
+    let parts_dir = parts_dir(&captures);
+    Request { captures, keys, excluded_ssids: Vec::new(), config: None, all_new: true, parts_dir }
+}
+
+/// The names in `dir`.
+fn names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The upload directories in `dir`, one a site of each capture prepared.
+fn upload_dirs(dir: &Path) -> Vec<String> {
+    names(dir).into_iter().filter(|name| name.ends_with(".upload")).collect()
+}
+
+/// The part files in `dir`'s upload directories: built, or still being built.
+fn part_files(dir: &Path) -> Vec<String> {
+    upload_dirs(dir)
+        .iter()
+        .flat_map(|upload| names(&dir.join(upload)))
+        .filter(|name| name.ends_with(".csv.gz") || name.ends_with(".part"))
+        .collect()
 }
 
 /// An upload whose sites are at `wdgwars` and `wigle`, and the channel its threads report on.
@@ -64,19 +94,20 @@ fn upload(wdgwars: &str, wigle: &str) -> (Upload, UnboundedReceiver<Report>) {
 }
 
 /// Feed the threads' reports in, as the loop does, until `done` holds. Fails after `secs`. Gives
-/// the sites that failed, once the upload has finished.
+/// the finish, once the upload has finished.
 fn pump_until(
     upload: &mut Upload,
     rx: &mut UnboundedReceiver<Report>,
     secs: u64,
     done: impl Fn(&Upload) -> bool,
-) -> Option<Vec<UploadSite>> {
+) -> Option<Reported> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut finished = None;
     loop {
         while let Ok(report) = rx.try_recv() {
-            if let Reported::Finished(failed) = upload.on_report(report) {
-                finished = Some(failed);
+            let reported = upload.on_report(report);
+            if matches!(reported, Reported::Finished { .. }) {
+                finished = Some(reported);
             }
         }
         if done(upload) {
@@ -125,8 +156,8 @@ fn upload_sends_to_both_sites_when_confirmed() {
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     let confirm = upload.page();
     assert_eq!(confirm.title, "Upload?");
-    assert!(has(&confirm, "WDGWars  2 rows"), "{confirm:?}");
-    assert!(has(&confirm, "WiGLE  2 rows"), "{confirm:?}");
+    assert!(has(&confirm, "WDGWars  2 sightings  2 deduped"), "{confirm:?}");
+    assert!(has(&confirm, "WiGLE  2 sightings  2 deduped"), "{confirm:?}");
     assert!(has(&confirm, "first upload"), "{confirm:?}");
 
     upload.send();
@@ -141,6 +172,7 @@ fn upload_sends_to_both_sites_when_confirmed() {
     assert!(has(&ended, "WiGLE queued 20261122-00017"), "{ended:?}");
     assert_eq!(tone_of(&ended, "WiGLE queued"), Some(Tone::Ok));
     assert!(!upload.under_way());
+    assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", names(tmp.path()));
     wdgwars.join().unwrap();
     wigle.join().unwrap();
 }
@@ -217,6 +249,37 @@ fn upload_holds_next_capture_when_earlier_one_is_sending() {
     let ended = upload.page();
     assert!(has(&ended, "WDGWars job 42: imported 2"), "{ended:?}");
     assert!(has(&ended, "WDGWars job 43: imported 2"), "{ended:?}");
+    server.join().unwrap();
+}
+
+#[test]
+fn upload_stops_before_next_capture_and_leaves_no_files_when_b_is_pressed_while_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    // Only the first capture's job; a send of the second would find nothing listening.
+    let (base, server) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(all_new(vec![newer, older.clone()], keys("secret", "", "")));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    assert_eq!(part_files(tmp.path()).len(), 2);
+    upload.send();
+
+    // The first job is followed for two seconds before its first poll.
+    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "WDGWars job 42 queued"));
+    upload.stop();
+    let finished = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+
+    let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older] };
+    assert_eq!(finished, Some(expected));
+    let ended = upload.page();
+    assert!(has(&ended, "WDGWars job 42: imported 2"), "{ended:?}");
+    assert_eq!(tone_of(&ended, "WDGWars not sent: stopped"), Some(Tone::Warning), "{ended:?}");
+    assert_eq!(tone_of(&ended, "2026-05-01 18:00:00 not sent"), Some(Tone::Warning), "{ended:?}");
+    assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", names(tmp.path()));
     server.join().unwrap();
 }
 
@@ -417,8 +480,9 @@ fn upload_finishes_with_failed_site_when_send_is_refused() {
     upload.start(single(db, wigle_only()));
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     upload.send();
-    let failed = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
-    assert_eq!(failed, Some(vec![UploadSite::Wigle]));
+    let finished = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    let failed = Reported::Finished { failed: vec![UploadSite::Wigle], unsent: Vec::new() };
+    assert_eq!(finished, Some(failed));
     wigle.join().unwrap();
 }
 
@@ -431,8 +495,8 @@ fn upload_finishes_with_no_failed_site_when_send_succeeds() {
     upload.start(single(db, wigle_only()));
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     upload.send();
-    let failed = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
-    assert_eq!(failed, Some(Vec::new()));
+    let finished = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
     wigle.join().unwrap();
 }
 

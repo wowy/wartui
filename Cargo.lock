@@ -3405,6 +3405,7 @@ dependencies = [
  "chrono",
  "clap",
  "colorgrad",
+ "flate2",
  "futures-util",
  "md-5",
  "ratatui",
@@ -3512,6 +3513,7 @@ dependencies = [
 name = "wartui-ffi"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "futures-util",
  "tempfile",
  "thiserror 2.0.21",

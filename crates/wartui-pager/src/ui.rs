@@ -22,13 +22,14 @@
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
+//! | Stopping the upload | nothing | nothing |
 //! | Summary | open the captures | Home |
 //! | Captures | row 0: upload every capture's new rows; else the capture's actions | Home |
 //! | Capture actions | Upload or Export | the captures, on the same row |
 //! | Capture menu "Upload this capture" | upload the running capture | nothing |
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
-//! | Upload, sending | nothing | back; the upload carries on |
+//! | Upload, sending | nothing | back; the upload stops after the capture it is on |
 //! | Upload, ended | back, the captures reread | back, the captures reread |
 //! | Exporting | nothing | nothing |
 //! | Exported | the captures, on the same row | the captures, on the same row |
@@ -119,6 +120,9 @@ pub enum Screen {
     ConfirmStop,
     /// The capture is stopping: the loop no longer reads the buttons.
     Stopping,
+    /// Exit waits for a canceled prepare to delete what it built: the loop no longer reads the
+    /// buttons.
+    StoppingUpload,
     /// What the stopped capture wrote.
     Summary(Summary),
     /// The captures in the loot.
@@ -233,6 +237,8 @@ pub enum Effect {
     SendUpload,
     /// Drop the upload that is preparing or asking.
     CancelUpload,
+    /// Stop the upload that is sending after the capture it is on.
+    StopUpload,
     /// Export the capture at the path.
     Export(PathBuf),
     /// Stop the capture and show its summary.
@@ -372,10 +378,11 @@ impl UiState {
         Self { screen, selected, notice: None, power_shown: None }
     }
 
-    /// An upload ended with these `failed` sites, at `now_ms`: when its page is not up, say how.
-    pub fn upload_ended(&mut self, failed: &[UploadSite], now_ms: Option<i64>) {
+    /// An upload ended with these `failed` sites and `unsent` captures, at `now_ms`: when its
+    /// page is not up, say how.
+    pub fn upload_ended(&mut self, failed: &[UploadSite], unsent: &[PathBuf], now_ms: Option<i64>) {
         if !matches!(self.screen, Screen::Upload { .. }) {
-            self.say(words::upload_ended(failed), now_ms);
+            self.say(words::upload_ended(failed, unsent), now_ms);
         }
     }
 
@@ -680,7 +687,7 @@ impl UiState {
                 self.say(words::NOT_UPLOADED.to_owned(), now);
                 self.leave_upload(Effect::CancelUpload)
             }
-            (PageStage::Sending, false) => self.leave_upload(Effect::Redraw),
+            (PageStage::Sending, false) => self.leave_upload(Effect::StopUpload),
             (PageStage::Ended, _) => {
                 let Screen::Upload { back, .. } = &mut self.screen else { return Effect::None };
                 // The captures are read again, for each site's new last upload.

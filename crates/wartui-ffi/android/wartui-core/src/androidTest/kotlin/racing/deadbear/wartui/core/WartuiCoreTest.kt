@@ -120,7 +120,9 @@ class WartuiCoreTest {
         val end = withTimeout(DEADLINE_MS) { session.stop() }
         assertTrue(end.written > 0UL, "no rows were written")
 
-        val csv = File(context.cacheDir, "simulated.csv").also { it.delete() }
+        val csv = File(context.cacheDir, "simulated.csv")
+        // Gzipped, under the name with `.gz` added.
+        val gz = File(context.cacheDir, "simulated.csv.gz").also { it.delete() }
         suspend fun export() = withTimeout(DEADLINE_MS) {
             exportWigleCsv(
                 Settings.unsaved(),
@@ -137,11 +139,12 @@ class WartuiCoreTest {
             error
         }
         assertNotNull(refused, "the export ran with no temporary directory")
-        assertFalse(csv.exists(), "the refused export wrote $csv")
+        assertFalse(gz.exists(), "the refused export wrote $gz")
 
         Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
         val exported = export()
-        assertTrue(csv.isFile, "no export at $csv")
+        assertEquals(listOf(gz.absolutePath), exported.files)
+        assertTrue(gz.isFile, "no export at $gz")
         assertTrue(exported.rows > 0UL, "the export wrote no rows")
         assertEquals(3, exported.nodes.size)
     }

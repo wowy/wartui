@@ -12,7 +12,8 @@ use wartui_core::record::{Observation, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
-use super::{Credentials, Prepare, Prepared};
+use super::{Credentials, PartsDir, Prepare, Prepared};
+use crate::export::parts::Built;
 
 /// The capture's start, and the time the sightings are stamped from.
 pub const EPOCH_MS: i64 = 1_777_642_477_000;
@@ -62,16 +63,10 @@ pub fn capture_simulated(dir: &Path, records: Vec<Record>, simulated: bool) -> P
     path
 }
 
-/// An upload to `site` as [`super::prepare`] would build one, signed in with placeholder
-/// credentials, for a test that words one.
+/// An upload to `site` of `parts` as [`super::prepare`] would build one, signed in with placeholder
+/// credentials, for a test that words one. Its summary totals the parts'.
 #[must_use]
-pub fn prepared(
-    site: UploadSite,
-    body: Vec<u8>,
-    csv_bytes: u64,
-    summary: ExportSummary,
-    previous: Option<UploadRecord>,
-) -> Prepared {
+pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadRecord>) -> Prepared {
     let credentials = match site {
         UploadSite::Wdgwars => Credentials::Wdgwars { key: "secret".to_owned() },
         UploadSite::Wigle => Credentials::Wigle {
@@ -79,7 +74,18 @@ pub fn prepared(
             token: "exampletoken789".to_owned(),
         },
     };
-    Prepared { credentials, body, csv_bytes, summary, previous }
+    let mut summary = ExportSummary::default();
+    for part in &parts {
+        summary.absorb(part.summary());
+    }
+    Prepared { credentials, parts, summary, previous, dir: PartsDir::stand_in() }
+}
+
+/// A part of `csv_bytes` of CSV in a file of `file_bytes`, holding `summary`, with no file on
+/// disk, for [`prepared`].
+#[must_use]
+pub fn part(csv_bytes: u64, file_bytes: u64, summary: ExportSummary) -> Built {
+    Built::stand_in(csv_bytes, file_bytes, summary)
 }
 
 impl Prepare {

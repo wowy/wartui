@@ -76,12 +76,13 @@ fn captures_marks_row_unreadable_when_schema_differs() {
 }
 
 #[test]
-fn export_writes_csv_beside_capture_when_picked() {
+fn export_writes_gzipped_csv_beside_capture_when_picked() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
     let done = export(&db, &[]).unwrap();
-    assert_eq!(done.csv, tmp.path().join("wartui-2026-05-01-18-00-00.csv"));
-    assert!(done.csv.is_file());
+    let file = tmp.path().join("wartui-2026-05-01-18-00-00.csv.gz");
+    assert_eq!(done.files, std::slice::from_ref(&file));
+    assert!(file.is_file());
     assert_eq!(done.summary.rows, 2);
 }
 
@@ -90,7 +91,7 @@ fn export_reads_already_exported_when_csv_exists() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
     export(&db, &[]).unwrap();
-    assert!(matches!(export(&db, &[]), Err(ExportError::Exists)));
+    assert!(matches!(export(&db, &[]), Err(ExportError::Exists(_))));
 }
 
 /// The page a spawned export sends, waiting up to ten seconds.
@@ -113,7 +114,7 @@ fn export_sends_page_when_spawned_export_ends() {
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
     let page = exported_page(&db);
     assert_eq!((page.title.as_str(), page.stage), ("Exported", PageStage::Ended));
-    assert_eq!(page.lines[0], ("2 rows written".to_owned(), Tone::Ok));
+    assert_eq!(page.lines[0], ("2 sightings  2 deduped".to_owned(), Tone::Ok));
 
     let again = exported_page(&db);
     assert_eq!(again.title, "Not exported");

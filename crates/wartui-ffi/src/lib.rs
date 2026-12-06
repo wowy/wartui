@@ -91,7 +91,7 @@ pub use update::{
 #[cfg(feature = "testing")]
 pub use update::{fetch_bridge_image_from, fetch_node_image_from};
 pub use upload::{
-    PreparedUpload, PreviousUpload, SiteOutcome, SitePrepared, UploadError, UploadListener,
+    PartOutcome, PreparedUpload, PreviousUpload, SitePrepared, UploadError, UploadListener,
     UploadOptions, UploadOutcome, UploadProgress, UploadRefusal, UploadSendFailure, UploadShown,
     prepare_upload,
 };

@@ -15,7 +15,7 @@ next capture needs, or a reason to stop worrying about something.
 ## 1. Inputs
 
 - **Database** (required). If none is named, list `*.db` in the repo root and ask which one
-  when there is more than one. Captures live there with the `.log`/`.csv` from the same run.
+  when there is more than one. Captures live there with the `.log`/`.csv.gz` from the same run.
 - **Log** (optional). A `--log-file` written in append mode can hold several runs; the survey
   reports that, and only lines inside the capture window belong to this review.
 - Never write to the capture. It may still be recording, and it is the system of record.
@@ -45,9 +45,10 @@ siblings', a figure that moves at the same minute as another).
 
 Then look at what the capture produced for the user, which the survey does not open:
 
-- **The export.** Run `wartui export --db <db> -o <scratch dir>/export.csv`. Always pass `-o`:
-  without it the CSV is written beside the capture, which puts it in the repo. Read a few dozen
-  rows. Check the formatting of each column (precision, empty fields, channel and
+- **The export.** Run `wartui export --db <db> -o <scratch dir>/export.csv`, which writes
+  `export.csv.gz`, or `export-1.csv.gz`, `-2` and so on past 20 MB of CSV; read it with `zcat`.
+  Always pass `-o`: without it the export is written beside the capture, which puts it in the repo.
+  Read a few dozen rows. Check the formatting of each column (precision, empty fields, channel and
   frequency, odd SSIDs), and that the row count matches `analyze`. A capture is only useful once
   exported, so a defect here reaches WiGLE and WDGWars.
 - **Uploads.** The survey lists the `upload` rows per site, WDGWars and WiGLE. When a site's

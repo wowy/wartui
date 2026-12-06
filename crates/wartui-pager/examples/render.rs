@@ -97,10 +97,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm_page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
-            ("WDGWars  1,234 rows  56 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&last)), Tone::Hint),
-            ("WiGLE  1,234 rows  48 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wigle, None), Tone::Hint),
+            ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
+            ("WiGLE  812,345 sightings  412,345 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wigle, None, 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };
@@ -123,9 +123,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Exported",
         PageStage::Ended,
         &[
-            ("1,234 rows written", Tone::Ok),
+            ("812,345 sightings  81,234 deduped", Tone::Ok),
             ("12 rows left out: no position", Tone::Warning),
-            ("/root/loot/wartui/wartui-2026-12-05-14-30-07.wigle.csv", Tone::Text),
+            ("/root/loot/wartui/wartui-2026-12-05-14-30-07-1.csv.gz", Tone::Text),
+            ("/root/loot/wartui/wartui-2026-12-05-14-30-07-2.csv.gz", Tone::Text),
         ],
     );
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
@@ -159,6 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),
         ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
+        ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
         ("summary", summary, None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         ("captures", UiState::at(Screen::Captures { list: capture_rows(20), cursor: 2 }), None),

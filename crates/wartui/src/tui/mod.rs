@@ -35,6 +35,7 @@ use ratatui::widgets::Block;
 use ratatui::{DefaultTerminal, Frame};
 use tokio::sync::watch;
 use wartui_app::session::Controls;
+use wartui_app::upload::CANCEL_WAIT;
 use wartui_app::view::View;
 use wartui_core::engine::Snapshot;
 
@@ -142,6 +143,13 @@ async fn view(
             () = terminate.recv() => break Ok(()),
         }
     };
+    // Every way out lets a prepare delete what it built (`upload`'s `//!`).
+    if let Some(canceled) = ui.cancel_upload_prepare() {
+        let current = snapshot.borrow().clone();
+        let _ = terminal.draw(|frame| draw(frame, &current, &mut ui));
+        // On the blocking pool, so the wait holds no worker.
+        let _ = tokio::task::spawn_blocking(move || canceled.wait(CANCEL_WAIT)).await;
+    }
     running.store(false, Ordering::Relaxed);
     outcome
 }

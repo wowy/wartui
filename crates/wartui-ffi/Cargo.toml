@@ -34,6 +34,8 @@ wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]
+# Reads an export back.
+flate2 = "1.1.10"
 tempfile = "3.27.0"
 # The crate's own tests drive `WireSim`, so `cargo test --workspace` builds them with it.
 wartui-ffi = { path = ".", features = ["testing"] }

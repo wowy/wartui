@@ -6,8 +6,10 @@ use std::path::Path;
 
 use chrono::DateTime;
 use wartui_app::export::NodeNames;
-use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed};
-use wartui_app::upload::{Missing, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal};
+use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
+use wartui_app::upload::{
+    Missing, Outcome, PartOutcome, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal,
+};
 use wartui_core::store::{StoreError, UploadSite, open_readonly};
 
 use crate::export::details;
@@ -61,8 +63,9 @@ pub(crate) fn names(db: &Path, outcomes: &[(UploadSite, Prepare)]) -> NodeNames 
     }
 }
 
-/// What the operator is asked to send: the row count, the summary's details, the CSV's size, its
-/// compressed size and the upload this one follows on from, a line each.
+/// What the operator is asked to send: the sightings and the rows they fold into, the summary's
+/// details, the CSV's size, its compressed size and the upload this one follows on from, a line
+/// each.
 pub(crate) fn describe(prepared: &Prepared, names: &NodeNames) -> String {
     let mut text = rows_line(prepared);
     text.push_str(&details(prepared.summary(), names));
@@ -77,8 +80,77 @@ pub(crate) fn brief(prepared: &Prepared) -> String {
     text
 }
 
+/// `812,345 sightings, 81,234 rows (deduped)`, and `, in 3 uploads` when it is split, so the
+/// fold's gain shows.
 fn rows_line(prepared: &Prepared) -> String {
-    format!("{} rows to upload\n", thousands(prepared.summary().rows))
+    let summary = prepared.summary();
+    let mut line = format!(
+        "{} sightings, {} rows (deduped)",
+        thousands(summary.sightings()),
+        thousands(summary.rows)
+    );
+    let parts = prepared.parts().len();
+    if parts > 1 {
+        line.push_str(&format!(", in {parts} uploads"));
+    }
+    line.push('\n');
+    line
+}
+
+/// How many of a split upload's parts went: `2 of 3 uploads sent`.
+pub(crate) fn sent_text(outcome: &Outcome) -> String {
+    format!("{} of {} uploads sent", outcome.sent(), outcome.parts)
+}
+
+/// How part `n` of a split upload's `of` to `site` ended, on one line that names its job or
+/// transaction: `WDGWars upload 2 of 3: job 42 done: imported 1,200, captured 17`.
+pub(crate) fn part_text(
+    site: UploadSite,
+    n: usize,
+    of: usize,
+    part: &PartOutcome,
+    db: &Path,
+) -> String {
+    let head = format!("{} upload {n} of {of}", site.label());
+    match part {
+        PartOutcome::SendFailed(error) => {
+            format!("{head} failed: {}", send_error_text(site, error, db))
+        }
+        PartOutcome::Wigle { queued, unrecorded } => {
+            let mut line = format!("{head}: queued as transaction {}", queued.trans_id);
+            if let Some(warning) = &queued.warning {
+                line.push_str(&format!("; WiGLE warns: {warning}"));
+            }
+            if let Some(error) = unrecorded {
+                line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
+            }
+            line
+        }
+        PartOutcome::Wdgwars { job, url, waited, unrecorded } => {
+            let mut line = match waited {
+                Waited::Done(counts) if counts.is_empty() => {
+                    format!("{head}: job {job} done; WDGWars sent no counts")
+                }
+                Waited::Done(counts) => {
+                    let counts: Vec<String> = counts
+                        .iter()
+                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
+                        .collect();
+                    format!("{head}: job {job} done: {}", counts.join(", "))
+                }
+                Waited::Unfollowed(reason) => format!(
+                    "{head}: job {job} queued; check {url} for the result. wartui stopped \
+                     following it: {}",
+                    unfollowed_text(reason)
+                ),
+                Waited::Failed(message) => format!("{head}: job {job} could not import: {message}"),
+            };
+            if let Some(error) = unrecorded {
+                line.push_str(&format!("; {}", end_unrecorded_text(*job, error)));
+            }
+            line
+        }
+    }
 }
 
 fn sizes(prepared: &Prepared) -> String {
@@ -133,16 +205,13 @@ pub(crate) fn refusal_text(refusal: &Refusal, db: &Path, config: Option<&Path>) 
         Refusal::Unopened(error) => format!("opening {db}: {error}"),
         Refusal::Unread(error) => format!("reading {db}: {error}"),
         Refusal::Export(error) => error.to_string(),
-        Refusal::Compress(error) => format!("compressing the upload: {error}"),
+        Refusal::Write(error) => format!("writing the upload's file: {error}"),
+        Refusal::Canceled => "the upload was canceled".to_owned(),
     }
 }
 
 /// Why `site` alone cannot be sent to. `config` is where the settings live.
-pub(crate) fn site_refusal_text(
-    site: UploadSite,
-    refusal: &SiteRefusal,
-    config: Option<&Path>,
-) -> String {
+pub(crate) fn site_refusal_text(refusal: &SiteRefusal, config: Option<&Path>) -> String {
     let file = config_file(config);
     match refusal {
         SiteRefusal::Missing(Missing::WdgwarsKey) => format!(
@@ -163,18 +232,6 @@ pub(crate) fn site_refusal_text(
                  modal (`c`) or set `{key}` under `[api-keys]` in {file}"
             )
         }
-        SiteRefusal::TooLarge { bytes, limit } => match site {
-            UploadSite::Wdgwars => format!(
-                "the upload's CSV is {} before compression, over WDGWars' limit of {}",
-                size(*bytes),
-                size(*limit)
-            ),
-            UploadSite::Wigle => format!(
-                "the upload is {} compressed, over WiGLE's limit of {} (180 MiB)",
-                size(*bytes),
-                size(*limit)
-            ),
-        },
     }
 }
 
@@ -307,25 +364,33 @@ pub(crate) fn outcome(counts: &[Count]) -> String {
 mod tests {
     use std::path::Path;
 
-    use wartui_app::upload::testing::{EPOCH_MS, prepared};
-    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed};
-    use wartui_app::upload::{Missing, Refusal, SendError, SiteError, SiteRefusal, wdgwars, wigle};
-    use wartui_core::export::ExportSummary;
+    use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
+    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
+    use wartui_app::upload::{
+        Missing, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal, wigle,
+    };
+    use wartui_core::export::{ExportSummary, KindStats};
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
     use super::{
-        brief, describe, end_unrecorded_text, import_failed_text, outcome, queued_unrecorded_text,
-        refusal_text, send_error_text, site_error_text, site_refusal_text, size, unfollowed_text,
+        brief, describe, end_unrecorded_text, import_failed_text, outcome, part_text,
+        queued_unrecorded_text, refusal_text, send_error_text, sent_text, site_error_text,
+        site_refusal_text, size, unfollowed_text,
     };
     use wartui_app::export::NodeNames;
 
     const W: UploadSite = UploadSite::Wdgwars;
     const G: UploadSite = UploadSite::Wigle;
 
+    /// Five sightings folded into two rows.
+    fn two_rows() -> ExportSummary {
+        let wifi = KindStats { networks: 2, sightings: 5, rows: 2 };
+        ExportSummary { rows: 2, wifi, ..Default::default() }
+    }
+
     /// A prepared upload to `site` of two rows, following on from `previous`.
     fn ready(site: UploadSite, previous: Option<UploadRecord>) -> wartui_app::upload::Prepared {
-        let summary = ExportSummary { rows: 2, ..Default::default() };
-        prepared(site, vec![0; 412_345], 3_343_178, summary, previous)
+        prepared(site, vec![part(3_343_178, 412_345, two_rows())], previous)
     }
 
     fn bus_names() -> NodeNames {
@@ -350,8 +415,89 @@ mod tests {
             UploadRecord { job: "20261122-00017".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 };
         assert_eq!(
             brief(&ready(G, Some(previous))),
-            "2 rows to upload\n  csv        3.3 MB\n  compressed 413 KB\n  previously \
-             transaction 20261122-00017, 2026-05-01 13:34 UTC; sending what came after\n"
+            "5 sightings, 2 rows (deduped)\n  csv        3.3 MB\n  compressed 413 KB\n  \
+             previously transaction 20261122-00017, 2026-05-01 13:34 UTC; sending what came after\n"
+        );
+    }
+
+    #[test]
+    fn upload_brief_counts_uploads_when_split() {
+        let parts = vec![part(19_000_000, 2_000_000, two_rows()), part(1_000, 500, two_rows())];
+        let text = brief(&prepared(W, parts, None));
+        assert!(text.starts_with("10 sightings, 4 rows (deduped), in 2 uploads\n"), "{text}");
+        assert!(text.contains("  csv        19.0 MB\n"), "{text}");
+    }
+
+    /// WDGWars' part that ended as `waited`, as job `job`.
+    fn job(job: u64, waited: Waited) -> PartOutcome {
+        let url = format!("http://127.0.0.1:9/api/v2/upload-job/{job}");
+        PartOutcome::Wdgwars { job, url, waited, unrecorded: None }
+    }
+
+    /// WiGLE's part that WiGLE queued as `trans_id`.
+    fn transaction(trans_id: &str) -> PartOutcome {
+        let queued = wigle::Queued { trans_id: trans_id.to_owned(), warning: None };
+        PartOutcome::Wigle { queued, unrecorded: None }
+    }
+
+    #[test]
+    fn upload_sent_text_counts_parts_when_split() {
+        let done = job(41, Waited::Done(Vec::new()));
+        let failed = PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge));
+        let outcome = Outcome { parts: 3, attempted: vec![done, failed] };
+        assert_eq!(sent_text(&outcome), "1 of 3 uploads sent");
+    }
+
+    #[test]
+    fn upload_part_text_names_each_part_job_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let imported = Count { name: "imported".to_owned(), value: CountValue::Number(1200) };
+        let captured = Count { name: "captured".to_owned(), value: CountValue::Number(17) };
+        let attempted = [
+            job(41, Waited::Done(vec![imported, captured])),
+            PartOutcome::Wdgwars {
+                job: 42,
+                url: String::new(),
+                waited: Waited::Done(Vec::new()),
+                unrecorded: Some(StoreError::NotACapture),
+            },
+            job(43, Waited::Failed("bad rows".to_owned())),
+        ];
+        let lines: Vec<String> =
+            (1..).zip(&attempted).map(|(n, part)| part_text(W, n, 4, part, db)).collect();
+        assert_eq!(lines[0], "WDGWars upload 1 of 4: job 41 done: imported 1,200, captured 17");
+        assert!(
+            lines[1].starts_with(
+                "WDGWars upload 2 of 4: job 42 done; WDGWars sent no counts; recording how job 42 \
+                 ended: "
+            ),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(lines[2], "WDGWars upload 3 of 4: job 43 could not import: bad rows");
+    }
+
+    #[test]
+    fn upload_part_text_names_each_part_transaction_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let attempted = [
+            transaction("20261122-00017"),
+            transaction("20261122-00018"),
+            PartOutcome::SendFailed(SendError::Unrecorded {
+                job: "20261122-00019".to_owned(),
+                error: StoreError::NotACapture,
+            }),
+        ];
+        let lines: Vec<String> =
+            (1..).zip(&attempted).map(|(n, part)| part_text(G, n, 3, part, db)).collect();
+        assert_eq!(lines[0], "WiGLE upload 1 of 3: queued as transaction 20261122-00017");
+        assert_eq!(lines[1], "WiGLE upload 2 of 3: queued as transaction 20261122-00018");
+        assert!(
+            lines[2].starts_with(
+                "WiGLE upload 3 of 3 failed: recording transaction 20261122-00019 in /tmp/a.db: "
+            ),
+            "{}",
+            lines[2]
         );
     }
 
@@ -397,17 +543,23 @@ mod tests {
         let text = refusal_text(&Refusal::Unread(StoreError::NotACapture), db, None);
         assert!(text.starts_with("reading /tmp/a.db: this file is not"), "{text}");
         let io = std::io::Error::other("disk full");
-        let text = refusal_text(&Refusal::Compress(io), db, None);
-        assert_eq!(text, "compressing the upload: disk full");
+        let text = refusal_text(&Refusal::Write(io), db, None);
+        assert_eq!(text, "writing the upload's file: disk full");
         let export = wartui_core::export::ExportError::Io(std::io::Error::other("disk full"));
         let text = refusal_text(&Refusal::Export(export), db, None);
         assert_eq!(text, "could not write the export: disk full");
     }
 
     #[test]
+    fn upload_refusal_text_says_canceled_when_prepare_was_canceled() {
+        let text = refusal_text(&Refusal::Canceled, Path::new("/tmp/a.db"), None);
+        assert_eq!(text, "the upload was canceled");
+    }
+
+    #[test]
     fn upload_site_refusal_text_names_missing_credentials_when_site_has_none() {
         let file = Some(Path::new("/etc/wartui.toml"));
-        let text = |missing| site_refusal_text(W, &SiteRefusal::Missing(missing), file);
+        let text = |missing| site_refusal_text(&SiteRefusal::Missing(missing), file);
         assert_eq!(
             text(Missing::WdgwarsKey),
             "no WDGWars API key; paste one in the settings modal (`c`) or set `wdgwars` under \
@@ -427,20 +579,6 @@ mod tests {
             text(Missing::WigleName),
             "WiGLE needs both an API name and an API token; paste the name in the settings \
              modal (`c`) or set `wigle-name` under `[api-keys]` in /etc/wartui.toml"
-        );
-    }
-
-    #[test]
-    fn upload_site_refusal_text_names_limit_when_upload_too_large() {
-        let over = SiteRefusal::TooLarge { bytes: wdgwars::MAX_CSV + 1, limit: wdgwars::MAX_CSV };
-        assert_eq!(
-            site_refusal_text(W, &over, None),
-            "the upload's CSV is 40.0 MB before compression, over WDGWars' limit of 40.0 MB"
-        );
-        let over = SiteRefusal::TooLarge { bytes: wigle::MAX_FILE + 1, limit: wigle::MAX_FILE };
-        assert_eq!(
-            site_refusal_text(G, &over, None),
-            "the upload is 188.7 MB compressed, over WiGLE's limit of 188.7 MB (180 MiB)"
         );
     }
 

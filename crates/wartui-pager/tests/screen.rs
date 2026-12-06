@@ -77,7 +77,7 @@ const STAGES: [PageStage; 4] =
     [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
 
 /// Every screen `view` can put up: Home, Connecting, Refused, the fleet, each node, its confirm,
-/// the menu, GPS, settings, faults, the stop confirm, Stopping and Summary.
+/// the menu, GPS, settings, faults, the stop confirm, Stopping, Stopping the upload and Summary.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: 1 },
@@ -98,6 +98,7 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
         Screen::Stopping,
+        Screen::StoppingUpload,
         Screen::Summary(long_summary()),
         Screen::Captures { list: Vec::new(), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: 0 },
@@ -657,6 +658,13 @@ fn screen_says_capture_is_stopping_when_stopping_is_up() {
 }
 
 #[test]
+fn screen_says_upload_is_stopping_when_stopping_upload_is_up() {
+    let ui = UiState::at(Screen::StoppingUpload);
+    let frame = screen::draw(&ui, None, &fonts());
+    assert_eq!(texts(&frame), [words::STOPPING_UPLOAD]);
+}
+
+#[test]
 fn screen_says_capture_is_starting_when_no_view_yet() {
     let ui = UiState::at(Screen::Fleet { selected: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
@@ -742,7 +750,7 @@ fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
         (PageStage::Confirm, "A upload  B cancel"),
-        (PageStage::Sending, "B back, the upload carries on"),
+        (PageStage::Sending, "B back, stop after this capture"),
         (PageStage::Ended, "A or B back"),
     ] {
         let frame = upload_page(stage);
@@ -791,12 +799,12 @@ fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
 fn screen_shows_export_result_when_exported_is_up() {
     let page = Page {
         title: "Exported".to_owned(),
-        lines: vec![("12 rows written".to_owned(), Tone::Ok)],
+        lines: vec![("40 sightings  12 deduped".to_owned(), Tone::Ok)],
         stage: PageStage::Ended,
     };
     let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    assert!(shown.contains("Exported") && shown.contains("12 rows written"), "{shown}");
+    assert!(shown.contains("Exported") && shown.contains("40 sightings  12 deduped"), "{shown}");
 }
 
 #[test]
@@ -822,8 +830,8 @@ fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
     let page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
-            ("WDGWars  12 rows  1 kB".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&record)), Tone::Hint),
+            ("WDGWars  40 sightings  12 deduped".to_owned(), Tone::Text),
+            (words::previous(UploadSite::Wdgwars, Some(&record), 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };

@@ -116,7 +116,7 @@ be omitted.
 
 ```sh
 wartui run      # captures to wartui-2026-10-01-21-30-15.db
-wartui export   # writes wartui-2026-10-01-21-30-15.csv beside it
+wartui export   # writes wartui-2026-10-01-21-30-15.csv.gz beside it
 wartui upload   # sends it to WDGWars and WiGLE, after confirming
 ```
 

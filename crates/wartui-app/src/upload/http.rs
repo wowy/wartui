@@ -1,9 +1,11 @@
 //! What both sites' clients share: the agent, the reading of an answer, and [`SiteError`], what a
 //! site's API did other than what was asked.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
+use ureq::unversioned::multipart::Part;
 
 /// How long to wait for a response's headers, and then for its body.
 const RECV_TIMEOUT: Duration = Duration::from_secs(60);
@@ -12,7 +14,14 @@ const RECV_TIMEOUT: Duration = Duration::from_secs(60);
 const QUOTE_CHARS: usize = 200;
 
 /// The MIME type of the file an upload carries.
-pub(super) const GZIP: &str = "application/gzip";
+const GZIP: &str = "application/gzip";
+
+/// The file at `path` as an upload's part, sent as `filename`. Its length is read from the file,
+/// so the request carries it and the body streams from disk.
+pub(super) fn file_part<'a>(path: &Path, filename: &str) -> std::io::Result<Part<'a>> {
+    let part = Part::file(path)?.file_name(filename);
+    Ok(part.mime_str(GZIP).expect("a valid MIME type"))
+}
 
 /// What a site's API did other than queue the upload or answer the poll. Site-neutral: the front
 /// end knows which site it asked.

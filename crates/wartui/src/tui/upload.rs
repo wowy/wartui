@@ -4,10 +4,11 @@
 //! sends what the command would, to every site with credentials, and records it the same way.
 //!
 //! Each step runs on its own thread, so the view keeps drawing. One thread prepares every site,
-//! since building a body takes seconds on a long capture. After `y`, each site sends on a
-//! thread of its own, because sending takes as long as the uplink and the two end separately.
-//! The threads report over a channel the view drains before each frame, so a report shows
-//! within a quarter of a second, and each site keeps a footer line of its own.
+//! since building a body takes seconds on a long capture, each site's in a directory of its own in
+//! the system's temp directory. After `y`, each site sends on a thread of its own, because sending
+//! takes as long as the uplink and the two end separately. A split upload's parts go in turn on
+//! that thread. The threads report over a channel the view drains before each frame, so a report
+//! shows within a quarter of a second, and each site keeps a footer line of its own.
 //!
 //! One confirm covers every site. With one site involved it is that site's full summary; with
 //! two, each gets a compact section, because two full summaries do not fit a short terminal.
@@ -19,11 +20,21 @@
 //! works without a restart. Nothing is sent until the operator presses `y` on what will go: the
 //! keypress is where each site's [`Consent`] is made.
 //!
-//! Quitting needs no handling. A send still in flight is abandoned with nothing queued at
-//! the site, and an upload the site queued is already recorded in the capture.
+//! Quitting during a prepare cancels it ([`Options::cancel`]) and waits up to
+//! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. Ctrl-c and a
+//! stop signal quit the same way: a desktop gives a stop signal longer than that. A send is not
+//! interrupted: one still in flight is abandoned with nothing queued at the site, and an upload
+//! the site queued is already recorded in the capture. Quitting mid-send leaves that upload's
+//! directory in the temp directory, in view for the operator to remove.
+//!
+//! A split upload's footer line says how it ended at the first part that calls for a retry, else
+//! at the last, then how many parts went and every job or transaction, so none is lost.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -33,8 +44,8 @@ use wartui_app::export::NodeNames;
 use wartui_app::settings::Settings;
 use wartui_app::upload::wdgwars::{Count, Waited};
 use wartui_app::upload::{
-    Consent, Endpoints, Options, Outcome, Prepare, Progress, Refusal, involved, prepare, upload,
-    wigle,
+    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, Refusal, SendError,
+    involved, prepare, upload, wigle,
 };
 use wartui_core::store::UploadSite;
 
@@ -42,16 +53,18 @@ use super::centered_rect;
 use crate::config;
 use crate::upload::text::{
     Site, brief, count_value, describe, end_unrecorded_text, names, queued_unrecorded_text,
-    refusal_text, send_error_text, site_error_text, site_refusal_text, size, state_name,
+    refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
     unfollowed_text,
 };
 
-/// Where `u` uploads to: this run's capture, and the sites.
+/// Where `u` uploads to: this run's capture, the sites, and where its parts are built.
 #[derive(Debug, Clone)]
 pub struct UploadTarget {
     pub db: PathBuf,
     /// [`Endpoints::live`], or local servers under test.
     pub endpoints: Endpoints,
+    /// The system's temp directory, or the test's own.
+    pub parts_dir: PathBuf,
 }
 
 impl Default for UploadTarget {
@@ -60,6 +73,7 @@ impl Default for UploadTarget {
         Self {
             db: PathBuf::new(),
             endpoints: Endpoints { wdgwars: String::new(), wigle: String::new() },
+            parts_dir: std::env::temp_dir(),
         }
     }
 }
@@ -92,12 +106,10 @@ struct Found {
 enum Stage {
     #[default]
     Idle,
-    Preparing(Receiver<Found>),
+    /// The prepare thread's report, and its cancel flag, which is its [`Options::cancel`].
+    Preparing(Receiver<Found>, Arc<AtomicBool>),
     /// Every site involved, at least one of them ready.
-    Confirming {
-        outcomes: Vec<(UploadSite, Prepare)>,
-        names: NodeNames,
-    },
+    Confirming { outcomes: Vec<(UploadSite, Prepare)>, names: NodeNames },
     /// Each line a site's thread sends replaces that site's line. The stage ends when every
     /// thread has hung up.
     Sending(Receiver<(UploadSite, String)>),
@@ -108,7 +120,7 @@ impl std::fmt::Debug for Upload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let stage = match self.stage {
             Stage::Idle => "idle",
-            Stage::Preparing(_) => "preparing",
+            Stage::Preparing(..) => "preparing",
             Stage::Confirming { .. } => "confirming",
             Stage::Sending(_) => "sending",
         };
@@ -143,9 +155,11 @@ impl Upload {
         // Only named in a refusal, so the place serves as the path.
         let config = settings.place().map(PathBuf::from);
         let db = target.db.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
         let options = Options {
             excluded_ssids: config::excluded_ssid_bytes(excluded).collect(),
-            ..Options::new(env!("CARGO_PKG_VERSION"))
+            cancel: Some(Arc::clone(&cancel)),
+            ..Options::new(env!("CARGO_PKG_VERSION"), target.parts_dir.clone())
         };
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -156,7 +170,7 @@ impl Upload {
             };
             let _ = tx.send(Found { outcomes, names, db, config });
         });
-        self.stage = Stage::Preparing(rx);
+        self.stage = Stage::Preparing(rx, cancel);
         self.general = Some("upload: preparing…".to_owned());
         None
     }
@@ -164,7 +178,7 @@ impl Upload {
     /// Take what the threads have reported. Returns the notice to show, if any.
     pub(super) fn poll(&mut self) -> Option<String> {
         match &self.stage {
-            Stage::Preparing(rx) => match rx.try_recv() {
+            Stage::Preparing(rx, _) => match rx.try_recv() {
                 Ok(found) => self.prepared(found),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
@@ -212,7 +226,7 @@ impl Upload {
         };
         for (site, outcome) in &outcomes {
             if let Prepare::Refused(refusal) = outcome {
-                let why = site_refusal_text(*site, refusal, config);
+                let why = site_refusal_text(refusal, config);
                 *self.line_mut(*site) = Some(format!("upload: {} failed: {why}", site.label()));
             }
         }
@@ -221,6 +235,17 @@ impl Upload {
             return None;
         }
         nothing_to_send(&outcomes)
+    }
+
+    /// Quitting: cancel the prepare under way, if any, and say so in the footer. Returns its
+    /// thread's report to wait for.
+    pub(super) fn cancel_prepare(&mut self) -> Option<CanceledPrepare> {
+        let Stage::Preparing(found, cancel) = std::mem::take(&mut self.stage) else {
+            return None;
+        };
+        cancel.store(true, Ordering::Relaxed);
+        self.general = Some("upload: stopping…".to_owned());
+        Some(CanceledPrepare(found))
     }
 
     /// The footer line of `site`.
@@ -262,8 +287,8 @@ impl Upload {
                     let _ = tx.send((site, line));
                 };
                 let outcome =
-                    upload(&prepared, consent, &target.db, &target.endpoints, |progress| {
-                        say(progress_line(&progress));
+                    upload(prepared, consent, &target.db, &target.endpoints, |progress| {
+                        say(progress_line(site, &progress));
                     });
                 say(outcome_line(site, &outcome, &target.db));
             });
@@ -315,6 +340,18 @@ impl Upload {
     }
 }
 
+/// A canceled prepare's thread, still deleting what it built.
+pub(super) struct CanceledPrepare(Receiver<Found>);
+
+impl CanceledPrepare {
+    /// Wait up to `within` for the thread's report, and drop it, its files with it. Returns
+    /// whether it came: false when the wait ran out.
+    pub(super) fn wait(self, within: Duration) -> bool {
+        // A thread that hung up without a report panicked, and its files dropped as it unwound.
+        !matches!(self.0.recv_timeout(within), Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+    }
+}
+
 /// `site`'s section of the two-site confirm: its label, then its compact summary or why it has
 /// nothing to send.
 fn section(lines: &mut Vec<String>, site: UploadSite, outcome: &Prepare) {
@@ -355,9 +392,16 @@ fn nothing_to_send(outcomes: &[(UploadSite, Prepare)]) -> Option<String> {
     }
 }
 
-/// A WDGWars job's footer line while it is followed.
-fn progress_line(progress: &Progress) -> String {
+/// `site`'s footer line while its upload goes: the part being sent, then a WDGWars job while it
+/// is followed.
+fn progress_line(site: UploadSite, progress: &Progress) -> String {
     match progress {
+        Progress::Part { n, of, bytes } if *of > 1 => {
+            format!("upload: {} {n}/{of} sending {}", site.label(), size(*bytes))
+        }
+        Progress::Part { bytes, .. } => {
+            format!("upload: {} sending {}", site.label(), size(*bytes))
+        }
         Progress::Queued { job } => format!("upload: WDGWars job {job} queued"),
         Progress::State { job, state } => {
             format!("upload: WDGWars job {job} {}", state_name(*state))
@@ -369,20 +413,50 @@ fn progress_line(progress: &Progress) -> String {
     }
 }
 
-/// `site`'s footer line once its upload of `db` has ended.
+/// `site`'s footer line once its upload of `db` has ended. A split upload's says how its first part
+/// to call for a retry ended, else its last, then how many parts went and every job or
+/// transaction: `; 2 of 3 uploads sent; jobs 41, 42`.
 fn outcome_line(site: UploadSite, outcome: &Outcome, db: &Path) -> String {
+    let attempted = &outcome.attempted;
+    let Some(telling) = attempted.iter().find(|part| part.failed()).or(attempted.last()) else {
+        return format!("upload: {} sent nothing", site.label());
+    };
+    let mut line = part_line(site, telling, db);
+    if outcome.parts > 1 {
+        line.push_str(&format!("; {}", sent_text(outcome)));
+        let ids: Vec<String> = attempted.iter().filter_map(queued_as).collect();
+        let plural = if ids.len() > 1 { "s" } else { "" };
+        if !ids.is_empty() {
+            line.push_str(&format!("; {}{plural} {}", site.job(), ids.join(", ")));
+        }
+    }
+    line
+}
+
+/// The job or transaction a site queued a part as, recorded or not.
+fn queued_as(part: &PartOutcome) -> Option<String> {
+    match part {
+        PartOutcome::SendFailed(SendError::Unrecorded { job, .. }) => Some(job.clone()),
+        PartOutcome::SendFailed(_) => None,
+        PartOutcome::Wigle { queued, .. } => Some(queued.trans_id.clone()),
+        PartOutcome::Wdgwars { job, .. } => Some(job.to_string()),
+    }
+}
+
+/// How one part sent to `site` ended, as [`outcome_line`] says it.
+fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
     match outcome {
-        Outcome::SendFailed(error) => {
+        PartOutcome::SendFailed(error) => {
             format!("upload: {} failed: {}", site.label(), send_error_text(site, error, db))
         }
-        Outcome::Wigle { queued, unrecorded } => {
+        PartOutcome::Wigle { queued, unrecorded } => {
             let mut line = queued_line(queued);
             if let Some(error) = unrecorded {
                 line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
             }
             line
         }
-        Outcome::Wdgwars { job, waited, unrecorded, .. } => {
+        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
             let mut line = match waited {
                 Waited::Done(counts) => done_line(*job, counts),
                 Waited::Unfollowed(reason) => format!(
@@ -444,6 +518,8 @@ mod tests {
     use wartui_bridge::remember::BridgeMemory;
     use wartui_core::engine::Snapshot;
 
+    use wartui_app::upload::CANCEL_WAIT;
+
     use super::*;
     use crate::config;
     use crate::tui::draw;
@@ -457,7 +533,9 @@ mod tests {
     fn view(db: PathBuf, saved: config::Config, wdgwars_base: &str, wigle_base: &str) -> Ui {
         let endpoints =
             Endpoints { wdgwars: wdgwars_base.to_owned(), wigle: wigle_base.to_owned() };
-        let upload = UploadTarget { db, endpoints };
+        // Beside the capture, so tests running at once build apart.
+        let parts_dir = db.parent().expect("a capture in a directory").to_owned();
+        let upload = UploadTarget { db, endpoints, parts_dir };
         idle_with(Settings::new(None, saved, BridgeMemory::default())).uploading_to(upload)
     }
 
@@ -523,6 +601,25 @@ mod tests {
     }
 
     #[test]
+    fn upload_cancel_prepare_waits_until_its_files_are_gone_when_quitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = busy();
+        let mut ui = view(two_rows(&dir), both(true), NOWHERE, NOWHERE);
+        press_u(&mut ui, &snapshot);
+        let canceled = ui.upload_mut().cancel_prepare().expect("a prepare under way");
+        assert!(has_line(&ui, "upload: stopping…"), "{:?}", ui.upload());
+        // Canceled mid-build or finished first, the report deletes what it holds as it drops.
+        assert!(canceled.wait(CANCEL_WAIT));
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".upload"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(ui.upload_mut().cancel_prepare().is_none());
+    }
+
+    #[test]
     fn upload_key_shows_notice_when_no_credentials() {
         let snapshot = busy();
         let mut ui = idle();
@@ -545,7 +642,7 @@ mod tests {
 
         let rendered = rendered(&mut ui, &snapshot, 120, 40);
         assert!(rendered.contains("┌ upload to WDGWars ─"), "{rendered}");
-        assert!(rendered.contains("2 rows to upload"), "{rendered}");
+        assert!(rendered.contains("2 sightings, 2 rows (deduped)"), "{rendered}");
         assert!(rendered.contains("csv        "), "{rendered}");
         assert!(rendered.contains("compressed"), "{rendered}");
         assert!(rendered.contains("y upload · any other key cancels"), "{rendered}");
@@ -562,8 +659,8 @@ mod tests {
 
         let rendered = rendered(&mut ui, &snapshot, 120, 40);
         assert!(rendered.contains("┌ upload ─"), "{rendered}");
-        assert!(rendered.contains("WDGWars  2 rows to upload"), "{rendered}");
-        assert!(rendered.contains("WiGLE    2 rows to upload"), "{rendered}");
+        assert!(rendered.contains("WDGWars  2 sightings, 2 rows (deduped)"), "{rendered}");
+        assert!(rendered.contains("WiGLE    2 sightings, 2 rows (deduped)"), "{rendered}");
         assert!(rendered.contains("y upload both · any other key cancels"), "{rendered}");
         // The compact sections leave out the summary's details.
         assert!(!rendered.contains("positions"), "{rendered}");
@@ -752,6 +849,70 @@ mod tests {
             ["upload: WDGWars failed: WDGWars rejected the API key: bad key"]
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn upload_footer_names_every_job_when_split() {
+        let db = Path::new("/tmp/a.db");
+        let done = |job: u64, counts: Vec<Count>| PartOutcome::Wdgwars {
+            job,
+            url: String::new(),
+            waited: Waited::Done(counts),
+            unrecorded: None,
+        };
+        let imported = || Count {
+            name: "imported".to_owned(),
+            value: wartui_app::upload::wdgwars::CountValue::Number(2),
+        };
+        let every = Outcome {
+            parts: 3,
+            attempted: vec![
+                done(41, vec![imported()]),
+                done(42, vec![]),
+                done(43, vec![imported()]),
+            ],
+        };
+        assert_eq!(
+            outcome_line(UploadSite::Wdgwars, &every, db),
+            "upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43"
+        );
+        // The first part to call for a retry tells how it ended, though later parts went.
+        let unrecorded = PartOutcome::Wdgwars {
+            job: 41,
+            url: String::new(),
+            waited: Waited::Done(Vec::new()),
+            unrecorded: Some(wartui_core::store::StoreError::NotACapture),
+        };
+        let earlier =
+            Outcome { parts: 3, attempted: vec![unrecorded, done(42, vec![]), done(43, vec![])] };
+        let line = outcome_line(UploadSite::Wdgwars, &earlier, db);
+        assert!(
+            line.starts_with(
+                "upload: WDGWars job 41 done; WDGWars sent no counts; recording how job 41 ended: "
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with("; 3 of 3 uploads sent; jobs 41, 42, 43"), "{line}");
+    }
+
+    #[test]
+    fn upload_footer_names_every_transaction_when_split_fails_part_way() {
+        let db = Path::new("/tmp/a.db");
+        let queued = |trans_id: &str| PartOutcome::Wigle {
+            queued: wigle::Queued { trans_id: trans_id.to_owned(), warning: None },
+            unrecorded: None,
+        };
+        let failed =
+            PartOutcome::SendFailed(SendError::Site(wartui_app::upload::SiteError::TooLarge));
+        let outcome = Outcome {
+            parts: 4,
+            attempted: vec![queued("20261122-00017"), queued("20261122-00018"), failed],
+        };
+        assert_eq!(
+            outcome_line(UploadSite::Wigle, &outcome, db),
+            "upload: WiGLE failed: WiGLE refused the upload as too large; 2 of 4 uploads sent; \
+             transactions 20261122-00017, 20261122-00018"
+        );
     }
 
     #[test]

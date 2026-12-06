@@ -1,26 +1,48 @@
-//! A capture written out as a WiGLE CSV, and what a report calls its nodes.
+//! A capture written out as gzipped WiGLE CSV files, and what a report calls its nodes.
 //!
 //! **The capture is opened read-only**, so an export runs against a finished capture or one still
 //! being written.
 //!
+//! **An export is the files a site takes by hand.** It is built by [`build_parts`], as an upload's
+//! bodies are: gzip, and split past [`PART_CSV`] of CSV at sighting ids, so every file fits both
+//! WDGWars' and WiGLE's limits and part `n` holds what a separate export of its id range would.
+//!
+//! **Names follow [`out_paths`].** `.gz` is added to a name that lacks it, and a split puts `-{n}`
+//! before `.csv.gz`, else before `.gz`: `tonight.csv` is written as `tonight.csv.gz`, or as
+//! `tonight-1.csv.gz`, `tonight-2.csv.gz`.
+//!
+//! **Every file is published, or none.** Each part is built beside the file it becomes, as
+//! `{file}.{pid}-{n}.part`, where `n` counts the process's exports, so no two exports, in one
+//! process or two, share a name. The attempt being written is the single file's
+//! `{file}.{pid}-{n}.build.part`. Only once every part is built does any take its name, a link or a
+//! rename within one directory. A failure removes every name this export already gave, and the
+//! parts are removed when they drop, so neither a failure nor a refusal leaves a partial export. A
+//! killed export leaves only its `.part` files, in view for the operator to see and remove; no
+//! list or export reads them.
+//!
 //! **A name the front end chose is never written over** ([`OutName::Chosen`]): the operator did not
-//! pick it, and the file it would replace may be the one already uploaded. A file there is refused
-//! before the capture is read, so a long drive is not exported for nothing. The CSV is written to a
-//! part file beside it, `{name}.{pid}-{n}.part`, and only a finished export takes the name, so
-//! neither a failure nor a process killed part way through leaves a partial CSV that refuses the
-//! retry. The part file sits in the same directory, so taking the name is a link or a rename within
-//! one filesystem. It carries the process id and a count of the process's exports, so no two
-//! exports of one capture share it, in one process or two. A killed export leaves only its part
-//! file, in view for the operator to see and remove; no list or export reads it. A name the
-//! operator gave ([`OutName::Named`]) is written in place and replaced, and a partial file is left
-//! there for them to look at.
+//! pick it, and the file it would replace may be the one already uploaded. A file at the single
+//! name or the first split name is refused before the capture is read, so a long drive is not
+//! exported for nothing, and a name taken by the time the parts are published is refused too. The
+//! first check runs before anyone knows whether the export splits, so a file at either name
+//! refuses an export that would not have used it. A name the operator gave ([`OutName::Named`]) is
+//! replaced. A replaced export that split differently leaves the earlier export's other files in
+//! place.
+//!
+//! **No name is ever the capture's** ([`ExportError::IsCapture`]), under either rule. A name the
+//! operator gave is renamed over, so `--db drive.csv.gz --out drive.csv.gz` would replace the
+//! store with its own export, and `--db drive-2.csv.gz --out drive.csv.gz` with a split's second
+//! part. The capture is the one thing here that cannot be taken again. The single name is checked
+//! before the capture is read, and every name before any part takes one. Paths are compared
+//! canonicalized, so a link to the capture counts as the capture.
 //!
 //! [`NodeNames`] are data: each slot's label, and the board it held last.
 
+pub mod parts;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -30,50 +52,64 @@ use wartui_core::store::{Connection, StoreError, open_readonly};
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::mac::{self, Mac};
 
-/// Whose name the CSV is written under.
+pub use parts::{Built, Counted, PART_CSV, PartsError, build_parts};
+
+/// Whose name the export is written under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutName {
-    /// The operator's: a file there is replaced, and a partial export is left in place.
+    /// The operator's: a file there is replaced.
     Named,
-    /// The front end's own: a file there is refused, and the CSV takes the name only once it is
-    /// whole.
+    /// The front end's own: a file there is refused.
     Chosen,
 }
 
 /// What an export wrote, and what its report calls the capture's nodes.
 #[derive(Debug, Clone)]
 pub struct Exported {
-    /// What the export wrote and what the capture held.
+    /// What the export wrote and what the capture held, every file's.
     pub summary: ExportSummary,
     /// The capture's nodes, named.
     pub names: NodeNames,
+    /// The files written, in id order. Empty for a summary that is not an export's, such as an
+    /// upload's.
+    pub files: Vec<PathBuf>,
 }
 
-/// Why an export wrote nothing, or not all of it.
+/// Why an export wrote nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     /// The capture could not be opened.
     #[error("opening the capture")]
     Open(#[source] StoreError),
-    /// A file is already at a name the front end chose.
-    #[error("the export's file exists")]
-    Exists,
-    /// The CSV could not be created, or given its name once written.
+    /// A file is already at a name the front end chose: this one.
+    #[error("{} exists", .0.display())]
+    Exists(PathBuf),
+    /// One of the export's names is the capture itself: this one.
+    #[error("{} is the capture itself", .0.display())]
+    IsCapture(PathBuf),
+    /// A file could not be created, written, finished or given its name.
     #[error("creating the export's file")]
     Create(#[source] io::Error),
     /// The export's own failure: reading the capture or writing a row.
     #[error(transparent)]
     Export(wartui_core::export::ExportError),
-    /// The last rows could not be written out.
-    #[error("flushing the export")]
-    Flush(#[source] io::Error),
 }
 
-/// Write the capture at `db` to `out` as a WiGLE CSV of the rows `filter` asks for, stamped with
-/// `app_version`, under the rules [`OutName`] gives `name`.
+impl From<PartsError> for ExportError {
+    fn from(error: PartsError) -> Self {
+        match error {
+            PartsError::Export(error) => Self::Export(error),
+            PartsError::Write(error) => Self::Create(error),
+        }
+    }
+}
+
+/// Write the capture at `db` to `out` as gzipped WiGLE CSV files of the rows `filter` asks for,
+/// stamped with `app_version`, under the names [`out_paths`] gives and the rules [`OutName`]
+/// gives `name`.
 ///
 /// # Errors
-/// The step that failed.
+/// The step that failed. No file of this export is left at any of its names.
 pub fn wigle_csv(
     db: &Path,
     out: &Path,
@@ -81,62 +117,127 @@ pub fn wigle_csv(
     filter: &ExportFilter,
     app_version: &str,
 ) -> Result<Exported, ExportError> {
-    if name == OutName::Chosen && out.symlink_metadata().is_ok() {
-        return Err(ExportError::Exists);
+    wigle_csv_capped(db, out, name, filter, app_version, PART_CSV)
+}
+
+/// [`wigle_csv`], each file at most `cap` bytes of CSV.
+fn wigle_csv_capped(
+    db: &Path,
+    out: &Path,
+    name: OutName,
+    filter: &ExportFilter,
+    app_version: &str,
+    cap: u64,
+) -> Result<Exported, ExportError> {
+    let single = out_file(out, None).map_err(ExportError::Create)?;
+    if is_the_capture(&single, db) {
+        return Err(ExportError::IsCapture(single));
+    }
+    if name == OutName::Chosen {
+        let first = out_file(out, Some(1)).map_err(ExportError::Create)?;
+        if let Some(taken) = [single.clone(), first].into_iter().find(|path| exists(path)) {
+            return Err(ExportError::Exists(taken));
+        }
     }
     let conn = open_readonly(db).map_err(ExportError::Open)?;
     let names = NodeNames::of(&conn);
-    let summary = match name {
-        OutName::Named => {
-            let file = File::create(out).map_err(ExportError::Create)?;
-            write_csv(&conn, file, filter, app_version)?
-        }
-        OutName::Chosen => {
-            let part = part_path(out).map_err(ExportError::Create)?;
-            // `File::create` rather than `create_new`: no export in this process reuses the name,
-            // and a pid names one live process, so a file already there is the leftover of a dead
-            // process that had our pid. Truncating it is what removing it and creating anew would
-            // do, in one step.
-            let written = File::create(&part)
-                .map_err(ExportError::Create)
-                .and_then(|file| write_csv(&conn, file, filter, app_version))
-                .and_then(|summary| publish(&part, out).map(|()| summary));
-            // Gone already after a rename; still there after a link or a failure.
-            let _ = std::fs::remove_file(&part);
-            written?
-        }
-    };
-    Ok(Exported { summary, names })
+    let (scratch, temp) = temporary(&single);
+    let parts = build_parts(&conn, filter, cap, &scratch, temp, app_version)?;
+    let files = out_paths(out, parts.len()).map_err(ExportError::Create)?;
+    publish_all(&parts, &files, name, db)?;
+    let mut summary = ExportSummary::default();
+    for part in &parts {
+        summary.absorb(part.summary());
+    }
+    // Dropping the parts removes what a link left behind.
+    Ok(Exported { summary, names, files })
 }
 
-/// Write the capture `conn` holds into `file` and flush it.
-fn write_csv(
-    conn: &Connection,
-    file: File,
-    filter: &ExportFilter,
-    app_version: &str,
-) -> Result<ExportSummary, ExportError> {
-    let mut writer = BufWriter::new(file);
-    let summary = wartui_core::export::wigle_csv(conn, filter, &mut writer, app_version)
-        .map_err(ExportError::Export)?;
-    writer.flush().map_err(ExportError::Flush)?;
-    Ok(summary)
+/// The files an export to `out` of `parts` files is written to: `out` with `.gz` added when its
+/// name does not end in `.gz`, or, split, each with `-{n}` put before `.csv.gz`, else before `.gz`.
+///
+/// # Errors
+/// When `out` names no file.
+pub fn out_paths(out: &Path, parts: usize) -> io::Result<Vec<PathBuf>> {
+    if parts == 1 {
+        return out_file(out, None).map(|single| vec![single]);
+    }
+    (1..=parts).map(|n| out_file(out, Some(n))).collect()
 }
 
-/// The part file an export to `out` is written to, beside it: `{name}.{pid}-{n}.part`, where `n`
-/// counts this process's exports.
-fn part_path(out: &Path) -> io::Result<PathBuf> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
+/// [`out_paths`]' file for an export that fits one, or for part `n` of a split.
+fn out_file(out: &Path, n: Option<usize>) -> io::Result<PathBuf> {
     let name = out.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "the export's path names no file")
     })?;
-    let mut part = OsString::from(name);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    part.push(format!(".{}-{n}.part", std::process::id()));
-    Ok(out.with_file_name(part))
+    let mut single = name.to_owned();
+    if !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gz")) {
+        single.push(".gz");
+    }
+    let Some(n) = n else { return Ok(out.with_file_name(single)) };
+    let single = Path::new(&single);
+    let gz = single.extension().unwrap_or_default();
+    let inner = Path::new(single.file_stem().unwrap_or_default());
+    let (base, csv) = match inner.extension() {
+        Some(csv) if csv.eq_ignore_ascii_case("csv") => {
+            (inner.file_stem().unwrap_or_default(), Some(csv))
+        }
+        _ => (inner.as_os_str(), None),
+    };
+    let mut file = base.to_owned();
+    file.push(format!("-{n}"));
+    for ext in csv.into_iter().chain([gz]) {
+        file.push(".");
+        file.push(ext);
+    }
+    Ok(out.with_file_name(file))
 }
 
-/// Give the finished `part` the name `out`, unless a file appeared there meanwhile.
+/// The names an export whose single file is `single` builds under, beside it: the attempt being
+/// written, and each built part's, `{file}.{pid}-{n}.part` for the file `file` it becomes.
+fn temporary(single: &Path) -> (PathBuf, impl Fn(Option<usize>) -> PathBuf) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let tag = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let beside = move |file: &Path, suffix: &str| {
+        let mut name = OsString::from(file.file_name().unwrap_or_default());
+        name.push(format!(".{tag}{suffix}"));
+        file.with_file_name(name)
+    };
+    let scratch = beside(single, ".build.part");
+    let single = single.to_owned();
+    // `single` names a file, so `out_file` cannot fail on it.
+    let temp = move |n| beside(&out_file(&single, n).unwrap_or_else(|_| single.clone()), ".part");
+    (scratch, temp)
+}
+
+/// Give each of `parts` its name in `files`, in order, as `name` says: a link that refuses a name
+/// taken, or a rename over it. Refused before any part takes a name when one of `files` is the
+/// capture at `db`. A failure removes the names already given.
+fn publish_all(
+    parts: &[Built],
+    files: &[PathBuf],
+    name: OutName,
+    db: &Path,
+) -> Result<(), ExportError> {
+    if let Some(capture) = files.iter().find(|file| is_the_capture(file, db)) {
+        return Err(ExportError::IsCapture(capture.clone()));
+    }
+    for (at, (part, file)) in parts.iter().zip(files).enumerate() {
+        let published = match name {
+            OutName::Chosen => publish(part.path(), file),
+            OutName::Named => std::fs::rename(part.path(), file).map_err(ExportError::Create),
+        };
+        if let Err(error) = published {
+            for file in &files[..at] {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Give the finished `part` the name `out`, unless a file is there.
 ///
 /// A hard link refuses a name that exists, so nothing between the first check and here is written
 /// over. Some filesystems and sandboxes refuse hard links, Android's app storage among them; there
@@ -145,10 +246,26 @@ fn part_path(out: &Path) -> io::Result<PathBuf> {
 fn publish(part: &Path, out: &Path) -> Result<(), ExportError> {
     match std::fs::hard_link(part, out) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(ExportError::Exists),
-        Err(_) if out.symlink_metadata().is_ok() => Err(ExportError::Exists),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(ExportError::Exists(out.to_owned()))
+        }
+        Err(_) if exists(out) => Err(ExportError::Exists(out.to_owned())),
         Err(_) => std::fs::rename(part, out).map_err(ExportError::Create),
     }
+}
+
+/// Whether `path` names the capture at `db`. A path that does not exist cannot be it, which is
+/// the ordinary case and is what a failed canonicalize means.
+fn is_the_capture(path: &Path, db: &Path) -> bool {
+    match (path.canonicalize(), db.canonicalize()) {
+        (Ok(path), Ok(db)) => path == db,
+        _ => false,
+    }
+}
+
+/// Whether anything is at `path`, a dangling link included.
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// What the operator calls a node: its slot's label, which is on the carrier for them to see, or
@@ -210,19 +327,27 @@ impl NodeNames {
 }
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::path::{Path, PathBuf};
 
+    use flate2::read::GzDecoder;
     use wartui_core::export::ExportFilter;
     use wartui_core::record::{BridgeSeen, Heartbeat, NodeSeen, Record};
+    use wartui_core::store::open_readonly;
     use wartui_proto::bus::{NodeBoard, NodeBus, Slot};
     use wartui_proto::mac::Mac;
     use wartui_proto::reset::ResetCause;
 
-    use super::{ExportError, NodeNames, OutName, node_name, wigle_csv};
+    use super::{
+        ExportError, NodeNames, OutName, node_name, out_paths, wigle_csv, wigle_csv_capped,
+    };
     use crate::upload::testing::{EPOCH_MS, capture, sighting};
 
     /// The board in the slot `upload::testing`'s sightings come from.
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
+
+    /// A cap that splits twenty rows into several files: the header and a few rows.
+    const SMALL_CAP: u64 = 900;
 
     /// The slot `upload::testing`'s sightings come from, `N1` on a 14-node carrier.
     fn a1() -> Slot {
@@ -274,7 +399,16 @@ mod tests {
         capture(dir, records)
     }
 
-    /// A file whose export fails once the CSV is created: an empty database, which opens and
+    /// A capture of `count` positioned sightings, each of its own network, the `n`th
+    /// `02:00:00:00:00:{n}` with sighting id `n`.
+    fn many(dir: &Path, count: u8) -> PathBuf {
+        let records = (1..=count)
+            .map(|n| sighting([0x02, 0, 0, 0, 0, n], EPOCH_MS + i64::from(n) * 1_000, Some(37.0)))
+            .collect();
+        capture(dir, records)
+    }
+
+    /// A file whose export fails once the capture is opened: an empty database, which opens and
     /// holds no capture's tables.
     fn hollow(dir: &Path) -> PathBuf {
         let db = dir.join("hollow.db");
@@ -292,8 +426,49 @@ mod tests {
         names
     }
 
+    /// The names `dir` holds beyond `before`, SQLite's own `-wal` and `-shm` beside the capture
+    /// aside.
+    fn added(dir: &Path, before: &[String]) -> Vec<String> {
+        entries(dir)
+            .into_iter()
+            .filter(|name| !before.contains(name) && !name.starts_with("wartui.db-"))
+            .collect()
+    }
+
+    /// The CSV in a gzip file.
+    fn gunzip(path: &Path) -> String {
+        let mut csv = String::new();
+        GzDecoder::new(std::fs::File::open(path).unwrap()).read_to_string(&mut csv).unwrap();
+        csv
+    }
+
+    /// The CSV `filter` exports from `db`.
+    fn csv_of(db: &Path, filter: &ExportFilter) -> String {
+        let mut csv = Vec::new();
+        wartui_core::export::wigle_csv(&open_readonly(db).unwrap(), filter, &mut csv, "0.1.0")
+            .unwrap();
+        String::from_utf8(csv).unwrap()
+    }
+
+    /// The rows of a CSV, past the pre-header and the column names.
+    fn rows(csv: &str) -> Vec<String> {
+        csv.lines().skip(2).map(str::to_owned).collect()
+    }
+
+    /// The highest sighting id in a CSV of [`many`]'s: its rows' last address octet.
+    fn last_id(csv: &str) -> i64 {
+        rows(csv)
+            .iter()
+            .map(|row| {
+                let mac = row.split(',').next().unwrap();
+                i64::from_str_radix(mac.rsplit(':').next().unwrap(), 16).unwrap()
+            })
+            .max()
+            .unwrap()
+    }
+
     #[test]
-    fn export_writes_the_csv_and_names_nodes_when_capture_has_slots() {
+    fn export_writes_gzipped_csv_and_names_nodes_when_capture_has_slots() {
         let dir = tempfile::tempdir().unwrap();
         let db = slotted(dir.path());
         let out = dir.path().join("tonight.csv");
@@ -305,35 +480,176 @@ mod tests {
         assert_eq!((node.slot, node.wifi), (a1(), 1));
         assert_eq!(exported.names.name(a1()), "N1");
         assert_eq!(exported.names.mac(a1()), Some(MAC));
-        let csv = std::fs::read_to_string(&out).unwrap();
+        let csv = gunzip(&dir.path().join("tonight.csv.gz"));
         assert!(csv.starts_with("WigleWifi-1.6,appRelease=0.1.0,"), "{csv}");
         assert!(csv.contains("02:00:00:00:00:01"), "{csv}");
+    }
+
+    #[test]
+    fn export_writes_gzipped_csv_when_capture_fits_one_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 3);
+        let out = dir.path().join("tonight.csv");
+        let before = entries(dir.path());
+
+        let exported = wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap();
+
+        let file = dir.path().join("tonight.csv.gz");
+        assert_eq!(exported.files, std::slice::from_ref(&file));
+        assert_eq!(added(dir.path(), &before), ["tonight.csv.gz"]);
+        assert_eq!(gunzip(&file), csv_of(&db, &every_row()));
+        assert_eq!(exported.summary.rows, 3);
+    }
+
+    #[test]
+    fn export_splits_into_numbered_files_when_csv_passes_part_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let out = dir.path().join("tonight.csv");
+        let before = entries(dir.path());
+
+        let exported =
+            wigle_csv_capped(&db, &out, OutName::Chosen, &every_row(), "0.1.0", SMALL_CAP).unwrap();
+
+        let n = exported.files.len();
+        assert!(n > 1, "{:?}", exported.files);
+        let names: Vec<String> = (1..=n).map(|n| format!("tonight-{n}.csv.gz")).collect();
+        assert_eq!(added(dir.path(), &before), names);
+        let files: Vec<PathBuf> = names.iter().map(|name| dir.path().join(name)).collect();
+        assert_eq!(exported.files, files);
+        // The summary totals the files.
+        assert_eq!(exported.summary.rows, 20);
+        assert_eq!(exported.summary.last_id, Some(20));
+    }
+
+    #[test]
+    fn export_parts_together_hold_every_row_once_when_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let out = dir.path().join("tonight.csv");
+
+        let exported =
+            wigle_csv_capped(&db, &out, OutName::Named, &every_row(), "0.1.0", SMALL_CAP).unwrap();
+
+        assert!(exported.files.len() > 1, "{:?}", exported.files);
+        let mut after = 0;
+        let mut held = Vec::new();
+        for file in &exported.files {
+            let csv = gunzip(file);
+            let through = last_id(&csv);
+            // What a separate export of this file's id range would write.
+            let range = ExportFilter { after: Some(after), through: Some(through), ..every_row() };
+            assert_eq!(csv, csv_of(&db, &range));
+            held.extend(rows(&csv));
+            after = through;
+        }
+        let mut every = rows(&csv_of(&db, &every_row()));
+        held.sort();
+        every.sort();
+        assert_eq!(held, every);
     }
 
     #[test]
     fn export_refuses_file_and_leaves_it_when_chosen_name_exists() {
         let dir = tempfile::tempdir().unwrap();
         let db = capture(dir.path(), Vec::new());
-        let out = dir.path().join("wartui-2026-09-18-14-30-07.csv");
+        let out = dir.path().join("wartui-2026-09-18-14-30-07.csv.gz");
         std::fs::write(&out, "the export that was uploaded").unwrap();
 
         let error = wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap_err();
 
-        assert!(matches!(error, ExportError::Exists), "{error:?}");
+        assert!(matches!(&error, ExportError::Exists(path) if *path == out), "{error:?}");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "the export that was uploaded");
         assert!(!entries(dir.path()).iter().any(|name| name.ends_with(".part")));
+    }
+
+    #[test]
+    fn export_refuses_when_first_split_file_exists_under_chosen_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 3);
+        let out = dir.path().join("tonight.csv");
+        let first = dir.path().join("tonight-1.csv.gz");
+        std::fs::write(&first, "part of the export that was uploaded").unwrap();
+        let before = entries(dir.path());
+
+        let error = wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap_err();
+
+        assert!(matches!(&error, ExportError::Exists(path) if *path == first), "{error:?}");
+        assert!(added(dir.path(), &before).is_empty());
+    }
+
+    #[test]
+    fn export_removes_published_parts_when_a_later_name_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        let out = dir.path().join("tonight.csv");
+        // Past the check before the capture is read, which looks at the first two names only.
+        let second = dir.path().join("tonight-2.csv.gz");
+        std::fs::write(&second, "part of another export").unwrap();
+        let before = entries(dir.path());
+
+        let error = wigle_csv_capped(&db, &out, OutName::Chosen, &every_row(), "0.1.0", SMALL_CAP)
+            .unwrap_err();
+
+        assert!(matches!(&error, ExportError::Exists(path) if *path == second), "{error:?}");
+        // `tonight-1.csv.gz` was published, then taken back; no part is left.
+        assert!(added(dir.path(), &before).is_empty(), "{:?}", entries(dir.path()));
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "part of another export");
+    }
+
+    #[test]
+    fn export_refuses_when_single_name_is_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 3);
+        let capture = dir.path().join("drive.csv.gz");
+        std::fs::rename(&db, &capture).unwrap();
+        let before = entries(dir.path());
+        // `.` in the path, so only a canonical comparison sees the capture.
+        let out = dir.path().join(".").join("drive.csv.gz");
+
+        let error = wigle_csv(&capture, &out, OutName::Named, &every_row(), "0.1.0").unwrap_err();
+
+        assert!(matches!(&error, ExportError::IsCapture(path) if *path == out), "{error:?}");
+        assert_eq!(entries(dir.path()), before);
+        assert!(csv_of(&capture, &every_row()).contains("02:00:00:00:00:03"));
+    }
+
+    #[test]
+    fn export_refuses_when_a_split_name_is_the_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 20);
+        // The capture is at the name a split's second part takes.
+        let capture = dir.path().join("drive-2.csv.gz");
+        std::fs::rename(&db, &capture).unwrap();
+        let before = entries(dir.path());
+        let out = dir.path().join("drive.csv.gz");
+
+        let error =
+            wigle_csv_capped(&capture, &out, OutName::Named, &every_row(), "0.1.0", SMALL_CAP)
+                .unwrap_err();
+
+        assert!(matches!(&error, ExportError::IsCapture(path) if *path == capture), "{error:?}");
+        // No part took a name or was left, and the capture still reads. Reading it left SQLite's
+        // own files beside it.
+        let left: Vec<String> =
+            entries(dir.path()).into_iter().filter(|name| !before.contains(name)).collect();
+        assert!(
+            left.iter().all(|name| name.ends_with("-wal") || name.ends_with("-shm")),
+            "{left:?}"
+        );
+        assert!(csv_of(&capture, &every_row()).contains("02:00:00:00:00:14"));
     }
 
     #[test]
     fn export_replaces_file_when_name_is_the_operators() {
         let dir = tempfile::tempdir().unwrap();
         let db = capture(dir.path(), Vec::new());
-        let out = dir.path().join("tonight.csv");
+        let out = dir.path().join("tonight.csv.gz");
         std::fs::write(&out, "an export of the capture before").unwrap();
 
         wigle_csv(&db, &out, OutName::Named, &every_row(), "0.1.0").unwrap();
 
-        assert!(std::fs::read_to_string(&out).unwrap().starts_with("WigleWifi-1.6,"));
+        assert!(gunzip(&out).starts_with("WigleWifi-1.6,"));
     }
 
     #[test]
@@ -351,22 +667,15 @@ mod tests {
     }
 
     #[test]
-    fn export_leaves_only_the_csv_when_export_under_chosen_name_succeeds() {
+    fn export_leaves_no_file_when_export_under_operators_name_fails() {
         let dir = tempfile::tempdir().unwrap();
-        let db = capture(dir.path(), Vec::new());
-        let out = dir.path().join("wartui-2026-09-18-14-30-07.csv");
-        let before = entries(dir.path());
+        let out = dir.path().join("tonight.csv");
 
-        wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap();
+        let error = wigle_csv(&hollow(dir.path()), &out, OutName::Named, &every_row(), "0.1.0")
+            .unwrap_err();
 
-        // SQLite's own `-wal` and `-shm` beside the capture aside.
-        let after = entries(dir.path());
-        let added: Vec<_> = after
-            .iter()
-            .filter(|name| !before.contains(name) && !name.starts_with("wartui.db-"))
-            .collect();
-        assert_eq!(added, ["wartui-2026-09-18-14-30-07.csv"]);
-        assert!(std::fs::read_to_string(&out).unwrap().starts_with("WigleWifi-1.6,"));
+        assert!(matches!(error, ExportError::Export(_)), "{error:?}");
+        assert_eq!(entries(dir.path()), ["hollow.db"]);
     }
 
     #[test]
@@ -375,26 +684,16 @@ mod tests {
         let db = capture(dir.path(), Vec::new());
         let out = dir.path().join("wartui-2026-09-18-14-30-07.csv");
         // What a process killed mid-export leaves behind.
-        let leftover = dir.path().join("wartui-2026-09-18-14-30-07.csv.99999-0.part");
+        let leftover = dir.path().join("wartui-2026-09-18-14-30-07.csv.gz.99999-0.part");
         std::fs::write(&leftover, "half an export").unwrap();
 
         wigle_csv(&db, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap();
 
-        assert!(std::fs::read_to_string(&out).unwrap().starts_with("WigleWifi-1.6,"));
+        assert!(
+            gunzip(&dir.path().join("wartui-2026-09-18-14-30-07.csv.gz"))
+                .starts_with("WigleWifi-1.6,")
+        );
         assert_eq!(std::fs::read_to_string(&leftover).unwrap(), "half an export");
-    }
-
-    #[test]
-    fn export_keeps_partial_file_when_export_under_operators_name_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("tonight.csv");
-
-        let error = wigle_csv(&hollow(dir.path()), &out, OutName::Named, &every_row(), "0.1.0")
-            .unwrap_err();
-
-        assert!(matches!(error, ExportError::Export(_)), "{error:?}");
-        // They named the file, so what happened to it is theirs to look at.
-        assert!(out.exists());
     }
 
     #[test]
@@ -406,7 +705,35 @@ mod tests {
         let error = wigle_csv(&missing, &out, OutName::Chosen, &every_row(), "0.1.0").unwrap_err();
 
         assert!(matches!(error, ExportError::Open(_)), "{error:?}");
-        assert!(!out.exists(), "nothing created before the capture opened");
+        assert!(entries(dir.path()).is_empty(), "nothing created before the capture opened");
+    }
+
+    #[test]
+    fn out_paths_adds_gz_when_name_lacks_it() {
+        let one = |out: &str| out_paths(Path::new(out), 1).unwrap();
+        assert_eq!(one("/cards/tonight.csv"), [Path::new("/cards/tonight.csv.gz")]);
+        assert_eq!(one("tonight"), [Path::new("tonight.gz")]);
+        assert_eq!(one("tonight.csv.gz"), [Path::new("tonight.csv.gz")]);
+        assert_eq!(one("tonight.CSV.GZ"), [Path::new("tonight.CSV.GZ")]);
+    }
+
+    #[test]
+    fn out_paths_inserts_part_number_before_csv_gz_when_split() {
+        let two = |out: &str| out_paths(Path::new(out), 2).unwrap();
+        let paths = |names: [&str; 2]| names.map(PathBuf::from).to_vec();
+        assert_eq!(
+            two("/cards/tonight.csv"),
+            paths(["/cards/tonight-1.csv.gz", "/cards/tonight-2.csv.gz"])
+        );
+        assert_eq!(two("tonight.csv.gz"), paths(["tonight-1.csv.gz", "tonight-2.csv.gz"]));
+        // No `.csv` before the `.gz`: the number goes before the `.gz`.
+        assert_eq!(two("tonight.txt"), paths(["tonight.txt-1.gz", "tonight.txt-2.gz"]));
+        assert_eq!(two("tonight"), paths(["tonight-1.gz", "tonight-2.gz"]));
+    }
+
+    #[test]
+    fn out_paths_refuses_path_when_it_names_no_file() {
+        assert!(out_paths(Path::new("/"), 1).is_err());
     }
 
     #[test]

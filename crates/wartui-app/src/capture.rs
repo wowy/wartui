@@ -41,16 +41,14 @@ pub fn dated_path(started: NaiveDateTime) -> PathBuf {
     PathBuf::from(format!("{PREFIX}{}{SUFFIX}", started.format(STAMP)))
 }
 
-/// The CSV a capture at `db` exports to: its own name, with `.csv` where the `.db` was.
+/// The file a capture at `db` exports to: its own name, with `.csv.gz` where the `.db` was.
 ///
 /// Beside the capture rather than in the working directory, so a capture copied off the
 /// card exports next to itself rather than wherever the export was run from. A `--db`
-/// named without an extension gains one; a `--db` that already ends in `.csv` comes back
-/// unchanged, and `export` refuses that rather than writing an export over a capture.
+/// named without an extension gains one. A split export numbers it
+/// (`wartui_app::export::out_paths`).
 pub fn export_path(db: &Path) -> PathBuf {
-    let mut csv = db.to_path_buf();
-    csv.set_extension("csv");
-    csv
+    db.with_extension("csv.gz")
 }
 
 /// Every capture [`dated_path`] could have written into `dir`, newest first.
