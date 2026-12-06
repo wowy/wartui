@@ -10,7 +10,7 @@
 
 use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
-    FleetView, HostShown, LinkFault, LinkFaultKind, LinkView, NodeRow, NodeStatus, Note,
+    FleetView, HostShown, HostView, LinkFault, LinkFaultKind, LinkView, NodeRow, NodeStatus, Note,
     PlannerShown, Planning, PositionView, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, ReceiverView, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown,
     SdShown, SettingsShown, Severity, ShareShown, SkyDate, SkyView, SlotShown, Totals, View,
@@ -232,6 +232,18 @@ pub struct View {
     pub settings: SettingsShown,
     /// The bridge's latest answers to a power-cycle and a format.
     pub answers: Answers,
+    /// The host's own battery and temperature, from its latest health reading.
+    pub host: HostView,
+}
+
+/// The host's own battery and temperature. Each `None` where the host cannot read it, and before
+/// its first reading.
+#[uniffi::remote(Record)]
+pub struct HostView {
+    /// The battery's charge in percent, 0–100.
+    pub battery_pct: Option<u8>,
+    /// The host's temperature in thousandths of a degree Celsius.
+    pub temp_mc: Option<i32>,
 }
 
 /// The settings in force, as a settings screen seeds its rows.
