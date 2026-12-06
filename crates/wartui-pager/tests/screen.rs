@@ -659,12 +659,12 @@ fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
 fn screen_shows_export_result_when_exported_is_up() {
     let page = Page {
         title: "Exported".to_owned(),
-        lines: vec![("12 rows written".to_owned(), Tone::Ok)],
+        lines: vec![("40 sightings  12 deduped".to_owned(), Tone::Ok)],
         stage: PageStage::Ended,
     };
     let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    assert!(shown.contains("Exported") && shown.contains("12 rows written"), "{shown}");
+    assert!(shown.contains("Exported") && shown.contains("40 sightings  12 deduped"), "{shown}");
 }
 
 #[test]

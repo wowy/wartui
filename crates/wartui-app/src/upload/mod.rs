@@ -393,7 +393,8 @@ fn prepare_site(
         None => None,
     };
     let name = |n: Option<usize>| options.parts_dir.join(part_file(stem, n, site));
-    let parts = build_parts(conn, &filter, cap, name, &options.app_version)?;
+    let scratch = options.parts_dir.join(format!("{}.part", part_file(stem, None, site)));
+    let parts = build_parts(conn, &filter, cap, &scratch, name, &options.app_version)?;
     let mut summary = ExportSummary::default();
     for part in &parts {
         summary.absorb(part.summary());

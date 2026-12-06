@@ -79,23 +79,22 @@ fn capture_returns_none_when_directory_has_no_captures() {
 #[test]
 fn capture_derives_adjacent_csv_path_when_given_db_path() {
     let db = dated_path(at(2026, 9, 18, 14, 30, 7));
-    assert_eq!(export_path(&db), Path::new("wartui-2026-09-18-14-30-07.csv"));
+    assert_eq!(export_path(&db), Path::new("wartui-2026-09-18-14-30-07.csv.gz"));
 }
 
 #[test]
 fn capture_preserves_parent_directory_when_deriving_csv_path() {
-    assert_eq!(export_path(Path::new("/cards/tonight.db")), Path::new("/cards/tonight.csv"));
+    assert_eq!(export_path(Path::new("/cards/tonight.db")), Path::new("/cards/tonight.csv.gz"));
 }
 
 #[test]
-fn capture_exports_to_specified_csv_when_destination_path_is_given() {
-    // Which `export` refuses rather than acting on; see its `is_the_capture`.
-    assert_eq!(export_path(Path::new("tonight.csv")), Path::new("tonight.csv"));
+fn capture_derives_csv_gz_path_when_capture_is_named_csv() {
+    assert_eq!(export_path(Path::new("tonight.csv")), Path::new("tonight.csv.gz"));
 }
 
 #[test]
 fn capture_appends_csv_extension_when_input_path_lacks_extension() {
-    assert_eq!(export_path(Path::new("tonight")), Path::new("tonight.csv"));
+    assert_eq!(export_path(Path::new("tonight")), Path::new("tonight.csv.gz"));
 }
 
 #[test]

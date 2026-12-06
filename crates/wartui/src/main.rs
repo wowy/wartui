@@ -100,7 +100,7 @@ struct Cli {
 enum Command {
     /// Capture a fleet into the store and watch it live. The default.
     Run(run::Args),
-    /// Write a WiGLE CSV from a capture.
+    /// Write a capture as gzipped WiGLE CSV files.
     Export(export::Args),
     /// Summarize a capture: what it holds and what it lost on the way in.
     Analyze(analyze::Args),
@@ -853,7 +853,8 @@ mod tests {
 
     #[test]
     fn cli_parser_rejects_run_specific_flags_when_passed_to_subcommand() {
-        let error = parse(["wartui", "--sim", "3", "export", "--out", "-"]).err().unwrap();
+        let error =
+            parse(["wartui", "--sim", "3", "export", "--out", "tonight.csv"]).err().unwrap();
         let message = error.to_string();
         assert!(message.contains("'export' does not take it"), "{message}");
     }

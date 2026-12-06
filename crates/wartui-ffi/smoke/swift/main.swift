@@ -267,7 +267,10 @@ func simulated(_ dir: URL) async throws -> URL {
             appVersion: "smoke"
         )
     }
-    guard FileManager.default.fileExists(atPath: csv.path) else { fail("no export at \(csv.path)") }
+    // Gzipped, under the name with `.gz` added.
+    let gz = dir.appendingPathComponent("simulated.csv.gz")
+    guard exported.files == [gz.path] else { fail("the export wrote \(exported.files)") }
+    guard FileManager.default.fileExists(atPath: gz.path) else { fail("no export at \(gz.path)") }
     guard exported.nodes.count == 3 else { fail("the export names \(exported.nodes.map(\.name))") }
 
     try await updateNodes(link)

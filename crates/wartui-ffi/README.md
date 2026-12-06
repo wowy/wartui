@@ -39,7 +39,9 @@ bridge from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` 
 `Session.start` over it (a `suspend` function in Kotlin, `async` in Swift), follow `nextView`,
 and `stop`. The link stays open for the next capture, read meanwhile so the bridge's stream never
 backs up into it, with the bridge it announced. `exportWigleCsv` writes the capture out
-afterwards, leaving out the networks the settings exclude, as `wartui export` does.
+afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exclude, as
+`wartui export` does: `.gz` is added to the path, a split past 20 MB of CSV numbers the files
+(`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them.
 `smoke/kotlin/Smoke.kt` and `smoke/swift/main.swift` do exactly that. Under `Link.simulated` the
 view's `link.host` shows the simulator as a bridge on USB, as the terminal does: it describes no
 real link.

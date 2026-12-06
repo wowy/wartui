@@ -126,8 +126,11 @@ SQLite's temporary files for an export or an upload go there too, on the eMMC, n
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
 
-Export writes the capture's WiGLE CSV beside it, leaving out the excluded SSIDs, and shows its
-path to copy off with `scp`. It refuses to write over a CSV that is there: `already exported`.
+Export writes the capture's WiGLE CSV beside it, gzipped, as
+`wartui-2026-12-05-14-30-07.csv.gz`, leaving out the excluded SSIDs. Past 20 MB of CSV it is split
+into `-1`, `-2` files, as an upload is. The page shows the sightings and the rows they fold into,
+then each file's path to copy off with `scp`. It refuses to write over an export that is there:
+`already exported`.
 
 ## Hak5's `pineapd`
 

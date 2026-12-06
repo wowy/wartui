@@ -489,19 +489,24 @@ pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> String {
     }
 }
 
-/// What an export wrote: its rows, the rows left out for want of a position, and the CSV's full
-/// path, to copy it off with `scp`.
+/// What an export wrote: `812,345 sightings  81,234 deduped`, as the upload's confirm reads, the
+/// rows left out for want of a position, and each file's full path, to copy it off with `scp`.
 #[must_use]
 pub fn exported(done: &ExportDone) -> Vec<(String, Tone)> {
     let summary = &done.summary;
-    let mut lines = vec![(format!("{} rows written", thousands(summary.rows)), Tone::Ok)];
+    let written = format!(
+        "{} sightings  {} deduped",
+        thousands(summary.sightings()),
+        thousands(summary.rows)
+    );
+    let mut lines = vec![(written, Tone::Ok)];
     if summary.unpositioned > 0 {
         lines.push((
             format!("{} rows left out: no position", thousands(summary.unpositioned)),
             Tone::Warning,
         ));
     }
-    lines.push((done.csv.display().to_string(), Tone::Text));
+    lines.extend(done.files.iter().map(|file| (file.display().to_string(), Tone::Text)));
     lines
 }
 
@@ -509,7 +514,7 @@ pub fn exported(done: &ExportDone) -> Vec<(String, Tone)> {
 #[must_use]
 pub fn export_failed(error: &ExportError) -> String {
     match error {
-        ExportError::Exists => "already exported".to_owned(),
+        ExportError::Exists(_) => "already exported".to_owned(),
         other => chain(other),
     }
 }
@@ -888,23 +893,42 @@ mod tests {
     }
 
     #[test]
-    fn upload_words_give_rows_and_path_when_exported() {
-        let summary = ExportSummary { rows: 1_234, unpositioned: 5, ..Default::default() };
-        let csv = PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.csv");
-        let lines = exported(&ExportDone { csv, summary });
+    fn upload_words_give_sightings_rows_and_path_when_exported() {
+        let summary = ExportSummary { unpositioned: 5, ..folded(1_234) };
+        let files = vec![PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.csv.gz")];
+        let lines = exported(&ExportDone { files, summary });
         assert_eq!(
             lines,
             [
-                ("1,234 rows written".to_owned(), Tone::Ok),
+                ("12,340 sightings  1,234 deduped".to_owned(), Tone::Ok),
                 ("5 rows left out: no position".to_owned(), Tone::Warning),
-                ("/root/loot/wartui/wartui-2026-12-05-14-30-07.csv".to_owned(), Tone::Text),
+                ("/root/loot/wartui/wartui-2026-12-05-14-30-07.csv.gz".to_owned(), Tone::Text),
+            ]
+        );
+    }
+
+    #[test]
+    fn upload_words_give_each_path_when_export_is_split() {
+        let files: Vec<PathBuf> = (1..=2)
+            .map(|n| {
+                PathBuf::from(format!("/root/loot/wartui/wartui-2026-12-05-14-30-07-{n}.csv.gz"))
+            })
+            .collect();
+        let lines = exported(&ExportDone { files, summary: folded(81_234) });
+        assert_eq!(
+            lines,
+            [
+                ("812,340 sightings  81,234 deduped".to_owned(), Tone::Ok),
+                ("/root/loot/wartui/wartui-2026-12-05-14-30-07-1.csv.gz".to_owned(), Tone::Text),
+                ("/root/loot/wartui/wartui-2026-12-05-14-30-07-2.csv.gz".to_owned(), Tone::Text),
             ]
         );
     }
 
     #[test]
     fn upload_words_read_already_exported_when_csv_exists() {
-        assert_eq!(export_failed(&ExportError::Exists), "already exported");
+        let exists = ExportError::Exists(PathBuf::from("wartui-2026-12-05-14-30-07.csv.gz"));
+        assert_eq!(export_failed(&exists), "already exported");
         let open = ExportError::Open(StoreError::NotACapture);
         assert_eq!(
             export_failed(&open),

@@ -23,9 +23,9 @@
 //! and counts cover it, and the parts are numbered without a gap. An unsplit export keeps its one
 //! part whatever it holds, so the caller reads an empty capture's summary.
 //!
-//! **A part is written to a `.part` file, and renamed once it is flushed.** Each attempt writes
-//! the same `.part` file beside the single part's name, so a part's name never holds a partial
-//! file. A failed build removes it. [`Built`] removes its file when it is dropped, panics
+//! **A part is written to a scratch file, and renamed once it is flushed.** Each attempt writes
+//! the one scratch file the caller names, in the parts' directory, so a part's name never holds a
+//! partial file. A failed build removes it. [`Built`] removes its file when it is dropped, panics
 //! included, so a part not wanted is never left behind.
 
 use std::fs::File;
@@ -158,9 +158,10 @@ pub enum PartsError {
 }
 
 /// Build the capture `conn` holds, as `filter` selects it, into gzipped WiGLE CSVs of at most
-/// `cap` bytes of CSV each, stamped with `app_version`. `name(None)` is the file of an export
-/// that fits one part, and `name(Some(n))` part `n` of a split, from 1. Returns the parts in id
-/// order. A failure leaves no file behind.
+/// `cap` bytes of CSV each, stamped with `app_version`. Each attempt is written to `scratch`, then
+/// renamed: to `name(None)` for an export that fits one part, and to `name(Some(n))` for part `n`
+/// of a split, from 1. `scratch` and every name are in one directory, and none is another.
+/// Returns the parts in id order. A failure leaves no file behind.
 ///
 /// # Errors
 /// [`PartsError`] for the step that failed. A cap too small for one sighting's row is a
@@ -169,16 +170,13 @@ pub fn build_parts(
     conn: &Connection,
     filter: &ExportFilter,
     cap: u64,
+    scratch: &Path,
     name: impl Fn(Option<usize>) -> PathBuf,
     app_version: &str,
 ) -> Result<Vec<Built>, PartsError> {
-    let single = name(None);
-    let mut scratch = single.clone().into_os_string();
-    scratch.push(".part");
-    let scratch = PathBuf::from(scratch);
-    let built = split(conn, filter, cap, &single, &scratch, &name, app_version);
+    let built = split(conn, filter, cap, &name(None), scratch, &name, app_version);
     if built.is_err() {
-        let _ = std::fs::remove_file(&scratch);
+        let _ = std::fs::remove_file(scratch);
     }
     built
 }
@@ -281,6 +279,11 @@ mod tests {
     /// A cap that splits ten rows into several parts: the header and a few rows.
     const SMALL_CAP: u64 = 900;
 
+    /// The scratch file in `dir`.
+    fn scratch(dir: &Path) -> PathBuf {
+        dir.join("part.csv.gz.part")
+    }
+
     /// `n`'s file in `dir`: `part.csv.gz`, or `part-{n}.csv.gz`.
     fn named(dir: &Path) -> impl Fn(Option<usize>) -> PathBuf {
         let dir = dir.to_owned();
@@ -314,8 +317,9 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let conn = open_readonly(&db).unwrap();
 
+        let (scratch, named) = (scratch(out.path()), named(out.path()));
         let parts =
-            build_parts(&conn, &ExportFilter::default(), SMALL_CAP, named(out.path()), "test")
+            build_parts(&conn, &ExportFilter::default(), SMALL_CAP, &scratch, named, "test")
                 .unwrap();
 
         assert!(parts.len() > 1, "{parts:?}");
@@ -336,8 +340,9 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let conn = open_readonly(&db).unwrap();
 
+        let (scratch, named) = (scratch(out.path()), named(out.path()));
         let parts =
-            build_parts(&conn, &ExportFilter::default(), SMALL_CAP, named(out.path()), "test")
+            build_parts(&conn, &ExportFilter::default(), SMALL_CAP, &scratch, named, "test")
                 .unwrap();
 
         let [part] = parts.as_slice() else { panic!("{parts:?}") };
@@ -352,7 +357,8 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let conn = open_readonly(&db).unwrap();
 
-        let built = build_parts(&conn, &ExportFilter::default(), 10, named(out.path()), "test");
+        let (scratch, named) = (scratch(out.path()), named(out.path()));
+        let built = build_parts(&conn, &ExportFilter::default(), 10, &scratch, named, "test");
 
         assert!(matches!(built, Err(PartsError::Write(_))), "{built:?}");
         assert!(entries(out.path()).is_empty());

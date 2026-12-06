@@ -157,7 +157,10 @@ func freshDirectory() throws -> URL {
             options: ExportOptions(), appVersion: "ios-test"
         )
     }
-    #expect(FileManager.default.fileExists(atPath: csv.path))
+    // Gzipped, under the name with `.gz` added.
+    let gz = dir.appendingPathComponent("simulated.csv.gz")
+    #expect(exported.files == [gz.path])
+    #expect(FileManager.default.fileExists(atPath: gz.path))
     #expect(exported.rows > 0)
     #expect(exported.nodes.count == 3)
 }

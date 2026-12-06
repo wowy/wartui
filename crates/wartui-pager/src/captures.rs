@@ -3,9 +3,10 @@
 //! A row reads each capture read-only, so a capture still running or written by another build
 //! never blocks the list: any open or query failure marks that row [`Uploads::Unreadable`] and
 //! leaves the rest. The export is `wartui_app::export::wigle_csv` under the front end's own name
-//! (`OutName::Chosen`), so a CSV already beside the capture is refused rather than replaced, and the
-//! CSV takes its name only once it is whole. It keeps the whole capture, folded into the default
-//! recapture window, less the operator's excluded SSIDs.
+//! (`OutName::Chosen`): gzip, beside the capture, split past 20 MB of CSV. An export already there
+//! is refused rather than replaced, and the files take their names only once every one is whole. It
+//! keeps the whole capture, folded into the default recapture window, less the operator's excluded
+//! SSIDs.
 //!
 //! **An export runs on a thread of its own** ([`spawn_export`]), which sends its page to the loop,
 //! so a large capture's seconds of writing never hold the loop's stop signal or its buttons. The
@@ -98,18 +99,18 @@ fn uploads(path: &Path) -> Uploads {
 /// What an export wrote.
 #[derive(Debug, Clone)]
 pub struct ExportDone {
-    /// The CSV, beside the capture.
-    pub csv: PathBuf,
-    /// What it holds.
+    /// The gzipped CSV files, beside the capture, in order.
+    pub files: Vec<PathBuf>,
+    /// What they hold.
     pub summary: ExportSummary,
 }
 
-/// Write the capture at `db` as a WiGLE CSV beside it, leaving out `excluded_ssids`.
+/// Write the capture at `db` as gzipped WiGLE CSV files beside it, leaving out `excluded_ssids`.
 ///
 /// # Errors
-/// [`ExportError::Exists`] when the CSV is already there, else the step that failed.
+/// [`ExportError::Exists`] when an export is already there, else the step that failed.
 pub fn export(db: &Path, excluded_ssids: &[String]) -> Result<ExportDone, ExportError> {
-    let csv = export_path(db);
+    let out = export_path(db);
     let filter = ExportFilter {
         recapture_secs: DEFAULT_RECAPTURE_SECS,
         after_uploads: None,
@@ -117,8 +118,8 @@ pub fn export(db: &Path, excluded_ssids: &[String]) -> Result<ExportDone, Export
         through: None,
         excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),
     };
-    let exported = wigle_csv(db, &csv, OutName::Chosen, &filter, env!("CARGO_PKG_VERSION"))?;
-    Ok(ExportDone { csv, summary: exported.summary })
+    let exported = wigle_csv(db, &out, OutName::Chosen, &filter, env!("CARGO_PKG_VERSION"))?;
+    Ok(ExportDone { files: exported.files, summary: exported.summary })
 }
 
 /// Export the capture at `db` as [`export`] does, on a thread of its own, and send the page that

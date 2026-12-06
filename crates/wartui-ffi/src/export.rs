@@ -1,13 +1,14 @@
-//! A capture written out as a WiGLE CSV: `wartui_app::export::wigle_csv`, for the phone.
+//! A capture written out as gzipped WiGLE CSV files: `wartui_app::export::wigle_csv`, for the
+//! phone.
 //!
-//! **Off the phone's thread.** The export reads the whole capture and writes the file, which is
+//! **Off the phone's thread.** The export reads the whole capture and writes the files, which is
 //! disk I/O for as long as the capture is large, so it runs on the runtime's blocking pool and the
 //! phone only awaits it.
 //!
-//! **The phone's path is the app's own choice** (`OutName::Chosen`): a file already there is
-//! refused rather than written over, since it may be the export already uploaded, and the CSV
-//! takes the path only once it is whole, so a failure or a killed app never leaves a partial file
-//! there to refuse the retry.
+//! **The phone's path is the app's own choice** (`OutName::Chosen`): a file already at the export's
+//! names is refused rather than written over, since it may be the export already uploaded, and the
+//! files take their names only once every one is whole, so a failure or a killed app never leaves
+//! a partial export there to refuse the retry.
 //!
 //! **[`ExportOptions`] are `wartui export`'s flags**, each defaulting as the CLI does. The
 //! excluded list is the settings', as the CLI's is. The summary crosses flattened: every count as
@@ -54,6 +55,9 @@ pub struct ExportedNode {
 /// What an export wrote and what the capture held.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Exported {
+    /// The files written, in order: one unless the export passed 20 MB of CSV. Empty in an
+    /// upload's summary.
+    pub files: Vec<String>,
     /// Rows written: one per network per window with a positioned sighting.
     pub rows: u64,
     /// Rows left out because no sighting in their window had a position.
@@ -104,7 +108,7 @@ pub struct Exported {
 
 impl From<app::Exported> for Exported {
     fn from(exported: app::Exported) -> Self {
-        let app::Exported { summary, names } = exported;
+        let app::Exported { summary, names, files } = exported;
         // Whole, so a count added to the summary fails to compile here.
         let ExportSummary {
             rows,
@@ -137,6 +141,7 @@ impl From<app::Exported> for Exported {
             })
             .collect();
         Self {
+            files: files.iter().map(|file| file.display().to_string()).collect(),
             rows,
             unpositioned,
             unknown_kind,
@@ -176,10 +181,10 @@ pub enum ExportError {
     /// The file is no wartui capture.
     #[error("the file is not a capture")]
     NotACapture,
-    /// A file is already at the export's path.
+    /// A file is already at one of the export's names.
     #[error("the export's file exists")]
     Exists,
-    /// The CSV could not be created.
+    /// A file could not be created, written or given its name.
     #[error("creating the export's file: {detail}")]
     Create { detail: String },
     /// Reading the capture failed.
@@ -188,9 +193,6 @@ pub enum ExportError {
     /// Writing a row failed.
     #[error("writing the export: {detail}")]
     Write { detail: String },
-    /// The last rows could not be written out.
-    #[error("flushing the export: {detail}")]
-    Flush { detail: String },
     /// On Android, neither `SQLITE_TMPDIR` nor `TMPDIR` names a directory SQLite can sort in.
     /// An Android app sets `SQLITE_TMPDIR` to a directory of its own, such as its cache
     /// directory, before its first export or upload. Nothing was written.
@@ -209,17 +211,21 @@ impl From<AppError> for ExportError {
             }
             AppError::Open(StoreError::NotACapture) => Self::NotACapture,
             AppError::Open(error) => Self::Open { detail: chain(&error) },
-            AppError::Exists => Self::Exists,
+            AppError::Exists(_) => Self::Exists,
             AppError::Create(error) => Self::Create { detail: chain(&error) },
             AppError::Export(CoreError::Sqlite(error)) => Self::Read { detail: chain(&error) },
             AppError::Export(CoreError::Io(error)) => Self::Write { detail: chain(&error) },
-            AppError::Flush(error) => Self::Flush { detail: chain(&error) },
         }
     }
 }
 
-/// Write `db_path`'s capture as a WiGLE CSV at `out_path`, which must not exist, stamped with
+/// Write `db_path`'s capture as gzipped WiGLE CSV files named for `out_path`, stamped with
 /// `app_version`. The Wi-Fi networks `settings` exclude are left out.
+///
+/// `.gz` is added to an `out_path` that does not end in `.gz`. Past 20 MB of CSV the export splits,
+/// and each file puts `-{n}` before `.csv.gz`, else before `.gz`: `simulated.csv` gives
+/// `simulated.csv.gz`, or `simulated-1.csv.gz`, `simulated-2.csv.gz`. A file at the single name or
+/// the first split name is refused. [`Exported::files`] names what was written.
 ///
 /// # Errors
 /// The step that failed.

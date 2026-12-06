@@ -120,9 +120,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Exported",
         PageStage::Ended,
         &[
-            ("1,234 rows written", Tone::Ok),
+            ("812,345 sightings  81,234 deduped", Tone::Ok),
             ("12 rows left out: no position", Tone::Warning),
-            ("/root/loot/wartui/wartui-2026-12-05-14-30-07.wigle.csv", Tone::Text),
+            ("/root/loot/wartui/wartui-2026-12-05-14-30-07-1.csv.gz", Tone::Text),
+            ("/root/loot/wartui/wartui-2026-12-05-14-30-07-2.csv.gz", Tone::Text),
         ],
     );
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![

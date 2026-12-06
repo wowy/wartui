@@ -12,7 +12,7 @@ This is the operator's manual. The root [`README.md`](../../README.md) is the sh
 | Command        | What it does                                                                          |
 |----------------|---------------------------------------------------------------------------------------|
 | `run`          | Capture a fleet into the store and watch it live                                      |
-| `export`       | Write a WiGLE CSV from a capture                                                      |
+| `export`       | Write a capture as gzipped WiGLE CSV files                                            |
 | `analyze`      | Summarize a capture and what it lost; see "Analyzing a capture"                       |
 | `upload`       | Upload a capture to WDGWars and WiGLE; see "Uploading"                                |
 | `sniff`        | Print every record the bridge's nodes send, decoded, a line per sighting              |
@@ -119,38 +119,48 @@ A capture holds one run. Each run names its capture for the second it started:
 the order they were made and `export` can pick the newest. `run` refuses a `--db` that exists rather
 than adding to it, so every export, analysis and upload covers exactly one run.
 
-`export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html):
+`export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
-| Flag                  | Default                  | What it is                                       |
-|-----------------------|--------------------------|--------------------------------------------------|
-| `--db PATH`           | newest in this directory | The capture to read                              |
-| `--out PATH`, `-o`    | the capture's name, .csv | Where to write; `--out -` writes to standard out |
-| `--recapture SECONDS` | `3600`                   | How wide each row's window is                    |
-| `--config PATH`       | per-OS path              | Where to read the excluded SSIDs                 |
+| Flag                  | Default                     | What it is                          |
+|-----------------------|-----------------------------|-------------------------------------|
+| `--db PATH`           | newest in this directory    | The capture to read                 |
+| `--out PATH`, `-o`    | the capture's name, .csv.gz | Where to write; `.gz` is added      |
+| `--recapture SECONDS` | `3600`                      | How wide each row's window is       |
+| `--config PATH`       | per-OS path                 | Where to read the excluded SSIDs    |
 
 So `wartui export` alone exports the run that just ended, `wartui-2026-09-18-14-30-07.db` to
-`wartui-2026-09-18-14-30-07.csv`. A derived name is never overwritten, since that file may be the
-export already uploaded; name it with `--out` to overwrite it on purpose. The CSV is a view over the
-store, so it can be re-run after a decoder fix, for last week's run, or during a capture.
+`wartui-2026-09-18-14-30-07.csv.gz`. A derived name is never overwritten, since that file may be the
+export already uploaded; name it with `--out` to overwrite it on purpose. `--out tonight.csv` writes
+`tonight.csv.gz`. The export is a view over the store, so it can be re-run after a decoder fix, for
+last week's run, or during a capture.
+
+**A large export is split**, as an upload is: past 20 MB of CSV it goes in several files of at most
+20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, so each file fits both sites'
+limits for an upload by hand. Each file holds the sightings after the one before it, so a network
+heard in two files has a row in each. The files appear together once all are written, or none do. An
+export under `--out` that replaces one split differently leaves the earlier export's other files in
+place.
 
 `--recapture` writes one row per network per window: its strongest positioned sighting, with
 `FirstSeen` from the window's first sighting. WDGWars skips a re-scan of a MAC by the same user
 within an hour from scoring, though its GPS may still refine the entry. The default matches: a
 re-hearing within the hour can still improve its row's position, and one past it is a new row.
 `--recapture 0` writes one row per network. On finishing, `export` prints exact counts to standard
-error: rows written, distinct Wi-Fi networks (per band) and Bluetooth devices, sightings of each,
-sightings by position source, what each node heard, and the capture's span. These totals cover
-accepted Wi-Fi and BLE sightings, including those without a position. A capture made with
-`--sim` or `--lat`/`--lon` still exports, with a warning not to submit the CSV anywhere. A sighting
-whose stored kind is neither Wi-Fi nor BLE is left out, and a note says how many. Wi-Fi sightings
-with zero, broadcast or multicast addresses are also left out and counted in a warning. They
-remain in the store and count towards the upload cutoff, but not the totals above. Locally
-administered unicast Wi-Fi and BLE random addresses remain exportable. `export`, `analyze` and
-`upload` also warn about channel-zero Wi-Fi sightings, including those with invalid addresses:
-the warning counts can overlap and count sightings, not networks or rows. Channel zero alone
-does not exclude a sighting, and BLE channel zero is not counted. Advertised channels outside
-the scan pool remain exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out too, and
-a note says how many; see "Config file".
+error, led by the sightings and the rows they fold into and the files written,
+`812,345 sightings, 81,234 rows (deduped) written to wartui-2026-09-18-14-30-07.csv.gz`, or
+`written to 3 files:` and a line for each. Then come distinct Wi-Fi networks (per band) and
+Bluetooth devices, sightings of each, rows of each, sightings by position source, what each node
+heard, and the capture's span. These totals cover accepted Wi-Fi and BLE sightings, including those
+without a position. A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not
+to submit the export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
+and a note says how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left
+out and counted in a warning. They remain in the store and count towards the upload cutoff, but not
+the totals above. Locally administered unicast Wi-Fi and BLE random addresses remain exportable.
+`export`, `analyze` and `upload` also warn about channel-zero Wi-Fi sightings, including those with
+invalid addresses: the warning counts can overlap and count sightings, not networks or rows. Channel
+zero alone does not exclude a sighting, and BLE channel zero is not counted. Advertised channels
+outside the scan pool remain exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out
+too, and a note says how many; see "Config file".
 
 `RCOIs` holds a Passpoint access point's roaming consortium identifiers and `MfgrId` a BLE
 advertiser's manufacturer identifier, both blank (NULL in the store) when none was offered. A BLE
@@ -299,11 +309,11 @@ wartui upload --db tonight.db -y  # another capture, without asking
 
 It prints each site's summary under the site's name, led by the sightings and the rows they fold
 into, `812,345 sightings, 81,234 rows (deduped)`, with `, in 3 uploads` when it is split. Then come
-the same counts as `export`, the CSV's size and its compressed size. Then it asks once for every site with something to send:
-`Upload to WDGWars and WiGLE? [y/N]`, or the one site's name. Without a terminal to ask on, it
-refuses before building anything unless given `--yes`. A site with no positioned rows is not sent.
-A capture made with `--sim` or `--lat`/`--lon` is never uploaded to any site; `export` warns about
-such a capture too. Sizes are printed in decimal units.
+the same counts as `export`, the CSV's size and its compressed size. Then it asks once for every
+site with something to send: `Upload to WDGWars and WiGLE? [y/N]`, or the one site's name. Without a
+terminal to ask on, it refuses before building anything unless given `--yes`. A site with no
+positioned rows is not sent. A capture made with `--sim` or `--lat`/`--lon` is never uploaded to any
+site; `export` warns about such a capture too. Sizes are printed in decimal units.
 
 The sites differ in two ways:
 

@@ -576,7 +576,7 @@ async fn prepare(
 
 /// `summary` as the binding carries it, its nodes named by `names`.
 fn exported(summary: wartui_core::export::ExportSummary, names: &NodeNames) -> Exported {
-    AppExported { summary, names: names.clone() }.into()
+    AppExported { summary, names: names.clone(), files: Vec::new() }.into()
 }
 
 /// What the summaries of `outcomes` call the nodes of the capture at `db`, read once. With no

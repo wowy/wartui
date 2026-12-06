@@ -238,7 +238,10 @@ suspend fun simulated(dir: Path): Path {
     val exported = withTimeout(DEADLINE_MS) {
         exportWigleCsv(settings, db.toString(), csv.toString(), ExportOptions(), "smoke")
     }
-    check(Files.exists(csv)) { "no export at $csv" }
+    // Gzipped, under the name with `.gz` added.
+    val gz = dir.resolve("simulated.csv.gz")
+    check(exported.files == listOf(gz.toString())) { "the export wrote ${exported.files}" }
+    check(Files.exists(gz)) { "no export at $gz" }
     check(exported.nodes.size == 3) { "the export names ${exported.nodes.map { it.name }}" }
 
     updateNodes(link)

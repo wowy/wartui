@@ -7,25 +7,27 @@
 //!
 //! Both ends default, so exporting the evening that just ended is `wartui export` and
 //! nothing else: the newest capture in the working directory, written out under its own
-//! name with `.csv` where the `.db` was. A name chosen that way is never written over —
+//! name with `.csv.gz` where the `.db` was. A name chosen that way is never written over —
 //! the reader did not pick it, and the file it would replace may be the one already
 //! uploaded — so `--out` is how to say another name, or the same one again and mean it.
 //!
-//! A capture of test data — made with `--sim` or `--lat`/`--lon` — still exports, since
-//! testing is what it is for, but with a warning not to submit the CSV anywhere.
+//! Every export is a file, gzipped and split past 20 MB of CSV, because those are the files
+//! WDGWars and WiGLE take by hand.
 //!
-//! Writing the file is `wartui_app::export`'s, and so is the rule a chosen name follows; the
-//! flags, standard output and every word are here.
+//! A capture of test data — made with `--sim` or `--lat`/`--lon` — still exports, since
+//! testing is what it is for, but with a warning not to submit the export anywhere.
+//!
+//! Writing the files is `wartui_app::export`'s, and so are the names and the rule a chosen
+//! name follows; the flags and every word are here.
 
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::Args as ClapArgs;
 use wartui_app::capture::{self, PREFIX, SUFFIX};
-use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
-use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary, wigle_csv};
+use wartui_app::export::{ExportError, Exported, NodeNames, OutName, out_paths};
+use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
 use wartui_core::store::{Connection, is_simulated, open_readonly};
 
 use crate::config::{self, Config};
@@ -64,7 +66,7 @@ impl Selection {
                 // invisible, and the case where that matters is the quiet one: a run that
                 // opened its store and then died leaves a file newer than the evening
                 // being read, and the result says nothing but `0 rows`.
-                // Standard error, because standard output may be the CSV.
+                // Standard error, because standard output is `analyze`'s report.
                 eprintln!("{verb} {}", found.display());
                 Ok(found)
             }
@@ -109,9 +111,11 @@ pub struct Args {
     #[command(flatten)]
     selection: Selection,
 
-    /// Where to write the WiGLE CSV. The capture's own name with `.csv` by
-    /// default, beside the capture itself; `-` writes to standard output. A
-    /// name chosen by default is not written over, so say it here to mean it.
+    /// Where to write the WiGLE CSV, gzipped. The capture's own name with
+    /// `.csv.gz` by default, beside the capture itself. `.gz` is added to a
+    /// name that lacks it, and an export past 20 MB of CSV splits into `-1`,
+    /// `-2` files. A name chosen by default is not written over, so say it
+    /// here to mean it.
     #[arg(long, short = 'o', value_name = "PATH")]
     out: Option<PathBuf>,
 }
@@ -123,11 +127,13 @@ pub fn run(args: Args) -> Result<()> {
         Some(path) => (path, false),
         None => (capture::export_path(&db), true),
     };
-    if is_the_capture(&out, &db) {
+    let single =
+        out_paths(&out, 1).with_context(|| format!("writing to {}", out.display()))?.remove(0);
+    if is_the_capture(&single, &db) {
         bail!(
-            "{} is the capture itself, and writing the export there would empty it; \
-             name the CSV with --out PATH",
-            out.display()
+            "{} is the capture itself, and writing the export there would replace it; \
+             name the export with --out PATH",
+            single.display()
         );
     }
     let conn = open_readonly(&db).with_context(|| format!("opening {}", db.display()))?;
@@ -135,20 +141,9 @@ pub fn run(args: Args) -> Result<()> {
     let filter = args.selection.filter(&config);
     let version = env!("CARGO_PKG_VERSION");
 
-    let summary = if out.as_os_str() == "-" {
-        let names = NodeNames::of(&conn);
-        let stdout = std::io::stdout();
-        let mut writer = BufWriter::new(stdout.lock());
-        let summary = wigle_csv(&conn, &filter, &mut writer, version)?;
-        writer.flush().context("flushing the export")?;
-        eprint!("{}", report(&summary, None, &names));
-        summary
-    } else {
-        let name = if derived { OutName::Chosen } else { OutName::Named };
-        let Exported { summary, names } = into_csv(&db, &out, name, &filter, version)?;
-        eprint!("{}", report(&summary, Some(&out), &names));
-        summary
-    };
+    let name = if derived { OutName::Chosen } else { OutName::Named };
+    let Exported { summary, names, files } = into_csv(&db, &out, name, &filter, version)?;
+    eprint!("{}", report(&summary, &files, &names));
 
     note_unpositioned(&summary);
     note_unknown_kind(&summary);
@@ -166,11 +161,11 @@ fn test_data_note(conn: &Connection, db: &Path) -> Result<Option<String>> {
     Ok(marked.then(|| test_data_warning(db)))
 }
 
-/// What `export` says about a capture of test data, whose CSV must go nowhere.
+/// What `export` says about a capture of test data, whose export must go nowhere.
 pub(crate) fn test_data_warning(db: &Path) -> String {
     format!(
-        "warning: {} holds test data (made with --sim or --lat/--lon). Do not submit this CSV \
-         to WiGLE, WDGWars or any other service.",
+        "warning: {} holds test data (made with --sim or --lat/--lon). Do not submit its \
+         export to WiGLE, WDGWars or any other service.",
         db.display()
     )
 }
@@ -236,11 +231,23 @@ fn quality_warnings(summary: &ExportSummary) -> String {
     text
 }
 
-/// What the export wrote and what the capture held, for standard error: standard output
-/// may be the CSV. `out` is `None` for standard output.
-fn report(summary: &ExportSummary, out: Option<&Path>, names: &NodeNames) -> String {
-    let dest = out.map_or_else(|| "standard output".to_owned(), |p| p.display().to_string());
-    format!("{} rows written to {dest}\n{}", thousands(summary.rows), details(summary, names))
+/// What the export wrote and what the capture held: the sightings and the rows they fold into,
+/// then the file, or the count of files and each on a line of its own, then [`details`].
+fn report(summary: &ExportSummary, files: &[PathBuf], names: &NodeNames) -> String {
+    let dest = match files {
+        [file] => format!("{}\n", file.display()),
+        files => {
+            let listed: String =
+                files.iter().map(|file| format!("  {}\n", file.display())).collect();
+            format!("{} files:\n{listed}", files.len())
+        }
+    };
+    format!(
+        "{} sightings, {} rows (deduped) written to {dest}{}",
+        thousands(summary.sightings()),
+        thousands(summary.rows),
+        details(summary, names)
+    )
 }
 
 /// Everything [`report`] says after its first line: what the capture held, by kind,
@@ -351,10 +358,11 @@ fn span(first_ms: i64, last_ms: i64) -> String {
 
 /// Whether `out` names the capture itself.
 ///
-/// Worth a syscall because the cost of missing it is the evening: the CSV is opened for
-/// writing before a row is read, so `--db tonight.db -o tonight.db` — one keystroke from
-/// a real command now that `-o` follows `--db` — truncates the store while the export
-/// holds it open, and the capture is the one thing here that cannot be taken again.
+/// Worth a syscall because the cost of missing it is the evening: an export under the
+/// operator's name is renamed over what is there, so `--db tonight.csv.gz -o tonight.csv.gz`
+/// would replace the store with its own export, and the capture is the one thing here that
+/// cannot be taken again. Only a capture whose name ends in `.gz` can match, since every
+/// export's does.
 ///
 /// Canonicalized, so `./tonight.db` and `tonight.db` are one answer rather than two, and
 /// so a link to the capture is recognized as the capture. A path that is not there yet
@@ -366,13 +374,12 @@ fn is_the_capture(out: &Path, db: &Path) -> bool {
     }
 }
 
-/// Write the capture at `db` to the CSV at `path` (`wartui_app::export::wigle_csv`), each
+/// Write the capture at `db` to the files `path` names (`wartui_app::export::wigle_csv`), each
 /// failure in this command's words.
 ///
-/// A name this command chose is never written over, and a failure part way through takes it
-/// back: an empty export left under the derived name would have the next run refuse it, blocking
-/// the retry. A path the reader typed is truncated as any other tool would, and left where it
-/// failed: they named the file, and what is in it is theirs to look at.
+/// A name this command chose is never written over. A path the reader typed is replaced, as any
+/// other tool would. Either way a failure leaves no file of the export, so the retry is never
+/// refused by what the failure left.
 fn into_csv(
     db: &Path,
     path: &Path,
@@ -384,25 +391,24 @@ fn into_csv(
         ExportError::Open(source) => {
             anyhow::Error::new(source).context(format!("opening {}", db.display()))
         }
-        ExportError::Exists => anyhow::anyhow!(
+        ExportError::Exists(taken) => anyhow::anyhow!(
             "{} already exists, and export will not write over a name it chose itself; \
-             name another with --out PATH, or --out {} to replace that one",
-            path.display(),
+             name another with --out PATH, or --out {} to replace that export",
+            taken.display(),
             path.display()
         ),
         ExportError::Create(source) => {
             anyhow::Error::new(source).context(format!("creating {}", path.display()))
         }
         ExportError::Export(source) => anyhow::Error::new(source),
-        ExportError::Flush(source) => anyhow::Error::new(source).context("flushing the export"),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use std::collections::BTreeMap;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
 
     use wartui_app::export::{NodeNames, OutName};
     use wartui_core::export::{Bands, ExportSummary, KindStats, NodeStats, Positions};
@@ -420,6 +426,11 @@ mod tests {
         std::fs::File::create(dir.path().join("out.csv")).unwrap();
         let error = newest_capture(dir.path()).unwrap_err().to_string();
         assert!(error.contains("--db"), "{error}");
+    }
+
+    /// The one file an unsplit export wrote.
+    fn one() -> Vec<PathBuf> {
+        vec![PathBuf::from("out.csv.gz")]
     }
 
     /// Names for a capture with no carrier, so every slot goes by its bus name.
@@ -482,8 +493,7 @@ mod tests {
 
     #[test]
     fn export_report_lists_nodes_by_bus_name_when_bridge_has_no_carrier() {
-        let text =
-            report(&evening(), Some(Path::new("wartui-2026-09-30-19-02-11.csv")), &bus_names());
+        let text = report(&evening(), &one(), &bus_names());
         assert!(text.contains("\n    A1  ble 112,233\n"), "{text}");
         assert!(text.contains("\n    A2  wifi 3,900,112\n"), "{text}");
         assert!(text.contains("1 heard Wi-Fi, 1 heard Bluetooth"), "{text}");
@@ -501,7 +511,7 @@ mod tests {
         // The board in a slot does not change its name.
         let boards = BTreeMap::from([(slot(0, 0), [0x02, 0, 0x5E, 0x10, 0x57, 0x84])]);
         let names = NodeNames::new(NodeBoard::Carrier14, &boards);
-        let text = report(&summary, None, &names);
+        let text = report(&summary, &one(), &names);
         assert!(text.contains("\n    N1   wifi 10\n    N2   wifi 20\n    N14  ble 30\n"), "{text}");
     }
 
@@ -510,7 +520,7 @@ mod tests {
         let mut summary = evening();
         summary.positions =
             Positions { gps: 3_000_000, platform: 896_000, fixed: 0, none: 116_345 };
-        let text = report(&summary, None, &bus_names());
+        let text = report(&summary, &one(), &bus_names());
         assert!(
             text.contains(
                 "  positions  gps 74.8%  static 0.0%  none 2.9%\n             platform 22.3%\n"
@@ -521,7 +531,7 @@ mod tests {
 
     #[test]
     fn export_report_omits_platform_share_when_no_sighting_was_placed_by_a_phone() {
-        let text = report(&evening(), None, &bus_names());
+        let text = report(&evening(), &one(), &bus_names());
         assert!(text.contains("  positions  gps 97.1%  static 0.0%  none 2.9%\n"), "{text}");
         assert!(!text.contains("platform"), "{text}");
     }
@@ -531,8 +541,8 @@ mod tests {
         let mut summary = evening();
         summary.ble = KindStats::default();
         summary.nodes.retain(|n| n.wifi > 0);
-        let text = report(&summary, None, &bus_names());
-        assert!(text.starts_with("47,952 rows written to standard output\n"), "{text}");
+        let text = report(&summary, &one(), &bus_names());
+        assert!(text.starts_with("3,900,112 sightings, 47,952 rows (deduped) "), "{text}");
         assert!(!text.contains("BLE"), "{text}");
         assert!(!text.contains("Bluetooth"), "{text}");
     }
@@ -543,7 +553,7 @@ mod tests {
         summary.wifi = KindStats::default();
         summary.wifi_bands = Bands::default();
         summary.nodes.retain(|n| n.ble > 0);
-        let text = report(&summary, None, &bus_names());
+        let text = report(&summary, &one(), &bus_names());
         assert!(!text.contains("Wi-Fi"), "{text}");
         assert!(text.contains("  BLE "), "{text}");
     }
@@ -555,14 +565,38 @@ mod tests {
         // the minutes shown.
         summary.first_rx = Some(1_790_794_979_000);
         summary.last_rx = Some(1_790_798_521_000);
-        let text = report(&summary, None, &bus_names());
+        let text = report(&summary, &one(), &bus_names());
         assert!(text.contains("2026-09-30 19:02 – 20:02 UTC (1h 0m)"), "{text}");
     }
 
     #[test]
+    fn export_report_names_file_when_export_is_unsplit() {
+        let text = report(&evening(), &one(), &bus_names());
+        assert!(
+            text.starts_with(
+                "4,012,345 sightings, 47,952 rows (deduped) written to out.csv.gz\n  Wi-Fi "
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn export_report_lists_each_file_when_export_is_split() {
+        let files: Vec<PathBuf> =
+            (1..=3).map(|n| PathBuf::from(format!("tonight-{n}.csv.gz"))).collect();
+        let text = report(&evening(), &files, &bus_names());
+        assert!(
+            text.starts_with(
+                "4,012,345 sightings, 47,952 rows (deduped) written to 3 files:\n  \
+                 tonight-1.csv.gz\n  tonight-2.csv.gz\n  tonight-3.csv.gz\n  Wi-Fi "
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn export_report_formats_thousands_when_counts_are_large() {
-        let text = report(&evening(), Some(Path::new("out.csv")), &bus_names());
-        assert!(text.starts_with("47,952 rows written to out.csv\n"), "{text}");
+        let text = report(&evening(), &one(), &bus_names());
         assert!(
             text.contains(
                 "  Wi-Fi      38,211 networks (2.4 GHz 30,100, 5 GHz 9,804)  \
@@ -580,14 +614,14 @@ mod tests {
     fn export_mgr_refuses_overwrite_when_auto_generated_file_already_exists() {
         let dir = tempfile::tempdir().unwrap();
         let db = capture(dir.path(), Vec::new());
-        let path = dir.path().join("wartui-2026-09-18-14-30-07.csv");
+        let path = dir.path().join("wartui-2026-09-18-14-30-07.csv.gz");
         std::fs::write(&path, "the export that was uploaded").unwrap();
         let filter = Selection { db: None, recapture: Some(0), config: None }
             .filter(&crate::config::Config::default());
         let error = into_csv(&db, &path, OutName::Chosen, &filter, "0.1.0").unwrap_err();
         let error = error.to_string();
         assert!(error.contains("--out"), "{error}");
-        assert!(error.contains("wartui-2026-09-18-14-30-07.csv"), "{error}");
+        assert!(error.starts_with(&format!("{} already exists", path.display())), "{error}");
         // And the file it refused to open is the one still there.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "the export that was uploaded");
     }
@@ -598,9 +632,7 @@ mod tests {
         let db = dir.path().join("tonight.db");
         std::fs::write(&db, "a capture").unwrap();
         assert!(is_the_capture(&dir.path().join(".").join("tonight.db"), &db));
-        assert!(!is_the_capture(&dir.path().join("tonight.csv"), &db));
-        // Standard output is not a path at all, and asking the filesystem says so.
-        assert!(!is_the_capture(Path::new("-"), &db));
+        assert!(!is_the_capture(&dir.path().join("tonight.csv.gz"), &db));
     }
 
     #[test]
@@ -615,7 +647,9 @@ mod tests {
         let selection = Selection { db: Some(db), recapture: Some(0), config: Some(config) };
         let args = Args { selection, out: Some(out.clone()) };
         super::run(args).unwrap();
-        let csv = std::fs::read_to_string(&out).unwrap();
+        let file = std::fs::File::open(dir.path().join("tonight.csv.gz")).unwrap();
+        let mut csv = String::new();
+        flate2::read::GzDecoder::new(file).read_to_string(&mut csv).unwrap();
         assert!(csv.contains("02:00:00:00:00:01"), "{csv}");
     }
 
@@ -640,7 +674,7 @@ mod tests {
         assert_eq!(
             test_data_warning(Path::new("tonight.db")),
             "warning: tonight.db holds test data (made with --sim or --lat/--lon). Do not \
-             submit this CSV to WiGLE, WDGWars or any other service."
+             submit its export to WiGLE, WDGWars or any other service."
         );
     }
 }
