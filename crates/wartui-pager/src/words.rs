@@ -463,7 +463,7 @@ pub fn not_ready(why: &NotReady) -> String {
 pub const fn row(row: Row) -> &'static str {
     match row {
         Row::Pool => "channels",
-        Row::Planner => "planner",
+        Row::Planner => "scan plan",
         Row::SparseNodes => "sparse nodes",
         Row::Fan => "fan",
         Row::Bluetooth => "scan bt",
@@ -520,7 +520,8 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     };
     // Writing into a `String` cannot fail.
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
-        let _ = write!(text, "; planner {planner}, sparse nodes {sparse_nodes} sent to the bridge");
+        let _ =
+            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the bridge");
     }
     if let Some(duty) = edit.fan {
         let _ = write!(text, "; fan {duty} sent to the bridge");

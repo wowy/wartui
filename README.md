@@ -206,16 +206,16 @@ the pop-up again if the run still waits.
 
 ### In settings (`c`)
 
-| Key                 | What it does                                                                                                                                 |
-|---------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                            |
-| `←` `→` / `h` `l`   | Change the selected row; the channels, planner and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
-| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                         |
-| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                   |
-| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                               |
-| `Enter`             | Apply every row; channels, planner, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
-| `Esc` / `q`         | Close without changing anything                                                                                                              |
-| `ctrl-c`            | Quit                                                                                                                                         |
+| Key                 | What it does                                                                                                                                   |
+|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`   | Move between rows                                                                                                                              |
+| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
+| `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
+| `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
+| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
+| `Esc` / `q`         | Close without changing anything                                                                                                                |
+| `ctrl-c`            | Quit                                                                                                                                           |
 
 On the `excluded ssids` page:
 

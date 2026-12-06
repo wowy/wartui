@@ -383,7 +383,7 @@ pub(super) fn apply(
     };
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
         text.push_str(&format!(
-            "; planner {planner}, sparse nodes {sparse_nodes} sent to the bridge"
+            "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the bridge"
         ));
     }
     if let Some(duty) = edit.fan {
@@ -563,8 +563,8 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (
             Some(Field::Planner),
             match modal.form.planner() {
-                Some(settings) => row("planner", &settings.planner, Field::Planner),
-                None => locked("planner", Field::Planner),
+                Some(settings) => row("scan plan", &settings.planner, Field::Planner),
+                None => locked("scan plan", Field::Planner),
             },
         ),
         (
@@ -967,7 +967,7 @@ mod tests {
         assert_eq!(modal.form.planner(), Some(planner));
         assert_eq!(modal.form.edit().planner, None, "seeded, so unmoved");
         let rendered = modal_screen(&snapshot, &mut ui);
-        assert!(rendered.contains("planner           ◂ weighted ▸"), "{rendered}");
+        assert!(rendered.contains("scan plan         ◂ weighted ▸"), "{rendered}");
         assert!(rendered.contains("sparse nodes      ◂ 3 ▸"), "{rendered}");
     }
 
@@ -983,7 +983,7 @@ mod tests {
             assert_eq!(ui.modal().expect("open").form.planner(), None, "{field:?}");
 
             let rendered = modal_screen(&snapshot, &mut ui);
-            assert!(rendered.contains("planner             no bridge"), "{rendered}");
+            assert!(rendered.contains("scan plan           no bridge"), "{rendered}");
             assert!(rendered.contains("sparse nodes        no bridge"), "{rendered}");
 
             ui.on_modal_key(key(KeyCode::Enter), &snapshot);
@@ -1001,7 +1001,7 @@ mod tests {
         // A value sent while the link is down would be dropped, not stored.
         assert_eq!(ui.modal().expect("open").form.planner(), None);
         let rendered = modal_screen(&snapshot, &mut ui);
-        assert!(rendered.contains("planner             no bridge"), "{rendered}");
+        assert!(rendered.contains("scan plan           no bridge"), "{rendered}");
         assert!(rendered.contains("sparse nodes        no bridge"), "{rendered}");
     }
 
@@ -1067,7 +1067,7 @@ mod tests {
         );
 
         let rendered = modal_screen(&snapshot, &mut ui);
-        assert!(rendered.contains("planner           ◂ even ▸"), "{rendered}");
+        assert!(rendered.contains("scan plan         ◂ even ▸"), "{rendered}");
         assert!(rendered.contains("sparse nodes        even deal"), "{rendered}");
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
@@ -1091,7 +1091,7 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "settings applied; planner weighted, sparse nodes auto sent to the bridge;"
+                "settings applied; scan plan weighted, sparse nodes auto sent to the bridge;"
             ),
             "{notice}"
         );
@@ -1115,7 +1115,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
-            notice.contains("; planner weighted, sparse nodes 2 sent to the bridge"),
+            notice.contains("; scan plan weighted, sparse nodes 2 sent to the bridge"),
             "{notice}"
         );
     }
@@ -1137,7 +1137,7 @@ mod tests {
 
         assert!(rx.try_recv().is_err(), "no SetPlanner");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(!notice.contains("planner"), "{notice}");
+        assert!(!notice.contains("scan plan"), "{notice}");
     }
 
     #[test]
@@ -1157,7 +1157,7 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "channels EU sent to the bridge; planner weighted, sparse nodes auto sent to the \
+                "channels EU sent to the bridge; scan plan weighted, sparse nodes auto sent to the \
                  bridge;"
             ),
             "{notice}"
@@ -3139,7 +3139,7 @@ mod tests {
         let row = |y: u16| -> String { (5..53).map(|x| buffer[(x, y)].symbol()).collect() };
         assert!(row(0).starts_with("┌ settings "), "{rendered}");
         assert!(row(1).starts_with("│channels          ◂ All ▸"), "{rendered}");
-        assert!(row(2).starts_with("│planner           ◂ even ▸"), "{rendered}");
+        assert!(row(2).starts_with("│scan plan         ◂ even ▸"), "{rendered}");
         assert!(row(3).starts_with("│sparse nodes        even deal"), "{rendered}");
         assert!(row(4).starts_with("│fan "), "{rendered}");
         assert_eq!(row(25), format!("└{}┘", "─".repeat(46)), "{rendered}");
@@ -3202,7 +3202,7 @@ mod tests {
 
     const TOP_ROWS: [&str; 8] = [
         "channels",
-        "planner",
+        "scan plan",
         "sparse nodes",
         "fan",
         "scan bt",
