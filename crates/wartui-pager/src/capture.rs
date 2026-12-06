@@ -135,9 +135,13 @@ pub fn start(
     match Session::start(planned.config, link, announced, Some(health), settings) {
         Ok(session) => {
             tracing::info!(db = %planned.path.display(), bluetooth, "capture started");
-            // A fresh session's queue is empty, so this is all but certain to go.
+            // A fresh session's queue is empty, so this fails only if the engine has already
+            // stopped, which ends the capture anyway.
             if session.controls().command(Command::SetBluetooth(bluetooth)).is_err() {
-                tracing::warn!(bluetooth, "the engine is busy; the picked scan mode was not sent");
+                tracing::warn!(
+                    bluetooth,
+                    "the engine is busy or has stopped; the picked scan mode was not sent"
+                );
             }
             Ok(session)
         }
