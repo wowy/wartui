@@ -238,7 +238,8 @@ the most the queue held since the bridge booted, so it can predate the capture. 
   node of this build sends, which the bridge dropped and left out of `frames received`
 - `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host row
 - the `health` line, when nothing could be read; off a Pi it holds only the temperature
-- the `battery min` clause, when the host has no hwmon device named `battery`
+- the `battery min` clause, when the host has no battery fuel gauge wartui reads: an hwmon
+  `battery` or a `power_supply` of type `Battery`
 
 The host records a `host_status` row when the capture starts, every 5 s, and at shutdown. Each
 `bridge_status` row records the frames the host had read when the reply arrived. `frames

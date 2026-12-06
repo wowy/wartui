@@ -304,8 +304,9 @@ CREATE TABLE IF NOT EXISTS bridge_bluetooth (
 -- and `store_written`/`store_dropped` are counts since the capture began. `lag_peak_us`,
 -- `store_queue_peak` and `store_commit_peak_us` are the largest since the previous row.
 -- `throttled` is the Raspberry Pi firmware's `get_throttled` word, NULL off a Pi; `soc_temp_mc` is
--- thermal zone 0 in milli-degrees Celsius, NULL when unreadable. `battery_mv` and `battery_ma` are the `battery` hwmon's
--- voltage and current as its driver reports them, NULL on a host without one.
+-- thermal zone 0 in milli-degrees Celsius, NULL when unreadable. `battery_mv` and `battery_ma` are
+-- the battery fuel gauge's voltage and current, current positive while charging, NULL on a host
+-- without one.
 CREATE TABLE IF NOT EXISTS host_status (
   id INTEGER PRIMARY KEY,
   at INTEGER NOT NULL,
