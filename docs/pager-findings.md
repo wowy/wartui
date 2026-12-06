@@ -237,7 +237,8 @@ certificates against, is right.
   and `hciconfig` are installed. **`bluetoothd` does not run.**
 - **Hak5's `blue5` runs on the adapter for recon.** `blue5ctl status` reads `adapter up`,
   `lescan yes`, `classic yes`, `active no`, and it had seen 110 devices. Whether it leaves the
-  adapter to another program was not tried.
+  adapter to another program was not tried here; § "Bluetooth to the bridge through BlueZ"
+  below tries it.
 
 ## Storage and memory
 
@@ -362,7 +363,9 @@ the second then returns 127, so the script checks `kill -0` before it waits agai
 ## Bluetooth to the bridge through BlueZ — spike on 9D:6C, 2026-12-06
 
 The spike for #467, on the same Pager on firmware 2.1.0, against 9D:6C on firmware 3.0.0 with its
-carrier-14. `wartui` was built at `e9cb55aa`, then with the listing wait below raised to 30 s.
+carrier-14. `wartui` was built at `e9cb55aa`, then with `LIST_WITHIN`, the transport's wait for
+the OS's device listing, raised from 5 s to 30 s. `pineapd`'s GPS was turned off, uncommitted,
+while the bridge was on the USB-A port.
 
 | Check | Result |
 | --- | --- |
@@ -371,7 +374,7 @@ carrier-14. `wartui` was built at `e9cb55aa`, then with the listing wait below r
 | `blue5.main.hci=1`, uncommitted, and `blue5` restarted | Held. `blue5` waits for an `hci1` that is absent, and the daemon leaves it |
 | `bluetoothd` started on `hci0` after that | BlueZ 5.72, powered at once. `Pairable: no` until turned on |
 | A scan for the bridge through btleplug | Found 9D:6C in about 3 s |
-| BlueZ's listing of its devices | 6.9 s for 49 devices in btleplug's `peripherals()`, past the transport's 5 s |
+| BlueZ's listing of its devices | 6.9 s for 49 devices in btleplug's `peripherals()`, past `LIST_WITHIN`'s 5 s |
 | `wartui bluetooth pair`, window opened over USB | Failed 4 of 4: `AuthenticationCanceled` |
 | The same, after a reboot | Failed the same way |
 
@@ -381,14 +384,14 @@ Exchange MTU 150 ms after that. No `Number of Completed Packets` event follows, 
 arrives. The bridge disconnects the Pager 3 s after the connection, as it drops a silent
 central: its status counted 0 pairings, 0 failed pairings and 4 unbonded kicks. `hciconfig`
 counted the ACL packets handed to the driver (`TX acl:2` on the fresh boot, with no errors) and
-none received, ever (`RX acl:0`). The link layer stayed up for the 3 s, so the radio connected.
-The MT7921U took the host's ACL packets over USB and never sent them.
+none received in any LE run (`RX acl:0`). The link layer stayed up for the 3 s, so the radio
+connected. The MT7921U took the host's ACL packets over USB and never sent them.
 
-**Neither guess that was tested explains it.** It failed the same with the MT7921U's own Wi-Fi,
-`wlan1mon`, down. It failed the same after a reboot, before anything had power-cycled the
-adapter. Hak5's `/etc/init.d/btusb` notes that a shared-USB reset in the wrong probe order leaves
-btusb without its URBs; the reboot's run had only the boot's adapter setups. `blue5` only scans,
-so nothing on the Pager is known to have used the adapter's ACL path.
+**Neither test cleared it.** It failed the same with the MT7921U's own Wi-Fi, `wlan1mon`, down.
+It failed the same after a reboot, before anything had power-cycled the adapter. That rules out
+a re-probe later in the day. It does not rule out a wrong probe order at boot, which Hak5's
+`/etc/init.d/btusb` says leaves btusb without its URBs: a reboot repeats the boot's probe.
+`blue5` only scans, so nothing on the Pager is known to have used the adapter's ACL path.
 
 **btleplug's listing is slow on this CPU.** `peripherals()` alone took 6.9 s for 49 devices, and
 wartui's own reads added 0.3 s. One run of `bluez-async` 0.9.0 also panicked in a worker,
