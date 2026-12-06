@@ -7,6 +7,39 @@ capture as the terminal view, from `wartui_app::view::View`.
 It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It uploads
 captures to WDGWars and WiGLE and exports them as WiGLE CSVs.
 
+## Installing
+
+It needs Pager firmware 2.0 or later. Plug the bridge into the Pager's USB-A port, with the cable
+to the board's DATA port.
+
+1. Download a release's `wartui-pager-payload-vX.Y.Z.tar.gz`, or a CI run's
+   `wartui-pager-payload-vX.Y.Z-N-g<commit>.tar.gz`: N commits after `vX.Y.Z`, at `<commit>`.
+2. Unpack it on the computer: `tar -xzf wartui-pager-payload-*.tar.gz` makes `wartui/`.
+3. Copy it to the Pager: `scp -r wartui root@<pager>:/root/payloads/user/reconnaissance/`.
+4. Run wartui from the Payloads menu.
+
+The `# Version:` line of the installed `payload.sh` names the build.
+
+To build the payload, cross-build the binary as
+[`wartui`'s manual](../wartui/README.md#building-for-32-bit-mips) says, then package it:
+
+```sh
+cargo +nightly zigbuild --release -Z build-std=std,panic_abort \
+  --target mipsel-unknown-linux-musl -p wartui-pager
+tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dist
+```
+
+`package.sh` names the tarball for `WARTUI_RELEASE_TAG` when it is set, else for `git describe`
+against the last release, so it needs the tags (`git fetch --tags`).
+
+## Where things live
+
+| What | Where |
+|---|---|
+| The payload | `/root/payloads/user/reconnaissance/wartui` |
+| The config | `/root/.config/wartui/wartui.toml`: the payload sets `HOME` to `/root` |
+| Captures and exports | `/root/loot/wartui` |
+
 ## Running it
 
 ```sh
@@ -17,7 +50,9 @@ wartui-pager --log-file PATH                # the only way to see transport logs
 ```
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
-one. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary takes the screen itself.
+one. The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL_TAKEOVER`, so the
+binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary
+takes the screen itself.
 
 Start capture waits on Connecting until the bridge announces itself, showing each reason the
 link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
@@ -53,7 +88,15 @@ kept as the file has them. A row with nothing to change says why, in the termina
 press that does something says so on the bottom line for 10 s. The Summary gives the capture's
 file name, the rows written and dropped, and any port that has not closed.
 
-POWER is the firmware's. A stop signal stops the capture as Stop capture does, and exits. The
+POWER is the firmware's.
+
+## Stopping
+
+Stop capture, then Exit, is the way out. The firmware's B stop does not reach the app while it
+holds the screen, for a press or a long hold.
+
+A stop signal stops the capture as Stop capture does, and exits. The payload passes the
+firmware's on and waits for the app, so a stop from the firmware still commits the capture. The
 process exits non-zero when a capture does not stop cleanly.
 
 ## Uploading and exporting
@@ -102,6 +145,20 @@ turn it back on.
 The Pager vibrates once when the link drops. At each capture's end and at exit it sends
 `LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`
 command takes about 0.4 s of the second the firmware allows.
+
+## Troubleshooting
+
+- **No bridge found.** Check that the cable goes to the board's DATA port.
+- **The screen stays taken after the app.** A stop that overruns the firmware's second kills the
+  payload before it gives the screen back. Run `UI_RELEASE` over SSH.
+- **"wartui is already running".** A copy still runs. A hard stop leaves its lock,
+  `/tmp/wartui-pager.lock`, behind, and the next launch takes it over once that app is gone.
+- **Stopping it from SSH.** Send `SIGINT` to the payload's process group, as the firmware does:
+  `kill -INT -<pgid>`. Busybox's `kill` takes no `--`. The lock holds the app's PID, and field 5
+  of `/proc/<pid>/stat` is its group:
+  `kill -INT -$(cut -d' ' -f5 /proc/$(cat /tmp/wartui-pager.lock/pid)/stat)`.
+
+[`docs/pager-findings.md`](../../docs/pager-findings.md) has what the bench measured.
 
 ## Seeing the screens
 

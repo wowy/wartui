@@ -140,6 +140,12 @@ wartui sd format  # erase the bridge's microSD card and format it FAT32; `sd` sh
 wartui sd-log LOG/ # print the bridge's log as text, from the card's files
 ```
 
+### On a WiFi Pineapple Pager
+
+`wartui-pager` runs a capture on Hak5's WiFi Pineapple Pager, on its screen and buttons. Each
+release carries it as a payload, `wartui-pager-payload-vX.Y.Z.tar.gz`.
+[Its manual](crates/wartui-pager/README.md) says how to install and run it.
+
 ## Subprojects
 
 | Path                                                     | What it is                                                                                                                     |

@@ -15,7 +15,8 @@ name: Release
 # flash, and the app image `flash-bridge` sends it over USB. The P4 loader's merged image is built
 # by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it. The host is built for x86_64
 # Linux, arm64 Linux (the Raspberry Pi 5 and CM5) and Apple Silicon macOS, one
-# `wartui-<target>.tar.gz` each.
+# `wartui-<target>.tar.gz` each. The Pager app ships as a payload,
+# `wartui-pager-payload-<tag>.tar.gz`; no code downloads it, so no constant must match its name.
 #
 # `verify` runs first and stops a bad tag before anything builds: the tag, less any pre-release
 # suffix, must be `v` and the workspace version, and a node firmware changed since the previous
@@ -305,8 +306,42 @@ jobs:
           path: wartui-${{matrix.target}}.tar.gz
           archive: false
 
+  pager:
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      # The `mips` job's nightly and Zig, in `wartui.yml`: bump them together.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-01
+          components: rust-src
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build
+        env:
+          WARTUI_RELEASE_TAG: ${{ github.ref_name }}
+        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-pager --locked
+
+      # Stamps the tag into the payload and its name.
+      - name: Package
+        env:
+          WARTUI_RELEASE_TAG: ${{ github.ref_name }}
+        run: tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/wartui-pager-payload-*.tar.gz
+          archive: false
+
   release:
-    needs: [verify, firmware, p4-bridge, p4-c6-loader, host]
+    needs: [verify, firmware, p4-bridge, p4-c6-loader, host, pager]
     runs-on: ubuntu-latest
     permissions:
       contents: write

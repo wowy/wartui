@@ -87,8 +87,16 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # The history and tags, for the payload's version (`tools/pager/package.sh`).
       - uses: actions/checkout@v7
-      # The nightly the MIPS bench used (`docs/mips-build-findings.md`); bump it on purpose.
+        with:
+          fetch-depth: 0
+      - name: The Pager scripts parse
+        run: |
+          bash -n crates/wartui-pager/payload/payload.sh
+          bash -n tools/pager/package.sh
+      # The nightly the MIPS bench used (`docs/mips-build-findings.md`); bump it on purpose. The
+      # release's `pager` job builds with the same nightly and Zig: bump them together.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-01
@@ -126,3 +134,11 @@ jobs:
       # Each binary by `-p`: a workspace build pulls in uniffi-bindgen, which needs 64-bit atomics.
       - name: Build
         run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui -p wartui-pager --locked
+
+      # Stamps `git describe`'s version, `v1.2.3-14-gdeec97b`, into the payload and its name.
+      - name: Package the Pager payload
+        run: tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dist
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/wartui-pager-payload-*.tar.gz
+          archive: false
