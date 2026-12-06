@@ -11,6 +11,7 @@ use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View}
 use wartui_bridge::BridgeInfo;
 use wartui_core::engine::{BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats};
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
 use wartui_proto::bus::{
@@ -220,6 +221,8 @@ pub fn running(board: NodeBoard) -> Snapshot {
         power_answer: None,
         sd_answer: None,
         awaiting_fix: false,
+        // The Pager's battery gauge, as its About menu shows it.
+        host: Health { battery_pct: Some(56), soc_temp_mc: Some(56_600), ..Health::default() },
     }
 }
 

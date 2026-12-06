@@ -88,6 +88,7 @@ pub(crate) use node::supply_dropped_from;
 pub(crate) use rx::advance_since_boot;
 
 use crate::distinct::Distinct;
+use crate::health::Health;
 use crate::position::PositionChain;
 use crate::record::{BridgeStatusSeen, CaptureSettings, HostStatus, Record};
 use crate::ubx;
@@ -186,6 +187,9 @@ pub struct FleetEngine {
     power_answer: Option<PowerAnswer>,
     /// The bridge's last answer to a format of its microSD card.
     sd_answer: Option<SdAnswer>,
+    /// The host's own health from the latest [`Event::HostSample`], its charge checked as
+    /// [`Self::on_host_sample`] records it. Every field `None` before the first.
+    host: Health,
 }
 
 impl FleetEngine {
@@ -255,6 +259,7 @@ impl FleetEngine {
             behind_peak_us: 0,
             power_answer: None,
             sd_answer: None,
+            host: Health::default(),
             config,
         }
     }
@@ -354,6 +359,13 @@ impl FleetEngine {
 
     /// Record the runtime's sample, this engine's counters and the lag peak, which then resets.
     fn on_host_sample(&mut self, sample: HostSample, now: Now, batch: &mut ActionBatch) {
+        let health = Health {
+            // Checked here because any front end supplies it, a phone's included. Past 100 it is
+            // not a charge, so it is taken as unknown rather than clamped.
+            battery_pct: sample.health.battery_pct.filter(|pct| *pct <= 100),
+            ..sample.health
+        };
+        self.host = health;
         let c = &self.counters;
         batch.records.push(Record::HostStatus(HostStatus {
             at_ms: now.unix_ms,
@@ -367,13 +379,11 @@ impl FleetEngine {
             store_dropped: sample.store.dropped,
             store_queue_peak: sample.peaks.queue,
             store_commit_peak_us: sample.peaks.commit_us,
-            throttled: sample.health.throttled,
-            soc_temp_mc: sample.health.soc_temp_mc,
-            battery_mv: sample.health.battery_mv,
-            battery_ma: sample.health.battery_ma,
-            // Checked here because any front end supplies it, a phone's included. Past 100 it is
-            // not a charge, so it is recorded as unknown rather than clamped.
-            battery_pct: sample.health.battery_pct.filter(|pct| *pct <= 100),
+            throttled: health.throttled,
+            soc_temp_mc: health.soc_temp_mc,
+            battery_mv: health.battery_mv,
+            battery_ma: health.battery_ma,
+            battery_pct: health.battery_pct,
         }));
     }
 

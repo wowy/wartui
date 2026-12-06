@@ -2676,6 +2676,35 @@ fn engine_records_no_battery_pct_when_sample_reads_past_100() {
     assert_eq!(full.battery_pct, Some(100), "100 is a full charge");
 }
 
+#[test]
+fn engine_shows_host_health_in_snapshot_when_host_sample_arrives() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    assert_eq!(engine.snapshot(clock.at(0), StoreStats::default()).host, Health::default());
+    let health = Health {
+        soc_temp_mc: Some(56_600),
+        battery_mv: Some(4_185),
+        battery_pct: Some(56),
+        ..Health::default()
+    };
+    let sample = HostSample { health, ..HostSample::default() };
+    engine.handle(Event::HostSample(sample), clock.at(1));
+    assert_eq!(engine.snapshot(clock.at(1), StoreStats::default()).host, health);
+}
+
+#[test]
+fn engine_shows_no_battery_pct_in_snapshot_when_sample_reads_past_100() {
+    // The snapshot and the recorded row take the charge alike.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let health = Health { soc_temp_mc: Some(56_600), battery_pct: Some(101), ..Health::default() };
+    let sample = HostSample { health, ..HostSample::default() };
+    let row = host_status(&engine.handle(Event::HostSample(sample), clock.at(1)));
+    let host = engine.snapshot(clock.at(1), StoreStats::default()).host;
+    assert_eq!((host.soc_temp_mc, host.battery_pct), (Some(56_600), None));
+    assert_eq!(row.battery_pct, None);
+}
+
 fn garbled() -> Event {
     Event::Link(LinkEvent::Garbled(LinkError::Corrupt))
 }

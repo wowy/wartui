@@ -683,6 +683,36 @@ const fn link_color(view: &View) -> Color {
     if view.link.up { palette::OK } else { palette::FAULT }
 }
 
+/// The battery's color: green above 30 %, yellow down to 10 %, red below.
+const fn battery_color(pct: u8) -> Color {
+    if pct > 30 {
+        palette::OK
+    } else if pct >= 10 {
+        palette::WARNING
+    } else {
+        palette::FAULT
+    }
+}
+
+/// A battery icon whose nub ends at `right`, its top at `y`, with the charge inside, all in
+/// [`battery_color`]. The body fits `100%` whatever the charge, so the icon holds still as it
+/// moves. Returns the icon's left edge.
+fn battery_gauge(canvas: &mut Canvas<'_>, right: i32, y: i32, pct: u8) -> i32 {
+    const PAD: i32 = 2;
+    const NUB_W: i32 = 2;
+    let color = battery_color(pct);
+    let h = canvas.fonts.line(Fonts::SMALL);
+    let body_w = canvas.fonts.width("100%", Fonts::SMALL) + 2 * (PAD + 1);
+    let body_x = right - NUB_W - body_w;
+    canvas.outline(body_x, y, body_w, h, 1, color);
+    let nub_h = h / 2;
+    canvas.fill(right - NUB_W, y + (h - nub_h) / 2, NUB_W, nub_h, color);
+    let text = words::battery(pct);
+    let text_w = canvas.fonts.width(&text, Fonts::SMALL);
+    canvas.text(body_x + (body_w - text_w) / 2, y, text_w, &text, color, Fonts::SMALL);
+    body_x
+}
+
 /// The scan's color: dim before the bridge reports, yellow while nothing or no Bluetooth node
 /// scans.
 const fn scan_color(scan: &ScanShown) -> Color {
@@ -703,9 +733,10 @@ const fn planning_color(planning: Planning) -> Color {
     }
 }
 
-/// The header's left side: the link, the receiver and a missing position.
+/// The header's left side: the link without the bridge's address, the receiver and a missing
+/// position.
 fn link_line(view: &View) -> Vec<(String, Color)> {
-    let mut segments = vec![(words::link(view), link_color(view))];
+    let mut segments = vec![(words::header_link(view), link_color(view))];
     if let Some(receiver) = &view.receiver {
         let color = match receiver.summary {
             ReceiverSummary::Positioning { .. } => palette::OK,
@@ -772,17 +803,28 @@ const BLE_DROP: i32 = 44;
 /// Where the strip starts, from the end of the big count's line, which is blank below the digits.
 const STRIP_DROP: i32 = -9;
 
-/// The fleet: a header line; the unique AP count, big, and the Bluetooth count beside it; a strip
-/// of a cell per slot; the problem line; and the notice, or else the most urgent fault, or else
-/// the first note. While the scan waits for a fix, a box under the header says so.
+/// The fleet: a header line, the link line on the left and the host's temperature and battery on
+/// the right; the unique AP count, big, and the Bluetooth count beside it; a strip of a cell per
+/// slot; the problem line; and the notice, or else the most urgent fault, or else the first note.
+/// While the scan waits for a fix, a box under the header says so. A host reading that is not
+/// known draws nothing.
 fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
     let (small, body) = (canvas.fonts.line(Fonts::SMALL), canvas.fonts.line(Fonts::BODY));
 
-    let time = words::elapsed(view.now_ms - view.started_at_ms);
-    let time_w = canvas.fonts.width(&time, Fonts::SMALL);
-    let time_x = WIDTH - MARGIN - time_w;
-    canvas.text(time_x, 1, time_w, &time, palette::TEXT, Fonts::SMALL);
-    canvas.row(1, time_x - canvas.fonts.width("  ", Fonts::SMALL), &link_line(view), Fonts::SMALL);
+    // Right to left: the battery, the temperature, then the link line in what is left.
+    let gap = canvas.fonts.width("  ", Fonts::SMALL);
+    let mut right = WIDTH - MARGIN;
+    if let Some(pct) = view.host.battery_pct {
+        right = battery_gauge(canvas, right, 1, pct) - gap;
+    }
+    if let Some(mc) = view.host.temp_mc {
+        let temp = words::host_temp(mc);
+        let temp_w = canvas.fonts.width(&temp, Fonts::SMALL);
+        right -= temp_w;
+        canvas.text(right, 1, temp_w, &temp, palette::TEXT, Fonts::SMALL);
+        right -= gap;
+    }
+    canvas.row(1, right, &link_line(view), Fonts::SMALL);
     let rule = 2 + small;
     canvas.rule(rule);
 
@@ -1065,6 +1107,14 @@ fn faults(canvas: &mut Canvas<'_>, view: &View, scroll: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_color_steps_down_when_charge_crosses_thirty_and_ten() {
+        assert_eq!(battery_color(31), palette::OK);
+        assert_eq!(battery_color(30), palette::WARNING);
+        assert_eq!(battery_color(10), palette::WARNING);
+        assert_eq!(battery_color(9), palette::FAULT);
+    }
 
     #[test]
     fn fit_cuts_with_dots_when_text_is_wider_than_room() {

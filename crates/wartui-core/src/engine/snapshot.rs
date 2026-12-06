@@ -13,6 +13,7 @@ use wartui_proto::sd::SdSpeed;
 use super::rx::DUPLICATE_BATCH_WINDOW_US;
 use super::{FleetEngine, NodeState, Now, StoreStats};
 use crate::gps::{Gps, GpsStatus, GpsView};
+use crate::health::Health;
 use crate::record::{Observation, ssid_text};
 
 /// Running totals, all of them since the engine started.
@@ -192,6 +193,9 @@ pub struct Snapshot {
     /// ([`EngineConfig::wait_for_fix`](super::EngineConfig::wait_for_fix)): the view shows its
     /// pop-up exactly while this holds.
     pub awaiting_fix: bool,
+    /// The host's own health, from the latest host sample, its charge past 100 taken as unknown.
+    /// Every field `None` before the first.
+    pub host: Health,
 }
 
 /// The bridge's answer to a power-cycle. [`power_cycled_text`] words it.
@@ -393,6 +397,7 @@ impl FleetEngine {
             power_answer: self.power_answer,
             sd_answer: self.sd_answer,
             awaiting_fix: self.fix_wait,
+            host: self.host,
         }
     }
 

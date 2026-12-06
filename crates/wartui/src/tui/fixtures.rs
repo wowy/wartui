@@ -276,6 +276,7 @@ pub(super) fn busy() -> Snapshot {
         power_answer: None,
         sd_answer: None,
         awaiting_fix: false,
+        host: wartui_core::health::Health::default(),
     }
 }
 

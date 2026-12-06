@@ -6,14 +6,15 @@ use chrono::{NaiveDate, NaiveTime};
 use wartui_app::settings::Link;
 use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
-    HostShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown, Planning,
-    PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
-    SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
-    ShareShown, SkyDate, SlotShown, View, approx,
+    HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown,
+    Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary,
+    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed,
+    SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause};
 use wartui_core::engine::{NodeView, PowerAnswer, SdAnswer, Snapshot};
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
 use wartui_proto::bus::{
@@ -112,6 +113,19 @@ fn view_ignores_bridges_central_when_link_is_down() {
     assert_eq!(usb(&snapshot).link.host, HostShown::Usb { bluetooth_waits: false });
     let bluetooth = View::of(&snapshot, Link::Bluetooth);
     assert_eq!(bluetooth.link.host, HostShown::Bluetooth { mtu: None });
+}
+
+#[test]
+fn view_shows_host_battery_and_temperature_when_host_reads_them() {
+    let mut snapshot = running(Vec::new());
+    snapshot.host = Health {
+        battery_pct: Some(56),
+        soc_temp_mc: Some(56_600),
+        battery_mv: Some(4_185),
+        ..Health::default()
+    };
+    assert_eq!(usb(&snapshot).host, HostView { battery_pct: Some(56), temp_mc: Some(56_600) });
+    assert_eq!(usb(&running(Vec::new())).host, HostView::default());
 }
 
 #[test]

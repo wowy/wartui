@@ -90,6 +90,8 @@ pub struct View {
     pub settings: SettingsShown,
     /// The bridge's latest answers to a power-cycle and a format.
     pub answers: Answers,
+    /// The host's own battery and temperature, from its latest health reading.
+    pub host: HostView,
 }
 
 impl View {
@@ -123,8 +125,22 @@ impl View {
             awaiting_fix: snapshot.awaiting_fix,
             settings: settings::of(snapshot),
             answers: settings::answers(snapshot),
+            host: HostView {
+                battery_pct: snapshot.host.battery_pct,
+                temp_mc: snapshot.host.soc_temp_mc,
+            },
         }
     }
+}
+
+/// The host's own battery and temperature. Each `None` where the host cannot read it, and before
+/// its first reading.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostView {
+    /// The battery's charge in percent, 0–100.
+    pub battery_pct: Option<u8>,
+    /// The host's temperature in thousandths of a degree Celsius.
+    pub temp_mc: Option<i32>,
 }
 
 /// The host link and whether it is up.

@@ -86,13 +86,6 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// A duration as `HH:MM:SS`.
-#[must_use]
-pub fn elapsed(ms: i64) -> String {
-    let secs = ms.max(0) / 1000;
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
-}
-
 /// What the operator most needs to know about a node.
 #[must_use]
 pub fn status(status: NodeStatus) -> String {
@@ -201,6 +194,31 @@ pub fn link(view: &View) -> String {
         Some(bridge) => format!("{host} {} down", bridge.mac_tail),
         None => format!("{host}, waiting for bridge"),
     }
+}
+
+/// The link and whether it is up, without the bridge's address, for the fleet header: `usb`,
+/// `usb down`, or `usb, waiting for bridge`.
+#[must_use]
+pub fn header_link(view: &View) -> String {
+    let host = host(view.link.host);
+    match &view.bridge {
+        Some(_) if view.link.up => host,
+        Some(_) => format!("{host} down"),
+        None => format!("{host}, waiting for bridge"),
+    }
+}
+
+/// The host's temperature in whole degrees, `56 °C`, from thousandths of a degree. Truncated
+/// toward zero, as the Pager's About menu drops the tenths.
+#[must_use]
+pub fn host_temp(mc: i32) -> String {
+    format!("{} °C", mc / 1000)
+}
+
+/// The host battery's charge, `56%`.
+#[must_use]
+pub fn battery(pct: u8) -> String {
+    format!("{pct}%")
 }
 
 /// What the bridge's planner scans: `scan wifi`, `scan wifi +bt N7`.
@@ -601,8 +619,13 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_reads_hours_when_run_is_long() {
-        assert_eq!(elapsed(3_723_000), "01:02:03");
-        assert_eq!(elapsed(-5), "00:00:00");
+    fn host_temp_drops_tenths_when_reading_has_them() {
+        assert_eq!(host_temp(56_600), "56 °C");
+        assert_eq!(host_temp(56_999), "56 °C");
+    }
+
+    #[test]
+    fn battery_reads_percent_when_charge_is_known() {
+        assert_eq!(battery(56), "56%");
     }
 }

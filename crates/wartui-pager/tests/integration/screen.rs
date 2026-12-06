@@ -9,7 +9,9 @@ use crate::common::{
 use pagerctl::Color;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
-use wartui_app::view::{NodeStatus, Planning, ScanShown, Severity, View, approx};
+use wartui_app::view::{
+    HostView, LinkView, NodeStatus, Planning, ScanShown, Severity, View, approx,
+};
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
@@ -287,6 +289,55 @@ fn screen_shows_scan_planner_and_sightings_when_menu_is_up() {
                 assert!(shown.contains(&expected.as_str()), "{board} {n}: {expected} in {shown:?}");
             }
         }
+    }
+}
+
+#[test]
+fn screen_shows_host_temperature_and_battery_in_header_when_fleet_is_up() {
+    let view = view(&fleet_of(7, NodeBoard::Carrier14));
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = colored(&frame);
+    assert!(shown.contains(&("56%", screen::palette::OK)), "{shown:?}");
+    assert!(shown.contains(&("56 °C", screen::palette::TEXT)), "{shown:?}");
+    let tail = &view.bridge.as_ref().expect("a bridge").mac_tail;
+    for (text, _) in &shown {
+        assert!(!text.contains(tail.as_str()), "{text} names the bridge");
+        // The session's elapsed time, `HH:MM:SS`, is not in the header.
+        let elapsed = text.len() == 8 && text.chars().all(|c| c.is_ascii_digit() || c == ':');
+        assert!(!elapsed, "{text} is a timer");
+    }
+}
+
+#[test]
+fn screen_shows_battery_in_fault_color_when_charge_is_below_ten() {
+    let mut view = view(&fleet_of(7, NodeBoard::Carrier14));
+    view.host.battery_pct = Some(8);
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = colored(&frame);
+    assert!(shown.contains(&("8%", screen::palette::FAULT)), "{shown:?}");
+}
+
+#[test]
+fn screen_leaves_out_temperature_and_battery_when_host_readings_are_unknown() {
+    let mut view = view(&fleet_of(7, NodeBoard::Carrier14));
+    view.host = HostView::default();
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = texts(&frame);
+    assert!(!shown.iter().any(|text| text.ends_with('%') || text.ends_with("°C")), "{shown:?}");
+}
+
+#[test]
+fn screen_leaves_out_bridge_address_in_header_when_link_is_up_down_or_waiting() {
+    let up = view(&fleet_of(1, NodeBoard::Carrier14));
+    let down = View { link: LinkView { up: false, ..up.link }, ..up.clone() };
+    let waiting = View { bridge: None, ..down.clone() };
+    let tail = up.bridge.as_ref().expect("a bridge").mac_tail.clone();
+    for (view, expected) in
+        [(&up, "usb"), (&down, "usb down"), (&waiting, "usb, waiting for bridge")]
+    {
+        let line = words::header_link(view);
+        assert_eq!(line, expected);
+        assert!(!line.contains(&tail), "{line}");
     }
 }
 
