@@ -228,7 +228,11 @@ certificates against, is right.
   `CHARGE_FULL_DESIGN` 2000000 µAh. The only hwmon device is `mt7921_phy1`. wartui's health
   reader looks for hwmon `battery`, so it records no battery on the Pager. Since #468 the reader
   falls back to the power-supply battery, so Pager captures record it.
-- **There is no thermal zone**, so the SoC temperature is not recorded either.
+- **There is no thermal zone**; the SoC is an MT7628AN. Two sensors exist: the Wi-Fi chip's
+  hwmon `mt7921_phy1` `temp1_input`, and the battery gauge's `temp`. The About menu's temperature
+  is the battery gauge's: on 2026-12-06 the gauge read 566 (56.6 °C) while About showed 56, and
+  the Wi-Fi chip read 57–59 °C. The health reader falls back to the gauge's `temp` on a host with
+  no thermal zone, so Pager captures record it as `soc_temp_mc`.
 
 ## Bluetooth
 

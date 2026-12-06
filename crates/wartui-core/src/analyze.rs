@@ -267,7 +267,7 @@ pub struct HostLoss {
     /// The last throttle word's since-boot bits (16–19), shifted to 0–3 like the "now" bits, so
     /// trouble from before the capture shows too. `None` as for `under_voltage`.
     pub since_boot: Option<u32>,
-    /// The highest SoC temperature, in milli-degrees Celsius, or `None` when no row read one.
+    /// The highest host temperature, in milli-degrees Celsius, or `None` when no row read one.
     pub temp_max_mc: Option<i32>,
     /// The lowest battery voltage, in millivolts, or `None` when no row read one.
     pub battery_min_mv: Option<i32>,

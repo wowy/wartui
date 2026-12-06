@@ -1,4 +1,4 @@
-//! The host's own health: firmware throttling, SoC temperature and battery.
+//! The host's own health: firmware throttling, temperature and battery.
 //!
 //! The capture host is a HackberryPi CM5 (a Raspberry Pi CM5) in a car, on its own battery and
 //! usually plugged in too. A battery or charger sagging under load and a SoC cooking in a parked
@@ -24,7 +24,8 @@
 pub struct Health {
     /// The Raspberry Pi firmware's `get_throttled` word (bits in the module docs). `None` off a Pi.
     pub throttled: Option<u32>,
-    /// Thermal zone 0, in thousandths of a degree Celsius.
+    /// The host's temperature in thousandths of a degree Celsius: thermal zone 0, or the battery
+    /// gauge's on a host with none (the Pager).
     pub soc_temp_mc: Option<i32>,
     /// Battery voltage in millivolts, from the battery's fuel gauge.
     pub battery_mv: Option<i32>,
