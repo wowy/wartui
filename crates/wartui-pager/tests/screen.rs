@@ -9,7 +9,7 @@ use common::{
 use pagerctl::Color;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
-use wartui_app::view::{NodeStatus, Severity, View, approx};
+use wartui_app::view::{NodeStatus, Planning, ScanShown, Severity, View, approx};
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
@@ -234,6 +234,39 @@ fn screen_shows_fault_footer_at_body_size_when_a_fault_is_listed() {
         assert!(lead.starts_with(text.trim_end_matches("...")), "{lead:?} starts {text:?}");
         assert!(bottom <= HEIGHT && bottom > HEIGHT - 4, "{bottom}");
     }
+}
+
+/// The text items of `frame`, each with its color.
+fn colored(frame: &Frame) -> Vec<(&str, Color)> {
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, color, .. } => Some((text.as_str(), *color)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn screen_shows_stopped_scan_when_fleet_is_all_ok() {
+    let mut view = view(&all_alive(7, NodeBoard::Carrier14));
+    view.fleet.scan = ScanShown::Stopped;
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = colored(&frame);
+    let scan = shown.iter().position(|item| *item == ("scan stopped", screen::palette::WARNING));
+    let ok = shown.iter().position(|(text, _)| *text == "7 ok");
+    assert!(scan.is_some() && scan < ok, "{shown:?}");
+}
+
+#[test]
+fn screen_shows_planner_when_no_node_holds_a_share() {
+    let mut view = view(&all_alive(7, NodeBoard::Carrier14));
+    view.fleet.planning = Planning::NoneUsable { alive: 7 };
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let words = words::planning(view.fleet.planning);
+    let shown = colored(&frame);
+    assert!(shown.contains(&(words.as_str(), screen::palette::FAULT)), "{shown:?}");
 }
 
 #[test]

@@ -16,8 +16,9 @@
 //! yellow for a warning and red for a fault. A cell sits at its slot's place on the carrier, bus A
 //! above bus B, so a node is where the operator looks for it, and a slot with no node is a dim
 //! outline. Color alone is not the signal: the problem line under the strip counts the nodes that
-//! are ok and names each that is not, worst first, in the TUI's words. The figures a glance does
-//! not need, the scan, the planner and the sightings, are on the capture menu.
+//! are ok and names each that is not, worst first, in the TUI's words, after a stopped scan or a
+//! stalled planner. The figures a glance does not need, the scan and the planner while they run,
+//! and the sightings, are on the capture menu.
 
 use pagerctl::Color;
 use wartui_app::settings::form::Form;
@@ -170,7 +171,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             let title = list
                 .get(*at)
                 .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
-            menu(&mut canvas, &title, &ACTIONS, *cursor, "A pick  B back");
+            menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "A pick  B back");
         }
         (Screen::Upload { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "B cancel")
@@ -196,7 +197,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 3);
         }
         (Screen::Menu { cursor }, Some(view)) => {
-            menu(&mut canvas, "Capture", &MENU, *cursor, "B back to the fleet");
+            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), "B back to the fleet");
             figures(&mut canvas, view);
             bottom(&mut canvas, notice, 3);
         }
@@ -271,7 +272,7 @@ impl Canvas<'_> {
         let mut x = MARGIN;
         for (i, (text, color)) in segments.iter().enumerate() {
             let room = right - x;
-            let whole = self.fonts.width(text, size);
+            let whole = self.fonts.width(&words::ascii(text), size);
             let crowds = i + 1 < segments.len() && whole + gap + dots > room;
             let text = if crowds { format!("{text} ...") } else { text.clone() };
             let drawn = self.text(x, y, room, &text, *color, size);
@@ -375,8 +376,14 @@ pub const fn severity_color(severity: Severity) -> Color {
     }
 }
 
-/// `items` as a menu under `title`, `>` at `cursor`.
-fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hint: &str) {
+/// `items` as a menu under `title`, `>` at `cursor`, each cut to end by `right`.
+fn menu(
+    canvas: &mut Canvas<'_>,
+    title: &str,
+    items: &[&str],
+    (cursor, right): (usize, i32),
+    hint: &str,
+) {
     let mut y = canvas.title(title) + 4;
     let line = canvas.fonts.line(Fonts::BODY) + 6;
     let indent = canvas.fonts.width("> ", Fonts::BODY);
@@ -384,14 +391,17 @@ fn menu(canvas: &mut Canvas<'_>, title: &str, items: &[&str], cursor: usize, hin
         let x = MARGIN + 8;
         if i == cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
-            canvas.text(x + indent, y, WIDTH, item, palette::TEXT, Fonts::BODY);
+            canvas.text(x + indent, y, right - x - indent, item, palette::TEXT, Fonts::BODY);
         } else {
-            canvas.text(x + indent, y, WIDTH, item, palette::HINT, Fonts::BODY);
+            canvas.text(x + indent, y, right - x - indent, item, palette::HINT, Fonts::BODY);
         }
         y += line;
     }
     canvas.hint(hint);
 }
+
+/// Where the capture menu's right-hand column starts.
+const FIGURES_X: i32 = WIDTH / 2;
 
 /// The capture menu's right-hand column: the link, the scan, the planner and the sightings, which
 /// the fleet screen leaves out to keep its count big.
@@ -407,7 +417,7 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
             palette::TEXT,
         ),
     ];
-    let x = WIDTH / 2;
+    let x = FIGURES_X;
     let mut y = MARGIN + canvas.fonts.line(Fonts::TITLE) + 8;
     for (text, color) in &rows {
         canvas.text(x, y, WIDTH - MARGIN - x, text, *color, Fonts::SMALL);
@@ -417,7 +427,7 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
 
 /// Home: the menu, and why the last capture ended or did not start.
 fn home(canvas: &mut Canvas<'_>, cursor: usize, notice: Option<&str>) {
-    menu(canvas, "wartui", &HOME, cursor, "up/down move  A pick");
+    menu(canvas, "wartui", &HOME, (cursor, WIDTH), "up/down move  A pick");
     let Some(notice) = notice else { return };
     let small = canvas.fonts.line(Fonts::SMALL);
     // Above the hint, at most three lines.
@@ -705,12 +715,20 @@ fn link_line(view: &View) -> Vec<(String, Color)> {
     segments
 }
 
-/// The problem line: how many nodes are ok, then each that is not, worst first and then by slot.
-/// With no node, what the planner is waiting for.
+/// The problem line: a stopped scan and a stalled planner, then how many nodes are ok, then each
+/// that is not, worst first and then by slot. With no node, what the planner is waiting for.
 fn problem_line(view: &View) -> Vec<(String, Color)> {
+    let planning = view.fleet.planning;
     if view.nodes.is_empty() {
-        let planning = view.fleet.planning;
         return vec![(words::planning(planning), planning_color(planning))];
+    }
+    let mut segments = Vec::new();
+    let scan = &view.fleet.scan;
+    if matches!(scan, ScanShown::Stopped | ScanShown::WifiBluetooth { node: None }) {
+        segments.push((words::scan(scan), scan_color(scan)));
+    }
+    if !matches!(planning, Planning::Shares { .. }) {
+        segments.push((words::planning(planning), planning_color(planning)));
     }
     let rank = |severity: Severity| match severity {
         Severity::Fault => 0,
@@ -722,7 +740,6 @@ fn problem_line(view: &View) -> Vec<(String, Color)> {
         view.nodes.iter().filter(|node| node.severity != Severity::Ok).collect();
     problems.sort_by_key(|node| (rank(node.severity), node.slot.index));
     let ok = view.nodes.len() - problems.len();
-    let mut segments = Vec::new();
     if ok > 0 {
         segments.push((format!("{ok} ok"), palette::OK));
     }
@@ -767,7 +784,8 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
 
     let counts_y = rule + COUNTS_DROP;
     let wifi = format!("~{}", approx(view.totals.unique_wifi));
-    let wifi_w = canvas.text(MARGIN, counts_y, WIDTH, &wifi, palette::TEXT, Fonts::BIG);
+    let wifi_w =
+        canvas.text(MARGIN, counts_y, WIDTH - 2 * MARGIN, &wifi, palette::TEXT, Fonts::BIG);
     let label_x = MARGIN + wifi_w + canvas.fonts.width("  ", Fonts::SMALL);
     let room = WIDTH - MARGIN - label_x;
     canvas.text(label_x, counts_y + APS_DROP, room, "unique APs", palette::HINT, Fonts::SMALL);
@@ -807,7 +825,6 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
 /// The box under the header while the scan waits for a GPS fix, from `y` down to `bottom`, its
 /// lines laid out from the top.
 fn fix_wait(canvas: &mut Canvas<'_>, view: &View, y: i32, bottom: i32) {
-    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
     // As wide as the strip, so nothing of it or the count shows beside the box.
     let x = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
     let w = WIDTH - 2 * x;
@@ -818,15 +835,23 @@ fn fix_wait(canvas: &mut Canvas<'_>, view: &View, y: i32, bottom: i32) {
     let h = bottom - y;
     canvas.fill(x, y, w, h, Color::BLACK);
     canvas.outline(x, y, w, h, 2, palette::WARNING);
+    // Inside the outline, with a pad: a line that would cross it is left out, and those after it.
+    let floor = bottom - 2 - 2;
+    // Each line's text, color, size and the space above it.
+    let mut lines: Vec<(&str, Color, u8, i32)> =
+        heading.iter().map(|line| (line.as_str(), palette::WARNING, Fonts::BODY, 0)).collect();
+    lines.push((&status, palette::TEXT, Fonts::SMALL, 4));
+    lines.push(("A start without a fix  B menu", palette::HINT, Fonts::SMALL, 8));
     let mut line_y = y + 8;
-    for line in &heading {
-        canvas.text(x + 8, line_y, inner, line, palette::WARNING, Fonts::BODY);
-        line_y += body;
+    for (text, color, size, above) in lines {
+        line_y += above;
+        let h = canvas.fonts.line(size);
+        if line_y + h > floor {
+            break;
+        }
+        canvas.text(x + 8, line_y, inner, text, color, size);
+        line_y += h;
     }
-    line_y += 4;
-    canvas.text(x + 8, line_y, inner, &status, palette::TEXT, Fonts::SMALL);
-    line_y += small + 8;
-    canvas.text(x + 8, line_y, inner, "A start without a fix  B menu", palette::HINT, Fonts::SMALL);
 }
 
 /// One node's cell in the box `(x, y, w, h)`: filled in its severity's color, with its label.
