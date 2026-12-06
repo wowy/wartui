@@ -1890,7 +1890,10 @@ fn store_background_checkpoint_runs_owed_pass_when_fleet_quiet() {
     assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(store.submit(vec![observation(SLOT, [0xBB; 6], -60, EPOCH_MS, Fix::none())]), 0);
-    std::thread::sleep(Duration::from_millis(500));
+    // Waits rather than sleeps: a pass's fsync can stall for hundreds of milliseconds on a
+    // loaded disk, so a fixed sleep races it. The first commit's pass counts one, and only the
+    // owed pass makes two, so a passed-over wake-up still fails here.
+    wait_for("the second commit's pass", || store.checkpoints_caught_up() >= 2);
 
     let closing = std::time::Instant::now();
     let report = store.close();
