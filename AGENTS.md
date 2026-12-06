@@ -147,7 +147,9 @@ firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware direct
 phone jobs (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its
 simulator test, the Android AAR and the terminal app with their emulator tests, and the
 phone-target checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
-(`crates/wartui-ffi/README.md`).
+(`crates/wartui-ffi/README.md`). Each test job writes its suite's count to the run's summary from
+JUnit XML, and fails when the suite ran no tests. CI runs the host suite under cargo-nextest's
+`ci` profile (`.config/nextest.toml`); `cargo test` stays the local command.
 
 ## Releasing
 
