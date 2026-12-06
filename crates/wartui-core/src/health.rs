@@ -34,7 +34,7 @@ pub struct Health {
     /// Battery current in milliamps, from the same gauge, positive while charging.
     pub battery_ma: Option<i32>,
     /// The battery's charge in percent, 0–100, from the fuel gauge or whatever source the front
-    /// end has.
+    /// end has. A capture records anything past 100 as unknown.
     pub battery_pct: Option<u8>,
 }
 

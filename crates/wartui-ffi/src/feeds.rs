@@ -163,7 +163,7 @@ pub struct Health {
     pub battery_mv: Option<i32>,
     /// Battery current in milliamps, signed as the platform reports it.
     pub battery_ma: Option<i32>,
-    /// Battery charge in percent, 0–100.
+    /// Battery charge in percent, 0–100; a capture records anything past 100 as unknown.
     pub battery_pct: Option<u8>,
 }
 
