@@ -159,9 +159,10 @@ async fn drive_stores_sightings_that_export_when_fleet_simulated() {
 async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and_planner() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("settings.db");
-    let link = SimTransport::new(SimConfig { node_count: 2, speed: 60.0, ..Default::default() })
-        .start()
-        .expect("simulator");
+    // The bridge starts on the even planner, so the change to weighted below is a change.
+    let even = PlanSettings { planner: Planner::Even, ..PlanSettings::DEFAULT };
+    let config = SimConfig { node_count: 2, speed: 60.0, planner: even, ..Default::default() };
+    let link = SimTransport::new(config).start().expect("simulator");
     let started = now();
     let store = Store::create(&StoreConfig::new(&path), &CaptureInfo::default(), started.unix_ms)
         .expect("store");

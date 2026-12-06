@@ -450,7 +450,11 @@ fn screen_shows_latest_reason_when_connecting() {
 #[test]
 fn screen_shows_each_row_and_lock_when_settings_are_up() {
     // Seven nodes on a carrier with no fan, scanning on the even deal.
-    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    let mut snapshot = fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14);
+    let even = wartui_proto::plan::Planner::Even;
+    snapshot.planner =
+        Some(wartui_proto::plan::PlanSettings { planner: even, ..Default::default() });
+    let view = view(&snapshot);
     let mut seen = String::new();
     for cursor in 0..ROWS.len() {
         seen.push_str(&joined(&drawn(settings(&view, cursor), &view)));

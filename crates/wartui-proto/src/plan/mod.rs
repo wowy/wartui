@@ -83,9 +83,9 @@ pub trait Dealer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Planner {
     /// [`Even`]: shares within one channel of each other.
-    #[default]
     Even,
     /// [`Weighted`]: the quiet 5 GHz channels on a few sparse nodes.
+    #[default]
     Weighted,
 }
 
@@ -201,8 +201,8 @@ pub struct PlanSettings {
 }
 
 impl PlanSettings {
-    /// [`Planner::Even`], with [`SparseNodes::AUTO`]: what a bridge with nothing stored deals.
-    pub const DEFAULT: Self = Self { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+    /// [`Planner::Weighted`], with [`SparseNodes::AUTO`]: what a bridge with nothing stored deals.
+    pub const DEFAULT: Self = Self { planner: Planner::Weighted, sparse_nodes: SparseNodes::AUTO };
 }
 
 impl Default for PlanSettings {

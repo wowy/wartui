@@ -95,6 +95,9 @@ const SD_FILE_OUTCOMES: [SdFileOutcome; 8] = [
     SdFileOutcome::Failed,
 ];
 
+/// The even planner, whose bytes the samples and pins carry.
+const EVEN: PlanSettings = PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+
 /// The weighted planner with `n` sparse nodes.
 fn weighted(n: u8) -> PlanSettings {
     PlanSettings {
@@ -270,7 +273,7 @@ fn sample_events() -> Vec<BridgeToHost, 48> {
             out: false,
         }),
         pool: ChannelPool::Us,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::WifiBluetooth,
         ble: Slot::new(1, 0),
         present: 0b11_1111,
@@ -871,7 +874,7 @@ fn link_round_trips_status_when_rx_oversize_is_set() {
         fan: None,
         supply: None,
         pool: ChannelPool::Eu,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
@@ -957,7 +960,7 @@ fn link_round_trips_status_with_queues_and_radio_link() {
         fan: Some(FanStats { duty: FanDuty::FULL, rpm: None }),
         supply: None,
         pool: ChannelPool::All,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: u32::MAX,
@@ -1088,7 +1091,7 @@ fn link_codec_pins_fan_supply_pool_planner_scan_ble_and_present_bytes_at_end_of_
         fan: None,
         supply: None,
         pool: ChannelPool::All,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
@@ -1137,7 +1140,7 @@ fn link_codec_pins_bluetooth_bytes_at_end_of_status_when_bridge_reports_a_centra
         fan: None,
         supply: None,
         pool: ChannelPool::All,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
@@ -1225,7 +1228,7 @@ fn link_codec_pins_health_bytes_at_end_of_status_when_bridge_reports_both_chips(
         fan: None,
         supply: None,
         pool: ChannelPool::All,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
@@ -1281,7 +1284,7 @@ fn link_codec_pins_sd_bytes_ahead_of_bluetooth_in_status_when_bridge_reports_a_c
         fan: None,
         supply: None,
         pool: ChannelPool::All,
-        planner: PlanSettings::DEFAULT,
+        planner: EVEN,
         scan: ScanMode::Stopped,
         ble: None,
         present: 0,
@@ -1469,7 +1472,7 @@ fn link_codec_pins_set_pool_bytes_when_host_sets_a_pool() {
 fn link_codec_pins_set_planner_bytes_when_host_sets_a_planner() {
     // Postcard's variant index, then the planner's, then the sparse node byte.
     let mut out = [0u8; MAX_HOST_FRAME];
-    for (planner, bytes) in [(PlanSettings::DEFAULT, [18, 0, 0]), (weighted(2), [18, 1, 2])] {
+    for (planner, bytes) in [(EVEN, [18, 0, 0]), (weighted(2), [18, 1, 2])] {
         let cmd = HostToBridge::SetPlanner { planner };
         let n = encode_host_frame(&cmd, &mut out).expect("encodes");
         assert_eq!(frame_body(&out[..n]), bytes, "{planner:?}");

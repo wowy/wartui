@@ -612,9 +612,13 @@ mod tests {
     use crate::store::{CaptureInfo, StoreConfig, open_readonly};
     use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
 
+    /// The even planner, which the bridge in these tests reports until a test changes it.
+    const EVEN: PlanSettings =
+        PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+
     /// A bridge `Status` reporting `pool`, which is how the engine's pool changes.
     fn pool_status(pool: ChannelPool) -> Event {
-        status(pool, None, PlanSettings::DEFAULT)
+        status(pool, None, EVEN)
     }
 
     /// A bridge `Status` reporting `pool`, the Bluetooth slot `ble` its planner picked and the
@@ -669,7 +673,7 @@ mod tests {
         engine.handle(pool_status(ChannelPool::Eu), reversed);
         log.record(&store, engine.capture_settings(), reversed);
         let a3 = wartui_proto::bus::Slot::new(0, 2);
-        engine.handle(status(ChannelPool::Eu, a3, PlanSettings::DEFAULT), reversed);
+        engine.handle(status(ChannelPool::Eu, a3, EVEN), reversed);
         log.record(&store, engine.capture_settings(), reversed);
         // A planner change is a settings change, as a pool change is.
         let weighted = PlanSettings {

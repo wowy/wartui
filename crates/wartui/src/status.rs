@@ -633,7 +633,9 @@ mod tests {
 
     #[test]
     fn status_prints_planner_and_sparse_nodes_when_bridge_reports_them() {
-        assert_eq!(planner_text(PlanSettings::DEFAULT), "even, sparse nodes auto");
+        assert_eq!(planner_text(PlanSettings::DEFAULT), "weighted, sparse nodes auto");
+        let even = PlanSettings { planner: Planner::Even, ..PlanSettings::DEFAULT };
+        assert_eq!(planner_text(even), "even, sparse nodes auto");
         let three = SparseNodes::fixed(3).expect("three");
         let weighted = PlanSettings { planner: Planner::Weighted, sparse_nodes: three };
         assert_eq!(planner_text(weighted), "weighted, sparse nodes 3");

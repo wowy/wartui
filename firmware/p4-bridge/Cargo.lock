@@ -1824,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-p4-bridge-fw"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "aligned",
  "block-device-driver",

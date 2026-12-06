@@ -419,7 +419,13 @@ fn dealt(report: &Report) -> ChannelSet {
 
 /// A started fleet with nodes in slots 0 to `count - 1`, settled.
 fn settled(count: u8) -> Rig {
-    let mut rig = Rig::started(false);
+    settled_with(PlanSettings::DEFAULT, count)
+}
+
+/// [`settled`], cutting with `dealer`.
+fn settled_with(dealer: PlanSettings, count: u8) -> Rig {
+    let mut rig = Rig::with_dealer(dealer);
+    rig.fleet.start(false, rig.now);
     for byte in 0..count {
         rig.plug(byte, byte + 1);
     }
@@ -517,6 +523,8 @@ fn fleet_gives_every_member_a_channel_when_list_is_shorter_than_fleet() {
 
 // ---- the dealer ----
 
+const EVEN: PlanSettings = PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+
 const WEIGHTED: PlanSettings =
     PlanSettings { planner: Planner::Weighted, sparse_nodes: SparseNodes::AUTO };
 
@@ -527,7 +535,7 @@ fn channels_by_slot(report: &Report) -> Vec<(u8, ChannelSet)> {
 
 #[test]
 fn fleet_recuts_and_sends_changed_shares_when_dealer_changes_on_ten_members() {
-    let mut rig = settled(10);
+    let mut rig = settled_with(EVEN, 10);
     rig.fleet.set_pool(ChannelPool::Us, rig.now);
     rig.settle();
     let before = channels_by_slot(&rig.report());
@@ -559,7 +567,7 @@ fn fleet_recuts_and_sends_changed_shares_when_dealer_changes_on_ten_members() {
 #[test]
 fn fleet_sends_nothing_when_dealer_changes_on_three_members() {
     // Three Wi-Fi slots are too few to weight, so the weighted deal is the even one.
-    let mut rig = settled(3);
+    let mut rig = settled_with(EVEN, 3);
     rig.fleet.take_report();
     rig.fleet.set_dealer(WEIGHTED, rig.now);
     assert!(rig.drain().is_empty());
@@ -590,9 +598,8 @@ fn fleet_puts_quiet_channels_on_sparse_nodes_when_weighted_phone_list_holds_them
 #[test]
 fn fleet_deals_short_phone_list_as_even_when_weighted() {
     let list = channel_set(&[1, 6, 36, 52, 56]);
-    let mut even = settled(10);
-    let mut weighted = settled(10);
-    weighted.fleet.set_dealer(WEIGHTED, weighted.now);
+    let mut even = settled_with(EVEN, 10);
+    let mut weighted = settled_with(WEIGHTED, 10);
     for rig in [&mut even, &mut weighted] {
         rig.fleet.set_channels(Some(list), rig.now);
         rig.settle();

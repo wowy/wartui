@@ -961,11 +961,11 @@ fn planner_deals_as_named_planner_when_dealing_plan_settings() {
 }
 
 #[test]
-fn planner_defaults_to_even_and_auto_when_nothing_is_set() {
+fn planner_defaults_to_weighted_when_nothing_stored() {
     assert_eq!(PlanSettings::default(), PlanSettings::DEFAULT);
-    assert_eq!(PlanSettings::DEFAULT.planner, Planner::Even);
+    assert_eq!(PlanSettings::DEFAULT.planner, Planner::Weighted);
     assert_eq!(PlanSettings::DEFAULT.sparse_nodes, SparseNodes::AUTO);
-    assert_eq!(Planner::default(), Planner::Even);
+    assert_eq!(Planner::default(), Planner::Weighted);
     assert_eq!(SparseNodes::default(), SparseNodes::AUTO);
 }
 

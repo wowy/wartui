@@ -303,7 +303,8 @@ fn pair_status_reads_supply_time_as_zero_when_loss_predates_radio_life() {
 #[test]
 fn pair_status_carries_planner_when_p4_reports_one() {
     let pair = up_pair();
-    for planner in [PlanSettings::DEFAULT, weighted_two()] {
+    let even = PlanSettings { planner: Planner::Even, sparse_nodes: SparseNodes::AUTO };
+    for planner in [even, weighted_two()] {
         let BridgeToHost::Status { planner: reported, .. } =
             pair.status(3_000, P4Counters { planner, ..p4_zero() })
         else {

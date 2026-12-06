@@ -327,9 +327,10 @@ fn store_records_planner_spelling_when_settings_are_written() {
         Now { mono: std::time::Instant::now(), unix_ms: EPOCH_MS },
     );
     let settings = engine.capture_settings();
+    let even = PlanSettings { planner: Planner::Even, ..PlanSettings::DEFAULT };
     let weighted = |sparse_nodes| PlanSettings { planner: Planner::Weighted, sparse_nodes };
     let planners = std::iter::once(None)
-        .chain(std::iter::once(Some(PlanSettings::DEFAULT)))
+        .chain(std::iter::once(Some(even)))
         .chain(SparseNodes::ALL.into_iter().map(|sparse| Some(weighted(sparse))));
     let records = (0u64..)
         .zip(planners)
