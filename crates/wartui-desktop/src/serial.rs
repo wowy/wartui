@@ -86,26 +86,29 @@ fn open_port(path: &str, baud: u32, timeout: Duration) -> serialport::Result<Por
         // why that matters on a board whose reset line is a pair of modem signals.
         .flow_control(serialport::FlowControl::None);
     #[cfg(unix)]
-    let port: Box<dyn serialport::SerialPort> = {
-        let port = builder.open_native()?;
-        nonblocking(&port)?;
-        Box::new(port)
-    };
+    let port = port_from(builder.open_native()?)?;
     #[cfg(not(unix))]
-    let port = builder.open()?;
-    Ok(Tty(port))
+    let port = Tty(builder.open()?);
+    Ok(port)
 }
 
-/// Set `O_NONBLOCK` on `port`'s open file description, which its clones share.
+/// `tty` as a [`Port`]: `O_NONBLOCK` set on its open file description, which its clones share.
 #[cfg(unix)]
-fn nonblocking(port: &serialport::TTYPort) -> io::Result<()> {
+fn port_from(tty: serialport::TTYPort) -> io::Result<Port> {
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use std::os::fd::AsRawFd;
 
-    let fd = port.as_raw_fd();
+    let fd = tty.as_raw_fd();
     let flags = OFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFL)?);
     fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
-    Ok(())
+    Ok(Tty(Box::new(tty)))
+}
+
+impl Port {
+    /// A second handle on the port, which reads and writes as this one does.
+    fn try_clone(&self) -> serialport::Result<Self> {
+        Ok(Tty(self.0.try_clone()?))
+    }
 }
 
 /// A port whose `WouldBlock` is a `TimedOut`: on a non-blocking tty, nothing to read or no room
@@ -310,11 +313,11 @@ impl Write for Pipe {
 
 impl SerialPipe for Pipe {
     fn split(self: Box<Self>) -> io::Result<SerialParts> {
-        let writer = self.0.0.try_clone()?;
+        let writer = self.0.try_clone()?;
         let abort = self.0.0.try_clone()?;
         Ok(SerialParts {
             reader: Box::new(self.0),
-            writer: Box::new(Tty(writer)),
+            writer: Box::new(writer),
             abort: Box::new(Clear(abort)),
         })
     }
@@ -403,36 +406,56 @@ mod tests {
         assert_eq!(port.write(&[0; 4]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
+    /// Whether `tty`'s open file description, which every clone of it shares, is non-blocking.
     #[cfg(unix)]
-    #[test]
-    fn desktop_ports_read_returns_at_once_when_nothing_is_queued() {
-        // The read `serialport` makes after `ppoll` reported bytes another reader then took.
+    fn is_nonblocking(tty: &serialport::TTYPort) -> bool {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
         use std::os::fd::AsRawFd;
-        use std::sync::mpsc;
-        use std::time::Duration;
 
-        let (_master, slave) = serialport::TTYPort::pair().expect("a pty pair");
-        super::nonblocking(&slave).expect("O_NONBLOCK set");
-        let (sent, read) = mpsc::channel();
+        let flags = fcntl(tty.as_raw_fd(), FcntlArg::F_GETFL).expect("the tty's flags");
+        OFlag::from_bits_truncate(flags).contains(OFlag::O_NONBLOCK)
+    }
+
+    /// One read on `port`, failing the test rather than hanging it when the read blocks.
+    #[cfg(unix)]
+    fn read_once(mut port: impl Read + Send + 'static) -> io::Result<usize> {
+        let (sent, read) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut buf = [0; 16];
-            let _ = sent.send(nix::unistd::read(slave.as_raw_fd(), &mut buf));
+            let _ = sent.send(port.read(&mut [0; 16]));
         });
-        let read = read.recv_timeout(Duration::from_secs(2)).expect("the read blocked");
-        assert_eq!(read, Err(nix::errno::Errno::EAGAIN));
+        read.recv_timeout(std::time::Duration::from_secs(2)).expect("the read blocked")
     }
 
     #[cfg(unix)]
     #[test]
-    fn desktop_ports_clone_stays_nonblocking_when_split() {
-        // `split` hands out clones, and each must read the way the original does.
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        use std::os::fd::AsRawFd;
-
+    fn desktop_ports_read_times_out_without_blocking_when_nothing_is_queued() {
+        // `serialport` clears `O_NONBLOCK` on open. A blocking tty hangs the read it makes after
+        // `ppoll` reported bytes another reader then took, which no test can time, so the flag is
+        // checked directly.
         let (_master, slave) = serialport::TTYPort::pair().expect("a pty pair");
-        super::nonblocking(&slave).expect("O_NONBLOCK set");
-        let clone = slave.try_clone_native().expect("a clone");
-        let flags = fcntl(clone.as_raw_fd(), FcntlArg::F_GETFL).expect("the clone's flags");
-        assert!(OFlag::from_bits_truncate(flags).contains(OFlag::O_NONBLOCK));
+        let shared = slave.try_clone_native().expect("a second handle on the slave");
+        assert!(!is_nonblocking(&shared));
+        let port = super::port_from(slave).expect("the slave as a port");
+        assert!(is_nonblocking(&shared));
+        assert_eq!(read_once(port).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_ports_keep_handles_nonblocking_when_split() {
+        // `split` hands out clones of the port, which share its open file description.
+        use wartui_bridge::pipe::SerialPipe;
+
+        let (mut master, slave) = serialport::TTYPort::pair().expect("a pty pair");
+        let shared = slave.try_clone_native().expect("a second handle on the slave");
+        let pipe: Box<dyn SerialPipe> =
+            Box::new(super::Pipe(super::port_from(slave).expect("the slave as a port")));
+        let mut parts = pipe.split().expect("the port split");
+        assert!(is_nonblocking(&shared));
+        parts.writer.write_all(b"ok").expect("a write through the writer");
+        let mut sent = [0; 2];
+        master.read_exact(&mut sent).expect("the bytes at the master");
+        assert_eq!(&sent, b"ok");
+        assert_eq!(read_once(parts.reader).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }
