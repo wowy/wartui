@@ -2409,7 +2409,7 @@ fn store_keeps_schema_shape_when_schema_version_unchanged() {
 
     let shape = schema_shape(&open_readonly(&path).expect("reopening"));
     let (_, body) = split_shape(&shape);
-    let file = include_str!("schema_shape.txt");
+    let file = include_str!("../schema_shape.txt");
     let (file_version, file_body) = split_shape(file);
     let check = shape_check(SCHEMA_VERSION, body, file_version, file_body);
     if let Some(failure) = shape_failure(check, SCHEMA_VERSION, body, file) {
