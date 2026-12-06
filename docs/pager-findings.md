@@ -394,5 +394,17 @@ so nothing on the Pager is known to have used the adapter's ACL path.
 wartui's own reads added 0.3 s. One run of `bluez-async` 0.9.0 also panicked in a worker,
 `No match with that id found`, when a match was removed; the command went on.
 
+**A fresh setup of the adapter did not help either.** `blue5 -R` resets the controller through a
+raw socket after the kernel has set it up, so the kernel's setup was gone in every run above.
+Taking `hci0` down and up after moving `blue5` ran MediaTek's setup again, and the pairing failed
+the same way. The controller reported 32 LE buffers of 251 bytes and 6 ACL buffers of 1,021.
+
+**Classic fails the same way, so the fault is not in LE.** An `l2ping` from the Pager to the
+computer's adapter connected over BR/EDR. One ACL packet arrived from the computer, the first the
+Pager received all day. Neither of the Pager's two was completed, and no echo came back.
+
+The Pager has no usbmon, so whether the bulk-out transfers to the adapter complete was not seen.
+The adapter's interface 0 has two bulk-out endpoints, `0x01` and `0x02`.
+
 The Pager was left as it was found: both uncommitted changes reverted, `blue5` on `hci0`,
 `pineapd`'s GPS on and `bluetoothd` stopped.
