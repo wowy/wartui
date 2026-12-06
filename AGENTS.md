@@ -39,7 +39,7 @@ cargo machete                                              # unused dependencies
 cargo test -p wartui-core --test integration engine::      # one file's tests
 cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by name prefix
 
-cargo run --release -p wartui -- bench --db bench.db --fresh  # store I/O, sim-driven; see docs/store-io-findings.md
+cargo run --release -- bench --db bench.db --fresh           # store I/O, sim-driven; see docs/store-io-findings.md
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-linux-android
@@ -57,6 +57,9 @@ cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
 
+A bare cargo command covers only `wartui`, the workspace's `default-members`. Pass `--workspace`
+or `-p` to reach the other crates.
+
 The Android check compiles bundled SQLite, so it needs the NDK's API 31 clang,
 `aarch64-linux-android31-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
 `AR_aarch64_linux_android`). The three Android builds share `tools/android/ndk.sh`, which finds
@@ -66,9 +69,9 @@ the NDK and sets all of that. Each on-device test runs what its `build.sh` place
 Run it without hardware — the simulator runs a fake fleet on a fake clock:
 
 ```sh
-cargo run -p wartui -- --sim 3 --lat 37.7749 --lon -122.4194
-cargo run -p wartui -- ports | status | sniff        # with a bridge plugged in
-cargo run -p wartui -- --log-file wartui.log run     # the only way to see transport logs
+cargo run -- --sim 3 --lat 37.7749 --lon -122.4194
+cargo run -- ports | status | sniff        # with a bridge plugged in
+cargo run -- --log-file wartui.log run     # the only way to see transport logs
 ```
 
 See the Pager's screens without a Pager, a PNG each, drawn from the test fixtures:
@@ -149,7 +152,7 @@ simulator test, the Android AAR and the terminal app with their emulator tests, 
 phone-target checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
 (`crates/wartui-ffi/README.md`). Each test job writes its suite's count to the run's summary from
 JUnit XML, and fails when the suite ran no tests. CI runs the host suite under cargo-nextest's
-`ci` profile (`.config/nextest.toml`); `cargo test` stays the local command.
+`ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local command.
 
 ## Releasing
 
@@ -217,8 +220,8 @@ the bottom one and a crate of its own.
   record of an image on trial, and `ota::image`, the digest that names an image), and `tsens`
   (each chip's eFuse temperature calibration, applied, and the P4's sensor's code, converted).
   Compiled into *both* the host and the firmware by path dependency, which is the only thing
-  keeping the ends in step — and the reason a node's parsers are testable with `cargo test`
-  rather than a reflash, and the P4's planner testable without one.
+  keeping the ends in step — and the reason a node's parsers are testable with
+  `cargo test --workspace` rather than a reflash, and the P4's planner testable without one.
 - **`crates/wartui-bridge`** — host side of the link. Everything above talks to a `LinkHandle`
   and cannot tell a real bridge, over USB (`serial`) or Bluetooth (`ble`), from the fake
   fleet (`sim`). The two transports differ only where their links do; what a connection admits
@@ -339,9 +342,9 @@ the bottom one and a crate of its own.
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it
   reads heartbeats, decides what every node scans and sends every `Assign` and `Stop`
   (`src/fleet.rs`). The planner itself is `wartui_proto::fleet`, because a fix in firmware costs
-  a reflash and a fix there is tested with `cargo test` first. It forwards every node record to
-  the host, heartbeats included. It reads heartbeats, and sighting batches while a phone is
-  linked, and no other kind. Its image carries the C6's, and
+  a reflash and a fix there is tested with `cargo test --workspace` first. It forwards every node
+  record to the host, heartbeats included. It reads heartbeats, and sighting batches while a phone
+  is linked, and no other kind. Its image carries the C6's, and
   updates it. It caches a node image in PSRAM for `wartui ota`, and builds `UpdateChunk`s from it,
   a layout in the bus's frozen core (`src/cache.rs`). On a carrier it drives the lid fan
   (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive esp` setting, the SD

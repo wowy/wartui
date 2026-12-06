@@ -67,7 +67,7 @@ protocol document, which is vendored with its license in
 No hardware needed. The simulator runs a fake fleet on a fake clock:
 
 ```sh
-cargo run -p wartui -- --sim 3 --lat 37.7749 --lon -122.4194
+cargo run -- --sim 3 --lat 37.7749 --lon -122.4194
 ```
 
 The simulated nodes behave like the firmware: they idle until assigned, ignore a repeated
@@ -283,9 +283,9 @@ cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by
 ```
 
 `wartui-proto` is `no_std` so every firmware can use it. That's also why the node's beacon parser,
-dedup ring, and HCI packets live there: `cargo test` covers them, and a fix needs no reflash.
-`crates/wartui-proto/tests/integration/wire.rs` pins the wire format byte-for-byte against
-hand-written vectors, since there is no second implementation to check against.
+dedup ring, and HCI packets live there: `cargo test --workspace` covers them, and a fix needs no
+reflash. `crates/wartui-proto/tests/integration/wire.rs` pins the wire format byte-for-byte
+against hand-written vectors, since there is no second implementation to check against.
 
 Use `--log-file` to see transport logs. The view owns the terminal, so without it nothing is
 logged.

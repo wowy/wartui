@@ -1,6 +1,6 @@
-# CI runs the host suite under this profile (`.github/workflows/wartui.yml`), and `cargo test` stays
-# the local command. The JUnit file it writes, `target/nextest/ci/junit.xml`, gives the run's
-# summary its count.
+# CI runs the host suite under this profile (`.github/workflows/wartui.yml`), and
+# `cargo test --workspace` stays the local command. The JUnit file it writes,
+# `target/nextest/ci/junit.xml`, gives the run's summary its count.
 [profile.ci]
 # Every failing test named in one run, not only the first.
 fail-fast = false

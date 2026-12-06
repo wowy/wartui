@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A bare `cargo run` starts the terminal app. Other commands take `--workspace` for every crate.
+default-members = ["crates/wartui"]
 exclude = ["firmware"]
 
 [workspace.package]
