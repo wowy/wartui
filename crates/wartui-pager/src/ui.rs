@@ -9,6 +9,7 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
+//! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Connecting | nothing | Home, with the link closed |
 //! | Refused | nothing | Home |
@@ -66,7 +67,7 @@ use crate::words;
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    /// At launch: start a capture or exit.
+    /// At launch: start a capture, Wi-Fi only or with Bluetooth, open the captures, or exit.
     Home {
         /// The item under the cursor, an index into [`HOME`].
         cursor: usize,
@@ -206,7 +207,10 @@ pub enum Effect {
     /// The screen changed: draw it.
     Redraw,
     /// Start a capture: wait for the bridge, or start the simulator.
-    StartCapture,
+    StartCapture {
+        /// Scan Bluetooth beside Wi-Fi.
+        bluetooth: bool,
+    },
     /// Stop waiting for the bridge and close the link.
     CancelConnect,
     /// Home is up: let go of what a refused start held.
@@ -248,7 +252,7 @@ pub enum Effect {
 }
 
 /// Home's items, in order.
-pub const HOME: [&str; 3] = ["Start capture", "Captures", "Exit"];
+pub const HOME: [&str; 4] = ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Exit"];
 
 /// The capture menu's items, in order.
 pub const MENU: [&str; 5] =
@@ -267,8 +271,10 @@ pub const MENU_UPLOAD: usize = 2;
 const MENU_FAULTS: usize = 3;
 /// [`MENU`]'s stop item.
 const MENU_STOP: usize = 4;
+/// [`HOME`]'s item that starts a capture scanning Bluetooth beside Wi-Fi.
+const HOME_WIFI_BT: usize = 1;
 /// [`HOME`]'s captures item.
-const HOME_CAPTURES: usize = 1;
+const HOME_CAPTURES: usize = 2;
 
 /// The settings screen's rows, in order. The API keys and the excluded SSIDs are not shown: the
 /// form carries them through from its seed.
@@ -361,7 +367,7 @@ impl Default for UiState {
 }
 
 impl UiState {
-    /// Home, with the cursor on Start capture.
+    /// Home, with the cursor on Start WiFi capture.
     #[must_use]
     pub const fn new() -> Self {
         Self { screen: Screen::Home { cursor: 0 }, selected: 0, notice: None, power_shown: None }
@@ -655,10 +661,10 @@ impl UiState {
         let next = match button {
             Buttons::UP => Screen::Home { cursor: cursor.saturating_sub(1) },
             Buttons::DOWN => Screen::Home { cursor: (cursor + 1).min(HOME.len() - 1) },
-            Buttons::A if cursor == 0 => {
+            Buttons::A if cursor == 0 || cursor == HOME_WIFI_BT => {
                 self.notice = None;
                 self.screen = Screen::Connecting;
-                return Effect::StartCapture;
+                return Effect::StartCapture { bluetooth: cursor == HOME_WIFI_BT };
             }
             Buttons::A if cursor == HOME_CAPTURES => return Effect::OpenCaptures { cursor: 0 },
             Buttons::A => return Effect::Quit,

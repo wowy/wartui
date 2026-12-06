@@ -8,7 +8,7 @@
 //! **The Pager is opened before the runtime**, since opening it and spawning its threads block,
 //! and is stopped after the loop returns, so the screen is given back before the process exits.
 //!
-//! **A USB capture starts at the bridge's `Ready`.** Start capture takes `pineapd` off the
+//! **A USB capture starts at the bridge's `Ready`.** Either Start item takes `pineapd` off the
 //! bridge's port, opens the link and waits on Connecting for the bridge to announce itself, so a
 //! bridge that never answers leaves no capture file. Each reason the transport gives is shown,
 //! and the wait goes on, since the transport retries. Once a bridge has been heard as
@@ -236,9 +236,11 @@ struct Running {
 struct Connecting {
     link: LinkHandle,
     settings: Settings,
-    /// The settings as loaded at Start capture.
+    /// The settings as loaded at the start.
     saved: Config,
     taken: Option<Taken>,
+    /// Scan Bluetooth beside Wi-Fi, as Home picked.
+    bluetooth: bool,
 }
 
 /// Where the loop is.
@@ -291,9 +293,9 @@ async fn run(
                     Effect::None => continue,
                     Effect::Redraw => {}
                     Effect::Quit => break,
-                    Effect::StartCapture => {
+                    Effect::StartCapture { bluetooth } => {
                         draw(&ui, None);
-                        phase = begin(args, &mut ui).await;
+                        phase = begin(args, &mut ui, bluetooth).await;
                         if let Phase::Running(running) = &phase {
                             let shown = View::of(&running.snapshots.borrow(), running.link);
                             view = Some(lit(shown, &mut lights, device));
@@ -388,8 +390,8 @@ async fn run(
                     else {
                         continue;
                     };
-                    let Connecting { link, settings, saved, taken } = *connecting;
-                    phase = start(link, Some(info), &saved, settings, taken, Link::Usb, &mut ui);
+                    let Connecting { link, settings, saved, taken, bluetooth } = *connecting;
+                    phase = start(link, Some(info), &saved, settings, taken, bluetooth, &mut ui);
                     if let Phase::Running(running) = &phase {
                         let shown = View::of(&running.snapshots.borrow(), running.link);
                         view = Some(lit(shown, &mut lights, device));
@@ -556,9 +558,10 @@ async fn connect(link: &mut LinkHandle) -> Result<Option<BridgeInfo>, NotReady> 
     }
 }
 
-/// Start capture: the simulator's capture at once, or the wait for the bridge over USB, with
-/// `pineapd` off its port. A failure goes back Home, or to Refused.
-async fn begin(args: &Args, ui: &mut UiState) -> Phase {
+/// A Start item, scanning Bluetooth beside Wi-Fi when `bluetooth`: the simulator's capture at once,
+/// or the wait for the bridge over USB, with `pineapd` off its port. A failure goes back Home, or
+/// to Refused.
+async fn begin(args: &Args, ui: &mut UiState, bluetooth: bool) -> Phase {
     let saved = match load_saved(args) {
         Ok((saved, _)) => saved,
         Err(error) => {
@@ -581,7 +584,7 @@ async fn begin(args: &Args, ui: &mut UiState) -> Phase {
             }
         };
         // The simulator's link is no link to save, and stands in for USB in the view.
-        return start(link, None, &saved, settings.simulated(), None, Link::Usb, ui);
+        return start(link, None, &saved, settings.simulated(), None, bluetooth, ui);
     }
     let taken = capture::take().await;
     match SerialTransport::new(wartui_desktop::serial_ports()).remember_in(memory).start() {
@@ -590,6 +593,7 @@ async fn begin(args: &Args, ui: &mut UiState) -> Phase {
             settings: settings.over(Link::Usb),
             saved,
             taken,
+            bluetooth,
         })),
         Err(error) => {
             capture::give_back(taken, true).await;
@@ -600,14 +604,14 @@ async fn begin(args: &Args, ui: &mut UiState) -> Phase {
 }
 
 /// Start the capture over `link`, which announced `announced`, into a new file in
-/// [`LOOT_DIR`]: Running, or Refused saying why.
+/// [`LOOT_DIR`], scanning Bluetooth beside Wi-Fi when `bluetooth`: Running, or Refused saying why.
 fn start(
     link: LinkHandle,
     announced: Option<BridgeInfo>,
     saved: &Config,
     settings: Settings,
     taken: Option<Taken>,
-    over: Link,
+    bluetooth: bool,
     ui: &mut UiState,
 ) -> Phase {
     let sim = settings.link().is_none();
@@ -625,11 +629,11 @@ fn start(
         }
     };
     let path = planned.path.clone();
-    match capture::start(link, announced, planned, settings) {
+    match capture::start(link, announced, planned, settings, bluetooth) {
         Ok(session) => {
             ui.started();
             let snapshots = session.snapshots();
-            Phase::Running(Box::new(Running { session, snapshots, path, taken, link: over }))
+            Phase::Running(Box::new(Running { session, snapshots, path, taken, link: Link::Usb }))
         }
         Err(NotStarted { why, link }) => {
             tracing::warn!(why, "the capture did not start");
