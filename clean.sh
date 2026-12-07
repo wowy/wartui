@@ -11,6 +11,10 @@
 #   `ANDROID_SDK_ROOT` set, `ANDROID_HOME` defaults to the SDK's usual directory.
 # - `swift package clean` empties crates/wartui-ffi/swift's `.build/`, the editor's `index-build/`
 #   included, when it holds a directory. `.build/` itself stays with SwiftPM's `CACHEDIR.TAG` in it.
+# - sccache's local disk cache is deleted, when sccache is on PATH. sccache has no command that
+#   empties it, so its server is stopped and the directory that `sccache --show-stats` names is
+#   removed; the next build starts the server again. The cache is shared by every Rust project
+#   on the machine, not only this one, so they all lose their cached builds.
 #
 # What stays, because no build tool's clean removes it: the loader's `sdkconfig` and the
 # `main/c6-loader.bin` that espflash wrote, the xcframework and
@@ -79,6 +83,24 @@ swift=crates/wartui-ffi/swift
 # A cleaned `.build/` holds only files, so a directory there means something to clean.
 if find "$root/$swift/.build" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | grep -q .; then
     step "$swift" "$swift" swift package clean
+fi
+
+# clean_sccache: delete the local disk cache that the stats name, which follows SCCACHE_DIR and
+# sccache's config file. A cache elsewhere than local disk, such as a bucket, is left alone.
+clean_sccache() {
+    local dir
+    dir=$(sccache --show-stats | sed -n 's/^Cache location *Local disk: "\(.*\)"$/\1/p')
+    if [[ -z $dir ]]; then
+        echo "sccache: no local disk cache in its stats" >&2
+        return 1
+    fi
+    # Stopping a server that isn't running fails, which is fine: nothing then holds the cache.
+    sccache --stop-server > /dev/null 2>&1
+    rm -rf -- "$dir"
+}
+
+if command -v sccache > /dev/null; then
+    step sccache . clean_sccache
 fi
 
 if ((${#failed[@]})); then
