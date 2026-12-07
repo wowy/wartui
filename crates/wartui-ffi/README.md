@@ -36,9 +36,10 @@ and for the same reason the upload's `Missing` `MissingCredentials` and its `Unf
 
 A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
 bridge from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
-`Session.start` over it (a `suspend` function in Kotlin, `async` in Swift), follow `nextView`,
-and `stop`. The link stays open for the next capture, read meanwhile so the bridge's stream never
-backs up into it, with the bridge it announced. `exportWigleCsv` writes the capture out
+`Session.start` over it (a `suspend` function in Kotlin, `async` in Swift) in the scan mode
+`CaptureConfig.bluetooth` gives (absent keeps what the bridge does, or Wi-Fi from stopped), follow
+`nextView`, and `stop`. The link stays open for the next capture, read meanwhile so the bridge's
+stream never backs up into it, with the bridge it announced. `exportWigleCsv` writes the capture out
 afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exclude, as
 `wartui export` does: `.gz` is added to the path, a split past 20 MB of CSV numbers the files
 (`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them. A file at the single name or the first

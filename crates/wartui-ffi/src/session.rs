@@ -88,6 +88,10 @@ pub struct CaptureConfig {
     /// captures, one file per bridge, so its first fix comes sooner. `None` keeps none.
     #[uniffi(default)]
     pub gps_aid_dir: Option<String>,
+    /// The scan mode the capture starts in: `Some(true)` scans Wi-Fi and Bluetooth, `Some(false)`
+    /// Wi-Fi only. `None` keeps what the bridge does, or Wi-Fi from stopped.
+    #[uniffi(default)]
+    pub bluetooth: Option<bool>,
 }
 
 /// Where the rows' positions come from.
@@ -400,6 +404,7 @@ async fn start(
         test_data: simulated || sources.is_test_data(),
         link: (!simulated).then_some(Over::Bluetooth.into()),
         position: sources.chain(DEFAULT_MAX_AGE),
+        bluetooth: config.bluetooth,
         wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), simulated),
         record_raw: config.record_raw,
         excluded_ssids: saved.excluded_ssids,

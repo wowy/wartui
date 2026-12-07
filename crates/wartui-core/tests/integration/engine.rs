@@ -3636,8 +3636,13 @@ fn engine_clears_mirror_when_link_connects() {
 
 /// An engine that drives a capture, connected to a bridge that has not answered yet.
 fn capture(clock: &Clock) -> FleetEngine {
-    let mut engine =
-        FleetEngine::new(EngineConfig { auto_start: true, ..EngineConfig::default() }, clock.at(0));
+    capture_in(None, clock)
+}
+
+/// [`capture`], started in the scan mode `start_bluetooth` picks.
+fn capture_in(start_bluetooth: Option<bool>, clock: &Clock) -> FleetEngine {
+    let config = EngineConfig { auto_start: true, start_bluetooth, ..EngineConfig::default() };
+    let mut engine = FleetEngine::new(config, clock.at(0));
     engine.handle(connected(), clock.at(0));
     engine
 }
@@ -3862,6 +3867,41 @@ fn engine_starts_in_chosen_mode_when_bluetooth_set_before_first_status() {
     assert!(scans(&batch).is_empty(), "the run's start sends it");
 
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
+    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
+}
+
+#[test]
+fn engine_starts_bluetooth_scan_when_config_picks_it_and_bridge_is_stopped() {
+    let clock = Clock::new();
+    let mut engine = capture_in(Some(true), &clock);
+
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
+}
+
+#[test]
+fn engine_restarts_in_picked_mode_when_bridge_is_found_scanning_another() {
+    // The pick outranks the mode an earlier run left, in either direction.
+    for (picked, found) in [(false, ScanMode::WifiBluetooth), (true, ScanMode::Wifi)] {
+        let clock = Clock::new();
+        let mut engine = capture_in(Some(picked), &clock);
+
+        let batch = engine.handle(scan_status(found), clock.at(1));
+        assert_eq!(scans(&batch), [HostToBridge::StopScan], "{found:?}");
+        let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
+        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: picked }], "{found:?}");
+    }
+}
+
+#[test]
+fn engine_holds_picked_mode_through_fix_wait_when_config_picks_bluetooth() {
+    let clock = Clock::new();
+    let gps = Gps::detached();
+    let mut engine = fix_capture_in(Some(true), &gps, &clock);
+
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+    assert!(scans(&batch).is_empty(), "the start waits for a fix");
+    let batch = engine.handle(Event::Command(Command::StartWithoutFix), clock.at(2));
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
 }
 
@@ -4517,8 +4557,14 @@ const GGA_NO_FIX: &[u8] = b"$GPGGA,123520.00,4807.038,N,01131.000,E,0,00,,,M,,M,
 
 /// [`capture`], waiting for a fix from `gps`.
 fn fix_capture(gps: &Gps, clock: &Clock) -> FleetEngine {
+    fix_capture_in(None, gps, clock)
+}
+
+/// [`fix_capture`], started in the scan mode `start_bluetooth` picks.
+fn fix_capture_in(start_bluetooth: Option<bool>, gps: &Gps, clock: &Clock) -> FleetEngine {
     let config = EngineConfig {
         auto_start: true,
+        start_bluetooth,
         wait_for_fix: true,
         position: chain(vec![Tier::receiver(gps.clone())]),
         ..EngineConfig::default()

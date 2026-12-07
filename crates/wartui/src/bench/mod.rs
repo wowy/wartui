@@ -44,7 +44,7 @@ use tokio::sync::watch;
 use wartui_app::session::{Refusal, Session, SessionConfig};
 use wartui_app::settings::Settings;
 use wartui_bridge::sim::{SimConfig, SimTransport};
-use wartui_core::engine::{Command, Snapshot};
+use wartui_core::engine::Snapshot;
 use wartui_core::export::{ExportFilter, wigle_csv};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
 use wartui_core::store::{Checkpoint, CheckpointPass, StoreConfig, open_readonly};
@@ -270,6 +270,10 @@ pub async fn run(args: Args) -> Result<()> {
     let on_battery = io::on_battery();
 
     let link = SimTransport::new(sim.clone()).start().context("starting the simulator")?;
+    // Bluetooth, since the node the bridge gives it is the only source of addresses that never
+    // dedup. A fleet of one, which the flags allow, keeps Wi-Fi: the bridge deals Bluetooth only
+    // once two nodes can scan.
+    let bluetooth = nodes > 1;
     let session = SessionConfig {
         // A copy, since the report names what the store was tuned with.
         store: store_config.clone(),
@@ -280,6 +284,7 @@ pub async fn run(args: Args) -> Result<()> {
         // Somewhere, so every row is exportable and the export timing below is of a
         // real export. Null Island, so nobody mistakes it for a place.
         position: PositionChain::new(vec![Tier::fixed(0.0, 0.0, None)], DEFAULT_MAX_AGE),
+        bluetooth: Some(bluetooth),
         wait_for_fix: false,
         record_raw: args.record_raw,
         excluded_ssids: Vec::new(),
@@ -300,16 +305,8 @@ pub async fn run(args: Args) -> Result<()> {
         })
         .with_context(|| format!("creating {}", args.db.display()))?;
     let mut snapshot_rx = session.snapshots();
-    let controls = session.controls();
-    // Asked for before the bridge answers, so the run's start uses it. The node the bridge
-    // gives it is the only source of addresses that never dedup. A fleet of one, which the
-    // flags allow, keeps Wi-Fi: the bridge deals Bluetooth only once two nodes can scan.
-    let bluetooth = nodes > 1;
     let scan =
         crate::status::scan_text(if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi });
-    controls
-        .command(Command::SetBluetooth(bluetooth))
-        .map_err(|_| anyhow::anyhow!("the capture stopped before it began"))?;
 
     if !args.json {
         eprintln!("scanning {scan}; waiting for {nodes} nodes to take their shares ...");

@@ -7,15 +7,16 @@
 //! the P4 saying so. Each share a report changes becomes an `assignment` row
 //! ([`FleetEngine::record_share_changes`]).
 //!
-//! **A run starts the scan once, on its first connection** ([`Startup`]). A P4 found stopped is
-//! started on Wi-Fi. A P4 found scanning, left so by an earlier run that did not quit cleanly, is
-//! stopped and then started again in the mode it held, so each capture starts with every node's
-//! dedup ring empty. The start waits for the P4 to report stopped, since a start that reached it
-//! first would replace the stop and the rings would carry over. Each `Status` that still reports a
-//! scan meanwhile sends the stop again, since a stop lost on the link would otherwise leave the run
-//! waiting forever. Only an engine told to drive a capture
-//! ([`EngineConfig::auto_start`](super::EngineConfig::auto_start)) does any of this: `status`,
-//! `sniff`, `pool` and `ota` look at a fleet without starting it.
+//! **A run starts the scan once, on its first connection** ([`Startup`]), in the mode the run
+//! picked ([`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth)). A P4 found
+//! stopped is started in that mode, else on Wi-Fi. A P4 found scanning, left so by an earlier run
+//! that did not quit cleanly, is stopped and then started again in that mode, else in the mode it
+//! held, so each capture starts with every node's dedup ring empty. The start waits for the P4 to
+//! report stopped, since a start that reached it first would replace the stop and the rings would
+//! carry over. Each `Status` that still reports a scan meanwhile sends the stop again, since a stop
+//! lost on the link would otherwise leave the run waiting forever. Only an engine told to drive a
+//! capture ([`EngineConfig::auto_start`](super::EngineConfig::auto_start)) does any of this:
+//! `status`, `sniff`, `pool` and `ota` look at a fleet without starting it.
 //!
 //! **A run can hold that start for a GPS fix**
 //! ([`EngineConfig::wait_for_fix`](super::EngineConfig::wait_for_fix)), so a capture's first
@@ -85,10 +86,11 @@ pub(super) enum Source {
 pub(super) enum Startup {
     /// Nothing to start: this engine does not drive a capture, or it has started the scan.
     Done,
-    /// The run's first `Status` decides. `bluetooth` is the operator's choice made meanwhile,
-    /// which a start uses in place of Wi-Fi alone or the mode the P4 held.
+    /// The run's first `Status` decides. `bluetooth` is the mode the run was started with, or the
+    /// operator's [`Command::SetBluetooth`] since, which a start uses in place of Wi-Fi alone or
+    /// the mode the P4 held.
     AwaitingStatus {
-        /// The mode to start in, if the operator chose one.
+        /// The mode to start in, if the run or the operator picked one.
         bluetooth: Option<bool>,
     },
     /// The P4 was found scanning and asked to stop. Once it reports stopped, the scan starts

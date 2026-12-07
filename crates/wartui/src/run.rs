@@ -253,6 +253,7 @@ pub async fn run(args: Args) -> Result<()> {
         test_data: holds_test_data,
         link: args.sim.is_none().then_some(over.into()),
         position,
+        bluetooth: None,
         wait_for_fix,
         record_raw: args.record_raw,
         excluded_ssids: config.excluded_ssids.clone(),

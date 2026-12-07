@@ -683,6 +683,7 @@ fn start(
         Local::now().naive_local(),
         saved,
         sim,
+        bluetooth,
     ) {
         Ok(planned) => planned,
         Err(why) => {
@@ -692,7 +693,7 @@ fn start(
         }
     };
     let path = planned.path.clone();
-    match capture::start(link, announced, planned, settings, bluetooth) {
+    match capture::start(link, announced, planned, settings) {
         Ok(session) => {
             ui.started();
             let snapshots = session.snapshots();

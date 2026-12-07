@@ -253,7 +253,7 @@ impl FleetEngine {
             fleet: None,
             recorded_shares: BTreeMap::new(),
             startup: if config.auto_start {
-                Startup::AwaitingStatus { bluetooth: None }
+                Startup::AwaitingStatus { bluetooth: config.start_bluetooth }
             } else {
                 Startup::Done
             },
