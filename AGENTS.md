@@ -246,7 +246,9 @@ the bottom one and a crate of its own.
   and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
-  lists whether or not a view draws, and gives the link back, open, when it stops) and `ops` (what a
+  lists whether or not a view draws, and gives the link back, open, when it stops) and `watch` (a
+  session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
+  a scan found running stopped once, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
   and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's files
   listed, read through a window of requests and deleted, the scan started, and the link parked
@@ -402,8 +404,9 @@ pure state machine and `runtime::drive_fleet` its driver, running every node's s
 
 Operator keypresses are `Event::Command`, not methods — a keypress and a heartbeat have to be
 ordered against each other. Only `c`, `p` and the waiting-for-GPS pop-up's `Enter` get that
-far, beside the `StopScan` a quit sends and the `SetGpsSky` the session sends as the GPS modal
-opens or closes (`wartui_app::session::Controls`); channels are the P4's.
+far, beside the `StopScan` a quit sends, the `StopScan` a watch sends to a bridge it finds
+scanning (`wartui_app::watch`), and the `SetGpsSky` the session sends as the GPS modal opens or
+closes (`wartui_app::session::Controls`); channels are the P4's.
 
 ### Store is the system of record
 

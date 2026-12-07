@@ -5,6 +5,11 @@
 //! drives the engine and the simulator on one clock, as `FleetEngine::note_arrival` needs to
 //! compare bridge-elapsed with host-elapsed time.
 //!
+//! **One loop serves a capture ([`drive`]) and a watch ([`watch`]).** A watch shows a bridge and
+//! its nodes before any capture exists, and a watch that drifted from `drive` would show a fleet
+//! the capture then contradicts. The two differ only in the store: a watch has none, so it writes
+//! no row and keeps no settings log, and its snapshots count nothing written.
+//!
 //! **The bridge's GPS bytes stop here.** They go to the bridge's receiver in the position chain
 //! ([`crate::gps::Gps::feed_bytes`]) and never reach the engine, which reads positions through the
 //! chain like any other. Only the receiver's aiding replies, its database frames and its answers to
@@ -43,7 +48,10 @@ use wartui_proto::mac;
 use wartui_proto::radio_link::update::{self, Op, Sender, Stage};
 
 use crate::aid::{AidFiles, SavedAid};
-use crate::engine::{AidAction, AidEvent, Command, Event, FleetEngine, HostSample, Now, Snapshot};
+use crate::engine::{
+    AidAction, AidEvent, Command, Event, FleetEngine, HostSample, Now, Snapshot, StorePeaks,
+    StoreStats,
+};
 use crate::health::{Health, HealthReader};
 use crate::ota::{Failure, OtaEvent, OtaImage, OtaSession, Outcome, Progress};
 use crate::record::{CaptureSettings, Record};
@@ -80,8 +88,8 @@ pub const QUIT_WAIT: Duration = Duration::from_millis(1_500);
 /// of scan toggles minutes after they stopped pressing the key.
 pub const COMMAND_QUEUE: usize = 8;
 
-/// Run the fleet until the link closes or `stop` fires. A capture's engine then stops the scan
-/// first ([`QUIT_WAIT`]).
+/// Run the fleet until the link closes or `stop` fires, writing the capture to `store`. A
+/// capture's engine then stops the scan first ([`QUIT_WAIT`]).
 ///
 /// Consumes the store so the last batch commits and `ended_at` is written before returning: an
 /// interrupted capture is still a complete database. Returns what the store's writer did, for
@@ -103,23 +111,64 @@ pub async fn drive(
     link: &mut LinkHandle,
     announced: Option<BridgeInfo>,
     store: Store,
+    engine: FleetEngine,
+    snapshot: watch::Sender<Arc<Snapshot>>,
+    commands: mpsc::Receiver<Command>,
+    stop: oneshot::Receiver<()>,
+    health: Option<HealthReader>,
+) -> StoreReport {
+    run(link, announced, Some(&store), engine, snapshot, commands, stop, health).await;
+    store.close()
+}
+
+/// Run the fleet as [`drive`] does, with no store: the engine's records are dropped and its
+/// settings go unlogged. Its counters still count what arrived, and the host's health still
+/// reaches the snapshot.
+///
+/// An engine that drives no capture ([`FleetEngine::drives_capture`]) leaves the scan as it found
+/// it when `stop` fires. The link stays open, as [`drive`] leaves it.
+pub async fn watch(
+    link: &mut LinkHandle,
+    announced: Option<BridgeInfo>,
+    engine: FleetEngine,
+    snapshot: watch::Sender<Arc<Snapshot>>,
+    commands: mpsc::Receiver<Command>,
+    stop: oneshot::Receiver<()>,
+    health: Option<HealthReader>,
+) {
+    run(link, announced, None, engine, snapshot, commands, stop, health).await;
+}
+
+/// The store's running totals, or none without one.
+fn stats(store: Option<&Store>) -> StoreStats {
+    store.map_or_else(StoreStats::default, Store::stats)
+}
+
+/// The loop [`drive`] and [`watch`] share. Writes to `store` when there is one, and leaves it open.
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    link: &mut LinkHandle,
+    announced: Option<BridgeInfo>,
+    store: Option<&Store>,
     mut engine: FleetEngine,
     snapshot: watch::Sender<Arc<Snapshot>>,
     mut commands: mpsc::Receiver<Command>,
     mut stop: oneshot::Receiver<()>,
     mut health: Option<HealthReader>,
-) -> StoreReport {
+) {
     let mut settings = SettingsLog::default();
-    settings.record(&store, engine.capture_settings(), now());
+    if let Some(store) = store {
+        settings.record(store, engine.capture_settings(), now());
+    }
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut host_ticker = tokio::time::interval(HOST_SAMPLE);
     host_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick is immediate, so a capture opens on a host row that `analyze` reads
     // the rest against, and its figures cover the capture from the start.
-    let mut sample = |store: &Store| HostSample {
-        store: store.stats(),
-        peaks: store.take_peaks(),
+    let mut sample = |store: Option<&Store>| HostSample {
+        store: stats(store),
+        peaks: store.map_or_else(StorePeaks::default, Store::take_peaks),
         health: health.as_mut().map_or_else(Health::default, |read| read()),
     };
     // Once the UI is gone this branch is disabled. A closed receiver is always ready, and would
@@ -170,7 +219,7 @@ pub async fn drive(
                     }
                 },
                 _ = ticker.tick() => Event::Tick,
-                _ = host_ticker.tick() => Event::HostSample(sample(&store)),
+                _ = host_ticker.tick() => Event::HostSample(sample(store)),
                 event = link.recv() => match event {
                     Some(event) => Event::Link(event),
                     // The transport gave up. A cable falling out is different: it surfaces as
@@ -246,7 +295,9 @@ pub async fn drive(
 
         let now = now();
         let batch = engine.handle(event, now);
-        settings.record(&store, engine.capture_settings(), now);
+        if let Some(store) = store {
+            settings.record(store, engine.capture_settings(), now);
+        }
         if engine.gps_sky() != sky_lists {
             sky_lists = engine.gps_sky();
             if let Some(gps) = &bridge_gps {
@@ -258,7 +309,8 @@ pub async fn drive(
             engine.position().stand_down(now_ms, engine.bridge_connected());
         }
 
-        if !batch.records.is_empty() {
+        // Without a store the records go nowhere.
+        if let Some(store) = store.filter(|_| !batch.records.is_empty()) {
             store.submit(batch.records);
         }
         for cmd in batch.urgent {
@@ -292,7 +344,7 @@ pub async fn drive(
         }
 
         if publish {
-            let view = Arc::new(engine.snapshot(now, store.stats()));
+            let view = Arc::new(engine.snapshot(now, stats(store)));
             // Lossy on purpose: the UI wants the latest state, and one that stopped reading must
             // not slow the engine.
             let _ = snapshot.send(view);
@@ -305,13 +357,15 @@ pub async fn drive(
     if let Some(task) = saving {
         let _ = task.await;
     }
-    // Before the last host row, so its drop count includes a lost settings change.
-    settings.finish(&store);
-    // So a capture always ends on a host row holding its final counts.
     let now = now();
-    store.submit(engine.handle(Event::HostSample(sample(&store)), now).records);
-    let _ = snapshot.send(Arc::new(engine.snapshot(now, store.stats())));
-    store.close()
+    if let Some(store) = store {
+        // Before the last host row, so its drop count includes a lost settings change.
+        settings.finish(store);
+        // So a capture always ends on a host row holding its final counts.
+        store.submit(engine.handle(Event::HostSample(sample(Some(store))), now).records);
+    }
+    // With or without a store: the owner reads the bridge from the last snapshot.
+    let _ = snapshot.send(Arc::new(engine.snapshot(now, stats(store))));
 }
 
 /// Save the bridge receiver's database, saying how it went.

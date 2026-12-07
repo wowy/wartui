@@ -147,6 +147,14 @@ pub enum Command {
     /// stores it, so the engine holds nothing and never sends it again.
     SetSdSpeed(SdSpeed),
 
+    /// Ask the bridge to open its Bluetooth pairing window for
+    /// [`PAIR_WINDOW_SECS`](wartui_proto::link::PAIR_WINDOW_SECS), so a new central can pair.
+    ///
+    /// Sent once, at once, with a `GetStatus` behind it, so
+    /// [`Snapshot::bridge_status`](super::Snapshot::bridge_status) shows the window open in its
+    /// `bluetooth`.
+    OpenPairing,
+
     /// Run the bridge's GPS receiver at this many hertz, clamped to [`crate::ubx::RATE_HZ`]
     /// ([`EngineConfig::gps_rate_hz`]).
     ///

@@ -10,3 +10,4 @@ mod session;
 mod settings;
 mod settings_form;
 mod view;
+mod watch;

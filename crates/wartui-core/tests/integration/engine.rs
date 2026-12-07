@@ -5277,6 +5277,19 @@ fn engine_sends_set_sd_speed_then_get_status_when_commanded() {
 }
 
 #[test]
+fn engine_sends_open_pairing_when_commanded() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(Event::Command(Command::OpenPairing), clock.at(1));
+
+    // The `Status` behind it shows the window open.
+    assert_eq!(batch.bulk, [HostToBridge::OpenPairing, HostToBridge::GetStatus]);
+    assert!(batch.urgent.is_empty() && batch.records.is_empty());
+}
+
+#[test]
 fn engine_reports_sd_speed_when_status_arrives() {
     let clock = Clock::new();
     let mut engine = FleetEngine::new(EngineConfig::default(), clock.at(0));
