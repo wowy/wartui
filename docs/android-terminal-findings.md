@@ -2,9 +2,8 @@
 
 Measured on 2026-12-02 on 9D:6C, a carrier-14 bridge with its fourteen nodes on a desk, from a
 Pixel 8 on Android 17 (API 37, 4 KB pages). The bridge ran firmware 1.1.0, its radio 0.1.0 and
-the nodes 0.7.1. The phone ran `wartui-terminal`, the app of
-[the manual's § "Android, in the terminal app"](../crates/wartui/README.md#android-in-the-terminal-app):
-the `wartui` binary on a terminal widget, reaching USB and Bluetooth through the app over a
+the nodes 0.7.1. The phone ran `wartui-terminal`, the terminal app this repository carried until
+#512 removed it: the `wartui` binary on a terminal widget, reaching USB and Bluetooth through the app over a
 socket. The bridge's CH343 was on the phone's port throughout, and the board had its own power.
 
 The binary was built at `ff03aefb`. The bench found two faults in the app, and the app was
