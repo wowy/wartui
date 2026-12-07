@@ -13,13 +13,17 @@ import android.widget.ToggleButton
  * Each key reaches the terminal as its key code, so the terminal encodes it for the mode the
  * program has set. Ctrl holds for the one key typed after it.
  */
-class KeyRow(context: Context, private val send: (keyCode: Int) -> Unit) : LinearLayout(context) {
-    private val ctrl = ToggleButton(context).apply {
-        textOn = "Ctrl"
-        textOff = "Ctrl"
-        isChecked = false
-        isAllCaps = false
-    }
+class KeyRow(
+    context: Context,
+    private val send: (keyCode: Int) -> Unit,
+) : LinearLayout(context) {
+    private val ctrl =
+        ToggleButton(context).apply {
+            textOn = "Ctrl"
+            textOff = "Ctrl"
+            isChecked = false
+            isAllCaps = false
+        }
 
     init {
         orientation = HORIZONTAL
@@ -39,14 +43,18 @@ class KeyRow(context: Context, private val send: (keyCode: Int) -> Unit) : Linea
         return held
     }
 
-    private fun key(label: String, keyCode: Int) {
-        val button = Button(context).apply {
-            text = label
-            isAllCaps = false
-            // A key press must not take the focus, and the keyboard with it, from the terminal.
-            isFocusable = false
-            setOnClickListener { send(keyCode) }
-        }
+    private fun key(
+        label: String,
+        keyCode: Int,
+    ) {
+        val button =
+            Button(context).apply {
+                text = label
+                isAllCaps = false
+                // A key press must not take the focus, and the keyboard with it, from the terminal.
+                isFocusable = false
+                setOnClickListener { send(keyCode) }
+            }
         addView(button, cell())
     }
 

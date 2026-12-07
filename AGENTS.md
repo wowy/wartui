@@ -53,6 +53,7 @@ tools/android/build.sh [arm64-v8a|x86_64|all]              # the terminal app's 
 
 cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator: the AAR's test and the terminal app's
 cd crates/wartui-ffi/android && ./gradlew :wartui-terminal:testDebugUnitTest
+cd crates/wartui-ffi/android && ./gradlew ktlintCheck             # the Kotlin's format; ktlintFormat fixes it
 cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
@@ -146,10 +147,11 @@ CI mirrors the workspace split: host crates on every push and PR; each firmware 
 when something it compiles changes, and `firmware/common` when it, `wartui-proto` or a
 firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware directory, so a
 `wartui-proto` change that reaches the firmware is checked there too. The host workflow's
-`cargo machete` job reads every manifest, the firmware's included, on every push and PR. The
-phone jobs (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its
-simulator test, the Android AAR and the terminal app with their emulator tests, and the
-phone-target checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
+`cargo machete` job reads every manifest, the firmware's included, on every push and PR, and
+its `Kotlin format` job runs ktlint's check then too. The phone jobs
+(`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
+test, the Android AAR and the terminal app with their emulator tests, and the phone-target
+checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
 (`crates/wartui-ffi/README.md`). Each test job writes its suite's count to the run's summary from
 JUnit XML, and fails when the suite ran no tests. CI runs the host suite under cargo-nextest's
 `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local command.
@@ -925,6 +927,10 @@ edit stops; follow the pointer before changing the rule.
   dated bench records and say what a bench measured; `README.md` § "History" is provenance and
   attribution, not a changelog.
 - Rustfmt is configured with `max_width = 100` and `use_small_heuristics = "Max"`.
+- ktlint formats the Kotlin on its defaults: `./gradlew ktlintFormat` in
+  `crates/wartui-ffi/android`, which also reaches the binding's smoke test.
+  `crates/wartui-ffi/.editorconfig` sets no rule. It only stops ktlint reading one from above the
+  checkout.
 - Tests follow the Rust convention: unit tests live in a `#[cfg(test)]` module beside the code
   they test, and tests that exercise a crate through its public API live under
   `crates/*/tests/`. Most of the suite is the latter; `nmea`, `position` and `export` carry unit

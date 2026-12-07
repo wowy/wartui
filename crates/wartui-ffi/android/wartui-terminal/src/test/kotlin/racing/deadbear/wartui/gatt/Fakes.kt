@@ -1,12 +1,13 @@
 package racing.deadbear.wartui.gatt
 
 /** The UUIDs a test's driver is made for. The id is the 16-bit UUID of a test's service data. */
-val UUIDS = LinkUuids(
-    service = "f2410001-0000-4000-8000-000000000001",
-    up = "f2410002-0000-4000-8000-000000000001",
-    down = "f2410003-0000-4000-8000-000000000001",
-    id = 0xFE10u,
-)
+val UUIDS =
+    LinkUuids(
+        service = "f2410001-0000-4000-8000-000000000001",
+        up = "f2410002-0000-4000-8000-000000000001",
+        down = "f2410003-0000-4000-8000-000000000001",
+        id = 0xFE10u,
+    )
 
 /** A peer's address, from the range no real device is given. */
 const val PEER = "02:00:5E:10:44:C0"
@@ -21,7 +22,10 @@ class ManualSerial : Serial {
         ready.addLast(task)
     }
 
-    override fun later(ms: Long, task: () -> Unit) {
+    override fun later(
+        ms: Long,
+        task: () -> Unit,
+    ) {
         delayed.add(now + ms to task)
     }
 
@@ -41,7 +45,10 @@ class ManualSerial : Serial {
 }
 
 /** A link a test scripts: it records what it was asked, and the test raises its events. */
-class FakeLink(val peer: String, val events: LinkEvents) : Link {
+class FakeLink(
+    val peer: String,
+    val events: LinkEvents,
+) : Link {
     val asked = ArrayList<String>()
 
     /** What the next operations answer when started. An operation named here does not start. */
@@ -61,8 +68,10 @@ class FakeLink(val peer: String, val events: LinkEvents) : Link {
 
     override fun subscribe(enable: Boolean) = start(if (enable) "subscribe" else "unsubscribe")
 
-    override fun write(bytes: ByteArray, withResponse: Boolean) =
-        start("write ${bytes.joinToString("") { "%02x".format(it) }} ${if (withResponse) "request" else "command"}")
+    override fun write(
+        bytes: ByteArray,
+        withResponse: Boolean,
+    ) = start("write ${bytes.joinToString("") { "%02x".format(it) }} ${if (withResponse) "request" else "command"}")
 
     override fun disconnect() {
         asked.add("disconnect")
@@ -103,7 +112,10 @@ class FakeStack : Stack {
 
     override fun bonded(peer: String) = peer in bonded
 
-    override fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError? {
+    override fun startScan(
+        heard: (Advert) -> Unit,
+        failed: (Int) -> Unit,
+    ): RadioError? {
         calls.add("startScan")
         scanFailure?.let { return it }
         scan = heard
@@ -117,7 +129,11 @@ class FakeStack : Stack {
         scanFailed = null
     }
 
-    override fun connect(peer: String, uuids: LinkUuids, events: LinkEvents): Link? {
+    override fun connect(
+        peer: String,
+        uuids: LinkUuids,
+        events: LinkEvents,
+    ): Link? {
         if (peer in absent) return null
         return FakeLink(peer, events).also { links.add(it) }
     }
@@ -127,14 +143,18 @@ class FakeStack : Stack {
 class RecordingSink : RadioSink {
     val reports = ArrayList<String>()
 
-    override fun completed(request: ULong, outcome: Completion) {
-        val text = when (outcome) {
-            Completion.Done -> "Done"
-            is Completion.Recalled -> "Recalled(${outcome.known})"
-            is Completion.Known -> "Known(${outcome.bridges.joinToString { describe(it) }})"
-            is Completion.Connected -> "Connected(made=${outcome.made})"
-            is Completion.Failed -> "Failed(${outcome.error.kind})"
-        }
+    override fun completed(
+        request: ULong,
+        outcome: Completion,
+    ) {
+        val text =
+            when (outcome) {
+                Completion.Done -> "Done"
+                is Completion.Recalled -> "Recalled(${outcome.known})"
+                is Completion.Known -> "Known(${outcome.bridges.joinToString { describe(it) }})"
+                is Completion.Connected -> "Connected(made=${outcome.made})"
+                is Completion.Failed -> "Failed(${outcome.error.kind})"
+            }
         reports.add("$request $text")
     }
 
@@ -142,11 +162,17 @@ class RecordingSink : RadioSink {
         reports.add("heard ${describe(device)}")
     }
 
-    override fun notified(peer: String, bytes: ByteArray) {
+    override fun notified(
+        peer: String,
+        bytes: ByteArray,
+    ) {
         reports.add("notified $peer ${bytes.joinToString("") { "%02x".format(it) }}")
     }
 
-    override fun dropped(peer: String, error: RadioError) {
+    override fun dropped(
+        peer: String,
+        error: RadioError,
+    ) {
         reports.add("dropped $peer ${error.kind}")
     }
 

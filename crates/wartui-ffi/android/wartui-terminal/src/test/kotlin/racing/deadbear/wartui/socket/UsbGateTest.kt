@@ -1,11 +1,11 @@
 package racing.deadbear.wartui.socket
 
-import java.io.FileDescriptor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.FileDescriptor
 
 private const val VID = 0x1A86
 private const val PID = 0x55D3

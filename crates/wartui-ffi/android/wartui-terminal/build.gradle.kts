@@ -11,12 +11,21 @@ val jvm = libs.versions.jvm.get()
 
 android {
     namespace = "racing.deadbear.wartui.terminal"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk =
+        libs.versions.compileSdk
+            .get()
+            .toInt()
 
     defaultConfig {
         applicationId = "racing.deadbear.wartui.terminal"
-        minSdk = libs.versions.minSdk.get().toInt()
-        targetSdk = libs.versions.compileSdk.get().toInt()
+        minSdk =
+            libs.versions.minSdk
+                .get()
+                .toInt()
+        targetSdk =
+            libs.versions.compileSdk
+                .get()
+                .toInt()
         versionCode = 1
         versionName = "1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -25,7 +34,11 @@ android {
         // would install a terminal that has no wartui. With nothing built yet, as when only the
         // unit tests run, the two it can build.
         ndk {
-            val built = layout.projectDirectory.dir("generated/jniLibs").asFile.listFiles { it.isDirectory }
+            val built =
+                layout.projectDirectory
+                    .dir("generated/jniLibs")
+                    .asFile
+                    .listFiles { it.isDirectory }
             abiFilters += built?.map { it.name }?.takeIf { it.isNotEmpty() } ?: listOf("arm64-v8a", "x86_64")
         }
     }

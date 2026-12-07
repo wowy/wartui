@@ -224,7 +224,9 @@ aligned to less. JNA 5.19.1's `libjnidispatch.so` is aligned too.
 verification (`gradle/verification-metadata.xml`); `gradle/libs.versions.toml` pins every version
 it builds with. Its `./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
 in a running emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin runs
-on a device.
+on a device. `./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
+test's included, against ktlint's defaults, and `./gradlew ktlintFormat` fixes it. CI runs the
+check on every push and PR.
 
 The project has a second module, `wartui-terminal`: the terminal app, the `wartui` binary on a
 terminal widget (`crates/wartui/README.md` § "Android, in the terminal app"). It uses nothing of

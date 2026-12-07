@@ -1,7 +1,5 @@
 package racing.deadbear.wartui.socket
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -13,16 +11,19 @@ import racing.deadbear.wartui.gatt.RadioDriver
 import racing.deadbear.wartui.gatt.RadioError
 import racing.deadbear.wartui.gatt.RadioErrorKind
 import racing.deadbear.wartui.gatt.RadioSink
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 private const val PEER = "02:00:5E:10:44:C0"
 
-private val HELLO = Record.RadioHello(
-    version = RadioServer.VERSION,
-    service = "f2410001-0000-4000-8000-000000000001",
-    up = "f2410002-0000-4000-8000-000000000001",
-    down = "f2410003-0000-4000-8000-000000000001",
-    id = 0xFE10,
-)
+private val HELLO =
+    Record.RadioHello(
+        version = RadioServer.VERSION,
+        service = "f2410001-0000-4000-8000-000000000001",
+        up = "f2410002-0000-4000-8000-000000000001",
+        down = "f2410003-0000-4000-8000-000000000001",
+        id = 0xFE10,
+    )
 
 /** A driver that records its calls, and answers from [onCall] as each arrives. */
 private class ScriptedDriver : RadioDriver {
@@ -38,7 +39,10 @@ private class ScriptedDriver : RadioDriver {
 
     override fun pairsOnConnect() = true
 
-    override fun recall(request: ULong, key: String) = called("recall $request $key")
+    override fun recall(
+        request: ULong,
+        key: String,
+    ) = called("recall $request $key")
 
     override fun known(request: ULong) = called("known $request")
 
@@ -46,22 +50,38 @@ private class ScriptedDriver : RadioDriver {
 
     override fun stopScan() = called("stopScan")
 
-    override fun connect(request: ULong, peer: String) = called("connect $request $peer")
+    override fun connect(
+        request: ULong,
+        peer: String,
+    ) = called("connect $request $peer")
 
     override fun abandon(peer: String) = called("abandon $peer")
 
-    override fun discover(request: ULong, peer: String) = called("discover $request $peer")
+    override fun discover(
+        request: ULong,
+        peer: String,
+    ) = called("discover $request $peer")
 
-    override fun subscribe(request: ULong, peer: String) = called("subscribe $request $peer")
+    override fun subscribe(
+        request: ULong,
+        peer: String,
+    ) = called("subscribe $request $peer")
 
     override fun mtu(peer: String) = mtu.toUShort()
 
-    override fun write(request: ULong, peer: String, bytes: ByteArray, withResponse: Boolean) =
-        called("write $request $peer ${Blob(bytes)} $withResponse")
+    override fun write(
+        request: ULong,
+        peer: String,
+        bytes: ByteArray,
+        withResponse: Boolean,
+    ) = called("write $request $peer ${Blob(bytes)} $withResponse")
 
     override fun isConnected(peer: String) = false
 
-    override fun close(peer: String, unsubscribe: Boolean) = called("close $peer $unsubscribe")
+    override fun close(
+        peer: String,
+        unsubscribe: Boolean,
+    ) = called("close $peer $unsubscribe")
 }
 
 class RadioServerTest {
@@ -71,13 +91,17 @@ class RadioServerTest {
     private val output = ByteArrayOutputStream()
 
     /** Serve a connection that sends [records] after its hello and then ends. What the app wrote. */
-    private fun serve(hello: Record.RadioHello, vararg records: Record): List<Record> {
+    private fun serve(
+        hello: Record.RadioHello,
+        vararg records: Record,
+    ): List<Record> {
         val input = ByteArrayInputStream(records.fold(ByteArray(0)) { all, record -> all + Records.encode(record) })
-        val server = RadioServer(input, output, { given, sink ->
-            uuids = given
-            driver.sink = sink
-            ServedRadio(driver) { shutDown = true }
-        }, log = {})
+        val server =
+            RadioServer(input, output, { given, sink ->
+                uuids = given
+                driver.sink = sink
+                ServedRadio(driver) { shutDown = true }
+            }, log = {})
         server.serve(hello)
         val written = ByteArrayInputStream(output.toByteArray())
         return generateSequence { Records.read(written) }.toList()

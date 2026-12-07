@@ -1,10 +1,17 @@
 package racing.deadbear.wartui.gatt
 
 /** An advertisement. [serviceData] is keyed by 16-bit UUID. */
-class Advert(val peer: String, val name: String?, val serviceData: Map<Int, ByteArray>)
+class Advert(
+    val peer: String,
+    val name: String?,
+    val serviceData: Map<Int, ByteArray>,
+)
 
 /** A device Android lists as bonded or connected. */
-data class Listed(val peer: String, val name: String?)
+data class Listed(
+    val peer: String,
+    val name: String?,
+)
 
 /**
  * What [GattDriver] asks of Android's Bluetooth, so a test can stand in for it.
@@ -32,12 +39,19 @@ interface Stack {
      * Scan with no filter. The failure when the scan did not start, as far as Android says at
      * once: a scan it refuses later is told to [failed], with its scan error.
      */
-    fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError?
+    fun startScan(
+        heard: (Advert) -> Unit,
+        failed: (Int) -> Unit,
+    ): RadioError?
 
     fun stopScan()
 
     /** Start a link to [peer], or nothing when Android has no such device. */
-    fun connect(peer: String, uuids: LinkUuids, events: LinkEvents): Link?
+    fun connect(
+        peer: String,
+        uuids: LinkUuids,
+        events: LinkEvents,
+    ): Link?
 }
 
 /**
@@ -59,7 +73,10 @@ interface Link {
     fun subscribe(enable: Boolean): Boolean
 
     /** Write to Down. Answers [LinkEvents.written]. */
-    fun write(bytes: ByteArray, withResponse: Boolean): Boolean
+    fun write(
+        bytes: ByteArray,
+        withResponse: Boolean,
+    ): Boolean
 
     /** Ask Android to drop the link. Answers [LinkEvents.disconnected]. */
     fun disconnect()
@@ -75,7 +92,10 @@ interface LinkEvents {
     /** The link ended, or was never made. */
     fun disconnected(status: Int)
 
-    fun mtu(size: Int, status: Int)
+    fun mtu(
+        size: Int,
+        status: Int,
+    )
 
     fun discovered(status: Int)
 
@@ -98,7 +118,10 @@ interface Serial {
     fun run(task: () -> Unit)
 
     /** Run [task] on the same thread, [ms] from now. */
-    fun later(ms: Long, task: () -> Unit)
+    fun later(
+        ms: Long,
+        task: () -> Unit,
+    )
 }
 
 /** The 16-bit UUID [uuid] is the long form of, or nothing when it is not one. */

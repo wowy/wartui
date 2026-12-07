@@ -1,9 +1,9 @@
 package racing.deadbear.wartui.socket
 
+import racing.deadbear.wartui.gatt.RadioErrorKind
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
-import racing.deadbear.wartui.gatt.RadioErrorKind
 
 /**
  * The records the app and the `wartui` binary exchange over the app's socket.
@@ -23,69 +23,135 @@ import racing.deadbear.wartui.gatt.RadioErrorKind
  */
 sealed interface Record {
     /** From wartui: hand over the USB device with these ids. */
-    data class UsbOpen(val vid: Int, val pid: Int) : Record
+    data class UsbOpen(
+        val vid: Int,
+        val pid: Int,
+    ) : Record
 
     /** From the app: the device's descriptor rides the write that carries this. */
     data object UsbGranted : Record
 
     /** From the app: no descriptor, and why, in words for the operator. */
-    data class UsbRefused(val why: Refusal, val text: String) : Record
+    data class UsbRefused(
+        val why: Refusal,
+        val text: String,
+    ) : Record
 
     /** From wartui: this connection is a radio's, for the link service with these UUIDs. */
-    data class RadioHello(val version: Int, val service: String, val up: String, val down: String, val id: Int) :
-        Record
+    data class RadioHello(
+        val version: Int,
+        val service: String,
+        val up: String,
+        val down: String,
+        val id: Int,
+    ) : Record
 
-    data class Recall(val request: ULong, val key: String) : Record
+    data class Recall(
+        val request: ULong,
+        val key: String,
+    ) : Record
 
-    data class Known(val request: ULong) : Record
+    data class Known(
+        val request: ULong,
+    ) : Record
 
-    data class StartScan(val request: ULong) : Record
+    data class StartScan(
+        val request: ULong,
+    ) : Record
 
     data object StopScan : Record
 
-    data class Connect(val request: ULong, val peer: String) : Record
+    data class Connect(
+        val request: ULong,
+        val peer: String,
+    ) : Record
 
-    data class Abandon(val peer: String) : Record
+    data class Abandon(
+        val peer: String,
+    ) : Record
 
-    data class Discover(val request: ULong, val peer: String) : Record
+    data class Discover(
+        val request: ULong,
+        val peer: String,
+    ) : Record
 
-    data class Subscribe(val request: ULong, val peer: String) : Record
+    data class Subscribe(
+        val request: ULong,
+        val peer: String,
+    ) : Record
 
-    data class Write(val request: ULong, val peer: String, val withResponse: Boolean, val bytes: Blob) : Record
+    data class Write(
+        val request: ULong,
+        val peer: String,
+        val withResponse: Boolean,
+        val bytes: Blob,
+    ) : Record
 
-    data class Close(val peer: String, val unsubscribe: Boolean) : Record
+    data class Close(
+        val peer: String,
+        val unsubscribe: Boolean,
+    ) : Record
 
     /** From the app: the answer to the request [request]. */
-    data class Completed(val request: ULong, val outcome: Outcome) : Record
+    data class Completed(
+        val request: ULong,
+        val outcome: Outcome,
+    ) : Record
 
     /** From the app: a device the scan heard. */
-    data class Heard(val heard: Sighted) : Record
+    data class Heard(
+        val heard: Sighted,
+    ) : Record
 
     /** From the app: one notification from [peer]'s Up. */
-    data class Notified(val peer: String, val bytes: Blob) : Record
+    data class Notified(
+        val peer: String,
+        val bytes: Blob,
+    ) : Record
 
     /** From the app: the link to [peer] dropped. */
-    data class Dropped(val peer: String, val kind: RadioErrorKind, val text: String) : Record
+    data class Dropped(
+        val peer: String,
+        val kind: RadioErrorKind,
+        val text: String,
+    ) : Record
 }
 
 /** A request's answer. [Connected] carries the link's MTU, which the binary reads at once. */
 sealed interface Outcome {
     data object Done : Outcome
 
-    data class Recalled(val known: Boolean) : Outcome
+    data class Recalled(
+        val known: Boolean,
+    ) : Outcome
 
-    data class Known(val bridges: List<Sighted>) : Outcome
+    data class Known(
+        val bridges: List<Sighted>,
+    ) : Outcome
 
-    data class Connected(val made: Boolean, val mtu: Int) : Outcome
+    data class Connected(
+        val made: Boolean,
+        val mtu: Int,
+    ) : Outcome
 
-    data class Failed(val kind: RadioErrorKind, val text: String) : Outcome
+    data class Failed(
+        val kind: RadioErrorKind,
+        val text: String,
+    ) : Outcome
 }
 
 /** A device heard or listed. */
-data class Sighted(val peer: String, val id: Blob?, val name: String?, val live: Boolean)
+data class Sighted(
+    val peer: String,
+    val id: Blob?,
+    val name: String?,
+    val live: Boolean,
+)
 
 /** Bytes that compare by content, so a record holding them does. */
-class Blob(val bytes: ByteArray) {
+class Blob(
+    val bytes: ByteArray,
+) {
     override fun equals(other: Any?) = other is Blob && bytes.contentEquals(other.bytes)
 
     override fun hashCode() = bytes.contentHashCode()
@@ -94,7 +160,9 @@ class Blob(val bytes: ByteArray) {
 }
 
 /** Why the app hands over no USB device. */
-enum class Refusal(val code: Int) {
+enum class Refusal(
+    val code: Int,
+) {
     NoDevice(1),
     Several(2),
     PermissionPending(3),
@@ -103,7 +171,9 @@ enum class Refusal(val code: Int) {
 }
 
 /** A frame that is not a record of this layout. */
-class RecordException(message: String) : Exception(message)
+class RecordException(
+    message: String,
+) : Exception(message)
 
 object Records {
     private const val USB_OPEN = 0x01
@@ -132,38 +202,40 @@ object Records {
     private const val FAILED = 5
 
     /** The record's type byte. */
-    fun type(record: Record): Int = when (record) {
-        is Record.UsbOpen -> USB_OPEN
-        Record.UsbGranted -> USB_GRANTED
-        is Record.UsbRefused -> USB_REFUSED
-        is Record.RadioHello -> RADIO_HELLO
-        is Record.Recall -> RECALL
-        is Record.Known -> KNOWN
-        is Record.StartScan -> START_SCAN
-        Record.StopScan -> STOP_SCAN
-        is Record.Connect -> CONNECT
-        is Record.Abandon -> ABANDON
-        is Record.Discover -> DISCOVER
-        is Record.Subscribe -> SUBSCRIBE
-        is Record.Write -> WRITE
-        is Record.Close -> CLOSE
-        is Record.Completed -> COMPLETED
-        is Record.Heard -> HEARD
-        is Record.Notified -> NOTIFIED
-        is Record.Dropped -> DROPPED
-    }
+    fun type(record: Record): Int =
+        when (record) {
+            is Record.UsbOpen -> USB_OPEN
+            Record.UsbGranted -> USB_GRANTED
+            is Record.UsbRefused -> USB_REFUSED
+            is Record.RadioHello -> RADIO_HELLO
+            is Record.Recall -> RECALL
+            is Record.Known -> KNOWN
+            is Record.StartScan -> START_SCAN
+            Record.StopScan -> STOP_SCAN
+            is Record.Connect -> CONNECT
+            is Record.Abandon -> ABANDON
+            is Record.Discover -> DISCOVER
+            is Record.Subscribe -> SUBSCRIBE
+            is Record.Write -> WRITE
+            is Record.Close -> CLOSE
+            is Record.Completed -> COMPLETED
+            is Record.Heard -> HEARD
+            is Record.Notified -> NOTIFIED
+            is Record.Dropped -> DROPPED
+        }
 
     /** The byte a kind of failure crosses as. */
-    fun code(kind: RadioErrorKind): Int = when (kind) {
-        RadioErrorKind.NO_ADAPTER -> 1
-        RadioErrorKind.NOT_BONDED -> 2
-        RadioErrorKind.DISCONNECTED -> 3
-        RadioErrorKind.NO_SERVICE -> 4
-        RadioErrorKind.POWERED_OFF -> 5
-        RadioErrorKind.UNAUTHORIZED -> 6
-        RadioErrorKind.PEER_FORGOT_BOND -> 7
-        RadioErrorKind.OTHER -> 8
-    }
+    fun code(kind: RadioErrorKind): Int =
+        when (kind) {
+            RadioErrorKind.NO_ADAPTER -> 1
+            RadioErrorKind.NOT_BONDED -> 2
+            RadioErrorKind.DISCONNECTED -> 3
+            RadioErrorKind.NO_SERVICE -> 4
+            RadioErrorKind.POWERED_OFF -> 5
+            RadioErrorKind.UNAUTHORIZED -> 6
+            RadioErrorKind.PEER_FORGOT_BOND -> 7
+            RadioErrorKind.OTHER -> 8
+        }
 
     private fun kind(code: Int): RadioErrorKind =
         RadioErrorKind.entries.firstOrNull { code(it) == code } ?: throw RecordException("no failure has the kind $code")
@@ -176,11 +248,14 @@ object Records {
                 body.u16(record.vid)
                 body.u16(record.pid)
             }
+
             Record.UsbGranted -> {}
+
             is Record.UsbRefused -> {
                 body.u8(record.why.code)
                 body.str(record.text)
             }
+
             is Record.RadioHello -> {
                 body.u8(record.version)
                 body.str(record.service)
@@ -188,45 +263,67 @@ object Records {
                 body.str(record.down)
                 body.u16(record.id)
             }
+
             is Record.Recall -> {
                 body.u64(record.request)
                 body.str(record.key)
             }
-            is Record.Known -> body.u64(record.request)
-            is Record.StartScan -> body.u64(record.request)
+
+            is Record.Known -> {
+                body.u64(record.request)
+            }
+
+            is Record.StartScan -> {
+                body.u64(record.request)
+            }
+
             Record.StopScan -> {}
+
             is Record.Connect -> {
                 body.u64(record.request)
                 body.str(record.peer)
             }
-            is Record.Abandon -> body.str(record.peer)
+
+            is Record.Abandon -> {
+                body.str(record.peer)
+            }
+
             is Record.Discover -> {
                 body.u64(record.request)
                 body.str(record.peer)
             }
+
             is Record.Subscribe -> {
                 body.u64(record.request)
                 body.str(record.peer)
             }
+
             is Record.Write -> {
                 body.u64(record.request)
                 body.str(record.peer)
                 body.bool(record.withResponse)
                 body.blob(record.bytes)
             }
+
             is Record.Close -> {
                 body.str(record.peer)
                 body.bool(record.unsubscribe)
             }
+
             is Record.Completed -> {
                 body.u64(record.request)
                 outcome(body, record.outcome)
             }
-            is Record.Heard -> sighted(body, record.heard)
+
+            is Record.Heard -> {
+                sighted(body, record.heard)
+            }
+
             is Record.Notified -> {
                 body.str(record.peer)
                 body.blob(record.bytes)
             }
+
             is Record.Dropped -> {
                 body.str(record.peer)
                 body.u8(code(record.kind))
@@ -247,32 +344,88 @@ object Records {
         val reader = Reader(frame)
         val length = reader.u16()
         if (length != frame.size - 2) throw RecordException("a frame of ${frame.size} bytes says it holds $length")
-        val record = when (val type = reader.u8()) {
-            USB_OPEN -> Record.UsbOpen(reader.u16(), reader.u16())
-            USB_GRANTED -> Record.UsbGranted
-            USB_REFUSED -> {
-                val code = reader.u8()
-                val why = Refusal.entries.firstOrNull { it.code == code }
-                    ?: throw RecordException("no refusal has the reason $code")
-                Record.UsbRefused(why, reader.str())
+        val record =
+            when (val type = reader.u8()) {
+                USB_OPEN -> {
+                    Record.UsbOpen(reader.u16(), reader.u16())
+                }
+
+                USB_GRANTED -> {
+                    Record.UsbGranted
+                }
+
+                USB_REFUSED -> {
+                    val code = reader.u8()
+                    val why =
+                        Refusal.entries.firstOrNull { it.code == code }
+                            ?: throw RecordException("no refusal has the reason $code")
+                    Record.UsbRefused(why, reader.str())
+                }
+
+                RADIO_HELLO -> {
+                    Record.RadioHello(reader.u8(), reader.str(), reader.str(), reader.str(), reader.u16())
+                }
+
+                RECALL -> {
+                    Record.Recall(reader.u64(), reader.str())
+                }
+
+                KNOWN -> {
+                    Record.Known(reader.u64())
+                }
+
+                START_SCAN -> {
+                    Record.StartScan(reader.u64())
+                }
+
+                STOP_SCAN -> {
+                    Record.StopScan
+                }
+
+                CONNECT -> {
+                    Record.Connect(reader.u64(), reader.str())
+                }
+
+                ABANDON -> {
+                    Record.Abandon(reader.str())
+                }
+
+                DISCOVER -> {
+                    Record.Discover(reader.u64(), reader.str())
+                }
+
+                SUBSCRIBE -> {
+                    Record.Subscribe(reader.u64(), reader.str())
+                }
+
+                WRITE -> {
+                    Record.Write(reader.u64(), reader.str(), reader.bool(), reader.blob())
+                }
+
+                CLOSE -> {
+                    Record.Close(reader.str(), reader.bool())
+                }
+
+                COMPLETED -> {
+                    Record.Completed(reader.u64(), outcome(reader))
+                }
+
+                HEARD -> {
+                    Record.Heard(sighted(reader))
+                }
+
+                NOTIFIED -> {
+                    Record.Notified(reader.str(), reader.blob())
+                }
+
+                DROPPED -> {
+                    Record.Dropped(reader.str(), kind(reader.u8()), reader.str())
+                }
+
+                else -> {
+                    throw RecordException("no record has the type $type")
+                }
             }
-            RADIO_HELLO -> Record.RadioHello(reader.u8(), reader.str(), reader.str(), reader.str(), reader.u16())
-            RECALL -> Record.Recall(reader.u64(), reader.str())
-            KNOWN -> Record.Known(reader.u64())
-            START_SCAN -> Record.StartScan(reader.u64())
-            STOP_SCAN -> Record.StopScan
-            CONNECT -> Record.Connect(reader.u64(), reader.str())
-            ABANDON -> Record.Abandon(reader.str())
-            DISCOVER -> Record.Discover(reader.u64(), reader.str())
-            SUBSCRIBE -> Record.Subscribe(reader.u64(), reader.str())
-            WRITE -> Record.Write(reader.u64(), reader.str(), reader.bool(), reader.blob())
-            CLOSE -> Record.Close(reader.str(), reader.bool())
-            COMPLETED -> Record.Completed(reader.u64(), outcome(reader))
-            HEARD -> Record.Heard(sighted(reader))
-            NOTIFIED -> Record.Notified(reader.str(), reader.blob())
-            DROPPED -> Record.Dropped(reader.str(), kind(reader.u8()), reader.str())
-            else -> throw RecordException("no record has the type $type")
-        }
         if (!reader.done()) throw RecordException("bytes follow the record's body")
         return record
     }
@@ -294,22 +447,31 @@ object Records {
         return decode(byteArrayOf(low.toByte(), high.toByte()) + rest)
     }
 
-    private fun outcome(body: Writer, outcome: Outcome) = when (outcome) {
-        Outcome.Done -> body.u8(DONE)
+    private fun outcome(
+        body: Writer,
+        outcome: Outcome,
+    ) = when (outcome) {
+        Outcome.Done -> {
+            body.u8(DONE)
+        }
+
         is Outcome.Recalled -> {
             body.u8(RECALLED)
             body.bool(outcome.known)
         }
+
         is Outcome.Known -> {
             body.u8(LISTED)
             body.u16(outcome.bridges.size)
             outcome.bridges.forEach { sighted(body, it) }
         }
+
         is Outcome.Connected -> {
             body.u8(CONNECTED)
             body.bool(outcome.made)
             body.u16(outcome.mtu)
         }
+
         is Outcome.Failed -> {
             body.u8(FAILED)
             body.u8(code(outcome.kind))
@@ -317,16 +479,20 @@ object Records {
         }
     }
 
-    private fun outcome(reader: Reader): Outcome = when (val tag = reader.u8()) {
-        DONE -> Outcome.Done
-        RECALLED -> Outcome.Recalled(reader.bool())
-        LISTED -> Outcome.Known(List(reader.u16()) { sighted(reader) })
-        CONNECTED -> Outcome.Connected(reader.bool(), reader.u16())
-        FAILED -> Outcome.Failed(kind(reader.u8()), reader.str())
-        else -> throw RecordException("no outcome has the tag $tag")
-    }
+    private fun outcome(reader: Reader): Outcome =
+        when (val tag = reader.u8()) {
+            DONE -> Outcome.Done
+            RECALLED -> Outcome.Recalled(reader.bool())
+            LISTED -> Outcome.Known(List(reader.u16()) { sighted(reader) })
+            CONNECTED -> Outcome.Connected(reader.bool(), reader.u16())
+            FAILED -> Outcome.Failed(kind(reader.u8()), reader.str())
+            else -> throw RecordException("no outcome has the tag $tag")
+        }
 
-    private fun sighted(body: Writer, heard: Sighted) {
+    private fun sighted(
+        body: Writer,
+        heard: Sighted,
+    ) {
         body.str(heard.peer)
         body.bool(heard.id != null)
         heard.id?.let { body.blob(it) }
@@ -382,7 +548,9 @@ object Records {
         }
     }
 
-    private class Reader(private val frame: ByteArray) {
+    private class Reader(
+        private val frame: ByteArray,
+    ) {
         private var at = 0
 
         fun done() = at == frame.size
@@ -400,11 +568,12 @@ object Records {
             return value
         }
 
-        fun bool(): Boolean = when (val byte = u8()) {
-            0 -> false
-            1 -> true
-            else -> throw RecordException("$byte is neither false nor true")
-        }
+        fun bool(): Boolean =
+            when (val byte = u8()) {
+                0 -> false
+                1 -> true
+                else -> throw RecordException("$byte is neither false nor true")
+            }
 
         fun blob(): Blob {
             val length = u16()
@@ -417,11 +586,12 @@ object Records {
             if (frame.size - at < length) throw RecordException("the record's body is short")
             // Malformed UTF-8 is refused, where `String(bytes)` would replace it.
             val decoder = Charsets.UTF_8.newDecoder()
-            val text = try {
-                decoder.decode(java.nio.ByteBuffer.wrap(frame, at, length)).toString()
-            } catch (e: java.nio.charset.CharacterCodingException) {
-                throw RecordException("a string is not UTF-8")
-            }
+            val text =
+                try {
+                    decoder.decode(java.nio.ByteBuffer.wrap(frame, at, length)).toString()
+                } catch (e: java.nio.charset.CharacterCodingException) {
+                    throw RecordException("a string is not UTF-8")
+                }
             at += length
             return text
         }

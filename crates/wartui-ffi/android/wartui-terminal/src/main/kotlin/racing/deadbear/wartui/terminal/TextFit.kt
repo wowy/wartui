@@ -11,7 +11,12 @@ object TextFit {
      *
      * Each size is measured, because a font's width does not scale evenly with its size.
      */
-    fun sizeFor(widthPx: Int, minPx: Int, maxPx: Int, advanceAt: (sizePx: Int) -> Float): Int {
+    fun sizeFor(
+        widthPx: Int,
+        minPx: Int,
+        maxPx: Int,
+        advanceAt: (sizePx: Int) -> Float,
+    ): Int {
         for (size in maxPx downTo minPx + 1) {
             val advance = advanceAt(size)
             if (advance > 0f && (widthPx / advance).toInt() >= COLUMNS) return size

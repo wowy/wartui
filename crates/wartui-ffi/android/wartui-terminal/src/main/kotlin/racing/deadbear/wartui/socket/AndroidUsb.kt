@@ -15,30 +15,44 @@ import java.io.FileDescriptor
  * Android's USB host API under [UsbGate]: the attached devices, the permission dialog and the
  * open device's descriptor.
  */
-class AndroidUsb(private val context: Context) {
+class AndroidUsb(
+    private val context: Context,
+) {
     private val manager = context.getSystemService(UsbManager::class.java)
     val gate = UsbGate(Stack())
 
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            val device = device(intent) ?: return
-            when (intent.action) {
-                ACTION_PERMISSION ->
-                    gate.answered(device.deviceName, intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> gate.detached(device.deviceName)
-                // Ask as the bridge is plugged in, so the first command finds the answer given.
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> gate.prepare(CH343_VID, CH343_PID)
+    private val receiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context,
+                intent: Intent,
+            ) {
+                val device = device(intent) ?: return
+                when (intent.action) {
+                    ACTION_PERMISSION -> {
+                        gate.answered(device.deviceName, intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                    }
+
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        gate.detached(device.deviceName)
+                    }
+
+                    // Ask as the bridge is plugged in, so the first command finds the answer given.
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                        gate.prepare(CH343_VID, CH343_PID)
+                    }
+                }
             }
         }
-    }
 
     /** Hear the dialog's answers and the plugs, and ask for a bridge already attached. */
     fun start() {
-        val filter = IntentFilter().apply {
-            addAction(ACTION_PERMISSION)
-            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-        }
+        val filter =
+            IntentFilter().apply {
+                addAction(ACTION_PERMISSION)
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -59,7 +73,11 @@ class AndroidUsb(private val context: Context) {
         private fun find(port: UsbPort): UsbDevice? = manager?.deviceList?.get(port.name)
 
         override fun attached(): List<UsbPort> =
-            manager?.deviceList?.values.orEmpty().map { UsbPort(it.deviceName, it.vendorId, it.productId) }
+            manager
+                ?.deviceList
+                ?.values
+                .orEmpty()
+                .map { UsbPort(it.deviceName, it.vendorId, it.productId) }
 
         override fun hasPermission(port: UsbPort): Boolean = find(port)?.let { manager?.hasPermission(it) } ?: false
 

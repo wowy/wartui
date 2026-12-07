@@ -50,31 +50,36 @@ object Environment {
     fun socket(places: Places): String = "${places.filesDir}/app.sock"
 
     /** Every directory a launch names, for the caller to create. */
-    fun directories(places: Places): List<String> =
-        listOf(home(places), tmp(places), places.externalFilesDir)
+    fun directories(places: Places): List<String> = listOf(home(places), tmp(places), places.externalFilesDir)
 
     /**
      * The shell, or [command] run by the binary directly when one is given. [inherited] is the
      * app's own environment, of which the child keeps `PATH` and the directories Android names.
      */
-    fun launch(places: Places, inherited: Map<String, String>, command: List<String>?): Launch {
+    fun launch(
+        places: Places,
+        inherited: Map<String, String>,
+        command: List<String>?,
+    ): Launch {
         val binary = "${places.nativeLibraryDir}/$BINARY"
-        val env = buildList {
-            add("HOME=${home(places)}")
-            // SQLite and every temporary file the binary writes go here.
-            add("TMPDIR=${tmp(places)}")
-            add("PATH=${inherited["PATH"] ?: "/system/bin"}")
-            add("TERM=xterm-256color")
-            add("COLORTERM=truecolor")
-            add("WARTUI_BIN=$binary")
-            add("ENV=${rcFile(places)}")
-            add("WARTUI_APP_SOCKET=${socket(places)}")
-            // The time zone data and the shell's tools find the system through these. The
-            // `ANDROID_SOCKET_` ones number descriptors of the app's, which the child does not hold.
-            inherited.filterKeys { it.startsWith("ANDROID_") && !it.startsWith("ANDROID_SOCKET_") }
-                .toSortedMap()
-                .forEach { (name, value) -> add("$name=$value") }
-        }
+        val env =
+            buildList {
+                add("HOME=${home(places)}")
+                // SQLite and every temporary file the binary writes go here.
+                add("TMPDIR=${tmp(places)}")
+                add("PATH=${inherited["PATH"] ?: "/system/bin"}")
+                add("TERM=xterm-256color")
+                add("COLORTERM=truecolor")
+                add("WARTUI_BIN=$binary")
+                add("ENV=${rcFile(places)}")
+                add("WARTUI_APP_SOCKET=${socket(places)}")
+                // The time zone data and the shell's tools find the system through these. The
+                // `ANDROID_SOCKET_` ones number descriptors of the app's, which the child does not hold.
+                inherited
+                    .filterKeys { it.startsWith("ANDROID_") && !it.startsWith("ANDROID_SOCKET_") }
+                    .toSortedMap()
+                    .forEach { (name, value) -> add("$name=$value") }
+            }
         // A capture's default name is relative, so it lands in the working directory.
         return if (command == null) {
             Launch(SHELL, listOf("sh"), env, places.externalFilesDir)

@@ -3,6 +3,13 @@
 // the first capture refused for upload as test data. Also the first example a phone developer
 // reads: the loopback driver is shaped as an Android `BluetoothGattCallback` adapter is.
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import racing.deadbear.wartui.core.Board
 import racing.deadbear.wartui.core.CaptureConfig
 import racing.deadbear.wartui.core.ChannelPool
@@ -46,13 +53,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.exitProcess
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 
 /** The longest any wait takes. */
 const val DEADLINE_MS = 30_000L
@@ -64,7 +64,11 @@ const val PEER = "loopback"
 class Lines : LogSink {
     val lines = ConcurrentLinkedQueue<String>()
 
-    override fun log(level: LogLevel, target: String, message: String) {
+    override fun log(
+        level: LogLevel,
+        target: String,
+        message: String,
+    ) {
         lines.add("$level $target $message")
     }
 }
@@ -75,7 +79,10 @@ class MemoryStore : SettingsStore {
 
     override fun load(): String? = text
 
-    override fun save(text: String, secret: Boolean) {
+    override fun save(
+        text: String,
+        secret: Boolean,
+    ) {
         this.text = text
     }
 
@@ -97,19 +104,26 @@ class MemorySecrets : SecretStore {
  * A radio whose one bridge is [sim]. Each request returns at once and is answered later on the
  * `gatt` thread, as a `BluetoothGattCallback` answers on its binder thread.
  */
-class LoopbackDriver(private val sim: WireSim, private val pumps: CoroutineScope) : RadioDriver {
+class LoopbackDriver(
+    private val sim: WireSim,
+    private val pumps: CoroutineScope,
+) : RadioDriver {
     lateinit var radio: Radio
     private val gatt =
         Executors.newSingleThreadExecutor { Thread(it, "gatt").apply { isDaemon = true } }
     private var pumping = false
 
-    private fun answer(request: ULong, outcome: Completion) =
-        gatt.execute { radio.completed(request, outcome) }
+    private fun answer(
+        request: ULong,
+        outcome: Completion,
+    ) = gatt.execute { radio.completed(request, outcome) }
 
     override fun pairsOnConnect() = true
 
-    override fun recall(request: ULong, key: String) =
-        answer(request, Completion.Recalled(known = false))
+    override fun recall(
+        request: ULong,
+        key: String,
+    ) = answer(request, Completion.Recalled(known = false))
 
     override fun known(request: ULong) = answer(request, Completion.Known(bridges = emptyList()))
 
@@ -120,15 +134,23 @@ class LoopbackDriver(private val sim: WireSim, private val pumps: CoroutineScope
 
     override fun stopScan() {}
 
-    override fun connect(request: ULong, peer: String) =
-        answer(request, Completion.Connected(made = true))
+    override fun connect(
+        request: ULong,
+        peer: String,
+    ) = answer(request, Completion.Connected(made = true))
 
     override fun abandon(peer: String) {}
 
-    override fun discover(request: ULong, peer: String) = answer(request, Completion.Done)
+    override fun discover(
+        request: ULong,
+        peer: String,
+    ) = answer(request, Completion.Done)
 
     @Synchronized
-    override fun subscribe(request: ULong, peer: String) {
+    override fun subscribe(
+        request: ULong,
+        peer: String,
+    ) {
         answer(request, Completion.Done)
         if (pumping) return
         pumping = true
@@ -143,14 +165,22 @@ class LoopbackDriver(private val sim: WireSim, private val pumps: CoroutineScope
 
     override fun mtu(peer: String): UShort = 185u
 
-    override fun write(request: ULong, peer: String, bytes: ByteArray, withResponse: Boolean) {
+    override fun write(
+        request: ULong,
+        peer: String,
+        bytes: ByteArray,
+        withResponse: Boolean,
+    ) {
         sim.write(bytes)
         answer(request, Completion.Done)
     }
 
     override fun isConnected(peer: String) = true
 
-    override fun close(peer: String, unsubscribe: Boolean) {}
+    override fun close(
+        peer: String,
+        unsubscribe: Boolean,
+    ) {}
 }
 
 /** Counts the steps a node update reports. */
@@ -163,7 +193,11 @@ class Counting : NodeUpdateListener {
 }
 
 /** Follow [session]'s views until [done] holds for one, within the deadline. */
-suspend fun until(session: Session, what: String, done: (View) -> Boolean): View =
+suspend fun until(
+    session: Session,
+    what: String,
+    done: (View) -> Boolean,
+): View =
     withTimeout(DEADLINE_MS) {
         var viewed = session.nextView(0UL) ?: error("the capture ended waiting for $what")
         while (!done(viewed.view)) {
@@ -173,7 +207,10 @@ suspend fun until(session: Session, what: String, done: (View) -> Boolean): View
     }
 
 /** What a settings screen holds before the operator moves a row: nothing to send. */
-fun unmoved(settings: Settings, view: View?): SettingsEdit {
+fun unmoved(
+    settings: Settings,
+    view: View?,
+): SettingsEdit {
     val saved = settings.saved()
     return SettingsEdit(
         rememberBridge = saved.rememberBridge,
@@ -183,12 +220,13 @@ fun unmoved(settings: Settings, view: View?): SettingsEdit {
     )
 }
 
-fun capture(db: Path) = CaptureConfig(
-    dbPath = db.toString(),
-    notes = null,
-    recordRaw = false,
-    build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
-)
+fun capture(db: Path) =
+    CaptureConfig(
+        dbPath = db.toString(),
+        notes = null,
+        recordRaw = false,
+        build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
+    )
 
 /**
  * A simulated capture, placed by a fix the platform pushes, steered, then exported, and its nodes
@@ -199,25 +237,28 @@ suspend fun simulated(dir: Path): Path {
     val location = LocationFeed()
     val settings = Settings.unsaved()
     val link = Link.simulated(3u)
-    val session = Session.start(
-        capture(db),
-        link,
-        settings,
-        PositionSources(bridgeReceiver = false, location = location, fixed = null),
-        HealthFeed(),
-    )
-    val shown = until(session, "three nodes, the link up and the pool") {
-        it.nodes.size == 3 && it.link.up && it.settings.pool != null
-    }
+    val session =
+        Session.start(
+            capture(db),
+            link,
+            settings,
+            PositionSources(bridgeReceiver = false, location = location, fixed = null),
+            HealthFeed(),
+        )
+    val shown =
+        until(session, "three nodes, the link up and the pool") {
+            it.nodes.size == 3 && it.link.up && it.settings.pool != null
+        }
     // Synthetic and mid-ocean, taken now on this device's clock.
-    val fix = LocationFix(
-        lat = 10.0,
-        lon = -40.0,
-        altMsl = null,
-        accuracyM = 5.0,
-        atMs = System.currentTimeMillis(),
-        mock = false,
-    )
+    val fix =
+        LocationFix(
+            lat = 10.0,
+            lon = -40.0,
+            altMsl = null,
+            accuracyM = 5.0,
+            atMs = System.currentTimeMillis(),
+            mock = false,
+        )
     check(location.push(fix) == Pushed.TAKEN) { "the fix was refused" }
     until(session, "rows placed by the platform") {
         it.position.located && it.position.source == PositionSource.PLATFORM
@@ -235,9 +276,10 @@ suspend fun simulated(dir: Path): Path {
     check(Files.exists(db)) { "no capture at $db" }
 
     val csv = dir.resolve("simulated.csv")
-    val exported = withTimeout(DEADLINE_MS) {
-        exportWigleCsv(settings, db.toString(), csv.toString(), ExportOptions(), "smoke")
-    }
+    val exported =
+        withTimeout(DEADLINE_MS) {
+            exportWigleCsv(settings, db.toString(), csv.toString(), ExportOptions(), "smoke")
+        }
     // Gzipped, under the name with `.gz` added.
     val gz = dir.resolve("simulated.csv.gz")
     check(exported.files == listOf(gz.toString())) { "the export wrote ${exported.files}" }
@@ -252,7 +294,11 @@ suspend fun simulated(dir: Path): Path {
 suspend fun updateNodes(link: Link) {
     val heard = withTimeout(DEADLINE_MS) { link.hearNodes(3_000u) }
     // No slot named: every node heard.
-    val version = heard.targets(listOf()).first().capabilities.version
+    val version =
+        heard
+            .targets(listOf())
+            .first()
+            .capabilities.version
     val image = NodeImage.parse(testingNodeImage(Board.Esp32c5, version))
     val plan = heard.plan(listOf(), listOf(image), true)
     check(plan.chosen() == 3u) { "the plan chooses ${plan.rows()}" }
@@ -264,7 +310,10 @@ suspend fun updateNodes(link: Link) {
 }
 
 /** A simulated capture is test data, which is never uploaded. This contacts nothing. */
-suspend fun refusedAsTestData(settings: Settings, db: Path) {
+suspend fun refusedAsTestData(
+    settings: Settings,
+    db: Path,
+) {
     try {
         prepareUpload(settings, db.toString(), UploadOptions(appVersion = "smoke"))
         error("a simulated capture was prepared for upload")
@@ -293,13 +342,14 @@ suspend fun loopback(dir: Path): Settings {
     val link = Link.bluetooth(radio, settings, bridge)
     val announced = withTimeout(DEADLINE_MS) { link.ready(15_000u, null) }
     check(announced.bridge.macTail == bridge) { "announced ${announced.bridge}, not $bridge" }
-    val session = Session.start(
-        capture(dir.resolve("loopback.db")),
-        link,
-        settings,
-        PositionSources(bridgeReceiver = false, location = null, fixed = null),
-        null,
-    )
+    val session =
+        Session.start(
+            capture(dir.resolve("loopback.db")),
+            link,
+            settings,
+            PositionSources(bridgeReceiver = false, location = null, fixed = null),
+            null,
+        )
     until(session, "three nodes and a bridge") { it.nodes.size == 3 && it.bridge != null }
     withTimeout(DEADLINE_MS) {
         session.stop()
