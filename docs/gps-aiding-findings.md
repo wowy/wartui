@@ -54,3 +54,23 @@ dumped 90 s into its fix, and the pairs alternate.
 - **Not measured:** a replay after more than 4 hours off, when the saved orbits have expired and
   only the almanac, time and position help. No real power cut was measured either, since the
   board's backup cell would keep the database through one.
+
+## On the Pager
+
+On 2026-12-07 the bridge moved to the Pager's USB-A port, and `wartui-pager` ran on it, built for
+`mipsel-unknown-linux-musl`. The procedure was the same, but the capture was started from the
+Pager's Home screen. `wartui run` cannot start on the Pager: rustix's `tcsetattr` fails there with
+`Not a tty`. `pineapd`'s GPS was turned off for the runs and turned back on after.
+
+- **It saves and replays like the computer.** The first capture held its fix 2 s in and dumped
+  59 frames 90 s later, to `/root/.local/state/wartui/gps-aid/`. After `gps-cold-start`, the next
+  capture held its fix 6 s after it began. Its replay sent 61 of 61 messages, including the time.
+  The receiver had been cold for a minute or more before the capture began, so 6 s is not a
+  clean time to first fix.
+- **Busybox's ntpd leaves the kernel reporting `TIME_ERROR`.** The Pager's ntpd, synced to the
+  OpenWrt pool, held the clock within the second, yet `adjtimex` read state 5, status `0x41`
+  (`STA_PLL | STA_UNSYNC`), and maxerror at its 16 s ceiling. Busybox's ntpd disciplines the clock
+  but never refreshes the kernel's error estimate, so the kernel marks the clock unsynchronized.
+  The first replay therefore went without the time. `clock::disciplined` now also takes
+  `STA_PLL` as synchronized, and the next replay sent it. The computer, on chrony, read state 0
+  and a maxerror of 0.14 s.
