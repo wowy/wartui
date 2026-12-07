@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "wartui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3448,14 +3448,14 @@ dependencies = [
 
 [[package]]
 name = "wartui-bindgen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "wartui-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "portable-atomic",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "indexmap",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "btleplug",
  "chrono",
@@ -3511,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-pager"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "pagerctl",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-usb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nusb",
  "tempfile",
