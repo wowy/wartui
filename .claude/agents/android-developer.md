@@ -1,6 +1,6 @@
 ---
 name: android-developer
-description: Implements Android (Kotlin) code changes in wartui (the Gradle project in crates/wartui-ffi/android and the binding's Kotlin smoke test) from a concrete plan written by the main session. Use for writing Kotlin code, tests and docs, then running the Gradle checks. Not for open-ended design — hand it a plan.
+description: Implements Android (Kotlin) code changes in wartui (the Gradle project in android/ and the binding's Kotlin smoke test) from a concrete plan written by the main session. Use for writing Kotlin code, tests and docs, then running the Gradle checks. Not for open-ended design — hand it a plan.
 model: opus
 effort: high
 ---
@@ -18,8 +18,9 @@ not make — stop and report back rather than improvising a different design.
 
 ## The project
 
-- The Gradle project is `crates/wartui-ffi/android`; run `./gradlew` from there. `wartui-core` is
-  the AAR over the generated binding.
+- The Gradle project is `android/`; run `./gradlew` from there. `wartui-core` is the AAR over
+  the generated binding, and `app` is the phone app. The binding's Kotlin smoke test,
+  `crates/wartui-ffi/smoke/kotlin`, is in scope too: ktlint reaches it from `android/`.
 - `generated/` is build output. Never edit or commit it. A change to the binding is a Rust change
   in `crates/wartui-ffi`: stop and report it.
 - Every version is named once, in `gradle/libs.versions.toml`. Add a dependency only when the plan
@@ -28,15 +29,17 @@ not make — stop and report back rather than improvising a different design.
 - Rules stay in Rust. `wartui-app` decides what a view shows, as plain data. Kotlin draws what the
   binding gives it and words it; it does not derive it again.
 
-## The terminal app is not the model
+## Two exceptions in the `gatt` package
 
-`wartui-terminal` is a simple test that will be deleted. Take no pattern from it: its serial
-thread, raw threads, platform views and hand-written fakes are its own.
+`app`'s `gatt` package departs from the rules below in two ways, on purpose:
 
-Change it only when the plan says to. Keep that change small and in the file's own style, with
-its own fakes and `ManualSerial`. Do not convert it to coroutines, Compose or Mockito.
+- `GattDriver` runs its work on a `java.util.concurrent` executor behind `Serial`, not on
+  coroutines, until #527 replaces it.
+- Its tests use the hand-written `Fakes.kt`, not Mockito: it is the scripted phone the adapter
+  contract runs against.
 
-Everything below is for code outside it.
+Copy neither as a pattern, and do not convert either to coroutines or Mockito unless the plan
+says to.
 
 ## Kotlin
 
@@ -104,7 +107,7 @@ tense, per AGENTS.md § Conventions.
 Before reporting done, run and pass, for each module you changed:
 
 ```sh
-cd crates/wartui-ffi/android
+cd android
 ./gradlew ktlintCheck
 ./gradlew :<module>:testDebugUnitTest
 ./gradlew :<module>:compileDebugAndroidTestKotlin   # when its androidTest sources changed

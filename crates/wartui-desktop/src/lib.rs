@@ -13,8 +13,8 @@
 //! `btleplug`, `dbus` or `libc`, and the desktop front ends (`wartui`, `wartui-pager`) plug it in.
 //!
 //! On Android, where it runs in a terminal, [`radio`] is `radio_absent.rs`, which refuses every
-//! call: a terminal there has no Bluetooth of its own, and the terminal app's is `wartui`'s to
-//! reach, not this crate's. Its tests run on the host too.
+//! call: a terminal there, such as Termux, has no Bluetooth of its own. Its tests run on the host
+//! too.
 
 #[cfg(target_os = "linux")]
 pub mod bluez;

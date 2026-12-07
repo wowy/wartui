@@ -1,10 +1,8 @@
 //! The radio on Android, where wartui runs as a terminal program: none of its own. Android
 //! reaches Bluetooth only through an app's Java API, and btleplug's backend there needs an app to
-//! start it, so a terminal process has no route to the phone's Bluetooth stack. In the wartui
-//! terminal app, wartui reaches it through the app's process instead (`wartui`'s
-//! `app_socket::radio`); from any other terminal, such as Termux, the bridge is reached over USB.
-//! This radio refuses every call as [`RadioErrorKind::NoAdapter`], in [`UNREACHABLE`]'s words,
-//! and lists no bridge.
+//! start it, so a terminal process, such as one in Termux, has no route to the phone's Bluetooth
+//! stack, and reaches the bridge over USB. This radio refuses every call as
+//! [`RadioErrorKind::NoAdapter`], in [`UNREACHABLE`]'s words, and lists no bridge.
 //!
 //! The transport retries a radio that has no adapter, since a desktop's can come back, so the
 //! front end refuses a Bluetooth link here before it opens one, in the same words. The refusals
@@ -24,10 +22,9 @@ use wartui_bridge::pipe::{
 #[cfg(target_os = "android")]
 pub use crate::radio_os::{is_remembered, refused_for_bonding};
 
-/// Why a terminal on Android has no Bluetooth link, and the two ways around it, for the operator.
-pub const UNREACHABLE: &str = "only the wartui terminal app reaches the phone's Bluetooth; run \
-                                wartui there for --link bluetooth, or reach the bridge over USB \
-                                with --link usb";
+/// Why a terminal on Android has no Bluetooth link, and the way around it, for the operator.
+pub const UNREACHABLE: &str = "a terminal on Android has no Bluetooth of its own; reach the bridge \
+                                over USB with --link usb";
 
 /// What the driver needs to know of this OS: no pairing runs ahead of a connection, as on every
 /// OS but Linux, and it is not macOS.

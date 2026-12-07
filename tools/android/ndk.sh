@@ -4,7 +4,7 @@
 # The script that sources it sets `root`, the repository, and defines `fail`.
 # shellcheck shell=bash
 
-android_project=$root/crates/wartui-ffi/android
+android_project=$root/android
 catalog=$android_project/gradle/libs.versions.toml
 
 # A version the Gradle build's catalog pins, so a cargo build and Gradle cannot disagree.

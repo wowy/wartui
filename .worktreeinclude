@@ -9,4 +9,4 @@
 firmware/p4-c6-loader/main/c6-loader.bin
 
 # The Android SDK's location, where Android Studio has written one.
-crates/wartui-ffi/android/local.properties
+android/local.properties

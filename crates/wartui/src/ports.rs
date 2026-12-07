@@ -3,14 +3,8 @@
 //! A terminal with serial ports of its own reaches the bridge through them
 //! (`wartui_desktop::serial_ports`). One handed a USB descriptor with `--usb-fd`, as `termux-usb`
 //! hands one on Android, reaches the bridge's CH343 through that descriptor alone
-//! (`wartui_usb::FdPorts`). On Android without `--usb-fd`:
-//!
-//! - Run by the terminal app, which names its socket in `WARTUI_APP_SOCKET`, wartui asks the app
-//!   for the CH343's descriptor over that socket and reaches the bridge through it
-//!   (`app_socket::usb::AppPorts`). One set of ports serves the process, so the app is
-//!   asked once and the grant is held.
-//! - With neither, a terminal has no way to the bridge over USB, and its ports say so on every
-//!   call rather than reading as none attached.
+//! (`wartui_usb::FdPorts`). On Android without `--usb-fd`, a terminal has no way to the bridge
+//! over USB, and its ports say so on every call rather than reading as none attached.
 //!
 //! Every command that opens the host link asks [`attached`]. The GPS search stays on the
 //! desktop's ports: it never opens a CH343, and on Android it finds nothing.
@@ -67,28 +61,15 @@ fn platform() -> Arc<dyn Ports> {
 
 #[cfg(target_os = "android")]
 fn platform() -> Arc<dyn Ports> {
-    // `attached` asks on every call, and the app's grant belongs to one set of ports.
-    static APP: OnceLock<Option<Arc<dyn Ports>>> = OnceLock::new();
-    APP.get_or_init(|| {
-        let socket = crate::app_socket::path()?;
-        let ports = crate::app_socket::usb::AppPorts::new(socket, |fd| {
-            let ports = wartui_usb::FdPorts::new(fd).map_err(|e| e.to_string())?;
-            Ok(Arc::new(ports) as Arc<dyn Ports>)
-        });
-        Some(Arc::new(ports) as Arc<dyn Ports>)
-    })
-    .clone()
-    .unwrap_or_else(|| Arc::new(NoPorts))
+    Arc::new(NoPorts)
 }
 
-/// Why a terminal on Android reaches no bridge without a descriptor or the app's socket, and what
-/// to run instead.
+/// Why a terminal on Android reaches no bridge without a descriptor, and what to run instead.
 #[cfg(target_os = "android")]
 const NO_PORTS: &str = "a terminal on Android has no serial ports: run wartui through \
                         termux-usb, as `wartui-usb` does (tools/termux/wartui-usb)";
 
-/// A terminal on Android's ports without a descriptor or the app's socket: every call fails with
-/// [`NO_PORTS`].
+/// A terminal on Android's ports without a descriptor: every call fails with [`NO_PORTS`].
 #[cfg(target_os = "android")]
 #[derive(Debug)]
 struct NoPorts;
