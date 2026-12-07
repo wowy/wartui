@@ -6,6 +6,7 @@ use wartui_proto::fleet;
 
 #[cfg(doc)]
 use super::{Command, FleetEngine};
+use crate::aid::AidFiles;
 use crate::position::PositionChain;
 use crate::record::HostLink;
 use crate::ubx;
@@ -53,6 +54,13 @@ pub struct EngineConfig {
     /// The link the host reaches the bridge over, or `None` under `--sim`. It sets how far behind
     /// the bridge the host must read to count as behind (`engine::behind_us`).
     pub link: Option<HostLink>,
+    /// Where the bridge receiver's navigation databases are kept, one file per bridge, for the
+    /// engine to dump and replay (`engine/aid.rs`). A handle the engine never opens: the runtime
+    /// loads and saves through it. `None` turns aiding off.
+    pub gps_aid: Option<AidFiles>,
+    /// Whether the host's clock is right, so a replay may give the receiver the time. The front
+    /// end says: `wartui_desktop::clock::trusted` for a desktop, and always for a phone.
+    pub clock_trusted: bool,
 }
 
 impl Default for EngineConfig {
@@ -69,6 +77,8 @@ impl Default for EngineConfig {
             gps_rate_hz: ubx::DEFAULT_RATE_HZ,
             gps_sky: false,
             link: None,
+            gps_aid: None,
+            clock_trusted: false,
         }
     }
 }

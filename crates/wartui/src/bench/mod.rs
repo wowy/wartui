@@ -284,6 +284,9 @@ pub async fn run(args: Args) -> Result<()> {
         record_raw: args.record_raw,
         excluded_ssids: Vec::new(),
         gps_rate_hz: ubx::DEFAULT_RATE_HZ,
+        // The simulated bridge has no receiver to aid.
+        gps_aid_dir: None,
+        clock_trusted: false,
         // A benchmark records no provenance.
         build: None,
     };

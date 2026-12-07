@@ -3,7 +3,9 @@
 //! **Every capture goes in [`LOOT_DIR`]**, the Pager's loot directory, the simulator's included,
 //! named as `wartui run` names one. `Store::create` makes no parents, so [`session_config`]
 //! creates the directory first, and the main loop names it only once the bridge has announced
-//! itself: a bridge that never answers leaves no empty capture behind.
+//! itself: a bridge that never answers leaves no empty capture behind. The bridge receiver's saved
+//! database goes in the host's state directory instead, as `wartui run`'s does, out of the loot
+//! the operator empties.
 //!
 //! **The capture starts in the scan mode Home picked.** [`start`] sends it as `SetBluetooth`
 //! before the bridge's first `Status`, and the engine holds it until it starts the scan, through
@@ -39,6 +41,7 @@ use wartui_core::engine::Command;
 use wartui_core::gps::Gps;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
+use wartui_desktop::config::gps_aid_dir;
 
 use crate::pineapd::{self, Taken};
 use crate::words;
@@ -110,6 +113,9 @@ pub fn session_config(
         record_raw: false,
         excluded_ssids: saved.excluded_ssids.clone(),
         gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+        // Kept outside the loot, which the operator empties. The simulated bridge has no receiver.
+        gps_aid_dir: (!sim).then(gps_aid_dir).flatten(),
+        clock_trusted: wartui_desktop::clock::trusted(),
         build: Some(HostBuild {
             host_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),

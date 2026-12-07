@@ -501,6 +501,14 @@ bytes.
 | macOS            | `~/Library/Application Support/wartui/wartui.toml`                                                               |
 | Linux and others | `$XDG_CONFIG_HOME/wartui/wartui.toml`, or `~/.config/wartui/wartui.toml` when that variable is unset or relative |
 
+wartui keeps what it can rebuild in its state directory: the release images it fetched
+(`images/<tag>/`) and the bridge GPS receiver's saved databases (`gps-aid/`, see "Positions").
+
+| OS               | State directory                                                                              |
+|------------------|----------------------------------------------------------------------------------------------|
+| macOS            | `~/Library/Application Support/wartui/`                                                      |
+| Linux and others | `$XDG_STATE_HOME/wartui/`, or `~/.local/state/wartui/` when that variable is unset or relative |
+
 `--config PATH` reads another file, for testing and debugging. Every command that reads the file
 takes it: `run`, `export`, `analyze`, `upload`, `status`, `sniff`, `reset`, `power-cycle`, `fan`,
 `pool`, `scan`, `sd`, `ota`, `flash-bridge` and `bluetooth`. A named file that is missing is refused; a missing
@@ -537,6 +545,9 @@ and sizes, then writes it back and counts the receiver's acks. It takes `--bridg
 wartui gps-cold-start
 wartui gps-cold-start --dump
 ```
+
+The hidden `run --no-gps-aid` neither writes a saved database to the receiver nor saves one, so a
+cold start then a run measures the unaided first fix (see "Positions").
 
 ### Flashing the fleet
 
@@ -1556,6 +1567,20 @@ nothing and says how many networks it left out.
   reports on the bridge's receiver while it is sending sentences, or when a bridge is connected and
   no host receiver is read or found, and shows `bridge` as its port.
   `wartui sniff --verbose` prints the receiver's raw stream.
+- **The bridge's receiver starts warm.** Once it has held a fix for 90 s, and every 10 minutes
+  after, `run` asks it for its navigation database (orbits, almanac, satellite health, ionosphere
+  and UTC) and keeps it in `gps-aid/` in the state directory, one file per bridge, with the last
+  position. A quit saves the position again. At the receiver's next power-up, or when it is plugged
+  back in, `run` writes the database back with that position, unless the receiver already holds a
+  fix. Orbits under about 4 h old give a near-hot start; older, the almanac and position still give
+  a warm one. The time goes too when the host's clock is trusted, and never from a clock behind
+  the saved database: macOS and Android are trusted, and a Linux host is once an NTP client has
+  synchronized its clock (`timedatectl`'s `System clock synchronized`) by the run's start. The
+  ask waits while `g` is open or the run waits for a fix, since both have the receiver send its sky. The log
+  (`--log-file`) gets a `gps aiding sent` line: messages `sent`, `acked` and `refused`, the
+  database's age in `saved_age_s`, and whether the `position` and `time` went. `gps fix held`
+  says `aided=true` after one. Another type of receiver on the same bridge refuses the database,
+  which the line counts, until it saves its own. `--no-gps` and `--sim` keep no database.
 - **`--lat`/`--lon` is for testing only.** WDGWars and WiGLE ban fixed positions, so the capture is
   marked as test data: `upload` refuses it, and `export` warns.
 - **A receiver is found without being named.** Each serial port that is not a fleet board is tried

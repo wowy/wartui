@@ -2,8 +2,9 @@
 //!
 //! A cold start clears everything the receiver knows of the sky, so the first fix after it is the
 //! case aiding is measured against. `--dump` asks for the navigation database instead, and writes
-//! it straight back packed as a replay packs it, so the frame sizes, the acks and the bridge's
-//! write path are known before anything depends on them.
+//! it straight back packed as a run's replay packs it, with the run's timings
+//! (`wartui_core::engine`'s aiding constants), so the frame sizes, the acks and the bridge's write
+//! path are known before anything depends on them.
 //!
 //! **One write at a time.** The bridge holds one host write and drops a write that finds it full
 //! (`firmware/common/src/gps.rs`), so the probe sends the next only once the receiver has answered
@@ -19,6 +20,7 @@ use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use tokio::time::Instant;
 use wartui_bridge::{LinkEvent, LinkHandle};
+use wartui_core::engine::{ACK_WAIT, DUMP_GIVE_UP, DUMP_QUIET, PACK_MAX};
 use wartui_core::ubx::{self, AidReply, Demux, MAX_PAYLOAD, ValsetReply};
 use wartui_proto::link::{
     BridgeToHost, GPS_BUS_REFUSED, GPS_WRITE_MAX, GpsWriteBytes, HostToBridge,
@@ -29,15 +31,6 @@ use crate::status::print_fault;
 
 /// How long the receiver has to send again after a cold start.
 const RESUME_WITHIN: Duration = Duration::from_secs(5);
-/// A database is complete once this passes with no new frame.
-const DUMP_QUIET: Duration = Duration::from_secs(2);
-/// How long the receiver has to send the database's first frame.
-const DUMP_GIVE_UP: Duration = Duration::from_secs(10);
-/// How long a write waits for the receiver's answers before the next goes.
-const ACK_WAIT: Duration = Duration::from_secs(1);
-/// The most bytes one replayed write carries: a write must finish within the bridge's 10 ms I2C
-/// transaction timeout, at about 38 µs a byte.
-const PACK_MAX: usize = 160;
 /// The longest frame a replay sends, which the report counts past.
 const WRITE_LIMIT: usize = 248;
 /// A UBX frame's bytes around its payload: sync, class, id, length and checksum.

@@ -44,6 +44,8 @@ fn config(db: &Path) -> SessionConfig {
         record_raw: false,
         excluded_ssids: Vec::new(),
         gps_rate_hz: ubx::DEFAULT_RATE_HZ,
+        gps_aid_dir: None,
+        clock_trusted: false,
         build: None,
     }
 }

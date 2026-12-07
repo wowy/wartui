@@ -33,8 +33,9 @@
 //! sky sentences for the whole wait (`FleetEngine::gps_sky`), and every [`SEARCH_LOG_EVERY`] the
 //! log counts what it sees: satellites in view, tracked, used and strong, and the best signal. Few
 //! in view points at the sky view, many weak at the antenna or receiver, and many strong with no
-//! fix at a receiver without its almanac. The `fix held` line gives the wait and the bridge's
-//! uptime, so a run's time to first fix from power-on reads straight off it. The gate's own batch
+//! fix at a receiver without its almanac. The `fix held` line gives the wait, the bridge's uptime
+//! and whether a saved database was written to the receiver first (`aid.rs`), so a run's time to
+//! first fix from power-on, aided or not, reads straight off it. The gate's own batch
 //! writes the receiver's sky off again, rather than leaving it to the next poll.
 //!
 //! **After that, the run keeps the scan it wants** (`FleetEngine::wanted`). The P4 boots stopped
@@ -136,11 +137,11 @@ impl FleetEngine {
             Command::SetExcludedSsids { ssids } => self.config.excluded_ssids = ssids,
             Command::SetGpsRate(rate_hz) => {
                 self.config.gps_rate_hz = rate_hz.clamp(*ubx::RATE_HZ.start(), *ubx::RATE_HZ.end());
-                batch.bulk.extend(self.gps_write());
+                self.write_gps_rate(batch);
             }
             Command::SetGpsSky(sky) => {
                 self.config.gps_sky = sky;
-                batch.bulk.extend(self.gps_write());
+                self.write_gps_rate(batch);
             }
             Command::PowerCycle { slot } => batch.bulk.push(HostToBridge::PowerCycle { slot }),
             Command::SetFanDuty { duty } => {
@@ -204,7 +205,8 @@ impl FleetEngine {
         let waited_s = now.mono.duration_since(since).as_secs();
         let bridge_up_s = self.bridge_up_s();
         if held {
-            tracing::info!(waited_s, bridge_up_s, "gps fix held; the scan may start");
+            let aided = self.aid.aided;
+            tracing::info!(waited_s, bridge_up_s, aided, "gps fix held; the scan may start");
             self.open_fix_gate(batch);
         } else {
             self.log_search(since, now, waited_s, bridge_up_s);
@@ -264,7 +266,7 @@ impl FleetEngine {
         self.fix_wait_since = None;
         self.searched_at = None;
         if waited {
-            batch.bulk.extend(self.gps_write());
+            self.write_gps_rate(batch);
         }
     }
 

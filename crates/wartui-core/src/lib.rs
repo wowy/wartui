@@ -12,6 +12,7 @@
 //! node are an update's ([`ota`]), and a node that has accepted one services the bus continuously
 //! until it ends.
 
+pub mod aid;
 pub mod analyze;
 pub mod distinct;
 pub mod engine;

@@ -13,7 +13,8 @@
 //! **The host keeps the receiver's navigation database, not the receiver.** [`mga_dbd_poll`] asks
 //! for it as `MGA-DBD` frames, which [`Packet::aiding`] returns verbatim, and a later power-up gets
 //! them back with the time ([`mga_ini_time_utc`]) and the last position ([`mga_ini_pos_llh`]). The
-//! receiver holds them in RAM only, so a receiver whose backup cell is flat still starts warm.
+//! receiver holds them in RAM only, so a receiver whose backup cell is flat still starts warm. A
+//! saved database is read back with [`frames`], which takes whole frames and nothing else.
 //!
 //! **The receiver's stream interleaves NMEA and UBX**, and the bridge splits it wherever an I2C
 //! read ended. [`Demux`] reassembles a UBX packet across those splits and passes every other byte
@@ -92,6 +93,11 @@ const CFG_NAVSPG_ACKAIDING: u32 = 0x1011_0025;
 /// default UART1 sends the same NMEA at 9600 baud, about 960 bytes a second. Nobody reads it, since
 /// the bridge reads I2C only, and at 5 Hz it cannot keep up: its backlog fills the shared pool, and
 /// the receiver drops I2C sentences and reports `txbuf alloc` in a `TXT` sentence.
+///
+/// **It also has the receiver answer each aiding message with an `MGA-ACK`**
+/// (`CFG-NAVSPG-ACKAIDING`), so a replay paces its writes by what was used. The key rides in this
+/// frame rather than its own: an `ACK-ACK` does not say which `VALSET` it answers, and this one
+/// goes again with every status poll. The M10 and the M9 both take it.
 #[must_use]
 pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
     let rate = rate_hz.clamp(*RATE_HZ.start(), *RATE_HZ.end());
@@ -112,6 +118,7 @@ pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
         (CFG_MSGOUT_NMEA_VTG_I2C, 0),
         (CFG_UART1OUTPROT_UBX, 0),
         (CFG_UART1OUTPROT_NMEA, 0),
+        (CFG_NAVSPG_ACKAIDING, 1),
     ] {
         payload.extend_from_slice(&key.to_le_bytes());
         payload.push(every);
@@ -119,9 +126,9 @@ pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
     encode(CLASS_CFG, ID_CFG_VALSET, &payload)
 }
 
-/// One `UBX-CFG-VALSET` that has the receiver answer each aiding message with an `MGA-ACK`, so the
-/// host paces its writes by what was used. Its own frame, apart from [`valset_rate`]: a receiver
-/// that refuses the key then refuses nothing else.
+/// One `UBX-CFG-VALSET` that has the receiver answer each aiding message with an `MGA-ACK`, and
+/// sets nothing else: [`valset_rate`] carries the same key for a run, and the bench probe sends
+/// this one alone to see whether the receiver takes it.
 #[must_use]
 pub fn valset_ack_aiding() -> Vec<u8> {
     let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
@@ -247,13 +254,33 @@ impl Packet<'_> {
             return None;
         }
         match self.id {
-            ID_MGA_DBD => Some(AidReply::Dbd(encode(self.class, self.id, self.payload))),
+            ID_MGA_DBD => Some(AidReply::Dbd(self.frame())),
             ID_MGA_ACK => self
                 .payload
                 .first()
                 .map(|&kind| AidReply::Ack { accepted: kind == MGA_ACK_ACCEPTED }),
             _ => None,
         }
+    }
+
+    /// The packet as the frame it came in, from sync to checksum.
+    #[must_use]
+    pub fn frame(&self) -> Vec<u8> {
+        encode(self.class, self.id, self.payload)
+    }
+
+    /// Whether this packet is an `MGA-DBD` frame of the navigation database.
+    #[must_use]
+    pub fn is_dbd(&self) -> bool {
+        self.class == CLASS_MGA && self.id == ID_MGA_DBD
+    }
+
+    /// Whether this packet is an `MGA-INI-POS_LLH` position ([`mga_ini_pos_llh`]).
+    #[must_use]
+    pub fn is_ini_pos(&self) -> bool {
+        self.class == CLASS_MGA
+            && self.id == ID_MGA_INI
+            && self.payload.first() == Some(&INI_POS_LLH)
     }
 
     /// Whether this packet acknowledges a `CFG-VALSET`, and which way.
@@ -268,6 +295,28 @@ impl Packet<'_> {
             _ => None,
         }
     }
+}
+
+/// `bytes` read as whole UBX frames back to back, each checksum verified, as a saved database
+/// holds them. `None` when any byte is not part of such a frame.
+#[must_use]
+pub fn frames(mut bytes: &[u8]) -> Option<Vec<Packet<'_>>> {
+    let mut packets = Vec::new();
+    while !bytes.is_empty() {
+        let header = bytes.get(..HEADER)?;
+        if header[..2] != [SYNC1, SYNC2] {
+            return None;
+        }
+        let len = usize::from(u16::from_le_bytes([header[4], header[5]]));
+        let frame = bytes.get(..HEADER + len + CHECKSUM)?;
+        let (body, sum) = frame.split_at(HEADER + len);
+        if fletcher8(&body[2..]) != (sum[0], sum[1]) {
+            return None;
+        }
+        packets.push(Packet { class: body[2], id: body[3], payload: &body[HEADER..] });
+        bytes = &bytes[frame.len()..];
+    }
+    Some(packets)
 }
 
 /// Splits a receiver's byte stream into NMEA bytes and UBX packets.
@@ -411,26 +460,27 @@ mod tests {
     #[test]
     fn ubx_encodes_valset_byte_for_byte_when_rate_is_1_hz_with_sky() {
         // Worked out independently of `encode`: CFG-RATE-MEAS 1000 ms, GSA and GSV every epoch,
-        // UART1 UBX and NMEA output off.
+        // UART1 UBX and NMEA output off, aiding acknowledged.
         let expected = [
-            0xB5, 0x62, 0x06, 0x8A, 0x38, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
+            0xB5, 0x62, 0x06, 0x8A, 0x3D, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
             0xE8, 0x03, 0x02, 0x00, 0x21, 0x30, 0x01, 0x00, 0xBA, 0x00, 0x91, 0x20, 0x01, 0xAB,
             0x00, 0x91, 0x20, 0x01, 0xBF, 0x00, 0x91, 0x20, 0x01, 0xC4, 0x00, 0x91, 0x20, 0x01,
             0xC9, 0x00, 0x91, 0x20, 0x00, 0xB0, 0x00, 0x91, 0x20, 0x00, 0x01, 0x00, 0x74, 0x10,
-            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0xF0, 0x58,
+            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0x25, 0x00, 0x11, 0x10, 0x01, 0x3C, 0x50,
         ];
         assert_eq!(valset_rate(1, true), expected);
     }
 
     #[test]
     fn ubx_encodes_valset_byte_for_byte_when_rate_is_5_hz_with_sky() {
-        // CFG-RATE-MEAS 200 ms, GSA and GSV every fifth epoch, UART1 output off.
+        // CFG-RATE-MEAS 200 ms, GSA and GSV every fifth epoch, UART1 output off, aiding
+        // acknowledged.
         let expected = [
-            0xB5, 0x62, 0x06, 0x8A, 0x38, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
+            0xB5, 0x62, 0x06, 0x8A, 0x3D, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
             0xC8, 0x00, 0x02, 0x00, 0x21, 0x30, 0x01, 0x00, 0xBA, 0x00, 0x91, 0x20, 0x01, 0xAB,
             0x00, 0x91, 0x20, 0x01, 0xBF, 0x00, 0x91, 0x20, 0x05, 0xC4, 0x00, 0x91, 0x20, 0x05,
             0xC9, 0x00, 0x91, 0x20, 0x00, 0xB0, 0x00, 0x91, 0x20, 0x00, 0x01, 0x00, 0x74, 0x10,
-            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0xD5, 0x87,
+            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0x25, 0x00, 0x11, 0x10, 0x01, 0x21, 0xF8,
         ];
         assert_eq!(valset_rate(5, true), expected);
     }
@@ -438,26 +488,26 @@ mod tests {
     #[test]
     fn ubx_encodes_valset_byte_for_byte_when_rate_is_1_hz_without_sky() {
         // Worked out independently of `encode`: CFG-RATE-MEAS 1000 ms, GSA and GSV off, UART1
-        // output off.
+        // output off, aiding acknowledged.
         let expected = [
-            0xB5, 0x62, 0x06, 0x8A, 0x38, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
+            0xB5, 0x62, 0x06, 0x8A, 0x3D, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
             0xE8, 0x03, 0x02, 0x00, 0x21, 0x30, 0x01, 0x00, 0xBA, 0x00, 0x91, 0x20, 0x01, 0xAB,
             0x00, 0x91, 0x20, 0x01, 0xBF, 0x00, 0x91, 0x20, 0x00, 0xC4, 0x00, 0x91, 0x20, 0x00,
             0xC9, 0x00, 0x91, 0x20, 0x00, 0xB0, 0x00, 0x91, 0x20, 0x00, 0x01, 0x00, 0x74, 0x10,
-            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0xEE, 0x29,
+            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0x25, 0x00, 0x11, 0x10, 0x01, 0x3A, 0x17,
         ];
         assert_eq!(valset_rate(1, false), expected);
     }
 
     #[test]
     fn ubx_encodes_valset_byte_for_byte_when_rate_is_5_hz_without_sky() {
-        // CFG-RATE-MEAS 200 ms, GSA and GSV off, UART1 output off.
+        // CFG-RATE-MEAS 200 ms, GSA and GSV off, UART1 output off, aiding acknowledged.
         let expected = [
-            0xB5, 0x62, 0x06, 0x8A, 0x38, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
+            0xB5, 0x62, 0x06, 0x8A, 0x3D, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
             0xC8, 0x00, 0x02, 0x00, 0x21, 0x30, 0x01, 0x00, 0xBA, 0x00, 0x91, 0x20, 0x01, 0xAB,
             0x00, 0x91, 0x20, 0x01, 0xBF, 0x00, 0x91, 0x20, 0x00, 0xC4, 0x00, 0x91, 0x20, 0x00,
             0xC9, 0x00, 0x91, 0x20, 0x00, 0xB0, 0x00, 0x91, 0x20, 0x00, 0x01, 0x00, 0x74, 0x10,
-            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0xCB, 0x9C,
+            0x00, 0x02, 0x00, 0x74, 0x10, 0x00, 0x25, 0x00, 0x11, 0x10, 0x01, 0x17, 0xDB,
         ];
         assert_eq!(valset_rate(5, false), expected);
     }
@@ -650,6 +700,36 @@ mod tests {
             |packet| packets.push(packet.payload.len()),
         );
         assert_eq!(packets, [MAX_PAYLOAD + 1]);
+    }
+
+    #[test]
+    fn ubx_reads_frames_back_to_back_when_each_is_whole() {
+        let position = mga_ini_pos_llh(37.7749, -122.4194, 12.3, 50_000);
+        let bytes = [position.as_slice(), &MGA_DBD_FRAME, &MGA_DBD_FRAME].concat();
+        let packets = frames(&bytes).expect("whole frames");
+        let kinds: Vec<_> = packets.iter().map(|p| (p.is_ini_pos(), p.is_dbd())).collect();
+        assert_eq!(kinds, [(true, false), (false, true), (false, true)]);
+        assert_eq!(frames(&[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn ubx_refuses_frames_when_a_byte_is_not_ubx() {
+        let mut stray = MGA_DBD_FRAME.to_vec();
+        stray.push(b'$');
+        assert_eq!(frames(&stray), None);
+        // Cut short.
+        assert_eq!(frames(&MGA_DBD_FRAME[..MGA_DBD_FRAME.len() - 1]), None);
+        let mut bad = MGA_DBD_FRAME;
+        bad[MGA_DBD_FRAME.len() - 1] ^= 0xFF;
+        assert_eq!(frames(&bad), None);
+    }
+
+    #[test]
+    fn ubx_tells_time_from_position_when_both_are_mga_ini() {
+        let time = mga_ini_time_utc(0, Duration::from_secs(2));
+        let [packet] = frames(&time).expect("a frame")[..] else { panic!("one frame") };
+        assert!(!packet.is_ini_pos());
+        assert!(!packet.is_dbd());
     }
 
     #[test]

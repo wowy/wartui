@@ -11,7 +11,7 @@
 //! - `/dev/vcio_gencmd` is the gencmd-only node, and opens for an unprivileged user.
 //!
 //! Spawning `vcgencmd` would fork and exec every sample and depend on its install. The ioctl is the
-//! one `unsafe` call in the host workspace, kept to `mailbox_call`.
+//! one `unsafe` call here, kept to `mailbox_call` (AGENTS.md lists the host's others).
 //!
 //! `soc_temp_mc` is thermal zone 0, which is the SoC on a Pi and some sensor or other
 //! on anything else running Linux, so a laptop records it too. On a host with no

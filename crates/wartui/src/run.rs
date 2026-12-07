@@ -83,6 +83,11 @@ pub struct Args {
     #[arg(long)]
     no_gps: bool,
 
+    /// Neither replay the bridge receiver's saved database at its power-up nor save a new one:
+    /// the unaided arm of a time-to-first-fix comparison.
+    #[arg(long, hide = true)]
+    no_gps_aid: bool,
+
     /// Line rate of the GPS. Detected when omitted, by trying each of 9600, 38400,
     /// 4800 and 115200 until one produces valid sentences.
     #[arg(long, value_name = "BAUD")]
@@ -238,6 +243,10 @@ pub async fn run(args: Args) -> Result<()> {
     let gps_rate_hz = config.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
     let wait_for_fix = sources.waits_for_fix(config.gps.waits_for_fix(), args.sim.is_some());
     let holds_test_data = test_data(args.sim, args.lat);
+    // The simulated bridge has no receiver, and `--no-gps` reads none.
+    let gps_aid_dir = (args.sim.is_none() && choice != GpsChoice::Off && !args.no_gps_aid)
+        .then(wartui_desktop::config::gps_aid_dir)
+        .flatten();
     let session = SessionConfig {
         store: StoreConfig::new(&db),
         notes: args.notes.clone(),
@@ -248,6 +257,8 @@ pub async fn run(args: Args) -> Result<()> {
         record_raw: args.record_raw,
         excluded_ssids: config.excluded_ssids.clone(),
         gps_rate_hz,
+        gps_aid_dir,
+        clock_trusted: wartui_desktop::clock::trusted(),
         build: Some(HostBuild {
             host_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),

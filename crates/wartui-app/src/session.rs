@@ -25,12 +25,14 @@
 //! not (`LinkHandle::heard_incompatible`). A link not yet read, as `run` hands one, has heard
 //! nothing: there the capture starts, and its engine shows the fault.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkHandle};
+use wartui_core::aid::AidFiles;
 use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StoreStats};
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
@@ -76,6 +78,12 @@ pub struct SessionConfig {
     pub excluded_ssids: Vec<String>,
     /// The bridge receiver's rate, in hertz.
     pub gps_rate_hz: u8,
+    /// Where the bridge receiver's navigation database is kept between runs, one file per bridge,
+    /// to give it a warm start. `None` keeps none.
+    pub gps_aid_dir: Option<PathBuf>,
+    /// Whether the host's clock is right, so the receiver may be given the time with its
+    /// database.
+    pub clock_trusted: bool,
     /// The build recorded as the capture's provenance. `None` records none, and no initial
     /// settings either.
     pub build: Option<HostBuild>,
@@ -167,6 +175,8 @@ impl Session {
                 excluded_ssids: excluded_ssid_bytes(&config.excluded_ssids).collect(),
                 gps_rate_hz: config.gps_rate_hz,
                 link: info.link,
+                gps_aid: config.gps_aid_dir.map(AidFiles::new),
+                clock_trusted: config.clock_trusted,
                 ..EngineConfig::default()
             },
             started,

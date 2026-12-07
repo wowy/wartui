@@ -235,7 +235,9 @@ the bottom one and a crate of its own.
   `pipe::Radio`), whose adapters are `wartui-desktop`'s.
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
   serial port. It reads the host's health through an injected `health::HealthReader`, and a host
-  GPS receiver's reader drives its `gps::Gps` from outside the crate.
+  GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
+  receiver's navigation database between runs and writes it back at the receiver's power-up
+  (`aid`, `engine/aid.rs`), through a directory the runtime alone opens.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -265,7 +267,9 @@ the bottom one and a crate of its own.
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
   counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (the Linux pairing
   `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader), `config` (the
-  `wartui.toml` file, the desktop's `SettingsStore`), `log` (the `--log-file` a front end writes,
+  `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a front end keeps
+  fetched images and the GPS receiver's saved databases), `clock` (whether the host's clock may
+  be given to the GPS receiver), `log` (the `--log-file` a front end writes,
   and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus`, `libc` or `nix`, so `wartui-bridge`, `wartui-core`,
@@ -432,7 +436,8 @@ than migrated.
 
 Positions resolve fresh per record through `PositionChain`, trying its tiers in the order the
 caller builds them, which `wartui_app::position::Sources` decides for every front end: a host GPS
-pinned with `--gps` → the bridge's GPS (its bytes fed in by `runtime::drive`, never the engine) →
+pinned with `--gps` → the bridge's GPS (its bytes fed in by `runtime::drive`; only the receiver's
+aiding replies reach the engine) →
 a phone's location services (standing down while a tier above holds a fix run) → a host GPS found
 by `discover` (NMEA on its own thread, standing down while the bridge's receiver is sending
 sentences) → static `--lat`/`--lon` (test only: it marks the capture as test data, which is never
@@ -600,9 +605,10 @@ is here rather than only in a `//!`.
   `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-desktop/src/log.rs`,
   `UREQ_PROTO`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
-  host allows it on two functions, the Raspberry Pi firmware mailbox ioctl
-  (`crates/wartui-desktop/src/health.rs`, `mailbox_call`) and the adoption of a USB descriptor by
-  its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
+  host allows it on three functions, the Raspberry Pi firmware mailbox ioctl
+  (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization
+  state (`crates/wartui-desktop/src/clock.rs`, `synchronized`) and the adoption of a USB
+  descriptor by its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
   die temperature the PAC's `LP_TSENS` block, which esp-hal names no singleton for
@@ -845,6 +851,10 @@ edit stops; follow the pointer before changing the rule.
   gives up on before it is verified, the bridge's own image or the node image cache's, is ended
   with `Abort` (`wartui_bridge::pace::abort`).
   → `crates/wartui-app/src/update/bridge.rs` `//!`
+- **One `GpsWrite` per batch.** The bridge holds one host write for its GPS receiver and drops a
+  write that finds it full, so an `ActionBatch` carries at most one: the rate goes first, and a
+  replayed database or a dump's poll waits for a tick whose batch has none.
+  → `crates/wartui-core/src/engine/aid.rs` `//!`, `firmware/common/src/gps.rs`, `write`
 - **The P4 pumps its planner after every input.** Each heartbeat, presence change, host command
   and tick is followed at once by pulling every record the core owes into its downlink. A
   `StopScan` pumped only after the `StartScan` behind it loses its `Stop` to the new `Assign`, and

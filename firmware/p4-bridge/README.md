@@ -328,7 +328,10 @@ a PC must leave VBUS unconnected, or it back-feeds the PC whenever the Type-C is
 
 The default build reads a u-blox receiver over I2C and passes its bytes to the host. It parses
 neither NMEA nor UBX: the host splits the two and composes the receiver's configuration, so a change
-to the rate or the sentences costs a `cargo run` rather than a reflash. `wartui sniff --verbose`
+to the rate or the sentences costs a `cargo run` rather than a reflash. The same holds for aiding:
+the host saves the receiver's navigation database and writes it back at the next power-up
+(`crates/wartui-core/src/engine/aid.rs`), through the same write path. The bridge holds one host
+write for the receiver and drops a write that finds it full, so the host sends one at a time. `wartui sniff --verbose`
 prints each `Gps` frame's bytes as text, which is how to check the wiring. Like every other frame, bytes read while no host is present are dropped (see
 [Build-time settings](#build-time-settings)), so a host that attaches late gets live fixes rather than a backlog.
 So are the lines saying the receiver stopped or came back; the announcement carries the current
