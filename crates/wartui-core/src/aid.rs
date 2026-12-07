@@ -300,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn aid_files_name_file_by_bridge_address() {
+    fn aid_files_name_file_by_hex_address_when_given_bridge_mac() {
         let files = AidFiles::new("/state/gps-aid");
         assert_eq!(files.path(&BRIDGE), Path::new("/state/gps-aid/02005e1096c4.ubx"));
     }

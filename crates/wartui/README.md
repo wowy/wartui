@@ -511,8 +511,8 @@ wartui keeps what it can rebuild in its state directory: the release images it f
 
 `--config PATH` reads another file, for testing and debugging. Every command that reads the file
 takes it: `run`, `export`, `analyze`, `upload`, `status`, `sniff`, `reset`, `power-cycle`, `fan`,
-`pool`, `scan`, `sd`, `ota`, `flash-bridge` and `bluetooth`. A named file that is missing is refused; a missing
-default file silently means the built-in defaults.
+`pool`, `scan`, `sd`, `ota`, `flash-bridge`, `bluetooth` and `gps-cold-start`. A named file that is
+missing is refused; a missing default file silently means the built-in defaults.
 
 ### Benchmarking the store
 

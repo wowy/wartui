@@ -172,6 +172,8 @@ pub fn mga_ini_time_utc(unix_ms: i64, tacc: Duration) -> Vec<u8> {
 }
 
 /// `UBX-MGA-INI-POS_LLH`: a position in degrees and meters above the ellipsoid, within `acc_m`.
+/// The engine passes GGA's altitude, above mean sea level: the geoid separation, tens of meters,
+/// is far inside the 50 km accuracy it claims.
 #[must_use]
 pub fn mga_ini_pos_llh(lat_deg: f64, lon_deg: f64, alt_m: f64, acc_m: u32) -> Vec<u8> {
     // Float-to-int `as` saturates, and every real position fits.
@@ -532,7 +534,7 @@ mod tests {
     // The frames below were worked out independently of `encode`, checksums included.
 
     #[test]
-    fn ubx_encodes_dbd_poll_byte_for_byte() {
+    fn ubx_encodes_dbd_poll_byte_for_byte_when_asking_for_database() {
         assert_eq!(mga_dbd_poll(), [0xB5, 0x62, 0x13, 0x80, 0x00, 0x00, 0x93, 0xCC]);
     }
 
@@ -558,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn ubx_encodes_ack_aiding_valset_byte_for_byte() {
+    fn ubx_encodes_valset_byte_for_byte_when_turning_ack_aiding_on() {
         // CFG-NAVSPG-ACKAIDING = 1, layer RAM.
         let expected = [
             0xB5, 0x62, 0x06, 0x8A, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00, 0x25, 0x00, 0x11, 0x10,
@@ -568,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn ubx_encodes_cold_reset_byte_for_byte() {
+    fn ubx_encodes_cfg_rst_byte_for_byte_when_cold_starting() {
         // navBbrMask 0xFFFF, resetMode 0x02.
         let expected = [0xB5, 0x62, 0x06, 0x04, 0x04, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x0E, 0x61];
         assert_eq!(cfg_rst_cold(), expected);

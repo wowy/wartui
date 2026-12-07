@@ -31,8 +31,6 @@ use crate::status::print_fault;
 
 /// How long the receiver has to send again after a cold start.
 const RESUME_WITHIN: Duration = Duration::from_secs(5);
-/// The longest frame a replay sends, which the report counts past.
-const WRITE_LIMIT: usize = 248;
 /// A UBX frame's bytes around its payload: sync, class, id, length and checksum.
 const UBX_OVERHEAD: usize = 8;
 /// The P4's error when the receiver refuses a write (`firmware/p4-bridge/src/gps.rs`).
@@ -130,7 +128,7 @@ async fn dump(probe: &mut Probe, bridge: &str) -> Result<()> {
     println!("  largest     {largest} B");
     println!("  last frame  {:.2} s after the poll", (last - polled).as_secs_f64());
     println!("  ack aiding  {}", valset_text(ack_aiding));
-    println!("  over {WRITE_LIMIT} B  {}", count_over(&sizes, WRITE_LIMIT));
+    println!("  over {GPS_WRITE_MAX} B  {}", count_over(&sizes, GPS_WRITE_MAX));
     println!("  payload over {MAX_PAYLOAD} B  {}", count_over(&sizes, MAX_PAYLOAD + UBX_OVERHEAD));
     println!("  sizes");
     for (size, count) in &sizes {

@@ -74,8 +74,7 @@ use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
 use wartui_proto::bus::{NodeBoard, Slot, SlotLabel};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
-    BridgeToHost, GPS_BUS_REFUSED, GPS_RECEIVER_ANSWERED, GpsWriteBytes, HostToBridge,
-    NO_GPS_RECEIVER,
+    BridgeToHost, GPS_BUS_REFUSED, GPS_RECEIVER_ANSWERED, HostToBridge, NO_GPS_RECEIVER,
 };
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::plan::{ChannelPool, NUM_SCAN_CHANNELS, PlanSettings};
@@ -285,7 +284,7 @@ impl FleetEngine {
             Event::Tick => self.on_tick(now, &mut batch),
             Event::Command(command) => {
                 let stop = command == Command::StopScan;
-                self.on_command(command, &mut batch);
+                self.on_command(command, now, &mut batch);
                 if stop {
                     self.refresh_aid_on_stop(now, &mut batch);
                 }
@@ -425,7 +424,7 @@ impl FleetEngine {
         if due && self.link_up {
             self.poll_bridge(now, batch);
         }
-        // After the poll, so aiding yields to the rate in the batch.
+        // After the poll, so the rate goes first and aiding waits out the gap behind it.
         self.tick_aid(now, batch);
     }
 
@@ -482,17 +481,18 @@ impl FleetEngine {
     /// one 69-byte frame per interval.
     fn poll_bridge(&mut self, now: Now, batch: &mut ActionBatch) {
         self.last_status_poll = Some(now.mono);
-        self.write_gps_rate(batch);
+        self.write_gps_rate(now, batch);
         batch.bulk.push(HostToBridge::GetStatus);
     }
 
-    /// Queue the receiver's configuration ([`Self::gps_write`]), if it has one, in place of one
-    /// the batch already holds: the bridge takes one write at a time (`aid.rs`). It turns the
-    /// receiver's aiding answers on, which a replay waits for.
-    pub(super) fn write_gps_rate(&mut self, batch: &mut ActionBatch) {
-        if let Some(write) = self.gps_write() {
-            batch.bulk.retain(|cmd| !matches!(cmd, HostToBridge::GpsWrite { .. }));
-            batch.bulk.push(write);
+    /// Queue the receiver's configuration ([`Self::gps_rate`]), if it has one. Skipped within
+    /// `aid::WRITE_GAP` of the last write, since the bridge holds one write at a time (`aid.rs`);
+    /// the next poll sends it again. It turns the receiver's aiding answers on, which a replay
+    /// waits for.
+    pub(super) fn write_gps_rate(&mut self, now: Now, batch: &mut ActionBatch) {
+        if let Some(frame) = self.gps_rate()
+            && self.aid.writer.send(&frame, now.mono, batch)
+        {
             self.aid.rate_written = true;
         }
     }
@@ -508,13 +508,11 @@ impl FleetEngine {
 
     /// The receiver's configuration as it stands, rate and sky, for a connected bridge whose GPS
     /// is in the chain. `None` otherwise.
-    fn gps_write(&self) -> Option<HostToBridge> {
+    fn gps_rate(&self) -> Option<Vec<u8>> {
         if !self.bridge_connected() || self.config.position.bridge_receiver().is_none() {
             return None;
         }
-        let frame = ubx::valset_rate(self.config.gps_rate_hz, self.gps_sky());
-        let bytes = GpsWriteBytes::from_slice(&frame).expect("a rate write fits one GpsWrite");
-        Some(HostToBridge::GpsWrite { bytes })
+        Some(ubx::valset_rate(self.config.gps_rate_hz, self.gps_sky()))
     }
 
     /// What carries the nodes, as the bridge last announced it: no carrier before any has.

@@ -272,6 +272,8 @@ pub async fn drive(
             }
         }
         if let Some(files) = &aid_files {
+            // Read inline, unlike the save: once per connect, about 64 KiB at most and
+            // 4–15 KB measured, too little to stall the loop.
             if let Some(mac) = connected_to.filter(|_| engine.bridge_connected()) {
                 queued = Some(Event::GpsAid(AidEvent::Loaded(files.load(&mac))));
             }

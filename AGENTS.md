@@ -851,9 +851,10 @@ edit stops; follow the pointer before changing the rule.
   gives up on before it is verified, the bridge's own image or the node image cache's, is ended
   with `Abort` (`wartui_bridge::pace::abort`).
   → `crates/wartui-app/src/update/bridge.rs` `//!`
-- **One `GpsWrite` per batch.** The bridge holds one host write for its GPS receiver and drops a
-  write that finds it full, so an `ActionBatch` carries at most one: the rate goes first, and a
-  replayed database or a dump's poll waits for a tick whose batch has none.
+- **One receiver write in flight: none within 50 ms of the last.** The bridge holds one host write
+  for its GPS receiver and drops a write that finds it full, so the engine sends no `GpsWrite`
+  within `aid::WRITE_GAP` of the last, across batches. A replayed database or a dump's poll waits
+  for a later tick or answer; a rate that would break the gap is skipped until the next poll.
   → `crates/wartui-core/src/engine/aid.rs` `//!`, `firmware/common/src/gps.rs`, `write`
 - **The P4 pumps its planner after every input.** Each heartbeat, presence change, host command
   and tick is followed at once by pulling every record the core owes into its downlink. A

@@ -24,10 +24,19 @@
 //! bytes. The next write goes once the receiver has answered every message of the last, or after
 //! [`ACK_WAIT`]; none is sent twice, since a lost write costs a little of the warm start and a
 //! resend costs the next write its slot. The replay neither opens nor holds a run's wait for a fix.
+//! "Sent its rate" means the rate went into a batch, not that the receiver took it. If that write
+//! is lost, each replayed write waits out [`ACK_WAIT`] until the next poll's rate turns the answers
+//! on, and the `gps aiding sent` line can read `acked=0`.
 //!
-//! **One `GpsWrite` per batch.** The bridge holds one host write for its receiver and drops any
-//! write that finds it full (`firmware/common/src/gps.rs`), so a batch carrying the rate carries
-//! nothing else for the receiver: aiding and the dump's poll wait for the next tick.
+//! **One receiver write in flight: none within [`WRITE_GAP`] of the last.** The bridge holds one
+//! host write for its receiver and drops any write that finds it full
+//! (`firmware/common/src/gps.rs`). Its run loop empties the slot within a few milliseconds, but
+//! batches can come closer: a poll's rate, then a `Heard` whose answers release the next replayed
+//! write. So every `GpsWrite` goes through `Writer::send`, which keeps them apart across batches,
+//! and so one per batch at most. A replayed write or a dump's poll that would break the gap waits
+//! for a later tick or `Heard`. A rate that would is skipped for that poll: it is idempotent and
+//! goes with every poll. A link change resets the gap, so a connection's first rate, which the
+//! replay waits for, always goes.
 //!
 //! **The time goes only when the host's clock is right** ([`EngineConfig::clock_trusted`]), and
 //! never when it reads earlier than the saved dump: a receiver told a wrong time searches the
@@ -63,6 +72,10 @@ pub const DUMP_GIVE_UP: Duration = Duration::from_secs(10);
 
 /// How long a replayed write waits for the receiver's answers before the next goes.
 pub const ACK_WAIT: Duration = Duration::from_secs(1);
+
+/// The least time between two `GpsWrite`s: the bridge's run loop takes a write from its one slot
+/// within a few milliseconds.
+pub const WRITE_GAP: Duration = Duration::from_millis(50);
 
 /// The most bytes one replayed write carries: a write must finish within the bridge's 10 ms I2C
 /// transaction timeout, at about 38 µs a byte. A longer frame goes alone.
@@ -105,8 +118,12 @@ pub(super) struct Aid {
     /// Whether this connection's [`AidEvent::Loaded`] has arrived.
     loaded: bool,
     /// Whether the rate, which turns the aiding answers on, has gone to the receiver since it was
-    /// last connected or plugged in.
+    /// last connected or plugged in. Set when the rate goes into a batch, not when the receiver
+    /// answers it: a lost rate write leaves the replay's writes each waiting out [`ACK_WAIT`] until
+    /// the next poll's, and the `gps aiding sent` line can read `acked=0`.
     pub(super) rate_written: bool,
+    /// Every `GpsWrite`, kept [`WRITE_GAP`] apart.
+    pub(super) writer: Writer,
     replay: Replay,
     dump: Option<Dump>,
     /// When the last dump was polled.
@@ -116,6 +133,32 @@ pub(super) struct Aid {
     fix_run: Option<(i64, Instant)>,
     /// Whether any replay this run wrote to the receiver, for the `gps fix held` line.
     pub(super) aided: bool,
+}
+
+/// The one way a `GpsWrite` goes out: none within [`WRITE_GAP`] of the last.
+#[derive(Debug, Default)]
+pub(super) struct Writer {
+    /// When the last write went.
+    last: Option<Instant>,
+}
+
+impl Writer {
+    /// Whether a write may go at `now`.
+    fn clear(&self, now: Instant) -> bool {
+        self.last.is_none_or(|last| now.duration_since(last) >= WRITE_GAP)
+    }
+
+    /// Queue `bytes` for the receiver, unless a write went within [`WRITE_GAP`]. Returns whether
+    /// it was queued. Every caller's bytes fit one `GpsWrite`.
+    pub(super) fn send(&mut self, bytes: &[u8], now: Instant, batch: &mut ActionBatch) -> bool {
+        if !self.clear(now) {
+            return false;
+        }
+        let bytes = GpsWriteBytes::from_slice(bytes).expect("a receiver write fits one GpsWrite");
+        batch.bulk.push(HostToBridge::GpsWrite { bytes });
+        self.last = Some(now);
+        true
+    }
 }
 
 /// Where the replay stands on this connection or receiver.
@@ -169,9 +212,11 @@ struct Dump {
 }
 
 impl Aid {
-    /// The link came up or went down: the receiver's state is the last life's.
+    /// The link came up or went down: the receiver's state is the last life's, and no write is
+    /// in its slot.
     pub(super) fn on_link_change(&mut self) {
         self.loaded = false;
+        self.writer = Writer::default();
         self.forget_receiver();
     }
 
@@ -184,11 +229,6 @@ impl Aid {
             tracing::info!("gps database dump discarded: the link or the receiver went");
         }
     }
-}
-
-/// Whether `batch` already carries a write for the receiver.
-fn writes_gps(batch: &ActionBatch) -> bool {
-    batch.bulk.iter().any(|cmd| matches!(cmd, HostToBridge::GpsWrite { .. }))
 }
 
 /// `frames` in order, packed whole into writes of at most `max` bytes. A frame longer than `max`
@@ -356,14 +396,15 @@ impl FleetEngine {
             || !self.receiver_reachable()
             || !self.reading_live()
             || self.gps_sky()
-            || writes_gps(batch)
         {
+            return;
+        }
+        if !self.aid.writer.send(&ubx::mga_dbd_poll(), now.mono, batch) {
             return;
         }
         self.aid.polled_at = Some(now.mono);
         self.aid.dump =
             Some(Dump { polled_at: now.mono, last_frame: None, frames: Vec::new(), bytes: 0 });
-        push_write(batch, &ubx::mga_dbd_poll());
     }
 
     /// Start this connection's replay once the receiver can take it.
@@ -373,7 +414,7 @@ impl FleetEngine {
             || !self.aid.loaded
             || !self.aid.rate_written
             || !gps.is_talking(now.unix_ms)
-            || writes_gps(batch)
+            || !self.aid.writer.clear(now.mono)
         {
             return;
         }
@@ -424,32 +465,30 @@ impl FleetEngine {
         let Replay::Running(running) = &self.aid.replay else { return };
         let answered =
             running.awaiting == 0 || now.mono.duration_since(running.sent_at) >= ACK_WAIT;
-        if answered && !writes_gps(batch) {
+        if answered {
             self.send_next(now, batch);
         }
     }
 
-    /// Send the next write, or end the replay when none is left.
+    /// Send the next write when the gap allows, or end the replay when none is left.
     fn send_next(&mut self, now: Now, batch: &mut ActionBatch) {
         let Replay::Running(running) = &mut self.aid.replay else { return };
-        let Some(write) = running.writes.pop_front() else {
+        let Some(write) = running.writes.front() else {
             let Running { sent, acked, refused, saved_age_s, position, time, .. } = *running;
             tracing::info!(sent, acked, refused, saved_age_s, position, time, "gps aiding sent");
             self.aid.replay = Replay::Done;
             return;
         };
-        running.awaiting = write.messages;
+        if !self.aid.writer.send(&write.bytes, now.mono, batch) {
+            return;
+        }
+        let messages = write.messages;
+        running.writes.pop_front();
+        running.awaiting = messages;
         running.sent_at = now.mono;
-        running.sent += write.messages;
+        running.sent += messages;
         self.aid.aided = true;
-        push_write(batch, &write.bytes);
     }
-}
-
-/// Queue `bytes` for the receiver. Every caller's bytes fit one `GpsWrite`.
-fn push_write(batch: &mut ActionBatch, bytes: &[u8]) {
-    let bytes = GpsWriteBytes::from_slice(bytes).expect("an aiding write fits one GpsWrite");
-    batch.bulk.push(HostToBridge::GpsWrite { bytes });
 }
 
 #[cfg(test)]

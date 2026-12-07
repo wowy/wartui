@@ -2084,6 +2084,60 @@ fn engine_sends_one_rate_write_when_fix_gate_opens_on_poll_tick() {
 }
 
 #[test]
+fn engine_holds_replay_write_when_acks_arrive_within_write_gap_of_rate() {
+    // The rate may still sit in the bridge's one write slot.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+
+    // 20 ms after the rate, inside the 50 ms gap.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_020))).is_empty());
+    let next = gps_writes(&tick_at(&mut engine, &clock, 5_250));
+    assert_eq!(next, [[dbd(1, 60), dbd(2, 60)].concat()]);
+}
+
+#[test]
+fn engine_skips_rate_write_when_poll_lands_within_write_gap_of_replay() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+
+    // 20 ms after the replayed write, inside the 50 ms gap.
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert!(gps_writes(&poll).is_empty(), "{:?}", poll.bulk);
+    assert!(poll.bulk.contains(&HostToBridge::GetStatus), "the poll itself goes");
+    // The rate is idempotent and goes with the next poll.
+    let next = tick_at(&mut engine, &clock, 10_000);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, false)]);
+}
+
+#[test]
+fn engine_starts_replay_when_bridge_reconnects_within_write_gap() {
+    // The connect's rate goes whatever was written just before: the replay waits for it.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    assert_eq!(gps_writes(&tick_at(&mut engine, &clock, 250)).len(), 1, "replayed");
+
+    engine.handle(disconnected("reset"), clock.at_ms(260));
+    let batch = engine.handle(connected(), clock.at_ms(270));
+    assert_eq!(gps_writes(&batch), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at_ms(270));
+    talks(&gps, &clock, 400);
+    let again = gps_writes(&tick_at(&mut engine, &clock, 500));
+    assert_eq!(again.len(), 1);
+    assert!(again[0].starts_with(&time_at(&clock, 500)));
+}
+
+#[test]
 fn engine_skips_replay_when_receiver_holds_a_fix() {
     let clock = Clock::new();
     let gps = Gps::bridged(DEFAULT_MAX_AGE);

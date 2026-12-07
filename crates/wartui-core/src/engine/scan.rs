@@ -36,7 +36,8 @@
 //! fix at a receiver without its almanac. The `fix held` line gives the wait, the bridge's uptime
 //! and whether a saved database was written to the receiver first (`aid.rs`), so a run's time to
 //! first fix from power-on, aided or not, reads straight off it. The gate's own batch
-//! writes the receiver's sky off again, rather than leaving it to the next poll.
+//! writes the receiver's sky off again, rather than leaving it to the next poll, unless another
+//! receiver write went within `aid::WRITE_GAP`.
 //!
 //! **After that, the run keeps the scan it wants** (`FleetEngine::wanted`). The P4 boots stopped
 //! and keeps no mode, so a P4 that resets mid-run, often under a connection the CH343 holds up,
@@ -107,7 +108,7 @@ pub(super) enum Startup {
 impl FleetEngine {
     /// Take an operator's instruction. Each is the bridge's to carry out or hold, so each goes out
     /// at once, most with a `GetStatus` behind it to show the change.
-    pub(super) fn on_command(&mut self, command: Command, batch: &mut ActionBatch) {
+    pub(super) fn on_command(&mut self, command: Command, now: Now, batch: &mut ActionBatch) {
         match command {
             Command::SetBluetooth(bluetooth) => match self.startup {
                 // Started by the rule once the P4 answers, in the mode the operator chose.
@@ -125,23 +126,23 @@ impl FleetEngine {
                 self.wanted = None;
                 self.startup = Startup::Done;
                 batch.urgent.push(HostToBridge::StopScan);
-                self.end_fix_wait(batch);
+                self.end_fix_wait(now, batch);
                 batch.bulk.push(HostToBridge::GetStatus);
             }
             Command::StartWithoutFix => {
                 if self.fix_wait {
                     tracing::info!("operator starts the scan without a GPS fix");
                 }
-                self.open_fix_gate(batch);
+                self.open_fix_gate(now, batch);
             }
             Command::SetExcludedSsids { ssids } => self.config.excluded_ssids = ssids,
             Command::SetGpsRate(rate_hz) => {
                 self.config.gps_rate_hz = rate_hz.clamp(*ubx::RATE_HZ.start(), *ubx::RATE_HZ.end());
-                self.write_gps_rate(batch);
+                self.write_gps_rate(now, batch);
             }
             Command::SetGpsSky(sky) => {
                 self.config.gps_sky = sky;
-                self.write_gps_rate(batch);
+                self.write_gps_rate(now, batch);
             }
             Command::PowerCycle { slot } => batch.bulk.push(HostToBridge::PowerCycle { slot }),
             Command::SetFanDuty { duty } => {
@@ -207,7 +208,7 @@ impl FleetEngine {
         if held {
             let aided = self.aid.aided;
             tracing::info!(waited_s, bridge_up_s, aided, "gps fix held; the scan may start");
-            self.open_fix_gate(batch);
+            self.open_fix_gate(now, batch);
         } else {
             self.log_search(since, now, waited_s, bridge_up_s);
         }
@@ -248,8 +249,8 @@ impl FleetEngine {
 
     /// Stop waiting for a GPS fix, and start the scan if the P4 has reported stopped and the link
     /// is up. With the link down, the next `Status` reporting stopped starts it.
-    pub(super) fn open_fix_gate(&mut self, batch: &mut ActionBatch) {
-        self.end_fix_wait(batch);
+    pub(super) fn open_fix_gate(&mut self, now: Now, batch: &mut ActionBatch) {
+        self.end_fix_wait(now, batch);
         if let Startup::AwaitingFix { bluetooth } = self.startup
             && self.link_up
         {
@@ -260,13 +261,13 @@ impl FleetEngine {
 
     /// Stop waiting for a GPS fix and forget the wait's timing. A wait that was running writes the
     /// receiver's sky back to following the view alone, in the batch that ends it.
-    fn end_fix_wait(&mut self, batch: &mut ActionBatch) {
+    fn end_fix_wait(&mut self, now: Now, batch: &mut ActionBatch) {
         let waited = std::mem::replace(&mut self.fix_wait, false);
         self.fix_run = None;
         self.fix_wait_since = None;
         self.searched_at = None;
         if waited {
-            self.write_gps_rate(batch);
+            self.write_gps_rate(now, batch);
         }
     }
 
