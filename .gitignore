@@ -47,6 +47,7 @@ wartui-*.csv
 .DS_Store
 
 # AI tools
+.claude/settings.local.json
 .claude/worktrees/
 .junie/plans/
 

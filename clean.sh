@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Clean every build's output with that build's own clean command:
+# Clean every build's output with that build's own clean command, then empty sccache's cache, the
+# one step that reaches outside this tree:
 #
 # - `cargo clean` removes each `target/`: the host workspace's, then each firmware crate's, which
 #   keeps its own because the root workspace excludes `firmware/`. A firmware crate cleans with
@@ -11,10 +12,11 @@
 #   `ANDROID_SDK_ROOT` set, `ANDROID_HOME` defaults to the SDK's usual directory.
 # - `swift package clean` empties crates/wartui-ffi/swift's `.build/`, the editor's `index-build/`
 #   included, when it holds a directory. `.build/` itself stays with SwiftPM's `CACHEDIR.TAG` in it.
-# - sccache's local disk cache is deleted, when sccache is on PATH. sccache has no command that
-#   empties it, so its server is stopped and the directory that `sccache --show-stats` names is
-#   removed; the next build starts the server again. The cache is shared by every Rust project
-#   on the machine, not only this one, so they all lose their cached builds.
+# - sccache's local disk cache is emptied, when sccache is on PATH. sccache has no command that
+#   empties it, so its server is stopped and the entries in the directory that
+#   `sccache --show-stats` names are deleted; the next build starts the server again. The cache
+#   and its server are shared by every Rust project on the machine, so they all lose their cached
+#   builds, and a build running elsewhere while this runs fails: run it with the machine idle.
 #
 # What stays, because no build tool's clean removes it: the loader's `sdkconfig` and the
 # `main/c6-loader.bin` that espflash wrote, the xcframework and
@@ -85,18 +87,33 @@ if find "$root/$swift/.build" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | gre
     step "$swift" "$swift" swift package clean
 fi
 
-# clean_sccache: delete the local disk cache that the stats name, which follows SCCACHE_DIR and
+# clean_sccache: empty the local disk cache that the stats name, which follows SCCACHE_DIR and
 # sccache's config file. A cache elsewhere than local disk, such as a bucket, is left alone.
 clean_sccache() {
-    local dir
-    dir=$(sccache --show-stats | sed -n 's/^Cache location *Local disk: "\(.*\)"$/\1/p')
+    local dir out
+    if ! dir=$(sccache --show-stats | sed -n 's/^Cache location *Local disk: "\(.*\)"$/\1/p'); then
+        echo "sccache: --show-stats failed" >&2
+        return 1
+    fi
     if [[ -z $dir ]]; then
         echo "sccache: no local disk cache in its stats" >&2
         return 1
     fi
-    # Stopping a server that isn't running fails, which is fine: nothing then holds the cache.
-    sccache --stop-server > /dev/null 2>&1
-    rm -rf -- "$dir"
+    [[ -d $dir ]] || return 0
+    # sccache tags the directory it caches in. Without the tag, the path is not a cache to empty.
+    if ! grep -q 'created by sccache' "$dir/CACHEDIR.TAG" 2> /dev/null; then
+        echo "sccache: $dir has no sccache CACHEDIR.TAG, so it is left alone" >&2
+        return 1
+    fi
+    # A server that isn't running can't be stopped, which is fine: nothing then holds the cache.
+    # Any other failure leaves the server running over the cache, so nothing is deleted.
+    if ! out=$(sccache --stop-server 2>&1) && [[ $out != *"couldn't connect to server"* ]]; then
+        echo "$out" >&2
+        return 1
+    fi
+    # Only sccache's own entries, the hash-prefix directories and the preprocessor cache, go: a
+    # cache pointed at a shared directory such as ~/.cache leaves everything else there alone.
+    rm -rf -- "$dir"/[0-9a-f] "$dir/preprocessor"
 }
 
 if command -v sccache > /dev/null; then
