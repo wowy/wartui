@@ -39,6 +39,7 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The payload | `/root/payloads/user/reconnaissance/wartui` |
 | The config | `/root/.config/wartui/wartui.toml`: the payload sets `HOME` to `/root` |
 | Captures and exports | `/root/loot/wartui` |
+| The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per bridge |
 
 ## Running it
 

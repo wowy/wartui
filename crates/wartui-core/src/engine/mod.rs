@@ -40,6 +40,11 @@
 //! the run waits for a fix ([`FleetEngine::gps_sky`]), so the log can say why a fix is slow. The
 //! host keeps both settings and writes them with every status poll.
 //!
+//! The bridge receiver's navigation database is dumped while it holds a fix and written back at
+//! its next power-up (`aid.rs`). The runtime reads and writes the file: [`AidEvent`] brings the
+//! saved database and the receiver's aiding replies in, and [`ActionBatch::gps_aid`] asks for a
+//! save. A batch carries at most one write for the receiver, since the bridge holds one.
+//!
 //! **An incompatible bridge is reached, and not served.** A `Ready` whose rest this host did not
 //! read ([`LinkEvent::Incompatible`]) shares only the frozen core: the link is down for a capture,
 //! the previous life's [`BridgeInfo`] goes, and the engine sends, polls and records nothing until
@@ -53,6 +58,7 @@
 //! stamps are stored nowhere else, so without the log a lag spike cannot be explained. It also
 //! logs each node joining, leaving, returning and restarting, so a log alone tells a run's story.
 
+mod aid;
 mod config;
 mod event;
 mod lag;
@@ -68,12 +74,15 @@ use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
 use wartui_proto::bus::{NodeBoard, Slot, SlotLabel};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
-    BridgeToHost, GPS_BUS_REFUSED, GPS_RECEIVER_ANSWERED, GpsWriteBytes, HostToBridge,
-    NO_GPS_RECEIVER,
+    BridgeToHost, GPS_BUS_REFUSED, GPS_RECEIVER_ANSWERED, HostToBridge, NO_GPS_RECEIVER,
 };
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::plan::{ChannelPool, NUM_SCAN_CHANNELS, PlanSettings};
 
+pub use aid::{
+    ACK_WAIT, AidAction, AidEvent, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, DUMP_QUIET, PACK_MAX,
+    POSITION_ACC_M, TIME_ACC,
+};
 pub use config::{EngineConfig, SEND_TIMEOUT};
 pub use event::{ActionBatch, Command, Event, HostSample, Now, StorePeaks, StoreStats};
 pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
@@ -87,6 +96,7 @@ pub use snapshot::{
 pub(crate) use node::supply_dropped_from;
 pub(crate) use rx::advance_since_boot;
 
+use crate::aid::AidFiles;
 use crate::distinct::Distinct;
 use crate::health::Health;
 use crate::position::PositionChain;
@@ -190,6 +200,8 @@ pub struct FleetEngine {
     /// The host's own health from the latest [`Event::HostSample`], its charge checked as
     /// [`Self::on_host_sample`] records it. Every field `None` before the first.
     host: Health,
+    /// The bridge receiver's aiding: its database dumped and replayed (`aid.rs`).
+    aid: aid::Aid,
 }
 
 impl FleetEngine {
@@ -260,6 +272,7 @@ impl FleetEngine {
             power_answer: None,
             sd_answer: None,
             host: Health::default(),
+            aid: aid::Aid::default(),
             config,
         }
     }
@@ -269,8 +282,20 @@ impl FleetEngine {
         let mut batch = ActionBatch::default();
         match event {
             Event::Tick => self.on_tick(now, &mut batch),
-            Event::Command(command) => self.on_command(command, &mut batch),
+            Event::Command(command) => {
+                let stop = command == Command::StopScan;
+                self.on_command(command, now, &mut batch);
+                if stop {
+                    self.refresh_aid_on_stop(now, &mut batch);
+                }
+            }
             Event::HostSample(sample) => self.on_host_sample(sample, now, &mut batch),
+            Event::GpsAid(AidEvent::Loaded(file)) => self.on_aid_loaded(file),
+            Event::GpsAid(AidEvent::Heard(replies)) => {
+                if self.config.gps_aid.is_some() {
+                    self.on_aid_heard(replies, now, &mut batch);
+                }
+            }
             Event::Link(LinkEvent::Connected(info)) => {
                 batch.records.push(Record::Bridge(crate::record::BridgeSeen {
                     mac: info.mac,
@@ -286,6 +311,7 @@ impl FleetEngine {
                 self.link_error = None;
                 self.link_cause = None;
                 self.forget_bus();
+                self.aid.on_link_change();
                 // Start caught up. Every record from here on was produced after this connection
                 // began: the bridge queues nothing for an absent host and clears its queue when one
                 // connects, and the transport drops what was already past that queue, which
@@ -306,6 +332,7 @@ impl FleetEngine {
                 self.link_error = Some(reason);
                 self.link_cause = Some(cause);
                 self.forget_bus();
+                self.aid.on_link_change();
                 self.reset_arrivals();
             }
             // Reached, and not usable for a capture: no `BridgeInfo`, and the link stays down for
@@ -327,6 +354,7 @@ impl FleetEngine {
                 self.link_error = None;
                 self.link_cause = None;
                 self.forget_bus();
+                self.aid.on_link_change();
                 self.reset_arrivals();
             }
             // Counted only while the link is up. Ahead of a connection's first `Ready`, or after
@@ -396,6 +424,11 @@ impl FleetEngine {
         if due && self.link_up {
             self.poll_bridge(now, batch);
         }
+        if self.aid.rate_pending {
+            self.write_gps_rate(now, batch);
+        }
+        // After the rate, so it goes first and aiding waits out the gap behind it.
+        self.tick_aid(now, batch);
     }
 
     /// Forget what the bridge said about the bus: one met again may have restarted, so heartbeats
@@ -448,11 +481,26 @@ impl FleetEngine {
     /// just the first. `bulk` drops rather than blocks, so a dropped write has nothing behind it,
     /// and the receiver forgets its configuration whenever the dongle loses power
     /// ([`ubx::valset_rate`] writes RAM only). Rewriting the same values is idempotent, and costs
-    /// one 64-byte frame per interval.
+    /// one 69-byte frame per interval.
     fn poll_bridge(&mut self, now: Now, batch: &mut ActionBatch) {
         self.last_status_poll = Some(now.mono);
-        batch.bulk.extend(self.gps_write());
+        self.write_gps_rate(now, batch);
         batch.bulk.push(HostToBridge::GetStatus);
+    }
+
+    /// Queue the receiver's configuration ([`Self::gps_rate`]), if it has one. Within
+    /// `aid::WRITE_GAP` of the last write it is pending instead, since the bridge holds one write
+    /// at a time (`aid.rs`), and goes at the first tick the gap clears. It turns the receiver's
+    /// aiding answers on, which a replay waits for.
+    pub(super) fn write_gps_rate(&mut self, now: Now, batch: &mut ActionBatch) {
+        let Some(frame) = self.gps_rate() else {
+            self.aid.rate_pending = false;
+            return;
+        };
+        self.aid.rate_pending = !self.aid.writer.clear(now.mono);
+        if !self.aid.rate_pending && self.aid.writer.send(&frame, now.mono, batch) {
+            self.aid.rate_written = true;
+        }
     }
 
     /// Whether the bridge's receiver should send `GSA` and `GSV`: while the view wants them
@@ -466,13 +514,11 @@ impl FleetEngine {
 
     /// The receiver's configuration as it stands, rate and sky, for a connected bridge whose GPS
     /// is in the chain. `None` otherwise.
-    fn gps_write(&self) -> Option<HostToBridge> {
+    fn gps_rate(&self) -> Option<Vec<u8>> {
         if !self.bridge_connected() || self.config.position.bridge_receiver().is_none() {
             return None;
         }
-        let frame = ubx::valset_rate(self.config.gps_rate_hz, self.gps_sky());
-        let bytes = GpsWriteBytes::from_slice(&frame).expect("a rate write fits one GpsWrite");
-        Some(HostToBridge::GpsWrite { bytes })
+        Some(ubx::valset_rate(self.config.gps_rate_hz, self.gps_sky()))
     }
 
     /// What carries the nodes, as the bridge last announced it: no carrier before any has.
@@ -498,6 +544,12 @@ impl FleetEngine {
     #[must_use]
     pub const fn position(&self) -> &PositionChain {
         &self.config.position
+    }
+
+    /// Where the runtime loads and saves the bridge receiver's database, when aiding is on.
+    #[must_use]
+    pub const fn gps_aid(&self) -> Option<&AidFiles> {
+        self.config.gps_aid.as_ref()
     }
 
     fn on_message(&mut self, msg: &BridgeToHost, now: Now, batch: &mut ActionBatch) {
@@ -596,9 +648,13 @@ impl FleetEngine {
                 if matches!(message.as_str(), NO_GPS_RECEIVER | GPS_BUS_REFUSED) =>
             {
                 self.bridge_lacks_gps = true;
+                self.aid.forget_receiver();
             }
+            // A receiver plugged back in starts from its defaults, so it is configured and
+            // replayed again.
             BridgeToHost::Log { message } if message.as_str() == GPS_RECEIVER_ANSWERED => {
                 self.bridge_lacks_gps = false;
+                self.aid.forget_receiver();
             }
             // `Ready` arrives as `LinkEvent::Connected`. An update status answers
             // `flash-bridge`, and a cache status and a send's outcome `ota`, which `run` never is.

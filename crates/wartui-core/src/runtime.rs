@@ -7,16 +7,23 @@
 //!
 //! **The bridge's GPS bytes stop here.** They go to the bridge's receiver in the position chain
 //! ([`crate::gps::Gps::feed_bytes`]) and never reach the engine, which reads positions through the
-//! chain like any other. While the connected bridge's receiver is sending sentences, the host's
-//! puck search stands down ([`crate::PositionChain::stand_down`], applied after each of the
-//! bridge's GPS messages, each tick, connect and disconnect); it resumes when the last one ages
-//! past the limit or the bridge disconnects. Whether a bridge is connected is the engine's to say
-//! ([`FleetEngine::bridge_connected`]), read after the engine has seen each link event. Each
-//! connection, and each disconnect, starts the bridge's stream over. Whether the bridge
-//! receiver's `GSA` and `GSV` build its sky lists ([`crate::gps::Gps::set_sky_lists`]) follows
-//! [`FleetEngine::gps_sky`], read after the engine has seen each event, so the lists stop in the
-//! same batch that tells the receiver to stop sending them, and one in flight leaves no satellites
-//! behind.
+//! chain like any other. Only the receiver's aiding replies, its database frames and its answers to
+//! aiding, go on, as [`AidEvent::Heard`]. While the connected bridge's receiver is sending
+//! sentences, the host's puck search stands down ([`crate::PositionChain::stand_down`], applied
+//! after each of the bridge's GPS messages, each tick, connect and disconnect); it resumes when the
+//! last one ages past the limit or the bridge disconnects. Whether a bridge is connected is the
+//! engine's to say ([`FleetEngine::bridge_connected`]), read after the engine has seen each link
+//! event. Each connection, and each disconnect, starts the bridge's stream over. Whether the
+//! bridge receiver's `GSA` and `GSV` build its sky lists ([`crate::gps::Gps::set_sky_lists`])
+//! follows [`FleetEngine::gps_sky`], read after the engine has seen each event, so the lists stop
+//! in the same batch that tells the receiver to stop sending them, and one in flight leaves no
+//! satellites behind.
+//!
+//! **The receiver's saved database is read and written here** ([`FleetEngine::gps_aid`]). Each
+//! connect loads the bridge's file by its address and hands it to the engine
+//! ([`AidEvent::Loaded`]) before the next event. A save runs on a blocking thread, one at a time,
+//! so two never share the temporary file; on the way out, after a stop, it is waited for, since a
+//! run that ends at the ignition has no later chance.
 //!
 //! **A capture ends by stopping the scan.** When `stop` fires, [`drive`] tells the engine to stop
 //! the P4's scan, and keeps reading until the P4 reports stopped or [`QUIT_WAIT`] passes. Dropping
@@ -35,7 +42,8 @@ use wartui_proto::link::{BridgeToHost, HostToBridge, Undelivered};
 use wartui_proto::mac;
 use wartui_proto::radio_link::update::{self, Op, Sender, Stage};
 
-use crate::engine::{Command, Event, FleetEngine, HostSample, Now, Snapshot};
+use crate::aid::{AidFiles, SavedAid};
+use crate::engine::{AidAction, AidEvent, Command, Event, FleetEngine, HostSample, Now, Snapshot};
 use crate::health::{Health, HealthReader};
 use crate::ota::{Failure, OtaEvent, OtaImage, OtaSession, Outcome, Progress};
 use crate::record::{CaptureSettings, Record};
@@ -118,17 +126,22 @@ pub async fn drive(
     // spin the loop for the rest of the capture.
     let mut steerable = true;
     let bridge_gps = engine.position().bridge_receiver().cloned();
+    let aid_files = engine.gps_aid().cloned();
+    // The save in flight, so the next waits for it.
+    let mut saving: Option<tokio::task::JoinHandle<()>> = None;
     // What the bridge receiver's sky lists were last set to: off, as `Gps::bridged` starts them.
     let mut sky_lists = false;
     // Once `stop` has fired on a capture: when to give up waiting for the P4 to stop.
     let mut quitting: Option<tokio::time::Instant> = None;
-    let mut first = announced.map(|info| Event::Link(LinkEvent::Connected(info))).or_else(|| {
+    // An event to handle before the next read: the announcement the capture starts on, a loaded
+    // database, or the receiver's aiding replies.
+    let mut queued = announced.map(|info| Event::Link(LinkEvent::Connected(info))).or_else(|| {
         let core = link.reached().filter(|core| !core.compatible() && link.announced().is_none());
         core.map(|&core| Event::Link(LinkEvent::Incompatible { core, fresh: false }))
     });
 
     loop {
-        let event = if let Some(event) = first.take() {
+        let event = if let Some(event) = queued.take() {
             event
         } else {
             tokio::select! {
@@ -172,7 +185,10 @@ pub async fn drive(
             Event::Link(LinkEvent::Message(BridgeToHost::Gps { bytes })) => {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 if let Some(gps) = &bridge_gps {
-                    gps.feed_bytes(bytes, now_ms);
+                    let replies = gps.feed_bytes(bytes, now_ms);
+                    if !replies.is_empty() && aid_files.is_some() {
+                        queued = Some(Event::GpsAid(AidEvent::Heard(replies)));
+                    }
                 }
                 engine.position().stand_down(now_ms, engine.bridge_connected());
                 continue;
@@ -223,6 +239,11 @@ pub async fn drive(
             Event::Link(LinkEvent::Message(BridgeToHost::Status { .. } | BridgeToHost::Fleet(_)))
         );
 
+        let connected_to = match &event {
+            Event::Link(LinkEvent::Connected(info)) => Some(info.mac),
+            _ => None,
+        };
+
         let now = now();
         let batch = engine.handle(event, now);
         settings.record(&store, engine.capture_settings(), now);
@@ -250,6 +271,25 @@ pub async fn drive(
                 tracing::debug!("dropping a bulk command: {e}");
             }
         }
+        if let Some(files) = &aid_files {
+            // Read inline, unlike the save: once per connect, about 64 KiB at most and
+            // 4–15 KB measured, too little to stall the loop.
+            if let Some(mac) = connected_to.filter(|_| engine.bridge_connected()) {
+                queued = Some(Event::GpsAid(AidEvent::Loaded(files.load(&mac))));
+            }
+            if let Some(AidAction::Save { mac, file }) = batch.gps_aid {
+                if let Some(previous) = saving.take() {
+                    let _ = previous.await;
+                }
+                let files = files.clone();
+                let task = tokio::task::spawn_blocking(move || save_aid(&files, &mac, &file));
+                if quitting.is_some() {
+                    let _ = task.await;
+                } else {
+                    saving = Some(task);
+                }
+            }
+        }
 
         if publish {
             let view = Arc::new(engine.snapshot(now, store.stats()));
@@ -262,6 +302,9 @@ pub async fn drive(
         }
     }
 
+    if let Some(task) = saving {
+        let _ = task.await;
+    }
     // Before the last host row, so its drop count includes a lost settings change.
     settings.finish(&store);
     // So a capture always ends on a host row holding its final counts.
@@ -269,6 +312,17 @@ pub async fn drive(
     store.submit(engine.handle(Event::HostSample(sample(&store)), now).records);
     let _ = snapshot.send(Arc::new(engine.snapshot(now, store.stats())));
     store.close()
+}
+
+/// Save the bridge receiver's database, saying how it went.
+fn save_aid(files: &AidFiles, mac: &wartui_proto::mac::Mac, file: &SavedAid) {
+    let path = files.path(mac);
+    match files.save(mac, file) {
+        Ok(()) => tracing::debug!(path = %path.display(), "gps aiding saved"),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "could not save the gps aiding");
+        }
+    }
 }
 
 /// Ask the P4 to stop its scan and wait up to `wait` for it to report stopped, returning whether

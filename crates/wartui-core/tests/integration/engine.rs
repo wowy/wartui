@@ -12,9 +12,11 @@ use indexmap::IndexSet;
 use wartui_bridge::sim::minor_behind;
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
 use wartui_core::ActionBatch;
+use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
-    Command, Counters, EngineConfig, Event, FleetEngine, HostSample, NodeState, NodeView, Now,
-    StorePeaks, StoreStats, power_cycled_text, sd_formatted_text,
+    AidAction, AidEvent, Command, Counters, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, EngineConfig,
+    Event, FleetEngine, HostSample, NodeState, NodeView, Now, POSITION_ACC_M, StorePeaks,
+    StoreStats, TIME_ACC, power_cycled_text, sd_formatted_text,
 };
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
@@ -23,7 +25,9 @@ use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, Stan
 use wartui_core::record::{
     BatchGap, BridgeStatusSeen, HostLink, HostStatus, NodePanic, NodeSeen, Record, ShareChange,
 };
-use wartui_core::ubx::{DEFAULT_RATE_HZ, valset_rate};
+use wartui_core::ubx::{
+    AidReply, DEFAULT_RATE_HZ, Packet, mga_dbd_poll, mga_ini_pos_llh, mga_ini_time_utc, valset_rate,
+};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, Heartbeat as HeartbeatMsg, MAX_SLOTS, NODE_VERSION, NodeBoard,
     NodeBus, PANIC_MAX, PanicMsg, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
@@ -33,9 +37,9 @@ use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
-    GPS_RECEIVER_ANSWERED, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase, NO_GPS_RECEIVER,
-    PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats, SdFormatOutcome,
-    SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
+    GPS_RECEIVER_ANSWERED, GPS_WRITE_MAX, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase,
+    NO_GPS_RECEIVER, PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
@@ -1897,6 +1901,633 @@ fn engine_writes_no_gps_rate_when_chain_has_no_bridge_receiver() {
     assert!(gps_writes(&engine.handle(connected(), clock.at(1))).is_empty());
 }
 
+/// The bridge [`connected`] announces.
+const BRIDGE_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24];
+
+/// A database frame of `len` payload bytes, each `seed`.
+fn dbd(seed: u8, len: usize) -> Vec<u8> {
+    Packet { class: 0x13, id: 0x80, payload: &vec![seed; len] }.frame()
+}
+
+/// The database a bridge's file holds, dumped at `dumped_ms`: a position, and three 68-byte frames,
+/// of which two fit one write.
+fn saved_at(dumped_ms: i64) -> SavedAid {
+    SavedAid {
+        dumped_ms,
+        position: Some(SavedPosition {
+            frame: mga_ini_pos_llh(48.1173, 11.5167, 545.4, POSITION_ACC_M),
+            fix_ms: dumped_ms,
+        }),
+        database: vec![dbd(1, 60), dbd(2, 60), dbd(3, 60)],
+    }
+}
+
+/// [`saved_at`] an hour before the test clock starts.
+fn saved() -> SavedAid {
+    saved_at(EPOCH_MS - 3_600_000)
+}
+
+/// A capture reading `gps` as the bridge's receiver, with aiding on and the host's clock trusted
+/// when `trusted`, connected at second 0 and given `file` as the bridge's saved database.
+fn aided(gps: &Gps, clock: &Clock, trusted: bool, file: Option<SavedAid>) -> FleetEngine {
+    let config = EngineConfig {
+        position: chain(vec![Tier::receiver(gps.clone())]),
+        gps_aid: Some(AidFiles::new("/never/opened")),
+        clock_trusted: trusted,
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(Event::GpsAid(AidEvent::Loaded(file)), clock.at(0));
+    engine
+}
+
+/// `gps` sending a sentence with no fix at `ms`: talking, and searching.
+fn talks(gps: &Gps, clock: &Clock, ms: u64) {
+    let _ = gps.feed_bytes(GSV, clock.at_ms(ms).unix_ms);
+}
+
+/// The receiver's answers to `n` aiding messages, used when `accepted`.
+fn acks(n: usize, accepted: bool) -> Event {
+    Event::GpsAid(AidEvent::Heard(vec![AidReply::Ack { accepted }; n]))
+}
+
+/// The time a replay at `ms` sends.
+fn time_at(clock: &Clock, ms: u64) -> Vec<u8> {
+    mga_ini_time_utc(clock.at_ms(ms).unix_ms, TIME_ACC)
+}
+
+/// The bridge receiver's report that it answers again.
+fn receiver_answered() -> Event {
+    let message = LogStr::try_from(GPS_RECEIVER_ANSWERED).expect("the text fits a LogStr");
+    Event::Link(LinkEvent::Message(BridgeToHost::Log { message }))
+}
+
+#[test]
+fn engine_sends_no_aiding_when_nothing_is_saved() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, None);
+    talks(&gps, &clock, 100);
+    for ms in (250..=3_000).step_by(250) {
+        assert!(gps_writes(&tick_at(&mut engine, &clock, ms)).is_empty(), "at {ms}");
+    }
+}
+
+#[test]
+fn engine_sends_no_aiding_when_aiding_is_off() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let config = EngineConfig {
+        position: chain(vec![Tier::receiver(gps.clone())]),
+        clock_trusted: true,
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at(0));
+    talks(&gps, &clock, 100);
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 250)).is_empty());
+}
+
+#[test]
+fn engine_replays_time_then_position_then_database_when_receiver_talks() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    // Not before the receiver says anything.
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 100)).is_empty());
+    talks(&gps, &clock, 200);
+
+    let first = gps_writes(&tick_at(&mut engine, &clock, 250));
+    let position = saved().position.expect("a position").frame;
+    assert_eq!(first, [[time_at(&clock, 250), position].concat()]);
+    let second = gps_writes(&engine.handle(acks(2, true), clock.at_ms(300)));
+    assert_eq!(second, [[dbd(1, 60), dbd(2, 60)].concat()]);
+    let third = gps_writes(&engine.handle(acks(2, true), clock.at_ms(350)));
+    assert_eq!(third, [dbd(3, 60)]);
+    // Once: the last write answered, nothing follows.
+    assert!(gps_writes(&engine.handle(acks(1, true), clock.at_ms(400))).is_empty());
+    for ms in (500..=4_000).step_by(250) {
+        assert!(gps_writes(&tick_at(&mut engine, &clock, ms)).is_empty(), "at {ms}");
+    }
+}
+
+#[test]
+fn engine_waits_for_every_answer_when_pacing_replay_by_acks() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+
+    // One of the two answers is in: the write in flight still holds the slot.
+    assert!(gps_writes(&engine.handle(acks(1, true), clock.at_ms(300))).is_empty());
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 500)).is_empty());
+    // A refusal is an answer too.
+    assert_eq!(gps_writes(&engine.handle(acks(1, false), clock.at_ms(600))).len(), 1);
+}
+
+#[test]
+fn engine_sends_next_write_when_ack_wait_passes_unanswered() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+
+    for ms in [500, 750, 1_000] {
+        assert!(gps_writes(&tick_at(&mut engine, &clock, ms)).is_empty(), "at {ms}");
+    }
+    let next = gps_writes(&tick_at(&mut engine, &clock, 1_250));
+    assert_eq!(next, [[dbd(1, 60), dbd(2, 60)].concat()]);
+    // None is sent twice.
+    let last = gps_writes(&tick_at(&mut engine, &clock, 2_250));
+    assert_eq!(last, [dbd(3, 60)]);
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 3_250)).is_empty());
+}
+
+#[test]
+fn engine_sends_one_gps_write_per_batch_when_replay_meets_rate_poll() {
+    // The bridge holds one write for its receiver and drops a second.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 4_900);
+
+    // The poll's rate goes first; the replay waits a tick.
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    let first = gps_writes(&tick_at(&mut engine, &clock, 5_250));
+    assert_eq!(first.len(), 1);
+    assert!(first[0].starts_with(&time_at(&clock, 5_250)));
+
+    // A write overdue at the next poll waits for the tick after it.
+    let poll = tick_at(&mut engine, &clock, 10_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    let next = gps_writes(&tick_at(&mut engine, &clock, 10_250));
+    assert_eq!(next, [[dbd(1, 60), dbd(2, 60)].concat()]);
+}
+
+#[test]
+fn engine_sends_one_rate_write_when_fix_gate_opens_on_poll_tick() {
+    // The gate writes the sky off, and the poll writes the rate: one write carries both.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, _) = bridge_fix_capture(&gps, &clock, true);
+    engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+    fixes_ticked(&mut engine, &gps, &clock, [3_000, 4_000]);
+    fixes(&gps, &clock, [5_000]);
+    let batch = tick_at(&mut engine, &clock, 5_000);
+    assert!(!awaiting_fix(&engine, &clock), "the gate opened");
+    assert_eq!(gps_writes(&batch), [valset_rate(DEFAULT_RATE_HZ, false)]);
+}
+
+#[test]
+fn engine_holds_replay_write_when_acks_arrive_within_write_gap_of_rate() {
+    // The rate may still sit in the bridge's one write slot.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+
+    // 20 ms after the rate, inside the 50 ms gap.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_020))).is_empty());
+    let next = gps_writes(&tick_at(&mut engine, &clock, 5_250));
+    assert_eq!(next, [[dbd(1, 60), dbd(2, 60)].concat()]);
+}
+
+#[test]
+fn engine_sends_rate_write_at_next_tick_when_poll_lands_within_write_gap_of_replay() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+
+    // 20 ms after the replayed write, inside the 50 ms gap.
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert!(gps_writes(&poll).is_empty(), "{:?}", poll.bulk);
+    assert!(poll.bulk.contains(&HostToBridge::GetStatus), "the poll itself goes");
+    let next = tick_at(&mut engine, &clock, 5_250);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    assert!(!next.bulk.contains(&HostToBridge::GetStatus), "not a poll");
+}
+
+#[test]
+fn engine_sends_sky_write_at_next_tick_when_command_lands_within_write_gap_of_rate() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, None);
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+
+    // 20 ms after the poll's rate, inside the 50 ms gap.
+    let batch = engine.handle(Event::Command(Command::SetGpsSky(true)), clock.at_ms(5_020));
+    assert!(gps_writes(&batch).is_empty(), "{:?}", batch.bulk);
+    let next = tick_at(&mut engine, &clock, 5_250);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, true)]);
+    // Once: the tick after has nothing pending.
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 5_500)).is_empty());
+}
+
+#[test]
+fn engine_sends_pending_rate_ahead_of_replay_when_both_wait_on_one_tick() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+    // Inside the gap: the poll's rate waits.
+    tick_at(&mut engine, &clock, 5_000);
+
+    // The replayed write is answered, so both are due on the next tick: the rate goes first.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_010))).is_empty());
+    let next = tick_at(&mut engine, &clock, 5_250);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    assert_eq!(gps_writes(&tick_at(&mut engine, &clock, 5_500)), [dbd(3, 60)]);
+}
+
+#[test]
+fn engine_holds_replay_write_when_acks_arrive_while_rate_is_pending() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+    // Inside the gap: the poll's rate waits.
+    tick_at(&mut engine, &clock, 5_000);
+
+    // Past the gap, but the rate is still owed: the answer releases no replay write.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_100))).is_empty());
+    assert_eq!(
+        gps_writes(&tick_at(&mut engine, &clock, 5_250)),
+        [valset_rate(DEFAULT_RATE_HZ, false)]
+    );
+}
+
+#[test]
+fn engine_replays_database_when_first_write_is_longer_than_gps_write() {
+    // A file's position is checked when it is read; a `SavedAid` built in code is not.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut file = saved();
+    file.position.as_mut().expect("a position").frame = vec![0xAA; GPS_WRITE_MAX + 1];
+    let mut engine = aided(&gps, &clock, true, Some(file));
+    talks(&gps, &clock, 200);
+
+    let lines = Logs::during(|| {
+        let first = gps_writes(&tick_at(&mut engine, &clock, 250));
+        assert_eq!(first, [[dbd(1, 60), dbd(2, 60)].concat()]);
+        assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(300))), [dbd(3, 60)]);
+        engine.handle(acks(1, true), clock.at_ms(350));
+    });
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("sent=3 acked=3 refused=0"), "{lines:?}");
+    assert!(lines[0].contains("position=false time=false"), "{lines:?}");
+}
+
+#[test]
+fn engine_starts_replay_when_bridge_reconnects_within_write_gap() {
+    // The connect's rate goes whatever was written just before: the replay waits for it.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    assert_eq!(gps_writes(&tick_at(&mut engine, &clock, 250)).len(), 1, "replayed");
+
+    engine.handle(disconnected("reset"), clock.at_ms(260));
+    let batch = engine.handle(connected(), clock.at_ms(270));
+    assert_eq!(gps_writes(&batch), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at_ms(270));
+    talks(&gps, &clock, 400);
+    let again = gps_writes(&tick_at(&mut engine, &clock, 500));
+    assert_eq!(again.len(), 1);
+    assert!(again[0].starts_with(&time_at(&clock, 500)));
+}
+
+#[test]
+fn engine_skips_replay_when_receiver_holds_a_fix() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    gps.feed(GGA, clock.at_ms(200).unix_ms);
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 250)).is_empty());
+    // Skipped for the connection, not postponed: losing the fix later sends nothing.
+    gps.feed(GGA_NO_FIX, clock.at_ms(3_000).unix_ms);
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 3_250)).is_empty());
+}
+
+#[test]
+fn engine_replays_again_when_receiver_is_plugged_back_in() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    engine.handle(acks(2, true), clock.at_ms(300));
+    engine.handle(acks(2, true), clock.at_ms(350));
+    engine.handle(acks(1, true), clock.at_ms(400));
+
+    engine.handle(no_gps_receiver(), clock.at(2));
+    engine.handle(receiver_answered(), clock.at(3));
+    talks(&gps, &clock, 3_100);
+    // It starts from its defaults: its aiding answers are off until the rate goes.
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 3_250)).is_empty());
+    let poll = gps_writes(&tick_at(&mut engine, &clock, 5_000));
+    assert_eq!(poll, [valset_rate(DEFAULT_RATE_HZ, false)]);
+    let again = gps_writes(&tick_at(&mut engine, &clock, 5_250));
+    let position = saved().position.expect("a position").frame;
+    assert_eq!(again, [[time_at(&clock, 5_250), position].concat()]);
+}
+
+#[test]
+fn engine_replays_again_when_bridge_reconnects() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+
+    engine.handle(disconnected("reset"), clock.at(1));
+    engine.handle(connected(), clock.at(2));
+    // The runtime loads the file on each connect.
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 2_250)).is_empty(), "nothing loaded yet");
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at(2));
+    talks(&gps, &clock, 2_300);
+    let again = gps_writes(&tick_at(&mut engine, &clock, 2_500));
+    assert_eq!(again.len(), 1);
+    assert!(again[0].starts_with(&time_at(&clock, 2_500)));
+}
+
+#[test]
+fn engine_replays_no_time_when_clock_is_untrusted() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, false, Some(saved()));
+    talks(&gps, &clock, 200);
+    let first = gps_writes(&tick_at(&mut engine, &clock, 250));
+    assert_eq!(first, [saved().position.expect("a position").frame]);
+    // One message to answer, not two.
+    assert_eq!(gps_writes(&engine.handle(acks(1, true), clock.at_ms(300))).len(), 1);
+}
+
+#[test]
+fn engine_replays_time_when_trusted_clock_is_behind_the_dump() {
+    // A save stamped by a fast clock in an untrusted run: the trusted clock decides alone.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let ahead = saved_at(EPOCH_MS + 3_600_000);
+    let mut engine = aided(&gps, &clock, true, Some(ahead.clone()));
+    talks(&gps, &clock, 200);
+    let first = gps_writes(&tick_at(&mut engine, &clock, 250));
+    assert_eq!(first, [[time_at(&clock, 250), ahead.position.expect("a position").frame].concat()]);
+}
+
+#[test]
+fn engine_logs_aiding_sent_when_replay_ends() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+
+    let lines = Logs::during(|| {
+        tick_at(&mut engine, &clock, 250);
+        engine.handle(acks(2, true), clock.at_ms(300));
+        engine.handle(acks(1, true), clock.at_ms(350));
+        engine.handle(acks(1, false), clock.at_ms(400));
+        // The last write's answer never comes.
+        tick_at(&mut engine, &clock, 1_500);
+    });
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("message=gps aiding sent"), "{lines:?}");
+    assert!(
+        lines[0].contains("sent=5 acked=3 refused=1 saved_age_s=3600 position=true time=true"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn engine_logs_aided_when_fix_held_after_replay() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let config = EngineConfig {
+        auto_start: true,
+        wait_for_fix: true,
+        position: chain(vec![Tier::receiver(gps.clone())]),
+        gps_aid: Some(AidFiles::new("/never/opened")),
+        clock_trusted: true,
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at(0));
+    engine.handle(stopped_up(90_000), clock.at(0));
+    talks(&gps, &clock, 200);
+    assert_eq!(gps_writes(&tick_at(&mut engine, &clock, 250)).len(), 1, "replayed");
+
+    let lines = Logs::during(|| {
+        fixes_ticked(&mut engine, &gps, &clock, [10_250, 11_250, 12_250]);
+    });
+    let held: Vec<_> = lines.iter().filter(|line| line.contains("gps fix held")).collect();
+    assert_eq!(held.len(), 1, "{lines:?}");
+    assert!(held[0].contains("aided=true"), "{lines:?}");
+}
+
+/// Fixes every second and ticks every 250 ms from `from_ms` until a tick polls for the database,
+/// returning when it did. `None` when none did by `until_ms`.
+fn ticks_until_dump_poll(
+    engine: &mut FleetEngine,
+    gps: &Gps,
+    clock: &Clock,
+    from_ms: u64,
+    until_ms: u64,
+) -> Option<u64> {
+    (from_ms..=until_ms).step_by(250).find(|&ms| {
+        if ms % 1_000 == 0 {
+            gps.feed(GGA, clock.at_ms(ms).unix_ms);
+        }
+        gps_writes(&tick_at(engine, clock, ms)).contains(&mga_dbd_poll())
+    })
+}
+
+/// A capture with nothing saved whose receiver has fixed every second since second 1 and has just
+/// been polled for its database, and when it was.
+fn dumping(gps: &Gps, clock: &Clock) -> (FleetEngine, u64) {
+    let mut engine = aided(gps, clock, true, None);
+    let polled = ticks_until_dump_poll(&mut engine, gps, clock, 1_000, 100_000);
+    (engine, polled.expect("a dump poll"))
+}
+
+/// The database frames the receiver sends, as the runtime hands them over.
+fn dbd_heard(frames: &[Vec<u8>]) -> Event {
+    Event::GpsAid(AidEvent::Heard(frames.iter().cloned().map(AidReply::Dbd).collect()))
+}
+
+#[test]
+fn engine_polls_database_when_fix_held_90_s_and_every_10_min_after() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    // The fix's first tick was at 1 s.
+    assert_eq!(polled, 1_000 + DUMP_AFTER_FIX.as_millis() as u64);
+
+    let next = ticks_until_dump_poll(&mut engine, &gps, &clock, polled + 250, polled + 700_000);
+    assert_eq!(next, Some(polled + DUMP_EVERY.as_millis() as u64));
+}
+
+#[test]
+fn engine_polls_no_database_when_fix_has_not_held_long_enough() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, None);
+    // A fix lost at 60 s starts the count again.
+    assert_eq!(ticks_until_dump_poll(&mut engine, &gps, &clock, 1_000, 60_000), None);
+    gps.feed(GGA_NO_FIX, clock.at_ms(60_500).unix_ms);
+    tick_at(&mut engine, &clock, 60_750);
+    let polled = ticks_until_dump_poll(&mut engine, &gps, &clock, 61_000, 200_000);
+    assert_eq!(polled, Some(61_000 + DUMP_AFTER_FIX.as_millis() as u64));
+}
+
+#[test]
+fn engine_polls_no_database_when_sky_sentences_are_on() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, None);
+    engine.handle(Event::Command(Command::SetGpsSky(true)), clock.at(1));
+    assert_eq!(ticks_until_dump_poll(&mut engine, &gps, &clock, 1_000, 120_000), None);
+    engine.handle(Event::Command(Command::SetGpsSky(false)), clock.at_ms(120_100));
+    let polled = ticks_until_dump_poll(&mut engine, &gps, &clock, 120_250, 121_000);
+    assert_eq!(polled, Some(120_250));
+}
+
+#[test]
+fn engine_saves_database_with_position_when_dump_goes_quiet() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    let frames = [dbd(1, 40), dbd(2, 120), dbd(3, 8)];
+    engine.handle(dbd_heard(&frames[..2]), clock.at_ms(polled + 50));
+    engine.handle(dbd_heard(&frames[2..]), clock.at_ms(polled + 100));
+
+    assert_eq!(tick_at(&mut engine, &clock, polled + 2_000).gps_aid, None, "not yet quiet");
+    let batch = tick_at(&mut engine, &clock, polled + 2_250);
+    let (fix, fix_ms) = gps.latest().expect("a fix");
+    let position = mga_ini_pos_llh(
+        fix.lat.expect("a latitude"),
+        fix.lon.expect("a longitude"),
+        fix.alt.expect("an altitude"),
+        POSITION_ACC_M,
+    );
+    let expected = SavedAid {
+        dumped_ms: clock.at_ms(polled + 2_250).unix_ms,
+        position: Some(SavedPosition { frame: position, fix_ms }),
+        database: frames.to_vec(),
+    };
+    assert_eq!(batch.gps_aid, Some(AidAction::Save { mac: BRIDGE_MAC, file: expected }));
+    // Saved once.
+    assert_eq!(tick_at(&mut engine, &clock, polled + 2_500).gps_aid, None);
+}
+
+#[test]
+fn engine_discards_dump_when_link_drops() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    engine.handle(dbd_heard(&[dbd(1, 40)]), clock.at_ms(polled + 50));
+    engine.handle(disconnected("unplugged"), clock.at_ms(polled + 100));
+    engine.handle(connected(), clock.at_ms(polled + 200));
+    for ms in (polled + 250..=polled + 4_000).step_by(250) {
+        assert_eq!(tick_at(&mut engine, &clock, ms).gps_aid, None, "at {ms}");
+    }
+}
+
+#[test]
+fn engine_discards_dump_when_receiver_is_lost() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    engine.handle(dbd_heard(&[dbd(1, 40)]), clock.at_ms(polled + 50));
+    engine.handle(no_gps_receiver(), clock.at_ms(polled + 100));
+    for ms in (polled + 250..=polled + 4_000).step_by(250) {
+        assert_eq!(tick_at(&mut engine, &clock, ms).gps_aid, None, "at {ms}");
+    }
+}
+
+#[test]
+fn engine_saves_nothing_when_no_database_frame_arrives() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    let give_up = polled + DUMP_GIVE_UP.as_millis() as u64;
+    for ms in (polled + 250..=give_up).step_by(250) {
+        assert_eq!(tick_at(&mut engine, &clock, ms).gps_aid, None, "at {ms}");
+    }
+    // A frame after the dump was given up belongs to none.
+    engine.handle(dbd_heard(&[dbd(1, 40)]), clock.at_ms(give_up + 100));
+    for ms in (give_up + 250..=give_up + 4_000).step_by(250) {
+        assert_eq!(tick_at(&mut engine, &clock, ms).gps_aid, None, "at {ms}");
+    }
+}
+
+#[test]
+fn engine_saves_fresh_position_with_held_database_when_scan_stops() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    gps.feed(GGA, clock.at(30).unix_ms);
+
+    let batch = engine.handle(Event::Command(Command::StopScan), clock.at(31));
+    let (fix, fix_ms) = gps.latest().expect("a fix");
+    let frame = mga_ini_pos_llh(
+        fix.lat.expect("a latitude"),
+        fix.lon.expect("a longitude"),
+        fix.alt.expect("an altitude"),
+        POSITION_ACC_M,
+    );
+    let expected = SavedAid { position: Some(SavedPosition { frame, fix_ms }), ..saved() };
+    assert_eq!(batch.gps_aid, Some(AidAction::Save { mac: BRIDGE_MAC, file: expected }));
+}
+
+#[test]
+fn engine_saves_nothing_when_scan_stops_without_fresh_fix() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    gps.feed(GGA, clock.at(30).unix_ms);
+    let batch = engine.handle(Event::Command(Command::StopScan), clock.at(40));
+    assert_eq!(batch.gps_aid, None);
+}
+
+#[test]
+fn engine_replays_newest_database_when_loaded_file_is_older() {
+    // A receiver plugged back in mid-run gets the dump this run took, whether or not it was saved.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let (mut engine, polled) = dumping(&gps, &clock);
+    let fresh = dbd(9, 40);
+    engine.handle(dbd_heard(std::slice::from_ref(&fresh)), clock.at_ms(polled + 50));
+    let at = polled + 2_250;
+    assert!(tick_at(&mut engine, &clock, at).gps_aid.is_some(), "dumped");
+
+    engine.handle(disconnected("reset"), clock.at_ms(at + 100));
+    engine.handle(connected(), clock.at_ms(at + 200));
+    engine.handle(Event::GpsAid(AidEvent::Loaded(Some(saved()))), clock.at_ms(at + 200));
+    gps.feed(GGA_NO_FIX, clock.at_ms(at + 300).unix_ms);
+    let first = gps_writes(&tick_at(&mut engine, &clock, at + 500));
+    assert_eq!(first.len(), 1, "time and position");
+    let database = gps_writes(&engine.handle(acks(2, true), clock.at_ms(at + 600)));
+    assert_eq!(database, [fresh]);
+}
+
 /// Whether the snapshot at `now` reports on the bridge's receiver.
 fn shows_bridge_gps(engine: &FleetEngine, now: Now) -> bool {
     engine.snapshot(now, StoreStats::default()).gps.expect("a receiver").via_bridge
@@ -1930,7 +2561,7 @@ fn engine_snapshot_shows_bridge_receiver_when_it_sends_no_fix_sentences() {
     let (bridge, host) = (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached());
     let mut engine = engine(config_with_receivers(&bridge, &host), &clock);
     engine.handle(connected(), clock.at(1));
-    bridge.feed_bytes(GSV, clock.at(2).unix_ms);
+    let _ = bridge.feed_bytes(GSV, clock.at(2).unix_ms);
     assert!(shows_bridge_gps(&engine, clock.at(2)));
     assert!(!shows_bridge_gps(&engine, clock.at(8)), "the last sentence is past the age limit");
     engine.handle(disconnected("unplugged"), clock.at(3));
@@ -1945,7 +2576,7 @@ fn engine_snapshot_shows_pinned_host_receiver_when_bridge_receiver_is_talking() 
     let host = Gps::for_reader(true, true, DEFAULT_MAX_AGE);
     let mut engine = engine(config_with_receivers(&bridge, &host), &clock);
     engine.handle(connected(), clock.at(1));
-    bridge.feed_bytes(&streamed_gga(), clock.at(2).unix_ms);
+    let _ = bridge.feed_bytes(&streamed_gga(), clock.at(2).unix_ms);
     assert!(!shows_bridge_gps(&engine, clock.at(2)));
 }
 
@@ -4625,7 +5256,7 @@ thread_local! {
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The engine's node-membership and GPS wait log lines, each as `field=value` pairs.
+/// The engine's node-membership, GPS wait and GPS aiding log lines, each as `field=value` pairs.
 ///
 /// One global subscriber with a per-thread capture, not `with_default` per test: a scoped
 /// subscriber coming and going while other tests run lets tracing cache a callsite as disabled.
@@ -4662,6 +5293,8 @@ impl tracing::Subscriber for Logs {
             || fields.0.starts_with("message=host needs")
             || fields.0.starts_with("message=gps searching")
             || fields.0.starts_with("message=gps fix held")
+            || fields.0.starts_with("message=gps aiding")
+            || fields.0.starts_with("message=gps database")
         {
             CAPTURED.with_borrow_mut(|lines| lines.as_mut().map(|lines| lines.push(fields.0)));
         }

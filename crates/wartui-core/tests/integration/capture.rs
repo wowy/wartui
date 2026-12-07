@@ -13,7 +13,8 @@ use rusqlite::OptionalExtension;
 use tokio::sync::{oneshot, watch};
 use wartui_bridge::LinkEvent;
 use wartui_bridge::sim::{SimConfig, SimTransport};
-use wartui_core::engine::{Command, EngineConfig, FleetEngine, StoreStats};
+use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
+use wartui_core::engine::{Command, EngineConfig, FleetEngine, POSITION_ACC_M, StoreStats};
 use wartui_core::export::{ExportFilter, wigle_csv};
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::gps::Gps;
@@ -21,6 +22,7 @@ use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
 use wartui_core::runtime::{drive, now};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
+use wartui_core::ubx::{Packet, mga_ini_pos_llh};
 use wartui_proto::link::{BridgeToHost, HostToBridge};
 use wartui_proto::plan::{PlanSettings, Planner};
 
@@ -683,4 +685,66 @@ async fn drive_connects_engine_when_bridge_was_announced_already() {
     assert_eq!(up.bridge.as_ref().map(|bridge| bridge.mac), Some(mac));
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_loads_bridge_file_and_saves_fresh_position_when_stopped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("aid.db");
+    let mut link = SimTransport::new(SimConfig { node_count: 1, ..Default::default() })
+        .start()
+        .expect("starting the simulator");
+    let announced = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(LinkEvent::Connected(info)) = link.recv().await {
+                return info;
+            }
+        }
+    })
+    .await
+    .expect("the simulator announces itself");
+    let mac = announced.mac;
+    // What an earlier run saved for this bridge, an hour old and with no position.
+    let files = AidFiles::new(dir.path().join("gps-aid"));
+    let database = Packet { class: 0x13, id: 0x80, payload: &[1, 2, 3] }.frame();
+    let earlier =
+        SavedAid { dumped_ms: now().unix_ms - 3_600_000, position: None, database: vec![database] };
+    files.save(&mac, &earlier).expect("saved");
+
+    let started = now();
+    let store = Store::create(&StoreConfig::new(&path), &CaptureInfo::default(), started.unix_ms)
+        .expect("creating the store");
+    let gps = Gps::bridged(Duration::from_secs(5));
+    let config = EngineConfig {
+        auto_start: true,
+        position: PositionChain::new(vec![Tier::receiver(gps.clone())], DEFAULT_MAX_AGE),
+        gps_aid: Some(files.clone()),
+        ..Default::default()
+    };
+    let engine = FleetEngine::new(config, started);
+    let (snapshot_tx, _snapshot_rx) =
+        watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
+    let capture = tokio::spawn(async move {
+        let mut link = link;
+        drive(&mut link, Some(announced), store, engine, snapshot_tx, command_rx, stop_rx, None)
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gps.feed(FIRST, now().unix_ms);
+    stop_tx.send(()).expect("the capture is still running");
+    capture.await.expect("the capture task should not panic");
+
+    // The quit waits for the save, so the file holds it once the capture has ended.
+    let (fix, fix_ms) = gps.latest().expect("a fix");
+    let frame = mga_ini_pos_llh(
+        fix.lat.expect("a latitude"),
+        fix.lon.expect("a longitude"),
+        fix.alt.expect("an altitude"),
+        POSITION_ACC_M,
+    );
+    let refreshed = SavedAid { position: Some(SavedPosition { frame, fix_ms }), ..earlier };
+    assert_eq!(files.load(&mac), Some(refreshed));
 }

@@ -651,7 +651,7 @@ mod tests {
         let (gps, feed) = (Gps::bridged(DEFAULT_MAX_AGE), FixFeed::new(DEFAULT_MAX_AGE));
         let lower = Tier::fixes(feed.clone()).standing_down(StandDown::WhileAboveFixed);
         let chain = chain(vec![Tier::receiver(gps.clone()), lower]);
-        gps.feed_bytes(GGA_NO_FIX, 1_000);
+        let _ = gps.feed_bytes(GGA_NO_FIX, 1_000);
         assert!(gps.is_talking(1_000));
         chain.stand_down(1_000, true);
         assert!(*feed.wanted().borrow());
@@ -702,7 +702,7 @@ mod tests {
             Tier::fixes(feed.clone()),
         ];
         let chain = chain(tiers);
-        bridge.feed_bytes(GSV, 1_000);
+        let _ = bridge.feed_bytes(GSV, 1_000);
         bridge.feed(GGA, 1_000);
         chain.stand_down(1_000, true);
         assert!(!host.is_suspended());
@@ -726,8 +726,8 @@ mod tests {
         let (host, bridge, chain) = searched_under_bridge();
         chain.stand_down(1_000, true);
         assert!(!host.is_suspended(), "a bridge whose receiver says nothing");
-        bridge.feed_bytes(GGA_NO_FIX, 1_000);
-        bridge.feed_bytes(GSV, 1_000);
+        let _ = bridge.feed_bytes(GGA_NO_FIX, 1_000);
+        let _ = bridge.feed_bytes(GSV, 1_000);
         chain.stand_down(1_000, false);
         assert!(!host.is_suspended(), "sentences with no bridge connected");
         chain.stand_down(1_000, true);
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn position_chain_resumes_host_gps_when_bridge_sentences_go_stale() {
         let (host, bridge, chain) = searched_under_bridge();
-        bridge.feed_bytes(GSV, 1_000);
+        let _ = bridge.feed_bytes(GSV, 1_000);
         chain.stand_down(6_000, true);
         assert!(host.is_suspended());
         chain.stand_down(6_001, true);
@@ -747,13 +747,13 @@ mod tests {
     #[test]
     fn position_chain_keeps_host_gps_searching_when_bridge_reconnects_until_a_new_sentence() {
         let (host, bridge, chain) = searched_under_bridge();
-        bridge.feed_bytes(GSV, 1_000);
+        let _ = bridge.feed_bytes(GSV, 1_000);
         // What `runtime::drive` does on `Connected`: the old sentence is within the age limit, but
         // from before.
         bridge.reset_stream();
         chain.stand_down(2_000, true);
         assert!(!host.is_suspended());
-        bridge.feed_bytes(GSV, 3_000);
+        let _ = bridge.feed_bytes(GSV, 3_000);
         chain.stand_down(3_000, true);
         assert!(host.is_suspended());
     }

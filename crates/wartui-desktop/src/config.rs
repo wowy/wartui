@@ -1,5 +1,6 @@
 //! `wartui.toml`, the desktop's [`SettingsStore`]: where the file lives, and how a save replaces
-//! it.
+//! it. Beside it, the host's state directory ([`state_dir`]), for what a program rebuilds when it
+//! has to: fetched images and the GPS receiver's saved databases.
 //!
 //! An operator who names a file with `--config` gets an error when it is not there, not a silent
 //! default. Without one, a missing default file is nothing stored yet, since most operators have
@@ -41,6 +42,43 @@ fn default_path_in(macos: bool, home: Option<&OsStr>, xdg: Option<&OsStr>) -> Op
     }
     let home = home?;
     Some(Path::new(home).join(".config/wartui/wartui.toml"))
+}
+
+/// This host's directory for state a program rebuilds when it has to: `XDG_STATE_HOME` when it is
+/// absolute, else `~/.local/state`, and `~/Library/Application Support` on macOS, each with
+/// `wartui` under it.
+#[must_use]
+pub fn state_dir() -> Option<PathBuf> {
+    state_dir_in(
+        cfg!(target_os = "macos"),
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("XDG_STATE_HOME").as_deref(),
+    )
+}
+
+/// Where the bridge GPS receiver's saved databases are kept, one file per bridge: `gps-aid` in
+/// [`state_dir`].
+#[must_use]
+pub fn gps_aid_dir() -> Option<PathBuf> {
+    state_dir().map(|dir| dir.join("gps-aid"))
+}
+
+/// [`state_dir`] as a pure function, as [`default_path_in`] is.
+///
+/// `XDG_STATE_HOME` is honored only when it is absolute: the specification says a relative value
+/// is invalid, and taking one literally would scatter a `wartui` directory through whichever
+/// directory a command was started from.
+fn state_dir_in(macos: bool, home: Option<&OsStr>, xdg: Option<&OsStr>) -> Option<PathBuf> {
+    if macos {
+        return Some(Path::new(home?).join("Library/Application Support/wartui"));
+    }
+    if let Some(xdg) = xdg {
+        let xdg = PathBuf::from(xdg);
+        if xdg.is_absolute() {
+            return Some(xdg.join("wartui"));
+        }
+    }
+    Some(Path::new(home?).join(".local/state/wartui"))
 }
 
 /// The `wartui.toml` a command reads and writes.
@@ -237,7 +275,7 @@ mod tests {
         ApiKeys, Bridge, Config, Gps, Link, SettingsError, SettingsStore, load, serialize,
     };
 
-    use super::{ConfigFile, default_path_in};
+    use super::{ConfigFile, default_path_in, state_dir_in};
 
     /// The file at `path`, named as `--config` names one.
     fn named(path: &Path) -> ConfigFile {
@@ -284,6 +322,38 @@ mod tests {
     fn config_file_path_returns_none_when_home_unset() {
         assert_eq!(default_path_in(false, None, None), None);
         assert_eq!(default_path_in(true, None, None), None);
+    }
+
+    #[test]
+    fn state_dir_uses_absolute_xdg_state_home_when_set() {
+        let dir = state_dir_in(false, Some(OsStr::new("/home/op")), Some(OsStr::new("/x")));
+        assert_eq!(dir, Some("/x/wartui".into()));
+    }
+
+    #[test]
+    fn state_dir_ignores_relative_xdg_state_home_when_set() {
+        let dir = state_dir_in(false, Some(OsStr::new("/home/op")), Some(OsStr::new("relative")));
+        assert_eq!(dir, Some("/home/op/.local/state/wartui".into()));
+    }
+
+    #[test]
+    fn state_dir_falls_back_to_dot_local_state_when_xdg_unset() {
+        let dir = state_dir_in(false, Some(OsStr::new("/root")), None);
+        assert_eq!(dir, Some("/root/.local/state/wartui".into()));
+    }
+
+    #[test]
+    fn state_dir_uses_application_support_when_macos() {
+        let dir = state_dir_in(true, Some(OsStr::new("/Users/op")), Some(OsStr::new("/x")));
+        assert_eq!(dir, Some("/Users/op/Library/Application Support/wartui".into()));
+    }
+
+    #[test]
+    fn state_dir_returns_none_when_home_unset() {
+        assert_eq!(state_dir_in(false, None, None), None);
+        assert_eq!(state_dir_in(true, None, None), None);
+        // An absolute XDG_STATE_HOME needs no home.
+        assert_eq!(state_dir_in(false, None, Some(OsStr::new("/x"))), Some("/x/wartui".into()));
     }
 
     #[test]

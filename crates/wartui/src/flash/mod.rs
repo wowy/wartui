@@ -375,32 +375,13 @@ fn fetch(firmware: &Firmware, source: &Source) -> Result<PathBuf> {
         Source::File(path) => Ok(path.clone()),
         Source::Build(dir) => build_image(firmware, dir),
         Source::Release { tag, asset } => {
-            let cache =
-                state_dir().unwrap_or_else(|| std::env::temp_dir().join("wartui")).join("images");
+            let cache = wartui_desktop::config::state_dir()
+                .unwrap_or_else(|| std::env::temp_dir().join("wartui"))
+                .join("images");
             let cached = release::fetch(&Releases::live(), tag, asset, &cache);
             Ok(cached.map_err(release_error)?.path().to_owned())
         }
     }
-}
-
-/// This host's directory for state a program rebuilds when it has to.
-///
-/// `XDG_STATE_HOME` is honored only when it is absolute: the specification says a
-/// relative value is invalid, and taking one literally would scatter a `wartui`
-/// directory through whichever directory a flash was started from.
-fn state_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let home = std::env::var_os("HOME")?;
-        return Some(Path::new(&home).join("Library/Application Support/wartui"));
-    }
-    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
-        let state = PathBuf::from(state);
-        if state.is_absolute() {
-            return Some(state.join("wartui"));
-        }
-    }
-    let home = std::env::var_os("HOME")?;
-    Some(Path::new(&home).join(".local/state/wartui"))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {

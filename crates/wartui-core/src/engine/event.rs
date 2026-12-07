@@ -7,6 +7,7 @@ use wartui_proto::fan::FanDuty;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
+use super::{AidAction, AidEvent};
 #[cfg(doc)]
 use super::{EngineConfig, FleetEngine};
 use crate::health::Health;
@@ -40,6 +41,8 @@ pub enum Event {
     /// The runtime's periodic reading of the store and host health. The engine adds its counters
     /// and lag peak and records a [`Record::HostStatus`].
     HostSample(HostSample),
+    /// The bridge receiver's saved database, or its aiding replies ([`EngineConfig::gps_aid`]).
+    GpsAid(AidEvent),
 }
 
 /// An operator's instruction. An event rather than a method, so [`FleetEngine::handle`] orders
@@ -168,13 +171,18 @@ pub struct ActionBatch {
     pub bulk: Vec<wartui_proto::link::HostToBridge>,
     /// Commands sent ahead of `bulk`: the scan's start and stop.
     pub urgent: Vec<wartui_proto::link::HostToBridge>,
+    /// The bridge receiver's database to save ([`EngineConfig::gps_aid`]).
+    pub gps_aid: Option<AidAction>,
 }
 
 impl ActionBatch {
     /// Whether there is anything to do.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.bulk.is_empty() && self.urgent.is_empty()
+        self.records.is_empty()
+            && self.bulk.is_empty()
+            && self.urgent.is_empty()
+            && self.gps_aid.is_none()
     }
 }
 

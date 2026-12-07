@@ -10,12 +10,12 @@
 //! **Every Bluetooth link is closed before the process exits.** `main` waits for each to
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
-//! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd` and `bluetooth` stop at one,
-//! `flash-bridge` once its link is open, and `sniff`, `ota` and `run`'s view watch for one
-//! themselves (`wartui_desktop::Terminate`), the view also reading a typed one as a key. Watching
-//! installs tokio's handler for the rest of the process, and `flash-bridge`'s download or build
-//! blocks its task, so it watches only once the link is open; until then a ctrl-c ends the
-//! process at once.
+//! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`, `bluetooth` and
+//! `gps-cold-start` stop at one, `flash-bridge` once its link is open, and `sniff`, `ota` and
+//! `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view also reading a
+//! typed one as a key. Watching installs tokio's handler for the rest of the process, and
+//! `flash-bridge`'s download or build blocks its task, so it watches only once the link is open;
+//! until then a ctrl-c ends the process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
 //! A serial port thread the kernel holds in `write` or `close` never ends (`serial` § `connect`),
@@ -52,6 +52,7 @@ mod config;
 mod export;
 mod fan;
 mod flash;
+mod gps_bench;
 mod ota;
 mod pool;
 mod ports;
@@ -139,6 +140,9 @@ enum Command {
     /// cost the disk.
     #[command(hide = true)]
     Bench(bench::Args),
+    /// Cold-start the bridge's GPS receiver, or with `--dump` measure its navigation database.
+    #[command(hide = true)]
+    GpsColdStart(gps_bench::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -182,8 +186,8 @@ async fn command(cli: Cli) -> std::process::ExitCode {
     }
     let outcome = match cli.command {
         // Each command loads `wartui.toml` itself, if at all. `status`, `sniff`, `reset`,
-        // `power-cycle`, `fan`, `pool`, `scan`, `ota` and `bluetooth` read a broken one as no
-        // bridge remembered, and `ports` and `flash-fleet` never read it.
+        // `power-cycle`, `fan`, `pool`, `scan`, `ota`, `bluetooth` and `gps-cold-start` read a
+        // broken one as no bridge remembered, and `ports` and `flash-fleet` never read it.
         None => run::run(cli.run).await,
         Some(Command::Run(args)) => run::run(args).await,
         Some(Command::Export(args)) => export::run(args),
@@ -205,6 +209,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
         Some(Command::Ota(args)) => ota::run(args).await,
         Some(Command::Bluetooth(args)) => interruptible(bluetooth::run(args)).await,
         Some(Command::Bench(args)) => bench::run(args).await,
+        Some(Command::GpsColdStart(args)) => interruptible(gps_bench::run(args)).await,
     };
     // Printed now, in the form std prints for a `main` returning `anyhow::Result`: what follows
     // can wait on a port the kernel holds, and the reason must not wait with it.
@@ -495,7 +500,8 @@ fn open_remembered(
 }
 
 /// Open the one bridge `named` resolves to, with the remembered bridge read from `config`, and
-/// wait for its `Ready`. `fan`, `pool`, `scan`, `sd` and `power-cycle` connect through this.
+/// wait for its `Ready`. `fan`, `pool`, `scan`, `sd`, `power-cycle` and `gps-cold-start` connect
+/// through this.
 ///
 /// Over USB it resolves as `wartui reset` does ([`reset::board_to_reset`]). Over Bluetooth the
 /// transport refuses a `named` that several advertising bridges match, and the `Ready` names the
@@ -949,6 +955,16 @@ mod tests {
         assert!(matches!(parse(args).unwrap().command, Some(Command::PowerCycle(_))));
         // Which node is the whole question, so there is no default.
         assert!(parse(["wartui", "power-cycle"]).is_err());
+    }
+
+    #[test]
+    fn cli_parser_accepts_gps_cold_start_when_given_dump_bridge_and_config() {
+        let args = ["wartui", "gps-cold-start", "--dump", "--bridge", "44:C0", "--config", "w"];
+        assert!(matches!(parse(args).unwrap().command, Some(Command::GpsColdStart(_))));
+        assert!(matches!(
+            parse(["wartui", "gps-cold-start"]).unwrap().command,
+            Some(Command::GpsColdStart(_))
+        ));
     }
 
     #[test]

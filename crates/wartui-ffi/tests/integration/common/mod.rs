@@ -290,6 +290,7 @@ pub fn capture(db: &Path) -> CaptureConfig {
         notes: None,
         record_raw: false,
         build: None,
+        gps_aid_dir: None,
     }
 }
 

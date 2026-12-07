@@ -27,6 +27,7 @@
 //! of without `stop` is stopped the same way in the background. Its stop channel's sender
 //! dropped would end the capture as a stop does, but the link would go with it.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
@@ -83,6 +84,10 @@ pub struct CaptureConfig {
     pub record_raw: bool,
     /// The app's build, recorded as the capture's provenance.
     pub build: Option<HostBuild>,
+    /// A directory the app keeps for the bridge GPS receiver's navigation database between
+    /// captures, one file per bridge, so its first fix comes sooner. `None` keeps none.
+    #[uniffi(default)]
+    pub gps_aid_dir: Option<String>,
 }
 
 /// Where the rows' positions come from.
@@ -399,6 +404,10 @@ async fn start(
         record_raw: config.record_raw,
         excluded_ssids: saved.excluded_ssids,
         gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+        // The simulated bridge has no receiver to aid.
+        gps_aid_dir: config.gps_aid_dir.filter(|_| !simulated).map(PathBuf::from),
+        // A phone sets its clock from the network.
+        clock_trusted: true,
         build: config.build,
     };
     let settings = if simulated { settings.simulated() } else { settings.over(Over::Bluetooth) };
