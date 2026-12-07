@@ -4,9 +4,10 @@
 //! The sky is the receiver's current report and never the retained fix, so a lost lock shows as
 //! one while the position chain still uses the last fix.
 //!
-//! With a phone's location in the chain, the receiver is the bridge's only while it talks, and
-//! otherwise there is none. The phone places the rows and most bridges have no receiver, so a
-//! phone's view never reads "no receiver".
+//! With a phone's location in the chain, the receiver is the bridge's only while it talks or once
+//! it has rejected a line, and otherwise there is none. The phone places the rows and most
+//! bridges have no receiver, so a phone's view never reads "no receiver", while a receiver whose
+//! lines fail still raises its fault.
 
 use std::cmp::Reverse;
 

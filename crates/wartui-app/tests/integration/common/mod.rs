@@ -87,7 +87,13 @@ pub fn snapshot(bridge: Option<Mac>) -> Snapshot {
     let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
     let engine = FleetEngine::new(EngineConfig::default(), now);
     let mut snapshot = engine.snapshot(now, StoreStats::default());
-    snapshot.bridge = bridge.map(|mac| BridgeInfo {
+    snapshot.bridge = bridge.map(bridge_info);
+    snapshot
+}
+
+/// The announcement of a bridge at `mac` on a 14-node carrier.
+pub fn bridge_info(mac: Mac) -> BridgeInfo {
+    BridgeInfo {
         mac,
         fw_version: "0.1.0".to_owned(),
         reset_cause: ResetCause::PowerOn,
@@ -98,8 +104,7 @@ pub fn snapshot(bridge: Option<Mac>) -> Snapshot {
         image: None,
         version: wartui_proto::link::BRIDGE_VERSION,
         trial: wartui_proto::link::Trial::Settled,
-    });
-    snapshot
+    }
 }
 
 /// A snapshot of a running capture: the bridge announced, the link up, and `nodes`.

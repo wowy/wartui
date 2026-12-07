@@ -2705,6 +2705,20 @@ fn engine_snapshot_drops_bridge_receiver_when_it_goes_quiet_and_a_feed_is_in_the
 }
 
 #[test]
+fn engine_snapshot_shows_bridge_receiver_when_it_rejects_lines_and_a_feed_is_in_the_chain() {
+    // Lines that all fail their checksum never make the receiver talk, yet name a fault.
+    let clock = Clock::new();
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let engine = phone_engine(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
+    bridge.feed(GGA_BAD_CHECKSUM, clock.at(1).unix_ms);
+    assert!(!bridge.is_talking(clock.at(2).unix_ms));
+    let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
+    let gps = snapshot.gps.expect("the bridge's receiver");
+    assert!(gps.via_bridge);
+    assert_eq!(gps.counters.rejected, 1);
+}
+
+#[test]
 fn engine_snapshot_carries_feed_loss_when_location_is_denied() {
     let clock = Clock::new();
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
@@ -2856,6 +2870,10 @@ fn engine_attaches_position_when_sighting_arrives() {
 /// A GGA fix at 48.1173N, 11.5167E — somewhere very much not San Francisco,
 /// so which tier answered is visible in the coordinates alone.
 const GGA: &[u8] = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*69";
+
+/// [`GGA`] with its checksum wrong, as a receiver at the wrong rate or on a bad cable sends.
+const GGA_BAD_CHECKSUM: &[u8] =
+    b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00";
 
 /// The observation in a batch, wherever the node-seen row landed relative to it.
 fn observed(batch: &wartui_core::ActionBatch) -> &wartui_core::record::Observation {
@@ -5827,7 +5845,10 @@ fn engine_logs_location_awaited_when_waiting_with_a_feed_and_no_talking_receiver
 
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].starts_with("message=awaiting the platform's location"), "{lines:?}");
-    assert!(lines[0].contains("waited_s=30 loss=Some(Disabled) taken=0"), "{lines:?}");
+    assert!(
+        lines[0].contains("waited_s=30 bridge_up_s=90 loss=Some(Disabled) taken=0"),
+        "{lines:?}"
+    );
     assert!(lines[1].starts_with("message=awaiting the platform's location"), "{lines:?}");
     assert!(lines[1].contains("waited_s=60"), "{lines:?}");
 }

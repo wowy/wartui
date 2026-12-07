@@ -12,7 +12,7 @@ use wartui_proto::sd::SdSpeed;
 #[cfg(doc)]
 use super::rx::DUPLICATE_BATCH_WINDOW_US;
 use super::{FleetEngine, NodeState, Now, StoreStats};
-use crate::feed::{FeedLoss, FeedView, FixFeed};
+use crate::feed::{FeedAt, FeedLoss, FixFeed};
 use crate::gps::{Gps, GpsStatus, GpsView};
 use crate::health::Health;
 use crate::record::{Observation, ssid_text};
@@ -180,8 +180,8 @@ pub struct Snapshot {
     /// look identical in a row but are different problems.
     ///
     /// With a platform's location feed in the chain, the bridge's receiver while it is sending
-    /// sentences, and otherwise `None`: the platform places the rows, so the receiver is a bonus
-    /// and its absence is never a "no receiver".
+    /// sentences or has rejected a line, and otherwise `None`: the platform places the rows, so
+    /// the receiver is a bonus and its absence is never a "no receiver".
     pub gps: Option<GpsView>,
     /// The platform's location feed, when the chain has one.
     pub platform: Option<PlatformView>,
@@ -221,13 +221,8 @@ pub struct PlatformView {
 impl PlatformView {
     /// What `feed` holds as of `now_ms`.
     fn of(feed: &FixFeed, now_ms: i64) -> Self {
-        let FeedView { last_fix_ms, loss, .. } = feed.view();
-        Self {
-            fresh: feed.fix_run(now_ms).is_some(),
-            last_fix_ms,
-            accuracy_m: feed.latest().and_then(|fix| fix.accuracy),
-            loss,
-        }
+        let FeedAt { fix_run, last_fix_ms, accuracy_m, loss } = feed.at(now_ms);
+        Self { fresh: fix_run.is_some(), last_fix_ms, accuracy_m, loss }
     }
 }
 
@@ -330,9 +325,11 @@ impl FleetEngine {
     /// answers its port, so the operator learns that neither end has one.
     ///
     /// With a platform's location feed in the chain, the bridge's receiver is shown only while a
-    /// bridge is connected and the receiver talks, and otherwise none is. The platform places the
-    /// rows and most bridges have no receiver, so there the receiver is a bonus: its absence is
-    /// never a "no receiver", and its silence never a "connecting".
+    /// bridge is connected and the receiver talks or has rejected a line, and otherwise none is.
+    /// The platform places the rows and most bridges have no receiver, so there the receiver is a
+    /// bonus: its absence is never a "no receiver", and its silence never a "connecting". A
+    /// receiver whose lines all fail is no absence: it is shown, so its rejects reach the view as
+    /// they do on a desktop.
     fn shown_gps(&self, now_ms: i64) -> Option<GpsView> {
         let position = &self.config.position;
         let host = position.host_receiver();
@@ -340,10 +337,10 @@ impl FleetEngine {
             return Some(pinned.view());
         }
         if position.feed().is_some() {
-            return position
-                .bridge_receiver()
-                .filter(|bridge| self.bridge_connected() && bridge.is_talking(now_ms))
-                .map(Gps::view);
+            let bridge = position.bridge_receiver().filter(|_| self.bridge_connected())?;
+            let talking = bridge.is_talking(now_ms);
+            let view = bridge.view();
+            return (talking || view.counters.rejected > 0).then_some(view);
         }
         let Some(bridge) = position.bridge_receiver().filter(|_| self.bridge_connected()) else {
             return host.map(Gps::view);

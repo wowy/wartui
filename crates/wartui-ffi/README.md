@@ -148,7 +148,8 @@ the app is built against.
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
 - **With the phone's location in the chain, the bridge's receiver is a bonus.** `View.receiver`
-  carries it only while it talks, so a bridge without one is never a "no receiver".
+  carries it only while it talks or once it has rejected a line, so a bridge without one is never
+  a "no receiver", and a receiver whose lines fail still raises `Fault.GpsRejects`.
   `View.platform` carries the phone's location state; its `loss` (off, denied, unavailable) is the
   one line worth wording. `View.position` carries the coordinates for a "you are here".
 - **Errors are typed.** Every error and state is an enum for the app to word; a `detail` string

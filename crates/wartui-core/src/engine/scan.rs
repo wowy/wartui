@@ -254,7 +254,13 @@ impl FleetEngine {
             );
         } else if let Some(feed) = feed {
             let FeedView { loss, taken, .. } = feed.view();
-            tracing::info!(waited_s, loss = ?loss, taken, "awaiting the platform's location");
+            tracing::info!(
+                waited_s,
+                bridge_up_s,
+                loss = ?loss,
+                taken,
+                "awaiting the platform's location"
+            );
         }
     }
 
