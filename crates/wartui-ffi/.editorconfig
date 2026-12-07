@@ -1,0 +1,4 @@
+# ktlint reads every `.editorconfig` from a Kotlin file up to the first that says `root`, so one
+# above this checkout would change its rules. This one stops the search and sets nothing: the
+# Kotlin is formatted on ktlint's defaults.
+root = true
