@@ -19,7 +19,7 @@
 //! go in a directory of their own there, named for the capture, and are deleted with it once sent
 //! or when the upload is dropped. Exit during a prepare cancels it and waits up to
 //! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. A stop signal,
-//! a kill, or an exit mid-send leaves that directory in the loot for the operator to remove.
+//! a kill, or an exit mid-send leaves that directory in the loot, and the next launch removes it.
 //!
 //! **A split upload's page gives a line per part attempted**, each naming its job or transaction,
 //! then how many parts went, so the operator can look up every one.
