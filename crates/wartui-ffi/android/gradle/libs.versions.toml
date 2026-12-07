@@ -13,6 +13,8 @@ annotation = "1.11.0"
 jupiter = "5.14.4"
 android-junit = "2.0.2"
 androidx-test-runner = "1.7.0"
+# The formatter `ktlintCheck` and `ktlintFormat` run, on its own defaults.
+ktlint = "1.8.0"
 # Termux's terminal widget, a tag of `termux-app` that JitPack builds.
 termux = "v0.118.3"
 
@@ -23,6 +25,7 @@ annotation = { module = "androidx.annotation:annotation", version.ref = "annotat
 jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "jupiter" }
 jupiter-engine = { module = "org.junit.jupiter:junit-jupiter-engine", version.ref = "jupiter" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+ktlint-cli = { module = "com.pinterest.ktlint:ktlint-cli", version.ref = "ktlint" }
 
 [libraries.terminal-view]
 module = "com.github.termux.termux-app:terminal-view"

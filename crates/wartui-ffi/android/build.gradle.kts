@@ -19,3 +19,44 @@ plugins {
 tasks.register<Delete>("clean") {
     delete(layout.buildDirectory)
 }
+
+// ktlint formats the hand-written Kotlin, on its defaults: this project's, its build scripts,
+// and the binding's smoke test beside it. `generated/` is the packaging scripts' output.
+// No module applies a Kotlin plugin for a ktlint plugin to attach to, so these run its CLI.
+val ktlint = configurations.create("ktlint")
+
+dependencies {
+    ktlint(libs.ktlint.cli) {
+        attributes { attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL)) }
+    }
+}
+
+val kotlinSources =
+    listOf(
+        "android/**/src/**/*.kt",
+        "android/**/*.kts",
+        "smoke/kotlin/**/*.kt",
+        "!**/build/**",
+        "!**/generated/**",
+    )
+
+fun JavaExec.ktlint(vararg flags: String) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    classpath = ktlint
+    mainClass.set("com.pinterest.ktlint.Main")
+    // `crates/wartui-ffi`, so one set of globs reaches the project and the smoke test.
+    workingDir = rootDir.parentFile
+    args(flags.toList() + kotlinSources)
+}
+
+tasks.register<JavaExec>("ktlintCheck") {
+    description = "Check the Kotlin's format"
+    ktlint()
+}
+
+tasks.register<JavaExec>("ktlintFormat") {
+    description = "Format the Kotlin"
+    // ktlint's formatter reads fields through `sun.misc.Unsafe`, which Java 24 and later warn of.
+    if (JavaVersion.current() >= JavaVersion.VERSION_24) jvmArgs("--sun-misc-unsafe-memory-access=allow")
+    ktlint("-F")
+}
