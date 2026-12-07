@@ -7,12 +7,13 @@ use wartui_app::settings::Link;
 use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
     HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown,
-    Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary,
-    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed,
-    SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
+    Planning, PlatformView, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown,
+    SdSpeed, SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause};
 use wartui_core::engine::{NodeView, PowerAnswer, SdAnswer, Snapshot};
+use wartui_core::feed::FeedLoss;
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
@@ -511,6 +512,45 @@ fn view_reports_position_when_rows_have_one() {
     };
     let shown = usb(&snapshot).position;
     assert_eq!((shown.located, shown.source), (true, PositionSource::Static));
+}
+
+#[test]
+fn view_carries_feed_loss_when_location_is_denied() {
+    let mut snapshot = running(Vec::new());
+    assert_eq!(usb(&snapshot).platform, None, "a chain with no feed");
+    snapshot.platform = Some(wartui_core::engine::PlatformView {
+        fresh: false,
+        last_fix_ms: Some(1_777_642_470_000),
+        accuracy_m: Some(8.0),
+        loss: Some(FeedLoss::Denied),
+    });
+    let shown = PlatformView {
+        fresh: false,
+        last_fix_ms: Some(1_777_642_470_000),
+        accuracy_m: Some(8.0),
+        loss: Some(FeedLoss::Denied),
+    };
+    assert_eq!(usb(&snapshot).platform, Some(shown));
+}
+
+#[test]
+fn view_gives_position_when_feed_places_the_rows() {
+    let mut snapshot = running(Vec::new());
+    let shown = usb(&snapshot).position;
+    let coordinates = (shown.lat, shown.lon, shown.accuracy_m, shown.fix_at_ms);
+    assert_eq!(coordinates, (None, None, None, None), "unlocated");
+    snapshot.position = Fix {
+        lat: Some(37.7749),
+        lon: Some(-122.4194),
+        alt: None,
+        accuracy: Some(8.0),
+        source: PositionSource::Platform,
+        at_ms: Some(1_777_642_476_000),
+    };
+    let shown = usb(&snapshot).position;
+    assert_eq!((shown.located, shown.source), (true, PositionSource::Platform));
+    let coordinates = (shown.lat, shown.lon, shown.accuracy_m, shown.fix_at_ms);
+    assert_eq!(coordinates, (Some(37.7749), Some(-122.4194), Some(8.0), Some(1_777_642_476_000)));
 }
 
 #[test]

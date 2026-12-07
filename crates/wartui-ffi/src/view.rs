@@ -2,8 +2,9 @@
 //!
 //! Each type here is a remote declaration of the app's own, field for field and variant for
 //! variant, so the phone sees the app's shape: nothing renamed, reordered or flattened. A field or
-//! variant added on one side only fails to compile. The thirteen plain enums and the firmware
-//! [`Version`] the view uses from the crates below are declared here too.
+//! variant added on one side only fails to compile. Thirteen of the fourteen plain enums and the
+//! firmware [`Version`] the view uses from the crates below are declared here too; `FeedLoss` is
+//! declared with the location feed (`feeds.rs`).
 //!
 //! The view words nothing: a `String` is a datum (an address, a label, a port) or the transport's
 //! own account of a failure. The phone words the rest.
@@ -11,10 +12,12 @@
 use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
     FleetView, HostShown, HostView, LinkFault, LinkFaultKind, LinkView, NodeRow, NodeStatus, Note,
-    PlannerShown, Planning, PositionView, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
-    ReceiverSummary, ReceiverView, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown,
-    SdShown, SettingsShown, Severity, ShareShown, SkyDate, SkyView, SlotShown, Totals, View,
+    PlannerShown, Planning, PlatformView, PositionView, PowerAnswered, PowerCycle, ReceiverPort,
+    ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, SatelliteShown, ScanShown,
+    SdAnswered, SdLogShown, SdShown, SettingsShown, Severity, ShareShown, SkyDate, SkyView,
+    SlotShown, Totals, View,
 };
+use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
 use wartui_proto::bus::{Board, Version};
@@ -222,6 +225,8 @@ pub struct View {
     pub position: PositionView,
     /// The GPS receiver the view reports on, when one is read.
     pub receiver: Option<ReceiverView>,
+    /// The phone's location feed, when the capture's position chain has one.
+    pub platform: Option<PlatformView>,
     /// What the operator should know that is no fault, in the order to list them.
     pub notes: Vec<Note>,
     /// Every fault so far, most urgent first.
@@ -479,13 +484,34 @@ pub struct ChannelBar {
     pub starts_band: bool,
 }
 
-/// Whether the rows have a position.
+/// Whether the rows have a position, and where. The coordinates are `None` while they have none.
 #[uniffi::remote(Record)]
 pub struct PositionView {
     /// The rows carry a position.
     pub located: bool,
     /// Which kind of tier gave it.
     pub source: PositionSource,
+    /// Latitude, in degrees.
+    pub lat: Option<f64>,
+    /// Longitude, in degrees.
+    pub lon: Option<f64>,
+    /// The fix's reported horizontal accuracy, in meters, when its source gives one.
+    pub accuracy_m: Option<f64>,
+    /// When the fix was taken, in Unix milliseconds. `None` for a typed-in position.
+    pub fix_at_ms: Option<i64>,
+}
+
+/// The phone's location feed.
+#[uniffi::remote(Record)]
+pub struct PlatformView {
+    /// The feed holds a fix run: its fixes are arriving.
+    pub fresh: bool,
+    /// When the held fix was taken, in Unix milliseconds, if one is held.
+    pub last_fix_ms: Option<i64>,
+    /// The held fix's reported accuracy, in meters.
+    pub accuracy_m: Option<f64>,
+    /// Why fixes stopped, until the next one is taken.
+    pub loss: Option<FeedLoss>,
 }
 
 /// Something the operator should know that is no fault.

@@ -253,13 +253,14 @@ the bottom one and a crate of its own.
   between captures, read so nothing backs up; typed, handing each fault the bridge reports to the
   caller, and refusing an incompatible bridge alike) and `view` (what a fleet view shows of a
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
-  the notes, a bridge a minor apart among them, each node's state, the planner and the receiver, the
-  settings in force and the bridge's answers to a power-cycle and a format) and `export` (a capture
-  written as a WiGLE CSV, and what a report calls its nodes) and `upload` (a capture sent to WDGWars
-  and WiGLE: each site's body and cutoff, the operator's consent, the send and the job followed) and
-  `update` (the nodes and the bridge updated over the link: the app-only images and their checks, a
-  release's image fetched against its `SHA256SUMS`, the node plan and its fleets, and the bridge's
-  update, stopped with `Abort` while it sends and read from `Ready` across its reboot) and
+  the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
+  phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
+  format) and `export` (a capture written as a WiGLE CSV, and what a report calls its nodes) and
+  `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
+  consent, the send and the job followed) and `update` (the nodes and the bridge updated over the
+  link: the app-only images and their checks, a release's image fetched against its `SHA256SUMS`,
+  the node plan and its fleets, and the bridge's update, stopped with `Abort` while it sends and
+  read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, and their exports). It words nothing for the operator, and names no

@@ -260,6 +260,46 @@ async fn session_shows_no_bridge_receiver_when_wire_sim_bridge_has_none() {
     link.close().await.expect("closed");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_shows_no_receiver_when_bridge_has_none_and_phone_places_rows() {
+    // The wire sim's bridge has no receiver; the phone's fixes place the rows.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let settings = Settings::unsaved();
+    let link = Link::bluetooth(Loopback::radio(), Arc::clone(&settings), None).expect("opened");
+    let feed = LocationFeed::new();
+    let position =
+        PositionSources { bridge_receiver: true, location: Some(Arc::clone(&feed)), fixed: None };
+    let session = Session::start(
+        capture(&dir.path().join("capture.db")),
+        Arc::clone(&link),
+        settings,
+        position,
+        None,
+    )
+    .await
+    .expect("the capture starts");
+    until(&session, |view| view.bridge.is_some()).await;
+    // Synthetic, mid-ocean, taken now.
+    let fix = LocationFix {
+        lat: 10.0,
+        lon: -40.0,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms: chrono_now_ms(),
+        mock: false,
+    };
+    assert_eq!(feed.push(fix), Pushed::Taken);
+    let viewed = until(&session, |view| {
+        view.position.located && view.position.source == PositionSource::Platform
+    })
+    .await;
+    assert_eq!(viewed.view.receiver, None, "the bridge's missing receiver goes unsaid");
+    let platform = viewed.view.platform.expect("the phone's feed");
+    assert_eq!((platform.accuracy_m, platform.loss), (Some(5.0), None));
+    session.stop().await.expect("stopped");
+    link.close().await.expect("closed");
+}
+
 /// A pool other than `pool`.
 fn another(pool: ChannelPool) -> ChannelPool {
     if pool == ChannelPool::Eu { ChannelPool::Us } else { ChannelPool::Eu }

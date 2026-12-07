@@ -5,10 +5,10 @@
 //!
 //! **Plain data.** A `Snapshot` cannot cross a phone binding: it carries instants, byte arrays,
 //! bit sets and protocol newtypes. Every field here is a `bool`, an integer, an `f64`, a `String`,
-//! an `Option` or `Vec` of these, a type of this module, one of thirteen plain enums:
+//! an `Option` or `Vec` of these, a type of this module, one of fourteen plain enums:
 //! [`ChannelPool`], [`ResetCause`], [`Board`], [`PositionSource`], [`Constellation`], [`Planner`],
-//! [`SdState`], [`SdLogState`], [`SdSpeed`], [`PowerOutcome`], [`SdFormatOutcome`], [`Standing`]
-//! and [`End`], or a firmware [`Version`], three `u8`s.
+//! [`SdState`], [`SdLogState`], [`SdSpeed`], [`PowerOutcome`], [`SdFormatOutcome`], [`Standing`],
+//! [`End`] and [`FeedLoss`], or a firmware [`Version`], three `u8`s.
 //! Milliseconds are `i64`, the engine's `u64` totals stay `u64`, and counts of nodes are `u32`.
 //!
 //! **Data, never sentences.** A `String` here holds a datum: an address, a slot's label, a port, a
@@ -25,6 +25,7 @@ mod settings;
 
 use wartui_bridge::BridgeInfo;
 use wartui_core::engine::Snapshot;
+use wartui_core::feed::FeedLoss;
 #[cfg(doc)]
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -80,6 +81,8 @@ pub struct View {
     pub position: PositionView,
     /// The GPS receiver the view reports on, when one is read.
     pub receiver: Option<ReceiverView>,
+    /// The platform's location feed, when the position chain has one.
+    pub platform: Option<PlatformView>,
     /// What the operator should know that is no fault, in the order a front end lists them.
     pub notes: Vec<Note>,
     /// Every fault so far, most urgent first.
@@ -115,11 +118,14 @@ impl View {
             nodes,
             totals: totals(snapshot),
             chart: chart(snapshot),
-            position: PositionView {
-                located: snapshot.position.is_located(),
-                source: snapshot.position.source,
-            },
+            position: PositionView::of(snapshot),
             receiver: snapshot.gps.as_ref().map(|gps| receiver::of(snapshot, gps)),
+            platform: snapshot.platform.map(|platform| PlatformView {
+                fresh: platform.fresh,
+                last_fix_ms: platform.last_fix_ms,
+                accuracy_m: platform.accuracy_m,
+                loss: platform.loss,
+            }),
             notes,
             faults,
             awaiting_fix: snapshot.awaiting_fix,
@@ -301,13 +307,49 @@ pub struct ChannelBar {
     pub starts_band: bool,
 }
 
-/// Whether the rows have a position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether the rows have a position, and where. The coordinates are `None` while they have none.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionView {
     /// The rows carry a position.
     pub located: bool,
     /// Which kind of tier gave it.
     pub source: PositionSource,
+    /// Latitude, in degrees.
+    pub lat: Option<f64>,
+    /// Longitude, in degrees.
+    pub lon: Option<f64>,
+    /// The fix's reported horizontal accuracy, in meters, when its source gives one.
+    pub accuracy_m: Option<f64>,
+    /// When the fix was taken, in Unix milliseconds. `None` for a typed-in position.
+    pub fix_at_ms: Option<i64>,
+}
+
+impl PositionView {
+    fn of(snapshot: &Snapshot) -> Self {
+        let fix = snapshot.position;
+        let located = fix.is_located();
+        Self {
+            located,
+            source: fix.source,
+            lat: fix.lat.filter(|_| located),
+            lon: fix.lon.filter(|_| located),
+            accuracy_m: fix.accuracy.filter(|_| located),
+            fix_at_ms: fix.at_ms.filter(|_| located),
+        }
+    }
+}
+
+/// The platform's location feed, for a phone to report on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatformView {
+    /// The feed holds a fix run: its fixes are arriving.
+    pub fresh: bool,
+    /// When the held fix was taken, in Unix milliseconds, if one is held.
+    pub last_fix_ms: Option<i64>,
+    /// The held fix's reported accuracy, in meters.
+    pub accuracy_m: Option<f64>,
+    /// Why fixes stopped, until the next one is taken.
+    pub loss: Option<FeedLoss>,
 }
 
 /// The host link, reading the bridge's connected central only while the link is up.
