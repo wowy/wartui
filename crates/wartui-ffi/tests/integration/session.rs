@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::settings::SsidRefusal;
-use wartui_app::view::ReceiverSummary;
+use wartui_app::view::{ReceiverSummary, ScanShown};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::position::PositionSource;
 use wartui_core::store::{is_simulated, open_readonly};
 use wartui_ffi::{
-    Link, LocationFeed, PositionSources, Saved, Session, Settings, StartError, SteerError,
-    StopError,
+    CaptureConfig, Link, LocationFeed, PositionSources, Saved, Session, Settings, StartError,
+    SteerError, StopError,
 };
 use wartui_proto::link::PowerOutcome;
 use wartui_proto::plan::ChannelPool;
@@ -96,6 +96,17 @@ async fn session_holds_test_data_when_link_is_simulated() {
     assert!(end.written > 0, "{end:?}");
     let conn = open_readonly(&db).expect("reopening the capture");
     assert!(is_simulated(&conn).expect("the capture row"));
+}
+
+#[tokio::test]
+async fn session_starts_bluetooth_scan_when_capture_config_asks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config = CaptureConfig { bluetooth: Some(true), ..capture(&dir.path().join("capture.db")) };
+    let session = Session::start(config, Link::simulated(3), Settings::unsaved(), nowhere(), None)
+        .await
+        .expect("the capture starts");
+    until(&session, |view| matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. })).await;
+    session.stop().await.expect("stopped");
 }
 
 #[tokio::test]

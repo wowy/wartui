@@ -23,9 +23,14 @@ pub struct EngineConfig {
     /// key or flag sets it. The P4's own ([`fleet::HEARTBEAT_TIMEOUT_MS`]), so the view drops a
     /// node when the P4's plan does. 20 s rides out three missed 5 s heartbeats in a row.
     pub topology_timeout: Duration,
-    /// Start the P4's scan on this run's first connection ([`Command::SetBluetooth`] has the
-    /// rule). Only a capture turns it on: a command that looks at the fleet leaves it as it is.
+    /// Start the P4's scan on this run's first connection, in [`Self::start_bluetooth`]'s mode
+    /// ([`Command::SetBluetooth`] has the rule). Only a capture turns it on: a command that looks
+    /// at the fleet leaves it as it is.
     pub auto_start: bool,
+    /// The scan mode the run's start uses: `Some(true)` scans Wi-Fi and Bluetooth, `Some(false)`
+    /// Wi-Fi only, even over a P4 left scanning Bluetooth, and `None` keeps the mode a P4 found
+    /// scanning held, or Wi-Fi from stopped. Read only with [`Self::auto_start`].
+    pub start_bluetooth: Option<bool>,
     /// Hold that start until a receiver in [`Self::position`] has held a fix for
     /// `engine::FIX_WAIT`, or until [`Command::StartWithoutFix`]. Read only with
     /// [`Self::auto_start`].
@@ -68,6 +73,7 @@ impl Default for EngineConfig {
         Self {
             topology_timeout: Duration::from_millis(fleet::HEARTBEAT_TIMEOUT_MS),
             auto_start: false,
+            start_bluetooth: None,
             wait_for_fix: false,
             status_interval: Duration::from_secs(5),
             tail_len: 200,

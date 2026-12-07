@@ -70,6 +70,9 @@ pub struct SessionConfig {
     pub link: Option<HostLink>,
     /// Where each record is, tier by tier, in the order the front end built them.
     pub position: PositionChain,
+    /// The scan mode the capture starts in: `Some(true)` scans Wi-Fi and Bluetooth, `Some(false)`
+    /// Wi-Fi only. `None` keeps what the bridge does, or Wi-Fi from stopped.
+    pub bluetooth: Option<bool>,
     /// Whether the scan waits for a GPS fix before it starts.
     pub wait_for_fix: bool,
     /// Whether each bridge frame is stored raw beside what it decoded to.
@@ -169,6 +172,7 @@ impl Session {
         let engine = FleetEngine::new(
             EngineConfig {
                 auto_start: true,
+                start_bluetooth: config.bluetooth,
                 wait_for_fix: config.wait_for_fix,
                 record_raw: config.record_raw,
                 position: config.position,

@@ -7,11 +7,11 @@
 //! database goes in the host's state directory instead, as `wartui run`'s does, out of the loot
 //! the operator empties.
 //!
-//! **The capture starts in the scan mode Home picked.** [`start`] sends it as `SetBluetooth`
-//! before the bridge's first `Status`, and the engine holds it until it starts the scan, through
-//! the wait for a fix too. It is sent for Wi-Fi only as well, so a P4 an earlier run left scanning
-//! Bluetooth restarts as picked. The pick is not kept: the bridge keeps no scan mode, and
-//! `wartui.toml` has no key for one.
+//! **The capture starts in the scan mode Home picked.** The mode reaches the engine through the
+//! session's config ([`session_config`]), which holds it until the scan starts, through the wait
+//! for a fix too. Wi-Fi only is passed as well, so a P4 an earlier run left scanning Bluetooth
+//! restarts as picked. The pick is not kept: the bridge keeps no scan mode, and `wartui.toml` has
+//! no key for one.
 //!
 //! **The bridge's receiver is the only position tier.** A host GPS search would probe the Pager's
 //! own serial ports, and there is no typed-in position on a device with no keyboard.
@@ -37,7 +37,6 @@ use wartui_app::position::Sources;
 use wartui_app::session::{HostBuild, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings};
 use wartui_bridge::{BridgeInfo, LinkHandle};
-use wartui_core::engine::Command;
 use wartui_core::gps::Gps;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
@@ -89,8 +88,9 @@ pub struct Summary {
     pub failed: bool,
 }
 
-/// A capture named for `now` in `dir`, created first, from the saved settings `saved`. `sim` is the
-/// simulator's capture: test data, over no link, whose bridge has no receiver to wait for.
+/// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
+/// Bluetooth beside Wi-Fi when `bluetooth`. `sim` is the simulator's capture: test data, over no
+/// link, whose bridge has no receiver to wait for.
 ///
 /// # Errors
 /// When `dir` cannot be created, naming it.
@@ -99,6 +99,7 @@ pub fn session_config(
     now: NaiveDateTime,
     saved: &Config,
     sim: bool,
+    bluetooth: bool,
 ) -> Result<Planned, String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
     let path = dir.join(wartui_app::capture::dated_path(now));
@@ -109,6 +110,7 @@ pub fn session_config(
         test_data: sim,
         link: (!sim).then(|| Link::Usb.into()),
         position: sources.chain(GPS_MAX_AGE),
+        bluetooth: Some(bluetooth),
         wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), sim),
         record_raw: false,
         excluded_ssids: saved.excluded_ssids.clone(),
@@ -125,8 +127,8 @@ pub fn session_config(
     Ok(Planned { config, path })
 }
 
-/// Start `planned` over `link`, which announced `announced`, saving through `settings`, scanning
-/// Bluetooth beside Wi-Fi when `bluetooth`. Call it inside a tokio runtime.
+/// Start `planned` over `link`, which announced `announced`, saving through `settings`. Call it
+/// inside a tokio runtime.
 ///
 /// # Errors
 /// [`NotStarted`], with the link, when the store cannot be created or the bridge is incompatible.
@@ -135,20 +137,12 @@ pub fn start(
     announced: Option<BridgeInfo>,
     planned: Planned,
     settings: Settings,
-    bluetooth: bool,
 ) -> Result<Session, NotStarted> {
     let health = Box::new(wartui_desktop::health::read);
+    let bluetooth = planned.config.bluetooth;
     match Session::start(planned.config, link, announced, Some(health), settings) {
         Ok(session) => {
-            tracing::info!(db = %planned.path.display(), bluetooth, "capture started");
-            // A fresh session's queue is empty, so this fails only if the engine has already
-            // stopped, which ends the capture anyway.
-            if session.controls().command(Command::SetBluetooth(bluetooth)).is_err() {
-                tracing::warn!(
-                    bluetooth,
-                    "the engine is busy or has stopped; the picked scan mode was not sent"
-                );
-            }
+            tracing::info!(db = %planned.path.display(), ?bluetooth, "capture started");
             Ok(session)
         }
         Err(Refused { reason, link }) => {

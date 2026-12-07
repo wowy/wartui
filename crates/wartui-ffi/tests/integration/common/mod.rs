@@ -291,6 +291,7 @@ pub fn capture(db: &Path) -> CaptureConfig {
         record_raw: false,
         build: None,
         gps_aid_dir: None,
+        bluetooth: None,
     }
 }
 

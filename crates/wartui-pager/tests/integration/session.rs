@@ -38,14 +38,15 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let loot = dir.path().join("loot");
     let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
-    let planned = capture::session_config(&loot, now.expect("a time"), &Config::default(), true)
-        .expect("the directory is created");
+    let planned =
+        capture::session_config(&loot, now.expect("a time"), &Config::default(), true, false)
+            .expect("the directory is created");
     let path = planned.path.clone();
     assert_eq!(path.parent(), Some(loot.as_path()));
     let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
         .start()
         .expect("starting the simulator");
-    let session = capture::start(link, None, planned, Settings::default().simulated(), false)
+    let session = capture::start(link, None, planned, Settings::default().simulated())
         .map_err(|refused| refused.why)
         .expect("started");
 
@@ -80,13 +81,14 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
 /// for the bridge to report `mode`, then stop it.
 async fn starts_in(dir: &std::path::Path, bluetooth: bool, mode: ScanMode) {
     let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
-    let planned = capture::session_config(dir, now.expect("a time"), &Config::default(), true)
-        .expect("the directory is created");
+    let planned =
+        capture::session_config(dir, now.expect("a time"), &Config::default(), true, bluetooth)
+            .expect("the directory is created");
     let path = planned.path.clone();
     let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
         .start()
         .expect("starting the simulator");
-    let session = capture::start(link, None, planned, Settings::default().simulated(), bluetooth)
+    let session = capture::start(link, None, planned, Settings::default().simulated())
         .map_err(|refused| refused.why)
         .expect("started");
     seen(&session, |s| s.scan == Some(mode)).await;
@@ -119,6 +121,7 @@ fn session_config_names_directory_when_it_cannot_be_created() {
         now.expect("a time"),
         &Config::default(),
         true,
+        false,
     )
     .expect_err("refused");
     assert!(
@@ -131,14 +134,33 @@ fn session_config_names_directory_when_it_cannot_be_created() {
 fn session_config_records_link_and_waits_for_fix_when_over_usb() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
-    let usb = capture::session_config(dir.path(), now.expect("a time"), &Config::default(), false)
-        .expect("planned");
+    let usb =
+        capture::session_config(dir.path(), now.expect("a time"), &Config::default(), false, false)
+            .expect("planned");
     assert!(usb.config.link.is_some());
     assert!(!usb.config.test_data);
     assert!(usb.config.wait_for_fix, "the bridge's receiver can fix");
-    let sim = capture::session_config(dir.path(), now.expect("a time"), &Config::default(), true)
-        .expect("planned");
+    let sim =
+        capture::session_config(dir.path(), now.expect("a time"), &Config::default(), true, false)
+            .expect("planned");
     assert!(sim.config.link.is_none());
     assert!(sim.config.test_data);
     assert!(!sim.config.wait_for_fix, "the simulated bridge has no receiver");
+}
+
+#[test]
+fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+    for bluetooth in [true, false] {
+        let planned = capture::session_config(
+            dir.path(),
+            now.expect("a time"),
+            &Config::default(),
+            false,
+            bluetooth,
+        )
+        .expect("planned");
+        assert_eq!(planned.config.bluetooth, Some(bluetooth));
+    }
 }

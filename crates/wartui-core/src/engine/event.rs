@@ -60,10 +60,10 @@ pub enum Command {
     /// Sent at once, with a `GetStatus` behind it, while the run wants a scan, and it becomes the
     /// mode the run restarts a reset bridge in. While a run is still starting the scan, it sets
     /// the mode the start uses. A fleet the operator stopped ignores it.
-    /// [`EngineConfig::auto_start`] is how a run starts: a P4 found stopped starts on Wi-Fi, and
-    /// one found scanning is stopped and started again in the mode it held, so a capture starts
-    /// with every node's dedup ring empty. Later in the run, a P4 found scanning is left alone and
-    /// one found stopped is started again.
+    /// [`EngineConfig::auto_start`] is how a run starts: in [`EngineConfig::start_bluetooth`]'s
+    /// mode, which a `SetBluetooth` sent before the start replaces. A P4 found scanning is stopped
+    /// first, so a capture starts with every node's dedup ring empty. Later in the run, a P4 found
+    /// scanning is left alone and one found stopped is started again.
     SetBluetooth(bool),
 
     /// Ask the bridge to idle every node, as a clean quit and an update do. Sent at once, with a
