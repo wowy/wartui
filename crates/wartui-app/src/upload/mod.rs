@@ -21,8 +21,10 @@
 //! upload, refused if it exists, keeps another user from planting a link where a part is written,
 //! and the mode keeps them from reading the capture's rows. Two uploads of one capture at once
 //! build apart. The directory goes when its [`Prepared`] drops, after the files in it, or as
-//! [`prepare`] returns when the site has nothing to send. A killed upload leaves its directory in
-//! view for the operator to remove; no upload reads it.
+//! [`prepare`] returns when the site has nothing to send. A killed upload leaves its directory,
+//! which no upload reads. A front end whose parts directory no other program uses clears these
+//! at launch with [`remove_leftovers`], leaving one whose pid is a live process other than this
+//! one, since a second instance may be mid-upload; elsewhere they stay for the operator.
 //!
 //! **An upload past [`PART_CSV`] is split into parts at sighting ids**, each sent as its own file,
 //! `{stem}-{n}.csv.gz`, so the site's list tells them apart. Parts go in order, each only once the
@@ -252,6 +254,89 @@ impl Drop for PartsDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir(&self.0);
     }
+}
+
+/// What [`remove_leftovers`] did.
+#[derive(Debug, Default)]
+pub struct Leftovers {
+    /// The upload directories removed.
+    pub removed: usize,
+    /// The upload directories left because their pid is a live process other than this one.
+    pub skipped: usize,
+    /// Each path that could not be read or removed, and why.
+    pub failures: Vec<(PathBuf, std::io::Error)>,
+}
+
+/// Removes every upload directory a killed upload left in `parts_dir`: a real directory named as
+/// [`PartsDir::create`] names one. A symlink or a file with such a name is left alone, and so is a
+/// directory whose pid is a live process other than this one, such as a second instance's upload.
+///
+/// Only for a parts directory no other program uses, such as the Pager's loot, and only before
+/// any upload of this process starts: on a shared `/tmp` it would delete other programs' uploads.
+/// A missing `parts_dir` holds nothing to remove.
+pub fn remove_leftovers(parts_dir: &Path) -> Leftovers {
+    remove_leftovers_with(parts_dir, pid_alive)
+}
+
+/// [`remove_leftovers`], asking `alive` whether a directory's pid is a live process.
+fn remove_leftovers_with(parts_dir: &Path, alive: impl Fn(u32) -> bool) -> Leftovers {
+    let mut leftovers = Leftovers::default();
+    let entries = match std::fs::read_dir(parts_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return leftovers,
+        Err(error) => {
+            leftovers.failures.push((parts_dir.to_owned(), error));
+            return leftovers;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                leftovers.failures.push((parts_dir.to_owned(), error));
+                continue;
+            }
+        };
+        let Some(pid) = entry.file_name().to_str().and_then(upload_dir_pid) else {
+            continue;
+        };
+        let path = entry.path();
+        // Not followed: a link's target is not this upload's to delete.
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                if alive(pid) {
+                    leftovers.skipped += 1;
+                    continue;
+                }
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => leftovers.removed += 1,
+                    Err(error) => leftovers.failures.push((path, error)),
+                }
+            }
+            Ok(_) => {}
+            Err(error) => leftovers.failures.push((path, error)),
+        }
+    }
+    leftovers
+}
+
+/// Whether `pid` is a live process other than this one.
+///
+/// This process's own pid is not live: `exec` keeps the pid, and no upload of this process has
+/// started when [`remove_leftovers`] runs. Without `/proc`, as on macOS, no pid is live.
+fn pid_alive(pid: u32) -> bool {
+    pid != std::process::id() && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The pid in `name` if it is one [`PartsDir::create`] makes: `{stem}.{pid}-{n}.upload`.
+fn upload_dir_pid(name: &str) -> Option<u32> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let (stem, count) = name.strip_suffix(".upload")?.rsplit_once('.')?;
+    let (pid, n) = count.split_once('-')?;
+    if stem.is_empty() || !digits(pid) || !digits(n) {
+        return None;
+    }
+    pid.parse().ok()
 }
 
 impl Prepared {
@@ -880,9 +965,10 @@ mod tests {
         EPOCH_MS, capture, capture_simulated, part, prepared, serve_once, serve_sequence, sighting,
     };
     use super::{
-        Consent, Credentials, Endpoints, Job, Missing, Options, Outcome, PartOutcome, Prepare,
-        Prepared, Progress, Refusal, SendError, SiteError, SiteRefusal, canceled_when_set, finish,
-        interrupt_when_set, prepare, prepare_capped, prepare_site, sent_name, upload_on, wdgwars,
+        Consent, Credentials, Endpoints, Job, Missing, Options, Outcome, PartOutcome, PartsDir,
+        Prepare, Prepared, Progress, Refusal, SendError, SiteError, SiteRefusal, canceled_when_set,
+        finish, interrupt_when_set, pid_alive, prepare, prepare_capped, prepare_site,
+        remove_leftovers, remove_leftovers_with, sent_name, upload_dir_pid, upload_on, wdgwars,
         wigle,
     };
     use crate::export::parts::Counted;
@@ -1934,6 +2020,92 @@ mod tests {
         let last =
             PartOutcome::Wigle { queued: queued(), unrecorded: Some(StoreError::NotACapture) };
         assert!(!ended(last).failed());
+    }
+
+    #[test]
+    fn upload_remove_leftovers_removes_only_dead_upload_directories() {
+        const LIVE: u32 = 4_000_000;
+        let parts = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let stem = "wartui-2026-05-01-18-00-00";
+        let mut made = Vec::new();
+        for _ in 0..2 {
+            let dir = PartsDir::create(parts.path(), stem).unwrap();
+            std::fs::write(dir.path().join(format!("{stem}.wigle.csv.gz")), b"rows").unwrap();
+            made.push(dir.path().to_owned());
+            // Left behind, as a killed upload leaves it.
+            std::mem::forget(dir);
+        }
+        // Another instance's upload, under way.
+        std::fs::create_dir(parts.path().join(format!("{stem}.{LIVE}-0.upload"))).unwrap();
+        std::fs::write(parts.path().join(format!("{stem}.db")), b"capture").unwrap();
+        std::fs::write(parts.path().join(format!("{stem}.csv.gz")), b"export").unwrap();
+        std::fs::create_dir(parts.path().join("notes.upload")).unwrap();
+        std::fs::create_dir(parts.path().join("wartui.12-.upload")).unwrap();
+        std::fs::write(parts.path().join("wartui.1-0.upload"), b"file").unwrap();
+        std::fs::write(outside.path().join("kept"), b"kept").unwrap();
+        std::os::unix::fs::symlink(outside.path(), parts.path().join("wartui.2-0.upload")).unwrap();
+        let before = entries(parts.path());
+
+        let leftovers = remove_leftovers_with(parts.path(), |pid| pid == LIVE);
+
+        assert_eq!(leftovers.removed, 2);
+        assert_eq!(leftovers.skipped, 1);
+        assert!(leftovers.failures.is_empty(), "{:?}", leftovers.failures);
+        let names: Vec<_> =
+            made.iter().map(|path| path.file_name().unwrap().to_str().unwrap()).collect();
+        let kept: Vec<_> =
+            before.iter().filter(|name| !names.contains(&name.as_str())).cloned().collect();
+        assert_eq!(entries(parts.path()), kept);
+        assert_eq!(kept.len(), 7);
+        assert!(kept.contains(&format!("{stem}.{LIVE}-0.upload")));
+        // The link is not followed.
+        assert_eq!(entries(outside.path()), ["kept"]);
+    }
+
+    #[test]
+    fn upload_remove_leftovers_removes_own_pid_when_checking_live_processes() {
+        assert!(!pid_alive(std::process::id()));
+        let parts = tempfile::tempdir().unwrap();
+        let dir = PartsDir::create(parts.path(), "wartui-2026-05-01-18-00-00").unwrap();
+        std::mem::forget(dir);
+
+        let leftovers = remove_leftovers(parts.path());
+
+        assert_eq!((leftovers.removed, leftovers.skipped), (1, 0));
+        assert!(leftovers.failures.is_empty(), "{:?}", leftovers.failures);
+        assert!(entries(parts.path()).is_empty());
+    }
+
+    #[test]
+    fn upload_remove_leftovers_removes_nothing_when_dir_is_missing() {
+        let parts = tempfile::tempdir().unwrap();
+        let leftovers = remove_leftovers(&parts.path().join("missing"));
+        assert_eq!(leftovers.removed, 0);
+        assert!(leftovers.failures.is_empty(), "{:?}", leftovers.failures);
+    }
+
+    #[test]
+    fn upload_dir_pid_parses_when_named_as_parts_dir_names_it() {
+        for (name, pid) in [
+            ("wartui-2026-05-01-18-00-00.123-4.upload", Some(123)),
+            ("wartui.1-0.upload", Some(1)),
+            ("a.b.c.9-10.upload", Some(9)),
+            ("wartui.4294967295-0.upload", Some(u32::MAX)),
+            ("wartui.4294967296-0.upload", None),
+            ("wartui-2026-05-01-18-00-00.db", None),
+            ("wartui-2026-05-01-18-00-00.csv.gz", None),
+            ("notes.upload", None),
+            (".1-0.upload", None),
+            ("wartui.12-.upload", None),
+            ("wartui.-3.upload", None),
+            ("wartui.12.upload", None),
+            ("wartui.1-2-3.upload", None),
+            ("wartui.1a-0.upload", None),
+            ("wartui.1-0.upload.tmp", None),
+        ] {
+            assert_eq!(upload_dir_pid(name), pid, "{name}");
+        }
     }
 
     #[test]

@@ -46,6 +46,14 @@
 //! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
 //! an upload still preparing or asking, so a later one never shows its confirm.
 //!
+//! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
+//! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
+//! no upload of this process has started. A directory whose pid is a live process other than this
+//! one stays: a second instance, started over SSH, may be mid-upload. The cleanup is awaited, not spawned beside the loop, since a concurrent one
+//! could delete a directory an upload this process had just started created. It takes
+//! milliseconds, and a stop signal meanwhile is handled once the loop starts, because `Terminate`
+//! was built first. The log says what went; the screen says nothing.
+//!
 //! **A delete is refused while an upload is under way, or a canceled prepare's thread lives**,
 //! since both read captures and an upload's page can be closed. No capture runs while Captures is
 //! up, so a delete never meets one. The delete runs on a blocking thread, then the captures are
@@ -64,7 +72,7 @@ use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, Settings, SettingsStore};
-use wartui_app::upload::{CANCEL_WAIT, Endpoints};
+use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
@@ -287,6 +295,7 @@ async fn run(
         device.send(Request::Frame(screen::draw(ui, view, fonts)));
     };
     draw(&ui, None);
+    remove_leftover_uploads().await;
     loop {
         tokio::select! {
             button = buttons.recv(), if reading => {
@@ -482,6 +491,24 @@ async fn run(
         device.send(lights.finish());
     }
     clean
+}
+
+/// Remove the upload directories a killed upload left in [`LOOT_DIR`], and log what went.
+async fn remove_leftover_uploads() {
+    match tokio::task::spawn_blocking(|| remove_leftovers(Path::new(LOOT_DIR))).await {
+        Ok(leftovers) => {
+            if leftovers.removed > 0 {
+                tracing::info!(removed = leftovers.removed, "removed leftover uploads");
+            }
+            if leftovers.skipped > 0 {
+                tracing::info!(skipped = leftovers.skipped, "left uploads of a live process");
+            }
+            for (path, error) in leftovers.failures {
+                tracing::warn!(path = %path.display(), %error, "removing a leftover upload");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "removing leftover uploads"),
+    }
 }
 
 /// Read the captures and show them, the cursor on `cursor`.

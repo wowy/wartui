@@ -133,11 +133,12 @@ An upload builds each site's files in a directory of their own in `/root/loot/wa
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
 upload is dropped, then the directory. Exit while an upload prepares stops it and waits up to
 10 s, on `stopping the upload...`, for it to delete its files. A stop signal, or an exit while an
-upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`, for you
-to remove. Past 20 MB of CSV a site's upload
-is split into several files, sent in turn: the confirm's `last:` line ends `, in 3 uploads`, and
-the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent, each part gets a line naming its job
-or transaction (`1/3 WDGWars job 41: imported 1,200`), then `WDGWars 3/3 sent`.
+upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`. The
+payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
+Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
+line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent,
+each part gets a line naming its job or transaction (`1/3 WDGWars job 41: imported 1,200`), then
+`WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
