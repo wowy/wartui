@@ -1,0 +1,12 @@
+# Ignored files that `claude --worktree` copies from the main checkout into a new worktree, in
+# .gitignore syntax. Only files that are slow or impossible to make again belong here; build
+# output a worktree can rebuild for itself does not.
+
+# The local Claude settings for this checkout.
+.claude/settings.local.json
+
+# The C6 loader image that `firmware/p4-c6-loader/build.sh c6` saves, which the P4 build embeds.
+firmware/p4-c6-loader/main/c6-loader.bin
+
+# The Android SDK's location, where Android Studio has written one.
+crates/wartui-ffi/android/local.properties
