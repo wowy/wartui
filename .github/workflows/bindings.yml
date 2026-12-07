@@ -206,6 +206,11 @@ jobs:
           path: target/phone/android/wartui-core.aar
           if-no-files-found: error
 
+      # Packaging catches what the unit tests do not compile: resources, the manifest, dexing.
+      - name: Build the app
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
+
       - name: Run the app's unit tests
         id: unit-tests
         working-directory: android
