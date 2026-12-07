@@ -25,4 +25,4 @@ documentation:
       - any-glob-to-any-file: ['**/*.md', 'docs/**']
 tooling:
   - changed-files:
-      - any-glob-to-any-file: ['.github/**', '.claude/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml']
+      - any-glob-to-any-file: ['.github/**', '.claude/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml', '.worktreeinclude']
