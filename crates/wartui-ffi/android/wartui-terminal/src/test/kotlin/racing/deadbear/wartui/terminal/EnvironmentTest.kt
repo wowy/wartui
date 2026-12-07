@@ -6,19 +6,21 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class EnvironmentTest {
-    private val places = Places(
-        nativeLibraryDir = "/data/app/x/lib/arm64",
-        filesDir = "/data/user/0/app/files",
-        cacheDir = "/data/user/0/app/cache",
-        externalFilesDir = "/storage/emulated/0/Android/data/app/files",
-    )
-    private val inherited = mapOf(
-        "PATH" to "/product/bin:/system/bin",
-        "ANDROID_ROOT" to "/system",
-        "ANDROID_TZDATA_ROOT" to "/apex/com.android.tzdata",
-        "ANDROID_SOCKET_zygote" to "26",
-        "CLASSPATH" to "/system/framework/x.jar",
-    )
+    private val places =
+        Places(
+            nativeLibraryDir = "/data/app/x/lib/arm64",
+            filesDir = "/data/user/0/app/files",
+            cacheDir = "/data/user/0/app/cache",
+            externalFilesDir = "/storage/emulated/0/Android/data/app/files",
+        )
+    private val inherited =
+        mapOf(
+            "PATH" to "/product/bin:/system/bin",
+            "ANDROID_ROOT" to "/system",
+            "ANDROID_TZDATA_ROOT" to "/apex/com.android.tzdata",
+            "ANDROID_SOCKET_zygote" to "26",
+            "CLASSPATH" to "/system/framework/x.jar",
+        )
 
     @Test
     fun environment_names_binary_in_native_library_dir_when_built() {

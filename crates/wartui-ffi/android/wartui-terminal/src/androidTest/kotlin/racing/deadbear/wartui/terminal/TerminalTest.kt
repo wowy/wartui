@@ -2,13 +2,13 @@ package racing.deadbear.wartui.terminal
 
 import android.content.Intent
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
 import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import racing.deadbear.wartui.gatt.AndroidStack
+import java.io.File
 
 /** The longest any wait takes, on an emulator that shares its host. */
 const val DEADLINE_MS = 60_000L
@@ -45,12 +45,13 @@ class TerminalTest {
     /** The shell's terminal, or one running `wartui` with [arguments]. */
     private fun start(arguments: List<String>?): TerminalActivity {
         command = arguments
-        val intent = if (arguments == null) {
-            Intent(context, TerminalActivity::class.java)
-        } else {
-            Intent(context, CommandActivity::class.java)
-                .putExtra(CommandActivity.COMMAND, arguments.toTypedArray())
-        }
+        val intent =
+            if (arguments == null) {
+                Intent(context, TerminalActivity::class.java)
+            } else {
+                Intent(context, CommandActivity::class.java)
+                    .putExtra(CommandActivity.COMMAND, arguments.toTypedArray())
+            }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return (instrumentation.startActivitySync(intent) as TerminalActivity).also { started = it }
     }
@@ -58,17 +59,30 @@ class TerminalTest {
     /** Everything the terminal has drawn. The emulator belongs to the main thread. */
     private fun screen(activity: TerminalActivity): String {
         var text = ""
-        instrumentation.runOnMainSync { text = activity.session.emulator?.screen?.transcriptText.orEmpty() }
+        instrumentation.runOnMainSync {
+            text =
+                activity.session.emulator
+                    ?.screen
+                    ?.transcriptText
+                    .orEmpty()
+        }
         return text
     }
 
-    private fun type(activity: TerminalActivity, text: String) {
+    private fun type(
+        activity: TerminalActivity,
+        text: String,
+    ) {
         val bytes = text.toByteArray()
         instrumentation.runOnMainSync { activity.session.write(bytes, 0, bytes.size) }
     }
 
     /** Wait until [done] holds for the screen, and fail with the screen when it never does. */
-    private fun until(activity: TerminalActivity, what: String, done: (String) -> Boolean): String {
+    private fun until(
+        activity: TerminalActivity,
+        what: String,
+        done: (String) -> Boolean,
+    ): String {
         val deadline = System.currentTimeMillis() + DEADLINE_MS
         var text = screen(activity)
         while (!done(text)) {
@@ -121,11 +135,12 @@ class TerminalTest {
         // Bluetooth gives: the binary asked the app over its socket, and Android answered. An
         // emulator's Bluetooth is on, off or absent by its image. With no socket the binary says
         // instead that only the terminal app reaches Bluetooth.
-        val answers = listOf(
-            "no bridge advertised over Bluetooth",
-            "Bluetooth is off on this phone",
-            "this phone has no Bluetooth",
-        )
+        val answers =
+            listOf(
+                "no bridge advertised over Bluetooth",
+                "Bluetooth is off on this phone",
+                "this phone has no Bluetooth",
+            )
         until(activity, "Android's answer about Bluetooth") { screen -> answers.any { it in flat(screen) } }
     }
 

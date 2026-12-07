@@ -45,24 +45,27 @@ open class TerminalActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         terminal = TerminalView(this, null)
-        keys = KeyRow(this) { keyCode ->
-            val mod = if (keys.takeControl()) KEYMOD_CTRL else 0
-            terminal.handleKeyCode(keyCode, mod)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(terminal, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(keys, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            // The window draws edge to edge, so the bars and the keyboard cover what is not
-            // moved out from under them.
-            setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout(),
-                )
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                WindowInsets.CONSUMED
+        keys =
+            KeyRow(this) { keyCode ->
+                val mod = if (keys.takeControl()) KEYMOD_CTRL else 0
+                terminal.handleKeyCode(keyCode, mod)
             }
-        }
+        val root =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(terminal, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                addView(keys, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                // The window draws edge to edge, so the bars and the keyboard cover what is not
+                // moved out from under them.
+                setOnApplyWindowInsetsListener { view, insets ->
+                    val bars =
+                        insets.getInsets(
+                            WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout(),
+                        )
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    WindowInsets.CONSUMED
+                }
+            }
         setContentView(root)
 
         // Only an activity can ask for Bluetooth, and the binary asks for the radio from a
@@ -100,7 +103,11 @@ open class TerminalActivity : Activity() {
     }
 
     /** The Bluetooth dialog is answered, either way, so the USB dialog can open. */
-    override fun onRequestPermissionsResult(request: Int, permissions: Array<String>, results: IntArray) {
+    override fun onRequestPermissionsResult(
+        request: Int,
+        permissions: Array<String>,
+        results: IntArray,
+    ) {
         super.onRequestPermissionsResult(request, permissions, results)
         TerminalHost.releaseUsbDialog(this)
     }
@@ -113,10 +120,11 @@ open class TerminalActivity : Activity() {
     /** The text size at which the view's narrowest layout fits across [widthPx]. */
     private fun fittedTextSize(widthPx: Int): Int {
         // The widget's own paint, so a size is measured as the widget will draw it.
-        val paint = Paint().apply {
-            typeface = Typeface.MONOSPACE
-            isAntiAlias = true
-        }
+        val paint =
+            Paint().apply {
+                typeface = Typeface.MONOSPACE
+                isAntiAlias = true
+            }
         return TextFit.sizeFor(widthPx, sp(MIN_TEXT_SP), sp(MAX_TEXT_SP)) { size ->
             paint.textSize = size.toFloat()
             paint.measureText("X")
@@ -133,7 +141,9 @@ open class TerminalActivity : Activity() {
     }
 
     /** The widget's two clients: what it asks of its host, and what a session tells it. */
-    private inner class Clients : TerminalViewClient, TerminalSessionClient {
+    private inner class Clients :
+        TerminalViewClient,
+        TerminalSessionClient {
         override fun onTextChanged(changed: TerminalSession) = terminal.onScreenUpdated()
 
         override fun onTitleChanged(changed: TerminalSession) {}
@@ -141,7 +151,10 @@ open class TerminalActivity : Activity() {
         /** The widget has printed that the process ended. Enter then closes the terminal. */
         override fun onSessionFinished(finished: TerminalSession) {}
 
-        override fun onCopyTextToClipboard(from: TerminalSession, text: String) {
+        override fun onCopyTextToClipboard(
+            from: TerminalSession,
+            text: String,
+        ) {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("wartui", text))
         }
 
@@ -164,7 +177,10 @@ open class TerminalActivity : Activity() {
         override fun onScale(scale: Float): Float {
             if (scale in 0.9f..1.1f) return scale
             val step = if (scale > 1f) 1 else -1
-            val pixels = resources.displayMetrics.density.toInt().coerceAtLeast(1)
+            val pixels =
+                resources.displayMetrics.density
+                    .toInt()
+                    .coerceAtLeast(1)
             textPx = (textPx + step * pixels).coerceIn(sp(MIN_TEXT_SP), sp(LARGEST_TEXT_SP))
             pinched = true
             TerminalHost.keepTextSize(command(), textPx)
@@ -185,14 +201,21 @@ open class TerminalActivity : Activity() {
 
         override fun copyModeChanged(copyMode: Boolean) {}
 
-        override fun onKeyDown(keyCode: Int, event: KeyEvent, current: TerminalSession): Boolean {
+        override fun onKeyDown(
+            keyCode: Int,
+            event: KeyEvent,
+            current: TerminalSession,
+        ): Boolean {
             if (current.isRunning || keyCode != KeyEvent.KEYCODE_ENTER) return false
             TerminalHost.end(command())
             finish()
             return true
         }
 
-        override fun onKeyUp(keyCode: Int, event: KeyEvent) = false
+        override fun onKeyUp(
+            keyCode: Int,
+            event: KeyEvent,
+        ) = false
 
         override fun onLongPress(event: MotionEvent) = false
 
@@ -204,35 +227,61 @@ open class TerminalActivity : Activity() {
 
         override fun readFnKey() = false
 
-        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, current: TerminalSession) = false
+        override fun onCodePoint(
+            codePoint: Int,
+            ctrlDown: Boolean,
+            current: TerminalSession,
+        ) = false
 
         override fun onEmulatorSet() {}
 
-        override fun logError(tag: String, message: String) {
+        override fun logError(
+            tag: String,
+            message: String,
+        ) {
             Log.e(tag, message)
         }
 
-        override fun logWarn(tag: String, message: String) {
+        override fun logWarn(
+            tag: String,
+            message: String,
+        ) {
             Log.w(tag, message)
         }
 
-        override fun logInfo(tag: String, message: String) {
+        override fun logInfo(
+            tag: String,
+            message: String,
+        ) {
             Log.i(tag, message)
         }
 
-        override fun logDebug(tag: String, message: String) {
+        override fun logDebug(
+            tag: String,
+            message: String,
+        ) {
             Log.d(tag, message)
         }
 
-        override fun logVerbose(tag: String, message: String) {
+        override fun logVerbose(
+            tag: String,
+            message: String,
+        ) {
             Log.v(tag, message)
         }
 
-        override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) {
+        override fun logStackTraceWithMessage(
+            tag: String,
+            message: String,
+            e: Exception,
+        ) {
             Log.e(tag, message, e)
         }
 
-        override fun logStackTrace(tag: String, e: Exception) {
+        override fun logStackTrace(
+            tag: String,
+            e: Exception,
+        ) {
             Log.e(tag, "", e)
         }
     }
@@ -242,8 +291,10 @@ open class TerminalActivity : Activity() {
         const val KEYMOD_CTRL = 0x40000000
 
         const val MIN_TEXT_SP = 8
+
         /** The largest size a terminal opens at, on a screen wide enough for more. */
         const val MAX_TEXT_SP = 14
+
         /** The largest a pinch reaches. */
         const val LARGEST_TEXT_SP = 28
     }

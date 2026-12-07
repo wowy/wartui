@@ -1,20 +1,23 @@
 package racing.deadbear.wartui.socket
 
-import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
-import kotlin.concurrent.thread
 import racing.deadbear.wartui.gatt.Completion
 import racing.deadbear.wartui.gatt.Heard
 import racing.deadbear.wartui.gatt.LinkUuids
 import racing.deadbear.wartui.gatt.RadioDriver
 import racing.deadbear.wartui.gatt.RadioError
 import racing.deadbear.wartui.gatt.RadioSink
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
 
 /** A radio made for one connection: its driver, and how the app lets go of it. */
-class ServedRadio(val driver: RadioDriver, val shutdown: () -> Unit)
+class ServedRadio(
+    val driver: RadioDriver,
+    val shutdown: () -> Unit,
+)
 
 /**
  * One radio connection: the binary's records become calls on a driver, and what the driver
@@ -76,21 +79,52 @@ class RadioServer(
     /** Make the call [record] is. False when it is not one of the binary's requests. */
     private fun call(record: Record): Boolean {
         when (record) {
-            is Record.Recall -> driver.recall(record.request, record.key)
-            is Record.Known -> driver.known(record.request)
-            is Record.StartScan -> driver.startScan(record.request)
-            Record.StopScan -> driver.stopScan()
+            is Record.Recall -> {
+                driver.recall(record.request, record.key)
+            }
+
+            is Record.Known -> {
+                driver.known(record.request)
+            }
+
+            is Record.StartScan -> {
+                driver.startScan(record.request)
+            }
+
+            Record.StopScan -> {
+                driver.stopScan()
+            }
+
             is Record.Connect -> {
                 connecting[record.request] = record.peer
                 driver.connect(record.request, record.peer)
             }
-            is Record.Abandon -> driver.abandon(record.peer)
-            is Record.Discover -> driver.discover(record.request, record.peer)
-            is Record.Subscribe -> driver.subscribe(record.request, record.peer)
-            is Record.Write -> driver.write(record.request, record.peer, record.bytes.bytes, record.withResponse)
-            is Record.Close -> driver.close(record.peer, record.unsubscribe)
+
+            is Record.Abandon -> {
+                driver.abandon(record.peer)
+            }
+
+            is Record.Discover -> {
+                driver.discover(record.request, record.peer)
+            }
+
+            is Record.Subscribe -> {
+                driver.subscribe(record.request, record.peer)
+            }
+
+            is Record.Write -> {
+                driver.write(record.request, record.peer, record.bytes.bytes, record.withResponse)
+            }
+
+            is Record.Close -> {
+                driver.close(record.peer, record.unsubscribe)
+            }
+
             is Record.UsbOpen, Record.UsbGranted, is Record.UsbRefused, is Record.RadioHello,
-            is Record.Completed, is Record.Heard, is Record.Notified, is Record.Dropped -> return false
+            is Record.Completed, is Record.Heard, is Record.Notified, is Record.Dropped,
+            -> {
+                return false
+            }
         }
         return true
     }
@@ -118,26 +152,48 @@ class RadioServer(
     }
 
     private inner class Sink : RadioSink {
-        override fun completed(request: ULong, outcome: Completion) {
+        override fun completed(
+            request: ULong,
+            outcome: Completion,
+        ) {
             val peer = connecting.remove(request)
-            val crossing = when (outcome) {
-                Completion.Done -> Outcome.Done
-                is Completion.Recalled -> Outcome.Recalled(outcome.known)
-                is Completion.Known -> Outcome.Known(outcome.bridges.map(::sighted))
-                is Completion.Connected -> {
-                    val mtu = peer?.let { driver.mtu(it).toInt() } ?: MIN_MTU
-                    Outcome.Connected(outcome.made, mtu)
+            val crossing =
+                when (outcome) {
+                    Completion.Done -> {
+                        Outcome.Done
+                    }
+
+                    is Completion.Recalled -> {
+                        Outcome.Recalled(outcome.known)
+                    }
+
+                    is Completion.Known -> {
+                        Outcome.Known(outcome.bridges.map(::sighted))
+                    }
+
+                    is Completion.Connected -> {
+                        val mtu = peer?.let { driver.mtu(it).toInt() } ?: MIN_MTU
+                        Outcome.Connected(outcome.made, mtu)
+                    }
+
+                    is Completion.Failed -> {
+                        Outcome.Failed(outcome.error.kind, outcome.error.text)
+                    }
                 }
-                is Completion.Failed -> Outcome.Failed(outcome.error.kind, outcome.error.text)
-            }
             send(Record.Completed(request, crossing))
         }
 
         override fun heard(device: Heard) = send(Record.Heard(sighted(device)))
 
-        override fun notified(peer: String, bytes: ByteArray) = send(Record.Notified(peer, Blob(bytes)))
+        override fun notified(
+            peer: String,
+            bytes: ByteArray,
+        ) = send(Record.Notified(peer, Blob(bytes)))
 
-        override fun dropped(peer: String, error: RadioError) = send(Record.Dropped(peer, error.kind, error.text))
+        override fun dropped(
+            peer: String,
+            error: RadioError,
+        ) = send(Record.Dropped(peer, error.kind, error.text))
     }
 
     private fun sighted(device: Heard) = Sighted(device.peer, device.id?.let(::Blob), device.name, device.live)

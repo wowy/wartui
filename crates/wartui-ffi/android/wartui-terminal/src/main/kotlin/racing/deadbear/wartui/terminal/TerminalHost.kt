@@ -5,14 +5,14 @@ import android.util.Log
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
-import java.io.File
-import java.io.IOException
 import racing.deadbear.wartui.gatt.AndroidStack
 import racing.deadbear.wartui.gatt.GattDriver
 import racing.deadbear.wartui.gatt.ThreadSerial
 import racing.deadbear.wartui.socket.AndroidUsb
 import racing.deadbear.wartui.socket.AppSocket
 import racing.deadbear.wartui.socket.ServedRadio
+import java.io.File
+import java.io.IOException
 
 /**
  * The sessions, kept for the life of the process rather than of an activity.
@@ -39,8 +39,7 @@ object TerminalHost {
     /** The phone's USB, made with the first activity, which may hold its dialog back. */
     private var usb: AndroidUsb? = null
 
-    private fun usb(context: Context): AndroidUsb =
-        usb ?: AndroidUsb(context.applicationContext).also { usb = it }
+    private fun usb(context: Context): AndroidUsb = usb ?: AndroidUsb(context.applicationContext).also { usb = it }
 
     /**
      * Keep the USB permission dialog back while a dialog of the activity's is up, and let it
@@ -54,7 +53,11 @@ object TerminalHost {
      * The session for [command], or the shell's for none: the one running, else a new one.
      * Called on the main thread, which the session answers its client on.
      */
-    fun session(context: Context, command: List<String>?, client: TerminalSessionClient): TerminalSession {
+    fun session(
+        context: Context,
+        command: List<String>?,
+        client: TerminalSessionClient,
+    ): TerminalSession {
         clients[command] = client
         sessions[command]?.let { held ->
             held.updateTerminalSessionClient(client)
@@ -65,14 +68,15 @@ object TerminalHost {
         File(Environment.rcFile(places)).writeText(Environment.RC)
         serve(context.applicationContext, places)
         val launch = Environment.launch(places, System.getenv(), command)
-        val session = TerminalSession(
-            launch.program,
-            launch.cwd,
-            launch.args.toTypedArray(),
-            launch.env.toTypedArray(),
-            TRANSCRIPT_ROWS,
-            client,
-        )
+        val session =
+            TerminalSession(
+                launch.program,
+                launch.cwd,
+                launch.args.toTypedArray(),
+                launch.env.toTypedArray(),
+                TRANSCRIPT_ROWS,
+                client,
+            )
         sessions[command] = session
         return session
     }
@@ -82,7 +86,10 @@ object TerminalHost {
      * so it does not keep the activity and its view alive and draw to them. A later activity may
      * have attached already, and its client stays.
      */
-    fun detach(command: List<String>?, client: TerminalSessionClient) {
+    fun detach(
+        command: List<String>?,
+        client: TerminalSessionClient,
+    ) {
         if (clients[command] !== client) return
         clients.remove(command)
         sessions[command]?.updateTerminalSessionClient(Detached)
@@ -91,7 +98,10 @@ object TerminalHost {
     /** The size the operator pinched [command]'s terminal to, when they did. */
     fun textSize(command: List<String>?): Int? = textSizes[command]
 
-    fun keepTextSize(command: List<String>?, px: Int) {
+    fun keepTextSize(
+        command: List<String>?,
+        px: Int,
+    ) {
         textSizes[command] = px
     }
 
@@ -103,18 +113,22 @@ object TerminalHost {
     }
 
     /** Listen on the app's socket, once. A binary that cannot connect says so itself. */
-    private fun serve(application: Context, places: Places) {
+    private fun serve(
+        application: Context,
+        places: Places,
+    ) {
         if (socket != null) return
         val usb = usb(application)
         // One Bluetooth stack and one thread for the app. Each run of the binary gets a driver
         // of its own, which ends with its connection.
         val stack = AndroidStack(application)
         val serial = ThreadSerial("wartui-gatt")
-        val listening = AppSocket(Environment.socket(places), usb.gate) { uuids, sink ->
-            val driver = GattDriver(stack, serial, uuids)
-            driver.attach(sink)
-            ServedRadio(driver, driver::shutdown)
-        }
+        val listening =
+            AppSocket(Environment.socket(places), usb.gate) { uuids, sink ->
+                val driver = GattDriver(stack, serial, uuids)
+                driver.attach(sink)
+                ServedRadio(driver, driver::shutdown)
+            }
         try {
             listening.start()
         } catch (e: IOException) {
@@ -146,7 +160,10 @@ object TerminalHost {
 
         override fun onSessionFinished(finished: TerminalSession) {}
 
-        override fun onCopyTextToClipboard(from: TerminalSession, text: String) {}
+        override fun onCopyTextToClipboard(
+            from: TerminalSession,
+            text: String,
+        ) {}
 
         override fun onPasteTextFromClipboard(into: TerminalSession) {}
 
@@ -158,31 +175,53 @@ object TerminalHost {
 
         override fun getTerminalCursorStyle(): Int = TerminalEmulator.DEFAULT_TERMINAL_CURSOR_STYLE
 
-        override fun logError(tag: String, message: String) {
+        override fun logError(
+            tag: String,
+            message: String,
+        ) {
             Log.e(tag, message)
         }
 
-        override fun logWarn(tag: String, message: String) {
+        override fun logWarn(
+            tag: String,
+            message: String,
+        ) {
             Log.w(tag, message)
         }
 
-        override fun logInfo(tag: String, message: String) {
+        override fun logInfo(
+            tag: String,
+            message: String,
+        ) {
             Log.i(tag, message)
         }
 
-        override fun logDebug(tag: String, message: String) {
+        override fun logDebug(
+            tag: String,
+            message: String,
+        ) {
             Log.d(tag, message)
         }
 
-        override fun logVerbose(tag: String, message: String) {
+        override fun logVerbose(
+            tag: String,
+            message: String,
+        ) {
             Log.v(tag, message)
         }
 
-        override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) {
+        override fun logStackTraceWithMessage(
+            tag: String,
+            message: String,
+            e: Exception,
+        ) {
             Log.e(tag, message, e)
         }
 
-        override fun logStackTrace(tag: String, e: Exception) {
+        override fun logStackTrace(
+            tag: String,
+            e: Exception,
+        ) {
             Log.e(tag, "", e)
         }
     }

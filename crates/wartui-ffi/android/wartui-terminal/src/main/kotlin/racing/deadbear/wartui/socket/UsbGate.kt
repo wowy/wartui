@@ -3,7 +3,11 @@ package racing.deadbear.wartui.socket
 import java.io.FileDescriptor
 
 /** A USB device attached to the phone, as [UsbStack] names it. */
-data class UsbPort(val name: String, val vid: Int, val pid: Int)
+data class UsbPort(
+    val name: String,
+    val vid: Int,
+    val pid: Int,
+)
 
 /** A device the app holds open. Its descriptor is good until [close]. */
 interface OpenUsb {
@@ -28,9 +32,14 @@ interface UsbStack {
 /** What the gate answers a request for a device. */
 sealed interface UsbAnswer {
     /** The device, open. Whoever takes it closes it. */
-    data class Granted(val device: OpenUsb) : UsbAnswer
+    data class Granted(
+        val device: OpenUsb,
+    ) : UsbAnswer
 
-    data class Refused(val why: Refusal, val text: String) : UsbAnswer
+    data class Refused(
+        val why: Refusal,
+        val text: String,
+    ) : UsbAnswer
 }
 
 /**
@@ -43,7 +52,9 @@ sealed interface UsbAnswer {
  * It never claims or releases an interface. A claim belongs to the open file, which the binary
  * shares, so the binary's claim would be released under it.
  */
-class UsbGate(private val stack: UsbStack) {
+class UsbGate(
+    private val stack: UsbStack,
+) {
     /** Devices with a permission dialog showing, so a second request does not stack a second. */
     private val asked = HashSet<String>()
 
@@ -83,16 +94,23 @@ class UsbGate(private val stack: UsbStack) {
      * wartui must be told, since the device comes back as another.
      */
     @Synchronized
-    fun request(vid: Int, pid: Int, unplugged: () -> Unit = {}): UsbAnswer {
+    fun request(
+        vid: Int,
+        pid: Int,
+        unplugged: () -> Unit = {},
+    ): UsbAnswer {
         val matching = stack.attached().filter { it.vid == vid && it.pid == pid }
-        val port = when (matching.size) {
-            0 -> return refused(Refusal.NoDevice, "no CH343 is attached to the phone")
-            1 -> matching.single()
-            else -> return refused(
-                Refusal.Several,
-                "${matching.size} CH343s are attached to the phone: leave one bridge plugged in",
-            )
-        }
+        val port =
+            when (matching.size) {
+                0 -> return refused(Refusal.NoDevice, "no CH343 is attached to the phone")
+
+                1 -> matching.single()
+
+                else -> return refused(
+                    Refusal.Several,
+                    "${matching.size} CH343s are attached to the phone: leave one bridge plugged in",
+                )
+            }
         if (!stack.hasPermission(port)) {
             if (port.name in denied) {
                 return refused(
@@ -103,21 +121,27 @@ class UsbGate(private val stack: UsbStack) {
             ask(port)
             return refused(Refusal.PermissionPending, "Android is asking to let wartui use the bridge: allow it on the phone")
         }
-        val device = stack.open(port)
-            ?: return refused(Refusal.OpenFailed, "Android could not open the bridge's USB device")
+        val device =
+            stack.open(port)
+                ?: return refused(Refusal.OpenFailed, "Android could not open the bridge's USB device")
         unplugs.getOrPut(port.name) { ArrayList() }.add(unplugged)
-        return UsbAnswer.Granted(object : OpenUsb {
-            override val descriptor = device.descriptor
+        return UsbAnswer.Granted(
+            object : OpenUsb {
+                override val descriptor = device.descriptor
 
-            override fun close() {
-                closed(port.name, unplugged)
-                device.close()
-            }
-        })
+                override fun close() {
+                    closed(port.name, unplugged)
+                    device.close()
+                }
+            },
+        )
     }
 
     @Synchronized
-    private fun closed(name: String, unplugged: () -> Unit) {
+    private fun closed(
+        name: String,
+        unplugged: () -> Unit,
+    ) {
         val listeners = unplugs[name] ?: return
         listeners.remove(unplugged)
         if (listeners.isEmpty()) unplugs.remove(name)
@@ -125,14 +149,20 @@ class UsbGate(private val stack: UsbStack) {
 
     /** Ask for the one attached device's permission ahead of a request, so the first finds it. */
     @Synchronized
-    fun prepare(vid: Int, pid: Int) {
+    fun prepare(
+        vid: Int,
+        pid: Int,
+    ) {
         val port = stack.attached().singleOrNull { it.vid == vid && it.pid == pid } ?: return
         if (!stack.hasPermission(port) && port.name !in denied) ask(port)
     }
 
     /** The operator answered the dialog for the device named [name]. */
     @Synchronized
-    fun answered(name: String, granted: Boolean) {
+    fun answered(
+        name: String,
+        granted: Boolean,
+    ) {
         asked.remove(name)
         if (granted) denied.remove(name) else denied.add(name)
     }
@@ -151,5 +181,8 @@ class UsbGate(private val stack: UsbStack) {
         if (held) waiting.add(port) else stack.requestPermission(port)
     }
 
-    private fun refused(why: Refusal, text: String) = UsbAnswer.Refused(why, text)
+    private fun refused(
+        why: Refusal,
+        text: String,
+    ) = UsbAnswer.Refused(why, text)
 }

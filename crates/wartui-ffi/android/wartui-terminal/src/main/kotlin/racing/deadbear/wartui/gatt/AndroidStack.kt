@@ -40,9 +40,12 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
  * it before each request.
  */
 @SuppressLint("MissingPermission")
-class AndroidStack(private val context: Context) : Stack {
+class AndroidStack(
+    private val context: Context,
+) : Stack {
     private val manager: BluetoothManager? = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? = manager?.adapter
+
     @Volatile
     private var scan: ScanCallback? = null
 
@@ -54,29 +57,40 @@ class AndroidStack(private val context: Context) : Stack {
         // and none says why in the link's own status. A Pixel 8 on Android 17 reports a bridge
         // that cleared its bonds as an encryption change that failed, and never as a missing key.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                        ?: return
-                    when (intent.action) {
-                        BluetoothDevice.ACTION_KEY_MISSING ->
-                            Log.i(TAG, "Android reports the bond's key missing at the peer")
-                        BluetoothDevice.ACTION_ENCRYPTION_CHANGE -> {
-                            val status = intent.getIntExtra(BluetoothDevice.EXTRA_ENCRYPTION_STATUS, 0)
-                            val enabled = intent.getBooleanExtra(BluetoothDevice.EXTRA_ENCRYPTION_ENABLED, false)
-                            Log.i(TAG, "encryption ${if (enabled) "on" else "off"}, status $status")
-                            // Only a failure against a bond held here says the peer's is gone.
-                            if (enabled || status == 0 || device.bondState != BluetoothDevice.BOND_BONDED) return
+            val receiver =
+                object : BroadcastReceiver() {
+                    override fun onReceive(
+                        context: Context,
+                        intent: Intent,
+                    ) {
+                        val device =
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                                ?: return
+                        when (intent.action) {
+                            BluetoothDevice.ACTION_KEY_MISSING -> {
+                                Log.i(TAG, "Android reports the bond's key missing at the peer")
+                            }
+
+                            BluetoothDevice.ACTION_ENCRYPTION_CHANGE -> {
+                                val status = intent.getIntExtra(BluetoothDevice.EXTRA_ENCRYPTION_STATUS, 0)
+                                val enabled = intent.getBooleanExtra(BluetoothDevice.EXTRA_ENCRYPTION_ENABLED, false)
+                                Log.i(TAG, "encryption ${if (enabled) "on" else "off"}, status $status")
+                                // Only a failure against a bond held here says the peer's is gone.
+                                if (enabled || status == 0 || device.bondState != BluetoothDevice.BOND_BONDED) return
+                            }
+
+                            else -> {
+                                return
+                            }
                         }
-                        else -> return
+                        links.filter { it.address == device.address }.forEach { it.events.keyMissing() }
                     }
-                    links.filter { it.address == device.address }.forEach { it.events.keyMissing() }
                 }
-            }
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_KEY_MISSING)
-                addAction(BluetoothDevice.ACTION_ENCRYPTION_CHANGE)
-            }
+            val filter =
+                IntentFilter().apply {
+                    addAction(BluetoothDevice.ACTION_KEY_MISSING)
+                    addAction(BluetoothDevice.ACTION_ENCRYPTION_CHANGE)
+                }
             // Exported, since the Bluetooth stack sends these from a process of its own, which
             // Android does not count as the system. Both are actions only the stack may send.
             context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -117,21 +131,29 @@ class AndroidStack(private val context: Context) : Stack {
         return manager?.getConnectionState(device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
     }
 
-    override fun startScan(heard: (Advert) -> Unit, failed: (Int) -> Unit): RadioError? {
-        val scanner = adapter?.bluetoothLeScanner
-            ?: return RadioError(RadioErrorKind.POWERED_OFF, "Bluetooth is off on this phone")
-        val callback = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) = heard(advert(result))
+    override fun startScan(
+        heard: (Advert) -> Unit,
+        failed: (Int) -> Unit,
+    ): RadioError? {
+        val scanner =
+            adapter?.bluetoothLeScanner
+                ?: return RadioError(RadioErrorKind.POWERED_OFF, "Bluetooth is off on this phone")
+        val callback =
+            object : ScanCallback() {
+                override fun onScanResult(
+                    callbackType: Int,
+                    result: ScanResult,
+                ) = heard(advert(result))
 
-            override fun onBatchScanResults(results: List<ScanResult>) = results.forEach { heard(advert(it)) }
+                override fun onBatchScanResults(results: List<ScanResult>) = results.forEach { heard(advert(it)) }
 
-            // Android reports a scan that did not start only here, after its call returned.
-            override fun onScanFailed(errorCode: Int) {
-                Log.w(TAG, "the scan failed with Android's scan error $errorCode")
-                // A scan stopped or replaced since is not the one the driver holds.
-                if (scan === this) failed(errorCode)
+                // Android reports a scan that did not start only here, after its call returned.
+                override fun onScanFailed(errorCode: Int) {
+                    Log.w(TAG, "the scan failed with Android's scan error $errorCode")
+                    // A scan stopped or replaced since is not the one the driver holds.
+                    if (scan === this) failed(errorCode)
+                }
             }
-        }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         // Noted first: the failure can arrive on Android's thread before the call returns.
         scan = callback
@@ -157,7 +179,11 @@ class AndroidStack(private val context: Context) : Stack {
         }
     }
 
-    override fun connect(peer: String, uuids: LinkUuids, events: LinkEvents): Link? {
+    override fun connect(
+        peer: String,
+        uuids: LinkUuids,
+        events: LinkEvents,
+    ): Link? {
         val device = device(peer) ?: return null
         val link = AndroidLink(peer, uuids, events)
         // Not `autoConnect`: the link driver times the try and makes the next one itself. The
@@ -168,15 +194,18 @@ class AndroidStack(private val context: Context) : Stack {
         return link
     }
 
-    private inner class AndroidLink(val address: String, uuids: LinkUuids, val events: LinkEvents) :
-        BluetoothGattCallback(), Link {
+    private inner class AndroidLink(
+        val address: String,
+        uuids: LinkUuids,
+        val events: LinkEvents,
+    ) : BluetoothGattCallback(),
+        Link {
         lateinit var gatt: BluetoothGatt
         private val service = UUID.fromString(uuids.service)
         private val up = UUID.fromString(uuids.up)
         private val down = UUID.fromString(uuids.down)
 
-        private fun characteristic(uuid: UUID): BluetoothGattCharacteristic? =
-            gatt.getService(service)?.getCharacteristic(uuid)
+        private fun characteristic(uuid: UUID): BluetoothGattCharacteristic? = gatt.getService(service)?.getCharacteristic(uuid)
 
         override fun requestMtu(size: Int): Boolean = gatt.requestMtu(size)
 
@@ -188,11 +217,12 @@ class AndroidStack(private val context: Context) : Stack {
             val characteristic = characteristic(up) ?: return false
             val descriptor = characteristic.getDescriptor(CCCD) ?: return false
             if (!gatt.setCharacteristicNotification(characteristic, enable)) return false
-            val value = if (enable) {
-                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            } else {
-                BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
-            }
+            val value =
+                if (enable) {
+                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                } else {
+                    BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
+                }
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -203,13 +233,17 @@ class AndroidStack(private val context: Context) : Stack {
             }
         }
 
-        override fun write(bytes: ByteArray, withResponse: Boolean): Boolean {
+        override fun write(
+            bytes: ByteArray,
+            withResponse: Boolean,
+        ): Boolean {
             val characteristic = characteristic(down) ?: return false
-            val type = if (withResponse) {
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            } else {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            }
+            val type =
+                if (withResponse) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                } else {
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                }
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeCharacteristic(characteristic, bytes, type) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -228,7 +262,11 @@ class AndroidStack(private val context: Context) : Stack {
             gatt.close()
         }
 
-        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        override fun onConnectionStateChange(
+            gatt: BluetoothGatt,
+            status: Int,
+            newState: Int,
+        ) {
             Log.i(TAG, "connection state $newState, GATT status $status")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 events.connected()
@@ -237,17 +275,28 @@ class AndroidStack(private val context: Context) : Stack {
             }
         }
 
-        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+        override fun onMtuChanged(
+            gatt: BluetoothGatt,
+            mtu: Int,
+            status: Int,
+        ) {
             Log.i(TAG, "MTU $mtu, GATT status $status")
             events.mtu(mtu, status)
         }
 
-        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+        override fun onServicesDiscovered(
+            gatt: BluetoothGatt,
+            status: Int,
+        ) {
             Log.i(TAG, "services discovered, GATT status $status")
             events.discovered(status)
         }
 
-        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
             Log.i(TAG, "descriptor written, GATT status $status")
             if (descriptor.uuid == CCCD) events.subscribed(status)
         }
@@ -273,7 +322,10 @@ class AndroidStack(private val context: Context) : Stack {
 
         // Android 12 keeps the value in the characteristic, which the next notification overwrites.
         @Deprecated("Android 13 and later call the three-argument form")
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
             if (characteristic.uuid == up) events.notified(value.copyOf())
@@ -287,24 +339,31 @@ class AndroidStack(private val context: Context) : Stack {
 }
 
 /** A [Serial] on one thread of its own, for the life of the app. A task that throws is logged. */
-class ThreadSerial(name: String) : Serial {
-    private val executor = Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, name).apply { isDaemon = true }
-    }
+class ThreadSerial(
+    name: String,
+) : Serial {
+    private val executor =
+        Executors.newSingleThreadScheduledExecutor { task ->
+            Thread(task, name).apply { isDaemon = true }
+        }
 
     override fun run(task: () -> Unit) = submit { executor.execute(guarded(task)) }
 
-    override fun later(ms: Long, task: () -> Unit) = submit {
+    override fun later(
+        ms: Long,
+        task: () -> Unit,
+    ) = submit {
         executor.schedule(guarded(task), ms, TimeUnit.MILLISECONDS)
     }
 
-    private fun guarded(task: () -> Unit) = Runnable {
-        try {
-            task()
-        } catch (e: RuntimeException) {
-            Log.e(TAG, "a radio task failed", e)
+    private fun guarded(task: () -> Unit) =
+        Runnable {
+            try {
+                task()
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "a radio task failed", e)
+            }
         }
-    }
 
     private fun submit(submit: () -> Unit) {
         try {

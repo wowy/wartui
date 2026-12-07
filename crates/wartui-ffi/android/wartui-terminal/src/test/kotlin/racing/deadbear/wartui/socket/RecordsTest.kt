@@ -1,13 +1,13 @@
 package racing.deadbear.wartui.socket
 
-import java.io.ByteArrayInputStream
-import java.io.File
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import racing.deadbear.wartui.gatt.RadioErrorKind
+import java.io.ByteArrayInputStream
+import java.io.File
 
 /** The peers the fixture's samples name, from the range no real device is given. */
 private const val PEER = "02:00:5E:10:44:C0"
@@ -16,62 +16,69 @@ private const val OTHER_PEER = "02:00:5E:10:A1:B0"
 private fun blob(vararg bytes: Int) = Blob(bytes.map { it.toByte() }.toByteArray())
 
 /** One line of the samples both ends are tested against. */
-private data class Line(val sender: String, val type: Int, val frame: ByteArray)
+private data class Line(
+    val sender: String,
+    val type: Int,
+    val frame: ByteArray,
+)
 
 class RecordsTest {
     /**
      * The fixture's samples, in its order. `crates/wartui/src/app_socket/records.rs` keeps the
      * same list, so a field laid out differently on one end fails that end's test.
      */
-    private val samples: List<Pair<String, Record>> = listOf(
-        "wartui" to Record.UsbOpen(AndroidUsb.CH343_VID, AndroidUsb.CH343_PID),
-        "app" to Record.UsbGranted,
-        "app" to Record.UsbRefused(Refusal.NoDevice, "no device"),
-        "app" to Record.UsbRefused(Refusal.Several, "several"),
-        "app" to Record.UsbRefused(Refusal.PermissionPending, "asking"),
-        "app" to Record.UsbRefused(Refusal.PermissionDenied, "denied"),
-        "app" to Record.UsbRefused(Refusal.OpenFailed, "open failed"),
-        "app" to Record.UsbRefused(Refusal.OpenFailed, "café"),
-        "wartui" to Record.RadioHello(
-            version = 1,
-            service = "f2410001-d870-4eb6-a5a0-ed645732a877",
-            up = "f2410002-d870-4eb6-a5a0-ed645732a877",
-            down = "f2410003-d870-4eb6-a5a0-ed645732a877",
-            id = 0x5754,
-        ),
-        "wartui" to Record.Recall(1u, PEER),
-        "wartui" to Record.Known(2u),
-        "wartui" to Record.StartScan(3u),
-        "wartui" to Record.StopScan,
-        "wartui" to Record.Connect(4u, PEER),
-        "wartui" to Record.Abandon(PEER),
-        "wartui" to Record.Discover(0x0102030405060708u, PEER),
-        "wartui" to Record.Subscribe(6u, PEER),
-        "wartui" to Record.Write(7u, PEER, withResponse = true, bytes = blob(0x00, 0x05, 0xA1)),
-        "wartui" to Record.Write(8u, PEER, withResponse = false, bytes = blob(0xFF, 0x10)),
-        "wartui" to Record.Close(PEER, unsubscribe = true),
-        "wartui" to Record.Close(PEER, unsubscribe = false),
-        "app" to Record.Completed(1u, Outcome.Done),
-        "app" to Record.Completed(2u, Outcome.Recalled(known = true)),
-        "app" to Record.Completed(3u, Outcome.Recalled(known = false)),
-        "app" to Record.Completed(4u, Outcome.Known(emptyList())),
-        "app" to Record.Completed(
-            5u,
-            Outcome.Known(
-                listOf(
-                    Sighted(PEER, blob(0x44, 0xC0), "wartui 44:C0", live = true),
-                    Sighted(OTHER_PEER, id = null, name = null, live = false),
+    private val samples: List<Pair<String, Record>> =
+        listOf(
+            "wartui" to Record.UsbOpen(AndroidUsb.CH343_VID, AndroidUsb.CH343_PID),
+            "app" to Record.UsbGranted,
+            "app" to Record.UsbRefused(Refusal.NoDevice, "no device"),
+            "app" to Record.UsbRefused(Refusal.Several, "several"),
+            "app" to Record.UsbRefused(Refusal.PermissionPending, "asking"),
+            "app" to Record.UsbRefused(Refusal.PermissionDenied, "denied"),
+            "app" to Record.UsbRefused(Refusal.OpenFailed, "open failed"),
+            "app" to Record.UsbRefused(Refusal.OpenFailed, "café"),
+            "wartui" to
+                Record.RadioHello(
+                    version = 1,
+                    service = "f2410001-d870-4eb6-a5a0-ed645732a877",
+                    up = "f2410002-d870-4eb6-a5a0-ed645732a877",
+                    down = "f2410003-d870-4eb6-a5a0-ed645732a877",
+                    id = 0x5754,
                 ),
-            ),
-        ),
-        "app" to Record.Completed(6u, Outcome.Connected(made = true, mtu = 185)),
-        "app" to Record.Completed(7u, Outcome.Connected(made = false, mtu = 23)),
-        "app" to Record.Completed(8u, Outcome.Failed(RadioErrorKind.NO_SERVICE, "no wartui service")),
-        "app" to Record.Heard(Sighted(PEER, blob(0x44, 0xC0), "wartui 44:C0", live = true)),
-        "app" to Record.Heard(Sighted(PEER, id = null, name = null, live = false)),
-        "app" to Record.Notified(PEER, blob(0x00, 0x2A, 0xFF)),
-        "app" to Record.Dropped(PEER, RadioErrorKind.DISCONNECTED, "the link dropped"),
-    )
+            "wartui" to Record.Recall(1u, PEER),
+            "wartui" to Record.Known(2u),
+            "wartui" to Record.StartScan(3u),
+            "wartui" to Record.StopScan,
+            "wartui" to Record.Connect(4u, PEER),
+            "wartui" to Record.Abandon(PEER),
+            "wartui" to Record.Discover(0x0102030405060708u, PEER),
+            "wartui" to Record.Subscribe(6u, PEER),
+            "wartui" to Record.Write(7u, PEER, withResponse = true, bytes = blob(0x00, 0x05, 0xA1)),
+            "wartui" to Record.Write(8u, PEER, withResponse = false, bytes = blob(0xFF, 0x10)),
+            "wartui" to Record.Close(PEER, unsubscribe = true),
+            "wartui" to Record.Close(PEER, unsubscribe = false),
+            "app" to Record.Completed(1u, Outcome.Done),
+            "app" to Record.Completed(2u, Outcome.Recalled(known = true)),
+            "app" to Record.Completed(3u, Outcome.Recalled(known = false)),
+            "app" to Record.Completed(4u, Outcome.Known(emptyList())),
+            "app" to
+                Record.Completed(
+                    5u,
+                    Outcome.Known(
+                        listOf(
+                            Sighted(PEER, blob(0x44, 0xC0), "wartui 44:C0", live = true),
+                            Sighted(OTHER_PEER, id = null, name = null, live = false),
+                        ),
+                    ),
+                ),
+            "app" to Record.Completed(6u, Outcome.Connected(made = true, mtu = 185)),
+            "app" to Record.Completed(7u, Outcome.Connected(made = false, mtu = 23)),
+            "app" to Record.Completed(8u, Outcome.Failed(RadioErrorKind.NO_SERVICE, "no wartui service")),
+            "app" to Record.Heard(Sighted(PEER, blob(0x44, 0xC0), "wartui 44:C0", live = true)),
+            "app" to Record.Heard(Sighted(PEER, id = null, name = null, live = false)),
+            "app" to Record.Notified(PEER, blob(0x00, 0x2A, 0xFF)),
+            "app" to Record.Dropped(PEER, RadioErrorKind.DISCONNECTED, "the link dropped"),
+        )
 
     private fun fixture(): List<Line> {
         val lines = File(System.getProperty("wartui.records")!!).readLines()

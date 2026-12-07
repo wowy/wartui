@@ -3,15 +3,15 @@ package racing.deadbear.wartui.socket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Test
 
 private const val VID = AndroidUsb.CH343_VID
 private const val PID = AndroidUsb.CH343_PID
@@ -25,7 +25,9 @@ class AppSocketTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     /** A phone with one bridge attached and allowed, whose device is [standIn]. */
-    private class OneBridge(private val standIn: File) : UsbStack {
+    private class OneBridge(
+        private val standIn: File,
+    ) : UsbStack {
         val closed = CountDownLatch(1)
 
         override fun attached() = listOf(UsbPort("/dev/bus/usb/001/002", VID, PID))
@@ -59,9 +61,15 @@ class AppSocketTest {
     }
 
     /** A socket served over [stack], and a connection to it as the binary makes one. */
-    private fun connect(name: String, stack: UsbStack): LocalSocket = connect(name, UsbGate(stack))
+    private fun connect(
+        name: String,
+        stack: UsbStack,
+    ): LocalSocket = connect(name, UsbGate(stack))
 
-    private fun connect(name: String, gate: UsbGate): LocalSocket {
+    private fun connect(
+        name: String,
+        gate: UsbGate,
+    ): LocalSocket {
         val path = File(context.cacheDir, name).path
         AppSocket(path, gate) { _, _ -> error("these connections ask for no radio") }.start()
         return LocalSocket().apply { connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM)) }

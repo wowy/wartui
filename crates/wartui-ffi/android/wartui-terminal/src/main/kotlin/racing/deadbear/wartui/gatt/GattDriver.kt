@@ -71,42 +71,49 @@ class GattDriver(
     }
 
     /** Stop the scan and close every link: what the app does when nothing is left to report to. */
-    fun shutdown() = serial.run {
-        stopScanning()
-        links.keys.toList().forEach { release(it, unsubscribe = false, why = "the radio shut down") }
-    }
+    fun shutdown() =
+        serial.run {
+            stopScanning()
+            links.keys.toList().forEach { release(it, unsubscribe = false, why = "the radio shut down") }
+        }
 
     override fun pairsOnConnect(): Boolean = true
 
-    override fun recall(request: ULong, key: String) = serial.run {
+    override fun recall(
+        request: ULong,
+        key: String,
+    ) = serial.run {
         usable(request) { answer(request, Completion.Recalled(stack.knows(key))) }
     }
 
-    override fun known(request: ULong) = serial.run {
-        usable(request) {
-            // A listing holds no advertisement, so no id: the library keeps those it knows.
-            val bridges = stack.listed().map { Heard(it.peer, id = null, name = it.name, live = false) }
-            answer(request, Completion.Known(bridges))
-        }
-    }
-
-    override fun startScan(request: ULong) = serial.run {
-        usable(request) {
-            // Android refuses a second scan on the same callback.
-            stopScanning()
-            val failed = stack.startScan(
-                heard = { advert -> serial.run { heard(advert) } },
-                failed = { code -> serial.run { scanFailed(code) } },
-            )
-            if (failed == null) {
-                scanning = true
-                starting = request
-                serial.later(SCAN_START_WITHIN_MS) { if (starting == request) scanStarted() }
-            } else {
-                answer(request, Completion.Failed(failed))
+    override fun known(request: ULong) =
+        serial.run {
+            usable(request) {
+                // A listing holds no advertisement, so no id: the library keeps those it knows.
+                val bridges = stack.listed().map { Heard(it.peer, id = null, name = it.name, live = false) }
+                answer(request, Completion.Known(bridges))
             }
         }
-    }
+
+    override fun startScan(request: ULong) =
+        serial.run {
+            usable(request) {
+                // Android refuses a second scan on the same callback.
+                stopScanning()
+                val failed =
+                    stack.startScan(
+                        heard = { advert -> serial.run { heard(advert) } },
+                        failed = { code -> serial.run { scanFailed(code) } },
+                    )
+                if (failed == null) {
+                    scanning = true
+                    starting = request
+                    serial.later(SCAN_START_WITHIN_MS) { if (starting == request) scanStarted() }
+                } else {
+                    answer(request, Completion.Failed(failed))
+                }
+            }
+        }
 
     /** Answer the scan request that waits: the scan runs, or ran until it was stopped. */
     private fun scanStarted() {
@@ -127,7 +134,10 @@ class GattDriver(
 
     override fun stopScan() = serial.run { stopScanning() }
 
-    override fun connect(request: ULong, peer: String) = serial.run {
+    override fun connect(
+        request: ULong,
+        peer: String,
+    ) = serial.run {
         usable(request) {
             // A link left from an earlier try is not this one's: its callbacks would answer for it.
             release(peer, unsubscribe = false, why = "a new connection replaced it")
@@ -144,36 +154,59 @@ class GattDriver(
     }
 
     // The library gave up on the connect, so no `close` follows: this is the link's only end.
-    override fun abandon(peer: String) = serial.run {
-        release(peer, unsubscribe = false, why = "the connection was abandoned")
-    }
+    override fun abandon(peer: String) =
+        serial.run {
+            release(peer, unsubscribe = false, why = "the connection was abandoned")
+        }
 
-    override fun discover(request: ULong, peer: String) = queue(request, peer, Op.Discover(request))
+    override fun discover(
+        request: ULong,
+        peer: String,
+    ) = queue(request, peer, Op.Discover(request))
 
-    override fun subscribe(request: ULong, peer: String) = queue(request, peer, Op.Subscribe(request))
+    override fun subscribe(
+        request: ULong,
+        peer: String,
+    ) = queue(request, peer, Op.Subscribe(request))
 
-    override fun write(request: ULong, peer: String, bytes: ByteArray, withResponse: Boolean) =
-        queue(request, peer, Op.Write(request, bytes, withResponse))
+    override fun write(
+        request: ULong,
+        peer: String,
+        bytes: ByteArray,
+        withResponse: Boolean,
+    ) = queue(request, peer, Op.Write(request, bytes, withResponse))
 
     override fun mtu(peer: String): UShort = (up[peer] ?: MIN_MTU).toUShort()
 
     override fun isConnected(peer: String): Boolean = up.containsKey(peer)
 
-    override fun close(peer: String, unsubscribe: Boolean) = serial.run {
+    override fun close(
+        peer: String,
+        unsubscribe: Boolean,
+    ) = serial.run {
         release(peer, unsubscribe, why = "the link was closed")
     }
 
     /** Run [work], or fail [request] when Android's Bluetooth cannot be used. */
-    private fun usable(request: ULong, work: () -> Unit) {
+    private fun usable(
+        request: ULong,
+        work: () -> Unit,
+    ) {
         val why = stack.unusable()
         if (why == null) work() else answer(request, Completion.Failed(why))
     }
 
-    private fun answer(request: ULong, outcome: Completion) {
+    private fun answer(
+        request: ULong,
+        outcome: Completion,
+    ) {
         sink?.completed(request, outcome)
     }
 
-    private fun failed(kind: RadioErrorKind, text: String) = Completion.Failed(RadioError(kind, text))
+    private fun failed(
+        kind: RadioErrorKind,
+        text: String,
+    ) = Completion.Failed(RadioError(kind, text))
 
     private fun heard(advert: Advert) {
         if (!scanning) return
@@ -190,7 +223,11 @@ class GattDriver(
         stack.stopScan()
     }
 
-    private fun queue(request: ULong, peer: String, op: Op) = serial.run {
+    private fun queue(
+        request: ULong,
+        peer: String,
+        op: Op,
+    ) = serial.run {
         val held = links[peer]
         if (held == null || !held.isUp) {
             val why = ends[peer] ?: RadioError(RadioErrorKind.DISCONNECTED, "no link to $peer is up")
@@ -203,7 +240,11 @@ class GattDriver(
     }
 
     /** Take [peer]'s link out of the table, fail what waits on it, and shut it down. */
-    private fun release(peer: String, unsubscribe: Boolean, why: String) {
+    private fun release(
+        peer: String,
+        unsubscribe: Boolean,
+        why: String,
+    ) {
         val held = links[peer] ?: return
         // A link that dropped says so now, before what follows: its end is not this call's doing.
         if (held.ending) return held.conclude()
@@ -220,18 +261,30 @@ class GattDriver(
         /** The MTU request that precedes a connect's answer. */
         object Mtu : Op()
 
-        class Discover(val request: ULong) : Op()
+        class Discover(
+            val request: ULong,
+        ) : Op()
 
-        class Subscribe(val request: ULong) : Op()
+        class Subscribe(
+            val request: ULong,
+        ) : Op()
 
-        class Write(val request: ULong, val bytes: ByteArray, val withResponse: Boolean) : Op()
+        class Write(
+            val request: ULong,
+            val bytes: ByteArray,
+            val withResponse: Boolean,
+        ) : Op()
 
         /** Turning notifications off as a link closes. It answers no request. */
         object Unsubscribe : Op()
     }
 
     /** One link, and what Android says of it. Every member runs on [serial]. */
-    private inner class Held(val peer: String, val made: Boolean, var connecting: ULong?) : LinkEvents {
+    private inner class Held(
+        val peer: String,
+        val made: Boolean,
+        var connecting: ULong?,
+    ) : LinkEvents {
         lateinit var link: Link
         var isUp = false
         val waiting = ArrayDeque<Op>()
@@ -264,29 +317,43 @@ class GattDriver(
         fun pump() {
             while (running == null && !ending) {
                 val op = waiting.removeFirstOrNull() ?: return
-                val started = when (op) {
-                    Op.Mtu -> link.requestMtu(WANTED_MTU)
-                    is Op.Discover -> link.discover()
-                    is Op.Subscribe -> link.subscribe(true)
-                    is Op.Write -> link.write(op.bytes, op.withResponse)
-                    Op.Unsubscribe -> link.subscribe(false)
-                }
+                val started =
+                    when (op) {
+                        Op.Mtu -> link.requestMtu(WANTED_MTU)
+                        is Op.Discover -> link.discover()
+                        is Op.Subscribe -> link.subscribe(true)
+                        is Op.Write -> link.write(op.bytes, op.withResponse)
+                        Op.Unsubscribe -> link.subscribe(false)
+                    }
                 if (started) running = op else finish(op, RadioError(RadioErrorKind.OTHER, "Android would not start ${name(op)}"))
             }
         }
 
         /** Answer [op]'s request: done, or [error]. */
-        private fun finish(op: Op, error: RadioError?) {
+        private fun finish(
+            op: Op,
+            error: RadioError?,
+        ) {
             val outcome = if (error == null) Completion.Done else Completion.Failed(error)
             when (op) {
                 // The link keeps the smallest MTU when Android would not ask for more.
-                Op.Mtu -> rise()
-                is Op.Discover -> answer(op.request, outcome)
+                Op.Mtu -> {
+                    rise()
+                }
+
+                is Op.Discover -> {
+                    answer(op.request, outcome)
+                }
+
                 is Op.Subscribe -> {
                     if (error == null) subscribed = true
                     answer(op.request, outcome)
                 }
-                is Op.Write -> answer(op.request, outcome)
+
+                is Op.Write -> {
+                    answer(op.request, outcome)
+                }
+
                 Op.Unsubscribe -> {}
             }
         }
@@ -301,7 +368,11 @@ class GattDriver(
         }
 
         /** The running operation answered [status], for [expected]. Anything else is not its answer. */
-        private fun answered(expected: Class<out Op>, status: Int, done: (Op) -> RadioError?) {
+        private fun answered(
+            expected: Class<out Op>,
+            status: Int,
+            done: (Op) -> RadioError?,
+        ) {
             // A closing link waits on an answer at a time: an operation in flight when it
             // closed, then its unsubscription. Past those it disconnects.
             if (closing) return (next ?: ::disconnect)()
@@ -322,9 +393,18 @@ class GattDriver(
             waiting.clear()
             ops.forEach { op ->
                 when (op) {
-                    is Op.Discover -> answer(op.request, Completion.Failed(error))
-                    is Op.Subscribe -> answer(op.request, Completion.Failed(error))
-                    is Op.Write -> answer(op.request, Completion.Failed(error))
+                    is Op.Discover -> {
+                        answer(op.request, Completion.Failed(error))
+                    }
+
+                    is Op.Subscribe -> {
+                        answer(op.request, Completion.Failed(error))
+                    }
+
+                    is Op.Write -> {
+                        answer(op.request, Completion.Failed(error))
+                    }
+
                     Op.Mtu, Op.Unsubscribe -> {}
                 }
             }
@@ -336,7 +416,10 @@ class GattDriver(
          * [STEP_WITHIN_MS] so the client is not kept. Android runs one operation at a time and
          * refuses another meanwhile, so when one was in flight ([busy]) its answer is a step too.
          */
-        fun shut(unsubscribe: Boolean, busy: Boolean) {
+        fun shut(
+            unsubscribe: Boolean,
+            busy: Boolean,
+        ) {
             val wasUp = isUp
             closing = true
             isUp = false
@@ -378,21 +461,23 @@ class GattDriver(
             link.close()
         }
 
-        override fun connected() = serial.run {
-            if (!current || connecting == null) return@run
-            waiting.addFirst(Op.Mtu)
-            pump()
-        }
+        override fun connected() =
+            serial.run {
+                if (!current || connecting == null) return@run
+                waiting.addFirst(Op.Mtu)
+                pump()
+            }
 
-        override fun disconnected(status: Int) = serial.run {
-            if (closing) return@run end()
-            if (!current || ending) return@run
-            ending = true
-            endStatus = status
-            up.remove(peer)
-            val unexplained = status != Statuses.SUCCESS && !keyMissing && stack.bonded(peer)
-            if (unexplained) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
-        }
+        override fun disconnected(status: Int) =
+            serial.run {
+                if (closing) return@run end()
+                if (!current || ending) return@run
+                ending = true
+                endStatus = status
+                up.remove(peer)
+                val unexplained = status != Statuses.SUCCESS && !keyMissing && stack.bonded(peer)
+                if (unexplained) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
+            }
 
         /** Report the link's end, once, and let go of Android's client. */
         fun conclude() {
@@ -408,7 +493,10 @@ class GattDriver(
             end()
         }
 
-        override fun mtu(size: Int, status: Int) = serial.run {
+        override fun mtu(
+            size: Int,
+            status: Int,
+        ) = serial.run {
             if (closing || !current || ending) return@run
             if (status == Statuses.SUCCESS) this.size = size.coerceAtLeast(MIN_MTU)
             if (isUp) up[peer] = this.size
@@ -427,32 +515,36 @@ class GattDriver(
             pump()
         }
 
-        override fun discovered(status: Int) = serial.run {
-            answered(Op.Discover::class.java, status) {
-                if (link.finds()) null else RadioError(RadioErrorKind.NO_SERVICE, "$peer offers no wartui link service")
+        override fun discovered(status: Int) =
+            serial.run {
+                answered(Op.Discover::class.java, status) {
+                    if (link.finds()) null else RadioError(RadioErrorKind.NO_SERVICE, "$peer offers no wartui link service")
+                }
             }
-        }
 
         override fun subscribed(status: Int) = serial.run { answered(Op.Subscribe::class.java, status) { null } }
 
         override fun written(status: Int) = serial.run { answered(Op.Write::class.java, status) { null } }
 
-        override fun notified(bytes: ByteArray) = serial.run {
-            if (current && !closing) sink?.notified(peer, bytes)
-        }
+        override fun notified(bytes: ByteArray) =
+            serial.run {
+                if (current && !closing) sink?.notified(peer, bytes)
+            }
 
-        override fun keyMissing() = serial.run {
-            keyMissing = true
-            conclude()
-        }
+        override fun keyMissing() =
+            serial.run {
+                keyMissing = true
+                conclude()
+            }
 
-        private fun name(op: Op) = when (op) {
-            Op.Mtu -> "the MTU request"
-            is Op.Discover -> "service discovery"
-            is Op.Subscribe -> "the subscription to Up"
-            is Op.Write -> "the write to Down"
-            Op.Unsubscribe -> "the end of the subscription"
-        }
+        private fun name(op: Op) =
+            when (op) {
+                Op.Mtu -> "the MTU request"
+                is Op.Discover -> "service discovery"
+                is Op.Subscribe -> "the subscription to Up"
+                is Op.Write -> "the write to Down"
+                Op.Unsubscribe -> "the end of the subscription"
+            }
     }
 
     companion object {
