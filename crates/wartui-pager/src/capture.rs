@@ -139,10 +139,10 @@ pub fn start(
     settings: Settings,
 ) -> Result<Session, NotStarted> {
     let health = Box::new(wartui_desktop::health::read);
-    let bluetooth = planned.config.bluetooth;
+    let bluetooth = planned.config.bluetooth == Some(true);
     match Session::start(planned.config, link, announced, Some(health), settings) {
         Ok(session) => {
-            tracing::info!(db = %planned.path.display(), ?bluetooth, "capture started");
+            tracing::info!(db = %planned.path.display(), bluetooth, "capture started");
             Ok(session)
         }
         Err(Refused { reason, link }) => {
