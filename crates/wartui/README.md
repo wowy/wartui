@@ -526,6 +526,18 @@ after each commit; `--checkpoint-every MS` spaces those out, and `--inline-check
 own back in the commit. [`docs/store-io-findings.md`](../../docs/store-io-findings.md) has the
 method and numbers.
 
+### Probing the bridge's GPS receiver
+
+The hidden `gps-cold-start` cold-starts the bridge's receiver, so the next run's first fix starts
+from nothing. `--dump` instead polls the receiver's navigation database, prints its frame count
+and sizes, then writes it back and counts the receiver's acks. It takes `--bridge`, `--link` and
+`--config`, as `power-cycle` does, and saves nothing.
+
+```sh
+wartui gps-cold-start
+wartui gps-cold-start --dump
+```
+
 ### Flashing the fleet
 
 `flash-fleet` puts one node image on every attached ESP32-C5, several at once, never on the bridge.

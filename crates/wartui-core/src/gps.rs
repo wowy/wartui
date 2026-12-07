@@ -7,7 +7,9 @@
 //! **It has no thread of its own; two kinds of reader feed it.** The bridge's receiver has no
 //! thread at all: its bytes arrive on the link, and the runtime hands them to
 //! [`Gps::feed_bytes`], which splits UBX from NMEA ([`crate::ubx::Demux`]) and feeds the same
-//! parser a puck does. A host port's reader lives outside the crate (`wartui-desktop`'s `gps`),
+//! parser a puck does. The receiver's aiding replies, its navigation database and its answers to
+//! aiding, are returned to the runtime rather than kept: `Gps` stays a parser, and what to do with
+//! the database is the engine's. A host port's reader lives outside the crate (`wartui-desktop`'s `gps`),
 //! since only a desktop reads a USB receiver: it builds its receiver with [`Gps::for_reader`] and
 //! drives it through [`Gps::feed`], [`Gps::tick`], [`Gps::set_status`], [`Gps::settle`],
 //! [`Gps::unsettle`] and [`Gps::hold_no_port`], polling [`Gps::is_stopped`] and
@@ -41,7 +43,7 @@ use std::time::Duration;
 
 use crate::nmea::{Nmea, NmeaError, Report, Sky};
 use crate::position::{DEFAULT_MAX_AGE, Fix, PositionSource, is_fresh};
-use crate::ubx::{Demux, ValsetReply};
+use crate::ubx::{AidReply, Demux, ValsetReply};
 
 /// Longest line worth assembling. NMEA 0183 caps a sentence at 82 characters. This leaves room for
 /// proprietary sentences that ignore that, yet stops a receiver spewing binary from growing the
@@ -496,8 +498,10 @@ impl Gps {
 
     /// Offer a piece of the bridge's receiver stream, as of `now_ms`, in whatever pieces the
     /// bridge read it. Complete NMEA lines reach the parser. The receiver's answer to its rate is
-    /// logged, and other UBX is ignored.
-    pub fn feed_bytes(&self, bytes: &[u8], now_ms: i64) {
+    /// logged, its aiding replies completed in this piece are returned in order, and other UBX is
+    /// ignored. The list is empty but while the receiver answers aiding.
+    #[must_use]
+    pub fn feed_bytes(&self, bytes: &[u8], now_ms: i64) -> Vec<AidReply> {
         let mut guard = self.lock();
         let inner = &mut *guard;
         inner.tick(now_ms);
@@ -506,18 +510,22 @@ impl Gps {
         let mut demux = std::mem::take(&mut inner.demux);
         let mut lines = std::mem::take(&mut inner.lines);
         let mut valset = inner.valset.take();
+        let mut replies = Vec::new();
         demux.push(
             bytes,
             |run| lines.push(run, |line| inner.feed_line(line, now_ms)),
             |packet| {
                 if let Some(reply) = packet.valset_reply() {
                     Inner::note_valset(&mut valset, reply);
+                } else if let Some(reply) = packet.aiding() {
+                    replies.push(reply);
                 }
             },
         );
         inner.demux = demux;
         inner.lines = lines;
         inner.valset = valset;
+        replies
     }
 
     /// Age the retained fix as of `now_ms`, for the staleness log. The puck reader does this on
@@ -610,7 +618,10 @@ mod tests {
     use super::*;
     use crate::nmea::FixMode;
     use crate::position::DEFAULT_MAX_AGE;
-    use crate::ubx::{ACK_VALSET, NAK_VALSET};
+    use crate::ubx::{
+        ACK_VALSET, AidReply, MGA_ACK_ACCEPTED_FRAME, MGA_ACK_REFUSED_FRAME, MGA_DBD_FRAME,
+        NAK_VALSET,
+    };
 
     thread_local! {
         /// The calling test's captured lines, while a [`Logs`] guard lives.
@@ -1026,7 +1037,7 @@ mod tests {
         stream.extend_from_slice(b"\r\n");
         stream.extend_from_slice(SKY_GSA);
         stream.extend_from_slice(b"\r\n");
-        gps.feed_bytes(&stream, 1_000);
+        let _ = gps.feed_bytes(&stream, 1_000);
 
         let view = gps.view();
         assert!(view.sky.satellites.is_empty());
@@ -1036,7 +1047,7 @@ mod tests {
         assert!(gps.is_talking(1_000), "they still stand the host's search down");
 
         gps.set_sky_lists(true);
-        gps.feed_bytes(&stream, 1_100);
+        let _ = gps.feed_bytes(&stream, 1_100);
         assert_eq!(gps.view().sky.satellites.len(), 2);
         assert_eq!(gps.view().sky.mode, Some(FixMode::ThreeD));
     }
@@ -1075,7 +1086,7 @@ mod tests {
         stream.extend_from_slice(GGA_NO_FIX);
         stream.extend_from_slice(b"\r\n");
         for chunk in stream.chunks(7) {
-            gps.feed_bytes(chunk, 2_000);
+            let _ = gps.feed_bytes(chunk, 2_000);
         }
         let view = gps.view();
         assert_eq!(view.counters.fixes, 1);
@@ -1085,14 +1096,74 @@ mod tests {
     }
 
     #[test]
+    fn gps_returns_dbd_frames_in_order_when_receiver_dumps_its_database() {
+        let gps = Gps::bridged(DEFAULT_MAX_AGE);
+        let mut second = MGA_DBD_FRAME;
+        // Another record: a payload byte and the checksum after it move together.
+        second[6] = 0x01;
+        second[30] = 0xC0;
+        second[31] = 0x18;
+        let mut stream = MGA_DBD_FRAME.to_vec();
+        stream.extend_from_slice(&second);
+        let mut replies = Vec::new();
+        for chunk in stream.chunks(5) {
+            replies.extend(gps.feed_bytes(chunk, 1_000));
+        }
+        assert_eq!(
+            replies,
+            [AidReply::Dbd(MGA_DBD_FRAME.to_vec()), AidReply::Dbd(second.to_vec())]
+        );
+        assert_eq!(gps.view().counters.rejected, 0);
+    }
+
+    #[test]
+    fn gps_parses_nmea_when_dbd_frames_interleave() {
+        let gps = Gps::bridged(DEFAULT_MAX_AGE);
+        let mut stream = MGA_DBD_FRAME.to_vec();
+        stream.extend_from_slice(&streamed(GGA));
+        stream.extend_from_slice(&MGA_DBD_FRAME);
+        stream.extend_from_slice(&streamed(GGA_NO_FIX));
+        stream.extend_from_slice(&MGA_DBD_FRAME);
+        let mut replies = 0;
+        for chunk in stream.chunks(7) {
+            replies += gps.feed_bytes(chunk, 2_000).len();
+        }
+        assert_eq!(replies, 3);
+        let view = gps.view();
+        assert_eq!(view.counters.fixes, 1);
+        assert_eq!(view.counters.sentences, 2);
+        assert_eq!(view.counters.rejected, 0);
+    }
+
+    #[test]
+    fn gps_returns_aiding_acks_when_receiver_answers_aiding() {
+        let gps = Gps::bridged(DEFAULT_MAX_AGE);
+        let mut stream = MGA_ACK_ACCEPTED_FRAME.to_vec();
+        stream.extend_from_slice(&ACK_VALSET);
+        stream.extend_from_slice(&MGA_ACK_REFUSED_FRAME);
+        assert_eq!(
+            gps.feed_bytes(&stream, 1_000),
+            [AidReply::Ack { accepted: true }, AidReply::Ack { accepted: false }]
+        );
+    }
+
+    #[test]
+    fn gps_returns_no_replies_when_stream_holds_no_aiding() {
+        let gps = Gps::bridged(DEFAULT_MAX_AGE);
+        let mut stream = streamed(GGA);
+        stream.extend_from_slice(&ACK_VALSET);
+        assert!(gps.feed_bytes(&stream, 1_000).is_empty());
+    }
+
+    #[test]
     fn gps_logs_refused_rate_once_when_receiver_repeats_its_nak() {
         let logs = Logs::capture();
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         for now_ms in 0..10 {
-            gps.feed_bytes(&NAK_VALSET, now_ms);
+            let _ = gps.feed_bytes(&NAK_VALSET, now_ms);
         }
-        gps.feed_bytes(&ACK_VALSET, 10);
-        gps.feed_bytes(&NAK_VALSET, 11);
+        let _ = gps.feed_bytes(&ACK_VALSET, 10);
+        let _ = gps.feed_bytes(&NAK_VALSET, 11);
         assert_eq!(gps.view().counters.rejected, 0);
         logs.assert_messages(&[
             "the GPS receiver refused its rate",
@@ -1105,9 +1176,9 @@ mod tests {
         let logs = Logs::capture();
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         for now_ms in 0..3 {
-            gps.feed_bytes(b"$GNTXT,01,01,00,txbuf alloc*61\r\n", now_ms);
+            let _ = gps.feed_bytes(b"$GNTXT,01,01,00,txbuf alloc*61\r\n", now_ms);
         }
-        gps.feed_bytes(b"$GNTXT,01,01,02,ANTSTATUS=OK*25\r\n", 3);
+        let _ = gps.feed_bytes(b"$GNTXT,01,01,02,ANTSTATUS=OK*25\r\n", 3);
         assert_eq!(gps.view().counters.rejected, 0);
         logs.assert_messages(&["the GPS receiver is dropping output"]);
     }
@@ -1118,7 +1189,7 @@ mod tests {
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         let mut sentence = GGA.to_vec();
         sentence.extend_from_slice(b"\r\n");
-        gps.feed_bytes(&sentence, 1_000);
+        let _ = gps.feed_bytes(&sentence, 1_000);
         gps.tick(7_000);
         logs.assert_messages(&["gps fix acquired", "gps fix stale"]);
     }
@@ -1149,10 +1220,10 @@ mod tests {
         // A receiver with no sky still sends every epoch. That is the bridge's receiver at work.
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         assert!(!gps.is_talking(1_000), "nothing heard yet");
-        gps.feed_bytes(&streamed(GGA_NO_FIX), 1_000);
+        let _ = gps.feed_bytes(&streamed(GGA_NO_FIX), 1_000);
         assert!(gps.is_talking(6_000));
         assert!(!gps.is_talking(6_001));
-        gps.feed_bytes(b"$GPGSV,1,1,00*79\r\n", 6_001);
+        let _ = gps.feed_bytes(b"$GPGSV,1,1,00*79\r\n", 6_001);
         assert!(gps.is_talking(6_001));
     }
 
@@ -1160,19 +1231,20 @@ mod tests {
     fn gps_is_not_talking_when_bytes_hold_no_valid_sentence() {
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         // GGA_NO_FIX with its checksum broken.
-        gps.feed_bytes(b"$GPGGA,123520.00,4807.038,N,01131.000,E,0,00,,,M,,M,,*00\r\n", 1_000);
-        gps.feed_bytes(&ACK_VALSET, 1_000);
+        let _ =
+            gps.feed_bytes(b"$GPGGA,123520.00,4807.038,N,01131.000,E,0,00,,,M,,M,,*00\r\n", 1_000);
+        let _ = gps.feed_bytes(&ACK_VALSET, 1_000);
         assert!(!gps.is_talking(1_000));
     }
 
     #[test]
     fn gps_is_not_talking_when_stream_resets_until_a_new_sentence_arrives() {
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
-        gps.feed_bytes(&streamed(GGA_NO_FIX), 1_000);
+        let _ = gps.feed_bytes(&streamed(GGA_NO_FIX), 1_000);
         gps.reset_stream();
         // Heard within the age limit, but before the reconnect.
         assert!(!gps.is_talking(2_000));
-        gps.feed_bytes(&streamed(GGA_NO_FIX), 3_000);
+        let _ = gps.feed_bytes(&streamed(GGA_NO_FIX), 3_000);
         assert!(gps.is_talking(3_000));
     }
 
@@ -1181,14 +1253,14 @@ mod tests {
         let gps = Gps::bridged(DEFAULT_MAX_AGE);
         // Half a sentence, then a reconnect, then the tail of another: joined, the two would parse
         // as nothing and count as rejected, or worse, as a sentence neither sent.
-        gps.feed_bytes(&GGA[..30], 1_000);
+        let _ = gps.feed_bytes(&GGA[..30], 1_000);
         gps.reset_stream();
-        gps.feed_bytes(&GGA[30..], 2_000);
-        gps.feed_bytes(b"\r\n", 2_000);
+        let _ = gps.feed_bytes(&GGA[30..], 2_000);
+        let _ = gps.feed_bytes(b"\r\n", 2_000);
         assert_eq!(gps.view().counters.fixes, 0);
         let mut sentence = GGA.to_vec();
         sentence.extend_from_slice(b"\r\n");
-        gps.feed_bytes(&sentence, 3_000);
+        let _ = gps.feed_bytes(&sentence, 3_000);
         assert_eq!(gps.view().counters.fixes, 1);
     }
 
@@ -1198,7 +1270,7 @@ mod tests {
         gps.set_sky_lists(true);
         let mut stream = GGA.to_vec();
         stream.extend_from_slice(b"\r\n$GPGSV,1,1,02,10,63,137,17,08,49,090,26,1*69\r\n");
-        gps.feed_bytes(&stream, 1_000);
+        let _ = gps.feed_bytes(&stream, 1_000);
         let (latest, sky) = (gps.latest(), gps.view().sky);
         assert_eq!(sky.satellites.len(), 2);
         gps.reset_stream();

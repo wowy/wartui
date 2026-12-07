@@ -1,13 +1,19 @@
-//! The u-blox side of a bridge's GPS receiver: the configuration the host writes to it, and the
-//! split of what it sends back into NMEA and UBX.
+//! The u-blox side of a bridge's GPS receiver: the configuration and aiding the host writes to it,
+//! and the split of what it sends back into NMEA and UBX.
 //!
 //! The bridge is a byte pipe (`firmware/common/src/gps.rs`), so everything that knows the receiver
-//! speaks UBX lives here. A change to the rate or the sentence set then costs a `cargo run`, not a
-//! reflash.
+//! speaks UBX lives here. A change to the rate, the sentence set or the aiding then costs a
+//! `cargo run`, not a reflash.
 //!
-//! **The configuration goes to RAM only.** [`valset_rate`] writes layer RAM and never BBR or flash,
-//! so nothing persists on the receiver: a power cycle returns it to its defaults, and the host
-//! writes the configuration again rather than trusting what the receiver remembers.
+//! **The configuration goes to RAM only.** [`valset_rate`] and [`valset_ack_aiding`] write layer
+//! RAM and never BBR or flash, so nothing persists on the receiver: a power cycle returns it to its
+//! defaults, and the host writes the configuration again rather than trusting what the receiver
+//! remembers.
+//!
+//! **The host keeps the receiver's navigation database, not the receiver.** [`mga_dbd_poll`] asks
+//! for it as `MGA-DBD` frames, which [`Packet::aiding`] returns verbatim, and a later power-up gets
+//! them back with the time ([`mga_ini_time_utc`]) and the last position ([`mga_ini_pos_llh`]). The
+//! receiver holds them in RAM only, so a receiver whose backup cell is flat still starts warm.
 //!
 //! **The receiver's stream interleaves NMEA and UBX**, and the bridge splits it wherever an I2C
 //! read ended. [`Demux`] reassembles a UBX packet across those splits and passes every other byte
@@ -16,6 +22,9 @@
 //! that many bytes before the demux resynchronizes.
 
 use std::ops::RangeInclusive;
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, Timelike};
 
 /// The update rates [`valset_rate`] accepts, in hertz. Out-of-range rates clamp to it.
 pub const RATE_HZ: RangeInclusive<u8> = 1..=5;
@@ -25,8 +34,9 @@ pub const RATE_HZ: RangeInclusive<u8> = 1..=5;
 pub const DEFAULT_RATE_HZ: u8 = 5;
 
 /// The longest UBX payload [`Demux`] reassembles. The receiver is configured for NMEA, so its
-/// UBX is acknowledgments and the occasional poll reply, all far shorter. A longer length is a
-/// stray sync in the stream, and the packet is dropped.
+/// UBX is acknowledgments and the replies to the host's polls. `MGA-DBD` replies are the longest of
+/// those; u-blox documents no maximum, and `wartui gps-cold-start --dump` measures them. A longer
+/// length is a stray sync in the stream, and the packet is dropped.
 pub const MAX_PAYLOAD: usize = 512;
 
 const SYNC1: u8 = 0xB5;
@@ -39,7 +49,20 @@ const CLASS_ACK: u8 = 0x05;
 const ID_ACK_NAK: u8 = 0x00;
 const ID_ACK_ACK: u8 = 0x01;
 const CLASS_CFG: u8 = 0x06;
+const ID_CFG_RST: u8 = 0x04;
 const ID_CFG_VALSET: u8 = 0x8A;
+const CLASS_MGA: u8 = 0x13;
+const ID_MGA_INI: u8 = 0x40;
+const ID_MGA_ACK: u8 = 0x60;
+const ID_MGA_DBD: u8 = 0x80;
+
+/// `MGA-INI` message types.
+const INI_POS_LLH: u8 = 0x01;
+const INI_TIME_UTC: u8 = 0x10;
+/// `MGA-INI-TIME_UTC`'s leap seconds when they are unknown (-128).
+const LEAP_SECS_UNKNOWN: u8 = 0x80;
+/// `MGA-ACK`'s type for a message the receiver used.
+const MGA_ACK_ACCEPTED: u8 = 0x01;
 
 /// VALSET's layer bit for RAM: applied now, lost at power-off.
 const LAYER_RAM: u8 = 0x01;
@@ -55,6 +78,7 @@ const CFG_MSGOUT_NMEA_GLL_I2C: u32 = 0x2091_00C9;
 const CFG_MSGOUT_NMEA_VTG_I2C: u32 = 0x2091_00B0;
 const CFG_UART1OUTPROT_UBX: u32 = 0x1074_0001;
 const CFG_UART1OUTPROT_NMEA: u32 = 0x1074_0002;
+const CFG_NAVSPG_ACKAIDING: u32 = 0x1011_0025;
 
 /// One `UBX-CFG-VALSET` that sets the receiver's navigation rate and the NMEA it sends on I2C.
 ///
@@ -93,6 +117,73 @@ pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
         payload.push(every);
     }
     encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+}
+
+/// One `UBX-CFG-VALSET` that has the receiver answer each aiding message with an `MGA-ACK`, so the
+/// host paces its writes by what was used. Its own frame, apart from [`valset_rate`]: a receiver
+/// that refuses the key then refuses nothing else.
+#[must_use]
+pub fn valset_ack_aiding() -> Vec<u8> {
+    let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
+    payload.extend_from_slice(&CFG_NAVSPG_ACKAIDING.to_le_bytes());
+    payload.push(1);
+    encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+}
+
+/// `UBX-MGA-DBD` with no payload: the poll for the receiver's navigation database. The receiver
+/// answers with a run of `MGA-DBD` frames and no end marker.
+#[must_use]
+pub fn mga_dbd_poll() -> Vec<u8> {
+    encode(CLASS_MGA, ID_MGA_DBD, &[])
+}
+
+/// The latest instant [`mga_ini_time_utc`] sends, the end of year 9999. A later one is clamped.
+const MAX_UNIX_MS: i64 = 253_402_300_799_999;
+
+/// `UBX-MGA-INI-TIME_UTC`: the time as of the receipt of this message, `unix_ms` (clamped to
+/// years 1970 through 9999), within `tacc`. The leap seconds are sent as unknown, so the receiver
+/// takes its own.
+#[must_use]
+pub fn mga_ini_time_utc(unix_ms: i64, tacc: Duration) -> Vec<u8> {
+    let at = DateTime::from_timestamp_millis(unix_ms.clamp(0, MAX_UNIX_MS)).unwrap_or_default();
+    let year = u16::try_from(at.year()).unwrap_or(u16::MAX);
+    // `chrono` counts a leap second as a second 59 past a billion nanoseconds.
+    let ns = at.nanosecond().min(999_999_999);
+    // Reference 0: the time is that of this message's receipt, with no external source.
+    let mut payload = vec![INI_TIME_UTC, 0x00, 0x00, LEAP_SECS_UNKNOWN];
+    payload.extend_from_slice(&year.to_le_bytes());
+    for field in [at.month(), at.day(), at.hour(), at.minute(), at.second()] {
+        payload.push(u8::try_from(field).unwrap_or(u8::MAX));
+    }
+    payload.push(0x00);
+    payload.extend_from_slice(&ns.to_le_bytes());
+    let tacc_s = u16::try_from(tacc.as_secs()).unwrap_or(u16::MAX);
+    payload.extend_from_slice(&tacc_s.to_le_bytes());
+    payload.extend_from_slice(&[0x00, 0x00]);
+    payload.extend_from_slice(&tacc.subsec_nanos().to_le_bytes());
+    encode(CLASS_MGA, ID_MGA_INI, &payload)
+}
+
+/// `UBX-MGA-INI-POS_LLH`: a position in degrees and meters above the ellipsoid, within `acc_m`.
+#[must_use]
+pub fn mga_ini_pos_llh(lat_deg: f64, lon_deg: f64, alt_m: f64, acc_m: u32) -> Vec<u8> {
+    // Float-to-int `as` saturates, and every real position fits.
+    let lat = (lat_deg * 1e7).round() as i32;
+    let lon = (lon_deg * 1e7).round() as i32;
+    let alt_cm = (alt_m * 100.0).round() as i32;
+    let mut payload = vec![INI_POS_LLH, 0x00, 0x00, 0x00];
+    for field in [lat, lon, alt_cm] {
+        payload.extend_from_slice(&field.to_le_bytes());
+    }
+    payload.extend_from_slice(&acc_m.saturating_mul(100).to_le_bytes());
+    encode(CLASS_MGA, ID_MGA_INI, &payload)
+}
+
+/// `UBX-CFG-RST` for a cold start: every navigation record cleared, and GNSS alone restarted by a
+/// controlled software reset. For the bench, to measure a first fix from nothing.
+#[must_use]
+pub fn cfg_rst_cold() -> Vec<u8> {
+    encode(CLASS_CFG, ID_CFG_RST, &[0xFF, 0xFF, 0x02, 0x00])
 }
 
 /// A UBX frame: sync, class, id, little-endian length, payload and checksum.
@@ -135,7 +226,36 @@ pub enum ValsetReply {
     Refused,
 }
 
+/// The receiver's aiding traffic, as [`Packet::aiding`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AidReply {
+    /// One `MGA-DBD` frame of the navigation database, whole and verbatim, from sync to checksum,
+    /// to be written back as it came.
+    Dbd(Vec<u8>),
+    /// An `MGA-ACK` for one aiding message: whether the receiver used it.
+    Ack {
+        /// `true` when the receiver used the message, `false` when it did not.
+        accepted: bool,
+    },
+}
+
 impl Packet<'_> {
+    /// Whether this packet is aiding traffic: a database frame, or an aiding message's answer.
+    #[must_use]
+    pub fn aiding(&self) -> Option<AidReply> {
+        if self.class != CLASS_MGA {
+            return None;
+        }
+        match self.id {
+            ID_MGA_DBD => Some(AidReply::Dbd(encode(self.class, self.id, self.payload))),
+            ID_MGA_ACK => self
+                .payload
+                .first()
+                .map(|&kind| AidReply::Ack { accepted: kind == MGA_ACK_ACCEPTED }),
+            _ => None,
+        }
+    }
+
     /// Whether this packet acknowledges a `CFG-VALSET`, and which way.
     #[must_use]
     pub fn valset_reply(&self) -> Option<ValsetReply> {
@@ -154,10 +274,18 @@ impl Packet<'_> {
 ///
 /// Fed in whatever pieces the bridge read, it holds a partial UBX packet across calls. NMEA
 /// bytes pass through in order, unparsed, for the line reader.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Demux {
     /// The packet being reassembled, from its first sync byte. Empty while scanning NMEA.
     packet: Vec<u8>,
+    /// The longest payload reassembled.
+    max_payload: usize,
+}
+
+impl Default for Demux {
+    fn default() -> Self {
+        Self::with_max_payload(MAX_PAYLOAD)
+    }
 }
 
 impl Demux {
@@ -165,6 +293,13 @@ impl Demux {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A demux that reassembles payloads up to `max_payload` rather than [`MAX_PAYLOAD`], for a
+    /// bench that measures what the receiver sends.
+    #[must_use]
+    pub const fn with_max_payload(max_payload: usize) -> Self {
+        Self { packet: Vec::new(), max_payload }
     }
 
     /// Consume the next piece of the stream.
@@ -196,7 +331,7 @@ impl Demux {
                 continue;
             }
             let len = usize::from(u16::from_le_bytes([self.packet[4], self.packet[5]]));
-            if len > MAX_PAYLOAD {
+            if len > self.max_payload {
                 self.packet.clear();
                 run = i + 1;
                 continue;
@@ -225,6 +360,25 @@ pub(crate) const ACK_VALSET: [u8; 10] =
 #[cfg(test)]
 pub(crate) const NAK_VALSET: [u8; 10] =
     [0xB5, 0x62, 0x05, 0x00, 0x02, 0x00, 0x06, 0x8A, 0x97, 0xBC];
+
+/// The receiver's `MGA-ACK` for an `MGA-INI` it used.
+#[cfg(test)]
+pub(crate) const MGA_ACK_ACCEPTED_FRAME: [u8; 16] = [
+    0xB5, 0x62, 0x13, 0x60, 0x08, 0x00, 0x01, 0x00, 0x00, 0x40, 0x10, 0x00, 0x00, 0x00, 0xCC, 0xDC,
+];
+
+/// The receiver's `MGA-ACK` for an `MGA-INI` it did not use.
+#[cfg(test)]
+pub(crate) const MGA_ACK_REFUSED_FRAME: [u8; 16] = [
+    0xB5, 0x62, 0x13, 0x60, 0x08, 0x00, 0x00, 0x00, 0x03, 0x40, 0x10, 0x00, 0x00, 0x00, 0xCE, 0xE6,
+];
+
+/// An `MGA-DBD` frame as the receiver sends it, its payload made up.
+#[cfg(test)]
+pub(crate) const MGA_DBD_FRAME: [u8; 32] = [
+    0xB5, 0x62, 0x13, 0x80, 0x18, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0xBF, 0x00,
+];
 
 #[cfg(test)]
 mod tests {
@@ -325,6 +479,100 @@ mod tests {
         }
     }
 
+    // The frames below were worked out independently of `encode`, checksums included.
+
+    #[test]
+    fn ubx_encodes_dbd_poll_byte_for_byte() {
+        assert_eq!(mga_dbd_poll(), [0xB5, 0x62, 0x13, 0x80, 0x00, 0x00, 0x93, 0xCC]);
+    }
+
+    #[test]
+    fn ubx_encodes_time_byte_for_byte_when_given_unix_ms_and_accuracy() {
+        // 2026-12-06 12:34:56.789 UTC within 2.5 s, leap seconds unknown.
+        let expected = [
+            0xB5, 0x62, 0x13, 0x40, 0x18, 0x00, 0x10, 0x00, 0x00, 0x80, 0xEA, 0x07, 0x0C, 0x06,
+            0x0C, 0x22, 0x38, 0x00, 0x40, 0x2F, 0x07, 0x2F, 0x02, 0x00, 0x00, 0x00, 0x00, 0x65,
+            0xCD, 0x1D, 0x5A, 0x05,
+        ];
+        assert_eq!(mga_ini_time_utc(1_796_560_496_789, Duration::from_millis(2_500)), expected);
+    }
+
+    #[test]
+    fn ubx_encodes_position_byte_for_byte_when_given_lat_lon_alt_and_accuracy() {
+        // 37.7749, -122.4194, 12.3 m, within 50 km.
+        let expected = [
+            0xB5, 0x62, 0x13, 0x40, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0xFE, 0x83, 0x16,
+            0x30, 0x48, 0x08, 0xB7, 0xCE, 0x04, 0x00, 0x00, 0x40, 0x4B, 0x4C, 0x00, 0xE7, 0x1A,
+        ];
+        assert_eq!(mga_ini_pos_llh(37.7749, -122.4194, 12.3, 50_000), expected);
+    }
+
+    #[test]
+    fn ubx_encodes_ack_aiding_valset_byte_for_byte() {
+        // CFG-NAVSPG-ACKAIDING = 1, layer RAM.
+        let expected = [
+            0xB5, 0x62, 0x06, 0x8A, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00, 0x25, 0x00, 0x11, 0x10,
+            0x01, 0xE1, 0x3E,
+        ];
+        assert_eq!(valset_ack_aiding(), expected);
+    }
+
+    #[test]
+    fn ubx_encodes_cold_reset_byte_for_byte() {
+        // navBbrMask 0xFFFF, resetMode 0x02.
+        let expected = [0xB5, 0x62, 0x06, 0x04, 0x04, 0x00, 0xFF, 0xFF, 0x02, 0x00, 0x0E, 0x61];
+        assert_eq!(cfg_rst_cold(), expected);
+    }
+
+    #[test]
+    fn ubx_aiding_frames_fit_gps_write_when_encoded() {
+        let time = mga_ini_time_utc(i64::MAX, Duration::MAX);
+        let position = mga_ini_pos_llh(90.0, 180.0, 1e9, u32::MAX);
+        for frame in [mga_dbd_poll(), time, position, valset_ack_aiding(), cfg_rst_cold()] {
+            assert!(frame.len() <= GPS_WRITE_MAX);
+        }
+    }
+
+    /// Every packet in `stream`, read as aiding.
+    fn aiding(stream: &[u8]) -> Vec<Option<AidReply>> {
+        let mut replies = Vec::new();
+        Demux::new().push(stream, |_| {}, |packet| replies.push(packet.aiding()));
+        replies
+    }
+
+    #[test]
+    fn ubx_recognizes_aiding_ack_when_receiver_used_the_message() {
+        assert_eq!(aiding(&MGA_ACK_ACCEPTED_FRAME), [Some(AidReply::Ack { accepted: true })]);
+    }
+
+    #[test]
+    fn ubx_recognizes_aiding_refusal_when_receiver_did_not_use_the_message() {
+        assert_eq!(aiding(&MGA_ACK_REFUSED_FRAME), [Some(AidReply::Ack { accepted: false })]);
+    }
+
+    #[test]
+    fn ubx_returns_dbd_frame_verbatim_when_it_comes_through_demux_amid_nmea() {
+        let mut stream = b"$A\r\n".to_vec();
+        stream.extend_from_slice(&MGA_DBD_FRAME);
+        stream.extend_from_slice(b"$B\r\n");
+        for cut in 0..=stream.len() {
+            let (head, tail) = stream.split_at(cut);
+            let mut demux = Demux::new();
+            let mut replies = Vec::new();
+            for chunk in [head, tail] {
+                demux.push(chunk, |_| {}, |packet| replies.push(packet.aiding()));
+            }
+            assert_eq!(replies, [Some(AidReply::Dbd(MGA_DBD_FRAME.to_vec()))], "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn ubx_ignores_packet_as_aiding_when_it_is_not_mga() {
+        assert_eq!(aiding(&ACK_VALSET), [None]);
+        // MGA-INI, echoed: MGA, but neither a database frame nor an answer.
+        assert_eq!(aiding(&mga_ini_pos_llh(0.0, 0.0, 0.0, 1)), [None]);
+    }
+
     #[test]
     fn ubx_demux_separates_ack_from_nmea_when_interleaved() {
         let mut stream = b"$GNGGA,1*00\r\n".to_vec();
@@ -387,6 +635,21 @@ mod tests {
         let seen = demux_all(&[&stream]);
         assert_eq!(seen.nmea, b"$A\r\n");
         assert_eq!(seen.packets.len(), 1);
+    }
+
+    #[test]
+    fn ubx_demux_reassembles_oversize_packet_when_built_with_larger_cap() {
+        let payload = vec![0xAA; MAX_PAYLOAD + 1];
+        let frame = encode(CLASS_MGA, ID_MGA_DBD, &payload);
+        assert!(demux_all(&[&frame]).packets.is_empty());
+
+        let mut packets = Vec::new();
+        Demux::with_max_payload(usize::from(u16::MAX)).push(
+            &frame,
+            |_| {},
+            |packet| packets.push(packet.payload.len()),
+        );
+        assert_eq!(packets, [MAX_PAYLOAD + 1]);
     }
 
     #[test]

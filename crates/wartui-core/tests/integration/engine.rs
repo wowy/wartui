@@ -1930,7 +1930,7 @@ fn engine_snapshot_shows_bridge_receiver_when_it_sends_no_fix_sentences() {
     let (bridge, host) = (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached());
     let mut engine = engine(config_with_receivers(&bridge, &host), &clock);
     engine.handle(connected(), clock.at(1));
-    bridge.feed_bytes(GSV, clock.at(2).unix_ms);
+    let _ = bridge.feed_bytes(GSV, clock.at(2).unix_ms);
     assert!(shows_bridge_gps(&engine, clock.at(2)));
     assert!(!shows_bridge_gps(&engine, clock.at(8)), "the last sentence is past the age limit");
     engine.handle(disconnected("unplugged"), clock.at(3));
@@ -1945,7 +1945,7 @@ fn engine_snapshot_shows_pinned_host_receiver_when_bridge_receiver_is_talking() 
     let host = Gps::for_reader(true, true, DEFAULT_MAX_AGE);
     let mut engine = engine(config_with_receivers(&bridge, &host), &clock);
     engine.handle(connected(), clock.at(1));
-    bridge.feed_bytes(&streamed_gga(), clock.at(2).unix_ms);
+    let _ = bridge.feed_bytes(&streamed_gga(), clock.at(2).unix_ms);
     assert!(!shows_bridge_gps(&engine, clock.at(2)));
 }
 

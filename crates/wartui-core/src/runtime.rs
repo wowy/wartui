@@ -172,7 +172,7 @@ pub async fn drive(
             Event::Link(LinkEvent::Message(BridgeToHost::Gps { bytes })) => {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 if let Some(gps) = &bridge_gps {
-                    gps.feed_bytes(bytes, now_ms);
+                    let _ = gps.feed_bytes(bytes, now_ms);
                 }
                 engine.position().stand_down(now_ms, engine.bridge_connected());
                 continue;

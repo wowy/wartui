@@ -187,7 +187,7 @@ mod tests {
             ..Sources::default()
         };
         let chain = sources.chain(DEFAULT_MAX_AGE);
-        bridge.feed_bytes(GGA_NO_FIX, 1_000);
+        let _ = bridge.feed_bytes(GGA_NO_FIX, 1_000);
         assert!(bridge.is_talking(1_000));
         chain.stand_down(1_000, true);
         assert!(*platform.wanted().borrow());
