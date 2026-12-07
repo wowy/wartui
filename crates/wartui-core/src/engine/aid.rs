@@ -34,13 +34,16 @@
 //! batches can come closer: a poll's rate, then a `Heard` whose answers release the next replayed
 //! write. So every `GpsWrite` goes through `Writer::send`, which keeps them apart across batches,
 //! and so one per batch at most. A replayed write or a dump's poll that would break the gap waits
-//! for a later tick or `Heard`. A rate that would is skipped for that poll: it is idempotent and
-//! goes with every poll. A link change resets the gap, so a connection's first rate, which the
-//! replay waits for, always goes.
+//! for a later tick or `Heard`. A rate that would is pending, and goes at the first tick the gap
+//! clears, ahead of any aiding write. A link change resets the gap, so a connection's first rate,
+//! which the replay waits for, always goes. The gap is measured when the engine queues a write,
+//! not when it reaches the bridge: over Bluetooth, or behind a backed-up bulk queue, two writes can
+//! still arrive together, and the bridge drops the second. That costs a dump until the next
+//! [`DUMP_EVERY`], a replay one write smaller, or a rate until the next poll resends it; each heals
+//! itself.
 //!
-//! **The time goes only when the host's clock is right** ([`EngineConfig::clock_trusted`]), and
-//! never when it reads earlier than the saved dump: a receiver told a wrong time searches the
-//! wrong sky, which is slower than no time at all.
+//! **The time goes only when the host's clock is right** ([`EngineConfig::clock_trusted`]): a
+//! receiver told a wrong time searches the wrong sky, which is slower than no time at all.
 //!
 //! [`EngineConfig::clock_trusted`]: super::EngineConfig::clock_trusted
 
@@ -117,6 +120,8 @@ pub(super) struct Aid {
     held: Option<(Mac, SavedAid)>,
     /// Whether this connection's [`AidEvent::Loaded`] has arrived.
     loaded: bool,
+    /// Whether a rate write waits for the gap to clear: it goes at the next tick that allows it.
+    pub(super) rate_pending: bool,
     /// Whether the rate, which turns the aiding answers on, has gone to the receiver since it was
     /// last connected or plugged in. Set when the rate goes into a batch, not when the receiver
     /// answers it: a lost rate write leaves the replay's writes each waiting out [`ACK_WAIT`] until
@@ -144,17 +149,21 @@ pub(super) struct Writer {
 
 impl Writer {
     /// Whether a write may go at `now`.
-    fn clear(&self, now: Instant) -> bool {
+    pub(super) fn clear(&self, now: Instant) -> bool {
         self.last.is_none_or(|last| now.duration_since(last) >= WRITE_GAP)
     }
 
-    /// Queue `bytes` for the receiver, unless a write went within [`WRITE_GAP`]. Returns whether
-    /// it was queued. Every caller's bytes fit one `GpsWrite`.
+    /// Queue `bytes` for the receiver, unless a write went within [`WRITE_GAP`] or they are longer
+    /// than [`GPS_WRITE_MAX`], which logs a warning. Returns whether they were queued.
     pub(super) fn send(&mut self, bytes: &[u8], now: Instant, batch: &mut ActionBatch) -> bool {
         if !self.clear(now) {
             return false;
         }
-        let bytes = GpsWriteBytes::from_slice(bytes).expect("a receiver write fits one GpsWrite");
+        let Ok(bytes) = GpsWriteBytes::from_slice(bytes) else {
+            let len = bytes.len();
+            tracing::warn!(len, max = GPS_WRITE_MAX, "receiver write not sent: too long");
+            return false;
+        };
         batch.bulk.push(HostToBridge::GpsWrite { bytes });
         self.last = Some(now);
         true
@@ -186,7 +195,8 @@ struct Running {
     acked: usize,
     /// Messages the receiver did not use.
     refused: usize,
-    /// How old the database was when the replay began, in seconds.
+    /// How old the database was when the replay began, in seconds: the host's clock less the
+    /// dump's stamp, negative when the clock that stamped it ran ahead of this one.
     saved_age_s: i64,
     /// Whether the position was sent.
     position: bool,
@@ -217,6 +227,7 @@ impl Aid {
     pub(super) fn on_link_change(&mut self) {
         self.loaded = false;
         self.writer = Writer::default();
+        self.rate_pending = false;
         self.forget_receiver();
     }
 
@@ -295,7 +306,10 @@ impl FleetEngine {
                 }
             }
         }
-        self.advance_replay(now, batch);
+        // A rate the gap held goes first, on the next tick; the replay waits behind it.
+        if !self.aid.rate_pending {
+            self.advance_replay(now, batch);
+        }
     }
 
     /// Each tick: end a dump, start or advance a replay, and poll for a dump when one is due.
@@ -399,12 +413,15 @@ impl FleetEngine {
         {
             return;
         }
-        if !self.aid.writer.send(&ubx::mga_dbd_poll(), now.mono, batch) {
+        if !self.aid.writer.clear(now.mono) {
             return;
         }
+        // Set before the send, so a poll the writer refuses waits for the next `DUMP_EVERY`.
         self.aid.polled_at = Some(now.mono);
-        self.aid.dump =
-            Some(Dump { polled_at: now.mono, last_frame: None, frames: Vec::new(), bytes: 0 });
+        if self.aid.writer.send(&ubx::mga_dbd_poll(), now.mono, batch) {
+            self.aid.dump =
+                Some(Dump { polled_at: now.mono, last_frame: None, frames: Vec::new(), bytes: 0 });
+        }
     }
 
     /// Start this connection's replay once the receiver can take it.
@@ -430,7 +447,7 @@ impl FleetEngine {
             return;
         }
         let saved = &saved.1;
-        let time = self.config.clock_trusted && now.unix_ms >= saved.dumped_ms;
+        let time = self.config.clock_trusted;
         let mut first = Write { bytes: Vec::new(), messages: 0 };
         if time {
             first.bytes.extend(ubx::mga_ini_time_utc(now.unix_ms, TIME_ACC));
@@ -470,24 +487,45 @@ impl FleetEngine {
         }
     }
 
-    /// Send the next write when the gap allows, or end the replay when none is left.
+    /// Send the next write when the gap allows, or end the replay when none is left. A write the
+    /// writer refuses with the gap clear is too long: it is dropped, and the next goes instead.
     fn send_next(&mut self, now: Now, batch: &mut ActionBatch) {
         let Replay::Running(running) = &mut self.aid.replay else { return };
-        let Some(write) = running.writes.front() else {
-            let Running { sent, acked, refused, saved_age_s, position, time, .. } = *running;
-            tracing::info!(sent, acked, refused, saved_age_s, position, time, "gps aiding sent");
-            self.aid.replay = Replay::Done;
-            return;
-        };
-        if !self.aid.writer.send(&write.bytes, now.mono, batch) {
-            return;
+        loop {
+            let Some(write) = running.writes.front() else {
+                let Running { sent, acked, refused, saved_age_s, position, time, .. } = *running;
+                tracing::info!(
+                    sent,
+                    acked,
+                    refused,
+                    saved_age_s,
+                    position,
+                    time,
+                    "gps aiding sent"
+                );
+                self.aid.replay = Replay::Done;
+                return;
+            };
+            if !self.aid.writer.clear(now.mono) {
+                return;
+            }
+            let messages = write.messages;
+            let sent = self.aid.writer.send(&write.bytes, now.mono, batch);
+            running.writes.pop_front();
+            if sent {
+                running.awaiting = messages;
+                running.sent_at = now.mono;
+                running.sent += messages;
+                self.aid.aided = true;
+                return;
+            }
+            if running.sent == 0 {
+                // Nothing went before it, so it was the first write, which carries the time and
+                // the position when they go.
+                running.time = false;
+                running.position = false;
+            }
         }
-        let messages = write.messages;
-        running.writes.pop_front();
-        running.awaiting = messages;
-        running.sent_at = now.mono;
-        running.sent += messages;
-        self.aid.aided = true;
     }
 }
 

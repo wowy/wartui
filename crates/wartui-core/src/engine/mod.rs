@@ -424,7 +424,10 @@ impl FleetEngine {
         if due && self.link_up {
             self.poll_bridge(now, batch);
         }
-        // After the poll, so the rate goes first and aiding waits out the gap behind it.
+        if self.aid.rate_pending {
+            self.write_gps_rate(now, batch);
+        }
+        // After the rate, so it goes first and aiding waits out the gap behind it.
         self.tick_aid(now, batch);
     }
 
@@ -485,14 +488,17 @@ impl FleetEngine {
         batch.bulk.push(HostToBridge::GetStatus);
     }
 
-    /// Queue the receiver's configuration ([`Self::gps_rate`]), if it has one. Skipped within
-    /// `aid::WRITE_GAP` of the last write, since the bridge holds one write at a time (`aid.rs`);
-    /// the next poll sends it again. It turns the receiver's aiding answers on, which a replay
-    /// waits for.
+    /// Queue the receiver's configuration ([`Self::gps_rate`]), if it has one. Within
+    /// `aid::WRITE_GAP` of the last write it is pending instead, since the bridge holds one write
+    /// at a time (`aid.rs`), and goes at the first tick the gap clears. It turns the receiver's
+    /// aiding answers on, which a replay waits for.
     pub(super) fn write_gps_rate(&mut self, now: Now, batch: &mut ActionBatch) {
-        if let Some(frame) = self.gps_rate()
-            && self.aid.writer.send(&frame, now.mono, batch)
-        {
+        let Some(frame) = self.gps_rate() else {
+            self.aid.rate_pending = false;
+            return;
+        };
+        self.aid.rate_pending = !self.aid.writer.clear(now.mono);
+        if !self.aid.rate_pending && self.aid.writer.send(&frame, now.mono, batch) {
             self.aid.rate_written = true;
         }
     }

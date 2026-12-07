@@ -37,9 +37,9 @@ use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
-    GPS_RECEIVER_ANSWERED, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase, NO_GPS_RECEIVER,
-    PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats, SdFormatOutcome,
-    SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
+    GPS_RECEIVER_ANSWERED, GPS_WRITE_MAX, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase,
+    NO_GPS_RECEIVER, PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
@@ -2101,7 +2101,7 @@ fn engine_holds_replay_write_when_acks_arrive_within_write_gap_of_rate() {
 }
 
 #[test]
-fn engine_skips_rate_write_when_poll_lands_within_write_gap_of_replay() {
+fn engine_sends_rate_write_at_next_tick_when_poll_lands_within_write_gap_of_replay() {
     let clock = Clock::new();
     let gps = Gps::bridged(DEFAULT_MAX_AGE);
     let mut engine = aided(&gps, &clock, true, Some(saved()));
@@ -2113,9 +2113,85 @@ fn engine_skips_rate_write_when_poll_lands_within_write_gap_of_replay() {
     let poll = tick_at(&mut engine, &clock, 5_000);
     assert!(gps_writes(&poll).is_empty(), "{:?}", poll.bulk);
     assert!(poll.bulk.contains(&HostToBridge::GetStatus), "the poll itself goes");
-    // The rate is idempotent and goes with the next poll.
-    let next = tick_at(&mut engine, &clock, 10_000);
+    let next = tick_at(&mut engine, &clock, 5_250);
     assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    assert!(!next.bulk.contains(&HostToBridge::GetStatus), "not a poll");
+}
+
+#[test]
+fn engine_sends_sky_write_at_next_tick_when_command_lands_within_write_gap_of_rate() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, None);
+    let poll = tick_at(&mut engine, &clock, 5_000);
+    assert_eq!(gps_writes(&poll), [valset_rate(DEFAULT_RATE_HZ, false)]);
+
+    // 20 ms after the poll's rate, inside the 50 ms gap.
+    let batch = engine.handle(Event::Command(Command::SetGpsSky(true)), clock.at_ms(5_020));
+    assert!(gps_writes(&batch).is_empty(), "{:?}", batch.bulk);
+    let next = tick_at(&mut engine, &clock, 5_250);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, true)]);
+    // Once: the tick after has nothing pending.
+    assert!(gps_writes(&tick_at(&mut engine, &clock, 5_500)).is_empty());
+}
+
+#[test]
+fn engine_sends_pending_rate_ahead_of_replay_when_both_wait_on_one_tick() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+    // Inside the gap: the poll's rate waits.
+    tick_at(&mut engine, &clock, 5_000);
+
+    // The replayed write is answered, so both are due on the next tick: the rate goes first.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_010))).is_empty());
+    let next = tick_at(&mut engine, &clock, 5_250);
+    assert_eq!(gps_writes(&next), [valset_rate(DEFAULT_RATE_HZ, false)]);
+    assert_eq!(gps_writes(&tick_at(&mut engine, &clock, 5_500)), [dbd(3, 60)]);
+}
+
+#[test]
+fn engine_holds_replay_write_when_acks_arrive_while_rate_is_pending() {
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = aided(&gps, &clock, true, Some(saved()));
+    talks(&gps, &clock, 200);
+    tick_at(&mut engine, &clock, 250);
+    assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(4_980))).len(), 1);
+    // Inside the gap: the poll's rate waits.
+    tick_at(&mut engine, &clock, 5_000);
+
+    // Past the gap, but the rate is still owed: the answer releases no replay write.
+    assert!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(5_100))).is_empty());
+    assert_eq!(
+        gps_writes(&tick_at(&mut engine, &clock, 5_250)),
+        [valset_rate(DEFAULT_RATE_HZ, false)]
+    );
+}
+
+#[test]
+fn engine_replays_database_when_first_write_is_longer_than_gps_write() {
+    // A file's position is checked when it is read; a `SavedAid` built in code is not.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut file = saved();
+    file.position.as_mut().expect("a position").frame = vec![0xAA; GPS_WRITE_MAX + 1];
+    let mut engine = aided(&gps, &clock, true, Some(file));
+    talks(&gps, &clock, 200);
+
+    let lines = Logs::during(|| {
+        let first = gps_writes(&tick_at(&mut engine, &clock, 250));
+        assert_eq!(first, [[dbd(1, 60), dbd(2, 60)].concat()]);
+        assert_eq!(gps_writes(&engine.handle(acks(2, true), clock.at_ms(300))), [dbd(3, 60)]);
+        engine.handle(acks(1, true), clock.at_ms(350));
+    });
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("sent=3 acked=3 refused=0"), "{lines:?}");
+    assert!(lines[0].contains("position=false time=false"), "{lines:?}");
 }
 
 #[test]
@@ -2204,15 +2280,15 @@ fn engine_replays_no_time_when_clock_is_untrusted() {
 }
 
 #[test]
-fn engine_replays_no_time_when_clock_is_behind_the_dump() {
-    // A host that booted on a stale clock reads earlier than the dump it saved.
+fn engine_replays_time_when_trusted_clock_is_behind_the_dump() {
+    // A save stamped by a fast clock in an untrusted run: the trusted clock decides alone.
     let clock = Clock::new();
     let gps = Gps::bridged(DEFAULT_MAX_AGE);
     let ahead = saved_at(EPOCH_MS + 3_600_000);
     let mut engine = aided(&gps, &clock, true, Some(ahead.clone()));
     talks(&gps, &clock, 200);
     let first = gps_writes(&tick_at(&mut engine, &clock, 250));
-    assert_eq!(first, [ahead.position.expect("a position").frame]);
+    assert_eq!(first, [[time_at(&clock, 250), ahead.position.expect("a position").frame].concat()]);
 }
 
 #[test]

@@ -294,6 +294,18 @@ mod tests {
     }
 
     #[test]
+    fn aid_file_refuses_file_when_position_payload_is_not_twenty_bytes() {
+        let whole = mga_ini_pos_llh(37.7749, -122.4194, 12.3, 50_000);
+        let payload = &whole[6..whole.len() - 2];
+        for payload in [&payload[..19], &[payload, &[0x00]].concat()[..]] {
+            let frame = ubx::Packet { class: 0x13, id: 0x40, payload }.frame();
+            let mut aid = saved();
+            aid.position.as_mut().expect("a position").frame = frame;
+            assert_eq!(SavedAid::decode(&aid.encode()), Err(Corrupt::Frame), "{}", payload.len());
+        }
+    }
+
+    #[test]
     fn aid_file_refuses_file_when_too_large() {
         let bytes = vec![0; MAX_HEADER + MAX_DATABASE + 1];
         assert_eq!(SavedAid::decode(&bytes), Err(Corrupt::TooLarge));

@@ -9,11 +9,11 @@
 //! [`Gps::feed_bytes`], which splits UBX from NMEA ([`crate::ubx::Demux`]) and feeds the same
 //! parser a puck does. The receiver's aiding replies, its navigation database and its answers to
 //! aiding, are returned to the runtime rather than kept: `Gps` stays a parser, and what to do with
-//! the database is the engine's. A host port's reader lives outside the crate (`wartui-desktop`'s `gps`),
-//! since only a desktop reads a USB receiver: it builds its receiver with [`Gps::for_reader`] and
-//! drives it through [`Gps::feed`], [`Gps::tick`], [`Gps::set_status`], [`Gps::settle`],
-//! [`Gps::unsettle`] and [`Gps::hold_no_port`], polling [`Gps::is_stopped`] and
-//! [`Gps::is_suspended`]. This crate names no serial port.
+//! the database is the engine's. A host port's reader lives outside the crate
+//! (`wartui-desktop`'s `gps`), since only a desktop reads a USB receiver: it builds its receiver
+//! with [`Gps::for_reader`] and drives it through [`Gps::feed`], [`Gps::tick`],
+//! [`Gps::set_status`], [`Gps::settle`], [`Gps::unsettle`] and [`Gps::hold_no_port`], polling
+//! [`Gps::is_stopped`] and [`Gps::is_suspended`]. This crate names no serial port.
 //!
 //! **A host port's reader stands down while the connected bridge's receiver is sending
 //! sentences** ([`Gps::is_talking`], [`Gps::set_suspended`], which

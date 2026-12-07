@@ -59,6 +59,8 @@ const ID_MGA_DBD: u8 = 0x80;
 
 /// `MGA-INI` message types.
 const INI_POS_LLH: u8 = 0x01;
+/// `MGA-INI-POS_LLH`'s payload length.
+const INI_POS_LLH_LEN: usize = 20;
 const INI_TIME_UTC: u8 = 0x10;
 /// `MGA-INI-TIME_UTC`'s leap seconds when they are unknown (-128).
 const LEAP_SECS_UNKNOWN: u8 = 0x80;
@@ -277,12 +279,14 @@ impl Packet<'_> {
         self.class == CLASS_MGA && self.id == ID_MGA_DBD
     }
 
-    /// Whether this packet is an `MGA-INI-POS_LLH` position ([`mga_ini_pos_llh`]).
+    /// Whether this packet is an `MGA-INI-POS_LLH` position ([`mga_ini_pos_llh`]), its payload
+    /// whole.
     #[must_use]
     pub fn is_ini_pos(&self) -> bool {
         self.class == CLASS_MGA
             && self.id == ID_MGA_INI
             && self.payload.first() == Some(&INI_POS_LLH)
+            && self.payload.len() == INI_POS_LLH_LEN
     }
 
     /// Whether this packet acknowledges a `CFG-VALSET`, and which way.

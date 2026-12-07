@@ -35,9 +35,9 @@
 //! in view points at the sky view, many weak at the antenna or receiver, and many strong with no
 //! fix at a receiver without its almanac. The `fix held` line gives the wait, the bridge's uptime
 //! and whether a saved database was written to the receiver first (`aid.rs`), so a run's time to
-//! first fix from power-on, aided or not, reads straight off it. The gate's own batch
-//! writes the receiver's sky off again, rather than leaving it to the next poll, unless another
-//! receiver write went within `aid::WRITE_GAP`.
+//! first fix from power-on, aided or not, reads straight off it. The gate's own batch writes the
+//! receiver's sky off again, rather than leaving it to the next poll; if another receiver write
+//! went within `aid::WRITE_GAP`, the first tick the gap clears sends it.
 //!
 //! **After that, the run keeps the scan it wants** (`FleetEngine::wanted`). The P4 boots stopped
 //! and keeps no mode, so a P4 that resets mid-run, often under a connection the CH343 holds up,

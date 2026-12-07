@@ -854,7 +854,7 @@ edit stops; follow the pointer before changing the rule.
 - **One receiver write in flight: none within 50 ms of the last.** The bridge holds one host write
   for its GPS receiver and drops a write that finds it full, so the engine sends no `GpsWrite`
   within `aid::WRITE_GAP` of the last, across batches. A replayed database or a dump's poll waits
-  for a later tick or answer; a rate that would break the gap is skipped until the next poll.
+  for a later tick or answer; a rate that would break the gap goes at the first tick it clears.
   → `crates/wartui-core/src/engine/aid.rs` `//!`, `firmware/common/src/gps.rs`, `write`
 - **The P4 pumps its planner after every input.** Each heartbeat, presence change, host command
   and tick is followed at once by pulling every record the core owes into its downlink. A

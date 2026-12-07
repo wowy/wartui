@@ -1573,13 +1573,14 @@ nothing and says how many networks it left out.
   position. A quit saves the position again. At the receiver's next power-up, or when it is plugged
   back in, `run` writes the database back with that position, unless the receiver already holds a
   fix. Orbits under about 4 h old give a near-hot start; older, the almanac and position still give
-  a warm one. The time goes too when the host's clock is trusted, and never from a clock behind
-  the saved database: macOS and Android are trusted, and a Linux host is once an NTP client has
-  synchronized or is disciplining its clock by the run's start (`timedatectl`'s `System clock
-  synchronized`, or busybox ntpd's `STA_PLL` on OpenWrt). The ask waits while `g` is open or the
-  run waits for a fix, since both have the receiver send its sky. The log (`--log-file`) gets a `gps aiding sent` line: messages `sent`, `acked` and `refused`, the
-  database's age in `saved_age_s`, and whether the `position` and `time` went. `gps fix held`
-  says `aided=true` after one. Another type of receiver on the same bridge refuses the database,
+  a warm one. The time goes too when the host's clock is trusted: macOS and Android are trusted,
+  and a Linux host is once an NTP client has synchronized or is disciplining its clock by the
+  run's start (`timedatectl`'s `System clock synchronized`, or busybox ntpd's `STA_PLL` on
+  OpenWrt). The ask waits while `g` is open or the run waits for a fix, since both have the
+  receiver send its sky. The log (`--log-file`) gets a `gps aiding sent` line: messages `sent`,
+  `acked` and `refused`, the database's age in `saved_age_s` (negative when the clock that saved
+  it ran ahead), and whether the `position` and `time` went. `gps fix held` says `aided=true`
+  after one. Another type of receiver on the same bridge refuses the database,
   which the line counts, until it saves its own. `--no-gps` and `--sim` keep no database.
 - **`--lat`/`--lon` is for testing only.** WDGWars and WiGLE ban fixed positions, so the capture is
   marked as test data: `upload` refuses it, and `export` warns.
