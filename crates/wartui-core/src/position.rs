@@ -272,6 +272,15 @@ impl PositionChain {
         self.receivers().find(|gps| !gps.is_bridged())
     }
 
+    /// The platform's feed, if this chain has one: its first [`Provider::Fixes`] tier's.
+    #[must_use]
+    pub fn feed(&self) -> Option<&FixFeed> {
+        self.tiers.iter().find_map(|tier| match &tier.provider {
+            Provider::Fixes(feed) => Some(feed),
+            _ => None,
+        })
+    }
+
     /// Resolve the best position available as of `now_ms`: the first tier that yields one.
     ///
     /// Takes the time rather than reading a clock, so the engine stays pure.

@@ -89,8 +89,8 @@ pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
 pub use node::NodeState;
 pub use scan::FIX_WAIT;
 pub use snapshot::{
-    BridgeStatus, Counters, NO_CARRIER, NodeView, PowerAnswer, SdAnswer, Snapshot, TailEntry,
-    power_cycled_text, sd_formatted_text,
+    BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
+    TailEntry, power_cycled_text, sd_formatted_text,
 };
 
 pub(crate) use node::supply_dropped_from;

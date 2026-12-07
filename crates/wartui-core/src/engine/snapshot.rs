@@ -12,6 +12,7 @@ use wartui_proto::sd::SdSpeed;
 #[cfg(doc)]
 use super::rx::DUPLICATE_BATCH_WINDOW_US;
 use super::{FleetEngine, NodeState, Now, StoreStats};
+use crate::feed::{FeedAt, FeedLoss, FixFeed};
 use crate::gps::{Gps, GpsStatus, GpsView};
 use crate::health::Health;
 use crate::record::{Observation, ssid_text};
@@ -177,7 +178,13 @@ pub struct Snapshot {
     /// nothing, else the bridge's while a bridge is connected. [`GpsStatus::NoReceiver`] when
     /// neither end has a receiver. Separate from [`Self::position`]: "no fix" and "no receiver"
     /// look identical in a row but are different problems.
+    ///
+    /// With a platform's location feed in the chain, the bridge's receiver while it is sending
+    /// sentences or has rejected a line, and otherwise `None`: the platform places the rows, so
+    /// the receiver is a bonus and its absence is never a "no receiver".
     pub gps: Option<GpsView>,
+    /// The platform's location feed, when the chain has one.
+    pub platform: Option<PlatformView>,
     /// The SSIDs never captured, as text for the settings modal to edit.
     pub excluded_ssids: Vec<String>,
     /// The bridge GPS receiver's rate in force, in hertz, for the settings modal to edit
@@ -196,6 +203,27 @@ pub struct Snapshot {
     /// The host's own health, from the latest host sample, its charge past 100 taken as unknown.
     /// Every field `None` before the first.
     pub host: Health,
+}
+
+/// The platform's location feed as of one snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatformView {
+    /// The feed holds a fix run ([`FixFeed::fix_run`]).
+    pub fresh: bool,
+    /// When the held fix was taken, in Unix milliseconds, if one is held.
+    pub last_fix_ms: Option<i64>,
+    /// The held fix's reported accuracy, in meters.
+    pub accuracy_m: Option<f64>,
+    /// Why fixes stopped, until the next one is taken.
+    pub loss: Option<FeedLoss>,
+}
+
+impl PlatformView {
+    /// What `feed` holds as of `now_ms`.
+    fn of(feed: &FixFeed, now_ms: i64) -> Self {
+        let FeedAt { fix_run, last_fix_ms, accuracy_m, loss } = feed.at(now_ms);
+        Self { fresh: fix_run.is_some(), last_fix_ms, accuracy_m, loss }
+    }
 }
 
 /// The bridge's answer to a power-cycle. [`power_cycled_text`] words it.
@@ -295,11 +323,24 @@ impl FleetEngine {
     ///
     /// The bridge's receiver shown silent reads [`GpsStatus::NoReceiver`] once the bridge says none
     /// answers its port, so the operator learns that neither end has one.
+    ///
+    /// With a platform's location feed in the chain, the bridge's receiver is shown only while a
+    /// bridge is connected and the receiver talks or has rejected a line, and otherwise none is.
+    /// The platform places the rows and most bridges have no receiver, so there the receiver is a
+    /// bonus: its absence is never a "no receiver", and its silence never a "connecting". A
+    /// receiver whose lines all fail is no absence: it is shown, so its rejects reach the view as
+    /// they do on a desktop.
     fn shown_gps(&self, now_ms: i64) -> Option<GpsView> {
         let position = &self.config.position;
         let host = position.host_receiver();
         if let Some(pinned) = host.filter(|gps| gps.is_pinned()) {
             return Some(pinned.view());
+        }
+        if position.feed().is_some() {
+            let bridge = position.bridge_receiver().filter(|_| self.bridge_connected())?;
+            let talking = bridge.is_talking(now_ms);
+            let view = bridge.view();
+            return (talking || view.counters.rejected > 0).then_some(view);
         }
         let Some(bridge) = position.bridge_receiver().filter(|_| self.bridge_connected()) else {
             return host.map(Gps::view);
@@ -387,6 +428,7 @@ impl FleetEngine {
             now_ms: now.unix_ms,
             position: self.config.position.resolve(now.unix_ms),
             gps: self.shown_gps(now.unix_ms),
+            platform: self.config.position.feed().map(|feed| PlatformView::of(feed, now.unix_ms)),
             excluded_ssids: self
                 .config
                 .excluded_ssids

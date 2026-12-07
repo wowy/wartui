@@ -271,6 +271,7 @@ pub(super) fn busy() -> Snapshot {
             at_ms: None,
         },
         gps: None,
+        platform: None,
         excluded_ssids: Vec::new(),
         gps_rate_hz: wartui_core::ubx::DEFAULT_RATE_HZ,
         power_answer: None,

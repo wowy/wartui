@@ -40,6 +40,11 @@
 //! receiver's sky off again, rather than leaving it to the next poll; if another receiver write
 //! went within `aid::WRITE_GAP`, the first tick the gap clears sends it.
 //!
+//! With a platform's location feed in the chain, the bridge's receiver is a bonus most bridges
+//! lack, so its sky is logged only while it talks. Otherwise the same cadence logs `awaiting the
+//! platform's location` with the feed's loss and the fixes it has taken, which tell a phone whose
+//! location is off from one still waiting on its first fix.
+//!
 //! **After that, the run keeps the scan it wants** (`FleetEngine::wanted`). The P4 boots stopped
 //! and keeps no mode, so a P4 that resets mid-run, often under a connection the CH343 holds up,
 //! reports stopped, and the run starts it again in the mode it wants. The first `Status` of a
@@ -60,6 +65,7 @@ use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::HostToBridge;
 
 use super::{ActionBatch, Command, FleetEngine, Now};
+use crate::feed::FeedView;
 use crate::nmea::SkyCounts;
 use crate::record::{Record, ShareChange};
 use crate::ubx;
@@ -216,28 +222,48 @@ impl FleetEngine {
         }
     }
 
-    /// Log what the bridge's receiver sees, at most once per [`SEARCH_LOG_EVERY`] from the wait's
-    /// start, while a connected bridge's receiver is in the chain.
+    /// Log what the wait is for, at most once per [`SEARCH_LOG_EVERY`] from the wait's start: what
+    /// the bridge's receiver sees, while a connected bridge's receiver is in the chain. With a
+    /// platform's feed in the chain, that only while the receiver talks, and otherwise the feed's
+    /// state.
     fn log_search(&mut self, since: Instant, now: Now, waited_s: u64, bridge_up_s: Option<u64>) {
-        let Some(gps) = self.config.position.bridge_receiver() else {
+        let connected = self.bridge_connected();
+        let position = &self.config.position;
+        let feed = position.feed();
+        let bridge = position
+            .bridge_receiver()
+            .filter(|gps| connected && (feed.is_none() || gps.is_talking(now.unix_ms)));
+        if bridge.is_none() && feed.is_none() {
             return;
-        };
+        }
         let last = self.searched_at.unwrap_or(since);
-        if !self.bridge_connected() || now.mono.duration_since(last) < SEARCH_LOG_EVERY {
+        if now.mono.duration_since(last) < SEARCH_LOG_EVERY {
             return;
         }
         self.searched_at = Some(now.mono);
-        let SkyCounts { in_view, tracked, used, best_snr, strong } = SkyCounts::of(&gps.view().sky);
-        tracing::info!(
-            waited_s,
-            bridge_up_s,
-            in_view,
-            tracked,
-            used,
-            best_snr,
-            strong,
-            "gps searching"
-        );
+        if let Some(gps) = bridge {
+            let SkyCounts { in_view, tracked, used, best_snr, strong } =
+                SkyCounts::of(&gps.view().sky);
+            tracing::info!(
+                waited_s,
+                bridge_up_s,
+                in_view,
+                tracked,
+                used,
+                best_snr,
+                strong,
+                "gps searching"
+            );
+        } else if let Some(feed) = feed {
+            let FeedView { loss, taken, .. } = feed.view();
+            tracing::info!(
+                waited_s,
+                bridge_up_s,
+                loss = ?loss,
+                taken,
+                "awaiting the platform's location"
+            );
+        }
     }
 
     /// The bridge's uptime in seconds, as the last `Status` on this connection gave it. `None`

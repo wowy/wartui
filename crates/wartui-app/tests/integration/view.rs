@@ -1,22 +1,26 @@
 //! What a front end shows of a snapshot: every rule `View::of` holds, on the typed values.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveTime};
+use wartui_app::position::Sources;
 use wartui_app::settings::Link;
 use wartui_app::view::{
     Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
     HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown,
-    Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary,
-    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed,
-    SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
+    Planning, PlatformView, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown,
+    SdSpeed, SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
 };
-use wartui_bridge::{BridgeCore, DisconnectCause};
-use wartui_core::engine::{NodeView, PowerAnswer, SdAnswer, Snapshot};
-use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
+use wartui_core::engine::{
+    EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot, StoreStats,
+};
+use wartui_core::feed::{FeedLoss, FixFeed};
+use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
-use wartui_core::position::{Fix, PositionSource};
+use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
 };
@@ -29,7 +33,7 @@ use wartui_proto::link::{
 use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes};
 use wartui_proto::reset::ResetCause;
 
-use crate::common::{node, receiver, running, snapshot};
+use crate::common::{BRIDGE, bridge_info, node, receiver, running, snapshot};
 
 /// `snapshot` as a run over USB shows it.
 fn usb(snapshot: &Snapshot) -> View {
@@ -514,6 +518,45 @@ fn view_reports_position_when_rows_have_one() {
 }
 
 #[test]
+fn view_carries_feed_loss_when_location_is_denied() {
+    let mut snapshot = running(Vec::new());
+    assert_eq!(usb(&snapshot).platform, None, "a chain with no feed");
+    snapshot.platform = Some(wartui_core::engine::PlatformView {
+        fresh: false,
+        last_fix_ms: Some(1_777_642_470_000),
+        accuracy_m: Some(8.0),
+        loss: Some(FeedLoss::Denied),
+    });
+    let shown = PlatformView {
+        fresh: false,
+        last_fix_ms: Some(1_777_642_470_000),
+        accuracy_m: Some(8.0),
+        loss: Some(FeedLoss::Denied),
+    };
+    assert_eq!(usb(&snapshot).platform, Some(shown));
+}
+
+#[test]
+fn view_gives_position_when_feed_places_the_rows() {
+    let mut snapshot = running(Vec::new());
+    let shown = usb(&snapshot).position;
+    let coordinates = (shown.lat, shown.lon, shown.accuracy_m, shown.fix_at_ms);
+    assert_eq!(coordinates, (None, None, None, None), "unlocated");
+    snapshot.position = Fix {
+        lat: Some(37.7749),
+        lon: Some(-122.4194),
+        alt: None,
+        accuracy: Some(8.0),
+        source: PositionSource::Platform,
+        at_ms: Some(1_777_642_476_000),
+    };
+    let shown = usb(&snapshot).position;
+    assert_eq!((shown.located, shown.source), (true, PositionSource::Platform));
+    let coordinates = (shown.lat, shown.lon, shown.accuracy_m, shown.fix_at_ms);
+    assert_eq!(coordinates, (Some(37.7749), Some(-122.4194), Some(8.0), Some(1_777_642_476_000)));
+}
+
+#[test]
 fn view_carries_fix_wait_when_run_holds_its_scan() {
     let mut snapshot = running(Vec::new());
     assert!(!usb(&snapshot).awaiting_fix);
@@ -973,6 +1016,28 @@ fn view_lists_gps_rejects_by_where_lines_come_from_when_no_fix_has_arrived() {
     let port = RejectsFrom::Port { port: "/dev/ttyACM1".to_owned(), baud: 9_600 };
     assert_eq!(rejects(300, 0, |_| {}), fault(port));
     assert_eq!(rejects(300, 0, |gps| gps.settled = None), fault(RejectsFrom::Unknown));
+}
+
+#[test]
+fn view_lists_gps_rejects_from_bridge_when_a_feed_is_in_the_chain() {
+    // A phone's chain, on an engine: the bridge's receiver sends only lines that fail.
+    let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let sources = Sources {
+        bridge: Some(bridge.clone()),
+        platform: Some(FixFeed::new(DEFAULT_MAX_AGE)),
+        ..Sources::default()
+    };
+    let config = EngineConfig { position: sources.chain(DEFAULT_MAX_AGE), ..Default::default() };
+    let mut engine = FleetEngine::new(config, now);
+    engine.handle(Event::Link(LinkEvent::Connected(bridge_info(BRIDGE))), now);
+    let bad = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00";
+    for _ in 0..300 {
+        bridge.feed(bad, now.unix_ms);
+    }
+    let view = usb(&engine.snapshot(now, StoreStats::default()));
+    let fault = Fault::GpsRejects { lines: 300, from: RejectsFrom::Bridge };
+    assert!(view.faults.contains(&fault), "{:?}", view.faults);
 }
 
 #[test]

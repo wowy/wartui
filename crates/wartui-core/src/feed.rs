@@ -132,6 +132,19 @@ pub struct FeedView {
     pub wanted: bool,
 }
 
+/// The feed as of one moment ([`FixFeed::at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FeedAt {
+    /// The fix run held then ([`FixFeed::fix_run`]).
+    pub fix_run: Option<i64>,
+    /// When the held fix was taken, in Unix milliseconds, if one is held.
+    pub last_fix_ms: Option<i64>,
+    /// The held fix's reported accuracy, in meters.
+    pub accuracy_m: Option<f64>,
+    /// Why fixes stopped, until the next one is taken.
+    pub loss: Option<FeedLoss>,
+}
+
 #[derive(Debug)]
 struct Inner {
     fix: Option<LocationFix>,
@@ -145,6 +158,27 @@ struct Inner {
     /// Whether fixes have been arriving since the start or the last loss, so the log says when
     /// they start.
     arriving: bool,
+}
+
+impl Inner {
+    /// [`FixFeed::latest`], under the lock already held.
+    fn latest(&self) -> Option<Fix> {
+        let fix = self.fix?;
+        Some(Fix {
+            lat: Some(fix.lat),
+            lon: Some(fix.lon),
+            alt: fix.alt_msl,
+            accuracy: fix.accuracy_m,
+            source: PositionSource::Platform,
+            at_ms: Some(fix.at_ms),
+        })
+    }
+
+    /// [`FixFeed::fix_run`], under the lock already held.
+    fn fix_run(&self, now_ms: i64) -> Option<i64> {
+        let since = self.run_since_ms?;
+        is_fresh(self.fix?.at_ms, now_ms, self.max_gap).then_some(since)
+    }
 }
 
 /// A handle on a platform's fixes, cheap to clone and safe to share.
@@ -254,24 +288,28 @@ impl FixFeed {
     /// The held fix, as the chain stores it, stamped with its own time.
     #[must_use]
     pub fn latest(&self) -> Option<Fix> {
-        let fix = self.lock().fix?;
-        Some(Fix {
-            lat: Some(fix.lat),
-            lon: Some(fix.lon),
-            alt: fix.alt_msl,
-            accuracy: fix.accuracy_m,
-            source: PositionSource::Platform,
-            at_ms: Some(fix.at_ms),
-        })
+        self.lock().latest()
     }
 
     /// The fix run the feed holds as of `now_ms`, named by its first fix's own time: the latest
     /// fix was taken within the gap of `now_ms`, and no loss has ended the run. `None` otherwise.
     #[must_use]
     pub fn fix_run(&self, now_ms: i64) -> Option<i64> {
+        self.lock().fix_run(now_ms)
+    }
+
+    /// The feed as of `now_ms`, read under one lock, so a fix or a loss the platform reports
+    /// meanwhile cannot land between its fields.
+    #[must_use]
+    pub fn at(&self, now_ms: i64) -> FeedAt {
         let inner = self.lock();
-        let since = inner.run_since_ms?;
-        is_fresh(inner.fix?.at_ms, now_ms, inner.max_gap).then_some(since)
+        let held = inner.latest();
+        FeedAt {
+            fix_run: inner.fix_run(now_ms),
+            last_fix_ms: held.and_then(|fix| fix.at_ms),
+            accuracy_m: held.and_then(|fix| fix.accuracy),
+            loss: inner.loss,
+        }
     }
 
     /// What to say about the feed.
@@ -472,6 +510,26 @@ mod tests {
             assert_eq!(feed.push(fix_at(at_ms), at_ms), Pushed::Taken);
         }
         assert_eq!(feed.fix_run(14_000), Some(10_000));
+    }
+
+    #[test]
+    fn fix_feed_gives_run_fix_and_loss_together_when_read_at_a_moment() {
+        let feed = FixFeed::new(MAX_AGE);
+        let empty = FeedAt { fix_run: None, last_fix_ms: None, accuracy_m: None, loss: None };
+        assert_eq!(feed.at(10_000), empty);
+        for at_ms in [10_000, 11_000] {
+            assert_eq!(feed.push(fix_at(at_ms), at_ms), Pushed::Taken);
+        }
+        let placing = FeedAt {
+            fix_run: Some(10_000),
+            last_fix_ms: Some(11_000),
+            accuracy_m: Some(8.0),
+            loss: None,
+        };
+        assert_eq!(feed.at(11_000), placing);
+        feed.lost(FeedLoss::Disabled);
+        let lost = FeedAt { fix_run: None, loss: Some(FeedLoss::Disabled), ..placing };
+        assert_eq!(feed.at(11_000), lost, "the held fix stays");
     }
 
     #[test]

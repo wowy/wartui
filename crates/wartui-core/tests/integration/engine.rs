@@ -18,7 +18,7 @@ use wartui_core::engine::{
     Event, FleetEngine, HostSample, NodeState, NodeView, Now, POSITION_ACC_M, StorePeaks,
     StoreStats, TIME_ACC, power_cycled_text, sd_formatted_text,
 };
-use wartui_core::feed::{FixFeed, LocationFix, Pushed};
+use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
@@ -2641,6 +2641,109 @@ fn engine_snapshot_shows_no_receiver_when_bridge_reports_none_and_chain_has_no_h
     assert!(gps.via_bridge, "the bridge's receiver, as `g` names it");
 }
 
+/// A chain as `wartui_app::position::Sources::chain` builds a phone's: the bridge's receiver,
+/// then the phone's location feed, standing down while the receiver holds a fix run.
+fn phone_chain(bridge: &Gps, feed: &FixFeed) -> PositionChain {
+    chain(vec![
+        Tier::receiver(bridge.clone()),
+        Tier::fixes(feed.clone()).standing_down(StandDown::WhileAboveFixed),
+    ])
+}
+
+/// An engine on a phone's chain, connected.
+fn phone_engine(bridge: &Gps, feed: &FixFeed, clock: &Clock) -> FleetEngine {
+    let position = phone_chain(bridge, feed);
+    let mut engine = engine(EngineConfig { position, ..Default::default() }, clock);
+    engine.handle(connected(), clock.at(1));
+    engine
+}
+
+/// A phone's fix taken at `at_ms`, 8 m accurate.
+fn phone_fix(at_ms: i64) -> LocationFix {
+    LocationFix {
+        lat: 37.7749,
+        lon: -122.4194,
+        alt_msl: None,
+        accuracy_m: Some(8.0),
+        at_ms,
+        mock: false,
+    }
+}
+
+#[test]
+fn engine_snapshot_shows_no_receiver_when_bridge_lacks_gps_and_a_feed_is_in_the_chain() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let mut engine = phone_engine(&Gps::bridged(DEFAULT_MAX_AGE), &feed, &clock);
+    let gps = |engine: &FleetEngine| engine.snapshot(clock.at(2), StoreStats::default()).gps;
+    assert_eq!(gps(&engine), None, "not connecting while the bridge has yet to say");
+    engine.handle(no_gps_receiver(), clock.at(1));
+    assert_eq!(gps(&engine), None, "the phone places the rows, so no receiver is no line");
+}
+
+#[test]
+fn engine_snapshot_shows_bridge_receiver_when_it_talks_and_a_feed_is_in_the_chain() {
+    let clock = Clock::new();
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let engine = phone_engine(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
+    bridge.feed(GGA, clock.at(1).unix_ms);
+    let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
+    assert!(snapshot.gps.expect("the bridge's receiver").via_bridge);
+}
+
+#[test]
+fn engine_snapshot_drops_bridge_receiver_when_it_goes_quiet_and_a_feed_is_in_the_chain() {
+    let clock = Clock::new();
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let engine = phone_engine(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
+    let shown = |s| engine.snapshot(clock.at(s), StoreStats::default()).gps.is_some();
+    bridge.feed(GGA, clock.at(1).unix_ms);
+    assert!(shown(2), "talking");
+    assert!(!shown(10), "quiet past the staleness limit");
+    bridge.feed(GGA, clock.at(11).unix_ms);
+    assert!(shown(11), "talking again");
+}
+
+#[test]
+fn engine_snapshot_shows_bridge_receiver_when_it_rejects_lines_and_a_feed_is_in_the_chain() {
+    // Lines that all fail their checksum never make the receiver talk, yet name a fault.
+    let clock = Clock::new();
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let engine = phone_engine(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
+    bridge.feed(GGA_BAD_CHECKSUM, clock.at(1).unix_ms);
+    assert!(!bridge.is_talking(clock.at(2).unix_ms));
+    let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
+    let gps = snapshot.gps.expect("the bridge's receiver");
+    assert!(gps.via_bridge);
+    assert_eq!(gps.counters.rejected, 1);
+}
+
+#[test]
+fn engine_snapshot_carries_feed_loss_when_location_is_denied() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let engine = phone_engine(&Gps::bridged(DEFAULT_MAX_AGE), &feed, &clock);
+    let platform =
+        || engine.snapshot(clock.at(2), StoreStats::default()).platform.expect("the phone's feed");
+    let at_ms = clock.at(2).unix_ms;
+    assert_eq!(feed.push(phone_fix(at_ms), at_ms), Pushed::Taken);
+    let placing = platform();
+    assert!(placing.fresh);
+    assert_eq!(
+        (placing.last_fix_ms, placing.accuracy_m, placing.loss),
+        (Some(at_ms), Some(8.0), None)
+    );
+
+    feed.lost(FeedLoss::Denied);
+    let denied = platform();
+    assert_eq!(denied.loss, Some(FeedLoss::Denied));
+    assert!(!denied.fresh, "a loss ends the fix run");
+
+    let engine = bridge_only_engine(&clock);
+    let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
+    assert_eq!(snapshot.platform, None, "a chain with no feed");
+}
+
 #[test]
 fn engine_snapshot_shows_no_receiver_when_bridge_reports_its_gps_bus_refused() {
     let clock = Clock::new();
@@ -2767,6 +2870,10 @@ fn engine_attaches_position_when_sighting_arrives() {
 /// A GGA fix at 48.1173N, 11.5167E — somewhere very much not San Francisco,
 /// so which tier answered is visible in the coordinates alone.
 const GGA: &[u8] = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*69";
+
+/// [`GGA`] with its checksum wrong, as a receiver at the wrong rate or on a bad cable sends.
+const GGA_BAD_CHECKSUM: &[u8] =
+    b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*00";
 
 /// The observation in a batch, wherever the node-seen row landed relative to it.
 fn observed(batch: &wartui_core::ActionBatch) -> &wartui_core::record::Observation {
@@ -4671,6 +4778,34 @@ fn engine_opens_fix_gate_when_feed_holds_fix_for_the_wait() {
 }
 
 #[test]
+fn engine_opens_fix_gate_when_feed_holds_a_fix_run_and_bridge_lacks_gps() {
+    // A phone's chain, on a bridge with no receiver: the phone's fixes alone open the gate.
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let config = EngineConfig {
+        auto_start: true,
+        wait_for_fix: true,
+        position: phone_chain(&Gps::bridged(DEFAULT_MAX_AGE), &feed),
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(no_gps_receiver(), clock.at(0));
+    engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+
+    let mut pushed_ticked = |ms: u64| {
+        let at_ms = clock.at_ms(ms).unix_ms;
+        assert_eq!(feed.push(phone_fix(at_ms), at_ms), Pushed::Taken);
+        scans(&tick_at(&mut engine, &clock, ms))
+    };
+    for ms in [1_000, 2_000, 2_900] {
+        assert!(pushed_ticked(ms).is_empty(), "1.9 s at most");
+    }
+    assert_eq!(pushed_ticked(3_000), [HostToBridge::StartScan { bluetooth: false }]);
+    assert!(!awaiting_fix(&engine, &clock));
+}
+
+#[test]
 fn engine_restarts_fix_count_when_no_fix_sentence_arrives_between_ticks() {
     let clock = Clock::new();
     let gps = Gps::detached();
@@ -5338,6 +5473,7 @@ impl tracing::Subscriber for Logs {
         if fields.0.starts_with("message=node ")
             || fields.0.starts_with("message=host needs")
             || fields.0.starts_with("message=gps searching")
+            || fields.0.starts_with("message=awaiting the platform's location")
             || fields.0.starts_with("message=gps fix held")
             || fields.0.starts_with("message=gps aiding")
             || fields.0.starts_with("message=gps database")
@@ -5722,6 +5858,66 @@ fn engine_logs_gps_search_every_30_s_when_waiting_for_bridge_fix() {
     );
     assert!(lines[0].contains("best_snr=26 strong=0"), "{lines:?}");
     assert!(lines[1].contains("waited_s=60"), "{lines:?}");
+}
+
+/// A capture on a phone's chain that waits for a fix, connected to a bridge that reports itself
+/// stopped and up 90 s.
+fn phone_fix_capture(bridge: &Gps, feed: &FixFeed, clock: &Clock) -> FleetEngine {
+    let config = EngineConfig {
+        auto_start: true,
+        wait_for_fix: true,
+        position: phone_chain(bridge, feed),
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(stopped_up(90_000), clock.at(0));
+    engine
+}
+
+#[test]
+fn engine_logs_location_awaited_when_waiting_with_a_feed_and_no_talking_receiver() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let mut engine = phone_fix_capture(&Gps::bridged(DEFAULT_MAX_AGE), &feed, &clock);
+    engine.handle(no_gps_receiver(), clock.at(0));
+    feed.lost(FeedLoss::Disabled);
+
+    let lines = Logs::during(|| {
+        for ms in (0..=75_000).step_by(250) {
+            tick_at(&mut engine, &clock, ms);
+        }
+    });
+
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("message=awaiting the platform's location"), "{lines:?}");
+    assert!(
+        lines[0].contains("waited_s=30 bridge_up_s=90 loss=Some(Disabled) taken=0"),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with("message=awaiting the platform's location"), "{lines:?}");
+    assert!(lines[1].contains("waited_s=60"), "{lines:?}");
+}
+
+#[test]
+fn engine_logs_gps_search_when_waiting_with_a_feed_and_a_talking_receiver() {
+    let clock = Clock::new();
+    let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+    let mut engine = phone_fix_capture(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
+
+    let lines = Logs::during(|| {
+        for ms in (0..=45_000).step_by(250) {
+            // Sky sentences each second: the receiver talks, with no fix.
+            if ms % 1_000 == 0 {
+                bridge.feed(GSV_TWO, clock.at_ms(ms).unix_ms);
+            }
+            tick_at(&mut engine, &clock, ms);
+        }
+    });
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("message=gps searching"), "{lines:?}");
+    assert!(lines[0].contains("waited_s=30"), "{lines:?}");
 }
 
 #[test]
