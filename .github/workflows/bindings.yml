@@ -197,11 +197,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The runner carries an Android SDK, its command-line tools and NDKs.
-      # First, since it needs nothing built: the hand-written Kotlin, the smoke test's included.
-      - name: Check the Kotlin's format
-        working-directory: crates/wartui-ffi/android
-        run: ./gradlew ktlintCheck
-
       - name: Build the AAR
         run: crates/wartui-ffi/package/build.sh android
 

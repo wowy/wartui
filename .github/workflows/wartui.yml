@@ -99,6 +99,20 @@ jobs:
       - name: cargo machete
         run: cargo machete
 
+  # The hand-written Kotlin's format, the binding's smoke test included. It runs here, on every
+  # push and PR, and not with the phone jobs, which a PR without the `bindings` label skips: a
+  # misformatted file would land unchecked and fail `main`. It builds nothing, and the runner
+  # carries the Android SDK that Gradle asks for to configure the project.
+  kotlin-format:
+    name: Kotlin format
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: ktlint
+        working-directory: crates/wartui-ffi/android
+        run: ./gradlew ktlintCheck
+
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
   # It builds that target, so a dependency that stops compiling there fails the PR.
   mips:
