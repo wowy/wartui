@@ -1,12 +1,674 @@
-//! The Captures tab.
+//! The Captures tab: every capture in the captures directory as a card, and the one job at a time
+//! it runs on them, an export, a delete, a share or an upload.
+//!
+//! **A capture is named by its `.db` file's name.** A path never crosses in an intent, so the phone
+//! cannot name a file outside the captures directory: [`crate::app`] matches each name against the
+//! rows it last read and takes the path from that row.
+//!
+//! **What a card locks is decided here** ([`Allowed`]), with the reason as its words, and the app
+//! refuses a locked intent with the same words. The running capture cannot be deleted or have its
+//! database shared. Its Export, Upload and the delete of its export stay open, as the Pager's
+//! capture menu leaves them. A capture that cannot be read opens only sharing its database and
+//! Delete.
+//!
+//! **An upload's model is worded from the batch's stage** ([`upload_job`]), as the Pager's upload
+//! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is
+//! `wartui_app::upload::batch`'s, and this crate only says where it stands.
 
-/// What the Captures tab shows. Empty until its fields are added.
+use std::path::Path;
+
+use wartui_app::capture::{CaptureRow, Uploads};
+use wartui_app::upload::batch::{Ended, Found, SendState, SiteSending, Stage, all_new_summary};
+use wartui_app::upload::{Prepare, Refusal, SiteRefusal};
+use wartui_core::store::{UploadRecord, UploadSite};
+
+use crate::model::{TextLine, Tone};
+use crate::wording::captures as words;
+
+/// What the Captures tab shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CapturesModel {}
+pub struct CapturesModel {
+    /// False until the first read of the directory ends.
+    pub loaded: bool,
+    /// Every capture, newest first.
+    pub rows: Vec<CaptureCard>,
+    /// Why the directory could not be read, when it could not.
+    pub error: Option<TextLine>,
+    /// The one export, delete, share or upload, under way or ended.
+    pub job: Option<JobModel>,
+}
 
-/// What the Captures tab asks for. Accepted and ignored until the tab is built.
+/// One capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureCard {
+    /// The `.db` file's name: the handle every intent takes.
+    pub capture: String,
+    /// When it started: `2026-12-07 18:02`.
+    pub started: TextLine,
+    /// The database and its WAL: `41 MB`.
+    pub size: TextLine,
+    /// It is the capture running.
+    pub running: bool,
+    /// It holds test data, which is never uploaded.
+    pub test_data: bool,
+    /// It could not be read: another build's schema, or damaged.
+    pub unreadable: bool,
+    /// WDGWars: `sent 2026-12-06`, `never` or `no key`; empty when unreadable.
+    pub wdgwars: TextLine,
+    /// WiGLE, as `wdgwars`.
+    pub wigle: TextLine,
+    /// Its export's files' names: none when it was never exported.
+    pub exports: Vec<String>,
+    /// What it allows.
+    pub can: Allowed,
+}
+
+/// Each action on a capture: `None` when open, or why it is locked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Allowed {
+    /// Show it on the Map tab.
+    pub map: Option<TextLine>,
+    /// Upload it.
+    pub upload: Option<TextLine>,
+    /// Export it.
+    pub export: Option<TextLine>,
+    /// Share its database.
+    pub share_database: Option<TextLine>,
+    /// Share its export, exporting first when it has none.
+    pub share_export: Option<TextLine>,
+    /// Delete it, and its export.
+    pub delete: Option<TextLine>,
+    /// Delete its export: `no export` when it has none.
+    pub delete_export: Option<TextLine>,
+}
+
+/// The Captures tab's job: one at a time. One under way holds the slot; one ended stays until
+/// it is dismissed or another starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobModel {
+    /// A capture is being exported.
+    Exporting { capture: String },
+    /// A capture was exported to `files`, and `line` says what they hold.
+    Exported { capture: String, files: Vec<String>, line: TextLine },
+    /// A delete waits for its answer: `line` names what goes, and `ticket` is what
+    /// `ConfirmDelete` takes.
+    DeleteConfirm { ticket: u64, line: TextLine },
+    /// A delete ended.
+    Deleted { line: TextLine },
+    /// An upload of `captures` captures is being prepared.
+    UploadPreparing { captures: u32 },
+    /// An upload waits for the operator's yes: each site of each capture, what "all new" leaves
+    /// off in `notes`, and the `ticket` `ConfirmUpload` takes.
+    UploadConfirm { ticket: u64, sites: Vec<SiteSummary>, notes: Vec<TextLine> },
+    /// An upload ended with nothing to confirm, and why. `needs_keys` when the fix is the
+    /// Settings tab's keys.
+    UploadRefused { lines: Vec<TextLine>, needs_keys: bool },
+    /// An upload is being sent: one line per site of each capture.
+    Uploading { progress: Vec<SiteProgress> },
+    /// An upload ended: each site's outcome.
+    Uploaded { outcome: Vec<TextLine> },
+    /// A share is being prepared.
+    SharePreparing { capture: String },
+    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked: absolute
+    /// paths inside the captures directory. The phone launches each `ticket` once.
+    ShareReady { ticket: u64, to: ShareTo, paths: Vec<String>, mime: String },
+    /// The job failed, and why.
+    Failed { line: TextLine },
+}
+
+/// One site of one capture on an upload's confirm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteSummary {
+    /// The capture's date under "all new", or `None` for a single capture.
+    pub capture: Option<TextLine>,
+    /// The site's name.
+    pub site: TextLine,
+    /// Its rows and its last upload when `ready`, else why it is not sent.
+    pub lines: Vec<TextLine>,
+    /// It goes on the yes.
+    pub ready: bool,
+}
+
+/// One site of one capture while an upload is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteProgress {
+    /// The capture's date under "all new", or `None` for a single capture.
+    pub capture: Option<TextLine>,
+    /// The site's name.
+    pub site: TextLine,
+    /// Where its send stands.
+    pub line: TextLine,
+}
+
+/// What a delete takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteWhat {
+    /// That capture, and its export.
+    Capture(String),
+    /// That capture's export.
+    ExportsOf(String),
+    /// Every export.
+    AllExports,
+    /// Every capture but the running one, and every export.
+    Everything,
+}
+
+/// What an upload sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadWhich {
+    /// That capture.
+    One(String),
+    /// Every capture's new rows.
+    AllNew,
+}
+
+/// What a share carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareWhat {
+    /// The database, its WAL folded in.
+    Database,
+    /// The export, made first when there is none.
+    Export,
+}
+
+/// Where a share goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareTo {
+    /// The phone's share sheet.
+    Share,
+    /// The phone's "Save to" picker.
+    Save,
+}
+
+/// What the Captures tab asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapturesIntent {
     /// Read the captures again.
     Refresh,
+    /// Export a capture.
+    Export { capture: String },
+    /// Ask to delete `what`. Nothing goes until `ConfirmDelete`.
+    Delete { what: DeleteWhat },
+    /// The operator's yes to the delete confirm showing `ticket`.
+    ConfirmDelete { ticket: u64 },
+    /// Drop the delete confirm.
+    CancelDelete,
+    /// Prepare an upload, and ask.
+    PrepareUpload { which: UploadWhich },
+    /// The operator's yes to the upload confirm showing `ticket`.
+    ConfirmUpload { ticket: u64 },
+    /// Drop the upload while it prepares or asks.
+    CancelUpload,
+    /// Stop the upload before its next capture.
+    StopUpload,
+    /// Ready a capture's files for the share sheet or the "Save to" picker.
+    PrepareShare { capture: String, what: ShareWhat, to: ShareTo },
+    /// Put an ended job away.
+    DismissJob,
+}
+
+/// A path's file name, as an intent names a capture.
+pub(crate) fn name_of(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The card for `row`: the capture running when `running`, with keys for the `involved` sites.
+pub(crate) fn card(row: &CaptureRow, running: bool, involved: &[UploadSite]) -> CaptureCard {
+    let (test_data, unreadable) = match &row.uploads {
+        Uploads::Unreadable => (false, true),
+        Uploads::Read { test_data, .. } => (*test_data, false),
+    };
+    let site_line = |site: UploadSite, record: Option<&UploadRecord>| {
+        let text = if !involved.contains(&site) {
+            "no key".to_owned()
+        } else if let Some(record) = record {
+            words::sent_on(record.uploaded_at_ms)
+        } else {
+            "never".to_owned()
+        };
+        TextLine::new(text, Tone::Hint)
+    };
+    let (wdgwars, wigle) = match &row.uploads {
+        Uploads::Unreadable => (TextLine::new("", Tone::Hint), TextLine::new("", Tone::Hint)),
+        Uploads::Read { wdgwars, wigle, .. } => (
+            site_line(UploadSite::Wdgwars, wdgwars.as_ref()),
+            site_line(UploadSite::Wigle, wigle.as_ref()),
+        ),
+    };
+    CaptureCard {
+        capture: name_of(&row.path),
+        started: TextLine::new(words::started_at(row.started), Tone::Text),
+        size: TextLine::new(words::size(row.bytes), Tone::Hint),
+        running,
+        test_data,
+        unreadable,
+        wdgwars,
+        wigle,
+        exports: row.exports.iter().map(|path| name_of(path)).collect(),
+        can: allowed(row, running),
+    }
+}
+
+/// What `row` allows, the capture running when `running`.
+pub(crate) fn allowed(row: &CaptureRow, running: bool) -> Allowed {
+    let lock = |why: &str| Some(TextLine::new(why, Tone::Hint));
+    let running_lock = if running { lock(words::CAPTURE_RUNNING) } else { None };
+    let test_data = match &row.uploads {
+        Uploads::Unreadable => {
+            return Allowed {
+                map: lock(words::UNREADABLE),
+                upload: lock(words::UNREADABLE),
+                export: lock(words::UNREADABLE),
+                share_database: running_lock.clone(),
+                share_export: lock(words::UNREADABLE),
+                delete: running_lock,
+                delete_export: lock(words::UNREADABLE),
+            };
+        }
+        Uploads::Read { test_data, .. } => *test_data,
+    };
+    let exported = !row.exports.is_empty();
+    Allowed {
+        map: None,
+        upload: if test_data { lock(words::TEST_DATA_LOCK) } else { None },
+        export: if exported { lock(words::ALREADY_EXPORTED) } else { None },
+        share_database: running_lock.clone(),
+        share_export: None,
+        delete: running_lock,
+        delete_export: if exported { None } else { lock(words::NO_EXPORT) },
+    }
+}
+
+/// The upload's model at `stage`, `captures` being how many the request named, or `None` with no
+/// upload.
+pub(crate) fn upload_job(stage: &Stage, captures: u32) -> Option<JobModel> {
+    let line = |text: &str, tone| TextLine::new(text, tone);
+    Some(match stage {
+        Stage::Idle => return None,
+        Stage::Preparing { .. } => JobModel::UploadPreparing { captures },
+        Stage::Confirming { ticket, all_new, found } => {
+            let notes = if *all_new { all_new_notes(found) } else { Vec::new() };
+            JobModel::UploadConfirm {
+                ticket: *ticket,
+                sites: confirm_sites(*all_new, found),
+                notes,
+            }
+        }
+        Stage::Sending { all_new, sends, .. } => JobModel::Uploading {
+            progress: sends.iter().map(|send| site_progress(*all_new, send)).collect(),
+        },
+        Stage::Ended(Ended::NoKeys) => JobModel::UploadRefused {
+            lines: vec![line(words::NO_KEYS, Tone::Warning)],
+            needs_keys: true,
+        },
+        Stage::Ended(Ended::PrepareDied) => JobModel::UploadRefused {
+            lines: vec![line(words::PREPARE_STOPPED, Tone::Fault)],
+            needs_keys: false,
+        },
+        Stage::Ended(Ended::Nothing { all_new, found }) => JobModel::UploadRefused {
+            lines: nothing_lines(*all_new, found),
+            needs_keys: needs_keys(found),
+        },
+        Stage::Ended(Ended::Sent { all_new, sends, died, unsent, .. }) => {
+            let mut outcome = sent_lines(*all_new, sends);
+            if *died {
+                outcome.push(line(words::UPLOAD_STOPPED, Tone::Fault));
+            }
+            if !unsent.is_empty() {
+                outcome.push(TextLine::new(words::unsent(unsent), Tone::Warning));
+            }
+            JobModel::Uploaded { outcome }
+        }
+    })
+}
+
+/// Whether the keys are the fix: some site was refused, and every site refused lacks a key. A
+/// capture refused whole, such as test data, is no site refusal.
+fn needs_keys(found: &[Found]) -> bool {
+    let mut refused = false;
+    for (_, outcome) in found.iter().filter_map(|found| found.outcome.as_ref().ok()).flatten() {
+        match outcome {
+            Prepare::Refused(SiteRefusal::Missing(_)) => refused = true,
+            Prepare::Ready(_) | Prepare::NothingNew { .. } | Prepare::NoRows(_) => {}
+        }
+    }
+    refused
+}
+
+/// The confirm's sites: under "all new", each ready capture's sites under its date, leaving out a
+/// site that lacks its key, which `notes` says once; for one capture, every site.
+fn confirm_sites(all_new: bool, found: &[Found]) -> Vec<SiteSummary> {
+    let mut sites = Vec::new();
+    if all_new {
+        for Found { path, outcome } in all_new_summary(found).ready {
+            let date = TextLine::new(words::capture_date(path), Tone::Text);
+            for (site, outcome) in outcome.iter().flatten() {
+                if !matches!(outcome, Prepare::Refused(SiteRefusal::Missing(_))) {
+                    sites.push(site_summary(Some(date.clone()), *site, outcome));
+                }
+            }
+        }
+    } else if let Some(Found { outcome: Ok(outcomes), .. }) = found.first() {
+        for (site, outcome) in outcomes {
+            sites.push(site_summary(None, *site, outcome));
+        }
+    }
+    sites
+}
+
+/// One site of one capture on the confirm.
+fn site_summary(capture: Option<TextLine>, site: UploadSite, outcome: &Prepare) -> SiteSummary {
+    let site_line = TextLine::new(words::site_name(site), Tone::Text);
+    SiteSummary {
+        capture,
+        site: site_line,
+        lines: site_lines(site, outcome),
+        ready: is_ready(outcome),
+    }
+}
+
+fn is_ready(outcome: &Prepare) -> bool {
+    matches!(outcome, Prepare::Ready(_))
+}
+
+/// A site's lines: a ready one's rows and last upload, else why it is not sent.
+fn site_lines(site: UploadSite, outcome: &Prepare) -> Vec<TextLine> {
+    match outcome {
+        Prepare::Ready(prepared) => vec![
+            TextLine::new(words::ready(prepared), Tone::Text),
+            TextLine::new(
+                words::previous(site, prepared.previous(), prepared.parts().len()),
+                Tone::Hint,
+            ),
+        ],
+        not_ready => words::not_sent(site, not_ready)
+            .map(|why| vec![TextLine::new(why, Tone::Warning)])
+            .unwrap_or_default(),
+    }
+}
+
+/// What "all new" folds and no site can say: the test captures in one line, each capture that
+/// could not be read, by file, then each site's missing key, once.
+fn all_new_notes(found: &[Found]) -> Vec<TextLine> {
+    let summary = all_new_summary(found);
+    let mut lines = Vec::new();
+    if summary.test_data > 0 {
+        lines.push(TextLine::new(words::test_captures(summary.test_data), Tone::Warning));
+    }
+    for (path, refusal) in summary.refused {
+        let line = format!("{}: {}", words::file_name(path), words::refusal(refusal));
+        lines.push(TextLine::new(line, Tone::Fault));
+    }
+    for (_, lack) in summary.missing {
+        lines.push(TextLine::new(words::site_refusal(&SiteRefusal::Missing(lack)), Tone::Warning));
+    }
+    lines
+}
+
+/// Why there is nothing to confirm.
+fn nothing_lines(all_new: bool, found: &[Found]) -> Vec<TextLine> {
+    if all_new {
+        // The headline says nothing the lines under it could contradict: each reason is its own.
+        let headline = if found.is_empty() { words::NO_CAPTURES } else { words::NOTHING_TO_SEND };
+        let mut lines = vec![TextLine::new(headline, Tone::Text)];
+        let up_to_date = all_new_summary(found).up_to_date;
+        if up_to_date > 0 {
+            lines.push(TextLine::new(words::nothing_new(up_to_date), Tone::Text));
+        }
+        lines.extend(all_new_notes(found));
+        return lines;
+    }
+    let Some(Found { path, outcome }) = found.first() else { return Vec::new() };
+    match outcome {
+        Err(Refusal::NoCredentials) => vec![TextLine::new(words::NO_KEYS, Tone::Warning)],
+        Err(Refusal::TestData) => vec![TextLine::new(words::TEST_DATA, Tone::Warning)],
+        Err(refusal) => vec![
+            TextLine::new(words::file_name(path), Tone::Text),
+            TextLine::new(words::refusal(refusal), Tone::Fault),
+        ],
+        Ok(outcomes) => {
+            outcomes.iter().flat_map(|(site, outcome)| site_lines(*site, outcome)).collect()
+        }
+    }
+}
+
+/// One site's line as its send goes.
+fn site_progress(all_new: bool, send: &SiteSending) -> SiteProgress {
+    let capture = all_new.then(|| TextLine::new(words::capture_date(&send.capture), Tone::Text));
+    let site = TextLine::new(words::site_name(send.site), Tone::Text);
+    let line = sending_lines(send).pop().unwrap_or_else(|| TextLine::new("", Tone::Text));
+    SiteProgress { capture, site, line }
+}
+
+/// The ended upload's lines: each site's, under its capture's date when `all_new`.
+fn sent_lines(all_new: bool, sends: &[SiteSending]) -> Vec<TextLine> {
+    let mut lines = Vec::new();
+    let mut capture: Option<&Path> = None;
+    for send in sends {
+        if all_new && capture != Some(send.capture.as_path()) {
+            lines.push(TextLine::new(words::capture_date(&send.capture), Tone::Text));
+        }
+        capture = Some(&send.capture);
+        lines.extend(sending_lines(send));
+    }
+    lines
+}
+
+/// One site's lines as its send goes: one, or a split upload's per part once it has ended.
+fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
+    let site = send.site;
+    let line = |text, tone| vec![TextLine::new(text, tone)];
+    match &send.state {
+        SendState::Waiting { bytes } => line(words::waiting(site, *bytes), Tone::Text),
+        SendState::Starting { parts, bytes } => {
+            line(words::sending(site, 1, *parts, *bytes), Tone::Text)
+        }
+        SendState::Going(progress) => line(words::progress(site, progress), Tone::Text),
+        SendState::Done(outcome) => words::outcome(site, outcome),
+        SendState::Stopped => line(words::stopped(site), Tone::Warning),
+        SendState::Died => line(words::site_stopped(site), Tone::Fault),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use chrono::NaiveDate;
+    use wartui_app::upload::Missing;
+    use wartui_app::upload::batch::Found;
+    use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
+    use wartui_core::export::ExportSummary;
+
+    use super::*;
+
+    const BOTH: &[UploadSite] = &[UploadSite::Wdgwars, UploadSite::Wigle];
+
+    fn row(stamp: &str, uploads: Uploads, exports: &[&str]) -> CaptureRow {
+        let started = NaiveDate::from_ymd_opt(2026, 12, 7)
+            .and_then(|day| day.and_hms_opt(18, 2, 0))
+            .expect("a time");
+        let dir = PathBuf::from("/data/captures");
+        CaptureRow {
+            path: dir.join(format!("wartui-{stamp}.db")),
+            bytes: 41_000_000,
+            started,
+            uploads,
+            exports: exports.iter().map(|name| dir.join(name)).collect(),
+        }
+    }
+
+    fn read(test_data: bool) -> Uploads {
+        Uploads::Read { wdgwars: None, wigle: None, test_data }
+    }
+
+    fn hint(text: &str) -> Option<TextLine> {
+        Some(TextLine::new(text, Tone::Hint))
+    }
+
+    #[test]
+    fn captures_model_lists_newest_first_when_directory_holds_several() {
+        // `capture::rows` lists newest first, and the cards keep its order.
+        let rows = [
+            row("2026-12-07-18-02-00", read(false), &[]),
+            row("2026-12-06-09-00-00", read(false), &[]),
+        ];
+        let cards: Vec<CaptureCard> = rows.iter().map(|row| card(row, false, BOTH)).collect();
+        let names: Vec<&str> = cards.iter().map(|card| card.capture.as_str()).collect();
+        assert_eq!(names, ["wartui-2026-12-07-18-02-00.db", "wartui-2026-12-06-09-00-00.db"]);
+        assert_eq!(cards[0].started.text, "2026-12-07 18:02");
+        assert_eq!(cards[0].size.text, "41 MB");
+    }
+
+    #[test]
+    fn captures_model_locks_delete_when_capture_is_running() {
+        let card = card(&row("2026-12-07-18-02-00", read(false), &[]), true, BOTH);
+        assert!(card.running);
+        assert_eq!(card.can.delete, hint("capture running"));
+        assert_eq!(card.can.share_database, hint("capture running"));
+        assert_eq!(card.can.upload, None);
+        assert_eq!(card.can.export, None);
+    }
+
+    #[test]
+    fn captures_model_leaves_export_delete_open_when_capture_is_running() {
+        let exports = ["wartui-2026-12-07-18-02-00.csv.gz"];
+        let card = card(&row("2026-12-07-18-02-00", read(false), &exports), true, BOTH);
+        assert_eq!(card.can.delete_export, None);
+        assert_eq!(card.can.share_export, None);
+        assert_eq!(card.exports, exports);
+    }
+
+    #[test]
+    fn captures_model_locks_upload_when_capture_is_test_data() {
+        let card = card(&row("2026-12-07-18-02-00", read(true), &[]), false, BOTH);
+        assert_eq!(card.can.upload, hint("test data"));
+        assert_eq!(card.can.export, None);
+        assert_eq!(card.can.delete, None);
+    }
+
+    #[test]
+    fn captures_model_says_sent_when_a_site_has_an_upload_record() {
+        let record = UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+        let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
+        let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, BOTH);
+        // The phone's local date, whatever the zone.
+        assert!(card.wdgwars.text.starts_with("sent 2026-05-0"), "{:?}", card.wdgwars);
+        assert_eq!(card.wdgwars.text.len(), "sent 2026-05-01".len());
+    }
+
+    #[test]
+    fn captures_model_asks_for_keys_when_every_refused_site_lacks_one() {
+        let path = PathBuf::from("/data/captures/wartui-2026-12-07-18-02-00.db");
+        let missing = |lack| Prepare::Refused(SiteRefusal::Missing(lack));
+        let nothing = |outcomes| {
+            Stage::Ended(Ended::Nothing {
+                all_new: false,
+                found: vec![Found { path: path.clone(), outcome: Ok(outcomes) }],
+            })
+        };
+        let refused = |stage: &Stage| match upload_job(stage, 1) {
+            Some(JobModel::UploadRefused { needs_keys, .. }) => needs_keys,
+            other => panic!("not refused: {other:?}"),
+        };
+
+        // A half-set WiGLE pair ends as nothing to send, not as no keys.
+        let stage = nothing(vec![
+            (UploadSite::Wdgwars, missing(Missing::WdgwarsKey)),
+            (UploadSite::Wigle, missing(Missing::WigleToken)),
+        ]);
+        assert!(refused(&stage));
+        let stage = nothing(vec![
+            (UploadSite::Wdgwars, Prepare::NoRows(ExportSummary::default())),
+            (UploadSite::Wigle, missing(Missing::WigleName)),
+        ]);
+        assert!(refused(&stage), "the site with nothing to send was refused nothing");
+        let stage = nothing(vec![(UploadSite::Wigle, Prepare::NoRows(ExportSummary::default()))]);
+        assert!(!refused(&stage), "no site was refused");
+        let test_data = Stage::Ended(Ended::Nothing {
+            all_new: false,
+            found: vec![Found { path, outcome: Err(Refusal::TestData) }],
+        });
+        assert!(!refused(&test_data), "a capture refused whole");
+        assert!(refused(&Stage::Ended(Ended::NoKeys)));
+    }
+
+    #[test]
+    fn captures_model_marks_test_data_when_capture_is_simulated() {
+        let card = card(&row("2026-12-07-18-02-00", read(true), &[]), false, BOTH);
+        assert!(card.test_data);
+        assert!(!card.unreadable);
+    }
+
+    #[test]
+    fn captures_model_opens_only_share_and_delete_when_capture_is_unreadable() {
+        let exports = ["wartui-2026-12-07-18-02-00.csv.gz"];
+        let card = card(&row("2026-12-07-18-02-00", Uploads::Unreadable, &exports), false, BOTH);
+        assert!(card.unreadable);
+        assert_eq!((card.wdgwars.text.as_str(), card.wigle.text.as_str()), ("", ""));
+        let unreadable = hint("unreadable");
+        let can = card.can;
+        assert_eq!((can.share_database, can.delete), (None, None));
+        for locked in [can.map, can.upload, can.export, can.share_export, can.delete_export] {
+            assert_eq!(locked, unreadable);
+        }
+    }
+
+    #[test]
+    fn captures_model_locks_export_when_capture_is_already_exported() {
+        let exports =
+            ["wartui-2026-12-07-18-02-00-1.csv.gz", "wartui-2026-12-07-18-02-00-2.csv.gz"];
+        let card = card(&row("2026-12-07-18-02-00", read(false), &exports), false, BOTH);
+        assert_eq!(card.can.export, hint("already exported"));
+        assert_eq!(card.can.delete_export, None);
+        let card_without = super::card(&row("2026-12-07-18-02-00", read(false), &[]), false, BOTH);
+        assert_eq!(card_without.can.export, None);
+        assert_eq!(card_without.can.delete_export, hint("no export"));
+    }
+
+    #[test]
+    fn captures_model_says_never_when_a_site_has_no_upload_record() {
+        let card = card(&row("2026-12-07-18-02-00", read(false), &[]), false, BOTH);
+        assert_eq!(card.wdgwars, TextLine::new("never", Tone::Hint));
+        assert_eq!(card.wigle, TextLine::new("never", Tone::Hint));
+    }
+
+    #[test]
+    fn captures_model_says_no_key_when_a_site_has_none() {
+        let record = UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+        let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
+        let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, &[UploadSite::Wigle]);
+        // No key reads first, whatever the capture records.
+        assert_eq!(card.wdgwars, TextLine::new("no key", Tone::Hint));
+        assert_eq!(card.wigle, TextLine::new("never", Tone::Hint));
+    }
+
+    #[test]
+    fn upload_job_words_each_site_when_one_capture_is_confirmed() {
+        let rows = ExportSummary { rows: 2, last_id: Some(2), ..ExportSummary::default() };
+        let ready = prepared(UploadSite::Wigle, vec![part(9, 9, rows)], None);
+        let found = vec![Found {
+            path: PathBuf::from("/data/captures/wartui-2026-12-07-18-02-00.db"),
+            outcome: Ok(vec![
+                (UploadSite::Wdgwars, Prepare::NoRows(ExportSummary::default())),
+                (UploadSite::Wigle, Prepare::Ready(ready)),
+            ]),
+        }];
+        let stage = Stage::Confirming { ticket: 7, all_new: false, found };
+        let Some(JobModel::UploadConfirm { ticket, sites, notes }) = upload_job(&stage, 1) else {
+            panic!("not a confirm");
+        };
+        assert_eq!(ticket, 7);
+        assert!(notes.is_empty());
+        assert_eq!(sites.len(), 2);
+        assert_eq!(
+            sites[0].lines,
+            [TextLine::new("WDGWars no positioned rows yet", Tone::Warning)]
+        );
+        assert!(!sites[0].ready);
+        assert!(sites[1].ready);
+        assert_eq!(sites[1].site.text, "WiGLE");
+        assert_eq!(sites[1].lines[1], TextLine::new("first upload", Tone::Hint));
+        assert_eq!(sites[1].capture, None);
+    }
 }

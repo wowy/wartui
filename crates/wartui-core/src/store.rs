@@ -416,6 +416,17 @@ pub enum StoreError {
     /// The file carries this build's marker and has no `capture` table.
     #[error("this file is not a wartui capture: it has no capture table")]
     NotACapture,
+    /// [`fold_wal`]'s checkpoint left frames in the WAL: another connection held a lock, or the
+    /// pass copied fewer frames than the log held.
+    #[error("the WAL was not folded in: {copied} of {frames} frames copied, busy: {busy}")]
+    Unfolded {
+        /// Whether SQLite said it could not finish, for want of a lock.
+        busy: bool,
+        /// Frames in the WAL.
+        frames: i64,
+        /// Frames copied into the database file.
+        copied: i64,
+    },
 }
 
 /// How the store should behave.
@@ -858,6 +869,43 @@ pub fn open_readwrite(path: &Path) -> Result<Connection, StoreError> {
     conn.busy_timeout(Duration::from_secs(5))?;
     check_version(&conn)?;
     Ok(conn)
+}
+
+/// Copy the WAL beside the database at `path` into the file and truncate it, so the one file holds
+/// every row. A capture a killed process left keeps its last rows in its `-wal`, and a file shared
+/// alone would lose them. Never creates the file.
+///
+/// It opens as [`open_readwrite`] does but checks no schema version: a share carries a capture
+/// whole, whichever build wrote it, and the checkpoint reads no table.
+///
+/// The file's header is read first, read-only. A read-write connection to a file SQLite cannot
+/// read as a database deletes the `-wal` beside it as it closes, and a caller that cannot fold the
+/// WAL in still has the `-wal` to keep.
+///
+/// # Errors
+/// [`StoreError::Sqlite`] when the file cannot be opened or is not SQLite,
+/// [`StoreError::ReadOnly`] when it cannot be written, and [`StoreError::Unfolded`] when the pass
+/// was busy or left frames uncopied.
+pub fn fold_wal(path: &Path) -> Result<(), StoreError> {
+    let probe = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    probe.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+    drop(probe);
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    if conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Err(StoreError::ReadOnly(path.to_owned()));
+    }
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let CheckpointPass { busy, frames, copied, .. } = checkpoint(&conn, "TRUNCATE")?;
+    if busy || copied < frames {
+        return Err(StoreError::Unfolded { busy, frames, copied });
+    }
+    Ok(())
 }
 
 /// A site a capture is uploaded to. Each keeps its own cutoff, so an upload to one never reads as

@@ -40,9 +40,10 @@ use wartui_app::view::ChannelBar;
 use wartui_bridge::pipe;
 use wartui_core::health::Health;
 use wartui_mobile::{
-    AppModel, CapturesIntent, CapturesModel, Deps, DeviceIntent, DeviceModel, Dirs, FixWaitModel,
-    Intent, LinkModel, LinkOver, LocationRemedy, MapIntent, MapModel, Numbered, ScanIntent,
-    ScanModel, SettingsIntent, SettingsModel, Stage, SummaryModel, TextLine, Tone, Wants,
+    Allowed, AppModel, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, Deps, DeviceIntent,
+    DeviceModel, Dirs, FixWaitModel, Intent, JobModel, LinkModel, LinkOver, LocationRemedy,
+    MapIntent, MapModel, Numbered, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo,
+    ShareWhat, SiteProgress, SiteSummary, Stage, SummaryModel, TextLine, Tone, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -441,15 +442,186 @@ pub enum MapIntent {
 
 // The Captures tab.
 
-/// What the Captures tab shows. Empty until its fields are added.
+/// What the Captures tab shows.
 #[uniffi::remote(Record)]
-pub struct CapturesModel {}
+pub struct CapturesModel {
+    /// False until the first read of the directory ends.
+    pub loaded: bool,
+    /// Every capture, newest first.
+    pub rows: Vec<CaptureCard>,
+    /// Why the directory could not be read, when it could not.
+    pub error: Option<TextLine>,
+    /// The one export, delete, share or upload, under way or ended.
+    pub job: Option<JobModel>,
+}
 
-/// What the Captures tab asks for. Accepted and ignored until the tab is built.
+/// One capture.
+#[uniffi::remote(Record)]
+pub struct CaptureCard {
+    /// The `.db` file's name: the handle every intent takes.
+    pub capture: String,
+    /// When it started: `2026-12-07 18:02`.
+    pub started: TextLine,
+    /// The database and its WAL: `41 MB`.
+    pub size: TextLine,
+    /// It is the capture running.
+    pub running: bool,
+    /// It holds test data, which is never uploaded.
+    pub test_data: bool,
+    /// It could not be read: another build's schema, or damaged.
+    pub unreadable: bool,
+    /// WDGWars: `sent 2026-12-06`, `never` or `no key`; empty when unreadable.
+    pub wdgwars: TextLine,
+    /// WiGLE, as `wdgwars`.
+    pub wigle: TextLine,
+    /// Its export's files' names: none when it was never exported.
+    pub exports: Vec<String>,
+    /// What it allows.
+    pub can: Allowed,
+}
+
+/// Each action on a capture: `None` when open, or why it is locked.
+#[uniffi::remote(Record)]
+pub struct Allowed {
+    /// Show it on the Map tab.
+    pub map: Option<TextLine>,
+    /// Upload it.
+    pub upload: Option<TextLine>,
+    /// Export it.
+    pub export: Option<TextLine>,
+    /// Share its database.
+    pub share_database: Option<TextLine>,
+    /// Share its export, exporting first when it has none.
+    pub share_export: Option<TextLine>,
+    /// Delete it, and its export.
+    pub delete: Option<TextLine>,
+    /// Delete its export: `no export` when it has none.
+    pub delete_export: Option<TextLine>,
+}
+
+/// The Captures tab's job: one at a time. One under way holds the slot; one ended stays until it
+/// is dismissed or another starts.
+#[uniffi::remote(Enum)]
+pub enum JobModel {
+    /// A capture is being exported.
+    Exporting { capture: String },
+    /// A capture was exported to `files`, and `line` says what they hold.
+    Exported { capture: String, files: Vec<String>, line: TextLine },
+    /// A delete waits for its answer: `line` names what goes, and `ticket` is what
+    /// `ConfirmDelete` takes.
+    DeleteConfirm { ticket: u64, line: TextLine },
+    /// A delete ended.
+    Deleted { line: TextLine },
+    /// An upload of `captures` captures is being prepared.
+    UploadPreparing { captures: u32 },
+    /// An upload waits for the operator's yes: each site of each capture, what "all new" leaves
+    /// off in `notes`, and the `ticket` `ConfirmUpload` takes.
+    UploadConfirm { ticket: u64, sites: Vec<SiteSummary>, notes: Vec<TextLine> },
+    /// An upload ended with nothing to confirm, and why. `needs_keys` when the fix is the
+    /// Settings tab's keys.
+    UploadRefused { lines: Vec<TextLine>, needs_keys: bool },
+    /// An upload is being sent: one line per site of each capture.
+    Uploading { progress: Vec<SiteProgress> },
+    /// An upload ended: each site's outcome.
+    Uploaded { outcome: Vec<TextLine> },
+    /// A share is being prepared.
+    SharePreparing { capture: String },
+    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked: absolute paths
+    /// inside the captures directory. The phone launches each `ticket` once.
+    ShareReady { ticket: u64, to: ShareTo, paths: Vec<String>, mime: String },
+    /// The job failed, and why.
+    Failed { line: TextLine },
+}
+
+/// One site of one capture on an upload's confirm.
+#[uniffi::remote(Record)]
+pub struct SiteSummary {
+    /// The capture's date under "all new", or `None` for a single capture.
+    pub capture: Option<TextLine>,
+    /// The site's name.
+    pub site: TextLine,
+    /// Its rows and its last upload when `ready`, else why it is not sent.
+    pub lines: Vec<TextLine>,
+    /// It goes on the yes.
+    pub ready: bool,
+}
+
+/// One site of one capture while an upload is sent.
+#[uniffi::remote(Record)]
+pub struct SiteProgress {
+    /// The capture's date under "all new", or `None` for a single capture.
+    pub capture: Option<TextLine>,
+    /// The site's name.
+    pub site: TextLine,
+    /// Where its send stands.
+    pub line: TextLine,
+}
+
+/// What a delete takes.
+#[uniffi::remote(Enum)]
+pub enum DeleteWhat {
+    /// That capture, and its export.
+    Capture(String),
+    /// That capture's export.
+    ExportsOf(String),
+    /// Every export.
+    AllExports,
+    /// Every capture but the running one, and every export.
+    Everything,
+}
+
+/// What an upload sends.
+#[uniffi::remote(Enum)]
+pub enum UploadWhich {
+    /// That capture.
+    One(String),
+    /// Every capture's new rows.
+    AllNew,
+}
+
+/// What a share carries.
+#[uniffi::remote(Enum)]
+pub enum ShareWhat {
+    /// The database, its WAL folded in.
+    Database,
+    /// The export, made first when there is none.
+    Export,
+}
+
+/// Where a share goes.
+#[uniffi::remote(Enum)]
+pub enum ShareTo {
+    /// The phone's share sheet.
+    Share,
+    /// The phone's "Save to" picker.
+    Save,
+}
+
+/// What the Captures tab asks for.
 #[uniffi::remote(Enum)]
 pub enum CapturesIntent {
     /// Read the captures again.
     Refresh,
+    /// Export a capture.
+    Export { capture: String },
+    /// Ask to delete `what`. Nothing goes until `ConfirmDelete`.
+    Delete { what: DeleteWhat },
+    /// The operator's yes to the delete confirm showing `ticket`.
+    ConfirmDelete { ticket: u64 },
+    /// Drop the delete confirm.
+    CancelDelete,
+    /// Prepare an upload, and ask.
+    PrepareUpload { which: UploadWhich },
+    /// The operator's yes to the upload confirm showing `ticket`.
+    ConfirmUpload { ticket: u64 },
+    /// Drop the upload while it prepares or asks.
+    CancelUpload,
+    /// Stop the upload before its next capture.
+    StopUpload,
+    /// Ready a capture's files for the share sheet or the "Save to" picker.
+    PrepareShare { capture: String, what: ShareWhat, to: ShareTo },
+    /// Put an ended job away.
+    DismissJob,
 }
 
 // The Settings tab.

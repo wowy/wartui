@@ -4,3 +4,4 @@
 mod common;
 
 mod app;
+mod captures;

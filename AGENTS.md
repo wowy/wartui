@@ -274,7 +274,9 @@ the bottom one and a crate of its own.
   `flow` (the stages from no bridge to a capture's summary, and the pure step from a stage and an
   event to a stage and its effects), `app` (`App`, the one task that holds the link, the watch or
   the capture, runs the effects and publishes a numbered `AppModel` on each change; the only module
-  that spawns), `scan` (the Scan tab's model, built purely from the stage and the `View`), `link`
+  that spawns, and runs the Captures tab's one export, delete, share or upload at a time), `scan`
+  (the Scan tab's model, built purely from the stage and the `View`), `captures` (the Captures
+  tab's cards, what each locks and why, and an upload's model worded from the batch's stage), `link`
   (a link opened over the phone's radio or the simulator, and the wait for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to

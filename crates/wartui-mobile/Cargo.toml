@@ -10,12 +10,13 @@ repository.workspace = true
 workspace = true
 
 [features]
-# A seam for this crate's tests: what `Simulate` opens, so a test can drop and restore the
-# simulator's link. No shipped build enables it.
+# Seams for this crate's tests: what `Simulate` opens, so a test can drop and restore the
+# simulator's link, and a hook that holds an upload's prepare. No shipped build enables it.
 testing = []
 
 [dependencies]
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# `clock` for `Local`: the Captures tab words upload dates in the phone's own zone.
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 wartui-app = { path = "../wartui-app" }
@@ -26,5 +27,7 @@ wartui-proto = { path = "../wartui-proto" }
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }
+# Captures to list and send, and a local listener to send them to, so no test reaches a real site.
+wartui-app = { path = "../wartui-app", features = ["testing"] }
 # The integration tests open the simulator through `App::start_with_simulator`.
 wartui-mobile = { path = ".", features = ["testing"] }

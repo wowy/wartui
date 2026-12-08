@@ -1,0 +1,768 @@
+//! The Captures tab's wording: each capture's card, an export, a delete, a share and an upload.
+//!
+//! An upload's lines keep the Pager's words (`crates/wartui-pager/src/wording/upload.rs`), which
+//! keep `wartui upload`'s meaning, so an operator who knows one reads the other. Each line names
+//! its site, so it reads whole wherever a phone puts it. The phone's differ where the phone does:
+//! the keys are set on the Settings tab, and only the simulator makes test data.
+//!
+//! Times are the phone's local time, through chrono's `Local`: an upload's date is read as which
+//! evening it was.
+
+use std::error::Error;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Local, NaiveDateTime};
+use wartui_app::capture::{Deleted, ExportDone, started};
+use wartui_app::export::ExportError;
+use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
+use wartui_app::upload::{
+    Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
+    SiteRefusal,
+};
+use wartui_core::store::{UploadRecord, UploadSite};
+
+use super::thousands;
+use crate::model::{TextLine, Tone};
+
+/// Why an action is locked on a capture that cannot be read.
+pub const UNREADABLE: &str = "unreadable";
+/// Why Delete and sharing the database are locked on the capture running.
+pub const CAPTURE_RUNNING: &str = "capture running";
+/// Why Upload is locked on a capture of test data.
+pub const TEST_DATA_LOCK: &str = "test data";
+/// Why Export is locked on a capture that has an export.
+pub const ALREADY_EXPORTED: &str = "already exported";
+/// Why deleting the export is locked on a capture that has none.
+pub const NO_EXPORT: &str = "no export";
+/// The notice for a delete that would remove nothing.
+pub const NOTHING_TO_DELETE: &str = "nothing to delete";
+/// The notice for a share of a database whose WAL could not be folded in.
+pub const NOT_FOLDED: &str = "the capture could not be folded into one file";
+/// The notice for a job refused while an export runs.
+pub const EXPORT_RUNNING: &str = "an export is running";
+/// The notice for a job refused while a delete waits for its answer.
+pub const DELETE_WAITING: &str = "a delete is waiting for its answer";
+/// The notice for a job refused while an upload runs.
+pub const UPLOAD_RUNNING: &str = "an upload is running";
+/// The notice for a delete refused while a canceled upload still deletes what it built.
+pub const UPLOAD_STOPPING: &str = "the upload is still stopping";
+/// The notice for a job refused while a share is prepared.
+pub const SHARE_PREPARING: &str = "a share is being prepared";
+/// Why a capture of test data is not uploaded. On a phone only the simulator makes one.
+pub const TEST_DATA: &str = "a simulated capture is never uploaded";
+/// The no-keys line.
+pub const NO_KEYS: &str = "add upload keys on the Settings tab";
+/// "Upload all new" with no capture.
+pub const NO_CAPTURES: &str = "no captures yet";
+/// "Upload all new" with captures and none to send, whose reasons follow.
+pub const NOTHING_TO_SEND: &str = "nothing to send";
+/// The line when the prepare ended without a result.
+pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
+/// The line when the send ended before every site said its outcome.
+pub const UPLOAD_STOPPED: &str = "the upload stopped unexpectedly";
+/// The line when an export ended without a result.
+pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
+/// The line when a share ended without a result.
+pub const SHARE_STOPPED: &str = "preparing the share stopped unexpectedly";
+/// The line when a delete ended without a result.
+pub const DELETE_STOPPED: &str = "the delete stopped unexpectedly";
+
+/// A site's name, as the operator reads it.
+#[must_use]
+pub const fn site_name(site: UploadSite) -> &'static str {
+    match site {
+        UploadSite::Wdgwars => "WDGWars",
+        UploadSite::Wigle => "WiGLE",
+    }
+}
+
+/// A site's name, possessive.
+const fn possessive(site: UploadSite) -> &'static str {
+    match site {
+        UploadSite::Wdgwars => "WDGWars'",
+        UploadSite::Wigle => "WiGLE's",
+    }
+}
+
+/// What a site called an upload it queued: `job 42` for WDGWars, WiGLE's transaction id as it is.
+#[must_use]
+pub fn upload_name(site: UploadSite, job: &str) -> String {
+    match site {
+        UploadSite::Wdgwars => format!("job {job}"),
+        UploadSite::Wigle => job.to_owned(),
+    }
+}
+
+/// `bytes` in decimal units, the ones WDGWars' limit is given in: `56 kB`, `12.3 MB`, `40 MB`.
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    const MB: u64 = 1_000_000;
+    // kB round up, so anything over 999 kB would read `1000 kB`.
+    let kb = bytes.div_ceil(1_000);
+    if kb < 1_000 {
+        return format!("{kb} kB");
+    }
+    let mb = format!("{:.1}", bytes as f64 / MB as f64);
+    format!("{} MB", mb.strip_suffix(".0").unwrap_or(&mb))
+}
+
+/// Unix milliseconds as the phone's local time to the minute, `2026-12-01 14:30`.
+#[must_use]
+pub fn local_minute(ms: i64) -> String {
+    local(ms).format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// A site's card line for an upload recorded at `ms`: `sent 2026-12-06`, the phone's local date.
+#[must_use]
+pub fn sent_on(ms: i64) -> String {
+    format!("sent {}", local(ms).format("%Y-%m-%d"))
+}
+
+fn local(ms: i64) -> DateTime<Local> {
+    DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&Local)
+}
+
+/// A capture's start, `2026-12-07 18:02`, the local time its name was given for.
+#[must_use]
+pub fn started_at(at: NaiveDateTime) -> String {
+    at.format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// A capture's date from its name, as [`started_at`] words it, or its file name when it is not
+/// named for one.
+#[must_use]
+pub fn capture_date(path: &Path) -> String {
+    started(path).map_or_else(|| file_name(path), started_at)
+}
+
+/// A path's file name, or the whole path when it has none.
+#[must_use]
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+/// `error` and each of its sources, joined by `: `.
+#[must_use]
+pub fn chain(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        let _ = write!(text, ": {next}");
+        source = next.source();
+    }
+    text
+}
+
+/// The line for a captures directory that could not be read.
+#[must_use]
+pub fn unread(error: &std::io::Error) -> String {
+    format!("the captures could not be read: {}", without_os_error(&error.to_string()))
+}
+
+/// `n` test captures folded into one line by "Upload all new".
+#[must_use]
+pub fn test_captures(n: usize) -> String {
+    format!("{}, never uploaded", counted(n, "test capture"))
+}
+
+/// `n` captures with nothing new, which "Upload all new" leaves off.
+#[must_use]
+pub fn nothing_new(n: usize) -> String {
+    format!("{} with nothing new", counted(n, "capture"))
+}
+
+/// Why the whole upload of a capture is refused.
+#[must_use]
+pub fn refusal(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::TestData => TEST_DATA.to_owned(),
+        other => chain(other),
+    }
+}
+
+/// Why a site alone is not sent to, in the Settings tab's terms. Each names its site.
+#[must_use]
+pub fn site_refusal(refusal: &SiteRefusal) -> String {
+    match refusal {
+        SiteRefusal::Missing(Missing::WdgwarsKey) => "WDGWars needs an API key".to_owned(),
+        SiteRefusal::Missing(Missing::WigleNameAndToken) => {
+            "WiGLE needs an API name and token".to_owned()
+        }
+        SiteRefusal::Missing(Missing::WigleName) => {
+            "WiGLE needs an API name as well as a token".to_owned()
+        }
+        SiteRefusal::Missing(Missing::WigleToken) => {
+            "WiGLE needs an API token as well as a name".to_owned()
+        }
+    }
+}
+
+/// Why `site` has nothing to send, or `None` when it is ready.
+#[must_use]
+pub fn not_sent(site: UploadSite, outcome: &Prepare) -> Option<String> {
+    let label = site_name(site);
+    match outcome {
+        Prepare::Ready(_) => None,
+        Prepare::NothingNew { previous, .. } => {
+            Some(format!("{label} nothing new since {}", upload_name(site, &previous.job)))
+        }
+        Prepare::NoRows(_) => Some(format!("{label} no positioned rows yet")),
+        Prepare::Refused(refusal) => Some(site_refusal(refusal)),
+    }
+}
+
+/// A ready site on the confirm: `WDGWars  812,345 sightings  81,234 deduped`, the sightings and
+/// the rows they fold into.
+#[must_use]
+pub fn ready(prepared: &Prepared) -> String {
+    let summary = prepared.summary();
+    format!(
+        "{}  {} sightings  {} deduped",
+        site_name(prepared.site()),
+        thousands(summary.sightings()),
+        thousands(summary.rows)
+    )
+}
+
+/// The upload a ready site's follows on from, `last: job 42 2026-12-01 14:30` or `first upload`,
+/// then `, in 3 uploads` when it goes in `parts` files.
+#[must_use]
+pub fn previous(site: UploadSite, previous: Option<&UploadRecord>, parts: usize) -> String {
+    let mut line = match previous {
+        Some(record) => format!(
+            "last: {} {}",
+            upload_name(site, &record.job),
+            local_minute(record.uploaded_at_ms)
+        ),
+        None => "first upload".to_owned(),
+    };
+    if parts > 1 {
+        let _ = write!(line, ", in {parts} uploads");
+    }
+    line
+}
+
+/// A site's line while part `n` of `of`, a file of `bytes`, goes up: `WDGWars 2/3 sending 18 MB`,
+/// or `WDGWars sending 18 MB` when it is the only one.
+#[must_use]
+pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
+    if of > 1 {
+        format!("{} {n}/{of} sending {}", site_name(site), size(bytes))
+    } else {
+        format!("{} sending {}", site_name(site), size(bytes))
+    }
+}
+
+/// A site's line for a capture a stop left before it went.
+#[must_use]
+pub fn stopped(site: UploadSite) -> String {
+    format!("{} not sent: stopped", site_name(site))
+}
+
+/// A site's line when its send ended without an outcome.
+#[must_use]
+pub fn site_stopped(site: UploadSite) -> String {
+    format!("{}: {UPLOAD_STOPPED}", site_name(site))
+}
+
+/// The captures a stop left before they went: one by its date, more by their count.
+#[must_use]
+pub fn unsent(captures: &[PathBuf]) -> String {
+    match captures {
+        [one] => format!("{} not sent", capture_date(one)),
+        more => format!("{} not sent", counted(more.len(), "capture")),
+    }
+}
+
+/// A site's line while an earlier capture is sent.
+#[must_use]
+pub fn waiting(site: UploadSite, bytes: u64) -> String {
+    format!("{} waits to send {}", site_name(site), size(bytes))
+}
+
+/// `site`'s line while its upload goes: the part being sent, then a WDGWars job while it is
+/// followed.
+#[must_use]
+pub fn progress(site: UploadSite, progress: &Progress) -> String {
+    match progress {
+        Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
+        Progress::Queued { job } => format!("WDGWars job {job} queued"),
+        Progress::State { job, state } => format!("WDGWars job {job} {}", state_name(*state)),
+        Progress::PollFailed { job, .. } => format!("WDGWars job {job}: poll failed, retrying"),
+    }
+}
+
+const fn state_name(state: JobState) -> &'static str {
+    match state {
+        JobState::Queued => "queued",
+        JobState::Processing => "processing",
+    }
+}
+
+/// `head`, then `: reason` when there is one.
+fn with_reason(head: String, reason: Option<&String>) -> String {
+    match reason {
+        Some(reason) => format!("{head}: {reason}"),
+        None => head,
+    }
+}
+
+/// What `site`'s API did instead of what was asked. Each names its site.
+#[must_use]
+pub fn site_error(site: UploadSite, error: &SiteError) -> String {
+    let label = site_name(site);
+    match error {
+        // The answer may be what was lost, so the site may hold the file.
+        SiteError::Unsent { error, .. } => format!("{label} send failed: {error}"),
+        SiteError::Unreached { error, .. } => format!("{label} unreachable: {error}"),
+        SiteError::LoginRequired { .. } => format!("{label} wants a login, not the key"),
+        SiteError::Redirected { location } => {
+            format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
+        }
+        SiteError::CredentialsRejected { reason } => {
+            let head = match site {
+                UploadSite::Wdgwars => "WDGWars rejected the key",
+                UploadSite::Wigle => "WiGLE rejected the name and token",
+            };
+            with_reason(head.to_owned(), reason.as_ref())
+        }
+        SiteError::TooLarge => format!("{label} refused it as too large"),
+        SiteError::TooManyUploads { reason } => {
+            with_reason(format!("{label}: too many uploads today"), reason.as_ref())
+        }
+        SiteError::Status { code, said } => {
+            with_reason(format!("{label} answered {code}"), said.as_ref())
+        }
+        SiteError::Unread { error } => format!("{} answer unreadable: {error}", possessive(site)),
+        SiteError::NotText => format!("{} answer is not UTF-8", possessive(site)),
+        SiteError::NotJson { quoted } => format!("{label} answered with non-JSON: {quoted}"),
+        SiteError::Refused { reason } => format!("{label} refused: {reason}"),
+        SiteError::Unnamed { quoted } => {
+            let what = match site {
+                UploadSite::Wdgwars => "job",
+                UploadSite::Wigle => "transaction",
+            };
+            format!("{label} named no {what}: {quoted}")
+        }
+        SiteError::UnknownState { quoted } => {
+            format!("{label} sent an unknown job status: {quoted}")
+        }
+    }
+}
+
+/// Why the upload to `site` did not end recorded. Each names its site.
+#[must_use]
+pub fn send_error(site: UploadSite, error: &SendError) -> String {
+    let label = site_name(site);
+    match error {
+        SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
+        SendError::Capture(error) => format!("{label} not sent: {}", chain(error)),
+        SendError::Site(error) => site_error(site, error),
+        // The site holds the rows and the capture no cutoff.
+        SendError::Unrecorded { job, .. } => {
+            format!(
+                "{label} sent as {}, not recorded: a retry sends it again",
+                upload_name(site, job)
+            )
+        }
+    }
+}
+
+/// Why a WDGWars job was not followed to its end.
+fn unfollowed(unfollowed: &Unfollowed) -> String {
+    match unfollowed {
+        Unfollowed::Unreadable(error) => site_error(UploadSite::Wdgwars, error),
+        Unfollowed::TimedOut { secs, last: Some(Last::State(state)) } => {
+            format!("still {} after {secs} s", state_name(*state))
+        }
+        // The polls' failure reads apart from a slow import.
+        Unfollowed::TimedOut { secs, last: Some(Last::PollFailed(error)) } => {
+            format!("no answer in {secs} s: {}", site_error(UploadSite::Wdgwars, error))
+        }
+        Unfollowed::TimedOut { secs, last: None } => format!("no answer in {secs} s"),
+    }
+}
+
+/// A site's lines once its upload has ended, each with its tone: a retry is called for when it is
+/// a fault, and a warning stands for an upload that went with something left unknown. An unsplit
+/// upload has one line. A split one has a line per part attempted, `2/3 WDGWars job 42: ...`, so
+/// every job and transaction shows, then `WDGWars 2/3 sent`.
+#[must_use]
+pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<TextLine> {
+    let tone = |failed| if failed { Tone::Fault } else { Tone::Ok };
+    let of = outcome.parts;
+    if of == 1 {
+        let failed = outcome.failed();
+        return outcome
+            .attempted
+            .iter()
+            .map(|part| part_outcome(site, part, tone(failed)))
+            .collect();
+    }
+    let mut lines: Vec<TextLine> = (1..)
+        .zip(&outcome.attempted)
+        .map(|(n, part)| {
+            let line = part_outcome(site, part, tone(part.failed()));
+            TextLine::new(format!("{n}/{of} {}", line.text), line.tone)
+        })
+        .collect();
+    let sent = format!("{} {}/{of} sent", site_name(site), outcome.sent());
+    lines.push(TextLine::new(sent, tone(outcome.failed())));
+    lines
+}
+
+/// How one part sent to `site` ended, as [`outcome`] words it, `tone` being Ok or a fault as a
+/// retry is called for.
+fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> TextLine {
+    match outcome {
+        PartOutcome::SendFailed(error) => TextLine::new(send_error(site, error), Tone::Fault),
+        PartOutcome::Wigle { queued, unrecorded } => {
+            let mut line = format!("WiGLE queued {}", queued.trans_id);
+            if let Some(warning) = &queued.warning {
+                let _ = write!(line, "; warns: {warning}");
+            }
+            if unrecorded.is_some() {
+                line.push_str("; result not recorded");
+                return TextLine::new(line, Tone::Warning);
+            }
+            TextLine::new(line, tone)
+        }
+        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
+            let (mut line, tone) = match waited {
+                Waited::Done(counts) if counts.is_empty() => {
+                    (format!("WDGWars job {job}: done, no counts"), tone)
+                }
+                Waited::Done(counts) => {
+                    let counts: Vec<String> = counts
+                        .iter()
+                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
+                        .collect();
+                    (format!("WDGWars job {job}: {}", counts.join(" ")), tone)
+                }
+                Waited::Unfollowed(why) => (
+                    format!("WDGWars job {job} queued; see wdgwars.pl ({})", unfollowed(why)),
+                    if tone == Tone::Fault { tone } else { Tone::Warning },
+                ),
+                Waited::Failed(message) => (format!("WDGWars job {job} failed: {message}"), tone),
+            };
+            if unrecorded.is_some() {
+                line.push_str("; its end not recorded");
+            }
+            TextLine::new(line, tone)
+        }
+    }
+}
+
+fn count_value(value: &CountValue) -> String {
+    match value {
+        CountValue::Number(n) => thousands(*n),
+        CountValue::Text(text) => text.clone(),
+    }
+}
+
+/// What an export wrote: `812,345 sightings  81,234 deduped in 2 files`, as the upload's confirm
+/// reads, then the rows left out for want of a position, as a warning.
+#[must_use]
+pub fn exported(done: &ExportDone) -> TextLine {
+    let summary = &done.summary;
+    let mut line = format!(
+        "{} sightings  {} deduped in {}",
+        thousands(summary.sightings()),
+        thousands(summary.rows),
+        counted(done.files.len(), "file")
+    );
+    if summary.unpositioned == 0 {
+        return TextLine::new(line, Tone::Ok);
+    }
+    let _ = write!(line, "; {} rows left out: no position", thousands(summary.unpositioned));
+    TextLine::new(line, Tone::Warning)
+}
+
+/// Why an export wrote nothing.
+#[must_use]
+pub fn export_failed(error: &ExportError) -> String {
+    match error {
+        ExportError::Exists(_) => ALREADY_EXPORTED.to_owned(),
+        ExportError::IsCapture(_) => "the export's name is the capture's".to_owned(),
+        other => chain(other),
+    }
+}
+
+/// `n` and `noun`, plural but for one.
+fn counted(n: usize, noun: &str) -> String {
+    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+}
+
+/// The confirm for deleting one capture, whose export has `exports` files.
+#[must_use]
+pub fn delete_capture(exports: usize) -> String {
+    match exports {
+        0 => "delete this capture?".to_owned(),
+        n => format!("delete this capture and its export ({})?", counted(n, "file")),
+    }
+}
+
+/// The confirm for deleting one capture's export of `files` files.
+#[must_use]
+pub fn delete_exports_of(files: usize) -> String {
+    format!("delete this capture's export ({})?", counted(files, "file"))
+}
+
+/// The confirm for deleting every export, `exports` files.
+#[must_use]
+pub fn delete_all_exports(exports: usize) -> String {
+    format!("delete all {}?", counted(exports, "export"))
+}
+
+/// The confirm for deleting `captures` captures and every export, `exports` files, and leaving the
+/// capture running when `running`. A count of none is left out.
+#[must_use]
+pub fn delete_everything(captures: usize, exports: usize, running: bool) -> String {
+    let stays = if running { "; the running capture stays" } else { "" };
+    let what = match (captures, exports) {
+        (_, 0) => counted(captures, "capture"),
+        (0, _) => format!("all {}", counted(exports, "export")),
+        _ => format!("{} and all {}", counted(captures, "capture"), counted(exports, "export")),
+    };
+    format!("delete {what}{stays}?")
+}
+
+/// What a delete removed: `deleted 7 captures, 4 exports`, `nothing to delete`, or with a
+/// failure, `deleted 5 of 7 captures: <file>: <error>`, naming the first.
+#[must_use]
+pub fn deleted(deleted: &Deleted) -> String {
+    let failed = |is: fn(&Path) -> bool| deleted.failures.iter().filter(|(p, _)| is(p)).count();
+    let captures_failed = failed(|path| path.extension().is_some_and(|ext| ext == "db"));
+    let exports_failed = failed(|path| path.to_string_lossy().ends_with(".csv.gz"));
+    let part = |done: usize, failed: usize, noun: &str| match (done + failed, failed) {
+        (0, _) => None,
+        (_, 0) => Some(counted(done, noun)),
+        (of, _) => Some(format!("{done} of {}", counted(of, noun))),
+    };
+    let parts: Vec<String> = [
+        part(deleted.captures, captures_failed, "capture"),
+        part(deleted.exports, exports_failed, "export"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut text = if parts.is_empty() {
+        // Only the directory itself, unreadable, can fail with nothing counted.
+        let none = if deleted.failures.is_empty() { NOTHING_TO_DELETE } else { "nothing deleted" };
+        none.to_owned()
+    } else {
+        format!("deleted {}", parts.join(", "))
+    };
+    if let Some((path, error)) = deleted.failures.first() {
+        let _ = write!(text, ": {}: {}", file_name(path), without_os_error(&error.to_string()));
+    }
+    text
+}
+
+/// `text` less std's trailing ` (os error N)`, so a failure's reason reads as the operator's.
+fn without_os_error(text: &str) -> &str {
+    let Some((reason, code)) = text.strip_suffix(')').and_then(|t| t.rsplit_once(" (os error "))
+    else {
+        return text;
+    };
+    let numbered = !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit());
+    if numbered { reason } else { text }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use wartui_app::capture::Deleted;
+    use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
+    use wartui_app::upload::{Missing, Outcome, PartOutcome, Prepare, SiteRefusal, wigle};
+    use wartui_core::export::{ExportSummary, KindStats};
+    use wartui_core::store::{UploadRecord, UploadSite};
+
+    use super::*;
+
+    const W: UploadSite = UploadSite::Wdgwars;
+    const G: UploadSite = UploadSite::Wigle;
+
+    fn record(job: &str) -> UploadRecord {
+        UploadRecord { job: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 }
+    }
+
+    /// `n` rows folded from ten times as many Wi-Fi sightings.
+    fn folded(n: u64) -> ExportSummary {
+        let wifi = KindStats { networks: n, sightings: n * 10, rows: n };
+        ExportSummary { rows: n, wifi, ..Default::default() }
+    }
+
+    fn with(captures: usize, exports: usize, failed: &[&str]) -> Deleted {
+        let failures = failed
+            .iter()
+            .map(|name| {
+                let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+                (PathBuf::from("/data/captures").join(name), error)
+            })
+            .collect();
+        Deleted { captures, exports, failures }
+    }
+
+    #[test]
+    fn size_words_decimal_units_when_bytes_vary() {
+        assert_eq!(size(55_001), "56 kB");
+        assert_eq!(size(12_345_678), "12.3 MB");
+        assert_eq!(size(41_000_000), "41 MB");
+    }
+
+    #[test]
+    fn size_words_megabytes_when_kilobytes_round_up_to_a_thousand() {
+        assert_eq!(size(999_000), "999 kB");
+        assert_eq!(size(999_001), "1 MB");
+        assert_eq!(size(1_000_000), "1 MB");
+    }
+
+    #[test]
+    fn deleted_counts_captures_and_exports_when_all_went() {
+        assert_eq!(deleted(&with(1, 0, &[])), "deleted 1 capture");
+        assert_eq!(deleted(&with(7, 0, &[])), "deleted 7 captures");
+        assert_eq!(deleted(&with(0, 4, &[])), "deleted 4 exports");
+        assert_eq!(deleted(&with(7, 4, &[])), "deleted 7 captures, 4 exports");
+    }
+
+    #[test]
+    fn deleted_says_nothing_to_delete_when_nothing_was_there() {
+        assert_eq!(deleted(&with(0, 0, &[])), "nothing to delete");
+    }
+
+    #[test]
+    fn deleted_names_first_failure_when_a_file_stayed() {
+        let failed = ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"];
+        let text = deleted(&with(5, 0, &failed));
+        assert!(
+            text.starts_with("deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db: "),
+            "{text}"
+        );
+        let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
+        assert!(text.starts_with("deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz: "));
+    }
+
+    #[test]
+    fn deleted_drops_os_error_code_when_failure_is_from_os() {
+        let path = PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db");
+        let error = std::io::Error::from_raw_os_error(13);
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
+        assert!(text.contains("Permission denied"), "{text}");
+        assert!(!text.contains("os error"), "{text}");
+    }
+
+    #[test]
+    fn deleted_keeps_reason_whole_when_failure_is_not_from_os() {
+        let path = PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db");
+        let error = std::io::Error::other("x (y)");
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
+        assert!(text.ends_with(": x (y)"), "{text}");
+    }
+
+    #[test]
+    fn delete_confirm_names_count_when_asked() {
+        assert_eq!(delete_capture(0), "delete this capture?");
+        assert_eq!(delete_capture(2), "delete this capture and its export (2 files)?");
+        assert_eq!(delete_exports_of(1), "delete this capture's export (1 file)?");
+        assert_eq!(delete_all_exports(4), "delete all 4 exports?");
+        assert_eq!(delete_everything(3, 2, false), "delete 3 captures and all 2 exports?");
+        assert_eq!(
+            delete_everything(3, 2, true),
+            "delete 3 captures and all 2 exports; the running capture stays?"
+        );
+        assert_eq!(delete_everything(1, 0, true), "delete 1 capture; the running capture stays?");
+        assert_eq!(delete_everything(0, 2, false), "delete all 2 exports?");
+    }
+
+    #[test]
+    fn upload_words_capture_date_from_name_when_capture_is_dated() {
+        let dated = Path::new("/data/captures/wartui-2026-12-05-14-30-07.db");
+        assert_eq!(capture_date(dated), "2026-12-05 14:30");
+        assert_eq!(capture_date(Path::new("/tmp/tonight.db")), "tonight.db");
+    }
+
+    #[test]
+    fn upload_words_point_to_settings_when_site_lacks_credentials() {
+        let refused = |missing| site_refusal(&SiteRefusal::Missing(missing));
+        assert_eq!(refused(Missing::WdgwarsKey), "WDGWars needs an API key");
+        assert_eq!(refused(Missing::WigleNameAndToken), "WiGLE needs an API name and token");
+        assert_eq!(refused(Missing::WigleName), "WiGLE needs an API name as well as a token");
+        assert_eq!(refused(Missing::WigleToken), "WiGLE needs an API token as well as a name");
+    }
+
+    #[test]
+    fn upload_words_say_why_not_sent_when_site_is_not_ready() {
+        let nothing =
+            Prepare::NothingNew { previous: record("42"), summary: ExportSummary::default() };
+        assert_eq!(not_sent(W, &nothing).unwrap(), "WDGWars nothing new since job 42");
+        let none = Prepare::NoRows(ExportSummary::default());
+        assert_eq!(not_sent(G, &none).unwrap(), "WiGLE no positioned rows yet");
+        let ready = Prepare::Ready(prepared(W, vec![part(10, 10, folded(1))], None));
+        assert_eq!(not_sent(W, &ready), None);
+    }
+
+    #[test]
+    fn upload_words_give_sightings_and_rows_when_site_is_ready() {
+        let ready = prepared(W, vec![part(412_345, 55_001, folded(81_234))], None);
+        assert_eq!(super::ready(&ready), "WDGWars  812,340 sightings  81,234 deduped");
+        assert_eq!(previous(W, None, 1), "first upload");
+        assert_eq!(previous(G, None, 2), "first upload, in 2 uploads");
+        let last = previous(W, Some(&record("42")), 1);
+        // The local time to the minute, whatever the zone.
+        assert!(last.starts_with("last: job 42 "), "{last}");
+        assert_eq!(last.len(), "last: job 42 2026-05-01 13:34".len(), "{last}");
+    }
+
+    #[test]
+    fn upload_words_name_each_part_transaction_when_split() {
+        let queued = |trans_id: &str| PartOutcome::Wigle {
+            queued: wigle::Queued { trans_id: trans_id.to_owned(), warning: None },
+            unrecorded: None,
+        };
+        let failed = PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge));
+        let ended = Outcome { parts: 3, attempted: vec![queued("20261122-00017"), failed] };
+        assert_eq!(
+            outcome(G, &ended),
+            [
+                TextLine::new("1/3 WiGLE queued 20261122-00017", Tone::Ok),
+                TextLine::new("2/3 WiGLE refused it as too large", Tone::Fault),
+                TextLine::new("WiGLE 1/3 sent", Tone::Fault),
+            ]
+        );
+    }
+
+    #[test]
+    fn upload_words_name_unsent_captures_when_upload_was_stopped() {
+        let one = [PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db")];
+        let two = [one[0].clone(), PathBuf::from("/data/captures/wartui-2026-12-04-09-00-00.db")];
+        assert_eq!(unsent(&one), "2026-12-05 14:30 not sent");
+        assert_eq!(unsent(&two), "2 captures not sent");
+    }
+
+    #[test]
+    fn upload_words_fold_test_captures_when_counted() {
+        assert_eq!(test_captures(1), "1 test capture, never uploaded");
+        assert_eq!(test_captures(3), "3 test captures, never uploaded");
+        assert_eq!(nothing_new(2), "2 captures with nothing new");
+    }
+
+    #[test]
+    fn exported_counts_files_when_export_is_split() {
+        let files = vec![PathBuf::from("a-1.csv.gz"), PathBuf::from("a-2.csv.gz")];
+        let line = exported(&ExportDone { files, summary: folded(81_234) });
+        assert_eq!(line, TextLine::new("812,340 sightings  81,234 deduped in 2 files", Tone::Ok));
+        let summary = ExportSummary { unpositioned: 5, ..folded(1_234) };
+        let line = exported(&ExportDone { files: vec![PathBuf::from("a.csv.gz")], summary });
+        assert_eq!(
+            line,
+            TextLine::new(
+                "12,340 sightings  1,234 deduped in 1 file; 5 rows left out: no position",
+                Tone::Warning
+            )
+        );
+    }
+}

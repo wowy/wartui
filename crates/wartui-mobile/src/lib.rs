@@ -44,8 +44,13 @@ pub mod scan;
 pub mod settings;
 pub mod wording;
 
+#[cfg(feature = "testing")]
+pub use app::Seams;
 pub use app::{App, Deps, Dirs, Rejected};
-pub use captures::{CapturesIntent, CapturesModel};
+pub use captures::{
+    Allowed, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
+    SiteProgress, SiteSummary, UploadWhich,
+};
 pub use device::{DeviceIntent, DeviceModel};
 pub use flow::Stage;
 pub use intent::Intent;
