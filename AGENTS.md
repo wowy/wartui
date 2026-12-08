@@ -966,7 +966,7 @@ edit stops; follow the pointer before changing the rule.
 
   A Kotlin test keeps the pattern but writes it as a lowercase sentence in backticks,
   `` fun `engine increments reboot counter when heartbeat counter decreases`() ``, a form
-  Kotlin allows in tests only.
+  Kotlin's coding conventions keep to tests. Main code keeps ordinary names.
 - All work happens on a branch and lands through a pull request; nothing is committed directly to
   `main`.
 - Commit messages are clear and concise: an imperative one-line subject, then a paragraph explaining
