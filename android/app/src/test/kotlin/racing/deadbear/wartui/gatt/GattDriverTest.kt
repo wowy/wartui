@@ -24,7 +24,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_does_nothing_before_returning_when_called() {
+    fun `gatt driver does nothing before returning when called`() {
         driver.connect(1u, PEER)
 
         // The call only queued its work: Android is asked on the driver's thread.
@@ -33,7 +33,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_asks_for_mtu_before_answering_when_link_connects() {
+    fun `gatt driver asks for mtu before answering when link connects`() {
         driver.connect(1u, PEER)
         serial.drain()
         val link = stack.links.single()
@@ -54,7 +54,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_keeps_minimum_mtu_when_android_refuses_the_request() {
+    fun `gatt driver keeps minimum mtu when android refuses the request`() {
         driver.connect(1u, PEER)
         serial.drain()
         val link = stack.links.single()
@@ -67,7 +67,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_keeps_minimum_mtu_when_android_fails_the_request_and_link_stays() {
+    fun `gatt driver keeps minimum mtu when android fails the request and link stays`() {
         driver.connect(1u, PEER)
         serial.drain()
         val link = stack.links.single()
@@ -84,7 +84,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_connect_as_peer_forgot_bond_when_mtu_request_fails_and_link_ends() {
+    fun `gatt driver fails connect as peer forgot bond when mtu request fails and link ends`() {
         stack.bonded.add(PEER)
         driver.connect(1u, PEER)
         serial.drain()
@@ -104,13 +104,13 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reads_minimum_mtu_when_peer_has_no_link() {
+    fun `gatt driver reads minimum mtu when peer has no link`() {
         assertEquals(23.toUShort(), driver.mtu(PEER))
         assertFalse(driver.isConnected(PEER))
     }
 
     @Test
-    fun gatt_driver_says_link_was_found_when_android_already_held_one() {
+    fun `gatt driver says link was found when android already held one`() {
         stack.linked.add(PEER)
 
         connected()
@@ -119,7 +119,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_connect_when_link_never_comes_up() {
+    fun `gatt driver fails connect when link never comes up`() {
         driver.connect(1u, PEER)
         serial.drain()
         val link = stack.links.single()
@@ -133,7 +133,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_connect_when_android_has_no_such_device() {
+    fun `gatt driver fails connect when android has no such device`() {
         stack.absent.add(PEER)
 
         driver.connect(1u, PEER)
@@ -143,7 +143,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_request_when_bluetooth_is_unusable() {
+    fun `gatt driver fails request when bluetooth is unusable`() {
         stack.unusable = RadioError(RadioErrorKind.POWERED_OFF, "off")
 
         driver.recall(1u, PEER)
@@ -160,7 +160,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_runs_one_operation_at_a_time_when_several_are_asked() {
+    fun `gatt driver runs one operation at a time when several are asked`() {
         val link = connected()
         link.asked.clear()
         sink.reports.clear()
@@ -187,7 +187,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_answers_no_service_when_discovery_finds_none() {
+    fun `gatt driver answers no service when discovery finds none`() {
         val link = connected()
         link.finds = false
 
@@ -200,7 +200,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_answers_not_bonded_when_peer_refuses_subscription_for_authentication() {
+    fun `gatt driver answers not bonded when peer refuses subscription for authentication`() {
         val link = connected()
 
         driver.subscribe(2u, PEER)
@@ -212,7 +212,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_answers_peer_forgot_bond_when_android_reports_key_missing() {
+    fun `gatt driver answers peer forgot bond when android reports key missing`() {
         val link = connected()
 
         driver.subscribe(2u, PEER)
@@ -225,7 +225,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_answers_peer_forgot_bond_when_android_says_so_after_the_drop() {
+    fun `gatt driver answers peer forgot bond when android says so after the drop`() {
         stack.bonded.add(PEER)
         val link = connected()
         sink.reports.clear()
@@ -245,7 +245,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_request_with_the_drops_error_when_it_arrives_after_the_drop() {
+    fun `gatt driver fails request with the drops error when it arrives after the drop`() {
         stack.bonded.add(PEER)
         val link = connected()
         link.events.keyMissing()
@@ -261,7 +261,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_forgets_why_a_link_dropped_when_peer_is_connected_again() {
+    fun `gatt driver forgets why a link dropped when peer is connected again`() {
         stack.bonded.add(PEER)
         val old = connected()
         old.events.keyMissing()
@@ -280,7 +280,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_plain_drop_when_android_says_nothing_of_a_bonded_peers_bond() {
+    fun `gatt driver reports plain drop when android says nothing of a bonded peers bond`() {
         stack.bonded.add(PEER)
         val link = connected()
         sink.reports.clear()
@@ -299,7 +299,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_drop_at_once_when_bonded_peers_link_ends_at_this_phones_asking() {
+    fun `gatt driver reports drop at once when bonded peers link ends at this phones asking`() {
         stack.bonded.add(PEER)
         val link = connected()
         sink.reports.clear()
@@ -311,7 +311,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_drop_before_answering_when_connect_follows_a_bonded_peers_drop() {
+    fun `gatt driver reports drop before answering when connect follows a bonded peers drop`() {
         stack.bonded.add(PEER)
         val old = connected()
         sink.reports.clear()
@@ -330,7 +330,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_connect_as_peer_forgot_bond_when_link_never_rose() {
+    fun `gatt driver fails connect as peer forgot bond when link never rose`() {
         stack.bonded.add(PEER)
         driver.connect(1u, PEER)
         serial.drain()
@@ -346,7 +346,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_operation_and_runs_the_next_when_android_will_not_start_it() {
+    fun `gatt driver fails operation and runs the next when android will not start it`() {
         val link = connected()
         link.refuses.add("write")
 
@@ -359,7 +359,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_ignores_answer_when_it_is_for_no_running_operation() {
+    fun `gatt driver ignores answer when it is for no running operation`() {
         val link = connected()
 
         driver.discover(2u, PEER)
@@ -372,7 +372,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_request_when_peer_has_no_link() {
+    fun `gatt driver fails request when peer has no link`() {
         driver.discover(1u, PEER)
         driver.subscribe(2u, PEER)
         driver.write(3u, PEER, byteArrayOf(0x01), withResponse = true)
@@ -382,7 +382,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_notification_when_link_is_current() {
+    fun `gatt driver reports notification when link is current`() {
         val link = connected()
 
         link.events.notified(byteArrayOf(0x0A, 0x0B))
@@ -392,7 +392,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_drop_and_fails_waiting_requests_when_link_drops() {
+    fun `gatt driver reports drop and fails waiting requests when link drops`() {
         val link = connected()
         driver.write(2u, PEER, byteArrayOf(0x01), withResponse = true)
         driver.write(3u, PEER, byteArrayOf(0x02), withResponse = true)
@@ -412,7 +412,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_drop_before_answering_when_connect_follows_a_drop() {
+    fun `gatt driver reports drop before answering when connect follows a drop`() {
         val old = connected()
         sink.reports.clear()
 
@@ -429,7 +429,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_ignores_callbacks_when_link_was_replaced() {
+    fun `gatt driver ignores callbacks when link was replaced`() {
         val old = connected()
         driver.connect(2u, PEER)
         serial.drain()
@@ -452,7 +452,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_nothing_more_when_link_is_closed() {
+    fun `gatt driver reports nothing more when link is closed`() {
         val link = connected()
         driver.write(2u, PEER, byteArrayOf(0x01), withResponse = true)
         serial.drain()
@@ -472,7 +472,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_unsubscribes_before_disconnecting_when_close_asks() {
+    fun `gatt driver unsubscribes before disconnecting when close asks`() {
         val link = connected()
         driver.subscribe(2u, PEER)
         serial.drain()
@@ -494,7 +494,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_waits_for_write_in_flight_when_close_asks_to_unsubscribe() {
+    fun `gatt driver waits for write in flight when close asks to unsubscribe`() {
         val link = connected()
         driver.subscribe(2u, PEER)
         serial.drain()
@@ -522,7 +522,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_unsubscribes_when_android_never_answers_the_write_in_flight() {
+    fun `gatt driver unsubscribes when android never answers the write in flight`() {
         val link = connected()
         driver.subscribe(2u, PEER)
         serial.drain()
@@ -541,7 +541,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_lets_go_of_client_when_android_never_confirms_the_disconnect() {
+    fun `gatt driver lets go of client when android never confirms the disconnect`() {
         val link = connected()
 
         driver.close(PEER, unsubscribe = false)
@@ -555,7 +555,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_closes_link_and_fails_connect_when_abandoned() {
+    fun `gatt driver closes link and fails connect when abandoned`() {
         driver.connect(1u, PEER)
         serial.drain()
         val link = stack.links.single()
@@ -572,7 +572,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_does_nothing_when_closing_a_link_that_dropped() {
+    fun `gatt driver does nothing when closing a link that dropped`() {
         val link = connected()
         link.events.disconnected(8)
         serial.drain()
@@ -586,7 +586,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_only_bridges_when_scan_hears_devices() {
+    fun `gatt driver reports only bridges when scan hears devices`() {
         driver.startScan(1u)
         serial.drain()
         val scan = stack.scan!!
@@ -600,7 +600,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_reports_nothing_when_scan_was_stopped() {
+    fun `gatt driver reports nothing when scan was stopped`() {
         driver.startScan(1u)
         serial.drain()
         val scan = stack.scan!!
@@ -615,7 +615,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_scan_when_android_will_not_start_one() {
+    fun `gatt driver fails scan when android will not start one`() {
         stack.scanFailure = RadioError(RadioErrorKind.UNAUTHORIZED, "no")
 
         driver.startScan(1u)
@@ -625,7 +625,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_holds_scan_answer_when_android_may_still_refuse_the_scan() {
+    fun `gatt driver holds scan answer when android may still refuse the scan`() {
         driver.startScan(1u)
         serial.drain()
         assertTrue(sink.reports.isEmpty())
@@ -636,7 +636,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_scan_when_android_refuses_it_after_the_call() {
+    fun `gatt driver fails scan when android refuses it after the call`() {
         driver.startScan(1u)
         serial.drain()
 
@@ -653,7 +653,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_stops_scan_and_reports_nothing_when_android_fails_it_once_answered() {
+    fun `gatt driver stops scan and reports nothing when android fails it once answered`() {
         driver.startScan(1u)
         serial.drain()
         serial.advance(GattDriver.SCAN_START_WITHIN_MS)
@@ -668,7 +668,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_fails_only_the_new_scan_when_an_earlier_one_was_answered() {
+    fun `gatt driver fails only the new scan when an earlier one was answered`() {
         driver.startScan(1u)
         serial.drain()
         serial.advance(GattDriver.SCAN_START_WITHIN_MS)
@@ -684,7 +684,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_lists_devices_without_ids_when_asked_what_android_knows() {
+    fun `gatt driver lists devices without ids when asked what android knows`() {
         stack.listed.add(Listed(PEER, "wartui"))
         stack.known.add(PEER)
 
@@ -700,7 +700,7 @@ class GattDriverTest {
     }
 
     @Test
-    fun gatt_driver_closes_every_link_and_stops_scan_when_shut_down() {
+    fun `gatt driver closes every link and stops scan when shut down`() {
         val link = connected()
         driver.startScan(2u)
         driver.write(3u, PEER, byteArrayOf(0x01), withResponse = true)
