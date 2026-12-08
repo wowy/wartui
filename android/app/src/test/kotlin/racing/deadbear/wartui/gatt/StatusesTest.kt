@@ -8,13 +8,13 @@ import java.util.UUID
 
 class StatusesTest {
     @Test
-    fun gatt_status_reads_as_not_bonded_when_peer_answers_authentication_or_encryption() {
+    fun `gatt status reads as not bonded when peer answers authentication or encryption`() {
         assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 5, keyMissing = false).kind)
         assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 15, keyMissing = false).kind)
     }
 
     @Test
-    fun gatt_status_reads_as_other_when_request_fails_for_another_reason() {
+    fun `gatt status reads as other when request fails for another reason`() {
         val error = Statuses.request("the write", 133, keyMissing = false)
 
         assertEquals(RadioErrorKind.OTHER, error.kind)
@@ -23,14 +23,14 @@ class StatusesTest {
     }
 
     @Test
-    fun gatt_status_reads_as_disconnected_when_link_ends() {
+    fun `gatt status reads as disconnected when link ends`() {
         // 8 ends a link as a timeout, where it answers a request as an authorization failure.
         assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(8, keyMissing = false).kind)
         assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(999, keyMissing = false).kind)
     }
 
     @Test
-    fun gatt_status_reads_as_peer_forgot_bond_when_android_reported_key_missing() {
+    fun `gatt status reads as peer forgot bond when android reported key missing`() {
         assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.end(22, keyMissing = true).kind)
         assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.request("the write", 5, keyMissing = true).kind)
         // A command prints only the text, so the text says what to do and no status number.
@@ -38,7 +38,7 @@ class StatusesTest {
     }
 
     @Test
-    fun statuses_name_the_wait_when_android_refuses_a_scan_as_too_frequent() {
+    fun `statuses name the wait when android refuses a scan as too frequent`() {
         val error = Statuses.scan(6)
 
         assertEquals(RadioErrorKind.OTHER, error.kind)
@@ -47,17 +47,17 @@ class StatusesTest {
     }
 
     @Test
-    fun statuses_give_the_number_when_android_refuses_a_scan_with_an_unknown_error() {
+    fun `statuses give the number when android refuses a scan with an unknown error`() {
         assertEquals("Android refused the scan: scan error 9", Statuses.scan(9).text)
     }
 
     @Test
-    fun short_uuid_is_read_when_uuid_is_on_the_bluetooth_base() {
+    fun `short uuid is read when uuid is on the bluetooth base`() {
         assertEquals(0xFE10, shortUuid(UUID.fromString("0000fe10-0000-1000-8000-00805f9b34fb")))
     }
 
     @Test
-    fun short_uuid_is_absent_when_uuid_is_not_on_the_bluetooth_base() {
+    fun `short uuid is absent when uuid is not on the bluetooth base`() {
         assertNull(shortUuid(UUID.fromString("f2410001-0000-4000-8000-000000000001")))
         // A 32-bit UUID on the base is not a 16-bit one.
         assertNull(shortUuid(UUID.fromString("0001fe10-0000-1000-8000-00805f9b34fb")))

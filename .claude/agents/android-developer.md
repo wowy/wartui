@@ -85,7 +85,9 @@ says to.
 
 - JUnit 5 (Jupiter) and its `Assertions`. Never JUnit 4.
 - Prefer a JVM unit test under `src/test`. Use `src/androidTest` only for what needs a device.
-- Name tests `component_action_when_condition`, per AGENTS.md § Conventions.
+- Name a test as a lowercase sentence in backticks, in the order AGENTS.md § Conventions gives:
+  `` fun `gatt status reads as disconnected when link ends`() ``. Kotlin allows such names in
+  tests only. Keep out the characters the JVM rejects in a name: `. ; : / \ [ ] < >`.
 - Use `@ParameterizedTest` when one behavior is checked over a table of inputs, with a named
   source (`@MethodSource`, `@EnumSource`, `@CsvSource`). Use separate tests when the behavior
   differs. The first one needs `junit-jupiter-params` added.

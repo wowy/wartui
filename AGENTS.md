@@ -963,6 +963,10 @@ edit stops; follow the pointer before changing the rule.
 
   The name says what failed without opening the body; the *why* belongs in a comment inside
   the test, not in the name.
+
+  A Kotlin test keeps the pattern but writes it as a lowercase sentence in backticks,
+  `` fun `engine increments reboot counter when heartbeat counter decreases`() ``, a form
+  Kotlin allows in tests only.
 - All work happens on a branch and lands through a pull request; nothing is committed directly to
   `main`.
 - Commit messages are clear and concise: an imperative one-line subject, then a paragraph explaining

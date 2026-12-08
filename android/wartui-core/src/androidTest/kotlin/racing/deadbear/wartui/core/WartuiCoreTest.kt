@@ -127,12 +127,12 @@ class WartuiCoreTest {
         }
 
     @Test
-    fun library_loads_when_run_on_art() {
+    fun `library loads when run on art`() {
         assertEquals("f2410001-d870-4eb6-a5a0-ed645732a877", linkUuids().service)
     }
 
     @Test
-    fun settings_keep_an_edit_when_store_is_kotlin() {
+    fun `settings keep an edit when store is kotlin`() {
         val store = MemoryStore()
         val settings = Settings.open(store, null)
         val saved = settings.saved()
@@ -151,7 +151,7 @@ class WartuiCoreTest {
     }
 
     @Test
-    fun capture_exports_when_app_names_a_temporary_directory() =
+    fun `capture exports when app names a temporary directory`() =
         runBlocking {
             // An export sorts through temporary files, so it refuses until the app names their
             // directory.
@@ -208,7 +208,7 @@ class WartuiCoreTest {
         }
 
     @Test
-    fun log_sink_hears_the_library_when_a_capture_runs() =
+    fun `log sink hears the library when a capture runs`() =
         runBlocking {
             val sink = Lines()
             assertTrue(logTo(sink, LogLevel.DEBUG), "a log sink was already set")
@@ -234,7 +234,7 @@ class WartuiCoreTest {
         }
 
     @Test
-    fun app_scans_on_the_simulator_when_driven_by_intents() =
+    fun `app scans on the simulator when driven by intents`() =
         runBlocking {
             // An app sets it before it starts the app core; the test process starts with none.
             Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
@@ -265,7 +265,7 @@ class WartuiCoreTest {
         }
 
     @Test
-    fun app_refuses_to_start_when_no_temporary_directory_is_set() =
+    fun `app refuses to start when no temporary directory is set`() =
         runBlocking {
             // An export and an upload go through temporary files, so the app core refuses to
             // start until the app names their directory.
