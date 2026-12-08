@@ -196,6 +196,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - uses: gradle/actions/setup-gradle@v6
+
       # The runner carries an Android SDK, its command-line tools and NDKs.
       - name: Build the AAR
         run: crates/wartui-ffi/package/build.sh android
