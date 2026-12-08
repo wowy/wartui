@@ -248,7 +248,19 @@ jobs:
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           tools=$ANDROID_HOME/cmdline-tools/latest/bin
           yes | "$tools/sdkmanager" --licenses > /dev/null
-          "$tools/sdkmanager" emulator platform-tools "system-images;android-31;default;x86_64"
+          # The download sometimes ends early ("Premature EOF"); a second try gets through.
+          for try in 1 2 3; do
+            if "$tools/sdkmanager" emulator platform-tools \
+              "system-images;android-31;default;x86_64"; then
+              break
+            fi
+            if [[ $try == 3 ]]; then
+              echo "the emulator did not install in 3 tries" >&2
+              exit 1
+            fi
+            echo "the install failed; trying again in 15 s" >&2
+            sleep 15
+          done
           echo no | "$tools/avdmanager" create avd --name api31 \
             --package "system-images;android-31;default;x86_64"
 
