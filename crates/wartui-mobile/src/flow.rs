@@ -210,7 +210,7 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
     match event {
         Event::Intent(Intent::Device(intent)) => device(at, intent),
         Event::Intent(Intent::Scan(intent)) => scan(at, intent),
-        // The Captures tab's intents are the app's, and the Map and Settings tabs are not built yet.
+        // The Captures and Settings tabs' intents are the app's, and the Map tab is not built yet.
         Event::Intent(Intent::Map(_) | Intent::Captures(_) | Intent::Settings(_)) => (at, vec![]),
         Event::OpenFailed if at == At::Connecting => (At::NoBridge, vec![]),
         Event::Announced if at == At::Connecting => (At::Idle, vec![Effect::Watch]),

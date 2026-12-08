@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
+use wartui_app::settings::form::Row;
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
 use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings};
-use wartui_mobile::{DeviceIntent, Intent, LinkOver, ScanIntent, Stage, Tone};
+use wartui_mobile::{DeviceIntent, Group, Intent, LinkOver, RowCard, ScanIntent, Stage, Tone};
 
 use crate::common::{Loopback, Memory, WAIT, until_model};
 
@@ -205,6 +206,31 @@ async fn app_shows_node_cards_when_simulated_bridge_is_idle() {
     assert!(bridge.name.text.starts_with("device "), "{:?}", bridge.name);
     assert_eq!(bridge.link.text, "simulated");
     assert_eq!(device.disconnect_confirm, None);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_shows_settings_rows_when_simulated_bridge_is_idle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), None).await;
+    let open = |card: &RowCard| card.lock.is_none() && !card.value.text.is_empty();
+    let model = until_model(&app, |model| {
+        model.settings.rows.iter().any(|card| card.row == Row::Pool && open(card))
+    })
+    .await
+    .value;
+
+    let settings = model.settings;
+    let rows: Vec<(Row, Group)> = settings.rows.iter().map(|card| (card.row, card.group)).collect();
+    assert_eq!(rows[..2], [(Row::WaitForFix, Group::Phone), (Row::RememberBridge, Group::Phone)]);
+    assert!(rows[2..].iter().all(|&(_, group)| group == Group::Bridge), "{rows:?}");
+    for row in [Row::Pool, Row::Planner, Row::Fan, Row::WardriveEsp] {
+        let card = settings.rows.iter().find(|card| card.row == row).expect("shown");
+        assert!(open(card), "{card:?}");
+    }
+    let title = settings.bridge_title.expect("a title");
+    assert!(title.text.starts_with("device "), "{title:?}");
+    assert!(!settings.dirty);
     app.shutdown().await;
 }
 

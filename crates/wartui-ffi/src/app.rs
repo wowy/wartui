@@ -35,17 +35,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wartui_app::session::HostBuild;
+use wartui_app::settings::form::Row;
 use wartui_app::upload::Endpoints;
 use wartui_app::view::ChannelBar;
 use wartui_app::view::PairingShown;
 use wartui_bridge::pipe;
 use wartui_core::health::Health;
 use wartui_mobile::{
-    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, ConnectModel,
-    DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, FixWaitModel, Intent, JobModel, LinkModel,
-    LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem,
-    ReceiverCard, Remedy, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo, ShareWhat,
-    SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, TextLine, Tone, UploadWhich, Wants,
+    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
+    ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, FixWaitModel, Group,
+    Intent, JobModel, KeyName, KeyState, KeysShown, LinkModel, LinkOver, LocationRemedy, MapIntent,
+    MapModel, NearbyBridge, NodeCard, Numbered, Problem, ReceiverCard, Remedy, RowCard, RowKind,
+    ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress,
+    SiteSummary, SkyRow, Stage, SummaryModel, Temperature, TextLine, Tone, Units, UploadWhich,
+    Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -802,13 +805,175 @@ pub enum CapturesIntent {
 
 // The Settings tab.
 
-/// What the Settings tab shows. Empty until its fields are added.
+/// What the Settings tab shows.
 #[uniffi::remote(Record)]
-pub struct SettingsModel {}
+pub struct SettingsModel {
+    /// Each row shown, the phone's first.
+    pub rows: Vec<RowCard>,
+    /// The device's rows' title: `device 96:C4`. `None` with no device.
+    pub bridge_title: Option<TextLine>,
+    /// Each API key's state. Never its text.
+    pub keys: KeysShown,
+    /// The excluded SSIDs, as edited.
+    pub excluded: Vec<String>,
+    /// Why the last SSID added was refused, until the next add, remove, apply or discard.
+    pub excluded_refusal: Option<TextLine>,
+    /// Something is staged: a moved row, a key or a list edit.
+    pub dirty: bool,
+    /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
+    pub sd: Option<TextLine>,
+    /// A format can be asked for: a card is in, no format runs, and the link is up.
+    pub can_format_sd: bool,
+    /// `Some` while a format awaits its yes.
+    pub sd_format: Option<Confirm>,
+    /// How lengths, speeds and temperatures are worded.
+    pub units: Units,
+}
 
-/// What the Settings tab asks for. Accepted and ignored until the tab is built.
+/// One row of the Settings tab.
+#[uniffi::remote(Record)]
+pub struct RowCard {
+    /// Which row: the phone labels it.
+    pub row: Row,
+    /// The phone's or the device's.
+    pub group: Group,
+    /// How it is drawn.
+    pub kind: RowKind,
+    /// Its value: `US`, `40%`, `on`. Empty while the row holds none.
+    pub value: TextLine,
+    /// Why it holds no value: `no device`, `no fan`, `scan stopped`, `even plan`, `no slot`.
+    pub lock: Option<TextLine>,
+    /// A step down changes it.
+    pub can_step_down: bool,
+    /// A step up changes it.
+    pub can_step_up: bool,
+    /// What its staged value means: wardrive esp on is `open to any phone in range`.
+    pub note: Option<TextLine>,
+}
+
+/// A row of the settings form, which both languages call `SettingsRow` (`uniffi.toml`).
+#[uniffi::remote(Enum)]
+pub enum Row {
+    Pool,
+    Planner,
+    SparseNodes,
+    Fan,
+    Bluetooth,
+    WardriveEsp,
+    SdLog,
+    SdSpeed,
+    RememberBridge,
+    WaitForFix,
+    GpsRate,
+}
+
+/// Whose a row is.
+#[uniffi::remote(Enum)]
+pub enum Group {
+    /// The phone's: wait for gps and remember.
+    Phone,
+    /// The device's.
+    Bridge,
+}
+
+/// How a row is drawn.
+#[uniffi::remote(Enum)]
+pub enum RowKind {
+    /// It steps through values.
+    Stepper,
+    /// It flips, on any non-zero step. `on` is false with no value.
+    Switch { on: bool },
+}
+
+/// An API key.
+#[uniffi::remote(Enum)]
+pub enum KeyName {
+    /// WDGWars' key.
+    Wdgwars,
+    /// WiGLE's API Name.
+    WigleName,
+    /// WiGLE's API Token.
+    WigleToken,
+}
+
+/// An API key's state. `Changed` and `Cleared` are staged, not yet applied.
+#[uniffi::remote(Enum)]
+pub enum KeyState {
+    /// No key is saved, and none is staged.
+    NotSet,
+    /// A key is saved, and nothing is staged.
+    Set,
+    /// A new key is staged.
+    Changed,
+    /// The key's removal is staged.
+    Cleared,
+}
+
+/// Each API key's state.
+#[uniffi::remote(Record)]
+pub struct KeysShown {
+    /// WDGWars' key.
+    pub wdgwars: KeyState,
+    /// WiGLE's API Name.
+    pub wigle_name: KeyState,
+    /// WiGLE's API Token.
+    pub wigle_token: KeyState,
+}
+
+/// A confirm awaiting its yes.
+#[uniffi::remote(Record)]
+pub struct Confirm {
+    /// What the yes takes.
+    pub ticket: u64,
+    /// What the yes does: `everything on the 29.7 GB card is erased`.
+    pub line: TextLine,
+}
+
+/// How lengths, speeds and temperatures are worded. Meters and Celsius by default.
+#[uniffi::remote(Record)]
+pub struct Units {
+    /// Lengths, and speeds with them.
+    pub distance: Distance,
+    /// Temperatures.
+    pub temperature: Temperature,
+}
+
+/// Lengths in meters or feet, and speeds in km/h or mph with them.
+#[uniffi::remote(Enum)]
+pub enum Distance {
+    Meters,
+    Feet,
+}
+
+/// Temperatures in Celsius or Fahrenheit.
+#[uniffi::remote(Enum)]
+pub enum Temperature {
+    Celsius,
+    Fahrenheit,
+}
+
+/// What the Settings tab asks for. Kotlin's generated `toString()` prints `SetKey`'s text, so a
+/// log names an intent's type only.
 #[uniffi::remote(Enum)]
 pub enum SettingsIntent {
-    /// Drop the edits not yet applied.
+    /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
+    Step { row: Row, delta: i8 },
+    /// Stage `key` as `text`, trimmed. An empty text clears the key.
+    SetKey { key: KeyName, text: String },
+    /// Add an SSID to the excluded list.
+    AddExcluded(String),
+    /// Remove the excluded SSID at that index.
+    RemoveExcluded(u32),
+    /// Word lengths, speeds and temperatures in these units.
+    SetUnits(Units),
+    /// Put what is staged in force, and save it.
+    Apply,
+    /// Drop what is staged.
     Discard,
+    /// Ask to format the SD card. Nothing is sent until `ConfirmFormatSd`.
+    FormatSd,
+    /// The operator's yes to the format confirm showing `ticket`.
+    ConfirmFormatSd { ticket: u64 },
+    /// Drop the format confirm.
+    CancelFormatSd,
 }

@@ -470,3 +470,41 @@ fn form_steps_nothing_when_row_locked() {
     form.step(Row::SparseNodes, 1);
     assert_eq!(form.edit().planner, None);
 }
+
+#[test]
+fn settings_form_seeds_excluded_list_from_saved_settings_when_offline() {
+    // No view to read the list in force from, so the saved list stands in for it: an apply with
+    // no bridge must not wipe it.
+    let text = "excluded-ssids = [\"HomeNet\", \"Pixel 9\"]\n\n\
+                [gps]\ndevice-rate-hz = 3\nwait-for-fix = false\n\n\
+                [api-keys]\nwdgwars = \"abc123def456\"\n";
+
+    let form = Form::offline(&kept(text));
+
+    assert_eq!(form.excluded(), ["HomeNet", "Pixel 9"]);
+    assert_eq!(form.api_keys().wdgwars, "abc123def456");
+    assert!(form.remember_bridge(), "remembering is on");
+    assert!(!form.wait_for_fix(), "the file does not wait");
+    assert_eq!(form.gps_rate(), 3, "the saved rate");
+    let edit = form.edit();
+    assert_eq!(edit.excluded_ssids, ["HomeNet", "Pixel 9"]);
+    assert_eq!(edit.gps_rate, None, "the rate is its own seed");
+    assert_eq!(Form::offline(&kept("")).gps_rate(), ubx::DEFAULT_RATE_HZ, "nothing saved");
+}
+
+#[test]
+fn settings_form_holds_no_bridge_value_when_offline() {
+    let form = Form::offline(&kept(""));
+
+    assert_eq!(form.pool(), None);
+    assert_eq!(form.planner(), None);
+    assert_eq!(form.fan(), None);
+    assert_eq!(form.bluetooth(), None);
+    assert_eq!(form.wardrive_esp(), None);
+    assert_eq!(form.sd_log(), None);
+    assert_eq!(form.sd_speed(), None);
+    let edit = form.edit();
+    assert_eq!((edit.pool, edit.planner, edit.fan, edit.bluetooth), (None, None, None, None));
+    assert_eq!((edit.wardrive_esp, edit.sd_log, edit.sd_speed), (None, None, None));
+    assert_eq!(edit.gps_rate, None, "no rate");
+}
