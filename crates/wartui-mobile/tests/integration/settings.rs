@@ -206,6 +206,30 @@ async fn app_sends_no_format_when_link_is_down_at_the_yes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_drops_format_confirm_when_bridge_is_lost() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
+    idle(&app).await;
+    until(&app, |model| model.settings.can_format_sd).await;
+    app.send(settings(SettingsIntent::FormatSd)).expect("the app takes it");
+    let asked = until(&app, |model| model.settings.sd_format.is_some()).await.value;
+    let ticket = asked.settings.sd_format.expect("a confirm").ticket;
+
+    app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+    let gone =
+        until(&app, |model| model.stage == Stage::NoBridge && model.notice.is_some()).await.value;
+    assert_eq!(notice(&gone), "SD card not formatted: the device disconnected");
+    assert_eq!(gone.settings.sd_format, None);
+
+    // Connected again, the old ticket formats nothing.
+    idle(&app).await;
+    app.send(settings(SettingsIntent::ConfirmFormatSd { ticket })).expect("the app takes it");
+    let refused = until(&app, |model| notice(model) == words::FORMAT_STALE).await.value;
+    assert_eq!(refused.settings.sd_format, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_keeps_excluded_ssids_when_a_row_is_applied_while_idle() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding("excluded-ssids = [\"HomeNet\"]\n"), Kept::holding(""));

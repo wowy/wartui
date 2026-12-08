@@ -3,8 +3,9 @@
 //! the models and sends intents; everything it decides is decided here once.
 //!
 //! The Pager is the pattern. [`flow`] moves between stages, and [`scan`], [`device`] and
-//! [`settings`] lay out the Scan, Device and Settings tabs as plain data, all pure. [`app`] is the one task that runs them: it
-//! holds the link, the watch or the capture, and is the only module that spawns.
+//! [`settings`] lay out the Scan, Device and Settings tabs as plain data, all pure. [`app`] is the
+//! one task that runs them: it holds the link, the watch or the capture, and is the only module
+//! that spawns.
 //!
 //! **This crate words what it shows, and `wartui-app` does not.** `wartui_app::view` decides
 //! what to say once for every front end, as data. Each front end words it for its own screen: the

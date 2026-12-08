@@ -68,9 +68,9 @@
 //! reached over USB starts no Bluetooth connect.
 //!
 //! **The Settings tab's form follows the device after every step**, before each publish, and is
-//! seeded again whatever is staged when the device's first view arrives or the link closes
-//! (`settings`'s `//!`). The device's answer to a format shows once, by its id, as a
-//! power-cycle's does.
+//! seeded again whatever is staged when the device's first view arrives or the link closes. A live
+//! Apply holds the form it applied until the device's reports show it (`settings`'s `//!`). The
+//! device's answer to a format shows once, by its id, as a power-cycle's does.
 //!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
@@ -96,7 +96,7 @@ use wartui_app::session::{
     Controls, HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig,
     SessionEnd,
 };
-use wartui_app::settings::form::Form;
+use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
@@ -1388,16 +1388,19 @@ impl Core {
         }
     }
 
-    /// Follow the device with the form (the module's `//!`), saying when a staged row is dropped.
+    /// Follow the device with the form (the module's `//!`), saying when a staged row or the
+    /// format confirm is dropped.
     fn follow_form(&mut self) {
-        let live = settings::device(self.at.stage(), self.view.as_ref()).is_some();
+        let shown = settings::device(self.at.stage(), self.view.as_ref());
+        let live = shown.is_some();
+        let rate_shown = !settings::hidden(Row::GpsRate, shown);
         let device = match (self.form_live, live) {
             (false, true) => Some(settings::Device::Arrived),
             (true, false) => Some(settings::Device::Went),
             (false, false) | (true, true) => None,
         };
         self.form_live = live;
-        if let Some(notice) = self.tab.follow(self.seed(), device) {
+        if let Some(notice) = self.tab.follow(self.seed(), device, rate_shown, Instant::now()) {
             self.say(notice);
         }
     }
@@ -1448,7 +1451,7 @@ impl Core {
             | Held::Stopping { .. } => None,
         };
         let applying = match live {
-            Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot),
+            Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
             None => {
                 self.tab.clear_refusal();
                 match self.at.stage() {
@@ -1464,8 +1467,6 @@ impl Core {
         };
         match applying {
             Applying::Done(line) => {
-                let seed = self.seed();
-                self.tab.reseed(seed);
                 // A save may have changed the keys, which the Captures cards follow.
                 self.reread_keys();
                 self.say(line);
@@ -1475,7 +1476,8 @@ impl Core {
     }
 
     /// The operator's yes to the format confirm showing `ticket`: sent only while it is the one
-    /// shown and the link is up, as the terminal checks again at its yes.
+    /// shown, the link is up and a watch or a capture takes commands, as the terminal checks again
+    /// at its yes.
     fn confirm_format(&mut self, ticket: u64) {
         if !self.tab.take_format(ticket) {
             self.say(TextLine::new(settings_words::FORMAT_STALE, Tone::Warning));
@@ -1483,11 +1485,15 @@ impl Core {
         }
         let up = self.view.as_ref().is_some_and(|view| view.link.up);
         let said = match self.controls() {
-            Some(controls) if up => match controls.command(Command::FormatSd) {
+            _ if !up => TextLine::new(settings_words::SD_NOT_CONNECTED, Tone::Warning),
+            Some(controls) => match controls.command(Command::FormatSd) {
                 Ok(()) => TextLine::new(settings_words::FORMATTING, Tone::Hint),
                 Err(_) => TextLine::new(wording::ENGINE_BUSY, Tone::Warning),
             },
-            Some(_) | None => TextLine::new(settings_words::SD_NOT_CONNECTED, Tone::Warning),
+            None if self.at.stage() == Stage::Stopping => {
+                TextLine::new(wording::SCAN_STOPPING, Tone::Warning)
+            }
+            None => TextLine::new(wording::ENGINE_BUSY, Tone::Warning),
         };
         self.say(said);
     }

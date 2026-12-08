@@ -22,7 +22,7 @@ pub const WARDRIVE_ESP_OPEN: &str = "open to any phone in range";
 
 /// The notice when the excluded list went in force and the engine took nothing after it.
 pub const LIST_ONLY: &str =
-    "excluded ssids applied; the rest stays staged: the capture is not accepting commands";
+    "excluded ssids applied; the rest stays staged until the device takes commands";
 
 /// The notice when the format's confirm was replaced or dropped before its yes.
 pub const FORMAT_STALE: &str = "SD card not formatted: that confirm has closed";
@@ -165,14 +165,21 @@ pub fn unsaved(error: &SaveError) -> String {
     }
 }
 
-/// The notice when the device arriving or going dropped a staged device row.
+/// The notice when the device arriving or going dropped a staged device row (`rows`) or closed
+/// the format confirm (`format`), or `None` when it did neither.
 #[must_use]
-pub(crate) fn dropped(device: Device) -> String {
+pub(crate) fn dropped(device: Device, rows: bool, format: bool) -> Option<String> {
+    let what = match (rows, format) {
+        (true, true) => "staged device settings dropped and SD card not formatted",
+        (true, false) => "staged device settings dropped",
+        (false, true) => "SD card not formatted",
+        (false, false) => return None,
+    };
     let why = match device {
         Device::Arrived => "the device connected",
         Device::Went => "the device disconnected",
     };
-    format!("staged device settings dropped: {why}")
+    Some(format!("{what}: {why}"))
 }
 
 /// What the format's yes does: `everything on the 29.7 GB card is erased`.

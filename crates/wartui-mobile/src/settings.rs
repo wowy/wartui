@@ -7,26 +7,42 @@
 //!
 //! **Edits stay staged in the app core until Apply or Discard.** [`Tab`] holds the form and the
 //! form as last seeded; the tab is dirty while they differ. Comparing with the last seed, not with
-//! a fresh one, is what lets an unstaged form follow a value the device reports. Every new view and
-//! every save seeds the form again, so the rows follow the device. What is staged on the phone's
-//! side, the keys, the excluded list, wait for gps and remember, carries over to the new seed. A
-//! staged device row holds the whole form as it is: it stepped from the value it shows.
+//! a fresh one, is what lets an unstaged form follow a value the device reports. Every new view
+//! seeds the form again, so the rows follow the device. What is staged on the phone's side, the
+//! keys, the excluded list, wait for gps and remember, carries over to the new seed. A staged
+//! device row holds the whole form as it is: it stepped from the value it shows.
 //!
 //! **The device arriving or going seeds the form again whatever is staged.** The phone's side
 //! carries over as ever. A staged device row does not, since it stepped from a value the new form
-//! no longer holds, and the notice says so. The device arrives with its first view, not with the
+//! no longer holds, and the format confirm closes, since its yes would format whatever card is in
+//! then. The notice says what was dropped. The device arrives with its first view, not with the
 //! stage, so the rows seed from what it reports.
 //!
 //! **With no device, the model locks every device row `no device` itself.** `Form::offline` leaves
 //! bluetooth reading `scan stopped` and the rate unlocked, and the form would step both. A step on
 //! a row the model locks or hides is ignored. The update rate row shows only while the device's
-//! receiver talks, the rule the Device tab's receiver card follows.
+//! receiver talks, the rule the Device tab's receiver card follows. A rate staged as the row hides
+//! steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
 //!
 //! **Apply is up to two calls through the live `Controls`.** `Controls::apply` saves every row of
 //! the edit, the excluded list included, but sends the engine no list. So a changed list goes
 //! first, through `Controls::apply_excluded`, or the save would claim a list the engine never
 //! took. A busy engine at the list leaves everything staged; busy after it leaves the rows and keys
-//! staged with the list in force. With no device, Apply saves through `Settings::save`.
+//! staged with the list in force. With no device, Apply saves through `Settings::save` and seeds
+//! the form from the saved settings.
+//!
+//! **A live Apply holds the form it applied until the device's reports show it.** The device
+//! reports a row a status or two after the engine sends it, so a fresh seed would show the old
+//! value, clean, and a step would start from it. The applied form is both the form and its seed
+//! until a fresh seed shows every row the Apply sent and its excluded list, the device arrives or
+//! goes, or [`HOLD_FOR`] passes. A step steps the held form. A list in force while the rows stay
+//! staged is held alone, the same way.
+//!
+//! An Apply during the hold sends `Form::edit`, whose seeds are the reported values, so the rows
+//! applied go again. That is harmless: the device stores each setting it is sent, and takes a start
+//! in the mode it scans in as nothing. A row moved back to its reported value is left out of
+//! `Form::edit` though the device holds the Apply's, so the Apply sends every row that differs from
+//! the held form too.
 //!
 //! **No key text crosses back to the phone or reaches a log.** The model says only each key's
 //! state, and [`SettingsIntent`]'s `Debug` names a key without its text.
@@ -35,10 +51,12 @@
 //! they change only how [`wording`] words a length, a speed or a temperature.
 
 use std::fmt;
+use std::time::Duration;
 
+use tokio::time::Instant;
 use wartui_app::session::Controls;
-use wartui_app::settings::Settings;
 use wartui_app::settings::form::{Form, Lock, Row};
+use wartui_app::settings::{Settings, SettingsEdit};
 use wartui_app::view::{SdShown, View};
 use wartui_core::engine::Snapshot;
 
@@ -273,7 +291,7 @@ pub(crate) fn device(stage: Stage, view: Option<&View>) -> Option<&View> {
 }
 
 /// Whether the tab hides `row`: the update rate, while the device's receiver does not talk.
-fn hidden(row: Row, device: Option<&View>) -> bool {
+pub(crate) fn hidden(row: Row, device: Option<&View>) -> bool {
     row == Row::GpsRate && device.and_then(wording::bridge_receiver).is_none()
 }
 
@@ -294,6 +312,77 @@ fn steps(form: &Form, row: Row, device: Option<&View>) -> bool {
     !hidden(row, device) && lock(form, row, device).is_none()
 }
 
+/// The device's rows, as the form reads them: sparse nodes travel with the planner.
+const DEVICE_ROWS: [Row; 8] = [
+    Row::Pool,
+    Row::Planner,
+    Row::Fan,
+    Row::Bluetooth,
+    Row::WardriveEsp,
+    Row::SdLog,
+    Row::SdSpeed,
+    Row::GpsRate,
+];
+
+/// Whether `a` and `b` hold the same value for `row`.
+fn same(a: &Form, b: &Form, row: Row) -> bool {
+    match row {
+        Row::Pool => a.pool() == b.pool(),
+        Row::Planner | Row::SparseNodes => a.planner() == b.planner(),
+        Row::Fan => a.fan() == b.fan(),
+        Row::Bluetooth => a.bluetooth() == b.bluetooth(),
+        Row::WardriveEsp => a.wardrive_esp() == b.wardrive_esp(),
+        Row::SdLog => a.sd_log() == b.sd_log(),
+        Row::SdSpeed => a.sd_speed() == b.sd_speed(),
+        Row::GpsRate => a.gps_rate() == b.gps_rate(),
+        Row::RememberBridge => a.remember_bridge() == b.remember_bridge(),
+        Row::WaitForFix => a.wait_for_fix() == b.wait_for_fix(),
+    }
+}
+
+/// The device's rows `edit` sends.
+fn rows_sent(edit: &SettingsEdit) -> Vec<Row> {
+    [
+        (Row::Pool, edit.pool.is_some()),
+        (Row::Planner, edit.planner.is_some()),
+        (Row::Fan, edit.fan.is_some()),
+        (Row::Bluetooth, edit.bluetooth.is_some()),
+        (Row::WardriveEsp, edit.wardrive_esp.is_some()),
+        (Row::SdLog, edit.sd_log.is_some()),
+        (Row::SdSpeed, edit.sd_speed.is_some()),
+        (Row::GpsRate, edit.gps_rate.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(row, sent)| sent.then_some(row))
+    .collect()
+}
+
+/// How long an Apply is held at most while the device's reports have yet to show it.
+pub(crate) const HOLD_FOR: Duration = Duration::from_secs(10);
+
+/// What a live Apply put in force that the device's reports have yet to show (the module's `//!`).
+#[derive(Debug)]
+struct Hold {
+    /// The whole form is held: an Apply was done. Otherwise the excluded list alone is.
+    form: bool,
+    /// The device's rows the Apply sent, which a report must show.
+    rows: Vec<Row>,
+    /// The excluded list went, which a report must show.
+    list: bool,
+    /// When the hold ends, whatever the reports show.
+    until: Instant,
+}
+
+impl Hold {
+    /// Whether the hold ends at `now`: `seed`, a fresh seed, shows what `held` applied, or the
+    /// deadline passed.
+    fn ends(&self, seed: &Form, held: &Form, now: Instant) -> bool {
+        now >= self.until
+            || (self.rows.iter().all(|&row| same(seed, held, row))
+                && (!self.list || seed.excluded() == held.excluded()))
+    }
+}
+
 /// The device arriving or going, which seeds the form again whatever is staged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Device {
@@ -306,7 +395,7 @@ pub(crate) enum Device {
 /// What an Apply came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Applying {
-    /// Done: seed the form again, and say this.
+    /// Done: say this.
     Done(TextLine),
     /// Something stays staged: say this.
     Staged(TextLine),
@@ -325,6 +414,8 @@ pub(crate) struct Tab {
     sd_format: Option<Confirm>,
     /// The units the phone chose.
     units: Units,
+    /// What a live Apply put in force that the device's reports have yet to show.
+    hold: Option<Hold>,
 }
 
 impl Tab {
@@ -336,6 +427,7 @@ impl Tab {
             excluded_refusal: None,
             sd_format: None,
             units: Units::default(),
+            hold: None,
         }
     }
 
@@ -349,35 +441,68 @@ impl Tab {
         self.units
     }
 
-    /// Whether a device row is staged.
+    /// Whether a device row is staged: it differs from the form as seeded or held.
     fn device_staged(&self) -> bool {
-        let edit = self.form.edit();
-        edit.pool.is_some()
-            || edit.planner.is_some()
-            || edit.fan.is_some()
-            || edit.bluetooth.is_some()
-            || edit.wardrive_esp.is_some()
-            || edit.sd_log.is_some()
-            || edit.sd_speed.is_some()
-            || edit.gps_rate.is_some()
+        DEVICE_ROWS.iter().any(|&row| !same(&self.form, &self.seeded, row))
     }
 
-    /// Follow `seed`, a fresh seed of the form (the module's `//!`). A staged device row holds
-    /// the form as it is; otherwise the form takes `seed`, carrying the phone's side over. When
-    /// `device` arrived or went it takes `seed` whatever is staged, and the notice says when a
-    /// staged device row is dropped.
-    pub(crate) fn follow(&mut self, seed: Form, device: Option<Device>) -> Option<TextLine> {
-        let dropped = self.device_staged();
-        match device {
-            None if !self.dirty() => self.reseed(seed),
-            None if dropped => {}
-            None => self.carry(seed),
-            Some(device) => {
+    /// Follow `seed`, a fresh seed of the form, at `now` (the module's `//!`). A staged device
+    /// row holds the form as it is; otherwise the form takes `seed`, or the form held, carrying
+    /// the phone's side over. When `device` arrived or went it takes `seed` whatever is staged,
+    /// closes the format confirm, and the notice says what was dropped. While `rate_shown` is
+    /// false a staged rate steps back.
+    pub(crate) fn follow(
+        &mut self,
+        seed: Form,
+        device: Option<Device>,
+        rate_shown: bool,
+        now: Instant,
+    ) -> Option<TextLine> {
+        if !rate_shown {
+            self.unstage_rate();
+        }
+        let Some(device) = device else {
+            if self.hold.as_ref().is_some_and(|hold| hold.ends(&seed, &self.seeded, now)) {
+                self.hold = None;
+            }
+            let seed = self.held(seed);
+            if !self.dirty() {
+                self.reseed(seed);
+            } else if !self.device_staged() {
                 self.carry(seed);
-                return dropped.then(|| TextLine::new(words::dropped(device), Tone::Warning));
+            }
+            return None;
+        };
+        self.hold = None;
+        let rows = self.device_staged();
+        let format = self.sd_format.take().is_some();
+        self.carry(seed);
+        words::dropped(device, rows, format).map(|text| TextLine::new(text, Tone::Warning))
+    }
+
+    /// `seed` as the hold has it: the form held, or `seed` with the list held.
+    fn held(&self, mut seed: Form) -> Form {
+        match &self.hold {
+            Some(hold) if hold.form => self.seeded.clone(),
+            Some(_) => {
+                set_excluded(&mut seed, self.seeded.excluded());
+                seed
+            }
+            None => seed,
+        }
+    }
+
+    /// Step a staged rate back to the seeded one.
+    fn unstage_rate(&mut self) {
+        let seeded = self.seeded.gps_rate();
+        while self.form.gps_rate() != seeded {
+            let was = self.form.gps_rate();
+            self.form.step(Row::GpsRate, if was < seeded { 1 } else { -1 });
+            if self.form.gps_rate() == was {
+                // At the end of the range: the seeded rate is past it.
+                break;
             }
         }
-        None
     }
 
     /// Take `seed`, with what is staged on the phone's side carried over: the keys, the excluded
@@ -413,7 +538,7 @@ impl Tab {
     }
 
     /// Take `seed` as both the form and its seed, dropping what is staged.
-    pub(crate) fn reseed(&mut self, seed: Form) {
+    fn reseed(&mut self, seed: Form) {
         self.form = seed.clone();
         self.seeded = seed;
     }
@@ -458,10 +583,12 @@ impl Tab {
         self.units = units;
     }
 
-    /// Drop what is staged, and the format confirm, seeding the form with `seed`.
+    /// Drop what is staged, and the format confirm, seeding the form with `seed`, or the form
+    /// held.
     pub(crate) fn discard(&mut self, seed: Form) {
         self.excluded_refusal = None;
         self.sd_format = None;
+        let seed = self.held(seed);
         self.reseed(seed);
     }
 
@@ -470,10 +597,49 @@ impl Tab {
         self.excluded_refusal = None;
     }
 
-    /// Put what is staged in force through `controls`, against `snapshot`, the list first (the
-    /// module's `//!`).
-    pub(crate) fn apply_live(&mut self, controls: &Controls, snapshot: &Snapshot) -> Applying {
+    /// The edit an Apply sends: `Form::edit`, and every device row that differs from the form as
+    /// seeded or held (the module's `//!`).
+    fn edit(&self) -> SettingsEdit {
+        let (form, seeded) = (&self.form, &self.seeded);
+        let moved = |row| !same(form, seeded, row);
+        let mut edit = form.edit();
+        if moved(Row::Pool) {
+            edit.pool = form.pool();
+        }
+        if moved(Row::Planner) {
+            edit.planner = form.planner();
+        }
+        if moved(Row::Fan) {
+            edit.fan = form.fan();
+        }
+        if moved(Row::Bluetooth) {
+            edit.bluetooth = form.bluetooth();
+        }
+        if moved(Row::WardriveEsp) {
+            edit.wardrive_esp = form.wardrive_esp();
+        }
+        if moved(Row::SdLog) {
+            edit.sd_log = form.sd_log();
+        }
+        if moved(Row::SdSpeed) {
+            edit.sd_speed = form.sd_speed();
+        }
+        if moved(Row::GpsRate) {
+            edit.gps_rate = Some(form.gps_rate());
+        }
+        edit
+    }
+
+    /// Put what is staged in force through `controls`, against `snapshot`, the list first, and
+    /// hold what went from `now` (the module's `//!`).
+    pub(crate) fn apply_live(
+        &mut self,
+        controls: &Controls,
+        snapshot: &Snapshot,
+        now: Instant,
+    ) -> Applying {
         self.clear_refusal();
+        let until = now + HOLD_FOR;
         let list = (self.form.excluded() != self.seeded.excluded()).then(|| self.form.excluded());
         if let Some(ssids) = list {
             if controls.apply_excluded(ssids).is_err() {
@@ -481,10 +647,23 @@ impl Tab {
             }
             // In force: a retry of the rest does not send it again.
             set_excluded(&mut self.seeded, ssids);
+            match &mut self.hold {
+                Some(hold) => {
+                    hold.list = true;
+                    hold.until = until;
+                }
+                None => {
+                    self.hold = Some(Hold { form: false, rows: Vec::new(), list: true, until });
+                }
+            }
         }
-        let edit = self.form.edit();
+        let edit = self.edit();
         match controls.apply(&edit, snapshot) {
             Ok(applied) => {
+                let list_held = self.hold.as_ref().is_some_and(|hold| hold.list);
+                self.seeded = self.form.clone();
+                let rows = rows_sent(&edit);
+                self.hold = Some(Hold { form: true, rows, list: list_held, until });
                 let excluded = list.is_some().then_some(edit.excluded_ssids.len());
                 Applying::Done(words::applied(&edit, &applied, excluded))
             }
@@ -495,10 +674,13 @@ impl Tab {
         }
     }
 
-    /// Save what is staged through `settings`, with no device to tell.
+    /// Save what is staged through `settings`, with no device to tell, and seed the form from
+    /// what was saved.
     pub(crate) fn apply_offline(&mut self, settings: &Settings) -> Applying {
         self.clear_refusal();
-        Applying::Done(words::saved(&settings.save(&self.form.edit(), None)))
+        let saved = settings.save(&self.form.edit(), None);
+        self.reseed(Form::offline(settings));
+        Applying::Done(words::saved(&saved))
     }
 
     /// Open the format confirm for a card of `card_mb`, under `ticket`.
@@ -714,6 +896,19 @@ mod tests {
         View::of(snapshot, Link::Bluetooth)
     }
 
+    /// [`reporting`]'s view with the fan at `pct`.
+    fn fan_at(pct: u8) -> View {
+        let mut snapshot = reporting();
+        let duty = FanDuty::new(pct).expect("in range");
+        snapshot.bridge_status.as_mut().expect("a status").fan = Some(FanStats { duty, rpm: None });
+        view(&snapshot)
+    }
+
+    /// Now, on the clock the hold reads.
+    fn clock() -> tokio::time::Instant {
+        tokio::time::Instant::now()
+    }
+
     /// Settings held in memory, loaded from `text`.
     fn kept(text: &str) -> Settings {
         Settings::new(None, parse(text).expect("valid settings"), BridgeMemory::default())
@@ -899,14 +1094,14 @@ mod tests {
         let settings = kept("");
 
         let us = view(&Snapshot { pool: Some(ChannelPool::Us), ..reporting() });
-        assert_eq!(tab.follow(Form::open(&us, &settings), None), None);
+        assert_eq!(tab.follow(Form::open(&us, &settings), None, false, clock()), None);
         let followed = model(&tab, Stage::Idle, Some(&us), true);
         assert_eq!(shown(&followed, Row::Pool).value.text, ChannelPool::Us.to_string());
 
         // Staged, the form stands.
         tab.step(Row::Fan, 1, Some(&us));
         let eu = view(&Snapshot { pool: Some(ChannelPool::Eu), ..reporting() });
-        tab.follow(Form::open(&eu, &settings), None);
+        tab.follow(Form::open(&eu, &settings), None, false, clock());
         let staged = model(&tab, Stage::Idle, Some(&eu), true);
         assert_eq!(shown(&staged, Row::Pool).value.text, ChannelPool::Us.to_string());
         assert_eq!(shown(&staged, Row::Fan).value.text, "45%");
@@ -969,7 +1164,7 @@ mod tests {
         let (mut tab, snapshot, controls, mut received) = staged_twice();
         controls.command(Command::OpenPairing).expect("room for one");
 
-        let applying = tab.apply_live(&controls, &snapshot);
+        let applying = tab.apply_live(&controls, &snapshot, clock());
 
         let busy = TextLine::new(wording::ENGINE_BUSY, Tone::Warning);
         assert_eq!(applying, Applying::Staged(busy));
@@ -985,7 +1180,7 @@ mod tests {
     fn settings_apply_keeps_rows_staged_when_engine_is_busy_after_the_list() {
         let (mut tab, snapshot, controls, mut received) = staged_twice();
 
-        let applying = tab.apply_live(&controls, &snapshot);
+        let applying = tab.apply_live(&controls, &snapshot, clock());
 
         assert_eq!(applying, Applying::Staged(TextLine::new(words::LIST_ONLY, Tone::Warning)));
         assert!(matches!(received.try_recv(), Ok(Command::SetExcludedSsids { .. })));
@@ -993,6 +1188,151 @@ mod tests {
         assert!(tab.dirty(), "the pool stays staged");
         assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
         assert_eq!(tab.seeded.excluded(), ["HomeNet"], "the list is in force");
+    }
+
+    /// An idle tab over [`reporting`] with the fan applied at 45%, and what the Apply sent, at
+    /// the time returned.
+    fn fan_applied() -> (Tab, mpsc::Receiver<Command>, tokio::time::Instant) {
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let mut tab = idle(&view);
+        tab.step(Row::Fan, 1, Some(&view));
+        let (commands, received) = mpsc::channel(8);
+        let controls = Controls::new(commands, kept(""));
+        let at = clock();
+        let applying = tab.apply_live(&controls, &snapshot, at);
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+        (tab, received, at)
+    }
+
+    #[test]
+    fn settings_model_shows_applied_value_when_report_has_not_caught_up() {
+        let (mut tab, _received, at) = fan_applied();
+        let old = fan_at(40);
+
+        tab.follow(Form::open(&old, &kept("")), None, false, at + Duration::from_secs(1));
+
+        let held = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(shown(&held, Row::Fan).value.text, "45%");
+        assert!(!held.dirty);
+        // A step starts from the value applied.
+        tab.step(Row::Fan, 1, Some(&old));
+        let stepped = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(shown(&stepped, Row::Fan).value.text, "50%");
+    }
+
+    #[test]
+    fn settings_model_follows_reports_when_report_shows_applied_rows() {
+        let (mut tab, _received, at) = fan_applied();
+        let settings = kept("");
+
+        tab.follow(Form::open(&fan_at(45), &settings), None, false, at + Duration::from_secs(1));
+        // Released: the next report is followed.
+        let later = fan_at(50);
+        tab.follow(Form::open(&later, &settings), None, false, at + Duration::from_secs(2));
+
+        let followed = model(&tab, Stage::Idle, Some(&later), true);
+        assert_eq!(shown(&followed, Row::Fan).value.text, "50%");
+        assert!(!followed.dirty);
+    }
+
+    #[test]
+    fn settings_model_follows_reports_when_hold_deadline_passes() {
+        let (mut tab, _received, at) = fan_applied();
+        let (old, settings) = (fan_at(40), kept(""));
+
+        let before = at + HOLD_FOR - Duration::from_millis(1);
+        tab.follow(Form::open(&old, &settings), None, false, before);
+        let held = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(shown(&held, Row::Fan).value.text, "45%");
+
+        tab.follow(Form::open(&old, &settings), None, false, at + HOLD_FOR);
+        let followed = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(shown(&followed, Row::Fan).value.text, "40%");
+        assert!(!followed.dirty);
+    }
+
+    #[test]
+    fn settings_apply_sends_row_moved_back_when_held() {
+        let (mut tab, mut received, at) = fan_applied();
+        assert!(matches!(received.try_recv(), Ok(Command::SetFanDuty { .. })));
+        let old = fan_at(40);
+        tab.follow(Form::open(&old, &kept("")), None, false, at);
+
+        // Back at the reported value, which `Form::edit` leaves out.
+        tab.step(Row::Fan, -1, Some(&old));
+        let (commands, mut again) = mpsc::channel(8);
+        let applying = tab.apply_live(&Controls::new(commands, kept("")), &reporting(), at);
+
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+        let sent = again.try_recv().expect("a command");
+        let back = FanDuty::new(40).expect("in range");
+        assert!(matches!(sent, Command::SetFanDuty { duty } if duty == back), "{sent:?}");
+    }
+
+    #[test]
+    fn settings_model_keeps_applied_list_when_report_has_not_caught_up() {
+        let (mut tab, snapshot, controls, _received) = staged_twice();
+        let at = clock();
+        let applying = tab.apply_live(&controls, &snapshot, at);
+        assert_eq!(applying, Applying::Staged(TextLine::new(words::LIST_ONLY, Tone::Warning)));
+        let (old, settings) = (view(&snapshot), kept(""));
+
+        // The pool dropped, the list in force stays.
+        tab.discard(Form::open(&old, &settings));
+        tab.follow(Form::open(&old, &settings), None, false, at + Duration::from_secs(1));
+        let held = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(held.excluded, ["HomeNet"]);
+        assert!(!held.dirty);
+
+        let mut shows = view(&snapshot);
+        shows.settings.excluded_ssids = vec!["HomeNet".to_owned()];
+        tab.follow(Form::open(&shows, &settings), None, false, at + Duration::from_secs(2));
+        // Released: the next report is followed.
+        tab.follow(Form::open(&old, &settings), None, false, at + Duration::from_secs(3));
+        assert!(model(&tab, Stage::Idle, Some(&old), true).excluded.is_empty());
+    }
+
+    #[test]
+    fn settings_model_drops_format_confirm_when_device_goes() {
+        let view = view(&reporting());
+        let settings = kept("");
+        let mut tab = idle(&view);
+        tab.ask_format(7, 60_350);
+
+        let notice = tab.follow(Form::offline(&settings), Some(Device::Went), false, clock());
+
+        assert_eq!(model(&tab, Stage::NoBridge, None, false).sd_format, None);
+        let said = notice.map(|line| line.text);
+        assert_eq!(said.as_deref(), Some("SD card not formatted: the device disconnected"));
+        assert!(!tab.take_format(7), "the old ticket finds no confirm");
+
+        // With a device row staged too, one notice says both.
+        let mut tab = idle(&view);
+        tab.step(Row::Pool, 1, Some(&view));
+        tab.ask_format(8, 60_350);
+        let notice = tab.follow(Form::offline(&settings), Some(Device::Went), false, clock());
+        assert_eq!(
+            notice.map(|line| line.text).as_deref(),
+            Some(
+                "staged device settings dropped and SD card not formatted: the device disconnected"
+            )
+        );
+    }
+
+    #[test]
+    fn settings_model_drops_staged_rate_when_receiver_goes_quiet() {
+        let talks = view(&talking());
+        let mut tab = idle(&talks);
+        tab.step(Row::GpsRate, 1, Some(&talks));
+        assert_eq!(tab.form.edit().gps_rate, Some(2));
+
+        let silent = view(&reporting());
+        let rate_shown = !hidden(Row::GpsRate, Some(&silent));
+        tab.follow(Form::open(&silent, &kept("")), None, rate_shown, clock());
+
+        assert!(!tab.dirty());
+        assert_eq!(tab.form.edit().gps_rate, None, "an Apply sends no rate");
     }
 
     #[test]

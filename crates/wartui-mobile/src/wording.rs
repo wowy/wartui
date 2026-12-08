@@ -990,7 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn words_give_feet_and_fahrenheit_when_units_ask() {
+    fn wording_gives_feet_and_fahrenheit_when_units_ask() {
         let imperial = Units { distance: Distance::Feet, temperature: Temperature::Fahrenheit };
         assert_eq!(temperature(47, imperial), "117 °F");
         assert_eq!(temperature(-40, imperial), "-40 °F");
