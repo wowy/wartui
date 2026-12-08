@@ -395,6 +395,43 @@ async fn ble_survey_fails_when_scan_cannot_start() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ble_link_waits_for_scan_slot_before_timing_scan_start() {
+    // A phone's budget holds the start past `SCAN_START_WITHIN`, which is no failed start.
+    let fake = radio([bridge_a()]);
+    let start_at = Instant::now();
+    let held = Duration::from_secs(20);
+    fake.hold_scans_until(start_at + held);
+    let mut handle = start(named(&fake));
+
+    loop {
+        match next(&mut handle).await {
+            LinkEvent::Connected(info) => {
+                assert_eq!(info.mac, MAC_A);
+                break;
+            }
+            LinkEvent::Disconnected { reason, cause } => {
+                panic!("a held start failed the try: {reason} ({cause:?})")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(start_at.elapsed(), held);
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_survey_waits_for_scan_slot_before_timing_scan_start() {
+    let fake = radio([bridge_a()]);
+    let start_at = Instant::now();
+    let held = Duration::from_secs(20);
+    fake.hold_scans_until(start_at + held);
+
+    let heard = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
+    assert_eq!(heard, [sighted(PEER_A, MAC_A, true)]);
+    assert_eq!(start_at.elapsed(), held + LISTEN_FOR);
+}
+
+#[tokio::test(start_paused = true)]
 async fn ble_scan_hears_bridge_when_it_advertises_after_listing_began() {
     // The listing at the end of the listen finds nothing, and the scan listens on.
     let late = FakeBridge { advertises: Some(Duration::from_secs(5)), ..bridge_a() };

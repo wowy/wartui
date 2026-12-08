@@ -503,7 +503,7 @@ pub(crate) fn not_ready_text(why: NotReady) -> String {
         NotReady::Incompatible(core) => {
             crate::text::incompatible_text(core.version, BRIDGE_VERSION, core.standing)
         }
-        NotReady::Down(reason) | NotReady::Retried(reason) => reason,
+        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason,
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => ready_ran_out(),
         NotReady::PairingRanOut => PAIRING_RAN_OUT.to_owned(),
@@ -573,6 +573,8 @@ mod tests {
         scan_text, silence_note, slots_text, supply_text, wardrive_esp_text,
     };
     use std::time::Duration;
+
+    use wartui_bridge::DisconnectCause;
 
     use wartui_bridge::SendError;
     use wartui_proto::ble::ATT_MTU;
@@ -982,8 +984,11 @@ mod tests {
 
     #[test]
     fn status_cmd_words_each_ready_reason_when_bridge_does_not_announce_itself() {
-        assert_eq!(not_ready_text(NotReady::Down("could not open".to_owned())), "could not open");
-        assert_eq!(not_ready_text(NotReady::Retried("not found".to_owned())), "not found");
+        let other = DisconnectCause::Other;
+        let down = NotReady::Down { reason: "could not open".to_owned(), cause: other };
+        assert_eq!(not_ready_text(down), "could not open");
+        let retried = NotReady::Retried { reason: "not found".to_owned(), cause: other };
+        assert_eq!(not_ready_text(retried), "not found");
         assert_eq!(not_ready_text(NotReady::Closed), "the link closed");
         assert_eq!(
             not_ready_text(NotReady::PairingRanOut),

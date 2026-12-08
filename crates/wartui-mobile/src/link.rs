@@ -2,8 +2,10 @@
 //!
 //! **Bluetooth goes through the radio the phone handed over**, to the bridge named, else the one
 //! the settings remember, else the only one nearby, as the binding's `Link::bluetooth` opens it.
-//! The settings remember the bridge it connects to. **The simulator** is a `SimTransport`, which
-//! stands in for USB in the view, as it does for the terminal and the Pager.
+//! The settings remember the bridge it connects to. The radio is the one `crate::app` holds to the
+//! scan budget (`crate::scan_budget`), so the transport's scan starts count against it, and the
+//! transport awaits `Radio::scan_slot` before it times each one. **The simulator** is a
+//! `SimTransport`, which stands in for USB in the view, as it does for the terminal and the Pager.
 //!
 //! **The wait runs in rounds of [`READY_ROUND`]**, so the app's loop hears an intent between
 //! them; a round dropped for one is safe, since the handle keeps what it reads. Each round is

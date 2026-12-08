@@ -50,6 +50,8 @@
 //!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings). Any other
 //!   failure is [`RadioErrorKind::Other`]: btleplug names none of the three, so the desktop's
 //!   adapter never reports them.
+//! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
+//!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
 //! - [`Connection::mtu`] is the ATT MTU, so an OS that reports a maximum write length adds the
 //!   3-byte ATT header.
@@ -224,6 +226,13 @@ pub trait Radio: std::fmt::Debug + Send + Sync {
     /// Start an unfiltered scan. The stream yields each bridge as it is heard, again when what is
     /// known of it changes, and ends only if the adapter stops reporting.
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>>;
+
+    /// Resolves once a [`Self::scan`] may start without being held by a budget the radio keeps.
+    /// The driver awaits it before it times the start, so a hold never reads as a radio that did
+    /// not start. A radio with no budget is ready at once.
+    fn scan_slot(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 
     /// Stop the scan.
     fn stop_scan(&self) -> BoxFuture<'_, ()>;

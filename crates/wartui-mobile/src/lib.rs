@@ -2,15 +2,16 @@
 //! a plain-data model per tab, the intents a tap sends, and the words on screen. A phone draws
 //! the models and sends intents; everything it decides is decided here once.
 //!
-//! The Pager is the pattern. [`flow`] moves between stages and [`scan`] lays out the Scan tab as
-//! plain data, both pure. [`app`] is the one task that runs them: it holds the link, the watch or
-//! the capture, and is the only module that spawns.
+//! The Pager is the pattern. [`flow`] moves between stages, and [`scan`] and [`device`] lay out
+//! the Scan and Device tabs as plain data, all pure. [`app`] is the one task that runs them: it
+//! holds the link, the watch or the capture, and is the only module that spawns.
 //!
 //! **This crate words what it shows, and `wartui-app` does not.** `wartui_app::view` decides
 //! what to say once for every front end, as data. Each front end words it for its own screen: the
 //! terminal for its columns, the Pager for its atlas, and a phone here, where Kotlin and Swift
 //! share one wording rather than writing two. [`wording`] holds it, in the terminal's terms, so
-//! an operator who knows one reads the other:
+//! an operator who knows one reads the other. The one difference: the phone says "device" where
+//! the terminal says "bridge", and names the command `wartui flash-bridge` as it is.
 //!
 //! | Term | Meaning |
 //! |---|---|
@@ -41,12 +42,16 @@ mod link;
 pub mod map;
 pub mod model;
 pub mod scan;
+mod scan_budget;
 pub mod settings;
 pub mod wording;
 
 pub use app::{App, Deps, Dirs, Rejected};
 pub use captures::{CapturesIntent, CapturesModel};
-pub use device::{DeviceIntent, DeviceModel};
+pub use device::{
+    BridgeCard, ConnectModel, DeviceIntent, DeviceModel, NearbyBridge, NodeCard, Problem,
+    ReceiverCard, Remedy, SkyRow,
+};
 pub use flow::Stage;
 pub use intent::Intent;
 pub use map::{MapIntent, MapModel};
