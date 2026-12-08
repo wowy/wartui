@@ -107,7 +107,8 @@ mod tty {
         Ok(Tty(Box::new(tty)))
     }
 
-    /// Set `tty`'s file status flags to `change` of the current ones, and return the flags set.
+    /// Set `tty`'s file status flags to `change` of the current ones, writing only when that
+    /// differs, and return the resulting flags.
     #[cfg(unix)]
     #[allow(unsafe_code, reason = "a TTYPort lends only its raw descriptor, and std has no fcntl")]
     pub(super) fn update_status_flags(
@@ -120,13 +121,13 @@ mod tty {
         // SAFETY: the borrow of `tty` keeps `fd` open until the function returns, which is why it
         // takes the port rather than a raw descriptor. F_GETFL takes no argument and F_SETFL an
         // integer; both touch only the status flags of the open file description.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags == -1 {
+        let current = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if current == -1 {
             return Err(io::Error::last_os_error());
         }
-        let flags = change(flags);
+        let flags = change(current);
         // SAFETY: as for F_GETFL above.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } == -1 {
+        if flags != current && unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } == -1 {
             return Err(io::Error::last_os_error());
         }
         Ok(flags)

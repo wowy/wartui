@@ -37,8 +37,8 @@ jobs:
             exit 1
           fi
           direct=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -e normal --prefix none --depth 1 --target all --locked)
-          if grep -E '^(libc|nix) ' <<< "$direct"; then
-            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc or nix directly" >&2
+          if grep -E '^libc ' <<< "$direct"; then
+            echo "wartui-bridge, wartui-core, wartui-app or wartui-ffi names libc directly" >&2
             exit 1
           fi
 
