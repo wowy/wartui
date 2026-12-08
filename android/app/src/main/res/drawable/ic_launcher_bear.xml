@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The bear, inside the adaptive icon's 66 dp safe circle on its 108 dp canvas. An inset stretches
+    the bear to the box it leaves, so the insets keep the image's 940:483: a box 59.5 dp by 30.6 dp.
+    The art inside it, clear of a 13 to 14 px transparent margin, comes to 57.7 dp by 28.9 dp,
+    whose 64.6 dp diagonal stays inside the circle; only the margin crosses it. The foreground and the
+    themed icon's monochrome layer are both this.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/bear_line"
+    android:insetLeft="22.45%"
+    android:insetRight="22.45%"
+    android:insetTop="35.84%"
+    android:insetBottom="35.84%" />

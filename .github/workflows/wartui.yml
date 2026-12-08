@@ -119,6 +119,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      - uses: gradle/actions/setup-gradle@v6
       - name: ktlint
         working-directory: android
         run: ./gradlew ktlintCheck

@@ -13,6 +13,12 @@ annotation = "1.11.0"
 jupiter = "5.14.4"
 android-junit = "2.0.2"
 androidx-test-runner = "1.7.0"
+# Compose: the BOM pins every `androidx.compose` library below it. Compose 1.13 (BOM 2026.11.01
+# on) asks for compileSdk 37.1, so the BOM stays on 1.12 while compileSdk is 37.
+compose-bom = "2026.09.00"
+activity-compose = "1.13.0"
+lifecycle = "2.11.1"
+navigation = "2.10.2"
 # The formatter `ktlintCheck` and `ktlintFormat` run, on its own defaults.
 ktlint = "1.8.0"
 
@@ -24,6 +30,16 @@ jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "j
 jupiter-engine = { module = "org.junit.jupiter:junit-jupiter-engine", version.ref = "jupiter" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 ktlint-cli = { module = "com.pinterest.ktlint:ktlint-cli", version.ref = "ktlint" }
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigation" }
 
 [libraries.coroutines]
 module = "org.jetbrains.kotlinx:kotlinx-coroutines-core"
@@ -33,3 +49,5 @@ version.ref = "coroutines"
 android-library = { id = "com.android.library", version.ref = "agp" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-junit = { id = "de.mannodermaus.android-junit", version.ref = "android-junit" }
+# The Compose compiler ships with Kotlin, so it takes the Kotlin version the build pins.
+compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

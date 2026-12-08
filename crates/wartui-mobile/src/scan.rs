@@ -12,6 +12,7 @@ use wartui_core::feed::FeedLoss;
 
 use crate::flow::Stage;
 use crate::model::{TextLine, Tone};
+use crate::settings::Units;
 use crate::wording;
 
 /// What the Scan tab shows.
@@ -102,9 +103,14 @@ pub enum ScanIntent {
 }
 
 /// The Scan tab at `stage`, from `view`, the watch's or the capture's latest, and `summary`, the
-/// last capture stopped.
+/// last capture stopped, its lengths in `units`.
 #[must_use]
-pub fn model(stage: Stage, view: Option<&View>, summary: Option<&SummaryModel>) -> ScanModel {
+pub fn model(
+    stage: Stage,
+    view: Option<&View>,
+    summary: Option<&SummaryModel>,
+    units: Units,
+) -> ScanModel {
     let (ok, others) = view.map(nodes).unwrap_or_default();
     let total = view.map_or(0, |view| count(view.nodes.len()));
     let elapsed_s = view.filter(|_| runs(stage)).map(elapsed);
@@ -115,7 +121,7 @@ pub fn model(stage: Stage, view: Option<&View>, summary: Option<&SummaryModel>) 
             || TextLine::new("pos none", Tone::Hint),
             |view| {
                 let tone = if view.position.located { Tone::Ok } else { Tone::Warning };
-                TextLine::new(wording::position(view), tone)
+                TextLine::new(wording::position(view, units), tone)
             },
         ),
         elapsed_s,
@@ -274,7 +280,7 @@ mod tests {
     #[test]
     fn scan_model_locks_start_when_no_node_is_ready() {
         let view = View::of(&snapshot(), Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None);
+        let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.can_start.map(|line| line.text), Some(wording::NO_NODE_READY.to_owned()));
         assert_eq!(shown.headline.text, "idle - waiting for nodes");
     }
@@ -284,13 +290,13 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.platform = Some(feed(Some(FeedLoss::Denied)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None);
+        let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.location_remedy, Some(LocationRemedy::Grant));
         assert_eq!(shown.position.text, "pos none: location permission refused");
 
         snapshot.platform = Some(feed(Some(FeedLoss::Disabled)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None);
+        let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.location_remedy, Some(LocationRemedy::TurnOn));
     }
 
@@ -312,7 +318,7 @@ mod tests {
             snapshot.platform = platform;
             let view = View::of(&snapshot, Link::Bluetooth);
             for stage in [Stage::Idle, Stage::WaitingForFix] {
-                let shown = model(stage, Some(&view), None);
+                let shown = model(stage, Some(&view), None, Units::default());
                 assert_eq!(shown.position.text, "pos none");
                 let wait = shown.fix_wait.map(|wait| wait.line.text).unwrap_or_default();
                 for text in [&shown.position.text, &shown.headline.text, &wait] {

@@ -1,13 +1,15 @@
-//! What the integration tests share: the simulated fleet, an app over it, captures to list, a
-//! trail along a line, and the waits on its models and its trail.
+//! What the integration tests share: the simulated fleet, an app over it, captures to list, the
+//! stores a phone keeps its settings in, a trail along a line, and the waits on its models and
+//! its trail.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
-use wartui_app::settings::{ApiKeys, Config, Settings};
+use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
 use wartui_bridge::remember::BridgeMemory;
@@ -62,6 +64,62 @@ pub fn deps_with(dir: &Path, keys: ApiKeys, endpoints: Endpoints) -> Deps {
         endpoints,
         ..deps(dir, None)
     }
+}
+
+/// A store held in memory: a phone's settings file, or its keychain.
+#[derive(Debug, Default)]
+pub struct Kept {
+    text: Mutex<Option<String>>,
+}
+
+impl Kept {
+    /// A store holding `text`.
+    pub fn holding(text: &str) -> Arc<Self> {
+        Arc::new(Self { text: Mutex::new(Some(text.to_owned())) })
+    }
+
+    /// The text it holds.
+    pub fn text(&self) -> Option<String> {
+        self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn keep(&self, text: &str) {
+        *self.text.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+    }
+}
+
+impl SettingsStore for Kept {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(self.text())
+    }
+
+    fn save(&self, text: &str, _secret: bool) -> std::io::Result<()> {
+        self.keep(text);
+        Ok(())
+    }
+
+    fn place(&self) -> String {
+        "wartui.toml".to_owned()
+    }
+}
+
+impl SecretStore for Kept {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(self.text())
+    }
+
+    fn save(&self, text: &str) -> std::io::Result<()> {
+        self.keep(text);
+        Ok(())
+    }
+}
+
+/// What an app is given: captures in `dir`, no Bluetooth, and the settings loaded from `file`
+/// with their API keys in `keychain`, as a phone keeps them.
+pub fn deps_kept(dir: &Path, file: &Arc<Kept>, keychain: &Arc<Kept>) -> Deps {
+    let store: Arc<dyn SettingsStore> = Arc::new(Split::new(file.clone(), keychain.clone()));
+    let saved = load(&*store).expect("the settings load");
+    Deps { settings: Settings::new(Some(store), saved, BridgeMemory::default()), ..deps(dir, None) }
 }
 
 /// Two positioned Wi-Fi sightings.

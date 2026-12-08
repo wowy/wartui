@@ -35,7 +35,8 @@
 //!
 //! Kotlin calls `Link::close` `disconnect`. Both languages call the rule enum `Invalid`
 //! `BrokenRule`, the upload's `Missing` `MissingCredentials` and its `Unfollowed`
-//! `JobUnfollowed`, the app core's `Intent` `WartuiIntent`, and [`App`] `WartuiApp`
+//! `JobUnfollowed`, the app core's `Intent` `WartuiIntent`, the settings form's `Row`
+//! `SettingsRow`, the Settings tab's `Group` `SettingsGroup`, and [`App`] `WartuiApp`
 //! (`uniffi.toml`).
 //!
 //! **Threads.** Calls arrive on any thread, a new one each time on Kotlin. Every task runs on the

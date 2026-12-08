@@ -2,10 +2,10 @@
 //! a plain-data model per tab, the intents a tap sends, and the words on screen. A phone draws
 //! the models and sends intents; everything it decides is decided here once.
 //!
-//! The Pager is the pattern. [`flow`] moves between stages, and [`scan`], [`device`] and [`map`]
-//! lay out their tabs as plain data, all pure. [`app`] is the one task that runs them: it holds
-//! the link, the watch or the capture, and is the only module that spawns, the map's follower
-//! included, whose body is [`map`]'s.
+//! The Pager is the pattern. [`flow`] moves between stages, and [`scan`], [`device`], [`map`] and
+//! [`settings`] lay out the Scan, Device, Map and Settings tabs as plain data, all pure. [`app`] is
+//! the one task that runs them: it holds the link, the watch or the capture, and is the only
+//! module that spawns, the map's follower included, whose body is [`map`]'s.
 //!
 //! **This crate words what it shows, and `wartui-app` does not.** `wartui_app::view` decides
 //! what to say once for every front end, as data. Each front end words it for its own screen: the
@@ -63,4 +63,7 @@ pub use intent::Intent;
 pub use map::{EmptyWhy, HeatStep, Here, MapIntent, MapModel, TrailDelta, TrailState};
 pub use model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
-pub use settings::{SettingsIntent, SettingsModel};
+pub use settings::{
+    Confirm, Distance, Group, KeyName, KeyState, KeysShown, RowCard, RowKind, SettingsIntent,
+    SettingsModel, Temperature, Units,
+};

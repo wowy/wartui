@@ -30,9 +30,11 @@ use wartui_proto::reset::ResetCause;
 
 use crate::flow::Said;
 use crate::model::{LinkOver, TextLine, Tone};
+use crate::settings::{Distance, Temperature, Units};
 
 pub mod captures;
 pub mod map;
+pub mod settings;
 
 /// The link line with no link open.
 pub const NO_BRIDGE: &str = "no device";
@@ -334,17 +336,39 @@ pub(crate) fn bridge_receiver(view: &View) -> Option<(FixShown, Option<u8>)> {
     Some((fix, satellites))
 }
 
+/// Feet in a meter.
+const FEET_PER_METER: f64 = 3.280_84;
+
+/// Kilometers in a mile.
+const KM_PER_MILE: f64 = 1.609_344;
+
+/// A length of `meters` in `units`, rounded: `4 m`, `13 ft`.
+fn length(meters: f64, units: Units) -> String {
+    match units.distance {
+        Distance::Meters => format!("{meters:.0} m"),
+        Distance::Feet => format!("{:.0} ft", meters * FEET_PER_METER),
+    }
+}
+
+/// A speed of `kmh` in `units`, rounded: `42 km/h`, `26 mph`.
+fn speed(kmh: f64, units: Units) -> String {
+    match units.distance {
+        Distance::Meters => format!("{kmh:.0} km/h"),
+        Distance::Feet => format!("{:.0} mph", kmh / KM_PER_MILE),
+    }
+}
+
 /// Where the rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
-pub fn position(view: &View) -> String {
+pub fn position(view: &View, units: Units) -> String {
     let at = &view.position;
     if at.located {
         match at.source {
             PositionSource::Platform => {
                 return at.accuracy_m.map_or_else(
                     || "pos phone".to_owned(),
-                    |meters| format!("pos phone, {meters:.0} m"),
+                    |meters| format!("pos phone, {}", length(meters, units)),
                 );
             }
             PositionSource::Gps => {
@@ -635,10 +659,13 @@ pub fn uptime(ms: u32) -> String {
 /// The uptime line before the device's first `Status`, or with the link down.
 pub const UPTIME_UNKNOWN: &str = "uptime unknown";
 
-/// A die temperature: `47 °C`.
+/// A die temperature: `47 °C`, `117 °F`.
 #[must_use]
-pub fn temperature(c: i16) -> String {
-    format!("{c} °C")
+pub fn temperature(c: i16, units: Units) -> String {
+    match units.temperature {
+        Temperature::Celsius => format!("{c} °C"),
+        Temperature::Fahrenheit => format!("{:.0} °F", f64::from(c) * 9.0 / 5.0 + 32.0),
+    }
 }
 
 /// The lid fan: `fan 60%, 3,200 rpm`, or `fan 60%` before a tach reading.
@@ -671,7 +698,7 @@ pub fn sd(sd: &SdShown) -> Option<String> {
 }
 
 /// A size in MiB, as `29.7 GB` from 1 GiB up, else `512 MB`.
-fn size(mb: u32) -> String {
+pub(crate) fn size(mb: u32) -> String {
     if mb >= 1024 { format!("{:.1} GB", f64::from(mb) / 1024.0) } else { format!("{mb} MB") }
 }
 
@@ -798,9 +825,9 @@ pub const fn constellation(system: Constellation) -> &'static str {
 }
 
 /// The receiver's solution, one line each: satellites used, the UTC time, the altitude and the
-/// speed, skipping what it has not said.
+/// speed, in `units`, skipping what it has not said.
 #[must_use]
-pub fn solution(sky: &SkyView) -> Vec<String> {
+pub fn solution(sky: &SkyView, units: Units) -> Vec<String> {
     let mut lines = Vec::new();
     match sky.used {
         Some(1) => lines.push("1 satellite used".to_owned()),
@@ -811,10 +838,10 @@ pub fn solution(sky: &SkyView) -> Vec<String> {
         lines.push(format!("{:02}:{:02}:{:02} UTC", secs / 3600, secs / 60 % 60, secs % 60));
     }
     if let Some(alt) = sky.alt_m {
-        lines.push(format!("altitude {alt:.0} m"));
+        lines.push(format!("altitude {}", length(alt, units)));
     }
     if let Some(speed) = sky.speed_kmh {
-        lines.push(format!("speed {speed:.0} km/h"));
+        lines.push(format!("speed {}", self::speed(speed, units)));
     }
     lines
 }
@@ -961,6 +988,29 @@ mod tests {
         assert_eq!(link_fault(&fault), "device out of range");
         let other = LinkFault { kind: LinkFaultKind::Other, detail: "the cable".to_owned() };
         assert_eq!(link_fault(&other), "the cable");
+    }
+
+    #[test]
+    fn wording_gives_feet_and_fahrenheit_when_units_ask() {
+        let imperial = Units { distance: Distance::Feet, temperature: Temperature::Fahrenheit };
+        assert_eq!(temperature(47, imperial), "117 °F");
+        assert_eq!(temperature(-40, imperial), "-40 °F");
+        assert_eq!(temperature(47, Units::default()), "47 °C", "Celsius by default");
+        let sky = SkyView {
+            used: None,
+            date: None,
+            time_secs: None,
+            lat: None,
+            lon: None,
+            alt_m: Some(100.0),
+            speed_kmh: Some(100.0),
+            hdop: None,
+            accuracy_m: None,
+            satellites: Vec::new(),
+        };
+        assert_eq!(solution(&sky, imperial), ["altitude 328 ft", "speed 62 mph"]);
+        assert_eq!(solution(&sky, Units::default()), ["altitude 100 m", "speed 100 km/h"]);
+        assert_eq!(length(4.0, imperial), "13 ft");
     }
 
     #[test]

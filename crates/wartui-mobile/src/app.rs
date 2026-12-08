@@ -73,6 +73,11 @@
 //! watch saves the link and the device once one announces itself, as `run` does, so a device last
 //! reached over USB starts no Bluetooth connect.
 //!
+//! **The Settings tab's form follows the device after every step**, before each publish, and is
+//! seeded again whatever is staged when the device's first view arrives or the link closes. A live
+//! Apply holds the form it applied until the device's reports show it (`settings`'s `//!`). The
+//! device's answer to a format shows once, by its id, as a power-cycle's does.
+//!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
 //! the window is open or a scan start would be held, publishing only on change.
@@ -97,6 +102,7 @@ use wartui_app::session::{
     Controls, HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig,
     SessionEnd,
 };
+use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
@@ -120,15 +126,17 @@ use crate::captures::{
     UploadWhich,
 };
 use crate::device::{self, Cause, ConnectModel, DeviceIntent};
-use crate::flow::{self, At, Effect, Event, Refusal};
+use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
+use crate::settings::{self, Applying, SettingsIntent, Tab};
 use crate::wording;
 use crate::wording::captures as words;
+use crate::wording::settings as settings_words;
 
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
@@ -373,6 +381,7 @@ async fn run(
     core.remove_leftovers().await;
     core.refresh();
     core.launch().await;
+    core.follow_form();
     publish_changed(&publish, &mut seq, &mut last, core.model());
     loop {
         let tick = core.next_tick();
@@ -392,9 +401,11 @@ async fn run(
             () = expiry(tick) => {}
             () = started(core.scans.as_deref()) => {}
         }
+        core.follow_form();
         publish_changed(&publish, &mut seq, &mut last, core.model());
     }
     core.shut_down(&mut done).await;
+    core.follow_form();
     publish_changed(&publish, &mut seq, &mut last, core.model());
     tracing::info!("the app shut down");
 }
@@ -587,8 +598,13 @@ struct Core {
     job: Option<Job>,
     /// How many captures the upload's request named.
     upload_captures: u32,
-    /// The last delete or share ticket given.
+    /// The last delete, share or format ticket given.
     ticket: u64,
+    /// The Settings tab.
+    tab: Tab,
+    /// Whether the form was last seeded from the device's view, so [`Self::follow_form`] sees it
+    /// arrive and go.
+    form_live: bool,
     /// The Map tab.
     map: MapShown,
 }
@@ -623,6 +639,7 @@ impl Core {
             deps.build.host_version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let involved = upload::involved(&deps.settings.saved().api_keys);
         let scans = deps.radio.map(|radio| Arc::new(Budgeted::new(radio)));
+        let tab = Tab::new(Form::offline(&deps.settings));
         let core = Self {
             radio: scans.clone().map(|scans| scans as Arc<dyn Radio>),
             scans,
@@ -669,6 +686,8 @@ impl Core {
                 read: None,
                 follow,
             },
+            tab,
+            form_live: false,
         };
         (core, done)
     }
@@ -677,6 +696,7 @@ impl Core {
     fn model(&self) -> AppModel {
         let stage = self.at.stage();
         let wants = Wants::of(stage);
+        let units = self.tab.units();
         AppModel {
             stage,
             wants: Wants { location: wants.location || self.map.visible, ..wants },
@@ -693,8 +713,9 @@ impl Core {
                 &self.connect_shown(),
                 self.pairing(),
                 self.sky,
+                units,
             ),
-            scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref()),
+            scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref(), units),
             map: map::model(
                 self.map.epoch,
                 self.map.shown.as_deref(),
@@ -705,7 +726,7 @@ impl Core {
                 self.here(),
             ),
             captures: self.captures_model(),
-            settings: Default::default(),
+            settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
         }
     }
 
@@ -822,6 +843,11 @@ impl Core {
         }
     }
 
+    /// Whether a watch or a capture is held, whose controls take commands.
+    fn controls_live(&self) -> bool {
+        matches!(self.held, Held::Watching { .. } | Held::Capturing { .. })
+    }
+
     /// The problem `cause` names for the link being opened.
     fn problem(&self, cause: Cause<'_>) -> Option<device::Problem> {
         device::problem(cause, self.connecting_to.clone(), self.over)
@@ -836,14 +862,12 @@ impl Core {
     /// Take `intent`. A Start the Scan tab locks is refused here, saying why.
     async fn intent(&mut self, intent: Intent) {
         tracing::debug!(?intent, "intent");
-        if let Intent::Captures(intent) = intent {
-            self.captures_intent(intent).await;
-            return;
-        }
-        if let Intent::Map(intent) = intent {
-            self.map_intent(intent);
-            return;
-        }
+        let intent = match intent {
+            Intent::Captures(intent) => return self.captures_intent(intent).await,
+            Intent::Settings(intent) => return self.settings_intent(intent),
+            Intent::Map(intent) => return self.map_intent(intent),
+            Intent::Device(_) | Intent::Scan(_) => intent,
+        };
         if let Intent::Scan(ScanIntent::Start { .. }) = intent
             && matches!(self.at, At::Idle | At::Summary)
             && let Some(why) = scan::can_start(self.at.stage(), self.view.as_ref())
@@ -983,6 +1007,12 @@ impl Core {
             && answered.map(|before| before.id) != Some(answer.id)
         {
             self.say(wording::power_answered(answer));
+        }
+        let formatted = self.view.as_ref().and_then(|view| view.answers.sd.as_ref());
+        if let Some(answer) = &view.answers.sd
+            && formatted.map(|before| before.id) != Some(answer.id)
+        {
+            self.say(settings_words::sd_answered(answer.outcome));
         }
         let was_up = self.view.as_ref().map(|view| view.link.up);
         let (up, awaiting) = (view.link.up, view.awaiting_fix);
@@ -1463,6 +1493,128 @@ impl Core {
         if waited.is_err() {
             tracing::warn!("the canceled upload's prepare did not end in time");
         }
+    }
+}
+
+/// The Settings tab.
+impl Core {
+    /// A fresh seed of the form: the device's view once it has announced itself, else the saved
+    /// settings alone.
+    fn seed(&self) -> Form {
+        match settings::device(self.at.stage(), self.view.as_ref()) {
+            Some(view) => Form::open(view, &self.settings),
+            None => Form::offline(&self.settings),
+        }
+    }
+
+    /// Follow the device with the form (the module's `//!`), saying when a staged row or the
+    /// format confirm is dropped.
+    fn follow_form(&mut self) {
+        let shown = settings::device(self.at.stage(), self.view.as_ref());
+        let live = shown.is_some();
+        let rate_shown = !settings::hidden(Row::GpsRate, shown);
+        let device = match (self.form_live, live) {
+            (false, true) => Some(settings::Device::Arrived),
+            (true, false) => Some(settings::Device::Went),
+            (false, false) | (true, true) => None,
+        };
+        self.form_live = live;
+        if let Some(notice) = self.tab.follow(self.seed(), device, rate_shown, Instant::now()) {
+            self.say(notice);
+        }
+    }
+
+    /// Take one of the Settings tab's intents.
+    fn settings_intent(&mut self, intent: SettingsIntent) {
+        let device = settings::device(self.at.stage(), self.view.as_ref());
+        match intent {
+            SettingsIntent::Step { row, delta } => self.tab.step(row, delta, device),
+            SettingsIntent::SetKey { key, text } => self.tab.set_key(key, &text),
+            SettingsIntent::AddExcluded(ssid) => self.tab.add_excluded(ssid),
+            SettingsIntent::RemoveExcluded(index) => self.tab.remove_excluded(index),
+            SettingsIntent::SetUnits(units) => self.tab.set_units(units),
+            SettingsIntent::Apply => self.apply_settings(),
+            SettingsIntent::Discard => {
+                let seed = self.seed();
+                self.tab.discard(seed);
+            }
+            SettingsIntent::FormatSd => {
+                if let Some(card_mb) = settings::can_format(device, self.controls_live()) {
+                    let ticket = self.next_ticket();
+                    self.tab.ask_format(ticket, card_mb);
+                }
+            }
+            SettingsIntent::ConfirmFormatSd { ticket } => self.confirm_format(ticket),
+            SettingsIntent::CancelFormatSd => {
+                if self.tab.cancel_format() {
+                    self.say(TextLine::new(settings_words::NOT_FORMATTED, Tone::Hint));
+                }
+            }
+        }
+    }
+
+    /// Put what is staged in force: through the watch's or the capture's controls, or saved with
+    /// no device. Between the two, nothing takes it and it stays staged.
+    fn apply_settings(&mut self) {
+        let live = match &self.held {
+            Held::Watching { watch, snapshots } => {
+                Some((watch.controls(), snapshots.borrow().clone()))
+            }
+            Held::Capturing { session, snapshots } => {
+                Some((session.controls(), snapshots.borrow().clone()))
+            }
+            Held::Nothing
+            | Held::Surveying { .. }
+            | Held::Opening { .. }
+            | Held::Linked { .. }
+            | Held::Stopping { .. } => None,
+        };
+        let applying = match live {
+            Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
+            None => {
+                self.tab.clear_refusal();
+                match self.at.stage() {
+                    Stage::NoBridge | Stage::Connecting => self.tab.apply_offline(&self.settings),
+                    Stage::Stopping => {
+                        Applying::Staged(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
+                    }
+                    Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Summary => {
+                        Applying::Staged(TextLine::new(wording::ENGINE_BUSY, Tone::Warning))
+                    }
+                }
+            }
+        };
+        match applying {
+            Applying::Done(line) => {
+                // A save may have changed the keys, which the Captures cards follow.
+                self.reread_keys();
+                self.say(line);
+            }
+            Applying::Staged(line) => self.say(line),
+        }
+    }
+
+    /// The operator's yes to the format confirm showing `ticket`: sent only while it is the one
+    /// shown, the link is up and a watch or a capture takes commands, as the terminal checks again
+    /// at its yes.
+    fn confirm_format(&mut self, ticket: u64) {
+        if !self.tab.take_format(ticket) {
+            self.say(TextLine::new(settings_words::FORMAT_STALE, Tone::Warning));
+            return;
+        }
+        let up = self.view.as_ref().is_some_and(|view| view.link.up);
+        let said = match self.controls() {
+            _ if !up => TextLine::new(settings_words::SD_NOT_CONNECTED, Tone::Warning),
+            Some(controls) => match controls.command(Command::FormatSd) {
+                Ok(()) => TextLine::new(settings_words::FORMATTING, Tone::Hint),
+                Err(_) => TextLine::new(wording::ENGINE_BUSY, Tone::Warning),
+            },
+            None if self.at.stage() == Stage::Stopping => {
+                TextLine::new(wording::SCAN_STOPPING, Tone::Warning)
+            }
+            None => TextLine::new(wording::ENGINE_BUSY, Tone::Warning),
+        };
+        self.say(said);
     }
 }
 

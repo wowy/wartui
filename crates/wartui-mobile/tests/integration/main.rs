@@ -6,3 +6,4 @@ mod common;
 mod app;
 mod captures;
 mod map;
+mod settings;

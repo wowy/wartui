@@ -1,8 +1,8 @@
 //! A settings screen's rules: what each row is seeded from, how it steps, when it is locked, and
-//! the [`SettingsEdit`] its rows make. A settings screen drawn in Rust holds a [`Form`], so two
-//! such screens cannot drift apart. A phone's screen keeps its rows in the app and hands the
-//! binding a `SettingsEdit` of its own. A `Form` holds plain data, and the words for each row and
-//! lock are the front end's.
+//! the [`SettingsEdit`] its rows make. Every settings screen drawn in Rust holds a [`Form`], so no
+//! two can drift apart. The TUI and the Pager open one per screen; a phone's app core holds one for
+//! the app's life. A `Form` holds plain data, and the words for each row and lock are the front
+//! end's.
 //!
 //! **A row shows what is in force, and is sent only when it moved.** The pool, planner, sparse
 //! nodes, fan, bluetooth, wardrive esp, and SD log and speed rows are the bridge's, seeded from the
@@ -16,6 +16,10 @@
 //! the keys and turn both switches off, since `SettingsEdit::default` makes them empty and `false`.
 //! So the form seeds them from what is in force: remember from the bridge memory's switch, wait for
 //! fix and the keys from the saved settings, and the SSIDs from the list the view says is in force.
+//!
+//! **[`Form::offline`] seeds a form with no bridge and no view**, for a phone with no device
+//! connected. Every bridge row holds no value, the rate is the saved one or the default, and the
+//! SSIDs are the saved list, so an apply with no bridge cannot wipe it.
 //!
 //! **The excluded list grows only through [`Form::add_excluded`].** It applies
 //! [`check_excluded_ssid`], the rule a load applies, so a list a form makes never fails a save.
@@ -34,6 +38,9 @@
 //! the view's card turns `NoBridge` and the rows read `NoBridge` with it, as a card's own row does.
 //! Whether the link was up stays as seeded, as the rows' values do: a form opened with the link
 //! down holds nothing to step, whatever the bridge reports later.
+//!
+//! An offline form locks every bridge row `NoBridge` but two: bluetooth reads `ScanStopped`, and
+//! the rate is never locked. A front end with no device locks those itself.
 
 use wartui_core::ubx;
 use wartui_proto::fan::FanDuty;
@@ -241,6 +248,37 @@ impl Form {
             // Nor these. They are what the file holds, hand edits included.
             api_keys: saved.api_keys,
             excluded: shown.excluded_ssids.clone(),
+        }
+    }
+
+    /// Seed the form with no bridge (the module's `//!`): every bridge row empty, the rate, keys,
+    /// SSIDs, remember and wait for fix from `settings`.
+    #[must_use]
+    pub fn offline(settings: &Settings) -> Self {
+        let saved = settings.saved();
+        let gps_rate = saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
+        Self {
+            pool: None,
+            pool_seed: None,
+            planner: None,
+            planner_seed: None,
+            fan: None,
+            fan_seed: None,
+            bluetooth: None,
+            bluetooth_seed: None,
+            wardrive_esp: None,
+            wardrive_esp_seed: None,
+            sd_log: None,
+            sd_log_seed: None,
+            sd_speed: None,
+            sd_speed_seed: None,
+            bridge_up: false,
+            remember_bridge: settings.memory().is_enabled(),
+            wait_for_fix: saved.gps.waits_for_fix(),
+            gps_rate,
+            gps_rate_seed: gps_rate,
+            api_keys: saved.api_keys,
+            excluded: saved.excluded_ssids,
         }
     }
 
