@@ -119,9 +119,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-      # Gradle's distribution and every plugin and dependency, from the cache `main` saved: a fetch
-      # from Maven Central fails now and then, and Gradle then reports a plugin as not found. A
-      # pull request reads the cache and saves none of its own.
       - uses: gradle/actions/setup-gradle@v6
       - name: ktlint
         working-directory: android
