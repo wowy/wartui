@@ -72,7 +72,7 @@ data class WartuiColors(
             WartuiColors(
                 ground = Color(0xFF060C06),
                 raised = Color(0xFF0D1A0C),
-                text = Color(0xFFCFF5C9),
+                text = Color(0xFFA4F09C),
                 onFill = Color(0xFF060C06),
                 dim = Color(0xFF4A6B46),
                 hint = Color(0xFF9A9A9A),
