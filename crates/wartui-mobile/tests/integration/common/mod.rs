@@ -1,5 +1,5 @@
-//! What the integration tests share: the simulated fleet, an app over it, captures to list, and
-//! the waits on its models.
+//! What the integration tests share: the simulated fleet, an app over it, captures to list, a
+//! trail along a line, and the waits on its models and its trail.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,14 +9,17 @@ use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::{ApiKeys, Config, Settings};
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{EPOCH_MS, sighting};
+use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::feed::FixFeed;
-use wartui_core::record::Record;
+use wartui_core::position::{Fix, PositionSource};
+use wartui_core::record::{Observation, Record};
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered};
+use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
+use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, TrailDelta};
+use wartui_proto::bus::{RecordKind, Slot};
 
 /// The longest any wait below may take, on the paused clock, before the test fails rather than
 /// hangs.
@@ -183,4 +186,131 @@ pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
         }
     });
     handle
+}
+
+/// Degrees of latitude in one meter.
+pub const DEG_PER_M: f64 = 1.0 / (6_371_000.0 * std::f64::consts::PI / 180.0);
+
+/// Where every synthetic trail starts: open ocean, near 0° N 0° E.
+pub const ORIGIN: TrailPoint = TrailPoint { lat: 0.001, lon: 0.001 };
+
+/// The point `m` meters north of [`ORIGIN`].
+pub fn north(m: f64) -> TrailPoint {
+    TrailPoint { lat: ORIGIN.lat + m * DEG_PER_M, lon: ORIGIN.lon }
+}
+
+/// `n` positioned Wi-Fi rows a second apart, each a network of its own, 60 m apart going north
+/// from `from_m` north of [`ORIGIN`]: two steps reach the 100 m cut, so every other row or so
+/// closes a segment.
+pub fn trail_rows(n: u8, from_m: f64) -> Vec<Record> {
+    (0..n)
+        .map(|i| {
+            let at_ms = EPOCH_MS + i64::from(i) * 1_000;
+            let point = north(from_m + f64::from(i) * 60.0);
+            Record::Observation(Observation {
+                rx_at_ms: at_ms,
+                slot: Slot::new(0, 0).expect("A1"),
+                bssid: [0x02, 0, 0, 0, 0, i],
+                ssid: b"example".to_vec(),
+                security: "[WPA2_PSK]".to_owned(),
+                channel: 6,
+                rssi: -60,
+                kind: RecordKind::Wifi,
+                rcoi: None,
+                mfgr_id: None,
+                fix: Fix {
+                    lat: Some(point.lat),
+                    lon: Some(point.lon),
+                    alt: None,
+                    accuracy: Some(3.0),
+                    source: PositionSource::Platform,
+                    at_ms: Some(at_ms),
+                },
+                raw_body: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// A saved capture named for the evening `stamp` in `dir`, holding [`trail_rows`].
+pub fn trail_capture(dir: &Path, stamp: &str, n: u8, from_m: f64) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("creating the captures directory");
+    dated_capture(dir, stamp, trail_rows(n, from_m), false)
+}
+
+/// The trail read from the capture at `db` in one go: its closed segments and its open one.
+pub fn trail_of(db: &Path) -> (Vec<TrailSegment>, Option<TrailSegment>) {
+    let conn = open_readonly(db).expect("opening the capture");
+    let mut builder = TrailBuilder::new(TrailRules::default());
+    trail::read(&conn, &mut builder).expect("reading its trail");
+    (builder.closed().to_vec(), builder.open())
+}
+
+/// A trail as a phone holds it, built from the deltas `App::next_trail` gives.
+#[derive(Debug, Default)]
+pub struct Held {
+    pub epoch: u32,
+    /// The last closed segment's `seq`, 0 with none.
+    pub seq: u32,
+    pub rev: u64,
+    pub closed: Vec<TrailSegment>,
+    pub open: Option<TrailSegment>,
+    /// Deltas that reset the trail.
+    pub resets: u32,
+}
+
+impl Held {
+    /// Take `delta` as a phone does: drop what was drawn on a reset, append the closed segments,
+    /// which must follow on with no gap, and replace the open one.
+    pub fn apply(&mut self, delta: &TrailDelta) {
+        if delta.reset {
+            self.closed.clear();
+            self.resets += 1;
+        }
+        for segment in &delta.closed {
+            let next = u32::try_from(self.closed.len()).expect("a count") + 1;
+            assert_eq!(segment.seq, next, "segments arrive in order with no gap");
+            self.closed.push(segment.clone());
+        }
+        self.epoch = delta.epoch;
+        self.rev = delta.rev;
+        self.seq = self.closed.last().map_or(0, |segment| segment.seq);
+        self.open.clone_from(&delta.open);
+    }
+
+    /// The next delta, applied.
+    pub async fn next(&mut self, app: &App) -> TrailDelta {
+        let delta = timeout(WAIT, app.next_trail(self.epoch, self.seq, self.rev))
+            .await
+            .expect("a delta in time")
+            .expect("the app is running");
+        self.apply(&delta);
+        delta
+    }
+
+    /// Apply deltas until `done` holds for the trail held.
+    pub async fn until(&mut self, app: &App, done: impl Fn(&Self) -> bool) {
+        while !done(self) {
+            self.next(app).await;
+        }
+    }
+
+    /// Apply every delta ready now, waiting for none.
+    pub async fn drain(&mut self, app: &App) {
+        while let Ok(Some(delta)) =
+            timeout(Duration::ZERO, app.next_trail(self.epoch, self.seq, self.rev)).await
+        {
+            self.apply(&delta);
+        }
+    }
+
+    /// Whether the trail held equals `trail`.
+    pub fn is(&self, trail: &(Vec<TrailSegment>, Option<TrailSegment>)) -> bool {
+        self.closed == trail.0 && self.open == trail.1
+    }
+
+    /// Whether the trail held passes through `point`.
+    pub fn reaches(&self, point: TrailPoint) -> bool {
+        self.closed.iter().chain(&self.open).any(|segment| segment.points.contains(&point))
+    }
 }

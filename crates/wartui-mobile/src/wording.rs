@@ -32,6 +32,7 @@ use crate::flow::Said;
 use crate::model::{LinkOver, TextLine, Tone};
 
 pub mod captures;
+pub mod map;
 
 /// The link line with no link open.
 pub const NO_BRIDGE: &str = "no device";

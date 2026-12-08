@@ -10,9 +10,9 @@
 //! the settings' `save` and `saved`. The binding keeps them: the updates take a `Link`, and the
 //! tests use the rest.
 //!
-//! **Threads.** The app core spawns its task when it starts, so [`App::start`] enters the
-//! library's runtime first, as `WireSim::start` does. [`App::next_model`] awaits the core's
-//! `tokio::sync::watch`, which any executor can poll. [`App::shutdown`] spawns the core's shutdown
+//! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
+//! library's runtime first, as `WireSim::start` does. [`App::next_model`] and
+//! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can poll. [`App::shutdown`] spawns the core's shutdown
 //! on the runtime and awaits its handle, so a phone that stops waiting still has the capture
 //! stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
 //! this crate leaves off, and brings a second runtime.
@@ -40,12 +40,14 @@ use wartui_app::view::ChannelBar;
 use wartui_app::view::PairingShown;
 use wartui_bridge::pipe;
 use wartui_core::health::Health;
+use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, ConnectModel,
-    DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, FixWaitModel, Intent, JobModel, LinkModel,
-    LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem,
-    ReceiverCard, Remedy, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo, ShareWhat,
-    SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, TextLine, Tone, UploadWhich, Wants,
+    DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, EmptyWhy, FixWaitModel, HeatStep, Here,
+    Intent, JobModel, LinkModel, LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge,
+    NodeCard, Numbered, Problem, ReceiverCard, Remedy, ScanIntent, ScanModel, SettingsIntent,
+    SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel,
+    TextLine, Tone, TrailDelta, TrailState, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -92,7 +94,7 @@ impl From<wartui_mobile::Rejected> for Rejected {
 }
 
 /// One model, numbered.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AppModelNumbered {
     /// Its place in the app's models, the first 1.
     pub seq: u64,
@@ -151,6 +153,14 @@ impl App {
         self.app.next_model(after).await.map(Into::into)
     }
 
+    /// What changed in the Map tab's trail since the caller's last delta, or `None` once the app
+    /// has shut down. `epoch`, `after_seq` and `rev` are what the caller holds: the last delta's
+    /// `epoch` and `rev`, and the last closed `seq` it holds; 0, 0 and 0 at first. Another epoch
+    /// resolves at once with a reset and the whole trail; the current one waits for a change.
+    pub async fn next_trail(&self, epoch: u32, after_seq: u32, rev: u64) -> Option<TrailDelta> {
+        self.app.next_trail(epoch, after_seq, rev).await
+    }
+
     /// Stop any capture, committing its last batch, close the link, publish the shut-down model
     /// and end the models.
     pub async fn shutdown(&self) {
@@ -182,6 +192,30 @@ impl App {
     }
 }
 
+#[cfg(feature = "testing")]
+impl App {
+    /// [`Self::start`] with no radio and the settings saved nowhere, `Simulate` opening what
+    /// `simulator` returns: a Rust test's seam, for a simulated fleet it configures. Not exported.
+    ///
+    /// # Errors
+    /// As [`Self::start`].
+    pub fn start_with_simulator(
+        config: AppConfig,
+        location: Option<Arc<LocationFeed>>,
+        simulator: impl Fn(u8) -> Result<wartui_bridge::LinkHandle, wartui_bridge::TransportError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Arc<Self>, AppError> {
+        let settings = Settings::unsaved();
+        let deps = deps(config, None, &settings, location, None, Endpoints::live())?;
+        // The app core spawns its tasks here.
+        let _inside = runtime().enter();
+        let app = wartui_mobile::App::start_with_simulator(deps, simulator);
+        Ok(Arc::new(Self { app: Arc::new(app) }))
+    }
+}
+
 /// Start the app core on the library's runtime, with uploads sent to `endpoints`.
 fn starting(
     config: AppConfig,
@@ -191,6 +225,21 @@ fn starting(
     health: Option<Arc<HealthFeed>>,
     endpoints: Endpoints,
 ) -> Result<Arc<App>, AppError> {
+    let deps = deps(config, radio, settings, location, health, endpoints)?;
+    // The app core spawns its tasks here.
+    let _inside = runtime().enter();
+    Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
+}
+
+/// What the app core is given, with uploads sent to `endpoints`.
+fn deps(
+    config: AppConfig,
+    radio: Option<Arc<Radio>>,
+    settings: &Settings,
+    location: Option<Arc<LocationFeed>>,
+    health: Option<Arc<HealthFeed>>,
+    endpoints: Endpoints,
+) -> Result<Deps, AppError> {
     if cfg!(target_os = "android") && temp::found().is_none() {
         return Err(AppError::NoTempDir);
     }
@@ -199,7 +248,7 @@ fn starting(
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
     });
-    let deps = Deps {
+    Ok(Deps {
         radio: radio.map(|radio| radio as Arc<dyn pipe::Radio>),
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
@@ -207,10 +256,7 @@ fn starting(
         dirs: Dirs { captures: PathBuf::from(captures_dir), temp: PathBuf::from(temp_dir) },
         build,
         endpoints,
-    };
-    // The app core spawns its task here.
-    let _inside = runtime().enter();
-    Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
+    })
 }
 
 // The whole app.
@@ -260,7 +306,8 @@ pub enum Stage {
 /// What the phone keeps running for the app.
 #[uniffi::remote(Record)]
 pub struct Wants {
-    /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped.
+    /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
+    /// and in every stage while the map is visible.
     pub location: bool,
     /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`.
     pub keep_alive: bool,
@@ -605,15 +652,136 @@ pub enum ScanIntent {
 
 // The Map tab.
 
-/// What the Map tab shows. Empty until its fields are added.
+/// What the Map tab shows.
 #[uniffi::remote(Record)]
-pub struct MapModel {}
+pub struct MapModel {
+    /// The trail this model describes: `TrailDelta.epoch`.
+    pub epoch: u32,
+    /// The file name of the capture shown.
+    pub capture: Option<String>,
+    /// `running`, or when the capture started: `2026-12-06 09:14`.
+    pub title: Option<TextLine>,
+    /// A `Show` naming a capture picked it; false on the default.
+    pub pinned: bool,
+    /// The position now.
+    pub here: Option<Here>,
+    /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.
+    pub total_aps: u64,
+    /// Five steps, `Zero` first.
+    pub legend: Vec<HeatStep>,
+    /// Where the trail stands.
+    pub state: TrailState,
+}
 
-/// What the Map tab asks for. Accepted and ignored until the tab is built.
+/// Where the phone is.
+#[uniffi::remote(Record)]
+pub struct Here {
+    /// Degrees north.
+    pub lat: f64,
+    /// Degrees east.
+    pub lon: f64,
+    /// The fix's reported horizontal accuracy, in meters, when its source gives one.
+    pub accuracy_m: Option<f64>,
+}
+
+/// One step of the heat legend.
+#[uniffi::remote(Record)]
+pub struct HeatStep {
+    /// The bucket.
+    pub heat: Heat,
+    /// The networks a segment heard to fall in it: `1-9`, `80+`.
+    pub label: String,
+}
+
+/// Where the trail shown stands.
+#[uniffi::remote(Enum)]
+pub enum TrailState {
+    /// Nothing to draw, and why.
+    Empty(EmptyWhy),
+    /// The capture's first read has not ended, or the map has not been visible since it was shown.
+    Loading,
+    /// The running capture, positioned or not yet.
+    Live,
+    /// A finished capture with a positioned Wi-Fi row.
+    Saved,
+}
+
+/// Why the map has no trail.
+#[uniffi::remote(Enum)]
+pub enum EmptyWhy {
+    /// The directory holds no capture this build can read.
+    NoCapture,
+    /// The saved capture has no positioned Wi-Fi row. The trail skips Bluetooth.
+    NoPositionedRow,
+    /// The capture could not be opened: another build's schema, or a damaged file.
+    Unreadable,
+}
+
+/// What the Map tab asks for.
 #[uniffi::remote(Enum)]
 pub enum MapIntent {
-    /// The map is on screen, or not.
+    /// The map is on screen, or not. The trail is read only while it is.
     Visible(bool),
+    /// Show the capture with this file name, or with `None` return to the default.
+    Show { capture: Option<String> },
+}
+
+/// What changed in the trail since the caller's last delta.
+#[uniffi::remote(Record)]
+pub struct TrailDelta {
+    /// Which trail this is. It moves when the capture shown changes.
+    pub epoch: u32,
+    /// Moves on every change to this trail.
+    pub rev: u64,
+    /// Drop what was drawn: `closed` starts at seq 1.
+    pub reset: bool,
+    /// The closed segments past the caller's, in order.
+    pub closed: Vec<TrailSegment>,
+    /// The stretch still being driven. Replace the one drawn; do not append it.
+    pub open: Option<TrailSegment>,
+}
+
+/// A stretch of the drive.
+#[uniffi::remote(Record)]
+pub struct TrailSegment {
+    /// 1, 2, 3 … in the order segments open.
+    pub seq: u32,
+    /// The kept points, in order. A segment that joins the previous one starts at its last point.
+    pub points: Vec<TrailPoint>,
+    /// Distinct networks placed on this segment.
+    pub heard_aps: u32,
+    /// `heard_aps`, bucketed.
+    pub heat: Heat,
+    /// Its first row's time, in Unix milliseconds.
+    pub started_ms: i64,
+    /// Its last row's time, in Unix milliseconds.
+    pub ended_ms: i64,
+    /// Whether the line runs on from the previous segment: false after a break.
+    pub joins_previous: bool,
+}
+
+/// A place on the line, in degrees.
+#[uniffi::remote(Record)]
+pub struct TrailPoint {
+    /// Degrees north.
+    pub lat: f64,
+    /// Degrees east.
+    pub lon: f64,
+}
+
+/// A segment's count, bucketed for the phone to color.
+#[uniffi::remote(Enum)]
+pub enum Heat {
+    /// No network heard.
+    Zero,
+    /// From the legend's second step.
+    Few,
+    /// From its third.
+    Several,
+    /// From its fourth.
+    Many,
+    /// From its fifth.
+    Dense,
 }
 
 // The Captures tab.

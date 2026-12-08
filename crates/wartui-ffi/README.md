@@ -12,7 +12,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | | `bridgesNearby`: every device the radio hears or the OS lists, for a picker |
-| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `shutdown` |
+| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `shutdown` |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
 | `LogSink` | `logTo` |
@@ -45,6 +45,12 @@ The phone draws the latest model, follows `nextModel`, and sends a `WartuiIntent
 `send` returns at once, and throws `Rejected.ShutDown` once `shutdown` has been called. The last
 model is the shut-down one, with no device and `wants.keepAlive` false; `nextModel` hands it over,
 then returns null. A dropped `WartuiApp` stops any capture in the background.
+
+The Map tab's trail is a stream of its own, too large to ride every model: `nextTrail(epoch,
+afterSeq, rev)` takes what the phone holds from its last `TrailDelta` (0, 0 and 0 at first) and
+returns the closed segments it lacks and the open one. Another `epoch` returns a reset and the
+whole trail at once; the current one waits for a change. `MapModel.epoch` names the trail a model
+describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
