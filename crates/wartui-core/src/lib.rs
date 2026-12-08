@@ -5,7 +5,7 @@
 //! front ends over one implementation, and the fleet's behavior is testable without either.
 //!
 //! [`engine`] is a pure state machine, [`runtime`] owns the clock and does what it asks, [`store`]
-//! is the system of record, and [`export`] and [`analyze`] are views of it.
+//! is the system of record, and [`export`], [`analyze`] and [`trail`] are views of it.
 //!
 //! The P4 bridge plans the fleet and sends every node its assignment (`wartui_proto::fleet`); the
 //! host asks it to start and stop, and mirrors what it reports. The only records the host sends a
@@ -26,6 +26,7 @@ pub mod position;
 pub mod record;
 pub mod runtime;
 pub mod store;
+pub mod trail;
 pub mod ubx;
 
 pub use engine::{ActionBatch, Command, Counters, Event, FleetEngine, NodeState, Now, Snapshot};

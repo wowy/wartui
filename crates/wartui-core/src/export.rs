@@ -341,7 +341,7 @@ pub fn wigle_csv<W: Write>(
                 if candidate.channel == 0 {
                     tally.summary.wifi_channel_zero += 1;
                 }
-                if candidate.bssid == [0; 6] || candidate.bssid[0] & 1 != 0 {
+                if !names_access_point(&candidate.bssid) {
                     tally.summary.invalid_address += 1;
                     tally.summary.last_id = Some(tally.summary.last_id.map_or(id, |t| t.max(id)));
                     continue;
@@ -595,6 +595,12 @@ SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi
 FROM temp.export_row
 ORDER BY first_seen, bssid, kind
 ";
+
+/// Whether a Wi-Fi address can name an access point: a zero or group address cannot. Export and
+/// [`crate::trail`] count by this one rule.
+pub(crate) fn names_access_point(bssid: &Mac) -> bool {
+    *bssid != [0; 6] && bssid[0] & 1 == 0
+}
 
 /// The slot that heard a [`SELECT_SIGHTINGS`] row, `None` when its text names none, then its
 /// position source and its id.

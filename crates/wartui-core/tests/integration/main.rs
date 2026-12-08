@@ -9,3 +9,4 @@ mod capture;
 mod engine;
 mod ota;
 mod store;
+mod trail;
