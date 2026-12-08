@@ -469,6 +469,9 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::LinkClosed => TextLine::new("the link closed", Tone::Warning),
         Said::LinkClosedCaptureSaved => TextLine::new(saved("the link closed"), Tone::Warning),
         Said::StopFailed => TextLine::new("the capture may not have closed out", Tone::Fault),
+        Said::CaptureNotStarted => {
+            TextLine::new("the capture did not start: the watch on the bridge failed", Tone::Fault)
+        }
     }
 }
 

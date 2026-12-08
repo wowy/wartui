@@ -53,12 +53,12 @@ jobs:
           fi
 
       # `wartui` is a terminal program on every target, Termux's included, and the phone's
-      # library is what an app loads, so no build of the binary carries it.
+      # library and its app core are what an app loads, so no build of the binary carries them.
       - name: wartui links no phone library
         run: |
           tree=$(cargo tree -p wartui -e normal --prefix none --target all --locked)
-          if grep -E '^(wartui-ffi|uniffi) ' <<< "$tree"; then
-            echo "wartui depends on wartui-ffi or uniffi" >&2
+          if grep -E '^(wartui-ffi|wartui-mobile|uniffi) ' <<< "$tree"; then
+            echo "wartui depends on wartui-ffi, wartui-mobile or uniffi" >&2
             exit 1
           fi
 

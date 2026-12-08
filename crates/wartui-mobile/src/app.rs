@@ -451,7 +451,7 @@ impl Core {
     async fn stopped(&mut self, ended: Result<Result<SessionEnd, Panicked>, JoinError>) {
         // The stop's handle has finished, and is polled no more.
         self.held = Held::Nothing;
-        let link_back = match ended {
+        let (link_back, ended) = match ended {
             Ok(Ok(end)) => {
                 let report = end.report;
                 tracing::info!(
@@ -464,19 +464,20 @@ impl Core {
                     written: report.written,
                     dropped: report.dropped,
                 });
+                let ended = end.link.ended();
                 self.held = Held::Linked { link: end.link, bridge: end.bridge };
-                true
+                (true, ended)
             }
             Ok(Err(error)) => {
                 tracing::error!(%error, "stopping the capture");
-                false
+                (false, false)
             }
             Err(error) => {
                 tracing::error!(%error, "stopping the capture");
-                false
+                (false, false)
             }
         };
-        self.feed(Event::Stopped { link_back }).await;
+        self.feed(Event::Stopped { link_back, ended }).await;
     }
 
     /// Step the flow on `event`, and run each effect, stepping again on what each came to.
@@ -651,7 +652,7 @@ impl Core {
             Ok(end) => end,
             Err(error) => {
                 tracing::error!(%error, "stopping the watch");
-                return Event::Ended;
+                return Event::WatchFailed;
             }
         };
         let path = match self.capture_path(utc_offset_s) {

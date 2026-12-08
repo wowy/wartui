@@ -321,8 +321,8 @@ the bottom one and a crate of its own.
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
   `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
   `--usb-fd`, with no Bluetooth (`crates/wartui/README.md` § "Android, in Termux"). CI checks on
-  every PR that `wartui`, on every target, depends on neither `wartui-ffi` nor UniFFI
-  (`.github/workflows/wartui.yml`).
+  every PR that `wartui`, on every target, depends on none of `wartui-ffi`, `wartui-mobile` and
+  UniFFI (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
   `pagerctl` and is steered with its buttons, over USB or against the simulator (`--sim N`), and
