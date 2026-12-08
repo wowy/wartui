@@ -11,6 +11,10 @@
 //! returns no notice. A wait that runs out names a failure that is retried, else the bridge's
 //! silence once the subscription went through, else the pairing wait once it was announced.
 //!
+//! **A failure keeps its [`DisconnectCause`] beside the transport's text**
+//! ([`NotReady::Down`], [`NotReady::Retried`]), so a phone names the remedy by the cause rather
+//! than parsing words.
+//!
 //! **An incompatible bridge ends the wait at once** ([`NotReady::Incompatible`]): it answered, with
 //! a `Ready` whose rest this host cannot read, and it announces nothing. It shares the frozen core
 //! alone with this host, so every command behind this wait refuses it the same way; only an update,
@@ -36,12 +40,22 @@ pub enum ReadyNotice {
 /// Why the wait ended without the bridge's announcement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotReady {
-    /// The link went down, with the transport's reason.
-    Down(String),
+    /// The link went down, with the transport's reason and cause.
+    Down {
+        /// The transport's own text.
+        reason: String,
+        /// Why, as the transport classed it.
+        cause: DisconnectCause,
+    },
     /// The transport ended.
     Closed,
     /// The wait ran out while the transport retried this failure.
-    Retried(String),
+    Retried {
+        /// The transport's own text.
+        reason: String,
+        /// Why, as the transport classed it.
+        cause: DisconnectCause,
+    },
     /// The wait ran out after the subscription that waited on the pairing went through: the bridge
     /// did not answer.
     SilentAfterPairing,
@@ -133,8 +147,8 @@ const fn retried(cause: DisconnectCause) -> bool {
 #[derive(Debug)]
 struct ReadyWait {
     over: Link,
-    /// The last failure the transport is retrying.
-    retried: Option<String>,
+    /// The last failure the transport is retrying, and its cause.
+    retried: Option<(String, DisconnectCause)>,
     /// Whether the transport's wait on the OS's pairing has been announced.
     pairing: bool,
     /// Whether the subscription went through since the pairing wait last began.
@@ -178,7 +192,7 @@ impl ReadyWait {
             Some(LinkEvent::Disconnected { reason, cause })
                 if retried(cause) && self.over == Link::Bluetooth =>
             {
-                self.retried = Some(reason);
+                self.retried = Some((reason, cause));
                 Taken::Waiting
             }
             Some(LinkEvent::Disconnected { reason, cause: DisconnectCause::AwaitingReady }) => {
@@ -191,8 +205,8 @@ impl ReadyWait {
                     Taken::Notice(ReadyNotice::Through(reason))
                 }
             }
-            Some(LinkEvent::Disconnected { reason, .. }) => {
-                Taken::Ended(Err(NotReady::Down(reason)))
+            Some(LinkEvent::Disconnected { reason, cause }) => {
+                Taken::Ended(Err(NotReady::Down { reason, cause }))
             }
             Some(_) => Taken::Waiting,
             None => Taken::Ended(Err(NotReady::Closed)),
@@ -203,8 +217,8 @@ impl ReadyWait {
     /// silence once the subscription went through, else the pairing wait once it was announced,
     /// if any.
     fn timed_out(self) -> Option<NotReady> {
-        if let Some(retried) = self.retried {
-            Some(NotReady::Retried(retried))
+        if let Some((reason, cause)) = self.retried {
+            Some(NotReady::Retried { reason, cause })
         } else if self.through {
             Some(NotReady::SilentAfterPairing)
         } else {
@@ -231,11 +245,32 @@ mod tests {
         Some(LinkEvent::Disconnected { reason: reason.to_owned(), cause })
     }
 
+    fn retried(reason: &str, cause: DisconnectCause) -> NotReady {
+        NotReady::Retried { reason: reason.to_owned(), cause }
+    }
+
+    #[test]
+    fn ready_keeps_the_cause_when_the_link_goes_down() {
+        // A refusal ends the wait with its cause.
+        let mut wait = ReadyWait::new(Link::Bluetooth);
+        let refused = wait.take(down("refused", DisconnectCause::NotBonded));
+        let down_with =
+            NotReady::Down { reason: "refused".to_owned(), cause: DisconnectCause::NotBonded };
+        assert_eq!(refused, Taken::Ended(Err(down_with)));
+
+        // A retried failure keeps its cause until the wait runs out.
+        let mut wait = ReadyWait::new(Link::Bluetooth);
+        assert_eq!(wait.take(down("stale", DisconnectCause::StaleBond)), Taken::Waiting);
+        assert_eq!(wait.timed_out(), Some(retried("stale", DisconnectCause::StaleBond)));
+    }
+
     #[test]
     fn ready_wait_ends_on_first_disconnect_when_over_usb() {
         let mut wait = ReadyWait::new(Link::Usb);
         let ended = wait.take(down("could not open", DisconnectCause::Other));
-        assert_eq!(ended, Taken::Ended(Err(NotReady::Down("could not open".to_owned()))));
+        let down =
+            NotReady::Down { reason: "could not open".to_owned(), cause: DisconnectCause::Other };
+        assert_eq!(ended, Taken::Ended(Err(down)));
     }
 
     #[test]
@@ -243,7 +278,7 @@ mod tests {
         let mut wait = ReadyWait::new(Link::Bluetooth);
         assert_eq!(wait.take(down("timed out", DisconnectCause::Other)), Taken::Waiting);
         assert_eq!(wait.take(down("not found", DisconnectCause::Other)), Taken::Waiting);
-        assert_eq!(wait.timed_out(), Some(NotReady::Retried("not found".to_owned())));
+        assert_eq!(wait.timed_out(), Some(retried("not found", DisconnectCause::Other)));
     }
 
     #[test]
@@ -258,7 +293,7 @@ mod tests {
             let mut wait = ReadyWait::new(Link::Bluetooth);
             assert_eq!(wait.take(down("timed out", DisconnectCause::Other)), Taken::Waiting);
             assert_eq!(wait.take(down("named", cause)), Taken::Waiting, "{cause:?}");
-            assert_eq!(wait.timed_out(), Some(NotReady::Retried("named".to_owned())), "{cause:?}");
+            assert_eq!(wait.timed_out(), Some(retried("named", cause)), "{cause:?}");
         }
     }
 
@@ -270,7 +305,7 @@ mod tests {
             DisconnectCause::UsbTookBridge,
         ] {
             let mut wait = ReadyWait::new(Link::Bluetooth);
-            let refused = Taken::Ended(Err(NotReady::Down("refused".to_owned())));
+            let refused = Taken::Ended(Err(NotReady::Down { reason: "refused".to_owned(), cause }));
             assert_eq!(wait.take(down("refused", cause)), refused);
         }
     }
@@ -305,7 +340,7 @@ mod tests {
         assert_eq!(wait.take(down("timed out", DisconnectCause::Other)), Taken::Waiting);
         let pairing = DisconnectCause::AwaitingPairing;
         assert!(matches!(wait.take(down("pairing", pairing)), Taken::Notice(_)));
-        assert_eq!(wait.timed_out(), Some(NotReady::Retried("timed out".to_owned())));
+        assert_eq!(wait.timed_out(), Some(retried("timed out", DisconnectCause::Other)));
     }
 
     #[test]
@@ -344,7 +379,7 @@ mod tests {
         assert!(matches!(through, Taken::Notice(ReadyNotice::Through(_))));
         let failed = "the bridge disconnected";
         assert_eq!(wait.take(down(failed, DisconnectCause::Other)), Taken::Waiting);
-        assert_eq!(wait.timed_out(), Some(NotReady::Retried(failed.to_owned())));
+        assert_eq!(wait.timed_out(), Some(retried(failed, DisconnectCause::Other)));
     }
 
     #[test]

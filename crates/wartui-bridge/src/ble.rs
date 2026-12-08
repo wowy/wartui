@@ -159,7 +159,9 @@
 //! Bluetooth off or a callback lost may be never, so the recall of the remembered address, a
 //! scan's start and the OS's listing each get a few seconds ([`RECALL_WITHIN`],
 //! [`SCAN_START_WITHIN`], [`LIST_WITHIN`]). One that does not answer ends the try as a failure,
-//! cause [`DisconnectCause::Other`], and the next try asks again.
+//! cause [`DisconnectCause::Other`], and the next try asks again. A phone holds scan starts to a
+//! budget its OS sets, and a start held is not a radio that failed to start, so the scan's
+//! timeout starts only once [`Radio::scan_slot`] resolves.
 //!
 //! **Reconnecting.** Like `serial::supervise`: a failure that repeats is one warning, and a
 //! connection that announced a bridge settles the run on that bridge. A P4 reboot resets its C6
@@ -1045,6 +1047,7 @@ async fn scan(
     spec: Option<&BridgeSpec>,
     preferred: Option<&BridgeSpec>,
 ) -> Result<Sighting, Missed> {
+    radio.scan_slot().await;
     let started = within(SCAN_START_WITHIN, radio.scan(), "did not start a scan").await;
     let mut sightings = match started {
         Ok(sightings) => sightings,
@@ -1142,6 +1145,7 @@ async fn timed<T>(
 /// OS's listing, or either not answering within [`SCAN_START_WITHIN`] or [`LIST_WITHIN`], or an
 /// adapter that stops reporting. The scan is stopped on every way out.
 pub async fn survey(radio: &dyn Radio, listen_for: Duration) -> Result<Vec<Sighting>, RadioError> {
+    radio.scan_slot().await;
     let surveyed = match timed(SCAN_START_WITHIN, radio.scan(), "did not start a scan").await {
         Ok(sightings) => gather(radio, sightings, listen_for).await,
         Err(error) => Err(error),

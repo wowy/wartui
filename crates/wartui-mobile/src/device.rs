@@ -1,23 +1,947 @@
-//! The Device tab: the bridge, and what reaches it.
+//! The Device tab: finding and connecting a device, why a connection failed, and the device and
+//! its nodes once it answers, as plain data.
+//!
+//! **Pure.** [`model`] builds the tab from the stage, the `View` and what the connect has said,
+//! and reads no clock: `crate::app` counts the pairing window and the scan budget down and hands
+//! the counts in, so a test states what a screen shows from a snapshot.
+//!
+//! **A nearby device is keyed by its two advertised octets** ([`NearbyBridge::key`], `96:C4`),
+//! which parse as the name the transport takes. The radio's own key for the peer never reaches a
+//! model or an intent.
+//!
+//! **One problem, named by its cause.** [`problem`] matches every `DisconnectCause`, `NotReady`,
+//! `RadioErrorKind` and `Standing` with no wildcard arm, so a new cause fails to compile here until
+//! it is worded and given a [`Remedy`]. `SeveralAdvertising` alone gives none: the survey that
+//! follows fills the picker. The problem lasts until the next cause replaces it, a `FindBridges`
+//! or `Connect` clears it, or the device announces itself ([`ConnectModel::announced`]).
+//!
+//! **A node's `slot` is the link's byte and its `tile` its place on the board**, counted across
+//! bus A and then bus B from 0, both from the carrier the device announced, so the phone derives
+//! no layout.
 
-/// What the Device tab shows. Empty until its fields are added.
+use std::time::Duration;
+
+use wartui_app::ops::NotReady;
+use wartui_app::view::{FixShown, NodeRow, NodeStatus, PairingShown, ShareShown, View};
+use wartui_bridge::DisconnectCause;
+use wartui_bridge::pipe::{RadioError, RadioErrorKind};
+use wartui_proto::bonds::MAX_BONDS;
+use wartui_proto::bus::{Slot, Version};
+use wartui_proto::link::{BRIDGE_VERSION, End, Standing};
+use wartui_proto::mac::{self, Mac};
+
+use crate::flow::Stage;
+use crate::model::{LinkOver, TextLine, Tone};
+use crate::wording;
+
+/// What the Device tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceModel {
+    /// Finding and connecting a device.
+    pub connect: ConnectModel,
+    /// The device, from `Idle` on.
+    pub bridge: Option<BridgeCard>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier.
+    pub slots: u8,
+    /// The nodes present, by slot.
+    pub nodes: Vec<NodeCard>,
+    /// The nodes by status: `12 ok, 1 stale`, `no nodes`.
+    pub nodes_line: TextLine,
+    /// The device's GPS receiver, only while it talks.
+    pub receiver: Option<ReceiverCard>,
+    /// Every fault, most urgent first.
+    pub faults: Vec<TextLine>,
+    /// What the operator should know that is no fault.
+    pub notes: Vec<TextLine>,
+    /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
+    pub disconnect_confirm: Option<TextLine>,
+}
+
+/// Finding and connecting a device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeviceModel {}
+pub struct ConnectModel {
+    /// A survey is running.
+    pub searching: bool,
+    /// A survey has finished since the app started.
+    pub searched: bool,
+    /// The devices the last survey heard, by key.
+    pub nearby: Vec<NearbyBridge>,
+    /// The connect's steps, newest last: `looking for 96:C4`.
+    pub progress: Vec<TextLine>,
+    /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
+    pub problem: Option<Problem>,
+    /// Seconds until a scan start would not be held, while one would be: the buttons lock.
+    pub retry_in_s: Option<u32>,
+}
+
+impl ConnectModel {
+    /// A `FindBridges` or a `Connect`: the last problem and steps go.
+    pub(crate) fn asked(&mut self) {
+        self.problem = None;
+        self.progress.clear();
+    }
+
+    /// The device announced itself: the problem and steps go.
+    pub(crate) fn announced(&mut self) {
+        self.problem = None;
+        self.progress.clear();
+    }
+}
+
+/// A device a survey heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearbyBridge {
+    /// What the picker shows: `wartui 96:C4`.
+    pub name: String,
+    /// Its two advertised octets, `96:C4`, which `Connect` takes.
+    pub key: String,
+    /// The device the settings remember.
+    pub remembered: bool,
+}
+
+/// Why a connect or a survey failed, and what the phone can offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// The headline: `the device refused this phone`.
+    pub line: TextLine,
+    /// The rest, one idea per line.
+    pub detail: Vec<TextLine>,
+    /// What the phone can offer.
+    pub remedy: Remedy,
+    /// The [`NearbyBridge::key`] it was connecting to, if one.
+    pub bridge: Option<String>,
+    /// The link it was on: Bluetooth for a connect, `None` for a survey.
+    pub over: Option<LinkOver>,
+}
+
+/// What the phone can offer for a [`Problem`]: what to do, never an Android screen, so iOS reads
+/// the same values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// Nothing to tap: it comes right on its own, or cannot be fixed from the phone.
+    Wait,
+    /// Turn the phone's Bluetooth on.
+    TurnBluetoothOn,
+    /// Grant the app's Bluetooth permission.
+    GrantBluetooth,
+    /// Try again.
+    Retry,
+    /// Accept the phone's pairing request.
+    AcceptPairing,
+    /// Power-cycle the device, and connect inside its pairing window.
+    PowerCycleBridge,
+    /// Forget the device in the phone's Bluetooth settings, then pair again.
+    ForgetInSystemSettings,
+    /// Update the device's firmware.
+    UpdateBridge,
+    /// Update the app.
+    UpdateApp,
+}
+
+/// The device, once it has announced itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeCard {
+    /// `device 96:C4`: the last two octets only.
+    pub name: TextLine,
+    /// `bluetooth, MTU 182`, or `link down: …`.
+    pub link: TextLine,
+    /// `firmware 0.7.0`.
+    pub firmware: TextLine,
+    /// `up 2 h 14 min`.
+    pub uptime: TextLine,
+    /// The P4's die: `47 °C`.
+    pub temperature: Option<TextLine>,
+    /// The lid fan: `fan 60%, 3,200 rpm`.
+    pub fan: Option<TextLine>,
+    /// The SD card: `SD 29.7 GB, 29.6 GB free`.
+    pub sd: Option<TextLine>,
+    /// Bonds the device holds.
+    pub bonds: u8,
+    /// Bonds it keeps at most; a new one past them evicts the oldest.
+    pub bonds_max: u8,
+    /// Whether a phone that holds no bond may pair, counted down each second.
+    pub pairing: PairingShown,
+    /// Why `OpenPairing` is locked, when it is: `link down`, `open until a host bonds`.
+    pub pairing_lock: Option<TextLine>,
+}
+
+/// A node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeCard {
+    /// The link's slot byte, which `PowerCycle` takes.
+    pub slot: u8,
+    /// Its place on the board, from 0: the silk number less one.
+    pub tile: u8,
+    /// `N4`.
+    pub label: String,
+    /// `alive`, `stale`, toned by severity.
+    pub status: TextLine,
+    /// `C5`.
+    pub board: String,
+    /// `57:84`.
+    pub tail: String,
+    /// `v0.1.0`, or `v0.1.0 -> v0.2.0` when it needs an update.
+    pub firmware: TextLine,
+    /// Its channels, `1-11,36-48`, or `bluetooth`, `idle`, `unassigned`.
+    pub share: TextLine,
+    /// Sightings it reported.
+    pub sightings: u64,
+    /// Its sighting batches lost on the way.
+    pub batches_lost: u64,
+    /// Its die: `52 °C`, `71 °C, hot`.
+    pub temperature: Option<TextLine>,
+    /// `supply dropped`.
+    pub supply: Option<TextLine>,
+    /// Why `PowerCycle` is locked: `link down`, `no carrier`. `None` when it is not.
+    pub power_cycle_lock: Option<TextLine>,
+}
+
+/// The device's GPS receiver, while it talks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiverCard {
+    /// What its sentences say of its fix: `3D fix (DGPS)`.
+    pub status: TextLine,
+    /// `9 satellites used`, `12:34:56 UTC`, `altitude 41 m`, `speed 12 km/h`: one line each.
+    pub solution: Vec<TextLine>,
+    /// Every satellite in view, while `ShowSky(true)`.
+    pub sky: Vec<SkyRow>,
+}
+
+/// A satellite in view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkyRow {
+    /// `GPS`, `Galileo`.
+    pub system: String,
+    /// Its PRN in that system.
+    pub prn: u16,
+    /// Signal to noise in dB-Hz, `None` when not tracked.
+    pub snr: Option<u8>,
+    /// The solution uses it.
+    pub used: bool,
+}
 
 /// What the Device tab asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceIntent {
-    /// Open the Bluetooth link to `bridge` (a whole address, or its last octets as `96:C4`), or
-    /// with `None`, to the bridge remembered, else the only one nearby.
+    /// Survey for the devices nearby, filling the picker.
+    FindBridges,
+    /// Open the Bluetooth link to `bridge`, a [`NearbyBridge::key`] (`96:C4`), or with `None`, to
+    /// the device remembered, else the only one nearby.
     Connect {
-        /// The bridge's name.
+        /// The device's key.
         bridge: Option<String>,
     },
-    /// Stop any capture, close the link and go back to no bridge.
+    /// Stop any capture, close the link and go back to no device.
     Disconnect,
     /// Open the simulator with `nodes` nodes. Its captures are test data.
     Simulate {
         /// How many nodes it runs.
         nodes: u8,
     },
+    /// Open the device's pairing window, so another phone or host can pair.
+    OpenPairing,
+    /// Switch the node in `slot`, a [`NodeCard::slot`], off and on.
+    PowerCycle {
+        /// The node's slot byte.
+        slot: u8,
+    },
+    /// The receiver's sky is on screen, or not.
+    ShowSky(bool),
+}
+
+/// Why a connect or a survey failed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Cause<'a> {
+    /// The wait for the device's announcement ended without it.
+    NotReady(&'a NotReady),
+    /// A survey's radio failed.
+    Survey(&'a RadioError),
+    /// A survey heard no device.
+    NoneHeard,
+    /// A round of the wait ended with nothing to name.
+    Silent,
+    /// The phone's pairing request waits on the operator.
+    Pairing,
+    /// The subscription that waited on the pairing is through.
+    Through,
+}
+
+/// The Device tab at `stage`, over `over`, from `view`, the watch's or the capture's latest.
+/// `pairing` is the window counted down since the device reported it, and `sky` whether the
+/// receiver's sky is on screen.
+#[must_use]
+pub fn model(
+    stage: Stage,
+    over: Option<LinkOver>,
+    view: Option<&View>,
+    connect: &ConnectModel,
+    pairing: Option<PairingShown>,
+    sky: bool,
+) -> DeviceModel {
+    let mut rows: Vec<&NodeRow> = view.map(|view| view.nodes.iter().collect()).unwrap_or_default();
+    rows.sort_by_key(|row| row.slot.index);
+    let slots = view.map_or(0, |view| view.slots);
+    let statuses: Vec<_> = rows.iter().map(|row| row.status).collect();
+    let all_ok = rows.iter().all(|row| matches!(row.status, NodeStatus::Alive));
+    DeviceModel {
+        connect: connect.clone(),
+        bridge: view.and_then(|view| card(view, over.unwrap_or(LinkOver::Simulated), pairing)),
+        slots,
+        nodes: rows.into_iter().map(|row| node(row, slots)).collect(),
+        nodes_line: TextLine::new(
+            wording::status_counts(&statuses),
+            match (statuses.is_empty(), all_ok) {
+                (true, _) => Tone::Hint,
+                (false, true) => Tone::Text,
+                (false, false) => Tone::Warning,
+            },
+        ),
+        receiver: view.and_then(|view| receiver(view, sky)),
+        faults: view.map_or_else(Vec::new, |view| {
+            view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
+        }),
+        notes: view.map_or_else(Vec::new, |view| {
+            view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
+        }),
+        disconnect_confirm: matches!(
+            stage,
+            Stage::WaitingForFix | Stage::Scanning | Stage::Stopping
+        )
+        .then(|| TextLine::new(wording::DISCONNECT_CONFIRM, Tone::Warning)),
+    }
+}
+
+/// The devices a survey heard, by their advertised `octets`, each once, the one the settings
+/// remember (`remembered`) marked.
+pub(crate) fn nearby(octets: &[[u8; 2]], remembered: Option<Mac>) -> Vec<NearbyBridge> {
+    let mut heard: Vec<NearbyBridge> = Vec::new();
+    for pair in octets {
+        let key = mac::octets(pair).to_string();
+        if heard.iter().any(|kept| kept.key == key) {
+            continue;
+        }
+        let remembered = remembered.is_some_and(|mac| [mac[4], mac[5]] == *pair);
+        heard.push(NearbyBridge { name: wording::nearby_name(&key), key, remembered });
+    }
+    heard
+}
+
+/// The key a device at `mac` is known by: its last two octets.
+pub(crate) fn key_of(mac: Mac) -> String {
+    mac::octets(&[mac[4], mac[5]]).to_string()
+}
+
+/// `anchored`, the window the device last reported, `elapsed` after the report.
+#[must_use]
+pub(crate) fn counted(anchored: PairingShown, elapsed: Duration) -> PairingShown {
+    match anchored {
+        PairingShown::Open { secs } => {
+            let gone = u16::try_from(elapsed.as_secs()).unwrap_or(u16::MAX);
+            PairingShown::Open { secs: secs.saturating_sub(gone) }
+        }
+        PairingShown::Closed | PairingShown::UntilBonded => anchored,
+    }
+}
+
+/// Whole seconds until a held start would go, rounded up.
+#[must_use]
+pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
+    held_for.map(|left| u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX))
+}
+
+/// The device card, once the view has a device.
+fn card(view: &View, over: LinkOver, pairing: Option<PairingShown>) -> Option<BridgeCard> {
+    let bridge = view.bridge.as_ref()?;
+    let status = view.bridge_status;
+    let link = if view.link.up {
+        TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
+    } else {
+        wording::link_line(Some(over), Some(view), None)
+    };
+    let pairing = pairing.unwrap_or(PairingShown::Closed);
+    let pairing_lock = if !view.link.up {
+        Some(TextLine::new(wording::LINK_DOWN, Tone::Hint))
+    } else if pairing == PairingShown::UntilBonded {
+        Some(TextLine::new(wording::OPEN_UNTIL_BONDED, Tone::Hint))
+    } else {
+        None
+    };
+    Some(BridgeCard {
+        name: TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text),
+        link,
+        firmware: TextLine::new(wording::device_firmware(&bridge.firmware), Tone::Text),
+        uptime: status.map_or_else(
+            || TextLine::new(wording::UPTIME_UNKNOWN, Tone::Hint),
+            |status| TextLine::new(wording::uptime(status.uptime_ms), Tone::Text),
+        ),
+        temperature: status
+            .and_then(|status| status.die_temp_c)
+            .map(|c| TextLine::new(wording::temperature(c), Tone::Text)),
+        fan: view.fan.map(|fan| TextLine::new(wording::fan(fan), Tone::Text)),
+        sd: wording::sd(&view.settings.sd).map(|sd| TextLine::new(sd, Tone::Text)),
+        bonds: status.map_or(0, |status| status.bonds),
+        bonds_max: u8::try_from(MAX_BONDS).unwrap_or(u8::MAX),
+        pairing,
+        pairing_lock,
+    })
+}
+
+/// A node's card, placed on a carrier of `slots`.
+fn node(row: &NodeRow, slots: u8) -> NodeCard {
+    let tile = Slot::from_u8(row.slot.index)
+        .map_or(row.slot.index, |slot| slot.bus() * (slots / 2) + slot.index());
+    let firmware = row.firmware.as_ref().map_or_else(
+        || TextLine::new("—", Tone::Hint),
+        |firmware| {
+            let tone = if firmware.update_to.is_some() { Tone::Warning } else { Tone::Text };
+            TextLine::new(wording::node_firmware(firmware), tone)
+        },
+    );
+    let share_tone = match &row.share {
+        ShareShown::Channels { pending: true, .. }
+        | ShareShown::Bluetooth { pending: true }
+        | ShareShown::Idle => Tone::Hint,
+        ShareShown::Channels { pending: false, .. } | ShareShown::Bluetooth { pending: false } => {
+            Tone::Text
+        }
+        ShareShown::Unassigned => Tone::Warning,
+    };
+    NodeCard {
+        slot: row.slot.index,
+        tile,
+        label: row.slot.label.clone(),
+        status: TextLine::new(wording::status(row.status), wording::severity_tone(row.severity)),
+        board: row.board.map_or_else(|| "—".to_owned(), wording::board),
+        tail: row.mac_tail.clone().unwrap_or_else(|| "—".to_owned()),
+        firmware,
+        share: TextLine::new(wording::share(&row.share), share_tone),
+        sightings: row.sightings,
+        batches_lost: row.batches_lost,
+        temperature: row.die_temp_c.map(|c| {
+            if row.hot {
+                TextLine::new(format!("{}, hot", wording::temperature(c)), Tone::Warning)
+            } else {
+                TextLine::new(wording::temperature(c), Tone::Text)
+            }
+        }),
+        supply: row.supply_dropped.then(|| TextLine::new("supply dropped", Tone::Warning)),
+        power_cycle_lock: wording::power_cycle_lock(row.power_cycle)
+            .map(|why| TextLine::new(why, Tone::Hint)),
+    }
+}
+
+/// The receiver card, while the device's receiver talks, with its sky while `sky`.
+fn receiver(view: &View, sky: bool) -> Option<ReceiverCard> {
+    let (fix, _) = wording::bridge_receiver(view)?;
+    let fixed = !matches!(fix, FixShown::Searching | FixShown::WaitingForSentences);
+    let reported = view.receiver.as_ref().and_then(|receiver| receiver.sky.as_ref());
+    Some(ReceiverCard {
+        status: TextLine::new(wording::fix(fix), if fixed { Tone::Ok } else { Tone::Warning }),
+        solution: reported.map_or_else(Vec::new, |reported| {
+            wording::solution(reported)
+                .into_iter()
+                .map(|line| TextLine::new(line, Tone::Text))
+                .collect()
+        }),
+        sky: reported.filter(|_| sky).map_or_else(Vec::new, |reported| {
+            reported
+                .satellites
+                .iter()
+                .map(|satellite| SkyRow {
+                    system: wording::constellation(satellite.system).to_owned(),
+                    prn: satellite.prn,
+                    snr: satellite.snr,
+                    used: satellite.used,
+                })
+                .collect()
+        }),
+    })
+}
+
+/// The problem `cause` names, connecting to `bridge` over `over`, or `None` for
+/// `SeveralAdvertising`, which fills the picker instead.
+pub(crate) fn problem(
+    cause: Cause<'_>,
+    bridge: Option<String>,
+    over: Option<LinkOver>,
+) -> Option<Problem> {
+    let (line, detail, remedy) = match cause {
+        Cause::NotReady(why) => match why {
+            NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
+                return disconnect(*cause, reason, bridge, over);
+            }
+            NotReady::Closed => (fault(wording::LINK_CLOSED), vec![], Remedy::Retry),
+            NotReady::SilentAfterPairing => not_answering(),
+            NotReady::PairingRanOut => {
+                (fault(wording::PAIRING_NOT_ACCEPTED), vec![], Remedy::Retry)
+            }
+            NotReady::Incompatible(core) => incompatible(core.version, core.standing),
+        },
+        Cause::Survey(error) => match error.kind {
+            RadioErrorKind::PoweredOff => {
+                (fault(wording::BLUETOOTH_OFF), vec![], Remedy::TurnBluetoothOn)
+            }
+            RadioErrorKind::Unauthorized => {
+                (fault(wording::BLUETOOTH_REFUSED), vec![], Remedy::GrantBluetooth)
+            }
+            RadioErrorKind::NoAdapter => (fault(wording::NO_BLUETOOTH), vec![], Remedy::Wait),
+            RadioErrorKind::NotBonded
+            | RadioErrorKind::Disconnected
+            | RadioErrorKind::NoService
+            | RadioErrorKind::PeerForgotBond
+            | RadioErrorKind::Other => (fault(&error.text), vec![], Remedy::Retry),
+        },
+        Cause::NoneHeard => none_advertising(),
+        Cause::Silent | Cause::Through => not_answering(),
+        Cause::Pairing => {
+            (TextLine::new(wording::ACCEPT_PAIRING, Tone::Warning), vec![], Remedy::AcceptPairing)
+        }
+    };
+    Some(Problem { line, detail, remedy, bridge, over })
+}
+
+/// The problem a drop the transport named as `cause`, in its words `text`, gives.
+fn disconnect(
+    cause: DisconnectCause,
+    text: &str,
+    bridge: Option<String>,
+    over: Option<LinkOver>,
+) -> Option<Problem> {
+    let (line, detail, remedy) = match cause {
+        DisconnectCause::RadioOff => {
+            (fault(wording::BLUETOOTH_OFF), vec![], Remedy::TurnBluetoothOn)
+        }
+        DisconnectCause::NotAuthorized => {
+            (fault(wording::BLUETOOTH_REFUSED), vec![], Remedy::GrantBluetooth)
+        }
+        DisconnectCause::NotAdvertising => none_advertising(),
+        DisconnectCause::SeveralAdvertising => return None,
+        DisconnectCause::AwaitingPairing => {
+            (TextLine::new(wording::ACCEPT_PAIRING, Tone::Warning), vec![], Remedy::AcceptPairing)
+        }
+        // A USB takeover comes only once the device has announced itself, never in the wait.
+        DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(),
+        DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => (
+            fault(wording::REFUSED),
+            wording::refused_detail().into_iter().map(hint).collect(),
+            Remedy::PowerCycleBridge,
+        ),
+        DisconnectCause::StaleBond => (
+            fault(wording::FORGOT),
+            vec![hint(wording::FORGOT_DETAIL)],
+            Remedy::ForgetInSystemSettings,
+        ),
+        DisconnectCause::Other => (fault(text), vec![], Remedy::Retry),
+    };
+    Some(Problem { line, detail, remedy, bridge, over })
+}
+
+/// No device heard advertising.
+fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
+    let detail = wording::NONE_ADVERTISING_DETAIL.into_iter().map(hint).collect();
+    (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
+}
+
+/// A link up and no announcement: a USB host may hold the device, so nothing to tap.
+fn not_answering() -> (TextLine, Vec<TextLine>, Remedy) {
+    let line = TextLine::new(wording::NOT_ANSWERING, Tone::Warning);
+    (line, vec![hint(wording::usb_may_hold())], Remedy::Wait)
+}
+
+/// A device on firmware `bridge`, standing as `standing` against this app.
+fn incompatible(bridge: Version, standing: Standing) -> (TextLine, Vec<TextLine>, Remedy) {
+    let line = fault(wording::both_versions(bridge, BRIDGE_VERSION));
+    let (fix, remedy) = match standing {
+        Standing::Apart { older: End::Bridge } => (wording::UPDATE_DEVICE, Remedy::UpdateBridge),
+        Standing::Apart { older: End::Host } => (wording::UPDATE_APP, Remedy::UpdateApp),
+        // The last two are never incompatible, and read as a build this one cannot read.
+        Standing::OtherBuild | Standing::Same | Standing::Fewer { .. } => {
+            (wording::FLASH_THIS_BUILD, Remedy::UpdateBridge)
+        }
+    };
+    (line, vec![hint(fix)], remedy)
+}
+
+fn fault(text: impl Into<String>) -> TextLine {
+    TextLine::new(text, Tone::Fault)
+}
+
+fn hint(text: impl Into<String>) -> TextLine {
+    TextLine::new(text, Tone::Hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use wartui_app::settings::Link;
+    use wartui_bridge::{BridgeCore, BridgeInfo};
+    use wartui_core::engine::{
+        BridgeStatus, EngineConfig, FleetEngine, NodeState, NodeView, Now, Snapshot, StoreStats,
+    };
+    use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+    use wartui_core::nmea::Sky;
+    use wartui_proto::bus::{Board, Capabilities, NodeBoard};
+    use wartui_proto::link::{BluetoothStatus, LoopPhase, PairWindow, Trial};
+    use wartui_proto::reset::ResetCause;
+
+    use super::*;
+
+    /// The device the snapshots announce.
+    const DEVICE: Mac = [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24];
+
+    /// A snapshot of `DEVICE` on `board`, announced and reporting, the link up, and `nodes`
+    /// heartbeating in the slots those bytes name.
+    fn snapshot(board: NodeBoard, nodes: &[u8]) -> Snapshot {
+        let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+        let engine = FleetEngine::new(EngineConfig::default(), now);
+        let mut snapshot = engine.snapshot(now, StoreStats::default());
+        snapshot.bridge = Some(BridgeInfo {
+            mac: DEVICE,
+            fw_version: "0.7.0".to_owned(),
+            reset_cause: ResetCause::PowerOn,
+            last_phase: LoopPhase::Unknown,
+            uptime_ms: 1_000,
+            node_board: board,
+            radio: None,
+            image: None,
+            version: BRIDGE_VERSION,
+            trial: Trial::Settled,
+        });
+        snapshot.link_up = true;
+        snapshot.bridge_status = Some(BridgeStatus {
+            rx_count: 0,
+            dropped_tx: 0,
+            dropped_since_attach: 0,
+            uptime_ms: 8_040_000,
+            fan: None,
+            sd: None,
+            bluetooth: BluetoothStatus { bonds: 1, ..BluetoothStatus::default() },
+            health: Default::default(),
+        });
+        snapshot.nodes = nodes.iter().map(|&byte| node(byte, now)).collect();
+        snapshot.alive = snapshot.nodes.len();
+        snapshot.assignable = snapshot.nodes.len();
+        snapshot
+    }
+
+    /// A heartbeating C5 in the slot `byte` names.
+    fn node(byte: u8, now: Now) -> NodeView {
+        let slot = Slot::from_u8(byte).expect("a slot");
+        let mut state = NodeState::new(slot, now);
+        state.mac = Some([0x02, 0x00, 0x5E, 0x10, 0x57, byte]);
+        state.last_heartbeat = Some(now.mono);
+        state.capabilities = Some(Capabilities::here(Board::Esp32c5));
+        NodeView {
+            state,
+            alive: true,
+            on_bus: true,
+            assignable: true,
+            share: None,
+            adopted: false,
+            starting: false,
+        }
+    }
+
+    fn view(snapshot: &Snapshot) -> View {
+        View::of(snapshot, Link::Bluetooth)
+    }
+
+    /// The tab at `stage` over Bluetooth, with the window as given.
+    fn shown(stage: Stage, view: &View, pairing: Option<PairingShown>) -> DeviceModel {
+        let connect = ConnectModel::default();
+        model(stage, Some(LinkOver::Bluetooth), Some(view), &connect, pairing, false)
+    }
+
+    fn down(reason: &str, cause: DisconnectCause) -> NotReady {
+        NotReady::Down { reason: reason.to_owned(), cause }
+    }
+
+    /// The problem `why` names on the way to `96:C4`.
+    fn ended(why: &NotReady) -> Problem {
+        problem(Cause::NotReady(why), Some("96:C4".to_owned()), Some(LinkOver::Bluetooth))
+            .expect("a problem")
+    }
+
+    fn incompatible(version: Version, standing: Standing) -> NotReady {
+        NotReady::Incompatible(BridgeCore {
+            mac: DEVICE,
+            image: None,
+            version,
+            trial: Trial::Settled,
+            uptime_ms: 1_000,
+            standing,
+        })
+    }
+
+    fn texts(lines: &[TextLine]) -> Vec<&str> {
+        lines.iter().map(|line| line.text.as_str()).collect()
+    }
+
+    #[test]
+    fn device_model_lists_idle_nodes_when_no_capture_runs() {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[0, 1]));
+        let shown = shown(Stage::Idle, &view, None);
+        let labels: Vec<&str> = shown.nodes.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(labels, ["N1", "N2"]);
+        assert_eq!(shown.nodes[0].board, "C5");
+        assert_eq!(shown.nodes[0].tail, "57:00");
+        assert_eq!(shown.nodes_line.text, wording::status_counts(&[view.nodes[0].status; 2]));
+        assert_eq!(shown.disconnect_confirm, None);
+    }
+
+    #[test]
+    fn device_model_names_bridge_by_its_last_two_octets_when_one_is_heard() {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        let card = shown(Stage::Idle, &view, None).bridge.expect("a device card");
+        assert_eq!(card.name.text, "device 9D:24");
+        assert_eq!(card.link.text, "bluetooth");
+        assert_eq!(card.firmware.text, "firmware 0.7.0");
+        assert_eq!(card.uptime.text, "up 2 h 14 min");
+        assert_eq!((card.bonds, card.bonds_max), (1, 4));
+    }
+
+    #[test]
+    fn device_model_keys_a_nearby_bridge_by_its_two_octets_when_surveyed() {
+        let heard = nearby(&[[0x96, 0xC4], [0x9D, 0x24], [0x96, 0xC4]], Some(DEVICE));
+        let keys: Vec<(&str, &str, bool)> = heard
+            .iter()
+            .map(|bridge| (bridge.name.as_str(), bridge.key.as_str(), bridge.remembered))
+            .collect();
+        assert_eq!(keys, [("wartui 96:C4", "96:C4", false), ("wartui 9D:24", "9D:24", true)]);
+        assert_eq!(key_of(DEVICE), "9D:24");
+    }
+
+    #[test]
+    fn device_model_offers_bluetooth_settings_when_bridge_forgot_this_phone() {
+        let problem = ended(&down("the bond is stale", DisconnectCause::StaleBond));
+        assert_eq!(problem.line.text, wording::FORGOT);
+        assert_eq!(texts(&problem.detail), [wording::FORGOT_DETAIL]);
+        assert_eq!(problem.remedy, Remedy::ForgetInSystemSettings);
+        assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
+        assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    }
+
+    #[test]
+    fn device_model_says_power_cycle_the_bridge_when_it_refuses_an_unbonded_phone() {
+        for cause in [DisconnectCause::NotBonded, DisconnectCause::MaybeNotBonded] {
+            let problem = ended(&NotReady::Retried { reason: "refused".to_owned(), cause });
+            assert_eq!(problem.line.text, wording::REFUSED);
+            assert_eq!(problem.remedy, Remedy::PowerCycleBridge);
+            assert!(problem.detail[0].text.contains("within 2 minutes"), "{:?}", problem.detail);
+            assert!(problem.detail[1].text.contains("forget the device"), "{:?}", problem.detail);
+        }
+    }
+
+    #[test]
+    fn device_model_counts_down_window_when_pairing_is_opened() {
+        let opened = PairingShown::from(PairWindow::Open { secs: 120 });
+        assert_eq!(counted(opened, Duration::from_millis(5_900)), PairingShown::Open { secs: 115 });
+        assert_eq!(counted(opened, Duration::from_secs(300)), PairingShown::Open { secs: 0 });
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        let card = shown(Stage::Idle, &view, Some(PairingShown::Open { secs: 115 }))
+            .bridge
+            .expect("a device card");
+        assert_eq!(card.pairing, PairingShown::Open { secs: 115 });
+        assert_eq!(card.pairing_lock, None);
+    }
+
+    #[test]
+    fn device_model_shows_window_open_with_no_countdown_when_bridge_holds_no_bond() {
+        let unbonded = PairingShown::from(PairWindow::UntilBonded);
+        assert_eq!(counted(unbonded, Duration::from_secs(300)), PairingShown::UntilBonded);
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        let card = shown(Stage::Idle, &view, Some(unbonded)).bridge.expect("a device card");
+        assert_eq!(card.pairing, PairingShown::UntilBonded);
+        let lock = card.pairing_lock.map(|line| line.text);
+        assert_eq!(lock.as_deref(), Some(wording::OPEN_UNTIL_BONDED));
+    }
+
+    #[test]
+    fn device_model_gives_a_problem_when_asked_for_any_cause() {
+        let causes = [
+            DisconnectCause::Other,
+            DisconnectCause::UsbTookBridge,
+            DisconnectCause::AwaitingPairing,
+            DisconnectCause::AwaitingReady,
+            DisconnectCause::NotBonded,
+            DisconnectCause::MaybeNotBonded,
+            DisconnectCause::RadioOff,
+            DisconnectCause::NotAuthorized,
+            DisconnectCause::StaleBond,
+            DisconnectCause::NotAdvertising,
+        ];
+        let mut ends: Vec<NotReady> = causes.iter().map(|&cause| down("dropped", cause)).collect();
+        ends.extend([NotReady::Closed, NotReady::SilentAfterPairing, NotReady::PairingRanOut]);
+        let standings = [
+            Standing::Same,
+            Standing::Fewer { older: End::Bridge },
+            Standing::Fewer { older: End::Host },
+            Standing::Apart { older: End::Bridge },
+            Standing::Apart { older: End::Host },
+            Standing::OtherBuild,
+        ];
+        ends.extend(standings.map(|standing| incompatible(BRIDGE_VERSION, standing)));
+        let kinds = [
+            RadioErrorKind::NoAdapter,
+            RadioErrorKind::NotBonded,
+            RadioErrorKind::Disconnected,
+            RadioErrorKind::NoService,
+            RadioErrorKind::PoweredOff,
+            RadioErrorKind::Unauthorized,
+            RadioErrorKind::PeerForgotBond,
+            RadioErrorKind::Other,
+        ];
+        let errors: Vec<RadioError> =
+            kinds.iter().map(|&kind| RadioError::new(kind, "the stack's words")).collect();
+        let mut all: Vec<Cause<'_>> = ends.iter().map(Cause::NotReady).collect();
+        all.extend(errors.iter().map(Cause::Survey));
+        all.extend([Cause::NoneHeard, Cause::Silent, Cause::Pairing, Cause::Through]);
+        for cause in all {
+            let problem = problem(cause, None, None).expect("a problem");
+            assert!(!problem.line.text.is_empty(), "{cause:?}");
+            assert!(!problem.line.text.contains("bridge"), "{cause:?}: {}", problem.line.text);
+        }
+        let several = down("several", DisconnectCause::SeveralAdvertising);
+        assert_eq!(problem(Cause::NotReady(&several), None, None), None, "the picker fills");
+    }
+
+    #[test]
+    fn device_model_says_a_usb_host_may_hold_the_bridge_when_it_does_not_answer() {
+        let waiting = down("connected, waiting", DisconnectCause::AwaitingReady);
+        let silent = NotReady::SilentAfterPairing;
+        let causes =
+            [Cause::Silent, Cause::Through, Cause::NotReady(&waiting), Cause::NotReady(&silent)];
+        for cause in causes {
+            let problem = problem(cause, None, Some(LinkOver::Bluetooth)).expect("a problem");
+            assert_eq!(problem.line.text, wording::NOT_ANSWERING);
+            assert_eq!(problem.remedy, Remedy::Wait);
+            let detail = texts(&problem.detail);
+            assert_eq!(detail, ["a USB host may hold it: it answers 15 s after USB goes quiet"]);
+        }
+    }
+
+    #[test]
+    fn device_model_says_other_build_when_versions_match_and_builds_differ() {
+        let problem = ended(&incompatible(BRIDGE_VERSION, Standing::OtherBuild));
+        let both =
+            format!("the device runs firmware {BRIDGE_VERSION}, and this app {BRIDGE_VERSION}");
+        assert_eq!(problem.line.text, both);
+        assert_eq!(texts(&problem.detail), [wording::FLASH_THIS_BUILD]);
+        assert_eq!(problem.remedy, Remedy::UpdateBridge);
+    }
+
+    #[test]
+    fn device_model_turns_bluetooth_on_when_a_survey_finds_the_radio_off() {
+        let off = RadioError::new(RadioErrorKind::PoweredOff, "Bluetooth is off");
+        let problem = problem(Cause::Survey(&off), None, None).expect("a problem");
+        assert_eq!(problem.line.text, wording::BLUETOOTH_OFF);
+        assert_eq!(problem.remedy, Remedy::TurnBluetoothOn);
+        assert_eq!((problem.bridge, problem.over), (None, None));
+    }
+
+    #[test]
+    fn device_model_clears_problem_when_bridge_announces_itself() {
+        let mut connect = ConnectModel {
+            progress: vec![TextLine::new(wording::looking_for(Some("96:C4")), Tone::Hint)],
+            problem: problem(Cause::Silent, None, None),
+            ..ConnectModel::default()
+        };
+        connect.announced();
+        assert_eq!((connect.problem, connect.progress), (None, vec![]));
+    }
+
+    #[test]
+    fn device_model_places_a_node_by_its_tile_when_carrier_has_ten_slots() {
+        // B1 is byte 7, the sixth place on a ten-slot carrier.
+        let view = view(&snapshot(NodeBoard::Carrier10, &[0, 7]));
+        let shown = shown(Stage::Idle, &view, None);
+        let placed: Vec<(u8, u8, &str)> =
+            shown.nodes.iter().map(|node| (node.slot, node.tile, node.label.as_str())).collect();
+        assert_eq!(placed, [(0, 0, "N1"), (7, 5, "N6")]);
+    }
+
+    #[test]
+    fn device_model_names_both_versions_when_bridge_is_incompatible() {
+        let older = Version::new(0, 0, 1);
+        let problem = ended(&incompatible(older, Standing::Apart { older: End::Bridge }));
+        let both = format!("the device runs firmware 0.0.1, and this app {BRIDGE_VERSION}");
+        assert_eq!(problem.line.text, both);
+        assert_eq!(texts(&problem.detail), [wording::UPDATE_DEVICE]);
+        assert_eq!(problem.remedy, Remedy::UpdateBridge);
+    }
+
+    #[test]
+    fn device_model_says_update_the_app_when_the_app_is_the_older_end() {
+        let newer = Version::new(BRIDGE_VERSION.major + 1, 0, 0);
+        let problem = ended(&incompatible(newer, Standing::Apart { older: End::Host }));
+        assert_eq!(texts(&problem.detail), [wording::UPDATE_APP]);
+        assert_eq!(problem.remedy, Remedy::UpdateApp);
+    }
+
+    #[test]
+    fn device_model_shows_no_receiver_card_when_bridge_has_none() {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        assert_eq!(shown(Stage::Idle, &view(&snapshot), None).receiver, None);
+        snapshot.gps = Some(GpsView {
+            status: GpsStatus::NoReceiver,
+            counters: GpsCounters::default(),
+            last_fix_ms: None,
+            settled: None,
+            pinned_baud: false,
+            sky: Sky::default(),
+            heard_ms: None,
+            max_age: Duration::from_secs(5),
+            via_bridge: true,
+        });
+        assert_eq!(shown(Stage::Idle, &view(&snapshot), None).receiver, None);
+    }
+
+    #[test]
+    fn device_model_counts_down_retry_when_scans_were_recent() {
+        assert_eq!(retry_in_s(None), None);
+        assert_eq!(retry_in_s(Some(Duration::from_millis(1_500))), Some(2));
+        assert_eq!(retry_in_s(Some(Duration::from_secs(22))), Some(22));
+        let connect = ConnectModel { retry_in_s: Some(22), ..ConnectModel::default() };
+        let shown = model(Stage::NoBridge, None, None, &connect, None, false);
+        assert_eq!(shown.connect.retry_in_s, Some(22));
+    }
+
+    #[test]
+    fn device_model_gives_slot_count_when_carrier_is_known() {
+        let boards =
+            [(NodeBoard::Carrier6, 6), (NodeBoard::Carrier10, 10), (NodeBoard::Carrier14, 14)];
+        for (board, slots) in boards {
+            let view = view(&snapshot(board, &[]));
+            assert_eq!(shown(Stage::Idle, &view, None).slots, slots);
+        }
+        let none = model(Stage::NoBridge, None, None, &ConnectModel::default(), None, false);
+        assert_eq!((none.slots, none.bridge, none.nodes), (0, None, vec![]));
+    }
+
+    #[test]
+    fn device_model_locks_power_cycle_with_a_reason_when_link_is_down() {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[0]);
+        let up = shown(Stage::Idle, &view(&snapshot), None);
+        assert_eq!(up.nodes[0].power_cycle_lock, None);
+        snapshot.link_up = false;
+        let down = shown(Stage::Idle, &view(&snapshot), None);
+        let lock = down.nodes[0].power_cycle_lock.as_ref().map(|line| line.text.as_str());
+        assert_eq!(lock, Some(wording::LINK_DOWN));
+        let card = down.bridge.expect("a device card");
+        let lock = card.pairing_lock.map(|line| line.text);
+        assert_eq!(lock.as_deref(), Some(wording::LINK_DOWN));
+    }
+
+    #[test]
+    fn device_model_asks_to_confirm_disconnect_when_a_capture_runs() {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping] {
+            let confirm = shown(stage, &view, None).disconnect_confirm.map(|line| line.text);
+            assert_eq!(confirm.as_deref(), Some(wording::DISCONNECT_CONFIRM), "{stage:?}");
+        }
+        for stage in [Stage::NoBridge, Stage::Connecting, Stage::Idle, Stage::Summary] {
+            assert_eq!(shown(stage, &view, None).disconnect_confirm, None, "{stage:?}");
+        }
+    }
 }

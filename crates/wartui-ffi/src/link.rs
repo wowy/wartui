@@ -127,9 +127,9 @@ pub enum ReadyError {
 impl From<NotReady> for ReadyError {
     fn from(why: NotReady) -> Self {
         match why {
-            NotReady::Down(detail) => Self::Down { detail },
+            NotReady::Down { reason, .. } => Self::Down { detail: reason },
             NotReady::Closed => Self::Closed,
-            NotReady::Retried(detail) => Self::Retried { detail },
+            NotReady::Retried { reason, .. } => Self::Retried { detail: reason },
             NotReady::SilentAfterPairing => Self::SilentAfterPairing,
             NotReady::PairingRanOut => Self::PairingRanOut,
             NotReady::Incompatible(core) => Self::Incompatible {

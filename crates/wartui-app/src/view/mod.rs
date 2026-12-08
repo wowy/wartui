@@ -5,10 +5,10 @@
 //!
 //! **Plain data.** A `Snapshot` cannot cross a phone binding: it carries instants, byte arrays,
 //! bit sets and protocol newtypes. Every field here is a `bool`, an integer, an `f64`, a `String`,
-//! an `Option` or `Vec` of these, a type of this module, one of fourteen plain enums:
+//! an `Option` or `Vec` of these, a type of this module, one of fifteen plain enums:
 //! [`ChannelPool`], [`ResetCause`], [`Board`], [`PositionSource`], [`Constellation`], [`Planner`],
 //! [`SdState`], [`SdLogState`], [`SdSpeed`], [`PowerOutcome`], [`SdFormatOutcome`], [`Standing`],
-//! [`End`] and [`FeedLoss`], or a firmware [`Version`], three `u8`s.
+//! [`End`], [`FeedLoss`] and [`PairingShown`], or a firmware [`Version`], three `u8`s.
 //! Milliseconds are `i64`, the engine's `u64` totals stay `u64`, and counts of nodes are `u32`.
 //!
 //! **Data, never sentences.** A `String` here holds a datum: an address, a slot's label, a port, a
@@ -34,6 +34,7 @@ use wartui_proto::bus::Board;
 #[cfg(doc)]
 use wartui_proto::bus::Version;
 use wartui_proto::fleet::ScanMode;
+use wartui_proto::link::PairWindow;
 #[cfg(doc)]
 use wartui_proto::link::{End, PowerOutcome, SdFormatOutcome, SdLogState, SdState, Standing};
 use wartui_proto::mac;
@@ -69,6 +70,11 @@ pub struct View {
     pub bridge: Option<BridgeView>,
     /// The carrier's lid fan as the bridge last reported it.
     pub fan: Option<FanShown>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or before the bridge announces.
+    pub slots: u8,
+    /// What the bridge's latest `Status` says of its Bluetooth host link and its own chips, by
+    /// the fan's rule: `None` with the link down and before the first `Status`.
+    pub bridge_status: Option<BridgeStatusShown>,
     /// What the bridge's planner is doing.
     pub fleet: FleetView,
     /// Every node, in the snapshot's order.
@@ -110,6 +116,8 @@ impl View {
             link: LinkView { up: snapshot.link_up, host: host(snapshot, over) },
             bridge: snapshot.bridge.as_ref().map(BridgeView::of),
             fan: fan(snapshot),
+            slots: snapshot.node_board().slot_count(),
+            bridge_status: bridge_status(snapshot),
             fleet: FleetView {
                 pool: snapshot.pool,
                 scan: scan(snapshot),
@@ -205,6 +213,43 @@ pub struct FanShown {
     pub duty_pct: u8,
     /// The speed over the last whole tach window. `None` before one.
     pub rpm: Option<u16>,
+}
+
+/// What the bridge's latest `Status` says of its Bluetooth host link and its own chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeStatusShown {
+    /// Bonds the bridge holds, `wartui_proto::bonds::MAX_BONDS` at most.
+    pub bonds: u8,
+    /// Whether a central that holds no bond may pair.
+    pub pairing: PairingShown,
+    /// Milliseconds since the bridge booted.
+    pub uptime_ms: u32,
+    /// The P4's die temperature in whole degrees Celsius, or `None` with no reading.
+    pub die_temp_c: Option<i16>,
+}
+
+/// Whether a central that holds no bond may pair with the bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingShown {
+    /// Only a bonded central is served.
+    Closed,
+    /// A new central may pair for `secs` more seconds.
+    Open {
+        /// Seconds left, as of the bridge's report.
+        secs: u16,
+    },
+    /// The bridge holds no bond, so it takes a new one at any time.
+    UntilBonded,
+}
+
+impl From<PairWindow> for PairingShown {
+    fn from(window: PairWindow) -> Self {
+        match window {
+            PairWindow::Closed => Self::Closed,
+            PairWindow::Open { secs } => Self::Open { secs },
+            PairWindow::UntilBonded => Self::UntilBonded,
+        }
+    }
 }
 
 /// What the bridge's planner is doing.
@@ -374,6 +419,21 @@ fn fan(snapshot: &Snapshot) -> Option<FanShown> {
     }
     let fan = snapshot.bridge_status?.fan?;
     Some(FanShown { duty_pct: fan.duty.get(), rpm: fan.rpm })
+}
+
+/// The bridge's latest `Status`, by [`fan`]'s rule: `None` with the link down and before the
+/// first.
+fn bridge_status(snapshot: &Snapshot) -> Option<BridgeStatusShown> {
+    if !snapshot.link_up {
+        return None;
+    }
+    let status = snapshot.bridge_status?;
+    Some(BridgeStatusShown {
+        bonds: status.bluetooth.bonds,
+        pairing: status.bluetooth.window.into(),
+        uptime_ms: status.uptime_ms,
+        die_temp_c: status.health.p4_die_temp.c(),
+    })
 }
 
 /// What the planner scans, naming the Bluetooth node by its slot's label on the announced board.

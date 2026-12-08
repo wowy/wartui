@@ -1,9 +1,9 @@
-//! What the binding's tests share: a loopback radio over a `WireSim`, or one that hears no
-//! bridge, settings and secret stores held in memory, edits that move nothing or only the host's
-//! rows, and waits with deadlines, on a capture's views or an app's models.
+//! What the binding's tests share: a loopback radio over a `WireSim`, one that also hears other
+//! bridges or one that hears none, settings and secret stores held in memory, edits that move
+//! nothing or only the host's rows, and waits with deadlines, on a capture's views or an app's models.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -38,6 +38,10 @@ pub struct Loopback {
     gone: AtomicBool,
     /// A scan hears nothing, as where no bridge is in range.
     deaf: bool,
+    /// The two octets of each other bridge a scan hears, which never connects.
+    others: Vec<[u8; 2]>,
+    /// Scans started.
+    scans: AtomicUsize,
 }
 
 impl Loopback {
@@ -48,15 +52,21 @@ impl Loopback {
 
     /// [`Self::radio`], and the driver, to steer. Call it inside a tokio runtime.
     pub fn steered() -> (Arc<Radio>, Arc<Self>) {
-        Self::built(false)
+        Self::built(false, &[])
     }
 
     /// A radio whose scans hear no bridge. Call it inside a tokio runtime.
     pub fn deaf() -> Arc<Radio> {
-        Self::built(true).0
+        Self::built(true, &[]).0
     }
 
-    fn built(deaf: bool) -> (Arc<Radio>, Arc<Self>) {
+    /// [`Self::steered`], whose scans also hear a bridge advertising each of `others`, none of
+    /// which connects. Call it inside a tokio runtime.
+    pub fn several(others: &[[u8; 2]]) -> (Arc<Radio>, Arc<Self>) {
+        Self::built(false, others)
+    }
+
+    fn built(deaf: bool, others: &[[u8; 2]]) -> (Arc<Radio>, Arc<Self>) {
         let driver = Arc::new(Self {
             sim: WireSim::start(3, 185),
             radio: Mutex::new(Weak::new()),
@@ -64,6 +74,8 @@ impl Loopback {
             pumping: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             deaf,
+            others: others.to_vec(),
+            scans: AtomicUsize::new(0),
         });
         let radio = Radio::new(driver.clone());
         *driver.radio.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&radio);
@@ -77,6 +89,11 @@ impl Loopback {
             let error = RadioError::new(RadioErrorKind::Disconnected, "the peer went away");
             radio.dropped(PEER.to_owned(), error);
         }
+    }
+
+    /// How many scans have started.
+    pub fn scans(&self) -> usize {
+        self.scans.load(Ordering::Relaxed)
     }
 
     /// The last two octets the bridge advertises, as `44:C0`.
@@ -115,14 +132,18 @@ impl RadioDriver for Loopback {
     }
 
     fn start_scan(&self, request: u64) -> Result<(), DriverError> {
+        self.scans.fetch_add(1, Ordering::Relaxed);
         self.answer(request, Completion::Done);
         if self.deaf {
             return Ok(());
         }
-        let (radio, id) = (self.radio_later(), self.sim.id());
+        let (radio, id, others) = (self.radio_later(), self.sim.id(), self.others.clone());
         self.tasks.spawn(async move {
-            if let Some(radio) = radio.upgrade() {
-                radio.heard(Heard { peer: PEER.to_owned(), id: Some(id), name: None, live: true });
+            let Some(radio) = radio.upgrade() else { return };
+            radio.heard(Heard { peer: PEER.to_owned(), id: Some(id), name: None, live: true });
+            for (n, other) in others.into_iter().enumerate() {
+                let peer = format!("other {n}");
+                radio.heard(Heard { peer, id: Some(other.to_vec()), name: None, live: true });
             }
         });
         Ok(())

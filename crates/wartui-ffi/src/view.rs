@@ -2,7 +2,7 @@
 //!
 //! Each type here is a remote declaration of the app's own, field for field and variant for
 //! variant, so the phone sees the app's shape: nothing renamed, reordered or flattened. A field or
-//! variant added on one side only fails to compile. Thirteen of the fourteen plain enums and the
+//! variant added on one side only fails to compile. Fourteen of the fifteen plain enums and the
 //! firmware [`Version`] the view uses from the crates below are declared here too; `FeedLoss` is
 //! declared with the location feed (`feeds.rs`).
 //!
@@ -10,12 +10,12 @@
 //! own account of a failure. The phone words the rest.
 
 use wartui_app::view::{
-    Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
-    FleetView, HostShown, HostView, LinkFault, LinkFaultKind, LinkView, NodeRow, NodeStatus, Note,
-    PlannerShown, Planning, PlatformView, PositionView, PowerAnswered, PowerCycle, ReceiverPort,
-    ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, SatelliteShown, ScanShown,
-    SdAnswered, SdLogShown, SdShown, SettingsShown, Severity, ShareShown, SkyDate, SkyView,
-    SlotShown, Totals, View,
+    Answers, Augmentation, BridgeStatusShown, BridgeView, ChannelBar, FanShown, Fault,
+    FirmwareShown, FixShown, FleetView, HostShown, HostView, LinkFault, LinkFaultKind, LinkView,
+    NodeRow, NodeStatus, Note, PairingShown, PlannerShown, Planning, PlatformView, PositionView,
+    PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView,
+    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SettingsShown,
+    Severity, ShareShown, SkyDate, SkyView, SlotShown, Totals, View,
 };
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
@@ -213,6 +213,11 @@ pub struct View {
     pub bridge: Option<BridgeView>,
     /// The carrier's lid fan as the bridge last reported it.
     pub fan: Option<FanShown>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or before the bridge announces.
+    pub slots: u8,
+    /// What the bridge's latest `Status` says of its Bluetooth host link and its own chips:
+    /// `None` with the link down and before the first `Status`.
+    pub bridge_status: Option<BridgeStatusShown>,
     /// What the bridge's planner is doing.
     pub fleet: FleetView,
     /// Every node, in the snapshot's order.
@@ -400,6 +405,30 @@ pub struct FanShown {
     pub duty_pct: u8,
     /// The speed over the last whole tach window. `None` before one.
     pub rpm: Option<u16>,
+}
+
+/// What the bridge's latest `Status` says of its Bluetooth host link and its own chips.
+#[uniffi::remote(Record)]
+pub struct BridgeStatusShown {
+    /// Bonds the bridge holds, four at most.
+    pub bonds: u8,
+    /// Whether a central that holds no bond may pair.
+    pub pairing: PairingShown,
+    /// Milliseconds since the bridge booted.
+    pub uptime_ms: u32,
+    /// The P4's die temperature in whole degrees Celsius, or `None` with no reading.
+    pub die_temp_c: Option<i16>,
+}
+
+/// Whether a central that holds no bond may pair with the bridge.
+#[uniffi::remote(Enum)]
+pub enum PairingShown {
+    /// Only a bonded central is served.
+    Closed,
+    /// A new central may pair for `secs` more seconds.
+    Open { secs: u16 },
+    /// The bridge holds no bond, so it takes a new one at any time.
+    UntilBonded,
 }
 
 /// What the bridge's planner is doing.

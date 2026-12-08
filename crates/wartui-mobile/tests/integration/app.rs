@@ -8,10 +8,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
+use wartui_app::view::PairingShown;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::store::open_readonly;
-use wartui_mobile::{App, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage};
+use wartui_mobile::{App, AppModel, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage};
 
 use crate::common::{WAIT, captures, deps, fleet, relayed, until};
 
@@ -242,4 +243,70 @@ async fn app_hands_over_last_model_when_shut_down_unread() {
     assert_eq!(last.value.stage, Stage::NoBridge);
     assert!(!last.value.wants.keep_alive);
     assert_eq!(app.next_model(last.seq).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_stops_capture_and_closes_link_when_disconnected_while_scanning() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), 3, None).await;
+    app.send(start(false, 0)).expect("the app takes it");
+    let scanning = until(&app, |model| model.stage == Stage::Scanning).await.value;
+    let confirm = scanning.device.disconnect_confirm.map(|line| line.text);
+    assert_eq!(confirm.as_deref(), Some("stop the capture and disconnect?"));
+    until(&app, |model| model.scan.wifi_sightings > 0).await;
+
+    app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+
+    assert_eq!(model.link.kind, None);
+    assert!(!model.link.up);
+    assert_eq!(model.device.bridge, None);
+    assert!(model.device.nodes.is_empty(), "{:?}", model.device.nodes);
+    let names = captures(&dir.path().join("captures"));
+    assert_eq!(names.len(), 1, "the capture was stopped and kept: {names:?}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_refuses_power_cycle_when_link_is_down() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (down, link_down) = watch::channel(false);
+    let app = App::start_with_simulator(deps(dir.path(), None), move |nodes| {
+        Ok(relayed(nodes, link_down.clone()))
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    let idle = until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    let slot = idle.value.device.nodes[0].slot;
+
+    down.send_replace(true);
+    let dropped = until(&app, |model| !model.link.up).await.value;
+    let lock = dropped.device.nodes[0].power_cycle_lock.as_ref().map(|line| line.text.as_str());
+    assert_eq!(lock, Some("link down"));
+
+    app.send(Intent::Device(DeviceIntent::PowerCycle { slot })).expect("the app takes it");
+    let told = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(told.notice.map(|line| line.text).as_deref(), Some("link down"));
+    assert_eq!(told.stage, Stage::Idle);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_opens_pairing_when_asked_while_idle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), 3, None).await;
+    let pairing = |model: &AppModel| model.device.bridge.as_ref().map(|bridge| bridge.pairing);
+    assert_eq!(pairing(&app.model().value), Some(PairingShown::Closed));
+
+    app.send(Intent::Device(DeviceIntent::OpenPairing)).expect("the app takes it");
+    let opened =
+        until(&app, |model| matches!(pairing(model), Some(PairingShown::Open { .. }))).await.value;
+    let Some(PairingShown::Open { secs: first }) = pairing(&opened) else { unreachable!() };
+    assert!((110..=120).contains(&first), "{first}");
+
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let Some(PairingShown::Open { secs }) = pairing(&app.model().value) else {
+        panic!("the window closed early");
+    };
+    assert!((first - 31..=first - 29).contains(&secs), "{first} then {secs}");
+    app.shutdown().await;
 }
