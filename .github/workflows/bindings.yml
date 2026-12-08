@@ -196,6 +196,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Gradle's distribution and every plugin and dependency, as `kotlin-format` caches them
+      # (`wartui.yml`). The AAR's build is this job's first Gradle run.
+      - uses: gradle/actions/setup-gradle@v6
+
       # The runner carries an Android SDK, its command-line tools and NDKs.
       - name: Build the AAR
         run: crates/wartui-ffi/package/build.sh android
