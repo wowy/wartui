@@ -44,8 +44,6 @@ use wartui_proto::reset::ResetCause;
 use crate::config::Link;
 
 mod analyze;
-#[cfg(any(target_os = "android", all(test, unix)))]
-mod app_socket;
 mod bench;
 mod bluetooth;
 mod config;
@@ -447,21 +445,14 @@ fn open(
 }
 
 /// Refuse a Bluetooth link where this program has no Bluetooth, which the transport would retry
-/// for as long as the command runs. On Android, Bluetooth is the wartui terminal app's, reached
-/// over its socket ([`app_socket::radio`]): this connects to it, and refuses a terminal that names
-/// no socket, or a socket that cannot be reached, once and up front.
+/// for as long as the command runs. A terminal on Android, such as Termux, has no Bluetooth of its
+/// own, so there this refuses once and up front, and the bridge is reached over USB.
 ///
 /// # Errors
-/// On Android, when no app socket is named or it cannot be reached.
+/// On Android, always.
 #[cfg(target_os = "android")]
 fn refuse_absent_bluetooth() -> Result<()> {
-    match app_socket::radio::radio() {
-        None => anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE),
-        Some(Ok(_)) => Ok(()),
-        Some(Err(why)) => {
-            Err(anyhow::anyhow!(why)).context("reaching Bluetooth through the wartui app")
-        }
-    }
+    anyhow::bail!("{}", wartui_desktop::radio::UNREACHABLE)
 }
 
 /// Refuse a Bluetooth link where this program has no Bluetooth: never off Android.
@@ -470,18 +461,7 @@ const fn refuse_absent_bluetooth() -> Result<()> {
     Ok(())
 }
 
-/// The radio a Bluetooth link runs on: on Android, the wartui terminal app's over its socket when
-/// [`refuse_absent_bluetooth`] has reached it, else the desktop's.
-#[cfg(target_os = "android")]
-fn ble_radio() -> std::sync::Arc<dyn wartui_bridge::pipe::Radio> {
-    match app_socket::radio::radio() {
-        Some(Ok(radio)) => radio,
-        None | Some(Err(_)) => wartui_desktop::ble_radio(),
-    }
-}
-
 /// The radio a Bluetooth link runs on: the desktop's.
-#[cfg(not(target_os = "android"))]
 fn ble_radio() -> std::sync::Arc<dyn wartui_bridge::pipe::Radio> {
     wartui_desktop::ble_radio()
 }

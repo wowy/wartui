@@ -1893,12 +1893,9 @@ advertises`, a message that names the fix: forget the bridge in System Settings 
 pair again inside the window. Every disconnect on macOS logs `Shouldn't get anything but Ok!` from
 btleplug at error level; it is harmless.
 
-**On Android, in the terminal app, that connection raises Android's pairing request; accept it.**
-Run `wartui bluetooth pair` with the bridge on the phone's USB port, then
-`wartui status --link bluetooth` ("Android, in the terminal app"). A phone that still holds a
-bond the bridge has dropped forgets the bridge in Settings → Connected devices, then pairs again
-inside the window. In Termux `pair` opens the window and no more: a terminal there has no
-Bluetooth to connect with.
+**On Android, a terminal cannot pair.** A terminal there, Termux included, has no Bluetooth of
+its own: `pair` opens the window and no more, and wartui reaches the bridge over USB with
+`--link usb` ("Android, in Termux").
 
 On a desktop with a Bluetooth agent, the first `--link bluetooth` connection inside the pairing
 window may raise the desktop's own pairing prompt. Accepting it pairs the PC. `wartui bluetooth
@@ -2230,8 +2227,8 @@ the cause and a WiFi Pineapple Pager bench.
 
 ## Android, in Termux
 
-wartui runs on an Android phone, in the Termux terminal app, with the bridge on the phone's USB
-port. It is for bench work with a phone as the host. It is a terminal program, not an app.
+wartui runs on an Android phone, in Termux, with the bridge on the phone's USB port. It is for
+bench work with a phone as the host. It is a terminal program, not an app.
 
 A terminal on Android has no serial ports. `termux-usb` asks Android for the bridge's USB device,
 opens it and hands wartui the open descriptor, and `tools/termux/wartui-usb` does that for you.
@@ -2284,99 +2281,10 @@ lists them). Plain `wartui` with no descriptor says to run it through `wartui-us
 
 | Does not work                         | Why                                                               |
 |---------------------------------------|-------------------------------------------------------------------|
-| `--link bluetooth`                    | A terminal has no route to the phone's Bluetooth; use the app     |
+| `--link bluetooth`                    | A terminal has no route to the phone's Bluetooth                  |
 | `flash-fleet`, a new board's setup    | Both need `espflash` and a serial port                            |
 | A GPS puck on the phone               | No serial ports; use `--gps bridge`                               |
 | Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
 
 Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
 
-## Android, in the terminal app
-
-`wartui-terminal` is an Android app that is a terminal with wartui in it: the same binary, on
-Termux's terminal widget, with no Termux to install. It is a bench tool, not the phone app.
-[`docs/android-terminal-findings.md`](../../docs/android-terminal-findings.md) is its bench on a
-Pixel 8: what Android asks, the link it gives, and what it reports of a bridge that forgot the
-phone.
-
-It reaches the bridge over USB, on the phone's port, and over Bluetooth. Android gives a USB
-device and its Bluetooth to an app, not to a program the app runs. So the app opens the bridge's
-CH343 and hands wartui the open descriptor over a socket of its own, and wartui drives the CH343
-itself, as it does in Termux. The app also works the phone's Bluetooth for wartui, over the same
-socket.
-
-You need:
-
-- Android 12 or later;
-- a USB-C cable from the phone to the bridge board's CH343 port. The phone powers what that port
-  powers;
-- a computer with the Android SDK and NDK to build it.
-
-Install it over adb:
-
-```sh
-tools/android/build.sh
-adb install -r target/phone/android/wartui-terminal.apk
-```
-
-The app opens on a shell. Type wartui's commands as on a desktop:
-
-```sh
-wartui status
-wartui run --gps bridge
-wartui export
-```
-
-Android asks to let wartui use the bridge. A command run before you answer says that Android is
-asking, and goes on once you allow it. Refuse, and the next commands say so until the bridge is
-plugged in again. Android keeps its question in a window of its own, which is left
-behind when you switch apps: if a command says Android is asking and nothing is on screen, plug
-the bridge in again. Leave one bridge plugged in: with two, the app picks neither. A run that
-loses the cable picks the bridge up when it is plugged in again, as on a desktop.
-
-**Over Bluetooth, pair the phone once, with the bridge on its port.** The app asks to find and
-connect to nearby devices as it opens: allow it.
-
-```sh
-wartui bluetooth pair               # opens the bridge's pairing window, over USB
-wartui status --link bluetooth      # Android asks to pair with the bridge: accept
-wartui run --link bluetooth --gps bridge
-```
-
-The bridge serves a Bluetooth host 15 s after its USB link goes quiet, so with the cable still
-in, the first command over Bluetooth waits that long. After the pairing the cable can come out.
-"The Bluetooth link" has the rest: how wartui finds the bridge, the pairing window, and what an
-unpaired host reads.
-
-| Android says no | wartui's error holds | The fix |
-|---|---|---|
-| Nearby devices is not allowed | `Android does not let wartui use Bluetooth` | Settings → Apps → wartui → Permissions → Nearby devices |
-| Bluetooth is off | `Bluetooth is off on this phone` | Turn it on |
-| The bridge cleared its bonds, as `wartui bluetooth forget` does | `the bridge holds no bond for this phone` | Settings → Connected devices → the bridge → Forget, then pair again as above |
-
-| Works                                                       | Notes                                           |
-|-------------------------------------------------------------|-------------------------------------------------|
-| `ports`, `status`, `sniff`, `run`                           | `run --gps bridge` positions from the bridge    |
-| `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`         |                                                 |
-| `ota --image`, `flash-bridge --image`                       | Over the link, from an image file on the phone  |
-| `--link bluetooth`, `bluetooth pair`, `bluetooth forget`    | Pair first, as above                            |
-| `export`, `--sim`                                           | Need no bridge                                  |
-
-| Does not work                         | Why                                                               |
-|---------------------------------------|-------------------------------------------------------------------|
-| `flash-fleet`, a new board's setup    | Both need `espflash` and a serial port                            |
-| A GPS puck on the phone               | No serial ports; use `--gps bridge`                               |
-| Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
-
-| | |
-|---|---|
-| Keys | A row under the terminal has `Esc`, `Tab`, `Ctrl` and the arrows. `Ctrl` holds for the next key. Tap the terminal for the keyboard. |
-| Text size | The terminal opens at the largest size that fits 58 columns across the screen. Pinch to change it. |
-| Captures | The working directory is the app's directory on shared storage. Copy a capture off with `adb pull /sdcard/Android/data/racing.deadbear.wartui.terminal/files/`. |
-| Settings | `wartui.toml` is in the app's private storage. |
-| Leaving the app | A command runs on in the background until Android stops the app. |
-| `exit` | Ends the shell. `Enter` then closes the terminal. |
-
-Uninstalling the app deletes its captures and its settings. Pull the captures first. Each machine
-signs the app with a debug key of its own, so Android refuses a build from another machine, or
-from CI, over an installed one until that one is uninstalled.

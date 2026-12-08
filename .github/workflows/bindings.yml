@@ -177,7 +177,7 @@ jobs:
           if-no-files-found: error
 
   package-android:
-    name: Android AAR and terminal app, and their tests on an API 31 emulator
+    name: Android AAR and app, the AAR's test on an API 31 emulator
     if: >-
       github.event_name != 'pull_request' || (
         github.event.pull_request.state == 'open' &&
@@ -206,20 +206,15 @@ jobs:
           path: target/phone/android/wartui-core.aar
           if-no-files-found: error
 
-      # The `wartui` binary for a phone and for this runner's emulator, on a terminal widget.
-      - name: Build the terminal app
-        run: tools/android/build.sh
+      # Packaging catches what the unit tests do not compile: resources, the manifest, dexing.
+      - name: Build the app
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wartui-terminal-android
-          path: target/phone/android/wartui-terminal.apk
-          if-no-files-found: error
-
-      - name: Run the terminal app's unit tests
+      - name: Run the app's unit tests
         id: unit-tests
-        working-directory: crates/wartui-ffi/android
-        run: ./gradlew :wartui-terminal:testDebugUnitTest
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest
 
       # Each suite's count in the run's summary, and a failure when it ran no test; one step per
       # suite, so that guard holds for each. A failed test step still reports, a test that did not
@@ -229,12 +224,12 @@ jobs:
         if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
         with:
-          report_paths: crates/wartui-ffi/android/wartui-terminal/build/test-results/testDebugUnitTest/TEST-*.xml
-          check_name: Terminal app unit tests
+          report_paths: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+          check_name: App unit tests
           annotate_only: true
           require_tests: true
 
-      # API 31 is the minimum both claim, and x86_64 is what this runner emulates.
+      # API 31 is the AAR's minimum, and x86_64 is what this runner emulates.
       - name: Let the runner user open KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -273,35 +268,25 @@ jobs:
           echo "the emulator did not boot within 10 minutes" >&2
           exit 1
 
-      # `--continue`, so a failure in one module's tests still lets the other's run and be named.
       - name: Run the tests on the emulator
         id: emulator-tests
-        working-directory: crates/wartui-ffi/android
-        run: ./gradlew --continue :wartui-core:connectedAndroidTest :wartui-terminal:connectedDebugAndroidTest
+        working-directory: android
+        run: ./gradlew :wartui-core:connectedAndroidTest
 
-      # As for the unit tests above, one step per module.
+      # As for the unit tests above.
       - name: Report the AAR's test count
         if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
         with:
-          report_paths: crates/wartui-ffi/android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          report_paths: android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
           check_name: AAR on the emulator
-          annotate_only: true
-          require_tests: true
-
-      - name: Report the terminal app's test count
-        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: crates/wartui-ffi/android/wartui-terminal/build/outputs/androidTest-results/connected/**/TEST-*.xml
-          check_name: Terminal app on the emulator
           annotate_only: true
           require_tests: true
 
       # Gradle names no failing test of a connected run, so the results it wrote say which.
       - name: Name the failing tests
         if: failure() && steps.emulator-tests.outcome == 'failure'
-        working-directory: crates/wartui-ffi/android
+        working-directory: android
         run: |
           python3 - <<'EOF'
           import glob
@@ -334,8 +319,8 @@ jobs:
         with:
           name: android-test-reports
           path: |
-            crates/wartui-ffi/android/*/build/reports/androidTests/
-            crates/wartui-ffi/android/*/build/outputs/androidTest-results/
+            android/*/build/reports/androidTests/
+            android/*/build/outputs/androidTest-results/
           if-no-files-found: ignore
 
       - name: Show the emulator's log
@@ -382,10 +367,8 @@ jobs:
         if: matrix.target == 'aarch64-linux-android'
         run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
 
-      # The binary's Android-only code, the terminal app's socket among it, which the workspace's
-      # clippy on a desktop never compiles. `--no-deps` keeps it to the binary: on Android it
-      # depends on `wartui-ffi`, where clippy for this target reports a `thread_local!` that is
-      # already `const` (`src/log.rs`) as one that could be.
+      # The binary's Android-only code, which the workspace's clippy on a desktop never compiles.
+      # `--no-deps` keeps it to the binary.
       - name: Lint the terminal binary
         if: matrix.target == 'aarch64-linux-android'
         run: |

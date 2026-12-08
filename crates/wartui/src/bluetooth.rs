@@ -12,9 +12,8 @@
 //! says so there and stops after the window. macOS raises a dialog for it, and that connection's
 //! subscription waits on the click, mostly past the transport's 10 s; the pairing completes
 //! anyway, and the next connection is served (`docs/ble-host-link-findings.md` § "macOS").
-//! Android pairs that way too, for the wartui terminal app, whose process holds the phone's
-//! Bluetooth (`crate::app_socket::radio`). `pair` uses no radio off Linux, so on Android it opens
-//! the window over USB from any terminal, Termux included, which has no Bluetooth to pair over.
+//! A terminal on Android, Termux included, has no Bluetooth of its own and cannot pair. `pair`
+//! uses no radio off Linux, so on Android it opens the window over USB and says so.
 //!
 //! **A pairing is proved, never assumed.** Outside the window the bridge accepts the pairing and
 //! then drops the host as unbonded, so a pairing BlueZ reports done can be one the bridge did not
@@ -737,7 +736,7 @@ mod linux {
 #[cfg(any(not(target_os = "linux"), test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PairingOs {
-    /// Android, whose Bluetooth only the wartui terminal app reaches.
+    /// Android, where a terminal has no Bluetooth of its own.
     Android,
     /// Any other: macOS, Windows.
     Desktop,
@@ -753,10 +752,8 @@ const PAIRING_OS: PairingOs =
 const fn os_pairs(os: PairingOs) -> &'static str {
     match os {
         PairingOs::Android => {
-            "On Android, wartui does not pair itself: Android pairs on the first `--link \
-             bluetooth` connection made from the wartui terminal app inside the bridge's pairing \
-             window, such as `wartui status --link bluetooth`. A terminal such as Termux has no \
-             Bluetooth to connect with."
+            "On Android, wartui does not pair: a terminal there, such as Termux, has no \
+             Bluetooth of its own, so it cannot pair. Reach the bridge over USB with `--link usb`."
         }
         PairingOs::Desktop => {
             "On this OS, wartui does not pair itself: the OS pairs on the first `--link \
@@ -863,8 +860,8 @@ fn stranded_notice(name: &str) -> String {
     #[cfg(target_os = "linux")]
     let here = "This PC pairs again with `wartui bluetooth pair`.";
     #[cfg(target_os = "android")]
-    let here = "Remove it in Android's Bluetooth settings too; the wartui terminal app pairs again \
-                on its next `--link bluetooth` connection inside the bridge's pairing window.";
+    let here = "A terminal on Android cannot pair; a bond this phone holds is removed in Android's \
+                Bluetooth settings.";
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let here = "Remove it in this PC's Bluetooth settings too; this PC pairs again on its next \
                 `--link bluetooth` connection inside the bridge's pairing window.";
@@ -1033,14 +1030,11 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_pair_says_the_app_pairs_when_run_on_android() {
+    fn bluetooth_pair_says_a_terminal_cannot_pair_when_run_on_android() {
         let text = os_pairs(PairingOs::Android);
-        assert!(
-            text.contains("Android pairs on the first `--link bluetooth` connection"),
-            "{text}"
-        );
-        assert!(text.contains("from the wartui terminal app"), "{text}");
-        assert!(text.contains("A terminal such as Termux has no Bluetooth"), "{text}");
+        assert!(text.contains("such as Termux, has no Bluetooth of its own"), "{text}");
+        assert!(text.contains("so it cannot pair"), "{text}");
+        assert!(text.contains("over USB with `--link usb`"), "{text}");
         assert!(!text.contains("macOS"), "{text}");
     }
 

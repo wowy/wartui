@@ -42,13 +42,13 @@ jobs:
             exit 1
           fi
 
-      # `wartui` links the phone's library on Android alone, for the terminal app's radio
-      # (`crates/wartui/src/app_socket/radio.rs`). A desktop's binary carries none of it.
-      - name: The desktop binary links no phone library
+      # `wartui` is a terminal program on every target, Termux's included, and the phone's
+      # library is what an app loads, so no build of the binary carries it.
+      - name: wartui links no phone library
         run: |
-          tree=$(cargo tree -p wartui -e normal --prefix none --target x86_64-unknown-linux-gnu --locked)
+          tree=$(cargo tree -p wartui -e normal --prefix none --target all --locked)
           if grep -E '^(wartui-ffi|uniffi) ' <<< "$tree"; then
-            echo "wartui depends on wartui-ffi or uniffi off Android" >&2
+            echo "wartui depends on wartui-ffi or uniffi" >&2
             exit 1
           fi
 
@@ -110,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: ktlint
-        working-directory: crates/wartui-ffi/android
+        working-directory: android
         run: ./gradlew ktlintCheck
 
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").

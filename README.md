@@ -6,9 +6,8 @@ Wartui runs on Linux and macOS, with the goal being good performance on somethin
 a Raspberry Pi 5 using a microSD card (like the [HackberryPi5](https://github.com/ZitaoTech/HackberryPi5)).
 Using an NVMe drive is preferred, but not a requirement. If you're running into poor performance on a microSD card,
 please open an [issue](https://github.com/wowy/wartui/issues).
-It also runs on an Android phone, reaching the bridge over USB: in a terminal app of its own
-([§ "Android, in the terminal app"](crates/wartui/README.md#android-in-the-terminal-app)), or in
-Termux ([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
+It also runs on an Android phone in Termux, reaching the bridge over USB
+([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
 
 On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the bridge. Plugged straight in,
 the Pi's USB controller corrupts the bridge's longer bursts, and a full sighting batch from a dense

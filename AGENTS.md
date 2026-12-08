@@ -48,12 +48,11 @@ cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-and
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
 tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
-tools/android/build.sh [arm64-v8a|x86_64|all]              # the terminal app's APK; says how to install it
 ./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree, and the sccache cache
 
-cd crates/wartui-ffi/android && ./gradlew connectedAndroidTest   # on a running emulator: the AAR's test and the terminal app's
-cd crates/wartui-ffi/android && ./gradlew :wartui-terminal:testDebugUnitTest
-cd crates/wartui-ffi/android && ./gradlew ktlintCheck             # the Kotlin's format; ktlintFormat fixes it
+cd android && ./gradlew :wartui-core:connectedAndroidTest   # on a running emulator: the AAR's test
+cd android && ./gradlew :app:testDebugUnitTest              # the app's JVM tests
+cd android && ./gradlew ktlintCheck                         # the Kotlin's format; ktlintFormat fixes it
 cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
@@ -63,9 +62,10 @@ or `-p` to reach the other crates.
 
 The Android check compiles bundled SQLite, so it needs the NDK's API 31 clang,
 `aarch64-linux-android31-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
-`AR_aarch64_linux_android`). The three Android builds share `tools/android/ndk.sh`, which finds
-the NDK and sets all of that. Each on-device test runs what its `build.sh` placed
-(`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs `ANDROID_HOME`.
+`AR_aarch64_linux_android`). The AAR's build and `tools/termux/build.sh` share
+`tools/android/ndk.sh`, which finds the NDK and sets all of that. The AAR's on-device test runs
+what `package/build.sh` placed (`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs
+`ANDROID_HOME`.
 
 Run it without hardware — the simulator runs a fake fleet on a fake clock:
 
@@ -150,7 +150,7 @@ firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware direct
 `cargo machete` job reads every manifest, the firmware's included, on every push and PR, and
 its `Kotlin format` job runs ktlint's check then too. The phone jobs
 (`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
-test, the Android AAR and the terminal app with their emulator tests, and the phone-target
+test, the Android AAR with its emulator test, the app's build and unit tests, and the phone-target
 checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
 (`crates/wartui-ffi/README.md`). Each test job writes its suite's count to the run's summary from
 JUnit XML, and fails when the suite ran no tests. CI runs the host suite under cargo-nextest's
@@ -279,13 +279,11 @@ the bottom one and a crate of its own.
   `wartui-app` and `wartui-ffi` compile for a phone. CI checks on every PR that none of the four
   depends on those crates (`.github/workflows/wartui.yml`), and builds all four for
   `aarch64-linux-android` and `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when
-  dispatched by hand. On Android, where `wartui` runs in a terminal, its `radio` is a stub that
-  refuses every call: a terminal there has no Bluetooth of its own, and in the terminal app
-  `wartui` takes its radio from the app instead (`crates/wartui/src/app_socket/radio.rs`).
+  dispatched by hand. On Android, where `wartui` runs in a terminal such as Termux, its `radio`
+  is a stub that refuses every call: a terminal there has no Bluetooth of its own.
 - **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
   CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
-  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`), or in the
-  terminal app, which hands the descriptor over its socket (`crates/wartui/src/app_socket`). It is
+  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is
   the only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
   (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
@@ -296,9 +294,9 @@ the bottom one and a crate of its own.
   once and fails as a value, so the phone's Bluetooth stack answers each request later, by its id
   (`src/radio.rs`, an adapter under `pipe::Radio`'s contract). `smoke/run.sh` runs a capture through
   the generated Kotlin and Swift (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an
-  app depends on, an Android AAR (the Gradle project in `android/`) and the Swift package in
-  `swift/` over an XCFramework, each with a test that runs on an emulator or a simulator. Nothing
-  generated is committed.
+  app depends on, an Android AAR (`:wartui-core`, in the Gradle project at the repository's
+  `android/`) and the Swift package in `swift/` over an XCFramework, each with a test that runs
+  on an emulator or a simulator. Nothing generated is committed.
 - **`crates/wartui-bindgen`** — `uniffi-bindgen`, the generator that makes the binding's Kotlin and
   Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
   nothing of the binding's, and building it for the host compiles none of that stack.
@@ -306,11 +304,10 @@ the bottom one and a crate of its own.
   `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-fleet`/`flash-bridge`/`ota`/
   `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
-  `sd-log <PATH>... [--verbose]` prints its files as text. On Android alone it links `wartui-ffi`:
-  in the terminal app its Bluetooth radio is the phone library's own `Radio`, over a `RadioDriver`
-  that crosses the app's socket (`src/app_socket/radio.rs`), so the bench runs the code a phone
-  app loads. CI checks on every PR that a desktop's `wartui` depends on neither `wartui-ffi` nor
-  UniFFI (`.github/workflows/wartui.yml`).
+  `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
+  `--usb-fd`, with no Bluetooth (`crates/wartui/README.md` § "Android, in Termux"). CI checks on
+  every PR that `wartui`, on every target, depends on neither `wartui-ffi` nor UniFFI
+  (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
   `pagerctl` and is steered with its buttons, over USB or against the simulator (`--sim N`), and
@@ -325,25 +322,12 @@ the bottom one and a crate of its own.
   threads that report to the loop. Its font is an embedded atlas that `tools/pager/fonts.sh`
   builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
-- **`crates/wartui-ffi/android/wartui-terminal`** — the terminal app for Android: the `wartui`
-  binary, packaged as `libwartui.so` because Android runs a program only from an app's native
-  library directory, on Termux's terminal widget (`terminal-view`, Apache 2.0, from JitPack). Its
-  session is the system shell with `wartui` defined over the binary's path (`Environment.kt`),
-  kept for the life of the process (`TerminalHost.kt`). A second activity, not exported, runs one
-  command with no shell, for the emulator test. The widget closes every descriptor a child would
-  inherit, so the binary connects back to a socket the app names in `WARTUI_APP_SOCKET`, whose
-  presence is the binary's one switch (`crates/wartui/src/app_socket/mod.rs` `//!`). The app opens
-  the bridge's CH343 and sends its descriptor over that socket (`socket/AppSocket.kt`,
-  `UsbGate.kt`), and never claims an interface: the claim is the binary's. The socket's records
-  are laid out by hand at both ends, and `crates/wartui/tests/app_socket_records.txt` holds the
-  samples a Rust test and a Kotlin test both read. Bluetooth crosses the same socket: package
-  `gatt` holds `GattDriver`, Android's Bluetooth as the library's `RadioDriver`, and
-  `socket/RadioServer.kt` carries its calls and reports as records. `GattDriver` is the part a
-  phone app keeps. It is written to the binding's names (`gatt/Model.kt`), imports nothing from
-  the socket or the terminal, and meets Android only through `gatt/Stack.kt`, so its tests run
-  the adapter contract against a scripted phone (`GattDriverTest`). The app is Kotlin on the
-  platform's own views, and it uses nothing of the AAR.
-  → `crates/wartui/README.md` § "Android, in the terminal app"
+- **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
+  its emulator test. `:app` is the phone app, `racing.deadbear.wartui`: a placeholder activity and
+  package `gatt`, whose `GattDriver` is Android's Bluetooth as the library's `RadioDriver`. It is
+  written to the binding's names (`gatt/Model.kt`) and meets Android only through
+  `gatt/Stack.kt`, so its tests run the adapter contract against a scripted phone
+  (`GattDriverTest`, `Fakes.kt`). The phases of #511 bring the rest of the app.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it
@@ -940,10 +924,10 @@ edit stops; follow the pointer before changing the rule.
   dated bench records and say what a bench measured; `README.md` § "History" is provenance and
   attribution, not a changelog.
 - Rustfmt is configured with `max_width = 100` and `use_small_heuristics = "Max"`.
-- ktlint formats the Kotlin on its defaults: `./gradlew ktlintFormat` in
-  `crates/wartui-ffi/android`, which also reaches the binding's smoke test.
-  `crates/wartui-ffi/.editorconfig` sets no rule. It only stops ktlint reading one from above the
-  checkout.
+- ktlint formats the Kotlin on its defaults: `./gradlew ktlintFormat` in `android/`, which also
+  reaches the binding's smoke test. `android/.editorconfig` and
+  `crates/wartui-ffi/smoke/.editorconfig` set no rule. They only stop ktlint reading one from
+  above the checkout.
 - Tests follow the Rust convention: unit tests live in a `#[cfg(test)]` module beside the code
   they test, and tests that exercise a crate through its public API live under
   `crates/*/tests/`. Most of the suite is the latter; `nmea`, `position` and `export` carry unit

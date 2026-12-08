@@ -7,8 +7,8 @@
 #   `CARGO_TARGET_DIR` and `RUSTUP_TOOLCHAIN` unset, so its own pins apply.
 # - `idf.py fullclean` removes firmware/p4-c6-loader's `build/`, when it exists. It needs ESP-IDF
 #   exported.
-# - `./gradlew --no-daemon clean` removes each `build/` under crates/wartui-ffi/android and each
-#   module's `generated/`, which its clean task names. With neither `ANDROID_HOME` nor
+# - `./gradlew --no-daemon clean` removes each `build/` under android/ and each module's
+#   `generated/`, which its clean task names. With neither `ANDROID_HOME` nor
 #   `ANDROID_SDK_ROOT` set, `ANDROID_HOME` defaults to the SDK's usual directory.
 # - `swift package clean` empties crates/wartui-ffi/swift's `.build/`, the editor's `index-build/`
 #   included, when it holds a directory. `.build/` itself stays with SwiftPM's `CACHEDIR.TAG` in it.
@@ -21,8 +21,8 @@
 # What stays, because no build tool's clean removes it: the loader's `sdkconfig` and the
 # `main/c6-loader.bin` that espflash wrote, the xcframework and
 # `Sources/WartuiCore/WartuiCore.swift` that package/build.sh wrote, android/.gradle/,
-# android/.kotlin/ and swift/.swiftpm/. The loader's `managed_components/` may stay too:
-# whether fullclean removes it is unverified.
+# android/.kotlin/ and crates/wartui-ffi/swift/.swiftpm/. The loader's `managed_components/` may
+# stay too: whether fullclean removes it is unverified.
 #
 #   ./clean.sh
 #
@@ -64,10 +64,9 @@ if [[ -d $root/$loader/build ]]; then
     step "$loader" "$loader" idf.py fullclean
 fi
 
-android=crates/wartui-ffi/android
+android=android
 built=false
-for out in build wartui-core/build wartui-core/generated wartui-terminal/build \
-    wartui-terminal/generated; do
+for out in build app/build wartui-core/build wartui-core/generated; do
     [[ -d $root/$android/$out ]] && built=true
 done
 if $built; then

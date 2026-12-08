@@ -11,6 +11,3 @@ conversation's context, so hand it a self-contained plan: the files to change, t
 intended, and the tests to add. A change that crosses the binding gets a plan for each, Rust
 first, since the Kotlin compiles against the generated binding. Review each diff before
 committing.
-
-The terminal app (`crates/wartui-ffi/android/wartui-terminal`) is a simple test that will be
-deleted. Do not plan new Kotlin after its patterns.

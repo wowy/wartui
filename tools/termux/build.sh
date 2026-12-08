@@ -13,8 +13,8 @@
 # Install `tools/termux/wartui-usb` beside it the same way: it hands wartui the bridge's USB
 # device (`crates/wartui/README.md` § "Android, in Termux").
 #
-# `tools/android/ndk.sh` finds the NDK and runs the build, as it does for the AAR and the terminal
-# app. `WARTUI_RELEASE_TAG`, when set, reaches the build as it is.
+# `tools/android/ndk.sh` finds the NDK and runs the build, as it does for the AAR.
+# `WARTUI_RELEASE_TAG`, when set, reaches the build as it is.
 set -euo pipefail
 
 triple=aarch64-linux-android
