@@ -161,7 +161,7 @@ fn usb_node(raw: RawFd) -> io::Result<()> {
 ///
 /// The caller's side, as [`adopt`]'s: `raw` names a descriptor handed to this process for this
 /// purpose, which nothing else in the process owns or will close, and it is adopted once.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "std adopts a descriptor by its number only through from_raw_fd")]
 fn adopt_vetted(raw: RawFd) -> OwnedFd {
     // SAFETY: `raw` is open in this process and is not 0, 1 or 2 (`adopt` checked both, and that
     // it is a usbfs node unless the OS withheld its attributes). It names a descriptor this

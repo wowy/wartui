@@ -81,7 +81,10 @@ impl Cache {
 }
 
 /// The mapped PSRAM, whole, or nothing when none mapped. Takes the peripheral, so it runs once.
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "esp-hal hands the mapped PSRAM over only as a raw pointer and length"
+)]
 fn map(psram: PSRAM<'static>) -> &'static mut [u8] {
     let (addr, size) = Psram::new(psram, PsramConfig::default()).raw_parts();
     if addr.is_null() || size == 0 {

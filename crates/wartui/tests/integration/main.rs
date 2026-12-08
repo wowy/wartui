@@ -3,4 +3,5 @@
 //! `tests/` instead. A new file here needs a `mod` line.
 
 mod readme;
+mod unsafe_sites;
 mod version;
