@@ -6,10 +6,12 @@
 //! rows it last read and takes the path from that row.
 //!
 //! **What a card locks is decided here** ([`Allowed`]), with the reason as its words, and the app
-//! refuses a locked intent with the same words. The running capture cannot be deleted or have its
-//! database shared. Its Export, Upload and the delete of its export stay open, as the Pager's
-//! capture menu leaves them. A capture that cannot be read opens only sharing its database and
-//! Delete.
+//! refuses every locked intent but Upload with the same words. Upload goes to the batch, which
+//! refuses a test-data or unreadable capture itself and says why as the upload's refusal
+//! ([`JobModel::UploadRefused`]), so the rule lives once. The running capture cannot be deleted
+//! or have its database shared. Its Export, Upload and the delete of its export stay open, as the
+//! Pager's capture menu leaves them. A capture that cannot be read opens only sharing its database
+//! and Delete.
 //!
 //! **An upload's model is worded from the batch's stage** ([`upload_job`]), as the Pager's upload
 //! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is

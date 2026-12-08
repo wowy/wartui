@@ -67,6 +67,12 @@ pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
 pub const SHARE_STOPPED: &str = "preparing the share stopped unexpectedly";
 /// The line when a delete ended without a result.
 pub const DELETE_STOPPED: &str = "the delete stopped unexpectedly";
+/// The line when a read of the captures directory ended without a result.
+pub const READ_STOPPED: &str = "reading the captures stopped unexpectedly";
+/// The notice for an intent on every capture before the first read ends.
+pub const STILL_READING: &str = "the captures are still being read";
+/// The notice for an intent on every capture after the read failed.
+pub const NOT_READ: &str = "the captures could not be read";
 
 /// A site's name, as the operator reads it.
 #[must_use]

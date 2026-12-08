@@ -35,11 +35,18 @@
 //!
 //! **A capture's name is never joined into a path.** An intent names a capture by its file name,
 //! which is matched against the rows last read, and the path is that row's. A name that matches no
-//! row is ignored.
+//! row is ignored. An intent on every capture is refused until a read has listed them, so it never
+//! takes an empty list for an empty directory.
+//!
+//! **The Captures cards are built when what they show changes**: the rows, the capture running or
+//! the sites with keys. The model is built after everything the task hears, every snapshot
+//! included, and a card's dates are local-time conversions.
 //!
 //! **Leftover upload directories go at start**, before the first intent is taken:
 //! `upload::remove_leftovers` is safe only before this process's first upload, and the temporary
-//! directory is the app's alone.
+//! directory is the app's alone. The sweep takes this process's own pid as dead, so it assumes one
+//! `App` per process over that directory: a second would delete a live upload's parts. The phone
+//! app builds the core once, for the life of the process.
 
 use std::collections::VecDeque;
 use std::io;
@@ -60,7 +67,7 @@ use wartui_app::position::Sources;
 use wartui_app::session::{
     HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig, SessionEnd,
 };
-use wartui_app::settings::{Link, Settings};
+use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::View;
@@ -72,12 +79,13 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
-use wartui_core::store::{self, StoreConfig};
+use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::ubx;
 use wartui_proto::link::BRIDGE_VERSION;
 
 use crate::captures::{
-    self, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat, UploadWhich,
+    self, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
+    UploadWhich,
 };
 use crate::flow::{self, At, Effect, Event, Refusal};
 use crate::intent::Intent;
@@ -368,7 +376,7 @@ async fn heard(held: &mut Held, over: Option<LinkOver>) -> Heard {
 /// What a Captures job reports, on the task's job channel.
 enum Done {
     /// A read of the captures directory ended. Only the read numbered `seq`, the latest, counts.
-    Rows { seq: u64, rows: io::Result<Vec<CaptureRow>> },
+    Rows { seq: u64, rows: Result<io::Result<Vec<CaptureRow>>, Unwound> },
     /// An export ended.
     Exported { capture: String, result: Result<Result<ExportDone, ExportError>, Unwound> },
     /// An upload's job reported.
@@ -452,6 +460,12 @@ struct Core {
     rows_error: Option<TextLine>,
     /// The number of the latest read asked for.
     rows_seq: u64,
+    /// The sites with keys, as last read from the saved settings.
+    involved: Vec<UploadSite>,
+    /// A card per row, rebuilt by [`Self::rebuild_cards`] when the rows, the capture running or
+    /// `involved` change. Anything that saves the keys, such as the Settings tab's apply, calls
+    /// [`Self::note_keys`] so the cards follow.
+    cards: Vec<CaptureCard>,
     /// The Captures tab's job.
     job: Option<Job>,
     /// How many captures the upload's request named.
@@ -469,6 +483,7 @@ impl Core {
         let (jobs, done) = mpsc::unbounded_channel();
         let version =
             deps.build.host_version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        let involved = upload::involved(&deps.settings.saved().api_keys);
         let core = Self {
             radio: deps.radio,
             settings: deps.settings,
@@ -497,6 +512,8 @@ impl Core {
             loaded: false,
             rows_error: None,
             rows_seq: 0,
+            involved,
+            cards: Vec::new(),
             job: None,
             upload_captures: 0,
             ticket: 0,
@@ -524,21 +541,39 @@ impl Core {
         }
     }
 
-    /// The Captures tab's model, from the rows last read and the keys saved now.
+    /// The Captures tab's model: the cards as last built, and the job.
     fn captures_model(&self) -> CapturesModel {
-        let running = self.running();
-        let involved = upload::involved(&self.settings.saved().api_keys);
-        let rows = self
-            .rows
-            .iter()
-            .map(|row| captures::card(row, Some(row.path.as_path()) == running, &involved))
-            .collect();
         CapturesModel {
             loaded: self.loaded,
-            rows,
+            rows: self.cards.clone(),
             error: self.rows_error.clone(),
             job: self.job_model(),
         }
+    }
+
+    /// Build a card per row, for the capture running and the sites with keys now.
+    fn rebuild_cards(&mut self) {
+        let running = self.running();
+        self.cards = self
+            .rows
+            .iter()
+            .map(|row| captures::card(row, Some(row.path.as_path()) == running, &self.involved))
+            .collect();
+    }
+
+    /// Take `keys` as the saved ones, rebuilding the cards when the sites with keys changed.
+    fn note_keys(&mut self, keys: &ApiKeys) {
+        let involved = upload::involved(keys);
+        if involved != self.involved {
+            self.involved = involved;
+            self.rebuild_cards();
+        }
+    }
+
+    /// Read the saved keys again: [`Self::note_keys`] on the settings saved now.
+    fn reread_keys(&mut self) {
+        let keys = self.settings.saved().api_keys;
+        self.note_keys(&keys);
     }
 
     /// The job's model. An upload canceled reads as none.
@@ -673,8 +708,18 @@ impl Core {
         self.refresh();
     }
 
-    /// Step the flow on `event`, and run each effect, stepping again on what each came to.
+    /// Step the flow on `event`, and run each effect, stepping again on what each came to. The
+    /// cards are rebuilt when the capture running changed.
     async fn feed(&mut self, event: Event) {
+        let was_running = self.running().map(Path::to_path_buf);
+        self.step(event).await;
+        if self.running() != was_running.as_deref() {
+            self.rebuild_cards();
+        }
+    }
+
+    /// [`Self::feed`]'s steps.
+    async fn step(&mut self, event: Event) {
         let mut events = VecDeque::from([event]);
         while let Some(event) = events.pop_front() {
             let before = self.at;
@@ -941,7 +986,11 @@ impl Core {
     async fn shut_down(&mut self, done: &mut mpsc::UnboundedReceiver<Done>) {
         let prepare_lives = self.batch.cancel_prepare();
         self.close().await;
+        let was_running = self.running().is_some();
         self.at = At::NoBridge;
+        if was_running {
+            self.rebuild_cards();
+        }
         if !prepare_lives {
             return;
         }
@@ -967,7 +1016,10 @@ impl Core {
     /// Take one of the Captures tab's intents.
     async fn captures_intent(&mut self, intent: CapturesIntent) {
         match intent {
-            CapturesIntent::Refresh => self.refresh(),
+            CapturesIntent::Refresh => {
+                self.reread_keys();
+                self.refresh();
+            }
             CapturesIntent::Export { capture } => self.export(&capture),
             CapturesIntent::Delete { what } => self.delete(what),
             CapturesIntent::ConfirmDelete { ticket } => self.confirm_delete(ticket).await,
@@ -1001,16 +1053,24 @@ impl Core {
                 }
                 self.loaded = true;
                 match rows {
-                    Ok(rows) => {
+                    Ok(Ok(rows)) => {
                         self.rows = rows;
                         self.rows_error = None;
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         tracing::warn!(%error, dir = %self.captures.display(), "reading the captures");
                         self.rows.clear();
                         self.rows_error = Some(TextLine::new(words::unread(&error), Tone::Fault));
                     }
+                    Err(Unwound) => {
+                        tracing::error!(dir = %self.captures.display(), "reading the captures panicked");
+                        self.rows.clear();
+                        self.rows_error = Some(TextLine::new(words::READ_STOPPED, Tone::Fault));
+                    }
                 }
+                let keys = self.settings.saved().api_keys;
+                self.involved = upload::involved(&keys);
+                self.rebuild_cards();
             }
             Done::Exported { capture, result } => {
                 let job = match result {
@@ -1093,8 +1153,21 @@ impl Core {
         let dir = self.captures.clone();
         let jobs = self.jobs.clone();
         tokio::task::spawn_blocking(move || {
-            let _ = jobs.send(Done::Rows { seq, rows: capture::rows(&dir) });
+            let rows = catch_unwind(AssertUnwindSafe(|| capture::rows(&dir)));
+            let _ = jobs.send(Done::Rows { seq, rows: rows.map_err(|_| Unwound) });
         });
+    }
+
+    /// Why an intent on every capture is refused now: the first read has not ended, or the last
+    /// failed.
+    fn list_unread(&self) -> Option<&'static str> {
+        if !self.loaded {
+            Some(words::STILL_READING)
+        } else if self.rows_error.is_some() {
+            Some(words::NOT_READ)
+        } else {
+            None
+        }
     }
 
     /// The capture running, while one runs.
@@ -1167,7 +1240,9 @@ impl Core {
             return;
         }
         self.job = Some(Job::Shown(JobModel::Exporting { capture: name.to_owned() }));
-        let excluded = self.settings.saved().excluded_ssids;
+        let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
+        let excluded = saved.excluded_ssids;
         let version = self.version.clone();
         let (jobs, capture) = (self.jobs.clone(), name.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -1184,7 +1259,13 @@ impl Core {
                 let Some(row) = self.row(name) else { return };
                 Some(row)
             }
-            DeleteWhat::AllExports | DeleteWhat::Everything => None,
+            DeleteWhat::AllExports | DeleteWhat::Everything => {
+                if let Some(why) = self.list_unread() {
+                    self.refuse(why);
+                    return;
+                }
+                None
+            }
         };
         if let Some(why) = self.delete_refused().or_else(|| self.busy()) {
             self.refuse(why);
@@ -1252,6 +1333,7 @@ impl Core {
         let ticket = self.next_ticket();
         let line = TextLine::new(line, Tone::Warning);
         self.job = Some(Job::Deleting { ticket, line, captures, exports });
+        self.reread_keys();
     }
 
     /// The operator's yes to the delete confirm showing `ticket`: delete, and say what went. A
@@ -1286,15 +1368,22 @@ impl Core {
         self.refresh();
     }
 
-    /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now.
+    /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now. A card's upload
+    /// lock is not checked: the batch refuses the same captures and words why.
     fn prepare_upload(&mut self, which: UploadWhich) {
         let (captures, all_new) = match which {
             UploadWhich::One(name) => {
                 let Some(row) = self.row(&name) else { return };
                 (vec![row.path], false)
             }
-            // Test data goes too, so the confirm notes it.
-            UploadWhich::AllNew => (self.rows.iter().map(|row| row.path.clone()).collect(), true),
+            UploadWhich::AllNew => {
+                if let Some(why) = self.list_unread() {
+                    self.refuse(why);
+                    return;
+                }
+                // Test data goes too, so the confirm notes it.
+                (self.rows.iter().map(|row| row.path.clone()).collect(), true)
+            }
         };
         if let Some(busy) = self.busy() {
             self.refuse(busy);
@@ -1306,6 +1395,7 @@ impl Core {
             return;
         }
         let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
         self.upload_captures = u32::try_from(captures.len()).unwrap_or(u32::MAX);
         let request = batch::Request {
             captures,
@@ -1361,7 +1451,9 @@ impl Core {
             return;
         }
         self.job = Some(Job::Shown(JobModel::SharePreparing { capture: name.to_owned() }));
-        let excluded = self.settings.saved().excluded_ssids;
+        let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
+        let excluded = saved.excluded_ssids;
         let version = self.version.clone();
         let (jobs, capture) = (self.jobs.clone(), name.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -1372,7 +1464,8 @@ impl Core {
 }
 
 /// The files a share of `row`'s `what` carries. A database's WAL is folded in first, and goes
-/// beside it when it cannot be; an export is made first when there is none.
+/// beside it when it cannot be; with no WAL, the `.db` goes alone. An export is made first when
+/// there is none.
 fn shared(
     row: &CaptureRow,
     what: ShareWhat,
@@ -1386,12 +1479,14 @@ fn shared(
             }
             Err(error) => {
                 tracing::warn!(db = %row.path.display(), %error, "folding the WAL in");
-                let mut paths = vec![row.path.clone()];
                 let wal = wal_of(&row.path);
                 if wal.exists() {
-                    paths.push(wal);
+                    let paths = vec![row.path.clone(), wal];
+                    Ok(Shared { paths, mime: MIME_DATABASE_AND_WAL, unfolded: true })
+                } else {
+                    let paths = vec![row.path.clone()];
+                    Ok(Shared { paths, mime: MIME_DATABASE, unfolded: false })
                 }
-                Ok(Shared { paths, mime: MIME_DATABASE_AND_WAL, unfolded: true })
             }
         },
         ShareWhat::Export if !row.exports.is_empty() => {

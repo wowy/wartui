@@ -144,6 +144,30 @@ async fn app_ignores_intent_when_capture_name_is_unknown() {
     app.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn app_refuses_intents_on_every_capture_when_captures_could_not_be_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A file where the directory goes, so the read fails.
+    std::fs::write(dir.path().join("captures"), b"not a directory").expect("writing the file");
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(NOWHERE)));
+    until(&app, |model| model.captures.loaded && model.captures.error.is_some()).await;
+
+    let intents = [
+        CapturesIntent::PrepareUpload { which: UploadWhich::AllNew },
+        CapturesIntent::Delete { what: DeleteWhat::AllExports },
+        CapturesIntent::Delete { what: DeleteWhat::Everything },
+    ];
+    for intent in intents {
+        send(&app, intent);
+        let model = told(&app, "the captures could not be read").await;
+        assert_eq!(model.captures.job, None);
+        assert_eq!(model.notice.map(|notice| notice.tone), Some(Tone::Warning));
+        // Cleared, so the next intent's notice is its own.
+        until(&app, |model| model.notice.is_none()).await;
+    }
+    app.shutdown().await;
+}
+
 #[tokio::test]
 async fn app_sends_to_local_listener_when_upload_is_confirmed() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -482,6 +506,28 @@ async fn app_shares_database_and_wal_when_checkpoint_fails() {
     let notice = app.model().value.notice;
     let folded = TextLine::new("the capture could not be folded into one file", Tone::Warning);
     assert_eq!(notice, Some(folded));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_shares_database_alone_when_checkpoint_fails_without_wal() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = captures_dir(dir.path()).join(NAME);
+    std::fs::write(&db, vec![b'x'; 4096]).expect("writing the file");
+    let app = App::start(deps(dir.path(), None));
+    let listed = loaded(&app, 1).await;
+    assert!(listed.captures.rows[0].unreadable);
+
+    let (what, to) = (ShareWhat::Database, ShareTo::Share);
+    send(&app, CapturesIntent::PrepareShare { capture: NAME.to_owned(), what, to });
+    let shared = job(&app, |job| matches!(job, JobModel::ShareReady { .. })).await;
+
+    let JobModel::ShareReady { paths, mime, .. } = shared else { unreachable!() };
+    assert!(!wal_of(&db).exists());
+    assert_eq!(paths, [absolute(&db)]);
+    assert_eq!(mime, "application/vnd.sqlite3");
+    // Nothing was left unfolded, so nothing is said.
+    assert_eq!(app.model().value.notice, None);
     app.shutdown().await;
 }
 
