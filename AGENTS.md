@@ -41,8 +41,8 @@ cargo test -p wartui-core --test integration engine::engine_ignores_  # tests by
 
 cargo run --release -- bench --db bench.db --fresh           # store I/O, sim-driven; see docs/store-io-findings.md
 
-cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-apple-ios
-cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target aarch64-linux-android
+cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-apple-ios
+cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-linux-android
 cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-android  # the terminal binary, for Termux
 
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
@@ -191,7 +191,7 @@ constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash
 
 ## Architecture
 
-Nine host crates, strictly layered, the binding's generator beside them, and firmware that shares
+Ten host crates, strictly layered, the binding's generator beside them, and firmware that shares
 the bottom one and a crate of its own.
 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
@@ -270,6 +270,16 @@ the bottom one and a crate of its own.
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
   their deletion with their exports, and one written as a WiGLE CSV). It words nothing for the
   operator, and names no desktop I/O and no terminal.
+- **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
+  `flow` (the stages from no bridge to a capture's summary, and the pure step from a stage and an
+  event to a stage and its effects), `app` (`App`, the one task that holds the link, the watch or
+  the capture, runs the effects and publishes a numbered `AppModel` on each change; the only module
+  that spawns), `scan` (the Scan tab's model, built purely from the stage and the `View`), `link`
+  (a link opened over the phone's radio or the simulator, and the wait for the bridge in rounds),
+  the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
+  carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
+  compile there until it is worded. It names no UniFFI, which CI checks
+  (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
@@ -281,8 +291,8 @@ the bottom one and a crate of its own.
   and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
-  `wartui-app` and `wartui-ffi` compile for a phone. CI checks on every PR that none of the four
-  depends on those crates (`.github/workflows/wartui.yml`), and builds all four for
+  `wartui-app`, `wartui-mobile` and `wartui-ffi` compile for a phone. CI checks on every PR that
+  none of the five depends on those crates (`.github/workflows/wartui.yml`), and builds all five for
   `aarch64-linux-android` and `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when
   dispatched by hand. On Android, where `wartui` runs in a terminal such as Termux, its `radio`
   is a stub that refuses every call: a terminal there has no Bluetooth of its own.

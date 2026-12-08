@@ -1,0 +1,324 @@
+//! The Scan tab: what the capture, or the watch before it, shows, as plain data.
+//!
+//! **Pure.** [`model`] builds it from the stage, the `View` and the feed's state the view
+//! carries, and reads no clock, so a test states what a screen shows from a snapshot.
+//!
+//! **Start is locked until a capture could run**: a bridge announced, the link up, the bridge
+//! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
+//! and the app refuses a Start it locks.
+
+use wartui_app::view::{ChannelBar, Fault, NodeStatus, View};
+use wartui_core::feed::FeedLoss;
+
+use crate::flow::Stage;
+use crate::model::{TextLine, Tone};
+use crate::wording;
+
+/// What the Scan tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanModel {
+    /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi +bt N3`.
+    pub headline: TextLine,
+    /// Where rows are placed: `pos phone, 4 m`, `pos bridge, 9 sats`, `pos none`.
+    pub position: TextLine,
+    /// Seconds since the capture started, while one runs.
+    pub elapsed_s: Option<u64>,
+    /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
+    pub unique_wifi: u64,
+    /// Distinct Bluetooth advertisers, estimated.
+    pub unique_bluetooth: u64,
+    /// Wi-Fi sightings recorded.
+    pub wifi_sightings: u64,
+    /// Bluetooth sightings recorded.
+    pub bluetooth_sightings: u64,
+    /// Wi-Fi sightings per channel of the bridge's pool, in scan-table order.
+    pub chart: Vec<ChannelBar>,
+    /// Nodes alive and holding to the plan.
+    pub nodes_ok: u32,
+    /// Nodes heard.
+    pub nodes_total: u32,
+    /// `13 of 14 ok   N4 stale`.
+    pub nodes_line: TextLine,
+    /// Every fault, most urgent first.
+    pub faults: Vec<TextLine>,
+    /// What the operator should know that is no fault, in the view's order.
+    pub notes: Vec<TextLine>,
+    /// The wait for a fix, while the capture holds its scan for one.
+    pub fix_wait: Option<FixWaitModel>,
+    /// The stopped capture, in `Summary`.
+    pub summary: Option<SummaryModel>,
+    /// Why Start is locked, when it is.
+    pub can_start: Option<TextLine>,
+    /// What the phone can offer when its location feed is lost.
+    pub location_remedy: Option<LocationRemedy>,
+}
+
+/// The capture's wait for a fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixWaitModel {
+    /// What it waits on.
+    pub line: TextLine,
+    /// Seconds waited.
+    pub waited_s: u64,
+}
+
+/// A stopped capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryModel {
+    /// The capture file's name.
+    pub file: String,
+    /// Rows written.
+    pub written: u64,
+    /// Rows dropped.
+    pub dropped: u64,
+}
+
+/// What a phone can offer the operator when its location feed is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationRemedy {
+    /// Ask for the location permission again: it was refused.
+    Grant,
+    /// Open the settings that turn location on: it is off.
+    TurnOn,
+}
+
+/// What the Scan tab asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanIntent {
+    /// Start a capture, scanning Bluetooth beside Wi-Fi when `bluetooth`. `utc_offset_s` is the
+    /// phone's offset from UTC, which names the capture for its local second.
+    Start {
+        /// Scan Bluetooth beside Wi-Fi.
+        bluetooth: bool,
+        /// The phone's offset from UTC, in seconds.
+        utc_offset_s: i32,
+    },
+    /// Start the scan without waiting for a fix.
+    StartWithoutFix,
+    /// Stop the capture.
+    Stop,
+    /// Put the summary away.
+    DismissSummary,
+}
+
+/// The Scan tab at `stage`, from `view`, the watch's or the capture's latest, and `summary`, the
+/// last capture stopped.
+#[must_use]
+pub fn model(stage: Stage, view: Option<&View>, summary: Option<&SummaryModel>) -> ScanModel {
+    let (ok, others) = view.map(nodes).unwrap_or_default();
+    let total = view.map_or(0, |view| count(view.nodes.len()));
+    let elapsed_s = view.filter(|_| runs(stage)).map(elapsed);
+    let totals = view.map(|view| view.totals).unwrap_or_default();
+    ScanModel {
+        headline: headline(stage, view, ok, total),
+        position: view.map_or_else(
+            || TextLine::new("pos none", Tone::Hint),
+            |view| {
+                let tone = if view.position.located { Tone::Ok } else { Tone::Warning };
+                TextLine::new(wording::position(view), tone)
+            },
+        ),
+        elapsed_s,
+        unique_wifi: totals.unique_wifi,
+        unique_bluetooth: totals.unique_bluetooth,
+        wifi_sightings: totals.wifi_sightings,
+        bluetooth_sightings: totals.bluetooth_sightings,
+        chart: view.map(|view| view.chart.clone()).unwrap_or_default(),
+        nodes_ok: ok,
+        nodes_total: total,
+        nodes_line: TextLine::new(
+            wording::nodes_line(ok, total, &others),
+            if others.is_empty() { Tone::Text } else { Tone::Warning },
+        ),
+        faults: view.map_or_else(Vec::new, |view| {
+            view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
+        }),
+        notes: view.map_or_else(Vec::new, |view| {
+            view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
+        }),
+        fix_wait: view.filter(|_| stage == Stage::WaitingForFix).map(|view| FixWaitModel {
+            line: TextLine::new(wording::fix_wait(view), Tone::Warning),
+            waited_s: elapsed(view),
+        }),
+        summary: summary.filter(|_| stage == Stage::Summary).cloned(),
+        can_start: can_start(stage, view),
+        location_remedy: view.and_then(|view| view.platform).and_then(|p| p.loss).and_then(remedy),
+    }
+}
+
+/// Why Start is locked at `stage` with `view`, or `None` when a capture could start.
+#[must_use]
+pub fn can_start(stage: Stage, view: Option<&View>) -> Option<TextLine> {
+    let locked = |why: &str| Some(TextLine::new(why, Tone::Warning));
+    match stage {
+        Stage::NoBridge => return locked(wording::NO_BRIDGE),
+        Stage::Connecting => return locked(wording::NOT_ANSWERED),
+        Stage::WaitingForFix | Stage::Scanning => return locked(wording::SCAN_RUNNING),
+        Stage::Stopping => return locked(wording::SCAN_STOPPING),
+        Stage::Idle | Stage::Summary => {}
+    }
+    let Some(view) = view else { return locked(wording::NOT_ANSWERED) };
+    if let Some(incompatible) =
+        view.faults.iter().find(|fault| matches!(fault, Fault::BridgeIncompatible { .. }))
+    {
+        return Some(TextLine::new(wording::fault(incompatible), Tone::Fault));
+    }
+    if view.bridge.is_none() {
+        return locked(wording::NOT_ANSWERED);
+    }
+    if !view.link.up {
+        return locked(wording::LINK_IS_DOWN);
+    }
+    if nodes(view).0 == 0 {
+        return locked(wording::NO_NODE_READY);
+    }
+    None
+}
+
+/// What the phone can offer for `loss`, if anything.
+const fn remedy(loss: FeedLoss) -> Option<LocationRemedy> {
+    match loss {
+        FeedLoss::Denied => Some(LocationRemedy::Grant),
+        FeedLoss::Disabled => Some(LocationRemedy::TurnOn),
+        FeedLoss::Unavailable => None,
+    }
+}
+
+/// Whether a capture runs at `stage`.
+const fn runs(stage: Stage) -> bool {
+    matches!(stage, Stage::WaitingForFix | Stage::Scanning | Stage::Stopping)
+}
+
+/// Seconds from the view's start to its snapshot.
+fn elapsed(view: &View) -> u64 {
+    u64::try_from((view.now_ms - view.started_at_ms) / 1000).unwrap_or(0)
+}
+
+/// The headline at `stage`.
+fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine {
+    match stage {
+        Stage::NoBridge => TextLine::new(wording::NO_BRIDGE, Tone::Hint),
+        Stage::Connecting => TextLine::new(wording::LOOKING, Tone::Hint),
+        Stage::Idle | Stage::Summary => {
+            let tone = if ok > 0 { Tone::Text } else { Tone::Warning };
+            TextLine::new(wording::idle(ok, total), tone)
+        }
+        Stage::WaitingForFix => TextLine::new(wording::WAITING_FOR_FIX, Tone::Warning),
+        Stage::Scanning => match view {
+            Some(view) => TextLine::new(wording::scan(&view.fleet.scan), Tone::Ok),
+            None => TextLine::new(wording::LOOKING, Tone::Hint),
+        },
+        Stage::Stopping => TextLine::new(wording::SCAN_STOPPING, Tone::Hint),
+    }
+}
+
+/// How many nodes are ready, and every other node's name and status.
+fn nodes(view: &View) -> (u32, Vec<(String, NodeStatus)>) {
+    let ready = |status| matches!(status, NodeStatus::Alive | NodeStatus::Rebooted { .. });
+    let ok = view.nodes.iter().filter(|node| ready(node.status)).count();
+    let others = view
+        .nodes
+        .iter()
+        .filter(|node| !ready(node.status))
+        .map(|node| (node.name().to_owned(), node.status))
+        .collect();
+    (count(ok), others)
+}
+
+/// A count of nodes, as the model carries it.
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use wartui_app::settings::Link;
+    use wartui_bridge::BridgeInfo;
+    use wartui_core::engine::{EngineConfig, FleetEngine, Now, PlatformView, Snapshot, StoreStats};
+    use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
+    use wartui_core::nmea::Sky;
+    use wartui_proto::bus::NodeBoard;
+    use wartui_proto::link::{BRIDGE_VERSION, LoopPhase, Trial};
+    use wartui_proto::reset::ResetCause;
+
+    use super::*;
+
+    /// A snapshot of an announced bridge with the link up and no node heard.
+    fn snapshot() -> Snapshot {
+        let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+        let engine = FleetEngine::new(EngineConfig::default(), now);
+        let mut snapshot = engine.snapshot(now, StoreStats::default());
+        snapshot.bridge = Some(BridgeInfo {
+            mac: [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24],
+            fw_version: "0.1.0".to_owned(),
+            reset_cause: ResetCause::PowerOn,
+            last_phase: LoopPhase::Unknown,
+            uptime_ms: 1_000,
+            node_board: NodeBoard::Carrier14,
+            radio: None,
+            image: None,
+            version: BRIDGE_VERSION,
+            trial: Trial::Settled,
+        });
+        snapshot.link_up = true;
+        snapshot
+    }
+
+    /// A phone's feed that has taken no fix, lost as `loss` says.
+    fn feed(loss: Option<FeedLoss>) -> PlatformView {
+        PlatformView { fresh: false, last_fix_ms: None, accuracy_m: None, loss }
+    }
+
+    #[test]
+    fn scan_model_locks_start_when_no_node_is_ready() {
+        let view = View::of(&snapshot(), Link::Bluetooth);
+        let shown = model(Stage::Idle, Some(&view), None);
+        assert_eq!(shown.can_start.map(|line| line.text), Some(wording::NO_NODE_READY.to_owned()));
+        assert_eq!(shown.headline.text, "idle - waiting for nodes");
+    }
+
+    #[test]
+    fn scan_model_asks_for_phone_location_when_feed_reports_denied() {
+        let mut snapshot = snapshot();
+        snapshot.platform = Some(feed(Some(FeedLoss::Denied)));
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Idle, Some(&view), None);
+        assert_eq!(shown.location_remedy, Some(LocationRemedy::Grant));
+        assert_eq!(shown.position.text, "pos none: location permission refused");
+
+        snapshot.platform = Some(feed(Some(FeedLoss::Disabled)));
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Idle, Some(&view), None);
+        assert_eq!(shown.location_remedy, Some(LocationRemedy::TurnOn));
+    }
+
+    #[test]
+    fn scan_model_never_names_the_bridge_receiver_when_bridge_has_none() {
+        let mut snapshot = snapshot();
+        snapshot.gps = Some(GpsView {
+            status: GpsStatus::NoReceiver,
+            counters: GpsCounters::default(),
+            last_fix_ms: None,
+            settled: None,
+            pinned_baud: false,
+            sky: Sky::default(),
+            heard_ms: None,
+            max_age: Duration::from_secs(5),
+            via_bridge: true,
+        });
+        for platform in [None, Some(feed(None))] {
+            snapshot.platform = platform;
+            let view = View::of(&snapshot, Link::Bluetooth);
+            for stage in [Stage::Idle, Stage::WaitingForFix] {
+                let shown = model(stage, Some(&view), None);
+                assert_eq!(shown.position.text, "pos none");
+                let wait = shown.fix_wait.map(|wait| wait.line.text).unwrap_or_default();
+                for text in [&shown.position.text, &shown.headline.text, &wait] {
+                    assert!(!text.contains("bridge") && !text.contains("receiver"), "{text}");
+                }
+            }
+        }
+    }
+}

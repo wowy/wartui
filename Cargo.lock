@@ -3526,6 +3526,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "wartui-mobile"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "wartui-app",
+ "wartui-bridge",
+ "wartui-core",
+ "wartui-mobile",
+ "wartui-proto",
+]
+
+[[package]]
 name = "wartui-pager"
 version = "0.3.0"
 dependencies = [

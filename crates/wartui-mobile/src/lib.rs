@@ -1,0 +1,55 @@
+//! The app core the Android and iOS apps share: the flow from "no bridge" to a capture's summary,
+//! a plain-data model per tab, the intents a tap sends, and the words on screen. A phone draws
+//! the models and sends intents; everything it decides is decided here once.
+//!
+//! The Pager is the pattern. [`flow`] moves between stages and [`scan`] lays out the Scan tab as
+//! plain data, both pure. [`app`] is the one task that runs them: it holds the link, the watch or
+//! the capture, and is the only module that spawns.
+//!
+//! **This crate words what it shows, and `wartui-app` does not.** `wartui_app::view` decides
+//! what to say once for every front end, as data. Each front end words it for its own screen: the
+//! terminal for its columns, the Pager for its atlas, and a phone here, where Kotlin and Swift
+//! share one wording rather than writing two. [`wording`] holds it, in the terminal's terms, so
+//! an operator who knows one reads the other:
+//!
+//! | Term | Meaning |
+//! |---|---|
+//! | `alive` | a node heartbeats and holds its share |
+//! | `starting` | a node first heard under two heartbeats ago |
+//! | `stale` | heartbeats have stopped, or the node is not yet drivable: no share |
+//! | `off bus` | the bridge's `Status` shows the node's slot absent |
+//! | `no heartbeat` | sightings arrive and no heartbeat has |
+//! | `needs update` | the node runs an older major or minor |
+//! | `host behind` | the node runs a newer major or minor: update the app |
+//! | `rebooted xN` | the node restarted under the capture |
+//! | `buffer full` | sightings a node's full pending buffer turned away |
+//!
+//! A phone has room, so no line is cut to a width, and any character may be drawn.
+//!
+//! **Names the binding already uses stay free.** UniFFI's names are one flat set per crate, and
+//! `wartui-ffi` exports a `Line`, a `LinkKind` and a `BridgeNearby` of its own, so this crate's are
+//! [`TextLine`] and [`LinkOver`].
+//!
+//! It names no UniFFI and no desktop I/O crate, which CI checks (`.github/workflows/wartui.yml`).
+
+pub mod app;
+pub mod captures;
+pub mod device;
+pub mod flow;
+pub mod intent;
+mod link;
+pub mod map;
+pub mod model;
+pub mod scan;
+pub mod settings;
+pub mod wording;
+
+pub use app::{App, Deps, Dirs, Rejected};
+pub use captures::{CapturesIntent, CapturesModel};
+pub use device::{DeviceIntent, DeviceModel};
+pub use flow::Stage;
+pub use intent::Intent;
+pub use map::{MapIntent, MapModel};
+pub use model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
+pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
+pub use settings::{SettingsIntent, SettingsModel};
