@@ -4,8 +4,10 @@
 //! One reader serves a running capture and a saved one: the store is WAL, so a read-only connection
 //! ([`crate::store::open_readonly`]) reads beside the writer. A caller polls [`read`] every couple of
 //! seconds, and [`read`] holds no statement between calls, so the writer's checkpoints can rewind
-//! the WAL. Building from engine events instead would need a tap in the runtime, would be lost
-//! with the process, and would be a second path for a saved capture.
+//! the WAL. Within a call it reads in batches of 10,000 rows, each its own statement, so the first
+//! read of a long capture lets the checkpoint move between batches. Building from engine events
+//! instead would need a tap in the runtime, would be lost with the process, and would be a second
+//! path for a saved capture.
 //!
 //! Only Wi-Fi sightings with a position count. A BLE address rotates, so a count of them says
 //! little. Any other row is skipped whole: no point, no count, and no row to the gap clock. A Wi-Fi
@@ -16,13 +18,20 @@
 //! Each row is judged before it is added ([`TrailRules`] holds the numbers):
 //!
 //! - **A break**, more than 10 s or 250 m from the last positioned Wi-Fi row, is a lost fix or a
-//!   position that jumped. The line breaks there, since drawing across it would invent a road.
+//!   position that jumped. The line breaks there, since drawing across it would invent a road. A
+//!   stretch with no Wi-Fi heard for over 10 s breaks it too: the store has no position between
+//!   sightings, and a straight line across the gap would not follow the road. 10 s counts either
+//!   way, so a host clock stepped back further breaks the line rather than stalling the time cut
+//!   until the clock catches up. A smaller step back is no gap, since rows can arrive a little out
+//!   of order, and a segment's end never falls before its start.
 //! - **A cut**, once a segment's path reaches 100 m or its first row is 30 s old, closes it and opens
 //!   one that joins it, starting at its last point so the line has no hole. 100 m colors the map
 //!   finely enough to tell one street from the next. The time cut closes segments for a parked or
 //!   static capture, which never moves 100 m.
 //! - **A point** is kept only 5 m or more from the last kept one, which drops a stationary fix's
-//!   jitter and keeps a segment to about 20 points.
+//!   jitter and keeps a segment to about 20 points. A row with an accuracy wider than 5 m must
+//!   step that far instead: a parked phone's fix wanders 10–30 m, and counting each wander as path
+//!   would cut a starburst of segments at one spot. Only kept steps add to the path.
 //!
 //! The row that finds a segment past its length or time counts on the next one.
 //!
@@ -51,9 +60,12 @@ use crate::store::parse_kind;
 /// The Earth's mean radius, in meters.
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
 
-/// The rows a trail is built from, past a row id, in commit order.
-const SELECT_ROWS: &str =
-    "SELECT id, rx_at, bssid, kind, lat, lon FROM observation WHERE id > ?1 ORDER BY id";
+/// The rows a trail is built from, past a row id, in commit order, a batch at a time.
+const SELECT_ROWS: &str = "SELECT id, rx_at, bssid, kind, lat, lon, accuracy FROM observation \
+     WHERE id > ?1 ORDER BY id LIMIT ?2";
+
+/// Rows read per statement by [`read`].
+const BATCH_ROWS: u32 = 10_000;
 
 /// A place on the line, in degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,7 +127,8 @@ pub struct TrailSegment {
 /// Where segments break and cut, how points thin, and where heat changes bucket.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailRules {
-    /// A row more than this after the last breaks the line.
+    /// A row more than this after the last breaks the line, and so does one more than this before
+    /// it, a clock stepped back.
     pub break_after_ms: i64,
     /// A row more than this from the last breaks the line.
     pub break_beyond_m: f64,
@@ -123,7 +136,7 @@ pub struct TrailRules {
     pub cut_at_m: f64,
     /// A row this long or longer after a segment's first cuts it.
     pub cut_after_ms: i64,
-    /// A point closer than this to the last kept one is not kept.
+    /// A point closer than this, or than its row's accuracy, to the last kept one is not kept.
     pub thin_below_m: f64,
     /// The lower bounds of [`Heat::Few`], [`Heat::Several`], [`Heat::Many`] and [`Heat::Dense`].
     pub heat: [u32; 4],
@@ -160,19 +173,20 @@ struct Open {
 }
 
 impl Open {
-    /// Keep `point` if it is far enough from the last kept one, and note the row's time.
-    fn add(&mut self, rx_at: i64, point: TrailPoint, thin_below_m: f64) {
+    /// Keep `point` if it is at least `keep_from_m` from the last kept one, and note the row's
+    /// time. The end never moves back, so a row stepped back in time leaves it.
+    fn add(&mut self, rx_at: i64, point: TrailPoint, keep_from_m: f64) {
         match self.points.last() {
             None => self.points.push(point),
             Some(&last) => {
                 let step = distance_m(last, point);
-                if step >= thin_below_m {
+                if step >= keep_from_m {
                     self.points.push(point);
                     self.path_m += step;
                 }
             }
         }
-        self.ended_ms = rx_at;
+        self.ended_ms = self.ended_ms.max(rx_at);
     }
 
     fn segment(&self, heard: usize, rules: &TrailRules) -> TrailSegment {
@@ -252,8 +266,9 @@ impl TrailBuilder {
         self.distinct.estimate()
     }
 
-    /// Add one positioned Wi-Fi row, `bssid` when it names an access point.
-    fn push(&mut self, rx_at: i64, point: TrailPoint, bssid: Option<Mac>) {
+    /// Add one positioned Wi-Fi row, its accuracy in meters when known, and `bssid` when it names
+    /// an access point.
+    fn push(&mut self, rx_at: i64, point: TrailPoint, accuracy_m: Option<f64>, bssid: Option<Mac>) {
         let mut open = match self.open.take() {
             None => self.start(rx_at, None),
             Some(open) => match self.judge(&open, rx_at, point) {
@@ -269,7 +284,8 @@ impl TrailBuilder {
                 }
             },
         };
-        open.add(rx_at, point, self.rules.thin_below_m);
+        let thin_below_m = self.rules.thin_below_m;
+        open.add(rx_at, point, accuracy_m.map_or(thin_below_m, |m| m.max(thin_below_m)));
         self.open = Some(open);
         if let Some(mac) = bssid {
             self.heard.insert(mac);
@@ -280,9 +296,10 @@ impl TrailBuilder {
 
     fn judge(&self, open: &Open, rx_at: i64, point: TrailPoint) -> Judgment {
         let rules = &self.rules;
-        // A row earlier than the last is no gap: a negative difference is never past the bound.
+        // Both ways: a row a little earlier than the last arrived out of order, and one past the
+        // bound earlier follows a clock stepped back.
         let broken = self.last_fix.is_some_and(|(at, last)| {
-            rx_at.saturating_sub(at) > rules.break_after_ms
+            rx_at.saturating_sub(at).saturating_abs() > rules.break_after_ms
                 || distance_m(last, point) > rules.break_beyond_m
         });
         if broken {
@@ -318,13 +335,31 @@ impl TrailBuilder {
 /// Read the rows past `into.last_id()`, in order, into the trail. Returns how many it read,
 /// skipped rows included.
 ///
-/// The statement is prepared and dropped here, so nothing holds the WAL between calls.
+/// It reads in batches, each its own statement, prepared and dropped before the next, so the
+/// writer's checkpoint can move between batches and nothing holds the WAL between calls.
 ///
 /// # Errors
 /// Any SQLite error preparing or stepping the query. Rows read before it stay in the trail.
 pub fn read(conn: &Connection, into: &mut TrailBuilder) -> rusqlite::Result<u64> {
+    read_in(conn, into, BATCH_ROWS)
+}
+
+/// [`read`], `limit` rows per statement, until a batch comes back short.
+fn read_in(conn: &Connection, into: &mut TrailBuilder, limit: u32) -> rusqlite::Result<u64> {
+    let mut total = 0;
+    loop {
+        let batch = read_batch(conn, into, limit)?;
+        total += batch;
+        if batch < u64::from(limit) {
+            return Ok(total);
+        }
+    }
+}
+
+/// Up to `limit` rows past `into.last_id()`, in one statement dropped on return.
+fn read_batch(conn: &Connection, into: &mut TrailBuilder, limit: u32) -> rusqlite::Result<u64> {
     let mut stmt = conn.prepare(SELECT_ROWS)?;
-    let mut rows = stmt.query(params![into.last_id])?;
+    let mut rows = stmt.query(params![into.last_id, limit])?;
     let mut read = 0;
     while let Some(row) = rows.next()? {
         read += 1;
@@ -342,7 +377,7 @@ pub fn read(conn: &Connection, into: &mut TrailBuilder) -> rusqlite::Result<u64>
             .ok()
             .and_then(|blob| Mac::try_from(blob).ok())
             .filter(names_access_point);
-        into.push(rx_at, TrailPoint { lat, lon }, bssid);
+        into.push(rx_at, TrailPoint { lat, lon }, row.get(6)?, bssid);
     }
     Ok(read)
 }
@@ -402,7 +437,7 @@ mod tests {
     fn trail_keeps_one_point_when_steps_are_under_thinning() {
         let mut trail = TrailBuilder::new(TrailRules::default());
         for n in 0..10 {
-            trail.push(n * 100, at(n as f64 * 0.4 * DEG_PER_M, 0.0), None);
+            trail.push(n * 100, at(n as f64 * 0.4 * DEG_PER_M, 0.0), None, None);
         }
         // Each step is 0.4 m from the kept point, so the first point stands until 5 m.
         let open = trail.open().expect("an open segment");
@@ -412,12 +447,74 @@ mod tests {
     #[test]
     fn trail_keeps_a_point_when_it_reaches_thinning_distance() {
         let mut trail = TrailBuilder::new(TrailRules::default());
-        trail.push(0, at(0.0, 0.0), None);
-        trail.push(100, at(4.0 * DEG_PER_M, 0.0), None);
-        trail.push(200, at(5.5 * DEG_PER_M, 0.0), None);
-        trail.push(300, at(8.0 * DEG_PER_M, 0.0), None);
+        trail.push(0, at(0.0, 0.0), None, None);
+        trail.push(100, at(4.0 * DEG_PER_M, 0.0), None, None);
+        trail.push(200, at(5.5 * DEG_PER_M, 0.0), None, None);
+        trail.push(300, at(8.0 * DEG_PER_M, 0.0), None, None);
         let open = trail.open().expect("an open segment");
         // 4 m is dropped, 5.5 m kept, and 8 m is 2.5 m from it, dropped.
         assert_eq!(open.points, vec![at(0.0, 0.0), at(5.5 * DEG_PER_M, 0.0)]);
+    }
+
+    #[test]
+    fn trail_reads_every_row_when_the_capture_spans_several_batches() {
+        use std::time::Duration;
+
+        use wartui_proto::bus::Slot;
+
+        use crate::position::{Fix, PositionSource};
+        use crate::record::{Observation, Record};
+        use crate::store::{CaptureInfo, Store, StoreConfig, open_readonly};
+
+        const EPOCH_MS: i64 = 1_777_642_477_000;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("wartui.db");
+        let mut config = StoreConfig::new(&path);
+        config.batch_rows = 8;
+        config.batch_interval = Duration::from_millis(10);
+        let info = CaptureInfo { notes: None, simulated: false, link: None };
+        let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
+        // A drive north at 10 m a second, each row its own network.
+        let records = (0u8..10)
+            .map(|i| {
+                let at_ms = EPOCH_MS + i64::from(i) * 1000;
+                Record::Observation(Observation {
+                    rx_at_ms: at_ms,
+                    slot: Slot::new(0, 0).expect("a slot"),
+                    bssid: [0x02, 0, 0, 0, 0, i],
+                    ssid: b"example".to_vec(),
+                    security: "[WPA2_PSK]".to_owned(),
+                    channel: 6,
+                    rssi: -60,
+                    kind: RecordKind::Wifi,
+                    rcoi: None,
+                    mfgr_id: None,
+                    fix: Fix {
+                        lat: Some(f64::from(i) * 10.0 * DEG_PER_M),
+                        lon: Some(0.0),
+                        alt: None,
+                        accuracy: Some(3.0),
+                        source: PositionSource::Gps,
+                        at_ms: Some(at_ms),
+                    },
+                    raw_body: b"raw".to_vec(),
+                })
+            })
+            .collect();
+        assert_eq!(store.submit(records), 0, "nothing should have been dropped");
+        store.close();
+        let conn = open_readonly(&path).expect("reopening read-only");
+
+        let mut whole = TrailBuilder::new(TrailRules::default());
+        assert_eq!(read(&conn, &mut whole).expect("one batch"), 10);
+        // Batches of 3 end short; batches of 5 end on an empty one.
+        for limit in [3, 5] {
+            let mut batched = TrailBuilder::new(TrailRules::default());
+            assert_eq!(read_in(&conn, &mut batched, limit).expect("batches"), 10, "{limit}");
+            assert_eq!(batched.last_id(), 10, "{limit}");
+            assert_eq!(batched.closed(), whole.closed(), "{limit}");
+            assert_eq!(batched.open(), whole.open(), "{limit}");
+            assert_eq!(batched.total_aps(), 10, "{limit}");
+        }
     }
 }

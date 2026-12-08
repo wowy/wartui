@@ -51,11 +51,16 @@ fn sighting(kind: RecordKind, bssid: Mac, at_ms: i64, fix: Fix) -> Record {
 
 /// A GPS fix `north_m` meters north of the origin, taken as the row arrived.
 fn gps(at_ms: i64, north_m: f64) -> Fix {
+    gps_within(at_ms, north_m, 3.0)
+}
+
+/// [`gps`], good to `accuracy_m` meters.
+fn gps_within(at_ms: i64, north_m: f64, accuracy_m: f64) -> Fix {
     Fix {
         lat: Some(north(north_m).lat),
         lon: Some(0.0),
         alt: None,
-        accuracy: Some(3.0),
+        accuracy: Some(accuracy_m),
         source: PositionSource::Gps,
         at_ms: Some(EPOCH_MS + at_ms),
     }
@@ -113,7 +118,7 @@ fn open(trail: &TrailBuilder) -> TrailSegment {
 }
 
 #[test]
-fn trail_counts_an_ap_as_heard_on_each_segment_it_is_sighted_on() {
+fn trail_counts_an_ap_as_heard_on_each_segment_when_sighted_on_two() {
     // A on every row of two segments, B once on the first.
     let trail = trail_of(drive(15, |i| if i == 5 { B } else { A }));
     assert_eq!(trail.closed().len(), 1);
@@ -143,7 +148,7 @@ fn trail_skips_a_row_when_it_has_no_position() {
 }
 
 #[test]
-fn trail_skips_bluetooth_sightings() {
+fn trail_skips_a_row_when_it_is_bluetooth() {
     // The Bluetooth rows are placed elsewhere and would bridge the gap if they reset its clock.
     let trail = trail_of(vec![
         wifi(A, 0, 0.0),
@@ -200,6 +205,46 @@ fn trail_breaks_the_line_when_fixes_are_a_gap_apart() {
 }
 
 #[test]
+fn trail_breaks_the_line_when_the_clock_steps_back_past_the_gap() {
+    // 11 s back, as after an NTP step: a break, not a segment that never cuts by time.
+    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -10_000, 20.0)]);
+    assert_eq!(trail.closed().len(), 1);
+    assert_eq!(trail.closed()[0].ended_ms, EPOCH_MS + 1_000);
+    let rest = open(&trail);
+    assert!(!rest.joins_previous);
+    assert_eq!((rest.started_ms, rest.ended_ms), (EPOCH_MS - 10_000, EPOCH_MS - 10_000));
+    assert_eq!(rest.points, vec![north(20.0)]);
+}
+
+#[test]
+fn trail_continues_a_segment_when_the_clock_steps_back_a_little() {
+    // 10 s back exactly is no gap, and the segment's end stays at its latest row.
+    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 8_000, 10.0), wifi(A, -2_000, 20.0)]);
+    assert!(trail.closed().is_empty());
+    let segment = open(&trail);
+    assert_eq!(segment.points, vec![north(0.0), north(10.0), north(20.0)]);
+    assert_eq!((segment.started_ms, segment.ended_ms), (EPOCH_MS, EPOCH_MS + 8_000));
+}
+
+#[test]
+fn trail_keeps_one_point_when_a_parked_fix_wanders_within_its_accuracy() {
+    // A phone fix good to 20 m, wandering up to 15 m either way, one row a second for 25 s.
+    let wander = [0.0, 15.0, -15.0, 10.0, -12.0, 6.0, -8.0, 14.0, -3.0];
+    let records = (0..26)
+        .map(|i| {
+            let at_ms = i * 1_000;
+            let fix = gps_within(at_ms, wander[i as usize % wander.len()], 20.0);
+            sighting(RecordKind::Wifi, A, at_ms, fix)
+        })
+        .collect();
+    let trail = trail_of(records);
+    assert!(trail.closed().is_empty());
+    let segment = open(&trail);
+    assert_eq!(segment.points, vec![north(0.0)]);
+    assert_eq!((segment.started_ms, segment.ended_ms), (EPOCH_MS, EPOCH_MS + 25_000));
+}
+
+#[test]
 fn trail_breaks_the_line_when_a_fix_jumps() {
     let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, 2_000, 310.0)]);
     assert_eq!(trail.closed().len(), 1);
@@ -210,7 +255,7 @@ fn trail_breaks_the_line_when_a_fix_jumps() {
 }
 
 #[test]
-fn trail_counts_the_cutting_row_on_the_next_segment() {
+fn trail_counts_the_cutting_row_on_the_next_segment_when_a_cut_falls() {
     // Row 11 finds the first segment at 100 m.
     let trail = trail_of(drive(12, |i| if i == 11 { B } else { A }));
     assert_eq!(trail.closed()[0].heard_aps, 1);

@@ -9,8 +9,9 @@
 //!
 //! So the figure is an estimate: a HyperLogLog of 2^16 one-byte registers, 64 KiB whatever the
 //! session hears, with about 0.4% standard error. Below roughly 160 thousand addresses linear
-//! counting takes over, off by a handful. It is for a person watching a capture. The store holds
-//! every sighting, and export counts networks exactly.
+//! counting takes over: off by a handful at a few thousand, and by about the same 0.4% near the
+//! switch. It is for a person watching a capture. The store holds every sighting, and export
+//! counts networks exactly.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
