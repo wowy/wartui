@@ -8,10 +8,15 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
+use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
+use wartui_core::trail::{TrailPoint, TrailSegment};
 use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings};
-use wartui_mobile::{DeviceIntent, Group, Intent, LinkOver, RowCard, ScanIntent, Stage, Tone};
+use wartui_mobile::{
+    DeviceIntent, Group, Intent, LinkOver, MapIntent, RowCard, ScanIntent, Stage, Tone, TrailDelta,
+    TrailState,
+};
 
 use crate::common::{Loopback, Memory, WAIT, until_model};
 
@@ -31,12 +36,16 @@ fn started(
     settings: Arc<Settings>,
     location: Option<Arc<LocationFeed>>,
 ) -> Arc<App> {
-    let config = AppConfig {
+    App::start(config(dir), radio, settings, location, None).expect("the app starts")
+}
+
+/// An app's files in `dir`.
+fn config(dir: &Path) -> AppConfig {
+    AppConfig {
         captures_dir: dir.join("captures").to_str().expect("a UTF-8 path").to_owned(),
         temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
         build: HostBuild::default(),
-    };
-    App::start(config, radio, settings, location, None).expect("the app starts")
+    }
 }
 
 fn simulate(nodes: u8) -> Intent {
@@ -171,6 +180,97 @@ async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
         .expect("reading back the sources");
     // The fix ages out after five seconds, so later rows may hold none.
     assert!(sources.iter().any(|source| source == "platform"), "{sources:?}");
+}
+
+#[tokio::test]
+async fn app_streams_trail_when_fixes_are_pushed_along_a_line() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = LocationFeed::new();
+    // A fleet on the move: each network takes a new address after a few hearings, so Wi-Fi
+    // sightings keep coming past the first sweep, as on a drive.
+    let app = App::start_with_simulator(config(dir.path()), Some(Arc::clone(&feed)), |nodes| {
+        let sim =
+            SimConfig { node_count: nodes, sightings_per_address: Some(2), ..Default::default() };
+        SimTransport::new(sim).start()
+    })
+    .expect("the app starts");
+    app.send(simulate(3)).expect("the app takes it");
+    until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    app.send(Intent::Map(MapIntent::Visible(true))).expect("the app takes it");
+    app.send(start(false)).expect("the app takes it");
+    let started =
+        until_model(&app, |model| matches!(model.stage, Stage::WaitingForFix | Stage::Scanning))
+            .await;
+    if started.value.stage == Stage::WaitingForFix {
+        app.send(Intent::Scan(ScanIntent::StartWithoutFix)).expect("the app takes it");
+    }
+    until_model(&app, |model| model.map.state == TrailState::Live).await;
+
+    // North from near 0° N 0° E, 150 m a step: each step past the first closes a segment.
+    let mut held = Trail::default();
+    for step in 0..3 {
+        let point = TrailPoint { lat: 0.001 + f64::from(step) * 150.0 / 111_195.0, lon: 0.001 };
+        let closed = usize::try_from(step).expect("a count");
+        let deadline = std::time::Instant::now() + WAIT;
+        while !(held.reaches(point) && held.closed.len() >= closed) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the trail never reached {point:?}: {:?} {:?}",
+                held.closed,
+                held.open
+            );
+            let at_ms = wartui_core::runtime::now().unix_ms;
+            let fix = LocationFix {
+                lat: point.lat,
+                lon: point.lon,
+                alt_msl: None,
+                accuracy_m: Some(3.0),
+                at_ms,
+                mock: false,
+            };
+            assert_eq!(feed.push(fix), Pushed::Taken);
+            let next = app.next_trail(held.epoch, held.seq(), held.rev);
+            if let Ok(delta) = timeout(Duration::from_millis(200), next).await {
+                held.apply(delta.expect("the app is running"));
+            }
+        }
+    }
+    let model = app.model().value;
+    app.shutdown().await;
+
+    assert_eq!(held.epoch, model.map.epoch);
+    let seqs: Vec<u32> = held.closed.iter().map(|segment| segment.seq).collect();
+    assert_eq!(seqs, (1..=u32::try_from(seqs.len()).expect("a count")).collect::<Vec<_>>());
+    assert!(seqs.len() >= 2, "{seqs:?}");
+    assert!(held.closed.iter().all(|segment| segment.points.len() >= 2), "{:?}", held.closed);
+    assert_eq!(model.map.title.map(|title| title.text).as_deref(), Some("running"));
+}
+
+/// A trail as a phone holds it, from the deltas `next_trail` gives.
+#[derive(Default)]
+struct Trail {
+    epoch: u32,
+    rev: u64,
+    closed: Vec<TrailSegment>,
+    open: Option<TrailSegment>,
+}
+
+impl Trail {
+    fn apply(&mut self, delta: TrailDelta) {
+        if delta.reset {
+            self.closed.clear();
+        }
+        self.closed.extend(delta.closed);
+        (self.epoch, self.rev, self.open) = (delta.epoch, delta.rev, delta.open);
+    }
+
+    fn seq(&self) -> u32 {
+        self.closed.last().map_or(0, |segment| segment.seq)
+    }
+
+    fn reaches(&self, point: TrailPoint) -> bool {
+        self.closed.iter().chain(&self.open).any(|segment| segment.points.contains(&point))
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

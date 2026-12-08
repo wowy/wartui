@@ -20,7 +20,7 @@ pub struct Numbered<T> {
 }
 
 /// Everything a phone draws, as of one change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppModel {
     /// Where the flow is.
     pub stage: Stage,
@@ -45,14 +45,15 @@ pub struct AppModel {
 /// What the phone keeps running for the app.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Wants {
-    /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped.
+    /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
+    /// and in every stage while the map is visible, so the phone is placed on it.
     pub location: bool,
     /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`.
     pub keep_alive: bool,
 }
 
 impl Wants {
-    /// What `stage` wants.
+    /// What `stage` wants. The app core adds the map's want of the location.
     #[must_use]
     pub const fn of(stage: Stage) -> Self {
         match stage {

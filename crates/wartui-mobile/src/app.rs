@@ -1,6 +1,12 @@
 //! The app: one task that holds the link, the watch or the capture, runs [`flow`]'s effects and
 //! publishes a model on every change. The only module that spawns.
 //!
+//! **The map's follower is a second task** beside it ([`map::follow`]), so a long read of a
+//! capture's trail never holds up an intent. The task tells it what to follow on a channel that
+//! keeps the latest, and it reports each read's outcome on the task's job channel. It publishes
+//! the trail on a channel of its own, which [`App::next_trail`] reads, and ends when the task's
+//! state drops, which ends the trail.
+//!
 //! **[`App::send`] returns at once.** An intent queues for the task, which takes them in order
 //! against everything else it hears: the wait for the bridge, a snapshot, a stop's end. It refuses
 //! only what it can judge without waiting: an app shut down.
@@ -123,6 +129,7 @@ use crate::device::{self, Cause, ConnectModel, DeviceIntent};
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
+use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
@@ -206,8 +213,10 @@ impl std::error::Error for Rejected {}
 pub struct App {
     inbox: mpsc::UnboundedSender<Message>,
     models: watch::Receiver<Numbered<AppModel>>,
+    trails: watch::Receiver<Trail>,
     shut: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
+    follower: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// What the task is sent.
@@ -250,12 +259,25 @@ impl App {
     }
 
     fn starting(deps: Deps, simulator: Simulator, before_prepare: Option<Hook>) -> Self {
-        let (core, done) = Core::new(deps, simulator, before_prepare);
+        let (follow, asked) = watch::channel(Follow::first());
+        let (trail, trails) = watch::channel(Trail::empty(map::FIRST_EPOCH, 0));
+        let (core, done) = Core::new(deps, simulator, before_prepare, follow);
         let first = core.model();
         let (publish, models) = watch::channel(Numbered { seq: 1, value: first.clone() });
         let (inbox, received) = mpsc::unbounded_channel();
+        let jobs = core.jobs.clone();
+        let follower = tokio::spawn(map::follow(asked, trail, move |report| {
+            let _ = jobs.send(Done::Trail(report));
+        }));
         let task = tokio::spawn(run(core, received, done, publish, first));
-        Self { inbox, models, shut: AtomicBool::new(false), task: Mutex::new(Some(task)) }
+        Self {
+            inbox,
+            models,
+            trails,
+            shut: AtomicBool::new(false),
+            task: Mutex::new(Some(task)),
+            follower: Mutex::new(Some(follower)),
+        }
     }
 
     /// Queue `intent`, and return at once.
@@ -291,8 +313,28 @@ impl App {
         }
     }
 
+    /// What changed in the Map tab's trail since the caller's last delta. `epoch`, `after_seq` and
+    /// `rev` are what the caller holds from it: its `epoch` and `rev`, and the last closed `seq` it
+    /// now holds; 0, 0 and 0 at first.
+    ///
+    /// Another epoch resolves at once with a reset and the whole trail. The current one waits
+    /// until the trail's `rev` differs from `rev`, then gives the closed segments past `after_seq`
+    /// and the open one. A call that is waiting resolves, with a reset, when the epoch moves.
+    /// `None` once the app has shut down.
+    pub async fn next_trail(&self, epoch: u32, after_seq: u32, rev: u64) -> Option<TrailDelta> {
+        let mut trails = self.trails.clone();
+        loop {
+            // Closed: the follower has ended, and the app with it.
+            trails.has_changed().ok()?;
+            if let Some(delta) = trails.borrow_and_update().owed(epoch, after_seq, rev) {
+                return Some(delta);
+            }
+            trails.changed().await.ok()?;
+        }
+    }
+
     /// Stop a capture, committing its last batch, close the link, publish the shut-down model and
-    /// end the models.
+    /// end the models and the trail.
     pub async fn shutdown(&self) {
         self.shut.store(true, Ordering::Relaxed);
         let _ = self.inbox.send(Message::Shutdown);
@@ -307,6 +349,19 @@ impl App {
             None => {
                 let mut models = self.models.clone();
                 while models.changed().await.is_ok() {}
+            }
+        }
+        // The task's state has dropped, so the follower ends.
+        let follower = self.follower.lock().await.take();
+        match follower {
+            Some(follower) => {
+                if let Err(error) = follower.await {
+                    tracing::error!(%error, "the map's follower panicked");
+                }
+            }
+            None => {
+                let mut trails = self.trails.clone();
+                while trails.changed().await.is_ok() {}
             }
         }
     }
@@ -434,8 +489,10 @@ async fn heard(held: &mut Held, over: Option<LinkOver>) -> Heard {
     }
 }
 
-/// What a Captures job reports, on the task's job channel.
+/// What a Captures job or the map's follower reports, on the task's job channel.
 enum Done {
+    /// The map's follower read a trail.
+    Trail(map::Report),
     /// A read of the captures directory ended. Only the read numbered `seq`, the latest, counts.
     Rows { seq: u64, rows: Result<io::Result<Vec<CaptureRow>>, Unwound> },
     /// An export ended.
@@ -548,6 +605,26 @@ struct Core {
     /// Whether the form was last seeded from the device's view, so [`Self::follow_form`] sees it
     /// arrive and go.
     form_live: bool,
+    /// The Map tab.
+    map: MapShown,
+}
+
+/// The Map tab, as the task holds it.
+struct MapShown {
+    /// The map is on screen.
+    visible: bool,
+    /// How many times it has come on screen.
+    shows: u32,
+    /// The trail's epoch: it moves whenever `shown` changes.
+    epoch: u32,
+    /// The capture shown.
+    shown: Option<PathBuf>,
+    /// A `Show` naming a capture picked it.
+    pinned: bool,
+    /// The follower's last word on this epoch.
+    read: Option<Outcome>,
+    /// What the follower reads.
+    follow: watch::Sender<Follow>,
 }
 
 impl Core {
@@ -555,6 +632,7 @@ impl Core {
         deps: Deps,
         simulator: Simulator,
         before_prepare: Option<Hook>,
+        follow: watch::Sender<Follow>,
     ) -> (Self, mpsc::UnboundedReceiver<Done>) {
         let (jobs, done) = mpsc::unbounded_channel();
         let version =
@@ -599,6 +677,15 @@ impl Core {
             job: None,
             upload_captures: 0,
             ticket: 0,
+            map: MapShown {
+                visible: false,
+                shows: 0,
+                epoch: map::FIRST_EPOCH,
+                shown: None,
+                pinned: false,
+                read: None,
+                follow,
+            },
             tab,
             form_live: false,
         };
@@ -608,10 +695,11 @@ impl Core {
     /// The model as of now.
     fn model(&self) -> AppModel {
         let stage = self.at.stage();
+        let wants = Wants::of(stage);
         let units = self.tab.units();
         AppModel {
             stage,
-            wants: Wants::of(stage),
+            wants: Wants { location: wants.location || self.map.visible, ..wants },
             link: LinkModel {
                 kind: self.over,
                 up: self.view.as_ref().is_some_and(|view| view.link.up),
@@ -628,10 +716,24 @@ impl Core {
                 units,
             ),
             scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref(), units),
-            map: Default::default(),
+            map: map::model(
+                self.map.epoch,
+                self.map.shown.as_deref(),
+                self.map.pinned,
+                self.map_live(),
+                self.map.read,
+                self.loaded,
+                self.here(),
+            ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
         }
+    }
+
+    /// Where the phone is: the view's position, else the phone's own fix run, as of now.
+    fn here(&self) -> Option<map::Here> {
+        let position = self.view.as_ref().map(|view| &view.position);
+        map::here(position, self.location.as_ref(), Utc::now().timestamp_millis())
     }
 
     /// The Captures tab's model: the cards as last built, and the job.
@@ -695,7 +797,9 @@ impl Core {
         self.pairing_anchor.map(|(reported, at)| device::counted(reported, at.elapsed()))
     }
 
-    /// When a count the model shows next moves: the pairing window's, or the scan budget's.
+    /// When a count the model shows next moves: the pairing window's, or the scan budget's. While
+    /// the map is visible with no view, the phone's own fix is read each second, as nothing else
+    /// wakes the task when it moves.
     fn next_tick(&self) -> Option<Instant> {
         let now = Instant::now();
         let pairing = match self.pairing_anchor {
@@ -711,7 +815,9 @@ impl Core {
             );
             now + if part.is_zero() { Duration::from_secs(1) } else { part }
         });
-        [pairing, retry].into_iter().flatten().min()
+        let here = (self.map.visible && self.view.is_none() && self.location.is_some())
+            .then(|| now + Duration::from_secs(1));
+        [pairing, retry, here].into_iter().flatten().min()
     }
 
     /// At launch, connect to the device remembered when the saved link is Bluetooth.
@@ -759,7 +865,8 @@ impl Core {
         let intent = match intent {
             Intent::Captures(intent) => return self.captures_intent(intent).await,
             Intent::Settings(intent) => return self.settings_intent(intent),
-            Intent::Device(_) | Intent::Scan(_) | Intent::Map(_) => intent,
+            Intent::Map(intent) => return self.map_intent(intent),
+            Intent::Device(_) | Intent::Scan(_) => intent,
         };
         if let Intent::Scan(ScanIntent::Start { .. }) = intent
             && matches!(self.at, At::Idle | At::Summary)
@@ -967,12 +1074,24 @@ impl Core {
     }
 
     /// Step the flow on `event`, and run each effect, stepping again on what each came to. The
-    /// cards are rebuilt when the capture running changed.
+    /// cards are rebuilt when the capture running changed, and the map follows it: a scan that
+    /// starts is shown, unpinning any capture, and one that stops stays shown, read once more.
     async fn feed(&mut self, event: Event) {
         let was_running = self.running().map(Path::to_path_buf);
         self.step(event).await;
         if self.running() != was_running.as_deref() {
             self.rebuild_cards();
+            if self.running().is_some() {
+                self.map.pinned = false;
+                self.pick_map();
+            } else {
+                // The live read does not say how the saved capture reads: it loads until the
+                // follower's last read does, which a hidden map holds until it is shown.
+                if self.map.shown.is_some() && self.map.shown == was_running {
+                    self.map.read = None;
+                }
+                self.send_follow();
+            }
         }
     }
 
@@ -1499,6 +1618,85 @@ impl Core {
     }
 }
 
+/// The Map tab.
+impl Core {
+    /// Take one of the Map tab's intents.
+    fn map_intent(&mut self, intent: MapIntent) {
+        match intent {
+            MapIntent::Visible(visible) => {
+                if visible && !self.map.visible {
+                    self.map.shows = self.map.shows.wrapping_add(1);
+                }
+                self.map.visible = visible;
+                if visible {
+                    self.check_map_shown();
+                }
+                self.send_follow();
+            }
+            MapIntent::Show { capture: None } => {
+                self.map.pinned = false;
+                self.pick_map();
+            }
+            MapIntent::Show { capture: Some(name) } => {
+                if let Some(row) = self.row(&name) {
+                    self.set_map(Some(row.path), true);
+                }
+            }
+        }
+    }
+
+    /// Whether the capture shown is the one running.
+    fn map_live(&self) -> bool {
+        self.map.shown.is_some() && self.running() == self.map.shown.as_deref()
+    }
+
+    /// Show the default capture, unless one is pinned.
+    fn pick_map(&mut self) {
+        if self.map.pinned {
+            self.send_follow();
+            return;
+        }
+        let shown = map::default_capture(self.running(), &self.rows, Path::exists);
+        self.set_map(shown, false);
+    }
+
+    /// Show `shown`, moving the epoch when it is another capture.
+    fn set_map(&mut self, shown: Option<PathBuf>, pinned: bool) {
+        if shown != self.map.shown {
+            self.map.epoch = self.map.epoch.checked_add(1).unwrap_or(map::FIRST_EPOCH);
+            self.map.shown = shown;
+            self.map.read = None;
+        }
+        self.map.pinned = pinned;
+        self.send_follow();
+    }
+
+    /// Return the map to the default when the capture shown is no longer in the directory.
+    fn check_map_shown(&mut self) {
+        if self.map.shown.as_deref().is_some_and(|shown| !shown.exists()) {
+            tracing::info!("the capture on the map is gone");
+            self.map.pinned = false;
+            self.pick_map();
+        }
+    }
+
+    /// Tell the follower what to read now.
+    fn send_follow(&self) {
+        let follow = Follow {
+            epoch: self.map.epoch,
+            capture: self.map.shown.clone(),
+            live: self.map_live(),
+            visible: self.map.visible,
+            shows: self.map.shows,
+        };
+        self.map.follow.send_if_modified(|asked| {
+            let changed = *asked != follow;
+            *asked = follow;
+            changed
+        });
+    }
+}
+
 /// The Captures tab.
 impl Core {
     /// Take one of the Captures tab's intents.
@@ -1506,6 +1704,7 @@ impl Core {
         match intent {
             CapturesIntent::Refresh => {
                 self.reread_keys();
+                self.check_map_shown();
                 self.refresh();
             }
             CapturesIntent::Export { capture } => self.export(&capture),
@@ -1535,11 +1734,18 @@ impl Core {
     /// Take a job's report.
     fn done(&mut self, done: Done) {
         match done {
+            Done::Trail(report) => {
+                if report.epoch == self.map.epoch {
+                    self.map.read = Some(report.outcome);
+                }
+            }
             Done::Rows { seq, rows } => {
                 if seq != self.rows_seq {
                     return;
                 }
                 self.loaded = true;
+                // A list that could not be read says nothing of what the map shows.
+                let listed = matches!(rows, Ok(Ok(_)));
                 match rows {
                     Ok(Ok(rows)) => {
                         self.rows = rows;
@@ -1559,6 +1765,9 @@ impl Core {
                 let keys = self.settings.saved().api_keys;
                 self.involved = upload::involved(&keys);
                 self.rebuild_cards();
+                if listed {
+                    self.pick_map();
+                }
             }
             Done::Exported { capture, result } => {
                 let job = match result {
@@ -1853,6 +2062,7 @@ impl Core {
             }
         };
         self.job = Some(Job::Shown(job));
+        self.check_map_shown();
         self.refresh();
     }
 

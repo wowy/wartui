@@ -15,9 +15,10 @@ crate-type = ["cdylib", "staticlib", "lib"]
 
 [features]
 # `WireSim`, a simulated bridge at the byte level, the uploads and release fetches sent to a local
-# listener, and a node image that passes every check, for tests and the smoke programs. It turns
-# on `wartui-app`'s fixtures too. No shipped build enables it.
-testing = ["wartui-app/testing"]
+# listener, a node image that passes every check, and an app core over a simulated fleet a test
+# configures, for tests and the smoke programs. It turns on `wartui-app`'s fixtures and
+# `wartui-mobile`'s seams too. No shipped build enables it.
+testing = ["wartui-app/testing", "wartui-mobile/testing"]
 
 [dependencies]
 futures-util = "0.3.34"

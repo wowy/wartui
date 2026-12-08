@@ -33,6 +33,7 @@ use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::{Distance, Temperature, Units};
 
 pub mod captures;
+pub mod map;
 pub mod settings;
 
 /// The link line with no link open.
