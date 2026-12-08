@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
@@ -11,16 +12,30 @@ use wartui_core::store::open_readonly;
 use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings};
 use wartui_mobile::{DeviceIntent, Intent, LinkOver, ScanIntent, Stage, Tone};
 
-use crate::common::{Loopback, WAIT, until_model};
+use crate::common::{Loopback, Memory, WAIT, until_model};
 
-/// An app with its files in `dir`, over `radio` and `location`.
+/// An app with its files in `dir`, over `radio` and `location`, its settings saved nowhere.
 fn app(dir: &Path, radio: Option<Arc<Radio>>, location: Option<Arc<LocationFeed>>) -> Arc<App> {
+    started(dir, radio, Settings::unsaved(), location)
+}
+
+/// An app with its files in `dir`, over `radio`, with `settings`.
+fn app_with(dir: &Path, radio: Option<Arc<Radio>>, settings: Arc<Settings>) -> Arc<App> {
+    started(dir, radio, settings, None)
+}
+
+fn started(
+    dir: &Path,
+    radio: Option<Arc<Radio>>,
+    settings: Arc<Settings>,
+    location: Option<Arc<LocationFeed>>,
+) -> Arc<App> {
     let config = AppConfig {
         captures_dir: dir.join("captures").to_str().expect("a UTF-8 path").to_owned(),
         temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
         build: HostBuild::default(),
     };
-    App::start(config, radio, Settings::unsaved(), location, None).expect("the app starts")
+    App::start(config, radio, settings, location, None).expect("the app starts")
 }
 
 fn simulate(nodes: u8) -> Intent {
@@ -169,6 +184,112 @@ async fn app_reaches_a_wire_sim_when_radio_loops_back() {
 
     assert_eq!(model.value.link.kind, Some(LinkOver::Bluetooth));
     assert!(model.value.link.up, "{:?}", model.value.link);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_shows_node_cards_when_simulated_bridge_is_idle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), None).await;
+    let model =
+        until_model(&app, |model| model.device.nodes.len() == 3 && model.device.bridge.is_some())
+            .await
+            .value;
+
+    let device = model.device;
+    assert_eq!(device.slots, 14);
+    let labels: Vec<&str> = device.nodes.iter().map(|node| node.label.as_str()).collect();
+    assert_eq!(labels, ["N1", "N2", "N3"]);
+    assert!(device.nodes.iter().all(|node| node.power_cycle_lock.is_none()), "{:?}", device.nodes);
+    let bridge = device.bridge.expect("a device card");
+    assert!(bridge.name.text.starts_with("device "), "{:?}", bridge.name);
+    assert_eq!(bridge.link.text, "simulated");
+    assert_eq!(device.disconnect_confirm, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let saved = "[bridge]\nmac = \"02:00:00:00:BB:01\"\nlink = \"bluetooth\"\n";
+    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let app = app_with(dir.path(), Some(Loopback::radio()), settings);
+
+    // No intent is sent: the app connects to the device it remembers.
+    let model =
+        until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+
+    assert_eq!(model.value.link.kind, Some(LinkOver::Bluetooth));
+    let bridge = model.value.device.bridge.expect("a device card");
+    assert_eq!(bridge.name.text, "device BB:01");
+    assert_eq!(model.value.device.connect.problem, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_starts_no_bluetooth_connect_when_saved_link_is_usb() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let saved = "[bridge]\nmac = \"02:00:00:00:BB:01\"\nlink = \"usb\"\n";
+    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let (radio, driver) = Loopback::steered();
+    let app = app_with(dir.path(), Some(radio), settings);
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let model = app.model().value;
+    assert_eq!(model.stage, Stage::NoBridge);
+    assert_eq!(model.link.kind, None);
+    assert_eq!(driver.scans(), 0, "no scan started");
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_fills_the_picker_when_several_bridges_advertise() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, driver) = Loopback::several(&[[0x02, 0xAA]]);
+    let app = app(dir.path(), Some(radio), None);
+
+    // No device named and none remembered: the survey hears two.
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let model =
+        until_model(&app, |model| model.device.connect.searched && !model.device.connect.searching)
+            .await
+            .value;
+
+    assert_eq!(model.stage, Stage::NoBridge);
+    let mut keys: Vec<String> =
+        model.device.connect.nearby.iter().map(|bridge| bridge.key.clone()).collect();
+    keys.sort();
+    assert_eq!(keys, ["02:AA".to_owned(), driver.tail()]);
+    assert_eq!(model.device.connect.problem, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_holds_a_scan_when_it_would_be_the_fifth_in_thirty_seconds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, driver) = Loopback::steered();
+    let app = app(dir.path(), Some(radio), None);
+    let connect = || Intent::Device(DeviceIntent::Connect { bridge: Some(driver.tail()) });
+
+    for started in 1..=4 {
+        app.send(connect()).expect("the app takes it");
+        timeout(WAIT, async {
+            while driver.scans() < started {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a scan in time");
+        app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+        until_model(&app, |model| model.stage == Stage::NoBridge).await;
+    }
+
+    app.send(connect()).expect("the app takes it");
+    let held = until_model(&app, |model| model.device.connect.retry_in_s.is_some()).await.value;
+    assert!(held.device.connect.retry_in_s.is_some_and(|secs| secs <= 30), "{held:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(driver.scans(), 4, "the fifth start is held");
     app.shutdown().await;
 }
 

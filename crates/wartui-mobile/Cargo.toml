@@ -17,6 +17,7 @@ testing = []
 [dependencies]
 # `clock` for `Local`: the Captures tab words upload dates in the phone's own zone.
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+futures-util = "0.3.34"
 tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 wartui-app = { path = "../wartui-app" }

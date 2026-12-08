@@ -445,12 +445,12 @@ pub const NO_BRIDGE: &str =
 pub fn not_ready(why: &NotReady) -> String {
     let text = match why {
         // Compared against the transport's own text, so the two cannot drift.
-        NotReady::Down(reason) | NotReady::Retried(reason)
+        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. }
             if *reason == TransportError::NoBridgeFound.to_string() =>
         {
             NO_BRIDGE.to_owned()
         }
-        NotReady::Down(reason) | NotReady::Retried(reason) => reason.clone(),
+        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason.clone(),
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the bridge did not answer".to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
@@ -683,6 +683,8 @@ fn without_os_error(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use wartui_bridge::DisconnectCause;
+
     use super::*;
 
     #[test]
@@ -708,7 +710,8 @@ mod tests {
 
     #[test]
     fn not_ready_names_data_port_when_no_bridge_is_attached() {
-        let line = not_ready(&NotReady::Down(TransportError::NoBridgeFound.to_string()));
+        let reason = TransportError::NoBridgeFound.to_string();
+        let line = not_ready(&NotReady::Down { reason, cause: DisconnectCause::Other });
         assert_eq!(line, NO_BRIDGE);
         assert!(!line.contains("--bridge"), "{line}");
     }
@@ -716,7 +719,8 @@ mod tests {
     #[test]
     fn not_ready_passes_reason_through_when_bridge_is_otherwise_down() {
         let reason = "the serial port closed".to_owned();
-        assert_eq!(not_ready(&NotReady::Retried(reason.clone())), reason);
+        let retried = NotReady::Retried { reason: reason.clone(), cause: DisconnectCause::Other };
+        assert_eq!(not_ready(&retried), reason);
     }
 
     #[test]

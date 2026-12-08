@@ -6,11 +6,12 @@ use chrono::{NaiveDate, NaiveTime};
 use wartui_app::position::Sources;
 use wartui_app::settings::Link;
 use wartui_app::view::{
-    Answers, Augmentation, BridgeView, ChannelBar, FanShown, Fault, FirmwareShown, FixShown,
-    HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus, Note, PlannerShown,
-    Planning, PlatformView, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
-    ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown,
-    SdSpeed, SettingsShown, Severity, ShareShown, SkyDate, SlotShown, View, approx,
+    Answers, Augmentation, BridgeStatusShown, BridgeView, ChannelBar, FanShown, Fault,
+    FirmwareShown, FixShown, HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus,
+    Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered, PowerCycle,
+    ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown,
+    SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity, ShareShown, SkyDate,
+    SlotShown, View, approx,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
@@ -27,8 +28,8 @@ use wartui_proto::bus::{
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{ScanMode, Share};
 use wartui_proto::link::{
-    BRIDGE_VERSION, Central, End, PowerOutcome, SdFormatOutcome, SdLog, SdState, SdStatus,
-    Standing, Trial,
+    BRIDGE_VERSION, BridgeHealth, Central, End, PairWindow, PowerOutcome, SdFormatOutcome, SdLog,
+    SdState, SdStatus, Standing, Trial,
 };
 use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes};
 use wartui_proto::reset::ResetCause;
@@ -142,6 +143,35 @@ fn view_names_bridge_when_it_has_announced_itself() {
     };
     assert_eq!(shown, Some(bridge));
     assert_eq!(usb(&snapshot(None)).bridge, None);
+}
+
+#[test]
+fn view_shows_bridge_status_when_bridge_reports_bonds_window_and_die_temperature() {
+    let mut snapshot = running(Vec::new());
+    if let Some(status) = &mut snapshot.bridge_status {
+        status.bluetooth.bonds = 2;
+        status.bluetooth.window = PairWindow::Open { secs: 95 };
+        status.health = BridgeHealth { p4_die_temp: DieTemp::from_c(47), radio: None };
+    }
+    let shown = BridgeStatusShown {
+        bonds: 2,
+        pairing: PairingShown::Open { secs: 95 },
+        uptime_ms: 60_000,
+        die_temp_c: Some(47),
+    };
+    assert_eq!(usb(&snapshot).bridge_status, Some(shown));
+    assert_eq!(usb(&snapshot).slots, 14);
+}
+
+#[test]
+fn view_shows_no_bridge_status_when_link_is_down_or_bridge_has_not_reported() {
+    let mut down = running(Vec::new());
+    down.link_up = false;
+    assert_eq!(usb(&down).bridge_status, None);
+    let mut unreported = running(Vec::new());
+    unreported.bridge_status = None;
+    assert_eq!(usb(&unreported).bridge_status, None);
+    assert_eq!(usb(&snapshot(None)).slots, 0, "no bridge has announced a carrier");
 }
 
 #[test]

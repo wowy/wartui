@@ -183,6 +183,8 @@ struct Shared {
     links: Vec<Link>,
     /// The running scan's sightings.
     sightings: Option<mpsc::UnboundedSender<Sighting>>,
+    /// Until when a scan start is held, as by a phone's budget.
+    scans_held_until: Option<Instant>,
     did: Vec<(Instant, Did)>,
     /// When the fake was made, which every `Ready`'s uptime counts from.
     booted: Instant,
@@ -206,6 +208,7 @@ impl FakeRadio {
             identifies: Vec::new(),
             links: Vec::new(),
             sightings: None,
+            scans_held_until: None,
             did: Vec::new(),
             booted: Instant::now(),
         };
@@ -222,6 +225,12 @@ impl FakeRadio {
     /// Make `call` never answer from now on. It is still recorded as asked.
     pub(super) fn never_answers(&self, call: Call) {
         self.lock().unanswered.push(call);
+    }
+
+    /// Hold every scan start until `until`, in [`Radio::scan_slot`] and in [`Radio::scan`] alike,
+    /// as a radio that keeps a budget of starts.
+    pub(super) fn hold_scans_until(&self, until: Instant) {
+        self.lock().scans_held_until = Some(until);
     }
 
     /// Put `bridge` in range.
@@ -427,6 +436,8 @@ impl Radio for FakeRadio {
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
         async move {
             self.adapter()?;
+            // A start is held in the call too, as a budgeted radio's is.
+            self.scan_slot().await;
             self.ask(Call::Scan, Did::ScanStarted).await;
             let (tx, mut rx) = mpsc::unbounded_channel();
             let mut shared = self.lock();
@@ -450,6 +461,16 @@ impl Radio for FakeRadio {
             shared.sightings = Some(tx);
             let stream = stream::poll_fn(move |cx| rx.poll_recv(cx));
             Ok(stream.boxed())
+        }
+        .boxed()
+    }
+
+    fn scan_slot(&self) -> BoxFuture<'_, ()> {
+        async move {
+            let held = self.lock().scans_held_until;
+            if let Some(until) = held {
+                tokio::time::sleep_until(until).await;
+            }
         }
         .boxed()
     }

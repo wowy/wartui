@@ -26,6 +26,16 @@
 //!
 //! **An intent the stage does not allow is ignored**, with a notice ([`Said`]) where the operator
 //! should know why.
+//!
+//! **A survey runs with no link open**, so it keeps `NoBridge`. `FindBridges` surveys to fill the
+//! picker; a `Connect` with no device named and none remembered surveys to connect the only one
+//! heard ([`Event::FindToConnect`]), and `crate::app` feeds back what it heard
+//! ([`Event::Surveyed`]). Either drops a link being opened first. A transport that hears several
+//! devices and was named none is stopped, and the same survey fills the picker
+//! ([`Event::SeveralAdvertising`]).
+//!
+//! **`OpenPairing` and `PowerCycle` go to the device held**, from `Idle` to `Scanning`; with no
+//! device, before it answers, or while a capture stops, they are refused with a notice.
 
 use crate::device::DeviceIntent;
 use crate::intent::Intent;
@@ -117,6 +127,12 @@ pub(crate) enum Event {
     Stopped { link_back: bool, ended: bool },
     /// The watch failed to stop at Start, and its link went with it.
     WatchFailed,
+    /// A `Connect` with no device named and none remembered.
+    FindToConnect,
+    /// A survey ended. `connect`: the key of the one device a survey to connect heard.
+    Surveyed { connect: Option<String> },
+    /// The transport heard several devices and was named none.
+    SeveralAdvertising,
 }
 
 /// Why a capture did not start.
@@ -143,6 +159,14 @@ pub(crate) enum Effect {
     SkipFixWait,
     /// Stop the capture, and report when it has.
     StopCapture,
+    /// Survey for the devices nearby, and with `connect_one`, connect the only one heard.
+    Survey { connect_one: bool },
+    /// Open the device's pairing window.
+    OpenPairing,
+    /// Power-cycle the node in `slot`.
+    PowerCycle { slot: u8 },
+    /// Show the receiver's sky, or stop.
+    ShowSky(bool),
     /// Tell the operator.
     Say(Said),
 }
@@ -159,15 +183,15 @@ pub(crate) enum Opening {
 /// A notice the flow raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Said {
-    /// Start, with no bridge.
+    /// Start, `OpenPairing` or `PowerCycle`, with no bridge.
     NeedsBridge,
-    /// Start, before the bridge has answered.
+    /// Start, `OpenPairing` or `PowerCycle`, before the bridge has answered.
     StillConnecting,
-    /// Connect or Simulate, with a bridge already connected.
+    /// Connect, Simulate or `FindBridges`, with a bridge already connected.
     BridgeConnected,
     /// Start, while a capture runs.
     ScanRunning,
-    /// Start, while a capture stops.
+    /// Start, `OpenPairing` or `PowerCycle`, while a capture stops.
     ScanStopping,
     /// The operator disconnected, and the capture was saved.
     CaptureSaved,
@@ -230,6 +254,14 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         }
         // The transport reconnects, so the stage holds (the module's `//!`).
         Event::LinkDropped | Event::LinkBack => (at, vec![]),
+        Event::FindToConnect => find(at, true),
+        Event::Surveyed { connect: Some(bridge) } if at == At::NoBridge => {
+            let opening = Opening::Bluetooth { bridge: Some(bridge) };
+            (At::Connecting, vec![Effect::Open(opening)])
+        }
+        Event::SeveralAdvertising if at == At::Connecting => {
+            (At::NoBridge, vec![Effect::Close, Effect::Survey { connect_one: false }])
+        }
         // Each of these answers an effect of the stage it names, so it arrives nowhere else.
         Event::OpenFailed
         | Event::Announced
@@ -237,7 +269,9 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::Started { .. }
         | Event::Refused(_)
         | Event::FixHeld
-        | Event::WatchFailed => (at, vec![]),
+        | Event::WatchFailed
+        | Event::Surveyed { .. }
+        | Event::SeveralAdvertising => (at, vec![]),
     }
 }
 
@@ -263,6 +297,10 @@ fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
         DeviceIntent::Connect { bridge } => Opening::Bluetooth { bridge },
         DeviceIntent::Simulate { nodes } => Opening::Simulated { nodes },
         DeviceIntent::Disconnect => return disconnect(at),
+        DeviceIntent::FindBridges => return find(at, false),
+        DeviceIntent::OpenPairing => return on_device(at, Effect::OpenPairing),
+        DeviceIntent::PowerCycle { slot } => return on_device(at, Effect::PowerCycle { slot }),
+        DeviceIntent::ShowSky(on) => return (at, vec![Effect::ShowSky(on)]),
     };
     match at {
         At::NoBridge => (At::Connecting, vec![Effect::Open(opening)]),
@@ -271,6 +309,29 @@ fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
         At::Idle | At::WaitingForFix | At::Scanning | At::Stopping(_) | At::Summary => {
             (at, vec![Effect::Say(Said::BridgeConnected)])
         }
+    }
+}
+
+/// What a survey asked for at `at` does, connecting the only device heard when `connect_one`.
+fn find(at: At, connect_one: bool) -> (At, Vec<Effect>) {
+    let survey = Effect::Survey { connect_one };
+    match at {
+        At::NoBridge => (at, vec![survey]),
+        // The link being opened is dropped for the survey.
+        At::Connecting => (At::NoBridge, vec![Effect::Close, survey]),
+        At::Idle | At::WaitingForFix | At::Scanning | At::Stopping(_) | At::Summary => {
+            (at, vec![Effect::Say(Said::BridgeConnected)])
+        }
+    }
+}
+
+/// What an intent for the device held, `effect`, does at `at`.
+fn on_device(at: At, effect: Effect) -> (At, Vec<Effect>) {
+    match at {
+        At::Idle | At::Summary | At::WaitingForFix | At::Scanning => (at, vec![effect]),
+        At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
+        At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
+        At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
     }
 }
 
@@ -424,6 +485,102 @@ mod tests {
             let (at, effects) = step(at, Event::WatchFailed);
             assert_eq!(at, At::NoBridge);
             assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::CaptureNotStarted)]);
+        }
+    }
+
+    fn device(intent: DeviceIntent) -> Event {
+        Event::Intent(Intent::Device(intent))
+    }
+
+    #[test]
+    fn flow_surveys_when_find_bridges_comes_with_no_bridge() {
+        let (at, effects) = step(At::NoBridge, device(DeviceIntent::FindBridges));
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Survey { connect_one: false }]));
+    }
+
+    #[test]
+    fn flow_drops_link_and_surveys_when_find_bridges_comes_while_connecting() {
+        let (at, effects) = step(At::Connecting, device(DeviceIntent::FindBridges));
+        let survey = Effect::Survey { connect_one: false };
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close, survey]));
+    }
+
+    #[test]
+    fn flow_says_bridge_connected_when_find_bridges_comes_later() {
+        for at in [At::Idle, At::Scanning, At::Stopping(Then::Summary), At::Summary] {
+            let (stays, effects) = step(at, device(DeviceIntent::FindBridges));
+            assert_eq!((stays, effects), (at, vec![Effect::Say(Said::BridgeConnected)]));
+        }
+    }
+
+    #[test]
+    fn flow_surveys_to_connect_when_connect_names_nothing_and_nothing_is_remembered() {
+        let (at, effects) = step(At::NoBridge, Event::FindToConnect);
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Survey { connect_one: true }]));
+        let (at, effects) = step(At::Connecting, Event::FindToConnect);
+        let survey = Effect::Survey { connect_one: true };
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close, survey]));
+        let (at, effects) = step(At::Idle, Event::FindToConnect);
+        assert_eq!((at, effects), (At::Idle, vec![Effect::Say(Said::BridgeConnected)]));
+    }
+
+    #[test]
+    fn flow_connects_when_survey_heard_one_bridge() {
+        let heard = Event::Surveyed { connect: Some("96:C4".to_owned()) };
+        let (at, effects) = step(At::NoBridge, heard);
+        let opening = Opening::Bluetooth { bridge: Some("96:C4".to_owned()) };
+        assert_eq!((at, effects), (At::Connecting, vec![Effect::Open(opening)]));
+    }
+
+    #[test]
+    fn flow_ignores_survey_when_it_names_no_bridge_or_the_stage_moved_on() {
+        let (at, effects) = step(At::NoBridge, Event::Surveyed { connect: None });
+        assert_eq!((at, effects), (At::NoBridge, vec![]));
+        let heard = Event::Surveyed { connect: Some("96:C4".to_owned()) };
+        let (at, effects) = step(At::Connecting, heard);
+        assert_eq!((at, effects), (At::Connecting, vec![]));
+    }
+
+    #[test]
+    fn flow_closes_and_fills_picker_when_several_bridges_advertise_while_connecting() {
+        let (at, effects) = step(At::Connecting, Event::SeveralAdvertising);
+        let survey = Effect::Survey { connect_one: false };
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close, survey]));
+        let (at, effects) = step(At::Idle, Event::SeveralAdvertising);
+        assert_eq!((at, effects), (At::Idle, vec![]));
+    }
+
+    #[test]
+    fn flow_sends_to_device_when_pairing_or_power_cycle_comes_with_a_device_held() {
+        for at in [At::Idle, At::Summary, At::WaitingForFix, At::Scanning] {
+            let (stays, effects) = step(at, device(DeviceIntent::OpenPairing));
+            assert_eq!((stays, effects), (at, vec![Effect::OpenPairing]));
+            let (stays, effects) = step(at, device(DeviceIntent::PowerCycle { slot: 7 }));
+            assert_eq!((stays, effects), (at, vec![Effect::PowerCycle { slot: 7 }]));
+        }
+    }
+
+    #[test]
+    fn flow_refuses_pairing_and_power_cycle_when_no_device_is_held() {
+        let cases = [
+            (At::NoBridge, Said::NeedsBridge),
+            (At::Connecting, Said::StillConnecting),
+            (At::Stopping(Then::Summary), Said::ScanStopping),
+        ];
+        for (at, said) in cases {
+            for intent in [DeviceIntent::OpenPairing, DeviceIntent::PowerCycle { slot: 0 }] {
+                let (stays, effects) = step(at, device(intent));
+                assert_eq!((stays, effects), (at, vec![Effect::Say(said)]));
+            }
+        }
+    }
+
+    #[test]
+    fn flow_shows_sky_when_asked_anywhere() {
+        for at in [At::NoBridge, At::Connecting, At::Idle, At::Scanning, At::Stopping(Then::Ended)]
+        {
+            let (stays, effects) = step(at, device(DeviceIntent::ShowSky(true)));
+            assert_eq!((stays, effects), (at, vec![Effect::ShowSky(true)]));
         }
     }
 

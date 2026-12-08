@@ -50,7 +50,8 @@
 //! [`SimConfig::planner`]. A `SetWardriveEsp` sets the setting `Status` reports, off at the start;
 //! no phone links. It has no flash, and connects once and never reboots, so all four last the
 //! simulator's life, and the duty starts at full. Its node supply never fails, so `Status` reports
-//! none lost.
+//! none lost. It holds no Bluetooth bond: an `OpenPairing` opens its pairing window for
+//! [`PAIR_WINDOW_SECS`], which `Status` counts down, and a `ClearBonds` has nothing to clear.
 //!
 //! Its microSD slot holds a 32 GB card with no FAT32 volume. A `FormatSd` shows it formatting
 //! for [`SD_FORMAT`], about as long as a real card takes, then ready with the free space
@@ -85,10 +86,10 @@ use wartui_proto::fleet::{Fleet, Report, SlotMsg, ToSlot};
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::{
     BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, FromNodeBody, HostOwner,
-    HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PowerOutcome, RadioInfo,
-    RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome,
-    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr, SupplyStats, Trial,
-    UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
+    HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PAIR_WINDOW_SECS, PairWindow,
+    PowerOutcome, RadioInfo, RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes,
+    SdFile, SdFileOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr,
+    SupplyStats, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
@@ -855,6 +856,8 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
     let mut fan_duty = FanDuty::FULL;
     let mut wardrive_esp = false;
     let mut sd = SimSd::new();
+    // When the pairing window an `OpenPairing` opened closes.
+    let mut pairing_until: Option<tokio::time::Instant> = None;
 
     loop {
         // A format ending first, so a `Status` asked for after it shows the card ready.
@@ -927,6 +930,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     // A host on USB, and no Bluetooth link to report.
                     bluetooth: BluetoothStatus {
                         owner: HostOwner::Usb,
+                        window: pair_window(pairing_until),
                         wardrive_esp,
                         ..BluetoothStatus::default()
                     },
@@ -973,8 +977,14 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 | HostToBridge::StopScan
                 | HostToBridge::SetPool { .. }
                 | HostToBridge::SetPlanner { .. } => None,
-                // It has no Bluetooth link to pair or bonds to clear.
-                HostToBridge::OpenPairing | HostToBridge::ClearBonds => None,
+                // Answered by the next `Status`, as on the P4.
+                HostToBridge::OpenPairing => {
+                    let open = Duration::from_secs(u64::from(PAIR_WINDOW_SECS));
+                    pairing_until = Some(tokio::time::Instant::now() + open);
+                    None
+                }
+                // It holds no bond to clear.
+                HostToBridge::ClearBonds => None,
                 // Answered when the format ends, or at once while one runs.
                 HostToBridge::FormatSd => sd.format(),
                 HostToBridge::Reset => Some(BridgeToHost::Log {
@@ -1725,6 +1735,18 @@ const WRAP: u128 = 1 << 32;
 
 fn elapsed_us(started: tokio::time::Instant) -> u32 {
     u32::try_from(started.elapsed().as_micros() % WRAP).unwrap_or(0)
+}
+
+/// The pairing window as `Status` reports it: open, in whole seconds rounded up, until
+/// `until`.
+fn pair_window(until: Option<tokio::time::Instant>) -> PairWindow {
+    let left = until.map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
+    match left.map(|left| left.as_millis().div_ceil(1000)) {
+        Some(secs) if secs > 0 => {
+            PairWindow::Open { secs: u16::try_from(secs).unwrap_or(u16::MAX) }
+        }
+        _ => PairWindow::Closed,
+    }
 }
 
 fn elapsed_ms(started: tokio::time::Instant) -> u32 {

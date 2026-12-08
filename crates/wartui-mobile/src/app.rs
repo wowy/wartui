@@ -47,6 +47,29 @@
 //! directory is the app's alone. The sweep takes this process's own pid as dead, so it assumes one
 //! `App` per process over that directory: a second would delete a live upload's parts. The phone
 //! app builds the core once, for the life of the process.
+//!
+//! **The radio is wrapped once in the scan budget** (`scan_budget`), and the transport and the
+//! survey both take the wrapped one, so every scan start counts against one budget.
+//!
+//! **A survey is held like a link**, with no link open: a task running `ble::survey` for
+//! [`SURVEY_FOR`]. Opening a link, another survey and a close each end it first, aborting the task
+//! and stopping its scan. What it heard fills the picker, keyed by octets: the radio's own key for
+//! a peer stays in this module.
+//!
+//! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
+//! sets it from its notices and its end, and a survey from what it heard or how it failed. A
+//! round that ends naming nothing sets it only when none is held, so a named cause is not lost to
+//! a round that ran out while the transport waited to retry. `FindBridges`, `Connect` and the
+//! device's announcement clear it.
+//!
+//! **A remembered device connects at launch**: with a radio, a device remembered and `[bridge]
+//! link` saved as `bluetooth`, the task sends itself `Connect` before it takes anything else. The
+//! watch saves the link and the device once one announces itself, as `run` does, so a device last
+//! reached over USB starts no Bluetooth connect.
+//!
+//! **Counts move each second without a report.** The device reports its pairing window every few
+//! seconds; the task anchors each report and counts it down, and wakes at each whole second while
+//! the window is open or a scan start would be held, publishing only on change.
 
 use std::collections::VecDeque;
 use std::io;
@@ -65,15 +88,17 @@ use wartui_app::export::ExportError;
 use wartui_app::ops::{NotReady, ReadyNotice, ReadyWaited};
 use wartui_app::position::Sources;
 use wartui_app::session::{
-    HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig, SessionEnd,
+    Controls, HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig,
+    SessionEnd,
 };
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
-use wartui_app::view::View;
+use wartui_app::view::{PairingShown, View};
 use wartui_app::watch::Watch;
-use wartui_bridge::pipe::Radio;
-use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_bridge::ble;
+use wartui_bridge::pipe::{Radio, RadioError, Sighting};
+use wartui_bridge::{BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
@@ -81,22 +106,28 @@ use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::ubx;
+use wartui_proto::bus::Slot;
 use wartui_proto::link::BRIDGE_VERSION;
 
 use crate::captures::{
     self, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
     UploadWhich,
 };
+use crate::device::{self, Cause, ConnectModel, DeviceIntent};
 use crate::flow::{self, At, Effect, Event, Refusal};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
+use crate::scan_budget::Budgeted;
 use crate::wording;
 use crate::wording::captures as words;
 
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+/// How long a survey listens for the devices nearby.
+const SURVEY_FOR: Duration = Duration::from_secs(4);
 
 /// One `.db`, its WAL folded in.
 const MIME_DATABASE: &str = "application/vnd.sqlite3";
@@ -286,7 +317,10 @@ async fn run(
     let mut seq = 1;
     core.remove_leftovers().await;
     core.refresh();
+    core.launch().await;
+    publish_changed(&publish, &mut seq, &mut last, core.model());
     loop {
+        let tick = core.next_tick();
         tokio::select! {
             message = inbox.recv() => match message {
                 Some(Message::Intent(intent)) => core.intent(intent).await,
@@ -299,6 +333,9 @@ async fn run(
                 core.notice = None;
                 core.notice_until = None;
             }
+            // Only the counts moved: the model is rebuilt below.
+            () = expiry(tick) => {}
+            () = started(core.scans.as_deref()) => {}
         }
         publish_changed(&publish, &mut seq, &mut last, core.model());
     }
@@ -321,6 +358,14 @@ fn publish_changed(
     }
 }
 
+/// Resolves after the next scan start `scans` makes, or never with no radio.
+async fn started(scans: Option<&Budgeted>) {
+    match scans {
+        Some(scans) => scans.started().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Resolves at `until`, or never.
 async fn expiry(until: Option<Instant>) {
     match until {
@@ -335,6 +380,8 @@ enum Held {
     /// Nothing open.
     #[default]
     Nothing,
+    /// A survey, with no link open. `connect_one`: connect the only device it hears.
+    Surveying { task: JoinHandle<Result<Vec<Sighting>, RadioError>>, connect_one: bool },
     /// A link, waiting for the bridge, and the wait's notices as they come.
     Opening { link: LinkHandle, notices: Vec<ReadyNotice> },
     /// A link between a watch and a capture, with the bridge it still had announced.
@@ -356,6 +403,8 @@ enum Heard {
     Snapshot(bool),
     /// The stop ended. Boxed: what a stop gives back is large.
     Stopped(Box<Result<Result<SessionEnd, Panicked>, JoinError>>),
+    /// The survey ended.
+    Surveyed(Result<Result<Vec<Sighting>, RadioError>, JoinError>),
 }
 
 /// The next thing `held` says, or never while it says nothing.
@@ -369,6 +418,7 @@ async fn heard(held: &mut Held, over: Option<LinkOver>) -> Heard {
             Heard::Snapshot(snapshots.changed().await.is_ok())
         }
         Held::Stopping { stop } => Heard::Stopped(Box::new(stop.await)),
+        Held::Surveying { task, .. } => Heard::Surveyed(task.await),
         Held::Nothing | Held::Linked { .. } => std::future::pending().await,
     }
 }
@@ -417,7 +467,10 @@ struct DeletePlan {
 
 /// The task's state.
 struct Core {
+    /// The phone's radio, held to the scan budget.
     radio: Option<Arc<dyn Radio>>,
+    /// The same radio, for what the budget holds.
+    scans: Option<Arc<Budgeted>>,
     settings: Settings,
     location: Option<FixFeed>,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
@@ -434,8 +487,15 @@ struct Core {
     waiting: Option<TextLine>,
     /// The bridge the wait heard announce itself, for the first watch.
     announced: Option<BridgeInfo>,
-    /// Why the last wait for the bridge ended without it, for the Device tab.
-    not_ready: Option<String>,
+    /// Finding and connecting a device, for the Device tab. `searching` and `retry_in_s` are
+    /// filled as the model is built.
+    connect: ConnectModel,
+    /// The key of the device the link being opened is for, if known.
+    connecting_to: Option<String>,
+    /// The pairing window the device last reported, and when.
+    pairing_anchor: Option<(PairingShown, Instant)>,
+    /// Whether the receiver's sky is on screen.
+    sky: bool,
     /// The capture running, or the last one.
     capture: Option<PathBuf>,
     /// The last capture stopped, for `Summary`.
@@ -484,8 +544,10 @@ impl Core {
         let version =
             deps.build.host_version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let involved = upload::involved(&deps.settings.saved().api_keys);
+        let scans = deps.radio.map(|radio| Arc::new(Budgeted::new(radio)));
         let core = Self {
-            radio: deps.radio,
+            radio: scans.clone().map(|scans| scans as Arc<dyn Radio>),
+            scans,
             settings: deps.settings,
             location: deps.location,
             health: deps.health,
@@ -498,7 +560,10 @@ impl Core {
             view: None,
             waiting: None,
             announced: None,
-            not_ready: None,
+            connect: ConnectModel::default(),
+            connecting_to: None,
+            pairing_anchor: None,
+            sky: false,
             capture: None,
             summary: None,
             notice: None,
@@ -533,7 +598,14 @@ impl Core {
                 line: wording::link_line(self.over, self.view.as_ref(), self.waiting.as_ref()),
             },
             notice: self.notice.clone(),
-            device: Default::default(),
+            device: device::model(
+                stage,
+                self.over,
+                self.view.as_ref(),
+                &self.connect_shown(),
+                self.pairing(),
+                self.sky,
+            ),
             scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref()),
             map: Default::default(),
             captures: self.captures_model(),
@@ -587,6 +659,68 @@ impl Core {
         }
     }
 
+    /// The connect as the model shows it: the survey running, and the scan budget counted now.
+    fn connect_shown(&self) -> ConnectModel {
+        let held_for = self.scans.as_ref().and_then(|scans| scans.held_for(Instant::now()));
+        ConnectModel {
+            searching: matches!(self.held, Held::Surveying { .. }),
+            retry_in_s: device::retry_in_s(held_for),
+            ..self.connect.clone()
+        }
+    }
+
+    /// The pairing window the device last reported, counted down to now.
+    fn pairing(&self) -> Option<PairingShown> {
+        self.pairing_anchor.map(|(reported, at)| device::counted(reported, at.elapsed()))
+    }
+
+    /// When a count the model shows next moves: the pairing window's, or the scan budget's.
+    fn next_tick(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let pairing = match self.pairing_anchor {
+            Some((PairingShown::Open { secs }, at)) => {
+                let next = now.duration_since(at).as_secs() + 1;
+                (next <= u64::from(secs)).then(|| at + Duration::from_secs(next))
+            }
+            Some((PairingShown::Closed | PairingShown::UntilBonded, _)) | None => None,
+        };
+        let retry = self.scans.as_ref().and_then(|scans| scans.held_for(now)).map(|left| {
+            let part = Duration::from_nanos(
+                u64::try_from(left.as_nanos() % 1_000_000_000).unwrap_or_default(),
+            );
+            now + if part.is_zero() { Duration::from_secs(1) } else { part }
+        });
+        [pairing, retry].into_iter().flatten().min()
+    }
+
+    /// At launch, connect to the device remembered when the saved link is Bluetooth.
+    async fn launch(&mut self) {
+        let remembered = self.settings.memory().recall().is_some();
+        let bluetooth = self.settings.saved().bridge.link == Some(Link::Bluetooth);
+        if self.radio.is_some() && remembered && bluetooth {
+            tracing::info!("connecting to the device remembered");
+            self.intent(Intent::Device(DeviceIntent::Connect { bridge: None })).await;
+        }
+    }
+
+    /// The controls of the watch or the capture held.
+    fn controls(&self) -> Option<Controls> {
+        match &self.held {
+            Held::Watching { watch, .. } => Some(watch.controls()),
+            Held::Capturing { session, .. } => Some(session.controls()),
+            Held::Nothing
+            | Held::Surveying { .. }
+            | Held::Opening { .. }
+            | Held::Linked { .. }
+            | Held::Stopping { .. } => None,
+        }
+    }
+
+    /// The problem `cause` names for the link being opened.
+    fn problem(&self, cause: Cause<'_>) -> Option<device::Problem> {
+        device::problem(cause, self.connecting_to.clone(), self.over)
+    }
+
     /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed.
     fn say(&mut self, line: TextLine) {
         self.notice = Some(line);
@@ -607,6 +741,15 @@ impl Core {
             self.say(why);
             return;
         }
+        if let Intent::Device(DeviceIntent::FindBridges | DeviceIntent::Connect { .. }) = intent {
+            self.connect.asked();
+        }
+        if let Intent::Device(DeviceIntent::Connect { bridge: None }) = intent
+            && self.settings.memory().recall().is_none()
+        {
+            self.feed(Event::FindToConnect).await;
+            return;
+        }
         self.feed(Event::Intent(intent)).await;
     }
 
@@ -617,37 +760,100 @@ impl Core {
             Heard::Snapshot(true) => self.snapshot().await,
             Heard::Snapshot(false) => self.feed(Event::Ended).await,
             Heard::Stopped(ended) => self.stopped(*ended).await,
+            Heard::Surveyed(ended) => self.surveyed(ended).await,
+        }
+    }
+
+    /// The survey ended: fill the picker, and with a survey to connect, connect the one heard.
+    async fn surveyed(&mut self, ended: Result<Result<Vec<Sighting>, RadioError>, JoinError>) {
+        let connect_one = match std::mem::take(&mut self.held) {
+            Held::Surveying { connect_one, .. } => connect_one,
+            other => {
+                self.held = other;
+                return;
+            }
+        };
+        self.connect.searched = true;
+        match ended {
+            Ok(Ok(sightings)) => {
+                let octets: Vec<[u8; 2]> =
+                    sightings.iter().map(|sighting| sighting.octets).collect();
+                self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
+                tracing::info!(heard = self.connect.nearby.len(), "survey");
+                if !connect_one {
+                    return;
+                }
+                match self.connect.nearby.as_slice() {
+                    [] => self.connect.problem = device::problem(Cause::NoneHeard, None, None),
+                    [one] => {
+                        let connect = Some(one.key.clone());
+                        self.feed(Event::Surveyed { connect }).await;
+                    }
+                    // The picker is filled, for the operator to pick.
+                    [_, _, ..] => {}
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "survey");
+                self.connect.problem = device::problem(Cause::Survey(&error), None, None);
+            }
+            Err(error) => tracing::error!(%error, "the survey's task"),
         }
     }
 
     /// A round of the wait for the bridge ended.
     async fn ready(&mut self, waited: ReadyWaited) {
-        if let Held::Opening { notices, .. } = &mut self.held {
-            for notice in notices.drain(..) {
-                let (ReadyNotice::Pairing(text) | ReadyNotice::Through(text)) = notice;
-                tracing::info!(text, "the wait for the bridge");
-                self.waiting = Some(TextLine::new(text, Tone::Hint));
-            }
+        let notices = match &mut self.held {
+            Held::Opening { notices, .. } => std::mem::take(notices),
+            _ => Vec::new(),
+        };
+        for notice in notices {
+            let (text, cause) = match notice {
+                ReadyNotice::Pairing(text) => (text, Cause::Pairing),
+                ReadyNotice::Through(text) => {
+                    self.connect.progress.push(TextLine::new(text.clone(), Tone::Hint));
+                    (text, Cause::Through)
+                }
+            };
+            tracing::info!(text, "the wait for the bridge");
+            self.waiting = Some(TextLine::new(text, Tone::Hint));
+            self.connect.problem = self.problem(cause);
         }
         match waited.ready {
             Ok(Some(info)) => {
                 tracing::info!(firmware = info.fw_version, "the bridge announced itself");
                 self.announced = Some(info);
+                self.connect.announced();
                 self.feed(Event::Announced).await;
             }
-            // No bridge yet, and nothing new to say: another round.
-            Ok(None) => {}
+            // No bridge yet, and nothing new to say: another round. It names nothing, so it
+            // replaces no named cause (the module's `//!`).
+            Ok(None) => {
+                if self.connect.problem.is_none() {
+                    self.connect.problem = self.problem(Cause::Silent);
+                }
+            }
             Err(why @ (NotReady::Closed | NotReady::Incompatible(_))) => {
                 let text = wording::not_ready(&why);
                 tracing::warn!(text, "the wait for the bridge ended");
-                self.say(TextLine::new(text.clone(), Tone::Fault));
-                self.not_ready = Some(text);
+                self.say(TextLine::new(text, Tone::Fault));
+                self.connect.problem = self.problem(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;
             }
             // The transport retries: say why, and wait again.
             Err(why) => {
                 let text = format!("link down: {}", wording::not_ready(&why));
                 self.waiting = Some(TextLine::new(text, Tone::Warning));
+                let several = matches!(
+                    why,
+                    NotReady::Down { cause: DisconnectCause::SeveralAdvertising, .. }
+                        | NotReady::Retried { cause: DisconnectCause::SeveralAdvertising, .. }
+                );
+                if several {
+                    self.feed(Event::SeveralAdvertising).await;
+                } else {
+                    self.connect.problem = self.problem(Cause::NotReady(&why));
+                }
             }
         }
     }
@@ -661,6 +867,13 @@ impl Core {
         };
         let over = self.over.unwrap_or(LinkOver::Simulated);
         let view = View::of(&snapshot, link::link(over));
+        self.anchor(view.bridge_status.map(|status| status.pairing));
+        let answered = self.view.as_ref().and_then(|view| view.answers.power.as_ref());
+        if let Some(answer) = &view.answers.power
+            && answered.map(|before| before.id) != Some(answer.id)
+        {
+            self.say(wording::power_answered(answer));
+        }
         let was_up = self.view.as_ref().map(|view| view.link.up);
         let (up, awaiting) = (view.link.up, view.awaiting_fix);
         self.view = Some(view);
@@ -671,6 +884,18 @@ impl Core {
         }
         if capturing && !awaiting && self.at == At::WaitingForFix {
             self.feed(Event::FixHeld).await;
+        }
+    }
+
+    /// Anchor the pairing window the device reports, `reported`, when it differs from the last.
+    fn anchor(&mut self, reported: Option<PairingShown>) {
+        match reported {
+            None => self.pairing_anchor = None,
+            Some(reported) => {
+                if self.pairing_anchor.map(|(anchored, _)| anchored) != Some(reported) {
+                    self.pairing_anchor = Some((reported, Instant::now()));
+                }
+            }
         }
     }
 
@@ -739,7 +964,26 @@ impl Core {
     /// Run `effect`, returning what it came to when the flow needs to hear it.
     async fn run(&mut self, effect: Effect) -> Option<Event> {
         match effect {
-            Effect::Open(opening) => self.open(&opening),
+            Effect::Open(opening) => self.open(&opening).await,
+            Effect::Survey { connect_one } => {
+                self.survey(connect_one).await;
+                None
+            }
+            Effect::OpenPairing => {
+                self.open_pairing();
+                None
+            }
+            Effect::PowerCycle { slot } => {
+                self.power_cycle(slot);
+                None
+            }
+            Effect::ShowSky(on) => {
+                self.sky = on;
+                if let Some(controls) = self.controls() {
+                    controls.show_sky(on);
+                }
+                None
+            }
             Effect::Close => {
                 self.close().await;
                 None
@@ -776,9 +1020,84 @@ impl Core {
         }
     }
 
-    /// Open `opening`'s link, and wait for the bridge on it.
-    fn open(&mut self, opening: &flow::Opening) -> Option<Event> {
+    /// Survey for the devices nearby, ending any survey held first.
+    async fn survey(&mut self, connect_one: bool) {
+        self.end_survey().await;
+        if !matches!(self.held, Held::Nothing) {
+            tracing::warn!("a survey asked for with a link held");
+            return;
+        }
+        let Some(radio) = self.radio.clone() else {
+            self.say(TextLine::new(wording::NO_RADIO, Tone::Fault));
+            return;
+        };
+        let task = tokio::spawn(async move { ble::survey(&*radio, SURVEY_FOR).await });
+        self.held = Held::Surveying { task, connect_one };
+    }
+
+    /// End a survey held: abort its task, and stop the scan it may have started.
+    async fn end_survey(&mut self) {
+        if !matches!(self.held, Held::Surveying { .. }) {
+            return;
+        }
+        if let Held::Surveying { task, .. } = std::mem::take(&mut self.held) {
+            task.abort();
+        }
+        if let Some(radio) = &self.radio {
+            radio.stop_scan().await;
+        }
+    }
+
+    /// Open the device's pairing window, on the link held while it is up.
+    fn open_pairing(&mut self) {
+        let up = self.view.as_ref().is_some_and(|view| view.link.up);
+        match self.controls() {
+            Some(controls) if up => {
+                if controls.command(Command::OpenPairing).is_err() {
+                    self.say(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
+                }
+            }
+            Some(_) | None => self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning)),
+        }
+    }
+
+    /// Power-cycle the node in `slot`, when its card allows it and the link is up as it arrives.
+    fn power_cycle(&mut self, slot: u8) {
+        let Some(view) = &self.view else {
+            self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning));
+            return;
+        };
+        let Some(row) = view.nodes.iter().find(|row| row.slot.index == slot) else {
+            self.say(TextLine::new(wording::NO_NODE_IN_SLOT, Tone::Warning));
+            return;
+        };
+        let lock = wording::power_cycle_lock(row.power_cycle);
+        let locked = lock.or_else(|| (!view.link.up).then_some(wording::LINK_DOWN));
+        if let Some(why) = locked {
+            self.say(TextLine::new(why, Tone::Warning));
+            return;
+        }
+        let (Some(slot), Some(controls)) = (Slot::from_u8(slot), self.controls()) else {
+            self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning));
+            return;
+        };
+        if controls.command(Command::PowerCycle { slot }).is_err() {
+            self.say(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
+        }
+    }
+
+    /// Open `opening`'s link, and wait for the bridge on it, ending any survey held first.
+    async fn open(&mut self, opening: &flow::Opening) -> Option<Event> {
+        self.end_survey().await;
         let over = link::over(opening);
+        self.connecting_to = match opening {
+            flow::Opening::Bluetooth { bridge: Some(key) } => Some(key.clone()),
+            flow::Opening::Bluetooth { bridge: None } => {
+                self.settings.memory().recall().map(device::key_of)
+            }
+            flow::Opening::Simulated { .. } => None,
+        };
+        self.pairing_anchor = None;
         self.settings = match over {
             LinkOver::Bluetooth => self.settings.clone().over(Link::Bluetooth),
             LinkOver::Usb => self.settings.clone().over(Link::Usb),
@@ -791,6 +1110,10 @@ impl Core {
             Ok(link) => {
                 self.over = Some(over);
                 self.held = Held::Opening { link, notices: Vec::new() };
+                if over == LinkOver::Bluetooth {
+                    let looking = wording::looking_for(self.connecting_to.as_deref());
+                    self.connect.progress.push(TextLine::new(looking, Tone::Hint));
+                }
                 None
             }
             Err(why) => {
@@ -805,6 +1128,13 @@ impl Core {
     async fn close(&mut self) {
         let link = match std::mem::take(&mut self.held) {
             Held::Nothing => None,
+            Held::Surveying { task, .. } => {
+                task.abort();
+                if let Some(radio) = &self.radio {
+                    radio.stop_scan().await;
+                }
+                None
+            }
             Held::Opening { link, .. } | Held::Linked { link, .. } => Some(link),
             Held::Watching { watch, .. } => match watch.stop().await {
                 Ok(end) => Some(end.link),
@@ -830,6 +1160,7 @@ impl Core {
         self.view = None;
         self.waiting = None;
         self.announced = None;
+        self.pairing_anchor = None;
     }
 
     /// The link a stop gave back, logging what it wrote.
@@ -872,6 +1203,7 @@ impl Core {
             health,
             self.settings.clone(),
         );
+        watch.controls().show_sky(self.sky);
         let snapshots = watch.snapshots();
         self.held = Held::Watching { watch, snapshots };
     }
@@ -927,6 +1259,7 @@ impl Core {
                 tracing::info!(db = %path.display(), bluetooth, "capture started");
                 self.capture = Some(path);
                 self.summary = None;
+                session.controls().show_sky(self.sky);
                 let snapshots = session.snapshots();
                 self.held = Held::Capturing { session, snapshots };
                 self.refresh();

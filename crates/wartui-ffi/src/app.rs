@@ -37,13 +37,15 @@ use std::sync::Arc;
 use wartui_app::session::HostBuild;
 use wartui_app::upload::Endpoints;
 use wartui_app::view::ChannelBar;
+use wartui_app::view::PairingShown;
 use wartui_bridge::pipe;
 use wartui_core::health::Health;
 use wartui_mobile::{
-    Allowed, AppModel, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, Deps, DeviceIntent,
-    DeviceModel, Dirs, FixWaitModel, Intent, JobModel, LinkModel, LinkOver, LocationRemedy,
-    MapIntent, MapModel, Numbered, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo,
-    ShareWhat, SiteProgress, SiteSummary, Stage, SummaryModel, TextLine, Tone, UploadWhich, Wants,
+    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, ConnectModel,
+    DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, FixWaitModel, Intent, JobModel, LinkModel,
+    LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem,
+    ReceiverCard, Remedy, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo, ShareWhat,
+    SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, TextLine, Tone, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -327,20 +329,196 @@ pub enum Intent {
 
 // The Device tab.
 
-/// What the Device tab shows. Empty until its fields are added.
+/// What the Device tab shows.
 #[uniffi::remote(Record)]
-pub struct DeviceModel {}
+pub struct DeviceModel {
+    /// Finding and connecting a device.
+    pub connect: ConnectModel,
+    /// The device, from `Idle` on.
+    pub bridge: Option<BridgeCard>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier.
+    pub slots: u8,
+    /// The nodes present, by slot.
+    pub nodes: Vec<NodeCard>,
+    /// The nodes by status: `12 ok, 1 stale`, `no nodes`.
+    pub nodes_line: TextLine,
+    /// The device's GPS receiver, only while it talks.
+    pub receiver: Option<ReceiverCard>,
+    /// Every fault, most urgent first.
+    pub faults: Vec<TextLine>,
+    /// What the operator should know that is no fault.
+    pub notes: Vec<TextLine>,
+    /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
+    pub disconnect_confirm: Option<TextLine>,
+}
+
+/// Finding and connecting a device.
+#[uniffi::remote(Record)]
+pub struct ConnectModel {
+    /// A survey is running.
+    pub searching: bool,
+    /// A survey has finished since the app started.
+    pub searched: bool,
+    /// The devices the last survey heard, by key.
+    pub nearby: Vec<NearbyBridge>,
+    /// The connect's steps, newest last: `looking for 96:C4`.
+    pub progress: Vec<TextLine>,
+    /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
+    pub problem: Option<Problem>,
+    /// Seconds until a scan start would not be held, while one would be: the buttons lock.
+    pub retry_in_s: Option<u32>,
+}
+
+/// A device a survey heard.
+#[uniffi::remote(Record)]
+pub struct NearbyBridge {
+    /// What the picker shows: `wartui 96:C4`.
+    pub name: String,
+    /// Its two advertised octets, `96:C4`, which `Connect` takes.
+    pub key: String,
+    /// The device the settings remember.
+    pub remembered: bool,
+}
+
+/// Why a connect or a survey failed, and what the phone can offer.
+#[uniffi::remote(Record)]
+pub struct Problem {
+    /// The headline: `the device refused this phone`.
+    pub line: TextLine,
+    /// The rest, one idea per line.
+    pub detail: Vec<TextLine>,
+    /// What the phone can offer.
+    pub remedy: Remedy,
+    /// The `NearbyBridge.key` it was connecting to, if one.
+    pub bridge: Option<String>,
+    /// The link it was on: Bluetooth for a connect, `None` for a survey.
+    pub over: Option<LinkOver>,
+}
+
+/// What the phone can offer for a `Problem`: what to do, never an Android screen, so iOS reads
+/// the same values.
+#[uniffi::remote(Enum)]
+pub enum Remedy {
+    /// Nothing to tap: it comes right on its own, or cannot be fixed from the phone.
+    Wait,
+    /// Turn the phone's Bluetooth on.
+    TurnBluetoothOn,
+    /// Grant the app's Bluetooth permission.
+    GrantBluetooth,
+    /// Try again.
+    Retry,
+    /// Accept the phone's pairing request.
+    AcceptPairing,
+    /// Power-cycle the device, and connect inside its pairing window.
+    PowerCycleBridge,
+    /// Forget the device in the phone's Bluetooth settings, then pair again.
+    ForgetInSystemSettings,
+    /// Update the device's firmware.
+    UpdateBridge,
+    /// Update the app.
+    UpdateApp,
+}
+
+/// The device, once it has announced itself.
+#[uniffi::remote(Record)]
+pub struct BridgeCard {
+    /// `device 96:C4`: the last two octets only.
+    pub name: TextLine,
+    /// `bluetooth, MTU 182`, or `link down: …`.
+    pub link: TextLine,
+    /// `firmware 0.7.0`.
+    pub firmware: TextLine,
+    /// `up 2 h 14 min`.
+    pub uptime: TextLine,
+    /// The P4's die: `47 °C`.
+    pub temperature: Option<TextLine>,
+    /// The lid fan: `fan 60%, 3,200 rpm`.
+    pub fan: Option<TextLine>,
+    /// The SD card: `SD 29.7 GB, 29.6 GB free`.
+    pub sd: Option<TextLine>,
+    /// Bonds the device holds.
+    pub bonds: u8,
+    /// Bonds it keeps at most; a new one past them evicts the oldest.
+    pub bonds_max: u8,
+    /// Whether a phone that holds no bond may pair, counted down each second.
+    pub pairing: PairingShown,
+    /// Why `OpenPairing` is locked, when it is: `link down`, `open until a host bonds`.
+    pub pairing_lock: Option<TextLine>,
+}
+
+/// A node.
+#[uniffi::remote(Record)]
+pub struct NodeCard {
+    /// The link's slot byte, which `PowerCycle` takes.
+    pub slot: u8,
+    /// Its place on the board, from 0: the silk number less one.
+    pub tile: u8,
+    /// `N4`.
+    pub label: String,
+    /// `alive`, `stale`, toned by severity.
+    pub status: TextLine,
+    /// `C5`.
+    pub board: String,
+    /// `57:84`.
+    pub tail: String,
+    /// `v0.1.0`, or `v0.1.0 -> v0.2.0` when it needs an update.
+    pub firmware: TextLine,
+    /// Its channels, `1-11,36-48`, or `bluetooth`, `idle`, `unassigned`.
+    pub share: TextLine,
+    /// Sightings it reported.
+    pub sightings: u64,
+    /// Its sighting batches lost on the way.
+    pub batches_lost: u64,
+    /// Its die: `52 °C`, `71 °C, hot`.
+    pub temperature: Option<TextLine>,
+    /// `supply dropped`.
+    pub supply: Option<TextLine>,
+    /// Why `PowerCycle` is locked: `link down`, `no carrier`. `None` when it is not.
+    pub power_cycle_lock: Option<TextLine>,
+}
+
+/// The device's GPS receiver, while it talks.
+#[uniffi::remote(Record)]
+pub struct ReceiverCard {
+    /// What its sentences say of its fix: `3D fix (DGPS)`.
+    pub status: TextLine,
+    /// `9 satellites used`, `12:34:56 UTC`, `altitude 41 m`, `speed 12 km/h`: one line each.
+    pub solution: Vec<TextLine>,
+    /// Every satellite in view, while `ShowSky(true)`.
+    pub sky: Vec<SkyRow>,
+}
+
+/// A satellite in view.
+#[uniffi::remote(Record)]
+pub struct SkyRow {
+    /// `GPS`, `Galileo`.
+    pub system: String,
+    /// Its PRN in that system.
+    pub prn: u16,
+    /// Signal to noise in dB-Hz, `None` when not tracked.
+    pub snr: Option<u8>,
+    /// The solution uses it.
+    pub used: bool,
+}
 
 /// What the Device tab asks for.
 #[uniffi::remote(Enum)]
 pub enum DeviceIntent {
-    /// Open the Bluetooth link to `bridge` (a whole address, or its last octets as `96:C4`), or
-    /// with `None`, to the bridge remembered, else the only one nearby.
+    /// Survey for the devices nearby, filling the picker.
+    FindBridges,
+    /// Open the Bluetooth link to `bridge`, a `NearbyBridge.key` (`96:C4`), or with `None`, to
+    /// the device remembered, else the only one nearby.
     Connect { bridge: Option<String> },
-    /// Stop any capture, close the link and go back to no bridge.
+    /// Stop any capture, close the link and go back to no device.
     Disconnect,
     /// Open the simulator with `nodes` nodes. Its captures are test data.
     Simulate { nodes: u8 },
+    /// Open the device's pairing window, so another phone or host can pair.
+    OpenPairing,
+    /// Switch the node in `slot`, a `NodeCard.slot`, off and on.
+    PowerCycle { slot: u8 },
+    /// The receiver's sky is on screen, or not.
+    ShowSky(bool),
 }
 
 // The Scan tab.
@@ -350,7 +528,7 @@ pub enum DeviceIntent {
 pub struct ScanModel {
     /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi +bt N3`.
     pub headline: TextLine,
-    /// Where rows are placed: `pos phone, 4 m`, `pos bridge, 9 sats`, `pos none`.
+    /// Where rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, `pos none`.
     pub position: TextLine,
     /// Seconds since the capture started, while one runs.
     pub elapsed_s: Option<u64>,

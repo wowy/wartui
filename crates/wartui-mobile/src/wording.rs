@@ -1,25 +1,31 @@
-//! The app's wording, in the terminal's terms (the crate's `//!` has the table).
-//! `wartui_app::view` decides what to say; this only words it.
+//! The app's wording, in the terminal's terms (the crate's `//!` has the table), except that the
+//! phone says "device" where the terminal says "bridge". `wartui_app::view` decides what to say;
+//! this only words it.
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
-//! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown` or `FeedLoss` fails to
-//! compile here until it is worded.
+//! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`, `FeedLoss`,
+//! `ShareShown`, `PowerCycle`, `SdShown` or `Constellation` fails to compile here until it is
+//! worded.
 //!
-//! The terminal's fixes name its commands (`wartui flash-bridge`); a phone's name the app and the
-//! bridge, which a phone updates itself.
+//! The terminal's fixes name its commands. A phone's name the app and the device, and
+//! `wartui flash-bridge` only where a computer is the remedy.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use wartui_app::ops::NotReady;
 use wartui_app::view::{
-    Augmentation, Fault, FixShown, LinkFault, LinkFaultKind, NodeStatus, Note, Planning,
-    ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom, ScanShown, View,
+    Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
+    NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
 use wartui_core::feed::FeedLoss;
+use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
-use wartui_proto::bus::Version;
-use wartui_proto::link::{BRIDGE_VERSION, End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
+use wartui_proto::bus::{Board, Version};
+use wartui_proto::link::{
+    BRIDGE_VERSION, End, HOST_SILENCE_SECS, PAIR_WINDOW_SECS, PowerOutcome, SdState, Standing,
+};
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
@@ -29,13 +35,13 @@ use crate::model::{LinkOver, TextLine, Tone};
 pub mod captures;
 
 /// The link line with no link open.
-pub const NO_BRIDGE: &str = "no bridge";
+pub const NO_BRIDGE: &str = "no device";
 
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
-pub const LOOKING: &str = "looking for the bridge";
+pub const LOOKING: &str = "looking for the device";
 
 /// Why Start is locked before the bridge has announced itself.
-pub const NOT_ANSWERED: &str = "the bridge has not answered yet";
+pub const NOT_ANSWERED: &str = "the device has not answered yet";
 
 /// Why Start is locked with the link down.
 pub const LINK_IS_DOWN: &str = "the link is down";
@@ -54,6 +60,10 @@ pub const WAITING_FOR_FIX: &str = "waiting for a fix before the scan starts";
 
 /// The notice when the capture takes no command: its queue is full, or it has stopped.
 pub const ENGINE_BUSY: &str = "the capture is not accepting commands";
+
+/// Why the link is down while a USB host holds the device: the transport's
+/// `wartui_proto::link::USB_TOOK_BRIDGE`, in the phone's terms.
+const USB_TOOK_DEVICE: &str = "the USB host took the device";
 
 /// The notice for Connect on a phone that gave the app no Bluetooth.
 pub const NO_RADIO: &str = "Bluetooth is not available to the app";
@@ -147,13 +157,13 @@ pub fn planning(planning: Planning) -> String {
 #[must_use]
 pub fn link_fault(fault: &LinkFault) -> String {
     let named = match fault.kind {
-        LinkFaultKind::NotAdvertising => "bridge out of range",
-        LinkFaultKind::NotBonded => "bridge not paired",
-        LinkFaultKind::MaybeNotBonded => "bridge may not be paired",
+        LinkFaultKind::NotAdvertising => "device out of range",
+        LinkFaultKind::NotBonded => "device not paired",
+        LinkFaultKind::MaybeNotBonded => "device may not be paired",
         LinkFaultKind::RadioOff => "Bluetooth is off",
         LinkFaultKind::NotAuthorized => "Bluetooth permission refused",
         LinkFaultKind::StaleBond => "pairing is stale; forget and pair again",
-        LinkFaultKind::SeveralAdvertising => "several bridges nearby",
+        LinkFaultKind::SeveralAdvertising => "several devices nearby",
         LinkFaultKind::Other => return fault.detail.clone(),
     };
     named.to_owned()
@@ -187,7 +197,7 @@ pub fn fault(fault: &Fault) -> String {
             match from {
                 RejectsFrom::Bridge => {
                     format!(
-                        "gps: {rejected} unreadable lines and no fix from the bridge's receiver"
+                        "gps: {rejected} unreadable lines and no fix from the device's receiver"
                     )
                 }
                 RejectsFrom::PinnedBaud => {
@@ -204,7 +214,7 @@ pub fn fault(fault: &Fault) -> String {
         Fault::Incompatible { frames } => {
             format!("{} frames from an older firmware — update", thousands(*frames))
         }
-        Fault::BridgeDropped { frames } => format!("bridge dropped {}", thousands(*frames)),
+        Fault::BridgeDropped { frames } => format!("device dropped {}", thousands(*frames)),
         Fault::BridgeRestarted { cause } => restart(*cause).to_owned(),
         Fault::FanStopped { duty_pct } => {
             format!("fan stopped at {duty_pct}%: unplugged or stalled")
@@ -220,13 +230,13 @@ pub fn fault(fault: &Fault) -> String {
 const fn restart(cause: ResetCause) -> &'static str {
     match cause {
         // Never a fault, so never asked for.
-        ResetCause::PowerOn => "bridge powered on",
-        ResetCause::Software => "bridge rebooted (firmware reset)",
-        ResetCause::Watchdog => "bridge rebooted (watchdog)",
-        ResetCause::Lockup => "bridge rebooted (CPU lockup)",
-        ResetCause::Brownout => "bridge rebooted (brownout)",
-        ResetCause::External => "bridge rebooted (reset over USB)",
-        ResetCause::Unknown => "bridge rebooted (cause unknown)",
+        ResetCause::PowerOn => "device powered on",
+        ResetCause::Software => "device rebooted (firmware reset)",
+        ResetCause::Watchdog => "device rebooted (watchdog)",
+        ResetCause::Lockup => "device rebooted (CPU lockup)",
+        ResetCause::Brownout => "device rebooted (brownout)",
+        ResetCause::External => "device rebooted (reset over USB)",
+        ResetCause::Unknown => "device rebooted (cause unknown)",
     }
 }
 
@@ -243,14 +253,14 @@ pub fn note(note: &Note) -> String {
             format!("buffer full {}", figures.join("  "))
         }
         Note::UsbHoldsBridge => {
-            format!("link down: {USB_TOOK_BRIDGE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
+            format!("link down: {USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
         }
         Note::WaitingOnPairing { notice } | Note::WaitingOnReady { notice } => notice.clone(),
         Note::BridgeMinorApart { bridge, host, older: End::Bridge } => {
-            format!("update the bridge: bridge {bridge} is older than wartui {host}")
+            format!("update the device: device firmware {bridge} is older than wartui {host}")
         }
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
-            format!("update the app: bridge {bridge} is newer than wartui {host}")
+            format!("update the app: device firmware {bridge} is newer than wartui {host}")
         }
     }
 }
@@ -260,16 +270,16 @@ pub fn note(note: &Note) -> String {
 pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> String {
     match standing {
         Standing::Apart { older: End::Bridge } => format!(
-            "update the bridge: firmware {bridge} is older than wartui {host}, which only \
+            "update the device: firmware {bridge} is older than wartui {host}, which only \
              updates or resets it"
         ),
         Standing::Apart { older: End::Host } => format!(
-            "update the app: bridge firmware {bridge} is newer than wartui {host}, which only \
+            "update the app: device firmware {bridge} is newer than wartui {host}, which only \
              updates or resets it"
         ),
         // The last two are never incompatible, and read as a build this one cannot read.
         Standing::OtherBuild | Standing::Same | Standing::Fewer { .. } => format!(
-            "update the bridge to this app's firmware: bridge firmware {bridge} and wartui \
+            "update the device to this app's firmware: device firmware {bridge} and wartui \
              {host} are different builds"
         ),
     }
@@ -279,9 +289,9 @@ pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> Strin
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     match why {
-        NotReady::Down(reason) | NotReady::Retried(reason) => reason.clone(),
+        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason.clone(),
         NotReady::Closed => "the link closed".to_owned(),
-        NotReady::SilentAfterPairing => "the bridge did not answer".to_owned(),
+        NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
         NotReady::Incompatible(core) => incompatible(core.version, BRIDGE_VERSION, core.standing),
     }
@@ -308,7 +318,7 @@ pub fn fix(fix: FixShown) -> String {
 
 /// The bridge's receiver while it talks: what its sentences say of its fix, and the satellites in
 /// its solution. `None` while it is silent, and with no receiver on the bridge.
-fn bridge_receiver(view: &View) -> Option<(FixShown, Option<u8>)> {
+pub(crate) fn bridge_receiver(view: &View) -> Option<(FixShown, Option<u8>)> {
     let receiver = view.receiver.as_ref().filter(|r| r.port == ReceiverPort::Bridge)?;
     let ReceiverStatus::Reading { fix, silent_secs: None } = receiver.status else {
         return None;
@@ -325,7 +335,7 @@ fn bridge_receiver(view: &View) -> Option<(FixShown, Option<u8>)> {
     Some((fix, satellites))
 }
 
-/// Where the rows are placed: `pos phone, 4 m`, `pos bridge, 9 sats`, or `pos none` and why the
+/// Where the rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
 pub fn position(view: &View) -> String {
@@ -340,8 +350,8 @@ pub fn position(view: &View) -> String {
             }
             PositionSource::Gps => {
                 return match bridge_receiver(view) {
-                    Some((_, Some(n))) => format!("pos bridge, {n} sats"),
-                    Some((_, None)) => "pos bridge".to_owned(),
+                    Some((_, Some(n))) => format!("pos device, {n} sats"),
+                    Some((_, None)) => "pos device".to_owned(),
                     None => "pos gps".to_owned(),
                 };
             }
@@ -360,7 +370,7 @@ pub fn position(view: &View) -> String {
 #[must_use]
 pub fn fix_wait(view: &View) -> String {
     if let Some((shown, _)) = bridge_receiver(view) {
-        return format!("bridge gps: {}", fix(shown));
+        return format!("device gps: {}", fix(shown));
     }
     match view.platform {
         Some(platform) => match platform.loss {
@@ -394,7 +404,7 @@ pub fn nodes_line(ok: u32, total: u32, others: &[(String, NodeStatus)]) -> Strin
     line
 }
 
-/// The header's link line: `BT 96:C4 up`, `SIM up`, `no bridge`, or `link down: {why}`. `waiting`
+/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. `waiting`
 /// is what the wait for the bridge last said, shown until a view arrives.
 #[must_use]
 pub fn link_line(
@@ -450,7 +460,7 @@ pub fn not_simulated(error: &dyn std::fmt::Display) -> String {
 /// The notice for a Connect whose bridge name names no bridge.
 #[must_use]
 pub fn not_a_bridge(given: &str) -> String {
-    format!("{given} is not a bridge's address")
+    format!("{given} is not a device's address")
 }
 
 /// A notice the flow raises, naming `file`, the capture's, where it says one was saved.
@@ -460,10 +470,10 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         None => lead.to_owned(),
     };
     match said {
-        Said::NeedsBridge => TextLine::new("connect a bridge first", Tone::Warning),
+        Said::NeedsBridge => TextLine::new("connect a device first", Tone::Warning),
         Said::StillConnecting => TextLine::new(NOT_ANSWERED, Tone::Warning),
         Said::BridgeConnected => {
-            TextLine::new("a bridge is connected: disconnect it first", Tone::Warning)
+            TextLine::new("a device is connected: disconnect it first", Tone::Warning)
         }
         Said::ScanRunning => TextLine::new(SCAN_RUNNING, Tone::Warning),
         Said::ScanStopping => TextLine::new(SCAN_STOPPING, Tone::Warning),
@@ -472,9 +482,353 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::LinkClosedCaptureSaved => TextLine::new(saved("the link closed"), Tone::Warning),
         Said::StopFailed => TextLine::new("the capture may not have closed out", Tone::Fault),
         Said::CaptureNotStarted => {
-            TextLine::new("the capture did not start: the watch on the bridge failed", Tone::Fault)
+            TextLine::new("the capture did not start: the watch on the device failed", Tone::Fault)
         }
     }
+}
+
+// The Device tab.
+
+/// The link line of a device with the link down, and why `OpenPairing` and a node's power-cycle
+/// are locked then.
+pub const LINK_DOWN: &str = "link down";
+
+/// Why a node's power-cycle is locked on a device with no carrier.
+pub const NO_CARRIER: &str = "no carrier";
+
+/// Why `OpenPairing` is locked while the device holds no bond: its window is open already.
+pub const OPEN_UNTIL_BONDED: &str = "open until a host bonds";
+
+/// The notice for a `PowerCycle` of a slot that holds no node.
+pub const NO_NODE_IN_SLOT: &str = "no node in that slot";
+
+/// What `Disconnect` ends while a capture runs.
+pub const DISCONNECT_CONFIRM: &str = "stop the capture and disconnect?";
+
+/// The nodes line with no node heard.
+pub const NO_NODES: &str = "no nodes";
+
+/// A problem's line: Bluetooth is off.
+pub const BLUETOOTH_OFF: &str = "Bluetooth is off";
+
+/// A problem's line: the app may not use Bluetooth.
+pub const BLUETOOTH_REFUSED: &str = "wartui needs Bluetooth permission to reach the device";
+
+/// A problem's line: the phone has no Bluetooth to use.
+pub const NO_BLUETOOTH: &str = "this phone has no Bluetooth";
+
+/// A problem's line: no device was heard.
+pub const NONE_ADVERTISING: &str = "no wartui device is advertising";
+
+/// What [`NONE_ADVERTISING`] asks of the operator, and what else it may mean.
+pub const NONE_ADVERTISING_DETAIL: [&str; 2] =
+    ["power it and come closer", "another host or a WardriveESP phone may hold its one connection"];
+
+/// A problem's line: the phone's own pairing request waits on the operator.
+pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
+
+/// A problem's line: the link is up and the device has not announced itself.
+pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
+
+/// What [`NOT_ANSWERING`] may mean: a USB host holds the device, which comes back on its own.
+#[must_use]
+pub fn usb_may_hold() -> String {
+    format!("a USB host may hold it: it answers {HOST_SILENCE_SECS} s after USB goes quiet")
+}
+
+/// A problem's line: the device refused a phone it holds no bond for.
+pub const REFUSED: &str = "the device refused this phone";
+
+/// What [`REFUSED`] asks of the operator: a pairing window, and a stale bond forgotten first.
+#[must_use]
+pub fn refused_detail() -> [String; 2] {
+    let minutes = PAIR_WINDOW_SECS / 60;
+    [
+        format!(
+            "power-cycle the device and connect within {minutes} minutes, or open pairing from a \
+             paired host"
+        ),
+        "if this phone was paired before, forget the device in Bluetooth settings first".to_owned(),
+    ]
+}
+
+/// A problem's line: the device dropped the bond this phone holds.
+pub const FORGOT: &str = "the device forgot this phone";
+
+/// What [`FORGOT`] asks of the operator.
+pub const FORGOT_DETAIL: &str = "forget it in Bluetooth settings, then pair again";
+
+/// A problem's line: the pairing request went unanswered.
+pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted in time";
+
+/// A problem's line: the transport ended.
+pub const LINK_CLOSED: &str = "the link closed";
+
+/// A problem's line for a device that shares only the frozen core with the app: both versions.
+#[must_use]
+pub fn both_versions(bridge: Version, host: Version) -> String {
+    format!("the device runs firmware {bridge}, and this app {host}")
+}
+
+/// The fix for a device older than the app.
+pub const UPDATE_DEVICE: &str = "update the device from a computer with wartui flash-bridge";
+
+/// The fix for an app older than the device.
+pub const UPDATE_APP: &str = "update the app";
+
+/// The fix for a device on another build of the app's version.
+pub const FLASH_THIS_BUILD: &str =
+    "put this build's firmware on the device with wartui flash-bridge";
+
+/// What a connect is doing: `looking for 96:C4`, or `looking for a device` with none named.
+#[must_use]
+pub fn looking_for(key: Option<&str>) -> String {
+    key.map_or_else(|| "looking for a device".to_owned(), |key| format!("looking for {key}"))
+}
+
+/// A device heard nearby, by its two advertised octets: `wartui 96:C4`.
+#[must_use]
+pub fn nearby_name(key: &str) -> String {
+    format!("wartui {key}")
+}
+
+/// The device card's name: `device 96:C4`.
+#[must_use]
+pub fn device_name(tail: &str) -> String {
+    format!("device {tail}")
+}
+
+/// The device card's link with the link up: `bluetooth, MTU 182`, `usb` or `simulated`.
+#[must_use]
+pub fn device_link(over: LinkOver, host: HostShown) -> String {
+    match over {
+        LinkOver::Bluetooth => match host {
+            HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
+            HostShown::Bluetooth { mtu: None } | HostShown::Usb { .. } => "bluetooth".to_owned(),
+        },
+        LinkOver::Usb => "usb".to_owned(),
+        LinkOver::Simulated => "simulated".to_owned(),
+    }
+}
+
+/// The device's firmware: `firmware 0.7.0`.
+#[must_use]
+pub fn device_firmware(firmware: &str) -> String {
+    format!("firmware {firmware}")
+}
+
+/// How long the device has run: `up 45 s`, `up 14 min`, `up 2 h 14 min`, `up 3 d 2 h`.
+#[must_use]
+pub fn uptime(ms: u32) -> String {
+    let secs = ms / 1000;
+    let (days, hours, minutes) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    if days > 0 {
+        format!("up {days} d {hours} h")
+    } else if hours > 0 {
+        format!("up {hours} h {minutes} min")
+    } else if minutes > 0 {
+        format!("up {minutes} min")
+    } else {
+        format!("up {secs} s")
+    }
+}
+
+/// The uptime line before the device's first `Status`, or with the link down.
+pub const UPTIME_UNKNOWN: &str = "uptime unknown";
+
+/// A die temperature: `47 °C`.
+#[must_use]
+pub fn temperature(c: i16) -> String {
+    format!("{c} °C")
+}
+
+/// The lid fan: `fan 60%, 3,200 rpm`, or `fan 60%` before a tach reading.
+#[must_use]
+pub fn fan(fan: FanShown) -> String {
+    match fan.rpm {
+        Some(rpm) => format!("fan {}%, {} rpm", fan.duty_pct, thousands(u64::from(rpm))),
+        None => format!("fan {}%", fan.duty_pct),
+    }
+}
+
+/// The SD card: `SD 29.7 GB, 29.6 GB free`, `SD: no card`. `None` with the link down, before the
+/// first `Status`, and with no slot.
+#[must_use]
+pub fn sd(sd: &SdShown) -> Option<String> {
+    let (state, card_mb, free_mb) = match *sd {
+        SdShown::NoBridge | SdShown::Waiting | SdShown::NoSlot => return None,
+        SdShown::Card { state, card_mb, free_mb, .. } => (state, card_mb, free_mb),
+    };
+    Some(match state {
+        SdState::NoCard => "SD: no card".to_owned(),
+        SdState::NoFat32 => format!("SD {}, not FAT32", size(card_mb)),
+        SdState::Ready => match free_mb {
+            Some(free) => format!("SD {}, {} free", size(card_mb), size(free)),
+            None => format!("SD {}", size(card_mb)),
+        },
+        SdState::Formatting => "SD formatting".to_owned(),
+        SdState::Failed => "SD failed".to_owned(),
+    })
+}
+
+/// A size in MiB, as `29.7 GB` from 1 GiB up, else `512 MB`.
+fn size(mb: u32) -> String {
+    if mb >= 1024 { format!("{:.1} GB", f64::from(mb) / 1024.0) } else { format!("{mb} MB") }
+}
+
+/// How a phone colors a node of `severity`.
+#[must_use]
+pub const fn severity_tone(severity: Severity) -> Tone {
+    match severity {
+        Severity::Ok => Tone::Ok,
+        Severity::Notice => Tone::Hint,
+        Severity::Warning => Tone::Warning,
+        Severity::Fault => Tone::Fault,
+    }
+}
+
+/// A node's board: `C5`.
+#[must_use]
+pub fn board(board: Board) -> String {
+    match board {
+        Board::Esp32c5 => "C5".to_owned(),
+        Board::Esp32c6 => "C6".to_owned(),
+        Board::Esp32p4 => "P4".to_owned(),
+        Board::Unknown(byte) => format!("board {byte}"),
+    }
+}
+
+/// A node's firmware: `v0.1.0`, or `v0.1.0 -> v0.2.0` when it needs an update.
+#[must_use]
+pub fn node_firmware(firmware: &FirmwareShown) -> String {
+    match &firmware.update_to {
+        Some(to) => format!("v{} -> v{to}", firmware.version),
+        None => format!("v{}", firmware.version),
+    }
+}
+
+/// A node's share: its channels, `bluetooth`, `idle` or `unassigned`, with `pending` while the
+/// node has not taken it.
+#[must_use]
+pub fn share(share: &ShareShown) -> String {
+    let pending =
+        |text: String, pending: bool| if pending { format!("{text} pending") } else { text };
+    match share {
+        ShareShown::Channels { channels, pending: waits } => {
+            pending(channel_list(channels), *waits)
+        }
+        ShareShown::Bluetooth { pending: waits } => pending("bluetooth".to_owned(), *waits),
+        ShareShown::Idle => "idle".to_owned(),
+        ShareShown::Unassigned => "unassigned".to_owned(),
+    }
+}
+
+/// Why a node's power-cycle is locked, or `None` when it is not.
+#[must_use]
+pub const fn power_cycle_lock(power: PowerCycle) -> Option<&'static str> {
+    match power {
+        PowerCycle::Allowed => None,
+        PowerCycle::NotConnected => Some(LINK_DOWN),
+        PowerCycle::NoCarrier => Some(NO_CARRIER),
+    }
+}
+
+/// The device's answer to a power-cycle.
+#[must_use]
+pub fn power_answered(answer: &PowerAnswered) -> TextLine {
+    let node = &answer.slot.label;
+    match answer.outcome {
+        PowerOutcome::Done => TextLine::new(format!("{node} power-cycled"), Tone::Ok),
+        PowerOutcome::NoCarrier => {
+            TextLine::new(format!("{node} not power-cycled: no carrier"), Tone::Warning)
+        }
+        PowerOutcome::NotDriven => TextLine::new(
+            format!("{node} not power-cycled: the carrier does not drive that slot"),
+            Tone::Warning,
+        ),
+        PowerOutcome::Failed => TextLine::new(
+            format!("{node} not power-cycled: the carrier did not answer"),
+            Tone::Fault,
+        ),
+    }
+}
+
+/// What the nodes line counts a node of `status` as: `ok` for an alive one, and `rebooted`
+/// whatever the count.
+const fn counted_as(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Alive => "ok",
+        NodeStatus::Rebooted { .. } => "rebooted",
+        NodeStatus::Starting => "starting",
+        NodeStatus::Stale => "stale",
+        NodeStatus::OffBus => "off bus",
+        NodeStatus::NoHeartbeat => "no heartbeat",
+        NodeStatus::NeedsUpdate => "needs update",
+        NodeStatus::HostBehind => "host behind",
+    }
+}
+
+/// The order the nodes line counts in.
+const COUNTED: [&str; 8] = [
+    "ok",
+    "rebooted",
+    "starting",
+    "stale",
+    "off bus",
+    "no heartbeat",
+    "needs update",
+    "host behind",
+];
+
+/// The nodes by status: `12 ok, 1 stale`, or [`NO_NODES`].
+#[must_use]
+pub fn status_counts(statuses: &[NodeStatus]) -> String {
+    if statuses.is_empty() {
+        return NO_NODES.to_owned();
+    }
+    let counted: Vec<String> = COUNTED
+        .iter()
+        .filter_map(|&kind| {
+            let n = statuses.iter().filter(|&&status| counted_as(status) == kind).count();
+            (n > 0).then(|| format!("{n} {kind}"))
+        })
+        .collect();
+    counted.join(", ")
+}
+
+/// A constellation's name: `GPS`, `Galileo`.
+#[must_use]
+pub const fn constellation(system: Constellation) -> &'static str {
+    match system {
+        Constellation::Gps => "GPS",
+        Constellation::Glonass => "GLONASS",
+        Constellation::Galileo => "Galileo",
+        Constellation::BeiDou => "BeiDou",
+        Constellation::Qzss => "QZSS",
+        Constellation::NavIc => "NavIC",
+    }
+}
+
+/// The receiver's solution, one line each: satellites used, the UTC time, the altitude and the
+/// speed, skipping what it has not said.
+#[must_use]
+pub fn solution(sky: &SkyView) -> Vec<String> {
+    let mut lines = Vec::new();
+    match sky.used {
+        Some(1) => lines.push("1 satellite used".to_owned()),
+        Some(n) => lines.push(format!("{n} satellites used")),
+        None => {}
+    }
+    if let Some(secs) = sky.time_secs {
+        lines.push(format!("{:02}:{:02}:{:02} UTC", secs / 3600, secs / 60 % 60, secs % 60));
+    }
+    if let Some(alt) = sky.alt_m {
+        lines.push(format!("altitude {alt:.0} m"));
+    }
+    if let Some(speed) = sky.speed_kmh {
+        lines.push(format!("speed {speed:.0} km/h"));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -536,7 +890,7 @@ mod tests {
     #[test]
     fn wording_names_link_fault_when_transport_names_its_kind() {
         let fault = LinkFault { kind: LinkFaultKind::NotAdvertising, detail: "x".to_owned() };
-        assert_eq!(link_fault(&fault), "bridge out of range");
+        assert_eq!(link_fault(&fault), "device out of range");
         let other = LinkFault { kind: LinkFaultKind::Other, detail: "the cable".to_owned() };
         assert_eq!(link_fault(&other), "the cable");
     }

@@ -19,7 +19,7 @@ use crate::wording;
 pub struct ScanModel {
     /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi +bt N3`.
     pub headline: TextLine,
-    /// Where rows are placed: `pos phone, 4 m`, `pos bridge, 9 sats`, `pos none`.
+    /// Where rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, `pos none`.
     pub position: TextLine,
     /// Seconds since the capture started, while one runs.
     pub elapsed_s: Option<u64>,
@@ -316,7 +316,9 @@ mod tests {
                 assert_eq!(shown.position.text, "pos none");
                 let wait = shown.fix_wait.map(|wait| wait.line.text).unwrap_or_default();
                 for text in [&shown.position.text, &shown.headline.text, &wait] {
-                    assert!(!text.contains("bridge") && !text.contains("receiver"), "{text}");
+                    let named =
+                        ["bridge", "device", "receiver"].iter().any(|word| text.contains(word));
+                    assert!(!named, "{text}");
                 }
             }
         }
