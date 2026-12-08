@@ -305,6 +305,7 @@ protocol document, which is vendored with its license in
 | [`firmware/node`](firmware/node/README.md)               | The nodes: sniffs, reports, takes assignments                                                                                  |
 | `tools/beacons`                                          | Turns a monitor-mode capture into fixtures for the beacon parser                                                               |
 | `tools/render.py`                                        | Renders the running view as text, for a diff or an agent                                                                       |
+| [`assets/DeadBearRacing`](assets/DeadBearRacing/NOTICE.md) | The Dead Bear Racing brand: the bear logo and the wordmark font. Not MIT-licensed: see its notice                            |
 
 Each firmware is its own Cargo workspace, with its own target, toolchain pin, and lockfile. Each
 depends on `crates/wartui-proto`, which keeps the ends of every wire consistent. The library crates
