@@ -1,9 +1,37 @@
 # wartui — the CLI and the view
 
-The clap CLI and the ratatui fleet view. Both are front ends over `wartui-core`, which decides the
-fleet's behavior and is tested without a terminal.
+The clap CLI and the ratatui view. Both are front ends over `wartui-core`, which decides what
+wartui does with the device and is tested without a terminal.
 
 This is the operator's manual. The root [`README.md`](../../README.md) is the short version.
+
+## Getting started
+
+Power the device through its POWER port and connect its DATA port to the computer, or pair it over
+Bluetooth ("The Bluetooth link"). Then `wartui run` captures and shows it live, and `wartui
+export` or `wartui upload` takes the capture on. The root README's
+[§ "Getting started"](../../README.md#getting-started) has the install steps. A new or broken
+device is set up by "Building or recovering a device".
+
+## Updating
+
+Run `wartui update-device`, then `wartui update-nodes`. A device on another major takes nothing
+but its update, and an updated device gives channels only to nodes on its own major and minor, so
+update the device first and bring the nodes up to it. "Updating the device" and "Updating over the
+air" have the detail.
+
+## Words wartui uses
+
+| Word                | Means                                                                                     |
+|---------------------|-------------------------------------------------------------------------------------------|
+| device              | The box: a main board and its nodes                                                       |
+| node                | One Wi-Fi and Bluetooth scanner in the device                                             |
+| slot label          | Where a node sits, `N1` to `N14`, printed under its USB-C port; every screen names it so  |
+| capture             | One `wartui run`, kept in one `.db` file                                                  |
+| channels            | The Wi-Fi channels the device splits across its nodes: `all`, `us` or `eu`               |
+| share               | The channels one node holds                                                               |
+| DATA, POWER, QWIIC  | The device's ports, by their labels on the case                                           |
+| node state          | `alive`, `stale`, `not found`, `starting`, `no heartbeat`, `needs update`, `newer firmware` or `rebooted xN`; "Reading the node blocks" says what each means |
 
 ## Commands
 
@@ -20,7 +48,7 @@ This is the operator's manual. The root [`README.md`](../../README.md) is the sh
 | `reset`         | Reboot a device that has stopped answering                                            |
 | `power-cycle`   | Switch one node off and on; see "Power-cycling a node"                                |
 | `fan`           | Read or set the device's lid fan duty; see "The lid fan"                              |
-| `channels`      | Read or set the channels the nodes scan; see "The channel pool"                       |
+| `channels`      | Read or set the channels the nodes scan; see "Setting the channels"                   |
 | `scan`          | Start or stop the device's scan, or show it; see "The scan"                           |
 | `sd`            | Show or format the device's microSD card, its log, speed and files; see "The SD card" |
 | `sd-log`        | Print the SD card's log files as text; see "Reading the SD log"                       |
@@ -38,7 +66,7 @@ every 10 s: a connection that has sent nothing for 10 s asks for one, since the 
 to a host it has not heard from in 15 s.
 wartui and the device both know a node by its slot, which every record it sends carries. Its
 address comes from its heartbeat. A slot whose heartbeat names another address holds another
-board, after a carrier power cycle, and starts afresh.
+board, swapped while the device was off, and starts afresh.
 
 `run` takes:
 
@@ -52,65 +80,15 @@ board, after a carrier power cycle, and starts afresh.
 | `--no-gps`              | off         | Read no receiver, the device's included                |
 | `--gps-baud N`          | detected    | Line rate of that receiver                             |
 | `--gps-max-age S`       | `5`         | How old a fix may be before falling back               |
-| `--sim N`               | —           | Run a fake fleet instead of hardware                   |
+| `--sim N`               | —           | Run fake nodes instead of a device                     |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
 
-The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The channel pool has a command, `wartui channels`,
-and a settings row; see "The channel pool". `--log-file PATH` is global; see "When nothing arrives".
-`--usb-fd N` is global too; see "Android, in Termux".
-
-### Capture metadata
-
-The capture records the host build and its settings in SQLite metadata:
-
-| Key | Meaning |
-|-----|---------|
-| `capture.host_version` | Host crate version |
-| `capture.host_commit` | Short git hash of the host build |
-| `capture.core_version` | Core crate version |
-| `capture.release_tag` | Release tag, when the host was built with one |
-| `capture.bus_version` | The node-bus version the host understands |
-| `capture.settings.initial` | Initial host settings, normalized by the engine |
-| `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |
-
-Settings include the channel pool, the scan mode (`mode`: `stopped`, `wifi` or `wifi+bluetooth`),
-raw recording, positioning configuration, the slot the device gave the Bluetooth scan (`ble_slot`,
-by its bus name), the board whose heartbeat last came from that slot (`ble_node`), and the planner (`planner`: `even` or `weighted`)
-with its sparse node count (`sparse_nodes`: `auto` or `1` to `4`). The pool, the mode, the slot and
-the planner are the ones the device reports, `none` before its first report; the rest are the
-host's own. A clean quit leaves
-a last row with `mode=stopped`.
-None of them says a node adopted anything.
-
-The `assignment` table holds the shares the device's planner reports: a row each time a slot's
-share changes, with the slot, the epoch, the channels and whether it is the Bluetooth scan. A
-share withdrawn is a row with epoch 0 and no channels. The row's slot is its node. The `node` rows
-for that slot, or its `heartbeat` rows, name the board in it. The host sends no assignment, so a
-row says what the device gave, and the `heartbeat` rows from that slot carrying that epoch say the
-node took it.
-
-The `capture` row's `link` is the link the host used, `usb` or `bluetooth`, and NULL under `--sim`.
-Every status the device reports keeps a `bridge_bluetooth` row beside its `bridge_status` row,
-over either link: who the device served, its bonds and pairing window, the connected Bluetooth
-host's link, and the C6's counters, as `status` prints them (§ "The Bluetooth link"). The `bridge_status` row
-also keeps the device's own health: the P4's die temperature, and the C6's die temperature, rail
-and heap from its latest report, each NULL with no reading. Its `supply_*` columns keep the
-carrier's node supply as the device takes it to be: `supply_lost`, the losses since the device
-booted; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
-`uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL with no carrier, or
-with node power out of reach.
-
-The initial metadata is committed with capture creation. Runtime settings use zero-padded sequence
-keys, so repeated or reversed timestamps cannot overwrite a change. They share the bounded store
-queue: sequence gaps and store drops mean the history may be incomplete.
-The hash doesn't cover uncommitted edits or say which firmware a node ran, and the field is absent
-when the build had no git repository.
-
-An absent metadata field means unknown, not a default, in an older compatible capture. There are no
-migrations before 1.0. A capture with another schema version is refused: read it with the wartui
-build that wrote it, or start a new capture at a different `--db` path to record.
+The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The
+channels have a command, `wartui channels`, and a settings row; see "Setting the channels".
+`--log-file PATH` is global; see "When nothing arrives". `--usb-fd N` is global too; see "Android,
+in Termux".
 
 ### Exporting
 
@@ -134,7 +112,7 @@ export already uploaded; name it with `--out` to overwrite it on purpose. The ch
 capture is read, so a file at the single name or the first split name (`-1.csv.gz`) refuses the
 export, even one that would not split. `--out tonight.csv` writes `tonight.csv.gz`. No name an
 export writes is ever the capture itself, under `--out` or not. The export is a view over the
-store, so it can be re-run after a decoder fix, for last week's run, or during a capture.
+capture, so it can be re-run after a decoder fix, for last week's run, or during a capture.
 
 **A large export is split**, as an upload is: past 20 MB of CSV it goes in several files of at most
 20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, so each file fits both sites'
@@ -156,16 +134,16 @@ heard, and the capture's span. These totals cover accepted Wi-Fi and BLE sightin
 without a position. A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not
 to submit the export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
 and a note says how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left
-out and counted in a warning. They remain in the store and count towards the upload cutoff, but not
+out and counted in a warning. They remain in the capture and count towards the upload cutoff, but not
 the totals above. Locally administered unicast Wi-Fi and BLE random addresses remain exportable.
 `export`, `analyze` and `upload` also warn about channel-zero Wi-Fi sightings, including those with
 invalid addresses: the warning counts can overlap and count sightings, not networks or rows. Channel
 zero alone does not exclude a sighting, and BLE channel zero is not counted. Advertised channels
-outside the scan pool remain exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out
+outside the device's channels remain exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out
 too, and a note says how many; see "Config file".
 
 `RCOIs` holds a Passpoint access point's roaming consortium identifiers and `MfgrId` a BLE
-advertiser's manufacturer identifier, both blank (NULL in the store) when none was offered. A BLE
+advertiser's manufacturer identifier, both blank (NULL in the capture) when none was offered. A BLE
 row's `SSID` is the name the advertiser sent, blank when it sent none. A BLE row's `Frequency` is
 blank on purpose: that column is a Bluetooth "device type" code only an active
 inquiry produces, and the nodes never transmit while scanning. A row whose submitting sighting has
@@ -202,21 +180,21 @@ of its output, after the export summary:
 
 | Line           | What it counts                                                                  |
 |----------------|---------------------------------------------------------------------------------|
-| `peak`         | The most sightings in any one second and any one minute, across the fleet       |
+| `peak`         | The most sightings in any one second and any one minute, across every node      |
 | `peak wifi`    | The same for Wi-Fi sightings alone; `peak ble` for BLE                          |
 | `peak by node` | The same for each node, by slot label; see below                                |
 | `device`       | Frames the device received, dropped as the host fell behind, and lost on the host's link: `lost on USB`, or `lost on Bluetooth` |
 | `queue`        | One of the device's queues: the most it held against its size, and its drops    |
 | `radio link`   | Packets on the P4–C6 link, and its link errors that are not zero                |
 | `host link`    | The link the host used, reads of the P4's host UART that saw line errors or overflows, and the C6's Bluetooth faults that rose: `resynced_bytes`, `dropped_writes`, `unbonded_kicks`, `failed_pairings`. A capture whose device never answered has only the link, and `no status reply` |
-| `host`         | Frames the host read but did not store, and how the host and its store held up  |
+| `host`         | Frames the host read but did not save, and how the host and its capture held up |
 | `health`       | Under-voltage and throttling the Pi firmware reported, temperature, battery     |
 | `batches`      | Sighting batches lost between node and host; the footer's `lost`                |
 | `buffer full`  | Sightings a full pending buffer refused; most reappear in a later dwell or scan |
 
 `peak by node` and `loss by node`, and the export summary's node list, name a node by its slot
-label, one line per slot, in slot order. A capture with no carrier names each slot by its bus name
-(`A3`).
+label, one line per slot, in slot order. A capture from a device with no node slots names each
+slot by its bus name (`A3`).
 
 `supply drop` on a `loss by node` row means a node's rail reading fell 150 mV or more below its
 first in the capture, even if it later recovered. `analyze` prints no figure, and
@@ -262,11 +240,11 @@ device at the first and last reply, since a reply overtakes them. On the `host` 
 | Clause                 | What it counts                                                                 |
 |------------------------|--------------------------------------------------------------------------------|
 | `skipped`              | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
-| `not saved`            | Rows lost because the store's queue was full or a write failed                 |
+| `not saved`            | Rows lost because the capture's write queue was full or a write failed         |
 | `garbled`              | USB frames that failed their checksum while the link was up                    |
 | `behind`               | Samples read behind the device: from 100 ms over USB, 500 ms over Bluetooth    |
-| `slowest commit`       | The slowest batch the store wrote                                              |
-| `queue peak`           | The deepest the store's queue got                                              |
+| `slowest commit`       | The slowest batch written to the capture                                       |
+| `queue peak`           | The deepest the capture's write queue got                                      |
 
 `under-voltage` and `throttled` count samples with that bit of `vcgencmd get_throttled` set now;
 `since boot` lists what the last sample says happened at any time since the Pi booted.
@@ -398,7 +376,7 @@ the file has no time limit, and redirects are not followed.
 A WiGLE name without a token, or a token without a name, is refused by name
 (`WiGLE needs both an API name and an API token; …`), and WDGWars still goes.
 
-#### From the fleet view
+#### From the view
 
 `u` uploads the capture `run` is writing to every site with credentials in settings when `u` is
 pressed. With none, it shows `no upload credentials; paste a key in settings (c)`. It prepares
@@ -461,8 +439,8 @@ wigle-token = ""
 | `excluded-ssids`       | `[]`    | Wi-Fi networks never captured, matched exactly; see below                      |
 | `[device] remember`    | on      | Whether wartui remembers the device; see "When nothing arrives"                |
 | `[device] mac`         | —       | The device last connected to or flashed, written as `wartui ports` prints it   |
-| `[device] serial`      | —       | The USB serial number of the CH343 that device answered on                     |
-| `[device] bluetooth-address` | — | Its C6's Bluetooth address, or on macOS the identifier CoreBluetooth gives it    |
+| `[device] serial`      | —       | The USB serial number of the DATA port that device answered on                 |
+| `[device] bluetooth-address` | — | Its Bluetooth address, or on macOS the identifier CoreBluetooth gives it         |
 | `[device] link`        | `usb`   | `usb` or `bluetooth`: how commands reach the device; see "The Bluetooth link"  |
 | `[gps] device-rate-hz` | `5`     | Fixes a second from a device's GPS receiver, 1–5; settings' `update rate`      |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
@@ -472,7 +450,7 @@ wigle-token = ""
 
 wartui refuses to start on an unknown key or table, naming the file and line. A `pool` key or a
 `[bluetooth]` table is refused with the command that sets it instead: `wartui channels`, or
-`wartui scan start --bluetooth`, since the device keeps the pool and picks the Bluetooth node. An out-of-range value,
+`wartui scan start --bluetooth`, since the device keeps the channels and picks the Bluetooth node. An out-of-range value,
 a malformed `[device] mac`, a `mac`, `serial` or `bluetooth-address` beside `remember = false`, or an `excluded-ssids`
 entry that is empty, over 32 bytes, or listed twice is refused too, naming the file and key.
 `status`, `sniff`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `update-nodes` and `bluetooth` read
@@ -511,7 +489,7 @@ wartui keeps what it can rebuild in its state directory: the release images it f
 
 `--config PATH` reads another file, for testing and debugging. Every command that reads the file
 takes it: `run`, `export`, `analyze`, `upload`, `status`, `sniff`, `reset`, `power-cycle`, `fan`,
-`pool`, `scan`, `sd`, `update-nodes`, `update-device`, `bluetooth` and `gps-cold-start`. A named file that is
+`channels`, `scan`, `sd`, `update-nodes`, `update-device`, `bluetooth` and `gps-cold-start`. A named file that is
 missing is refused; a missing default file silently means the built-in defaults.
 
 ### Benchmarking the store
@@ -527,7 +505,7 @@ wartui bench --db /path/on/the/card/bench.db --fresh --duration 300 --json
 `--profile drive` (default) is ten nodes at real time; `burst` is fourteen (`plan::MAX_NODES`), the
 most a device takes. Both scan Wi-Fi and Bluetooth, and the simulated device picks the Bluetooth
 node as a real one does; the report's `scan` says which mode ran. Every node reports every sweep in the simulated neighborhood, measuring starts
-once the fleet holds its assignments, and a run counts only if `idle_node_windows` reads 0.
+once every node holds its share, and a run counts only if `idle_node_windows` reads 0.
 `--interval` (default 60 s) adds a timeline showing when the card slowed. Each SQLite and batching
 setting has a flag, so two settings compare on one binary. The store checkpoints on its own thread
 after each commit; `--checkpoint-every MS` spaces those out, and `--inline-checkpoint` puts SQLite's
@@ -568,14 +546,14 @@ wartui flash-nodes --skip 02:00:5E:10:44:C0
 | `--jobs N`              | `4`            | How many boards to probe or flash at once                                  |
 | `--dry-run`             | off            | Probe and report; build, fetch and flash nothing                           |
 
-**No device has to be known.** A device's CH343 is told apart by its USB IDs and skipped, so
+**No device has to be known.** A device's DATA port is told apart by its USB IDs and skipped, so
 the run reads no `wartui.toml`. Every attached Espressif native-USB ESP32-C5 that isn't named with `--skip` gets
 node firmware, including any other C5 board on the host.
 
 A board is flashed only when all five hold; otherwise it is skipped and listed with the reason:
 
 1. It is native USB Serial/JTAG (`303a:1001`) and reports its address as its serial number. A
-   CH343 is skipped with its own reason: it is the device's port, which `update-device` updates.
+   DATA port is skipped with its own reason: it is the device's, which `update-device` updates.
 2. It is not named with `--skip`.
 3. `espflash board-info` reads an ESP32-C5.
 4. `espflash board-info` reads the same address from the chip that the OS reported for the port.
@@ -624,9 +602,8 @@ shows.
 
 ### Updating the device
 
-`update-device` updates the device over the link it is reached on: over USB, the cable in its DATA
-port, the one its first flash used (`firmware/p4-bridge/README.md` § "First flash"); over
-Bluetooth, its C6. It picks the link as every command does: `--link`, else USB for a `--device`
+`update-device` updates the device over the link it is reached on: the cable in its DATA port, or
+Bluetooth. It picks the link as every command does: `--link`, else USB for a `--device`
 path, else `[device] link`, else USB. Bluetooth is slower than USB, and an update that fails over
 it is recovered over USB ("Over Bluetooth" below).
 
@@ -645,12 +622,12 @@ wartui update-device --link bluetooth --device 44:C0
 | `--image BIN`           | —               | Send this app-only image rather than building or fetching one                |
 | `--firmware-dir DIR`    | the checkout's  | Build the image from the device firmware here                                |
 | `--dry-run`             | off             | Report the board, a setup and the sources; write nothing. Resets a silent P4 |
-| `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a new board"               |
+| `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a main board"              |
 | `--loader BIN`          | —               | The merged P4 C6 loader for a blank P4; a rehearsal one stops after the C6   |
 
-**Over USB, the board is chosen before any image is sent.** Each attached CH343 is asked which
-device it is, as `wartui ports` asks, and the choice is made among those that answered, from the
-first that applies. A node beside the device changes nothing.
+**Over USB, the board is chosen before any image is sent.** Each DATA port plugged in is asked
+which device it is, as `wartui ports` asks, and the choice is made among those that answered,
+from the first that applies. A node beside the device changes nothing.
 
 1. The board `--device` names.
 2. The device remembered in `wartui.toml`, which must answer.
@@ -663,59 +640,14 @@ The run is refused when:
 - `--device` matches no device that answered, or several. Naming a node is the first of these.
 - Several devices answer and none is known. The refusal lists their addresses; pick one with
   `--device`.
-- No device answers, and no silent CH343 is left to set up ("Setting up a new board" below).
+- No device answers, and no silent DATA port is left to set up ("Setting up a main board").
 
 A board found without `--device` is saved to `wartui.toml` as the device once updated, so `run` and
 the next `update-device` open it first; with `remember device` off, nothing is saved. A board
 named with `--device` is not saved, since one flashed by name is often some other board. When the
 save fails, the update still succeeds and a line says why.
 
-**Setting up a new board.** A blank P4 is a CH343 that does not answer. When no device
-answers, none is remembered and none is named by address, `update-device` offers to set it up; a
-`--device` path is offered whenever its CH343 is silent. Each silent CH343 is asked
-`espflash board-info`, and only one that names an `esp32p4` is offered. Several are refused: name
-one with `--device PATH`. A P4 that answers is never set up; it takes the ordinary update.
-`board-info` resets the board, `--dry-run` included, and on a P4 holding the loader that reset
-reruns the loader.
-
-The prompt names the board by its path and the last two octets of its P4's address, and says the
-setup replaces both chips' firmware, takes about two minutes, clears the board's settings and
-Bluetooth bonds, and leaves the device known by its C6's address. A terminal is asked `[y/N]`, and
-`--first-flash` answers yes; with neither, the run is refused.
-
-1. It writes the P4 C6 loader, which pushes the C6 its own loader through ESP-Hosted. Lines
-   prefixed `C6` are the C6 loader's.
-2. It waits for the loader's verdict: up to 60 s for each line, and 300 s in all. On a C6 with no
-   ESP-Hosted, the loader listens 25 s for a C6 loader from an earlier run and relays it to its
-   verdict. A C6 with neither is passed over, since it may run the device's radio already. A
-   rehearsal stops here: its C6 runs ESP-Hosted again, and nothing more is written.
-3. It writes the device firmware's merged image whole.
-4. It waits up to 90 s for the device to answer with its C6's address. That address names the
-   device from then on, and is saved as a found board is.
-
-The loader comes from `--loader`, else a release's `wartui-p4-c6-loader-esp32p4.bin`, else
-`firmware/p4-c6-loader/build.sh`, which needs ESP-IDF v5.5.4 exported
-([`firmware/p4-c6-loader`](../../firmware/p4-c6-loader/README.md),
-[`firmware/c6-loader`](../../firmware/c6-loader/README.md)). The device firmware comes from
-`--firmware-dir`, else a release's, else the checkout. `--image` is refused, since it is app-only.
-
-A failed setup leaves what it reached, and saves nothing:
-
-- **The loader or its verdict fails.** The P4 keeps running the loader, and running
-  `update-device` again retries. When the C6 loader itself refused or failed, a rerun does not
-  fix it. When the watch timed out, the C6 loader may still be writing: wait a minute first.
-- **The C6 never answers.** The P4 runs the device firmware and the C6 holds what the loader left.
-  The error says the device is not remembered. The P4 then answers with its own address, so
-  running `update-device` again takes the ordinary update and does not retry the setup. To retry
-  it, blank the P4 with
-  `espflash erase-region --chip esp32p4 --port <P4 port> --non-interactive 0x0 0x10000`, then run
-  `update-device --first-flash` when the setup found the board on its own: it offers the one silent
-  P4 and remembers it. When you named the board, run `update-device --device PATH --first-flash`;
-  a board named that way is not remembered. To remember it, run `wartui update-device` or
-  `wartui run` once without `--device` while it is the only P4 attached, or keep naming it.
-
-The C6's header is the fallback, per `firmware/p4-bridge/README.md` § "First flash". The bench
-record is [`docs/c6-first-flash-findings.md`](../../docs/c6-first-flash-findings.md).
+A blank main board is set up by the same command; see "Setting up a main board".
 
 The image comes from the same three sources as `flash-nodes`'s, with `firmware/p4-bridge` for
 `firmware/node`; a release publishes one under the same
@@ -772,9 +704,9 @@ The run fails, and the P4 keeps the image it ran, when:
   holds the port, or the device is still starting. Try again.
 - The P4 sends frames that fail this build's frame check, or names no image and does not answer
   the update: it runs firmware from before the frozen core, which takes no update over its link.
-  Flash it once by hand, per `firmware/p4-bridge/README.md` § "First flash".
+  Flash it once by hand ("Building or recovering a device").
 - The P4 refuses the update: it has no second app slot, as on espflash's default partition table.
-  Flash it once by hand with its own table.
+  Flash it once by hand with its own table ("Building or recovering a device").
 - The device's port stops taking the image: the run says at what percent, then that the port has
   not closed. If the command does not return, unplug and replug the device's DATA cable.
   `update-device --link bluetooth` carries the update. A Mac does this behind a dock's chained
@@ -852,7 +784,7 @@ wartui update-nodes --image wartui-node-app-esp32c5.bin --yes
 | `--listen SECS`         | `6`              | How long to gather heartbeats before choosing                 |
 | `--force`               | off              | Also update a node on the image's version, or a newer one     |
 | `--yes`, `-y`           | off              | Update without asking                                         |
-| `--sim N`               | —                | Update a fake fleet, running an older version, instead        |
+| `--sim N`               | —                | Update fake nodes, running an older version, instead          |
 | `--config PATH`         | per-OS path      | Where to read the remembered device; see "Config file"        |
 
 **The image is app-only**: what one app slot holds, not the merged image `flash-nodes` writes.
@@ -876,7 +808,7 @@ N7       esp32c5    0.1.1     0.1.1     skip: already 0.1.1
 ```
 
 A `--node` slot no node heartbeated from during the listen is refused, and so is any `--node` on a
-device with no carrier board, whose slots have no names. The progress lines name nodes the same
+device with no node slots. The progress lines name nodes the same
 way.
 
 | Action                            | Why                                                                       |
@@ -946,8 +878,8 @@ update whose confirmation went unheard leaves it, is only confirmed (`confirm`).
 
 ### Power-cycling a node
 
-On the carrier board, the device switches each node's power, so a hung node comes back without
-anyone reaching for it. `p` on a node's block asks first, then switches that node off for a
+The device switches each node's power, so a hung node comes back without anyone reaching for
+it. `p` on a node's block asks first, then switches that node off for a
 second and on again. From the shell:
 
 ```sh
@@ -956,9 +888,9 @@ wartui power-cycle --slot N3 --device 44:C0
 ```
 
 It resolves one device as `wartui reset` does, and takes `--config PATH` as `status` does. `--slot`
-takes the carrier's silk names, `N1` to `N6`, `N10` or `N14`; another name is refused with the
-range (`"N7" is not a slot on this 6-node device: name one of N1 to N6`). A device with no carrier is
-refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
+takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the range
+(`"N12" is not a slot on this 10-node device: name one of N1 to N10`). A device with no node slots
+is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, it switches every node off and powers them again
 one at a time
 ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
@@ -970,14 +902,14 @@ restarted has no time on the radio's clock, so the line says `last before radio 
 The device answers once the node is powered again, or says why not:
 
 - `N3 power-cycled`: done.
-- `this device has no node slots, so it cannot switch node power`: the device found no
-  wartui-carrier at boot.
+- `this device has no node slots, so it cannot switch node power`: the device found no node
+  slots at boot.
 - `N3 was not power-cycled: the device's node power switch did not answer`: the device could not
   reach the switch. One that fails at boot is a `fault` in `wartui status` too.
 
 ### The lid fan
 
-The carrier has a header for a 4-pin PWM fan, a Noctua NF-A6x15 5V PWM. The device keeps its duty,
+The device has a header for a 4-pin PWM fan, a Noctua NF-A6x15 5V PWM. The device keeps its duty,
 0 to 100 %, in its own flash and boots into it, so the duty holds across its reboots and with no
 host attached; `wartui.toml` holds none. A device with nothing stored runs the fan at 100 %, as it
 does while it resets. The fan stops at low duty: on the bench it needed 15 % to start from rest,
@@ -989,8 +921,8 @@ wartui fan 40               # set 40 %, wait 2 s, then print the duty and the sp
 wartui fan 40 --device 44:C0
 ```
 
-It resolves one device and takes `--config PATH` as `power-cycle` does. A device with no carrier
-has no fan and is refused. The device writes a duty only when it differs from the one it
+It resolves one device and takes `--config PATH` as `power-cycle` does. A device with no node
+slots has no fan and is refused. The device writes a duty only when it differs from the one it
 stored. One it could not save holds until its next reboot, and `wartui fan` prints the device's
 `fault` line saying so. Setting the same duty again retries the save.
 
@@ -1247,40 +1179,40 @@ too, whose time adds each file's span, since files from different boots share no
 holding nothing reads `no records`. A path that does not exist, or a directory with no log files,
 is the command's error.
 
-### The channel pool
+### Setting the channels
 
-The device keeps the channel pool in its own flash and boots into it, so the pool holds across its
-reboots and with no host attached; `wartui.toml` holds none. Every device holds one, carrier or
-not, and one with nothing stored holds `all`. "Channel pools" has what each pool covers.
+The device keeps its channels, `all`, `us` or `eu`, in its own flash and boots into them, so they
+hold across its reboots and with no host attached; `wartui.toml` holds none. A device with nothing
+stored holds `all`. "Choosing channels" has what each covers.
 
 ```sh
-wartui channels             # the pool the device holds
-wartui channels eu          # set EU, then print the pool the device reports
+wartui channels             # the channels the device holds
+wartui channels eu          # set EU, then print the channels the device reports
 wartui channels us --device 44:C0
 ```
 
-It resolves one device and takes `--config PATH` as `fan` does. The device writes a pool only when
-it differs from the one it stored. One it could not save holds until its next reboot, and
-`wartui channels` prints the device's `fault` line saying so. Setting the same pool again retries the
-save.
+It resolves one device and takes `--config PATH` as `fan` does. The device writes the channels
+only when they differ from the ones it stored. A setting it could not save holds until its next
+reboot, and `wartui channels` prints the device's `fault` line saying so. Setting the same channels
+again retries the save.
 
-In `run`, settings' `channels` row shows the pool the device last reported. `Enter` sends it only
-when the row moved; `no device` means the link is down or no status has reported a pool yet, so
-there is nothing to send it to. The header shows the pool once the device has reported one, and
+In `run`, settings' `channels` row shows the channels the device last reported. `Enter` sends them
+only when the row moved; `no device` means the link is down or no status has reported them yet, so
+there is nothing to send them to. The header shows them once the device has reported them, and
 `wartui status` and `wartui scan` print a `channels` line too, with a `planner` line under it
-(`planner    weighted, sparse nodes auto`). The strip's chart draws only that pool's channels.
+(`planner    weighted, sparse nodes auto`). The strip's chart draws only those channels.
 
 The device picks the node that scans Bluetooth; see "Bluetooth".
 
 ### The scan
 
-The device plans the fleet and scans with no host attached, so a board can be set scanning for a
-drive with nothing on the other end of its cable. It boots stopped, keeps no mode across a reboot,
+The device plans the nodes' channels and scans with no host attached, so it can be set scanning
+for a drive with nothing on the other end of its cable. It boots stopped, keeps no mode across a reboot,
 and scans until told to stop. Wi-Fi is the scan, and `--bluetooth` adds Bluetooth to it; the device
 picks the node ("Bluetooth").
 
 ```sh
-wartui scan                     # mode, Bluetooth node, pool, planner, shares; changes nothing
+wartui scan                     # mode, Bluetooth node, channels, planner, shares; changes nothing
 wartui scan start               # scan Wi-Fi
 wartui scan start --bluetooth   # scan Wi-Fi, and give one node Bluetooth once two can scan
 wartui scan stop                # idle every node
@@ -1317,7 +1249,7 @@ assigned"), the settings' `scan bt` row toggles Bluetooth, and quitting stops it
 | `←` `→` / `h` `l`      | Move the cursor by one block                                                 |
 | `c`                    | Open config (settings)                                                       |
 | `g`                    | Show GPS diagnostics: fix and satellites                                     |
-| `p`                    | Power-cycle the selected node through the carrier board, after asking        |
+| `p`                    | Power-cycle the selected node, after asking                                  |
 | `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
 
@@ -1327,13 +1259,13 @@ assigned"), the settings' `scan bt` row toggles Bluetooth, and quitting stops it
 |------------------------|------------------------------------------------------------------|
 | `Space`                | Tick or untick `skip this wait at every launch`; saved at once   |
 | `Enter`                | Start this run's scan without a fix                              |
-| `g`                    | Show GPS diagnostics: fix and satellites, as in the fleet view   |
+| `g`                    | Show GPS diagnostics: fix and satellites, as on the main screen  |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch           |
 
 The waiting-for-GPS pop-up is up from launch until a receiver has held a fix for 2 s, or `Enter`;
 see "Positions". Keys other than those above do nothing. `g` opens the GPS modal over it, which
 takes every key until `Esc`, `q` or `g` closes it; the pop-up is then back if the run still waits.
-`Esc` quits from the pop-up, as in the fleet view, since there is nothing behind it to back out
+`Esc` quits from the pop-up, as on the main screen, since there is nothing behind it to back out
 to. The box is the file's `[gps] wait-for-fix`: ticked, later launches skip the wait. `wait for
 gps` in settings turns it back on.
 
@@ -1344,8 +1276,8 @@ channels; the device authors every share.
 capture running; see "Uploading".
 
 `p` asks before it power-cycles the selected node, and works on a node that has stopped
-heartbeating or never has. A device with no carrier refuses it, and so does a
-device that is not connected, even with the confirm already open. The device's answer replaces the
+heartbeating or never has. A device with no node slots refuses it, and so does
+a device that is not connected, even with the confirm already open. The device's answer replaces the
 key help for a few seconds; see "Power-cycling a node".
 
 ### In settings (`c`)
@@ -1373,8 +1305,8 @@ On the `excluded ssids` page:
 | `Enter`                | Apply and save the list to `wartui.toml`, then return to the rows |
 | `Esc` / `q`            | Exit this menu, dropping this page's edits                        |
 
-The rows are `channels`, the pool (`all → eu → us`; see "The channel pool"), the `scan plan`
-(`even`, `weighted`; see "Channel pools"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks
+The rows are `channels` (`all → eu → us`; see "Setting the channels"), the `scan plan`
+(`even`, `weighted`; see "Choosing channels"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks
 for), the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; see "Bluetooth"),
 `wardrive esp` (`off`, `on`; lets a phone link to the device as a WardriveESP board with no pairing;
 see "The Bluetooth link"), `remember device` (`off`, `on`), `excluded ssids`, under `gps` the
@@ -1405,21 +1337,21 @@ device keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `de
 reports the scan stopped, `scan bt` reads `scan stopped` and does not step, since the run starts the
 scan once the device answers. Before the device has reported a scan, it reads `off`, and the run
 starts the scan in the mode it holds. If the engine is not accepting commands, nothing is sent or
-written, and settings stays open with its edits. The device re-cuts the fleet as soon as it takes a
-new pool or planner, and sends each node its new share at once. A node empties its dedup ring when
+written, and settings stays open with its edits. The device splits the channels again as soon as it
+takes new channels or a new planner, and sends each node its new share at once. A node empties its dedup ring when
 its share changes, and its next heartbeat shows the share held.
 
 ## How channels are assigned
 
-**The device's planner cuts the pool, and nothing else does.** It deals the pool across every
+**The device's planner splits the channels, and nothing else does.** It deals them across every
 heartbeating, sniffing node, sends each its share, and reports the plan to the host, which shows
-it. It re-cuts when that set changes, the Bluetooth scan moves (§ "Bluetooth"), or the pool, the
-planner or its sparse node count changes (§ "Channel pools"). A change to the set waits half a
+it. It splits them again when that set changes, the Bluetooth scan moves (§ "Bluetooth"), or the
+channels, the planner or its sparse node count changes (§ "Choosing channels"). A change to the set waits half a
 second for the rest of its group, so nodes that drop off or return together cost one re-cut. The
 header shows `4 of 5`: four of the five nodes heard hold a share.
 
 **`run` starts the scan, and a clean quit stops it.** A device found stopped starts on Wi-Fi. A
-`run` that is killed leaves the fleet scanning. One found scanning, left so by such a run or by
+`run` that is killed leaves the device scanning. One found scanning, left so by such a run or by
 `wartui scan start`, is stopped and started again in its mode, so every node's dedup ring starts
 empty. The start waits for a GPS fix (§ "Positions"); a device found scanning is still stopped at
 once. A reconnect later in the run leaves the
@@ -1450,45 +1382,46 @@ controller left free takes it whenever the node is otherwise idle
 ([`docs/phase-2-findings.md`](../../docs/phase-2-findings.md)), so the node holding the scan sniffs
 no Wi-Fi. With nothing else to do, the scan runs **back to back**.
 
-The fleet is one sniffer short, and the pool is re-cut the moment the scan moves: giving it away
-grows every other share, taking it back shrinks them.
+The device is one sniffer short, and the channels are split again the moment the scan moves:
+giving it away grows every other share, taking it back shrinks them.
 
-## Channel pools
+## Choosing channels
 
-The device holds the pool: it keeps it in its own flash, boots into it, cuts it, and reports it in
-every status. A device with nothing stored holds `all`, the default: everything a node can tune, 2.4 GHz
-1–13 and all of 5 GHz including UNII-4 (169, 173, 177). A node only parks and reads beacons, so a
-pool sets where it listens, never what it emits: the choice is coverage, not legality.
+The device holds the channels: it keeps them in its own flash, boots into them, splits them, and
+reports them in every status. A device with nothing stored holds `all`, the default: everything a
+node can tune, 2.4 GHz 1–13 and all of 5 GHz including UNII-4 (169, 173, 177). A node only parks
+and reads beacons, so the channels set where it listens, never what it emits: the choice is
+coverage, not legality.
 
-| Pool  | 2.4 GHz | 5 GHz  | Channels |
-|-------|---------|--------|----------|
-| `all` | 1–13    | 36–177 | 41       |
-| `us`  | 1–11    | 36–165 | 36       |
-| `eu`  | 1–13    | 36–140 | 32       |
+| Setting | 2.4 GHz | 5 GHz  | Channels |
+|---------|---------|--------|----------|
+| `all`   | 1–13    | 36–177 | 41       |
+| `us`    | 1–11    | 36–165 | 36       |
+| `eu`    | 1–13    | 36–140 | 32       |
 
 `us` is what the FCC permits: no 12, 13, or UNII-4. `eu` is what ETSI permits: 5 GHz stops at 140,
 because 144's twenty megahertz cross the 5725 MHz edge and 149 up is another band. Channel 14 is in
-no pool; `esp-radio` cannot reach it.
+none; `esp-radio` cannot reach it.
 
-Set it from settings (`c`) or with `wartui channels`; see "The channel pool".
+Set them from settings (`c`) or with `wartui channels`; see "Setting the channels".
 
 An assignment's forty-two-bit mask can name any subset, and the device deals it with one of two
 planners, set from settings (`c`): `scan plan` and `sparse nodes`. The device keeps both in its
-own flash, as it keeps the pool. A device with nothing stored deals `weighted`, with
+own flash, as it keeps the channels. A device with nothing stored deals `weighted`, with
 `sparse nodes` `auto`.
 
-**`even` deals round-robin from one order**: 1, 6 and 11, then the rest of the pool ascending.
+**`even` deals round-robin from one order**: 1, 6 and 11, then the rest of the channels ascending.
 Position _k_ of that order goes to sniffing node _k mod n_, so 1, 6 and 11 land on the first
 three. They are the busiest channels, so no node carries two of them once three nodes sniff.
 Shares differ by at most one channel. Every node carries both bands while each band has a channel
-for it. A block split would put one node on all of 2.4 GHz, and losing it would blind the fleet to
+for it. A block split would put one node on all of 2.4 GHz, and losing it would blind the device to
 that band until the next re-cut landed.
 
 **`weighted` gives the quiet 5 GHz channels to a few sparse nodes**, because those channels take a
-large share of the fleet's radio time for few networks. The other nodes sweep shorter and visit the
+large share of the nodes' radio time for few networks. The other nodes sweep shorter and visit the
 busy channels more often. The busy channels are all of 2.4 GHz and the ten 5 GHz channels that
-yield most: 36, 44, 157, 100, 149, 153, 48, 40, 161 and 112. Every other 5 GHz channel in the
-pool is quiet. The deal:
+yield most: 36, 44, 157, 100, 149, 153, 48, 40, 161 and 112. Every other 5 GHz channel the
+device holds is quiet. The deal:
 
 1. **The sparse nodes are the highest sniffing slots.** `auto` asks for one per five sniffing
    nodes, rounded up; `1` to `4` ask for that many. Either is capped so three busy nodes remain,
@@ -1523,14 +1456,15 @@ Every busy node holds both bands while each band has a busy channel for it. `eu`
 `weighted` is the default because its busy nodes visit the busy channels more often. No drive has
 measured whether it catches more networks than `even`. `even` stays selectable in settings.
 
-A phone linked over the WardriveESP service names its own channels, and its list replaces the pool
-for its scan. The device deals it with the same planner, so a short list, or one with no quiet
+A phone linked over the WardriveESP service names its own channels, and its list replaces the device's
+channels for its scan. The device deals it with the same planner, so a short list, or one with no quiet
 channel, deals as `even` does
 ([`docs/wardrive-esp.md`](../../docs/wardrive-esp.md) § "How the fleet maps onto one board").
 
-Every fleet change re-cuts the _whole_ fleet. The device sends each changed share at once, and
-each node's next heartbeat shows it held, so the fleet converges within one heartbeat interval. A
-share the cut leaves unchanged is not sent again, so an unchanged fleet is left alone.
+Every change to the nodes splits the channels across _every_ node again. The device sends each
+changed share at once, and each node's next heartbeat shows it held, so the nodes converge within
+one heartbeat interval. A share the split leaves unchanged is not sent again, so unchanged nodes are
+left alone.
 
 **A node can report a channel outside its share.** 2.4 GHz channels are 5 MHz apart but 20 MHz
 wide, so a node on 2 hears 1 and 3. A strong access
@@ -1540,7 +1474,7 @@ could have heard: any 2.4 GHz channel when parked on 2.4 GHz, or one within 160 
 GHz node can report a nearby 5 GHz channel too. Otherwise it reports the channel it was parked on,
 which covers vendor gear that names a number off the channel list. About a quarter of access points
 reach more than one node. `export` keeps the strongest per recapture window, so this costs only
-store rows.
+rows in the capture.
 
 ## Positions
 
@@ -1584,7 +1518,7 @@ nothing and says how many networks it left out.
   which the line counts, until it saves its own. `--no-gps` and `--sim` keep no database.
 - **`--lat`/`--lon` is for testing only.** WDGWars and WiGLE ban fixed positions, so the capture is
   marked as test data: `upload` refuses it, and `export` warns.
-- **A receiver is found without being named.** Each serial port that is not a fleet board is tried
+- **A receiver is found without being named.** Each serial port that is not the device or a node is tried
   at 9600, 38400, 4800, then 115200 baud. The first with two checksum-valid sentences is kept.
 - **Self-naming ports (`u-blox`, `GPS`, `GNSS`) only go first.** Common pucks sit behind a generic
   USB-to-UART chip that names nothing, so reading the port settles it.
@@ -1597,7 +1531,7 @@ nothing and says how many networks it left out.
 - **`--gps` with `--gps-baud` skips the probe.** Nothing is left to detect, and a terse receiver
   could otherwise be refused for saying too little in one window.
 - **`--no-gps` turns the search and the device's receiver off; `--sim` turns the search off unless
-  `--gps` is given.** A simulated fleet is for working with nothing plugged in, not for opening every
+  `--gps` is given.** Simulated nodes are for working with nothing plugged in, not for opening every
   serial port.
 - **Any NMEA 0183 serial receiver works.** `GGA` and `RMC` give the position. Altitude, satellite
   count, and an accuracy estimated from HDOP reach the export. `GSA` and `GSV` are read for `g` only.
@@ -1639,9 +1573,9 @@ order. `←` `→` move the cursor by one block and `↑` `↓` by a row.
 A screen too short for every row scrolls the grid, with a scrollbar at its right, and keeps the
 selected block in view.
 
-A block is titled by its node's slot, by the carrier's silk name, `N1` up: the node-bus slot its
-records come from. `B1` is `N4` on the 6, `N6` on the 10 and `N8` on the 14, and with no carrier a
-slot keeps its bus name. A capture stores the bus name. The selected block has a double border.
+A block is titled by its node's slot label, `N1` up, printed under the node's USB-C port: the slot
+its records come from. A capture stores the slot's bus name: `B1` is `N6` on the 10-node device and
+`N8` on the 14, and on a device with no node slots a slot keeps its bus name. The selected block has a double border.
 
 From 100 columns, a block has five labeled lines, six once any node has lost a batch:
 
@@ -1696,12 +1630,12 @@ The strip above the grid is titled by every sighting the capture holds. At its l
 estimated unique access points and Bluetooth devices, in big digits at every screen size, each
 with its count of sightings (`1,204 wifi`, `318 bt`). Only a strip under four rows or 24 columns
 prints them as one line of text. At its right is the number of Wi-Fi sightings on each channel,
-one bar per channel of the pool the device holds, in scan-table order, with a gap between the
-2.4 GHz band and each 5 GHz run the pool has. A sighting on a channel outside the pool counts in
-the title but has no bar. Before the device reports a pool, the chart shows all of `all`. Where
+one bar per channel the device holds, in scan-table order, with a gap between the 2.4 GHz band
+and each 5 GHz run among them. A sighting on a channel outside them counts in the title but has no
+bar. Before the device reports its channels, the chart shows all of `all`. Where
 there is room, each channel's number is written downward under its bar, hundreds to ones; on a
 narrow screen, one row names each band's first channel, and the last where its label has room
-beside the band's. Channel 14 is not charted, since no pool holds it, and neither is Bluetooth,
+beside the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth,
 which has no channel.
 
 The firmware is its version. A node on an older version than this build's adds an arrow and this
@@ -1730,8 +1664,8 @@ node are not counted among the footer's frames from an older firmware. Once its 
 named its version, its sighting batches are, since none of them is recorded.
 
 `stale` and `no heartbeat` are deliberately distinct from silence and from each other. wartui keeps
-two clocks, so a node that streams observations but loses heartbeats doesn't age out and churn the
-whole fleet's topology.
+two clocks, so a node that streams observations but loses heartbeats doesn't age out and churn every
+node's share.
 
 **An `alive` node gone quiet is usually fine.** A node reports each address once and holds it back,
 so a stationary node falls silent after reporting everything in range. That memory lives on the node
@@ -1766,7 +1700,7 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   totals: the device runs another minor. Not a fault: the capture runs, and the older end lacks
   only what the other's minor added, which an update brings. **`update-device: device 0.1.0 is
   older than wartui 0.2.0`** is the other way round.
-- **`lost N`**: whole batches missing between node and host, summed over the fleet, from gaps in
+- **`lost N`**: whole batches missing between node and host, summed over every node, from gaps in
   each batch's sequence number. It appears once any node loses one, and each node's own count is
   its block's `lost` line. A sequence advances only when the P4 acknowledges a batch, so a gap is
   lost after the P4 took it, in its queue or on USB, not on the node bus. A batch is up to about a
@@ -1775,7 +1709,7 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   from the device's backlog is not counted, because those batches were dropped while no host was
   reading.
 - **`buffer full wifi N  ble M`**: a line below the totals, counting distinct networks and
-  advertisers a node heard but had no room for in that dwell or scan, fleet-wide, this session. It
+  advertisers a node heard but had no room for in that dwell or scan, across the nodes, this session. It
   appears when a count passes zero, omits a kind still at zero, and stays. Not a fault: an address
   turned away is not held back, so the next pass reports it; only one never heard again is lost.
   A steadily growing count means a buffer too small for the area.
@@ -1794,10 +1728,10 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   `RUST_LOG=wartui_bridge=debug`, each one is logged as `undecodable frame` with its cause, its
   length, its place in the `read()` that delivered it, and its bytes as hex, which is what tells a
   truncated frame from a merged or reordered one.
-- **`channels All: 169-177 unswept, no node can tune them`**: channels of the pool the device's plan
+- **`channels All: 169-177 unswept, no node can tune them`**: channels the device holds that its plan
   gives no node, because none in the plan can tune them, such as 5 GHz with only 2.4 GHz nodes.
   `wartui status` and `wartui scan` print them as `unswept`.
-- **`N frames from an older firmware — update`**: a fleet mid-upgrade, speaking a wire format this
+- **`N frames from an older firmware — update`**: nodes mid-upgrade, speaking a wire format this
   host does not, so it appears only here.
 - **`device dropped`**: frames lost since this host attached. `wartui status` reports the total
   since the device booted, which is large and harmless on a device left powered with nothing
@@ -1813,11 +1747,11 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 
 ## The Bluetooth link
 
-**`--link bluetooth` reaches the device through its C6 instead of its CH343.** `run`, `status`,
-`sniff`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`, `update-device`, `update-nodes`, `bluetooth forget`
+**`--link bluetooth` reaches the device over Bluetooth instead of its DATA port.** `run`, `status`,
+`sniff`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `update-device`, `update-nodes`, `bluetooth forget`
 and `bluetooth wardrive-esp` take it. `[device] link = "bluetooth"` makes it the default, and `run` saves the link it connected
 over there. A `--device` path is always USB, and `--link bluetooth` refuses one. Updates over
-Bluetooth are slower than over USB, and one that fails is recovered over USB ("Flashing the
+Bluetooth are slower than over USB, and one that fails is recovered over USB ("Updating the
 device"). Nothing scans for Bluetooth unless the link is Bluetooth. Every
 command lets the device go before it exits, ctrl-c included, so the device never keeps serving a
 PC that has gone. So a Bluetooth command takes about 3 s, 2 s of it BlueZ's own disconnect at
@@ -1917,7 +1851,7 @@ wartui bluetooth wardrive-esp on
   connection, and start or stop the scan.
 - **The phone is the host.** It starts the scan when it links and stops it when it lets go. It
   reads Wi-Fi, or Bluetooth after the app's `bt on`, which one node scans. No capture is written:
-  wartui's store sees none of it.
+  wartui records none of it.
 - **USB takes the device from a phone**, as from a Bluetooth host. Any `wartui` command over USB
   but `ports` drops the phone, and the app links again by itself 15 s after USB goes quiet.
 - **A linked phone keeps a Bluetooth wartui host out**, and the reverse: the device takes one
@@ -1936,7 +1870,7 @@ latest status, and show only while the link is up:
 | Header                                      | Meaning                                                              |
 |---------------------------------------------|----------------------------------------------------------------------|
 | `device 44:C0 v0.4.0 — over usb, connected` | The run reaches the device over USB                                  |
-| `… — over usb; Bluetooth waits, connected`  | A paired Bluetooth host is connected to the C6 and waits while this run holds the device: why a phone goes unserved |
+| `… — over usb; Bluetooth waits, connected`  | A paired Bluetooth host is connected to the device and waits while this run holds it: why a phone goes unserved |
 | `… — over bluetooth, MTU 182, connected`    | The run reaches the device over Bluetooth, and its link: below MTU 182 it is slower. The device serves only an encrypted, bonded host, so the header does not repeat it |
 | `waiting for device — over bluetooth`       | No device has answered over Bluetooth yet                            |
 
@@ -2011,12 +1945,12 @@ those counts that rose.
 
 ## When nothing arrives
 
-**wartui finds the device by asking.** It opens each attached CH343 in turn, and never a node, and
-keeps the first that answers the link protocol. `run` saves that address to `wartui.toml` as
-`[device] mac`, and the CH343's serial number as `serial`, so later runs open only that port. A
+**wartui finds the device by asking.** It opens each DATA port plugged in, in turn, and never a
+node, and keeps the first that answers the link protocol. `run` saves that address to `wartui.toml`
+as `[device] mac`, and the port's USB serial number as `serial`, so later runs open only that port. A
 capture given `--device` saves the named board once it answers, since naming it for a capture is
 choosing it. `update-device` over USB saves the board it found and flashed. `status`, `sniff`, `reset`,
-`power-cycle`, `fan`, `pool`, `sd` and `update-nodes` read it and save nothing, so questioning a board
+`power-cycle`, `fan`, `channels`, `sd` and `update-nodes` read it and save nothing, so questioning a board
 changes nothing later, and `flash-nodes` never reads it. An answering board is held for the run:
 unplug the device to reflash a node, and wartui waits rather than transmit into it.
 
@@ -2035,7 +1969,7 @@ The header's `waiting for device` has five causes; the fault box names it:
 - **No fault**: the port opened and the device is not answering, or a program that took no lock on
   the port, such as `cat`, is reading its answers. A P4 that is still booting misses the one
   question; the next attempt asks again.
-- **`swept N boards and none answered`**: no attached CH343 answered.
+- **`swept N boards and none answered`**: no DATA port plugged in answered.
 - **`no wartui device found: connect its DATA port, or name one with --device PATH`**: plug the
   device's DATA port in, or name a device on another port by its path.
 - **``run `wartui update-device`: …``** or **`update wartui: …`**: the device answered, on another
@@ -2070,8 +2004,7 @@ Beyond the counters, `wartui status` prints what the device reports about its in
   bytes lost or corrupted. An `update-device` run rewinds over any it costs; outside one it
   should stay 0. Each restart also logs its reason, `host UART receive stopped (…)`, `host UART
   receive overflowed` or `host UART reader lost its place …`.
-- **`board  …`**: how many nodes the device holds, `6-node device`, `10-node device` or
-  `14-node device`, and the slot names it takes, or `no node slots`, beside the fault saying no
+- **`board  …`**: how many nodes the device holds, `10-node device` or `14-node device`, and the slot names it takes, or `no node slots`, beside the fault saying no
   node is driven.
 - **`radio  …`**: the C6's address, firmware, reset cause and last phase. After a
   C6 restart under a running P4, `last reset` names the C6's cause too.
@@ -2081,17 +2014,17 @@ Beyond the counters, `wartui status` prints what the device reports about its in
 - **`sd log  …`**: the device's log on that card: the setting, then what it is doing; see "The SD
   card".
 - **`sd speed  …`**: the card's bus clock setting, `8 MHz` or `20 MHz`; see "The SD card".
-- **`channels  …`**: the channel pool the device holds and cuts; see "Channel pools".
+- **`channels  …`**: the channels the device holds and splits; see "Choosing channels".
 - **`scan  …`**: what the device scans, `stopped`, `wifi` or `wifi + bluetooth`; see "The scan".
-- **`bluetooth  …`**: the slot the device gave the Bluetooth scan, by its silk name, or `none`; see
+- **`bluetooth  …`**: the slot the device gave the Bluetooth scan, by its slot label, or `none`; see
   "Bluetooth".
 - **`host  …`**, **`pairing  …`** and **`phones  …`**, and the **`bluetooth host  …`**
   counters: the Bluetooth host link; see "The Bluetooth link".
-- **`slots  …`**: the slots the device hears a node in, by the carrier's silk names (`N1 N2 N8`),
+- **`slots  …`**: the slots the device hears a node in, by their slot labels (`N1 N2 N8`),
   or `none`.
 - **`share  N1   21 channels  1,3,5,…`**: one line per node holding a share of the device's plan,
   by slot, with `bluetooth` for the Bluetooth node; `shares  none` while none does, as while the
-  scan is stopped. `unswept  …` follows when the pool holds channels no node can tune. They come
+  scan is stopped. `unswept  …` follows when the device holds channels no node can tune. They come
   from the plan report the device sends behind its counters, and read `shares  not reported` if
   none arrives within a second.
 
@@ -2099,18 +2032,18 @@ Beyond the counters, `wartui status` prints what the device reports about its in
 answers nothing, so it transmits before anything has identified itself. A node that is not reading
 takes one packet and queues the rest, and closing the port waits for them.
 
-`run` never pays this cost. It asks a CH343 every 500 ms until the device answers, since a CH343
-drains whatever it is sent, and any other port with one frame. Once the device has answered, it
+`run` never pays this cost. It asks a DATA port every 500 ms until the device answers, since a DATA
+port drains whatever it is sent, and any other port with one frame. Once the device has answered, it
 sends a status poll whenever 10 s pass without a frame, since the P4 stops writing to a host it has
 not heard from in 15 s. Toward a device on another major or build that poll is an `Identify`, the
 one frame such a device decodes.
 
 `wartui reset` never sweeps, because a `Reset` sent down the wrong port reboots the wrong board. It
-goes to the `--device` board, else the CH343 the device was remembered on, else the only CH343
-attached. With several and none known, it asks for `--device` rather than guessing. An address is
-matched by asking each CH343, except the remembered device's own, which goes to its remembered port
-unasked; one no CH343 answers with is refused before anything is opened. The P4 comes back on the
-same port, since its CH343 stays on the bus.
+goes to the `--device` board, else the DATA port the device was remembered on, else the only DATA
+port plugged in. With several and none known, it asks for `--device` rather than guessing. An
+address is matched by asking each DATA port, except the remembered device's own, which goes to its
+remembered port unasked; one no DATA port answers with is refused before anything is opened. The
+device comes back on the same port, since its DATA port stays on the bus through the reset.
 
 **`--log-file` is the only way to see the transport's own account of a run**: the view owns the
 terminal, so without it nothing is logged. It records which port was resolved, whether it opened,
@@ -2157,11 +2090,11 @@ its radio's address: nothing opened, no `esp` tool, no reflash. It is also why e
 own `by-id` name, built by udev from the serial. Other USB devices carry a manufacturing serial;
 one reporting none reads `address not reported` and is named by its socket.
 
-**The device is reached through its board's CH343** (`1a86:55d3`), whose serial number is the
-CH343's own. So `wartui ports` asks each CH343, every 500 ms for up to 3 s, and prints the address
-its `Ready` names: the C6's MAC, or the P4's own MAC when the C6 never answered. A CH343 that does
-not answer reads `not answering`, as a blank P4 does, and one another program holds reads
-`busy or refused`.
+**The device's DATA port is a USB-serial chip, a CH343** (`1a86:55d3`), whose serial number is the
+chip's own, not the device's address. So `wartui ports` asks each DATA port, every 500 ms for up to
+3 s, and prints the address its `Ready` names: the C6's MAC, or the P4's own MAC when the C6 never
+answered. A DATA port that does not answer reads `not answering`, as a blank P4 does, and one
+another program holds reads `busy or refused`.
 
 The device is the `wartui device (DATA port)` row, with the address the header shows for the device. A
 node is a row whose heartbeats `wartui sniff` attributes to its address. Either name works as
@@ -2175,6 +2108,75 @@ re-enumerates and a `by-path` name moves with the cable, but an address moves on
 wartui --device 02:00:5E:10:44:C0
 wartui status --device 44:C0
 ```
+
+## Building or recovering a device
+
+A device arrives flashed. A new one, or one whose firmware does not start, is set up over its
+cables:
+
+1. **The main board**, with `wartui update-device`, its DATA port plugged into the computer. A new
+   P4-WIFI6 needs no wiring: wartui sets up both chips, the C6 included ("Setting up a main
+   board").
+2. **Each node**, with `wartui flash-nodes`, its USB-C port (`N1`…`N14`) plugged into the
+   computer ("Flashing the nodes").
+
+After that, every update goes over the DATA cable or Bluetooth ("Updating").
+
+### Setting up a main board
+
+A blank P4 is a DATA port that does not answer. When no device answers, none is remembered and
+none is named by address, `update-device` offers to set it up; a `--device` path is offered
+whenever its port is silent. Each silent DATA port is asked `espflash board-info`, and only one
+that names an `esp32p4` is offered. Several are refused: name one with `--device PATH`. A P4 that
+answers is never set up; it takes the ordinary update. `board-info` resets the board, `--dry-run`
+included, and on a P4 holding the loader that reset reruns the loader.
+
+The prompt names the board by its path and the last two octets of its P4's address, and says the
+setup replaces both chips' firmware, takes about two minutes, clears the board's settings and
+Bluetooth bonds, and leaves the device known by its C6's address. A terminal is asked `[y/N]`, and
+`--first-flash` answers yes; with neither, the run is refused.
+
+1. It writes the P4 C6 loader, which pushes the C6 its own loader through ESP-Hosted. Lines
+   prefixed `C6` are the C6 loader's.
+2. It waits for the loader's verdict: up to 60 s for each line, and 300 s in all. On a C6 with no
+   ESP-Hosted, the loader listens 25 s for a C6 loader from an earlier run and relays it to its
+   verdict. A C6 with neither is passed over, since it may run the device's radio already. A
+   rehearsal stops here: its C6 runs ESP-Hosted again, and nothing more is written.
+3. It writes the device firmware's merged image whole.
+4. It waits up to 90 s for the device to answer with its C6's address. That address names the
+   device from then on, and is saved as a found board is.
+
+The loader comes from `--loader`, else a release's `wartui-p4-c6-loader-esp32p4.bin`, else
+`firmware/p4-c6-loader/build.sh`, which needs ESP-IDF v5.5.4 exported
+([`firmware/p4-c6-loader`](../../firmware/p4-c6-loader/README.md),
+[`firmware/c6-loader`](../../firmware/c6-loader/README.md)). The device firmware comes from
+`--firmware-dir`, else a release's, else the checkout. `--image` is refused, since it is app-only.
+
+A failed setup leaves what it reached, and saves nothing:
+
+- **The loader or its verdict fails.** The P4 keeps running the loader, and running
+  `update-device` again retries. When the C6 loader itself refused or failed, a rerun does not
+  fix it. When the watch timed out, the C6 loader may still be writing: wait a minute first.
+- **The C6 never answers.** The P4 runs the device firmware and the C6 holds what the loader left.
+  The error says the device is not remembered. The P4 then answers with its own address, so
+  running `update-device` again takes the ordinary update and does not retry the setup. To retry
+  it, blank the P4 with
+  `espflash erase-region --chip esp32p4 --port <P4 port> --non-interactive 0x0 0x10000`, then run
+  `update-device --first-flash` when the setup found the board on its own: it offers the one silent
+  P4 and remembers it. When you named the board, run `update-device --device PATH --first-flash`;
+  a board named that way is not remembered. To remember it, run `wartui update-device` or
+  `wartui run` once without `--device` while it is the only P4 attached, or keep naming it.
+
+### By hand
+
+When the setup cannot finish, flash a chip by wire, as its firmware's "First flash" section says:
+
+- **The C6, through the board's header H4**, for a C6 the loader refuses, a setup that failed, or
+  a C6 with no ESP-Hosted: [`firmware/p4-radio`](../../firmware/p4-radio/README.md#first-flash).
+- **The P4, with espflash over DATA**, for a P4 whose firmware takes no update over its link, or that
+  has no second app slot: [`firmware/p4-bridge`](../../firmware/p4-bridge/README.md#first-flash).
+
+The bench record is [`docs/c6-first-flash-findings.md`](../../docs/c6-first-flash-findings.md).
 
 ## Building for 32-bit MIPS
 
@@ -2225,9 +2227,9 @@ the cause and a WiFi Pineapple Pager bench.
 wartui runs on an Android phone, in Termux, with the device on the phone's USB port. It is for
 bench work with a phone as the host. It is a terminal program, not an app.
 
-A terminal on Android has no serial ports. `termux-usb` asks Android for the device's CH343,
+A terminal on Android has no serial ports. `termux-usb` asks Android for the device's DATA port,
 opens it and hands wartui the open descriptor, and `tools/termux/wartui-usb` does that for you.
-wartui then drives the CH343 itself. The global flag behind it is `--usb-fd N`, also read from
+wartui then drives the port's USB-serial chip itself. The global flag behind it is `--usb-fd N`, also read from
 `TERMUX_USB_FD`, the variable `termux-usb -E` sets.
 
 You need:
@@ -2262,17 +2264,17 @@ wartui-usb status
 wartui-usb run --gps device
 ```
 
-Android asks for permission to use the CH343 once per plug. With several USB devices attached,
-name the wartui device's CH343: `WARTUI_USB_DEVICE=/dev/bus/usb/001/002 wartui-usb status`
+Android asks for permission to use the DATA port once per plug. With several USB devices attached,
+name the device's DATA port: `WARTUI_USB_DEVICE=/dev/bus/usb/001/002 wartui-usb status`
 (`termux-usb -l` lists them). Plain `wartui` with no descriptor says to run it through `wartui-usb`.
 
-| Works                                               | Notes                                          |
-|-----------------------------------------------------|------------------------------------------------|
-| `ports`, `status`, `sniff`, `run`                   | `run --gps device` positions from the device   |
-| `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd` |                                                |
-| `update-nodes --image`, `update-device --image`     | Over the link, from an image file on the phone |
-| `bluetooth pair`, `bluetooth forget`                | Over USB: `pair` opens the pairing window      |
-| `export`, `--sim`                                   | Need no device                                 |
+| Works                                                   | Notes                                          |
+|---------------------------------------------------------|------------------------------------------------|
+| `ports`, `status`, `sniff`, `run`                       | `run --gps device` positions from the device   |
+| `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd` |                                                |
+| `update-nodes --image`, `update-device --image`         | Over the link, from an image file on the phone |
+| `bluetooth pair`, `bluetooth forget`                    | Over USB: `pair` opens the pairing window      |
+| `export`, `--sim`                                       | Need no device                                 |
 
 | Does not work                         | Why                                                               |
 |---------------------------------------|-------------------------------------------------------------------|
@@ -2283,3 +2285,53 @@ name the wartui device's CH343: `WARTUI_USB_DEVICE=/dev/bus/usb/001/002 wartui-u
 
 Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
 
+## Capture metadata
+
+The capture records the host build and its settings in SQLite metadata:
+
+| Key | Meaning |
+|-----|---------|
+| `capture.host_version` | Host crate version |
+| `capture.host_commit` | Short git hash of the host build |
+| `capture.core_version` | Core crate version |
+| `capture.release_tag` | Release tag, when the host was built with one |
+| `capture.bus_version` | The node-bus version the host understands |
+| `capture.settings.initial` | Initial host settings, normalized by the engine |
+| `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |
+
+Settings include the channels (`pool`), the scan mode (`mode`: `stopped`, `wifi` or `wifi+bluetooth`),
+raw recording, positioning configuration, the slot the device gave the Bluetooth scan (`ble_slot`,
+by its bus name), the board whose heartbeat last came from that slot (`ble_node`), and the planner (`planner`: `even` or `weighted`)
+with its sparse node count (`sparse_nodes`: `auto` or `1` to `4`). The channels, the mode, the slot and
+the planner are the ones the device reports, `none` before its first report; the rest are the
+host's own. A clean quit leaves
+a last row with `mode=stopped`.
+None of them says a node adopted anything.
+
+The `assignment` table holds the shares the device's planner reports: a row each time a slot's
+share changes, with the slot, the epoch, the channels and whether it is the Bluetooth scan. A
+share withdrawn is a row with epoch 0 and no channels. The row's slot is its node. The `node` rows
+for that slot, or its `heartbeat` rows, name the board in it. The host sends no assignment, so a
+row says what the device gave, and the `heartbeat` rows from that slot carrying that epoch say the
+node took it.
+
+The `capture` row's `link` is the link the host used, `usb` or `bluetooth`, and NULL under `--sim`.
+Every status the device reports keeps a `bridge_bluetooth` row beside its `bridge_status` row,
+over either link: who the device served, its bonds and pairing window, the connected Bluetooth
+host's link, and the C6's counters, as `status` prints them (§ "The Bluetooth link"). The `bridge_status` row
+also keeps the device's own health: the P4's die temperature, and the C6's die temperature, rail
+and heap from its latest report, each NULL with no reading. Its `supply_*` columns keep the
+node supply as the device takes it to be: `supply_lost`, the losses since the device
+booted; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
+`uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL on a device with no node
+slots, or with node power out of reach.
+
+The initial metadata is committed with capture creation. Runtime settings use zero-padded sequence
+keys, so repeated or reversed timestamps cannot overwrite a change. They share the capture's bounded
+write queue: sequence gaps and rows not saved mean the history may be incomplete.
+The hash doesn't cover uncommitted edits or say which firmware a node ran, and the field is absent
+when the build had no git repository.
+
+An absent metadata field means unknown, not a default, in an older compatible capture. There are no
+migrations before 1.0. A capture with another schema version is refused: read it with the wartui
+build that wrote it, or start a new capture at a different `--db` path to record.

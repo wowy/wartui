@@ -270,7 +270,7 @@ queued as a command's answer is, so a backlog of stream lines never holds them.
   go.
 - **Fewer channels than nodes means nodes double up**, on 1, 6 and 11 first, under either
   planner. The planner keeps 1, 6 and 11 on different nodes (`crates/wartui/README.md`
-  § "Channel pools").
+  § "Choosing channels").
 - **The phone is sent everything the nodes hear.** A node reports the channel a beacon names,
   which can be beside its share, so a phone that asked for 1 also hears what its node picks up
   from 2 and 3.

@@ -121,7 +121,7 @@ impl NodeBoard {
         Slot::new(k / self.per_bus(), k % self.per_bus())
     }
 
-    /// The name `wartui status` prints and a capture stores: `no carrier`, `carrier-6`,
+    /// The name a capture stores and `wartui sniff` prints: `no carrier`, `carrier-6`,
     /// `carrier-10` or `carrier-14`.
     #[must_use]
     pub const fn name(self) -> &'static str {
