@@ -500,7 +500,7 @@ impl Pair {
             RadioState::Up(_) | RadioState::Stale(_) | RadioState::Updating(_) if self.silent => {
                 let _ = write!(
                     text,
-                    "the radio has stopped answering; wartui reset restarts the bridge"
+                    "the radio has stopped answering; wartui reset restarts the device"
                 );
             }
             RadioState::Mismatch(hello) => {

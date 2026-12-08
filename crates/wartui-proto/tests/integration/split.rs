@@ -772,7 +772,7 @@ fn pair_deadline_is_none_when_hello_follows_install() {
     assert_eq!(pair.next_deadline_ms(), None);
 }
 
-const SILENT_FAULT: &str = "the radio has stopped answering; wartui reset restarts the bridge";
+const SILENT_FAULT: &str = "the radio has stopped answering; wartui reset restarts the device";
 
 #[test]
 fn pair_faults_once_when_radio_stays_silent_after_poll() {

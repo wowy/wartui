@@ -513,7 +513,7 @@ const ALL_CHANS: &str = "1,2,3,4,5,6,7,8,9,10,11,12,13,36,40,44,48,52,56,60,64,1
                          116,120,124,128,132,136,140,144,149,153,157,161,165,169,173,177";
 
 const HELP: [&str; 18] = [
-    "wartui bridge, WardriveESP commands:\n",
+    "wartui device, WardriveESP commands:\n",
     "  wdstream start -wifi [-ch 1,6,11]\n",
     "  wdstream start -bt\n",
     "  wdstream stop\n",
@@ -1001,7 +1001,7 @@ fn wardrive_session_answers_status_and_info_when_asked() {
     assert_eq!(
         lines.take(),
         [
-            "wartui bridge 44:C0 fw 0.9.0\n",
+            "wartui device 44:C0 fw 0.9.0\n",
             "WardriveESP protocol 1.7.3\n",
             "uptime 61 s nodes 3\n",
             BOOT
