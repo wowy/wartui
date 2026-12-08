@@ -3832,6 +3832,68 @@ fn engine_adopts_bridge_mode_when_link_reconnects_to_scanning_bridge() {
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
 }
 
+/// A watch's engine, connected: it starts nothing, and stops a scan it finds running.
+fn watching(clock: &Clock) -> FleetEngine {
+    let config = EngineConfig { stop_found_scan: true, ..EngineConfig::default() };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine
+}
+
+#[test]
+fn engine_stops_scan_when_watch_finds_bridge_scanning() {
+    for mode in [ScanMode::Wifi, ScanMode::WifiBluetooth] {
+        let clock = Clock::new();
+        let mut engine = watching(&clock);
+
+        let batch = engine.handle(scan_status(mode), clock.at(1));
+
+        assert_eq!(scans(&batch), [HostToBridge::StopScan], "{mode:?}");
+        assert!(batch.bulk.contains(&HostToBridge::GetStatus), "{mode:?}: the answer asked for");
+    }
+}
+
+#[test]
+fn engine_leaves_scan_when_it_starts_after_watch_found_bridge_stopped() {
+    let clock = Clock::new();
+    let mut engine = watching(&clock);
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+    assert!(scans(&batch).is_empty());
+
+    // Started from elsewhere, a phone's session or another host, on the same connection.
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(2));
+
+    assert!(scans(&batch).is_empty(), "only a connection's first `Status` decides");
+}
+
+#[test]
+fn engine_stops_scan_again_when_watch_reconnects_to_scanning_bridge() {
+    let clock = Clock::new();
+    let mut engine = watching(&clock);
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
+    assert_eq!(scans(&batch), [HostToBridge::StopScan]);
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(2));
+    assert!(scans(&batch).is_empty(), "once per connection");
+
+    // The stop was lost with the link, and the bridge scans on.
+    engine.handle(disconnected("unplugged"), clock.at(3));
+    engine.handle(connected(), clock.at(4));
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(5));
+
+    assert_eq!(scans(&batch), [HostToBridge::StopScan]);
+}
+
+#[test]
+fn engine_leaves_scan_when_not_watching() {
+    let clock = Clock::new();
+    let mut engine = FleetEngine::new(EngineConfig::default(), clock.at(0));
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
+
+    assert!(scans(&batch).is_empty(), "`status`, `sniff` and `pool` look without stopping");
+}
+
 #[test]
 fn engine_resends_stop_when_status_still_scanning_while_stopping() {
     // The startup stop was lost on a live link: every later `Status` still says scanning.
@@ -5274,6 +5336,19 @@ fn engine_sends_set_sd_speed_then_get_status_when_commanded() {
     // The bridge keeps the setting, so nothing re-sends it.
     let later = engine.handle(Event::Tick, clock.at(30));
     assert!(!later.bulk.iter().any(|cmd| matches!(cmd, HostToBridge::SetSdSpeed { .. })));
+}
+
+#[test]
+fn engine_sends_open_pairing_when_commanded() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(Event::Command(Command::OpenPairing), clock.at(1));
+
+    // The `Status` behind it shows the window open.
+    assert_eq!(batch.bulk, [HostToBridge::OpenPairing, HostToBridge::GetStatus]);
+    assert!(batch.urgent.is_empty() && batch.records.is_empty());
 }
 
 #[test]

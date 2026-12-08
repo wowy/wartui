@@ -133,10 +133,11 @@ pub enum Refusal {
     Incompatible(BridgeCore),
 }
 
-/// A session's task panicked, so its capture may not have closed out.
+/// A session's task panicked, so its capture may not have closed out, or a
+/// [`Watch`](crate::watch::Watch)'s did.
 #[derive(Debug, thiserror::Error)]
 #[error("a session task panicked")]
-pub struct Panicked(#[source] JoinError);
+pub struct Panicked(#[source] pub(crate) JoinError);
 
 impl Session {
     /// Create the store, build the engine, and spawn the capture and the task that follows it.
@@ -264,7 +265,7 @@ impl Session {
 
 /// Follow the capture: [`Controls::follow`] on the first snapshot, on every change and when the
 /// sky's visibility changes, until the capture ends.
-async fn follow(controls: Controls, mut snapshots: watch::Receiver<Arc<Snapshot>>) {
+pub(crate) async fn follow(controls: Controls, mut snapshots: watch::Receiver<Arc<Snapshot>>) {
     loop {
         let snapshot = snapshots.borrow_and_update().clone();
         controls.follow(&snapshot);

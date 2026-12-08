@@ -35,6 +35,9 @@ pub struct EngineConfig {
     /// `engine::FIX_WAIT`, or until [`Command::StartWithoutFix`]. Read only with
     /// [`Self::auto_start`].
     pub wait_for_fix: bool,
+    /// Stop a scan the first `Status` of each connection reports running: a watch's rule
+    /// (`engine/scan.rs` `//!`). Read only without [`Self::auto_start`].
+    pub stop_found_scan: bool,
     /// How often to ask the bridge for its counters.
     pub status_interval: Duration,
     /// How many recent observations the snapshot carries for the UI.
@@ -75,6 +78,7 @@ impl Default for EngineConfig {
             auto_start: false,
             start_bluetooth: None,
             wait_for_fix: false,
+            stop_found_scan: false,
             status_interval: Duration::from_secs(5),
             tail_len: 200,
             record_raw: false,
