@@ -571,6 +571,13 @@ impl LinkHandle {
         event
     }
 
+    /// Whether the transport has stopped, so no event will come after those already queued. A
+    /// reconnecting transport has not ended.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.events.is_closed()
+    }
+
     /// The bridge the link has announced now, as [`Self::recv`] has read it: the last
     /// `Connected`, or `None` once an `Incompatible`, a `Disconnected` or the transport's end
     /// follows it. A bridge that rebooted into a build this host cannot read announces nothing.

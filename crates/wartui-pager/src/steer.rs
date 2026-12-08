@@ -14,7 +14,7 @@ use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 
 use crate::ui::{Effect, MENU_SETTINGS, Screen, UiState};
-use crate::words;
+use crate::wording;
 
 /// Do what `effect` asks of the capture `controls` steer, whose latest snapshot is `snapshot`.
 /// An effect that asks nothing of the capture is the loop's, and does nothing here.
@@ -24,7 +24,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         Effect::ShowSky(visible) => controls.show_sky(visible),
         Effect::StartWithoutFix => {
             if controls.command(Command::StartWithoutFix).is_err() {
-                ui.say(words::ENGINE_BUSY.to_owned(), now);
+                ui.say(wording::ENGINE_BUSY.to_owned(), now);
             }
         }
         Effect::OpenSettings => {
@@ -39,21 +39,21 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
-                    ui.say(words::applied(&edit, &applied), now);
+                    ui.say(wording::applied(&edit, &applied), now);
                 }
                 // The screen stays open with its edits, for another A.
-                Err(Busy) => ui.say(words::ENGINE_BUSY.to_owned(), now),
+                Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),
             }
         }
         Effect::PowerCycle { slot, label } => {
             // The link may have dropped while the confirm was open.
             if !snapshot.link_up {
-                ui.say(words::NOT_CONNECTED.to_owned(), now);
+                ui.say(wording::NOT_CONNECTED.to_owned(), now);
                 return;
             }
             let said = match controls.command(Command::PowerCycle { slot }) {
                 Ok(()) => format!("power-cycling {label}"),
-                Err(Busy) => words::ENGINE_BUSY.to_owned(),
+                Err(Busy) => wording::ENGINE_BUSY.to_owned(),
             };
             ui.say(said, now);
         }

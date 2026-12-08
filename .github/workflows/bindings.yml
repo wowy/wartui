@@ -359,7 +359,7 @@ jobs:
           echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
 
       - name: Check
-        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi --target ${{ matrix.target }} --locked
+        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
 
       # The terminal binary runs on Android too, as in Termux (`tools/termux/build.sh`); it does
       # not build for iOS.

@@ -1,0 +1,30 @@
+[package]
+name = "wartui-mobile"
+description = "The app core a phone app shares: its flow from no bridge to a capture's summary, a plain-data model per tab, the intents a tap sends, and the wording."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A seam for this crate's tests: what `Simulate` opens, so a test can drop and restore the
+# simulator's link. No shipped build enables it.
+testing = []
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1.44"
+wartui-app = { path = "../wartui-app" }
+wartui-bridge = { path = "../wartui-bridge" }
+wartui-core = { path = "../wartui-core" }
+wartui-proto = { path = "../wartui-proto" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }
+# The integration tests open the simulator through `App::start_with_simulator`.
+wartui-mobile = { path = ".", features = ["testing"] }

@@ -1,0 +1,438 @@
+//! Where the app is, and what moves it: a stage and an event in, a stage and effects out.
+//!
+//! ```text
+//! NoBridge -> Connecting -> Idle -> WaitingForFix -> Scanning -> Stopping -> Summary -> Idle
+//! ```
+//!
+//! **Pure.** [`step`] reads no clock, holds no link and spawns nothing, so every rule here is
+//! tested as a function. `crate::app` runs the effects, and feeds back what they came to (a link
+//! that did not open, a capture started or refused, a stop's end) as events of their own.
+//!
+//! **No capture file exists before `Start`.** `Idle` and `Summary` hold a watch, which has no
+//! store; only [`Effect::StartCapture`] makes one.
+//!
+//! **The engine moves the stage past a fix wait.** `StartWithoutFix` only asks the capture, which
+//! can refuse; `Scanning` follows the capture's view, once it stops waiting ([`Event::FixHeld`]).
+//!
+//! **A link that drops keeps the stage.** The transport reconnects, as it does for the terminal,
+//! so a capture keeps running and a watch keeps watching; the link's line says why it is down. A
+//! transport that ends is another matter: nothing will reconnect it, so the flow stops any
+//! capture, commits it and returns to `NoBridge`. A stop hears no [`Event::Ended`], so a stop
+//! whose link comes back ended goes to `NoBridge` too, whatever the stop was for.
+//!
+//! **A stop runs to its end.** `Disconnect` while a capture runs stops it first and goes to
+//! `NoBridge` once its last batch is committed, with no summary. `Disconnect` during `Stopping`
+//! takes effect when the stop ends, unless the transport's end began it, which it keeps.
+//!
+//! **An intent the stage does not allow is ignored**, with a notice ([`Said`]) where the operator
+//! should know why.
+
+use crate::device::DeviceIntent;
+use crate::intent::Intent;
+use crate::scan::ScanIntent;
+
+/// Where the flow is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// No link is open.
+    NoBridge,
+    /// A link is open, and the bridge has not announced itself.
+    Connecting,
+    /// A watch shows the bridge and its nodes, and no capture runs.
+    Idle,
+    /// A capture runs, holding its scan for a fix.
+    WaitingForFix,
+    /// A capture runs.
+    Scanning,
+    /// The capture is stopping and committing its last batch.
+    Stopping,
+    /// A watch again, with the stopped capture's report.
+    Summary,
+}
+
+/// The flow's state: a [`Stage`], and while stopping, what follows the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum At {
+    NoBridge,
+    Connecting,
+    Idle,
+    WaitingForFix,
+    Scanning,
+    Stopping(Then),
+    Summary,
+}
+
+impl At {
+    /// The stage a phone is shown.
+    pub(crate) const fn stage(self) -> Stage {
+        match self {
+            Self::NoBridge => Stage::NoBridge,
+            Self::Connecting => Stage::Connecting,
+            Self::Idle => Stage::Idle,
+            Self::WaitingForFix => Stage::WaitingForFix,
+            Self::Scanning => Stage::Scanning,
+            Self::Stopping(_) => Stage::Stopping,
+            Self::Summary => Stage::Summary,
+        }
+    }
+}
+
+/// What follows a stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// The summary, over a watch: the operator stopped the scan.
+    Summary,
+    /// `NoBridge`: the operator disconnected.
+    Disconnect,
+    /// `NoBridge`: the transport ended.
+    Ended,
+}
+
+/// Something that happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// The operator asked for something.
+    Intent(Intent),
+    /// The link did not open.
+    OpenFailed,
+    /// The bridge announced itself.
+    Announced,
+    /// The wait for the bridge ended for good: the transport closed, or the bridge is
+    /// incompatible.
+    GaveUp,
+    /// The capture started, waiting for a fix or not.
+    Started { waits_for_fix: bool },
+    /// The capture did not start.
+    Refused(Refusal),
+    /// The capture's wait for a fix is over.
+    FixHeld,
+    /// The link went down, and the transport reconnects.
+    LinkDropped,
+    /// The link came back.
+    LinkBack,
+    /// The transport ended.
+    Ended,
+    /// The stop ended, with the link given back, or not when a capture task panicked. `ended`:
+    /// the link given back has ended.
+    Stopped { link_back: bool, ended: bool },
+    /// The watch failed to stop at Start, and its link went with it.
+    WatchFailed,
+}
+
+/// Why a capture did not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Its file could not be created. No file is left.
+    Store,
+    /// The bridge shares only the frozen core with this app.
+    Incompatible,
+}
+
+/// What a step asks `crate::app` to do, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Open a link.
+    Open(Opening),
+    /// Let go of whatever is held: stop the watch, and close the link.
+    Close,
+    /// Start a watch on the link held.
+    Watch,
+    /// Stop the watch and start a capture on its link.
+    StartCapture { bluetooth: bool, utc_offset_s: i32 },
+    /// End the capture's wait for a fix.
+    SkipFixWait,
+    /// Stop the capture, and report when it has.
+    StopCapture,
+    /// Tell the operator.
+    Say(Said),
+}
+
+/// Which link to open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// Bluetooth, to the bridge named, else the one remembered, else the only one nearby.
+    Bluetooth { bridge: Option<String> },
+    /// The simulator.
+    Simulated { nodes: u8 },
+}
+
+/// A notice the flow raises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// Start, with no bridge.
+    NeedsBridge,
+    /// Start, before the bridge has answered.
+    StillConnecting,
+    /// Connect or Simulate, with a bridge already connected.
+    BridgeConnected,
+    /// Start, while a capture runs.
+    ScanRunning,
+    /// Start, while a capture stops.
+    ScanStopping,
+    /// The operator disconnected, and the capture was saved.
+    CaptureSaved,
+    /// The transport ended.
+    LinkClosed,
+    /// The transport ended, and the capture was saved.
+    LinkClosedCaptureSaved,
+    /// A capture task panicked, so the capture may not have closed out.
+    StopFailed,
+    /// The watch failed to stop at Start, so no capture started.
+    CaptureNotStarted,
+}
+
+/// What `event` does at `at`.
+pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
+    match event {
+        Event::Intent(Intent::Device(intent)) => device(at, intent),
+        Event::Intent(Intent::Scan(intent)) => scan(at, intent),
+        // Their tabs are not built yet.
+        Event::Intent(Intent::Map(_) | Intent::Captures(_) | Intent::Settings(_)) => (at, vec![]),
+        Event::OpenFailed if at == At::Connecting => (At::NoBridge, vec![]),
+        Event::Announced if at == At::Connecting => (At::Idle, vec![Effect::Watch]),
+        Event::GaveUp if at == At::Connecting => (At::NoBridge, vec![Effect::Close]),
+        Event::Started { waits_for_fix } if matches!(at, At::Idle | At::Summary) => {
+            (if waits_for_fix { At::WaitingForFix } else { At::Scanning }, vec![])
+        }
+        Event::Refused(Refusal::Store) if matches!(at, At::Idle | At::Summary) => {
+            (At::Idle, vec![Effect::Watch])
+        }
+        Event::Refused(Refusal::Incompatible) if matches!(at, At::Idle | At::Summary) => {
+            (At::NoBridge, vec![Effect::Close])
+        }
+        Event::FixHeld if at == At::WaitingForFix => (At::Scanning, vec![]),
+        Event::Ended => match at {
+            At::WaitingForFix | At::Scanning => {
+                (At::Stopping(Then::Ended), vec![Effect::StopCapture])
+            }
+            At::Connecting | At::Idle => {
+                (At::NoBridge, vec![Effect::Close, Effect::Say(Said::LinkClosed)])
+            }
+            // The summary's capture was saved before the link ended.
+            At::Summary => {
+                (At::NoBridge, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)])
+            }
+            // A stop under way ends on its own, and there is nothing open to end.
+            At::Stopping(_) | At::NoBridge => (at, vec![]),
+        },
+        Event::Stopped { link_back, ended } => match at {
+            At::Stopping(then) => stopped(then, link_back, ended),
+            At::NoBridge
+            | At::Connecting
+            | At::Idle
+            | At::WaitingForFix
+            | At::Scanning
+            | At::Summary => (at, vec![]),
+        },
+        // The watch took its link with it, and nothing else is held.
+        Event::WatchFailed if matches!(at, At::Idle | At::Summary) => {
+            (At::NoBridge, vec![Effect::Close, Effect::Say(Said::CaptureNotStarted)])
+        }
+        // The transport reconnects, so the stage holds (the module's `//!`).
+        Event::LinkDropped | Event::LinkBack => (at, vec![]),
+        // Each of these answers an effect of the stage it names, so it arrives nowhere else.
+        Event::OpenFailed
+        | Event::Announced
+        | Event::GaveUp
+        | Event::Started { .. }
+        | Event::Refused(_)
+        | Event::FixHeld
+        | Event::WatchFailed => (at, vec![]),
+    }
+}
+
+/// Where a stop that leads to `then` goes once it ends, the link given back or not, and ended or
+/// not.
+fn stopped(then: Then, link_back: bool, ended: bool) -> (At, Vec<Effect>) {
+    let closed = |said| (At::NoBridge, vec![Effect::Close, Effect::Say(said)]);
+    match (link_back, ended) {
+        (false, _) => closed(Said::StopFailed),
+        // The transport ended during the stop, so nothing can watch: the module's `//!`.
+        (true, true) => closed(Said::LinkClosedCaptureSaved),
+        (true, false) => match then {
+            Then::Summary => (At::Summary, vec![Effect::Watch]),
+            Then::Disconnect => closed(Said::CaptureSaved),
+            Then::Ended => closed(Said::LinkClosedCaptureSaved),
+        },
+    }
+}
+
+/// What a Device intent does at `at`.
+fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
+    let opening = match intent {
+        DeviceIntent::Connect { bridge } => Opening::Bluetooth { bridge },
+        DeviceIntent::Simulate { nodes } => Opening::Simulated { nodes },
+        DeviceIntent::Disconnect => return disconnect(at),
+    };
+    match at {
+        At::NoBridge => (At::Connecting, vec![Effect::Open(opening)]),
+        // The link being opened is dropped, and the wait starts again.
+        At::Connecting => (At::Connecting, vec![Effect::Close, Effect::Open(opening)]),
+        At::Idle | At::WaitingForFix | At::Scanning | At::Stopping(_) | At::Summary => {
+            (at, vec![Effect::Say(Said::BridgeConnected)])
+        }
+    }
+}
+
+/// What `Disconnect` does at `at`.
+fn disconnect(at: At) -> (At, Vec<Effect>) {
+    match at {
+        At::NoBridge => (at, vec![]),
+        At::Connecting | At::Idle | At::Summary => (At::NoBridge, vec![Effect::Close]),
+        At::WaitingForFix | At::Scanning => {
+            (At::Stopping(Then::Disconnect), vec![Effect::StopCapture])
+        }
+        // Why the stop began holds, unless it was only for the summary.
+        At::Stopping(then) => {
+            let then = match then {
+                Then::Summary => Then::Disconnect,
+                Then::Disconnect | Then::Ended => then,
+            };
+            (At::Stopping(then), vec![])
+        }
+    }
+}
+
+/// What a Scan intent does at `at`.
+fn scan(at: At, intent: ScanIntent) -> (At, Vec<Effect>) {
+    match intent {
+        ScanIntent::Start { bluetooth, utc_offset_s } => match at {
+            At::Idle | At::Summary => (at, vec![Effect::StartCapture { bluetooth, utc_offset_s }]),
+            At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
+            At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
+            At::WaitingForFix | At::Scanning => (at, vec![Effect::Say(Said::ScanRunning)]),
+            At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
+        },
+        // The capture may refuse, so the stage waits for its view: the module's `//!`.
+        ScanIntent::StartWithoutFix if at == At::WaitingForFix => (at, vec![Effect::SkipFixWait]),
+        ScanIntent::Stop if matches!(at, At::WaitingForFix | At::Scanning) => {
+            (At::Stopping(Then::Summary), vec![Effect::StopCapture])
+        }
+        ScanIntent::DismissSummary if at == At::Summary => (At::Idle, vec![]),
+        // Nothing to skip, stop or dismiss.
+        ScanIntent::StartWithoutFix | ScanIntent::Stop | ScanIntent::DismissSummary => (at, vec![]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start() -> Event {
+        Event::Intent(Intent::Scan(ScanIntent::Start { bluetooth: false, utc_offset_s: 0 }))
+    }
+
+    #[test]
+    fn flow_ignores_start_when_no_bridge_is_connected() {
+        let (at, effects) = step(At::NoBridge, start());
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Say(Said::NeedsBridge)]);
+    }
+
+    #[test]
+    fn flow_returns_to_no_bridge_when_ready_wait_fails() {
+        let (at, effects) = step(At::Connecting, Event::GaveUp);
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close]);
+    }
+
+    #[test]
+    fn flow_keeps_scanning_when_link_drops() {
+        let (at, effects) = step(At::Scanning, Event::LinkDropped);
+        assert_eq!((at, effects), (At::Scanning, vec![]));
+        let (at, effects) = step(At::Scanning, Event::LinkBack);
+        assert_eq!((at, effects), (At::Scanning, vec![]));
+    }
+
+    #[test]
+    fn flow_starts_capture_when_start_comes_in_idle_or_summary() {
+        for at in [At::Idle, At::Summary] {
+            let (stays, effects) = step(at, start());
+            assert_eq!(stays, at);
+            let asked = Effect::StartCapture { bluetooth: false, utc_offset_s: 0 };
+            assert_eq!(effects, vec![asked]);
+        }
+    }
+
+    #[test]
+    fn flow_stops_capture_then_disconnects_when_disconnect_comes_while_scanning() {
+        let disconnect = Event::Intent(Intent::Device(DeviceIntent::Disconnect));
+        let (at, effects) = step(At::Scanning, disconnect);
+        assert_eq!((at, effects), (At::Stopping(Then::Disconnect), vec![Effect::StopCapture]));
+        let (at, effects) = step(at, Event::Stopped { link_back: true, ended: false });
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::CaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_disconnects_after_stop_when_disconnect_comes_while_stopping() {
+        let disconnect = Event::Intent(Intent::Device(DeviceIntent::Disconnect));
+        let (at, effects) = step(At::Stopping(Then::Summary), disconnect);
+        assert_eq!((at, effects), (At::Stopping(Then::Disconnect), vec![]));
+    }
+
+    #[test]
+    fn flow_returns_to_watch_when_store_refuses_capture() {
+        let (at, effects) = step(At::Summary, Event::Refused(Refusal::Store));
+        assert_eq!((at, effects), (At::Idle, vec![Effect::Watch]));
+    }
+
+    #[test]
+    fn flow_stops_capture_when_transport_ends_while_scanning() {
+        let (at, effects) = step(At::Scanning, Event::Ended);
+        assert_eq!((at, effects), (At::Stopping(Then::Ended), vec![Effect::StopCapture]));
+        let (at, effects) = step(at, Event::Stopped { link_back: true, ended: false });
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_holds_fix_wait_when_start_without_fix_is_asked() {
+        let skip = Event::Intent(Intent::Scan(ScanIntent::StartWithoutFix));
+        let (at, effects) = step(At::WaitingForFix, skip);
+        assert_eq!((at, effects), (At::WaitingForFix, vec![Effect::SkipFixWait]));
+        // The capture's view stopping its wait moves the stage.
+        let (at, effects) = step(at, Event::FixHeld);
+        assert_eq!((at, effects), (At::Scanning, vec![]));
+    }
+
+    #[test]
+    fn flow_says_capture_saved_when_link_ends_during_stop() {
+        let ended = Event::Stopped { link_back: true, ended: true };
+        let (at, effects) = step(At::Stopping(Then::Summary), ended);
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_says_capture_saved_when_link_ends_in_summary() {
+        let (at, effects) = step(At::Summary, Event::Ended);
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_keeps_link_closed_when_disconnect_comes_while_stop_for_end_runs() {
+        let disconnect = Event::Intent(Intent::Device(DeviceIntent::Disconnect));
+        let (at, effects) = step(At::Stopping(Then::Ended), disconnect);
+        assert_eq!((at, effects), (At::Stopping(Then::Ended), vec![]));
+    }
+
+    #[test]
+    fn flow_returns_to_no_bridge_when_watch_fails_at_start() {
+        for at in [At::Idle, At::Summary] {
+            let (at, effects) = step(at, Event::WatchFailed);
+            assert_eq!(at, At::NoBridge);
+            assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::CaptureNotStarted)]);
+        }
+    }
+
+    #[test]
+    fn flow_reopens_link_when_connect_comes_while_connecting() {
+        let connect = Event::Intent(Intent::Device(DeviceIntent::Simulate { nodes: 3 }));
+        let (at, effects) = step(At::Connecting, connect);
+        assert_eq!(at, At::Connecting);
+        let opening = Effect::Open(Opening::Simulated { nodes: 3 });
+        assert_eq!(effects, vec![Effect::Close, opening]);
+    }
+}

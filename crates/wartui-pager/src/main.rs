@@ -90,7 +90,7 @@ use wartui_pager::screen;
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
-use wartui_pager::words;
+use wartui_pager::wording;
 use wartui_proto::plan::MAX_NODES;
 
 /// How long one wait for the bridge's `Ready` runs before it is begun again.
@@ -347,14 +347,14 @@ async fn run(
                         // An upload reads its captures, and can outlive its screen. A canceled
                         // prepare is idle, but its thread reads on until its report arrives.
                         let said = if upload.under_way() || upload.prepare_lives() {
-                            words::DELETE_UPLOADING.to_owned()
+                            wording::DELETE_UPLOADING.to_owned()
                         } else {
                             let deleted = tokio::task::spawn_blocking(move || {
                                 wartui_app::capture::delete(Path::new(LOOT_DIR), &captures, &exports)
                             })
                             .await;
                             match deleted {
-                                Ok(deleted) => words::deleted(&deleted),
+                                Ok(deleted) => wording::deleted(&deleted),
                                 Err(error) => format!("deleting: {error}"),
                             }
                         };
@@ -429,10 +429,10 @@ async fn run(
                 }
                 Heard::Ready(Err(NotReady::Closed)) => {
                     let_go(std::mem::replace(&mut phase, Phase::Idle), true).await;
-                    ui.home(Some(words::not_ready(&NotReady::Closed)));
+                    ui.home(Some(wording::not_ready(&NotReady::Closed)));
                 }
                 // The transport retries: say why, and wait again.
-                Heard::Ready(Err(why)) => ui.say(words::not_ready(&why), None),
+                Heard::Ready(Err(why)) => ui.say(wording::not_ready(&why), None),
             },
             Some(report) = reports.recv() => {
                 match upload.on_report(report) {
@@ -536,7 +536,7 @@ fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload,
         Ok(loaded) => loaded,
         Err(error) => {
             ui.upload_page(Page {
-                title: words::CANNOT_UPLOAD_TITLE.to_owned(),
+                title: wording::CANNOT_UPLOAD_TITLE.to_owned(),
                 lines: vec![(error, Tone::Fault)],
                 stage: PageStage::Ended,
             });
@@ -550,8 +550,8 @@ fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload,
             Phase::Running(running) => (vec![running.path.clone()], false),
             _ => {
                 ui.upload_page(Page {
-                    title: words::CANNOT_UPLOAD_TITLE.to_owned(),
-                    lines: vec![(words::NO_CAPTURE_RUNNING.to_owned(), Tone::Warning)],
+                    title: wording::CANNOT_UPLOAD_TITLE.to_owned(),
+                    lines: vec![(wording::NO_CAPTURE_RUNNING.to_owned(), Tone::Warning)],
                     stage: PageStage::Ended,
                 });
                 return;

@@ -1,0 +1,109 @@
+//! Opening a link, and waiting for the bridge on it.
+//!
+//! **Bluetooth goes through the radio the phone handed over**, to the bridge named, else the one
+//! the settings remember, else the only one nearby, as the binding's `Link::bluetooth` opens it.
+//! The settings remember the bridge it connects to. **The simulator** is a `SimTransport`, which
+//! stands in for USB in the view, as it does for the terminal and the Pager.
+//!
+//! **The wait runs in rounds of [`READY_ROUND`]**, so the app's loop hears an intent between
+//! them; a round dropped for one is safe, since the handle keeps what it reads. Each round is
+//! `ops::ready`, whose rules say which failures end it and which the transport retries.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use wartui_app::ops::{self, ReadyNotice, ReadyWaited};
+use wartui_app::settings::{Link, Settings};
+use wartui_bridge::ble::BleTransport;
+use wartui_bridge::pipe::Radio;
+use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_bridge::spec::BridgeSpec;
+use wartui_bridge::{LinkHandle, TransportError};
+use wartui_core::record::HostLink;
+
+use crate::flow::Opening;
+use crate::model::LinkOver;
+use crate::wording;
+
+/// How long one round of the wait for the bridge runs.
+pub(crate) const READY_ROUND: Duration = Duration::from_secs(5);
+
+/// What `Simulate { nodes }` opens.
+pub(crate) type Simulator = Arc<dyn Fn(u8) -> Result<LinkHandle, TransportError> + Send + Sync>;
+
+/// The simulator a shipped app opens: `nodes` nodes, in real time.
+pub(crate) fn simulator() -> Simulator {
+    Arc::new(|nodes| {
+        SimTransport::new(SimConfig { node_count: nodes, ..SimConfig::default() }).start()
+    })
+}
+
+/// What `opening` reaches the bridge over.
+pub(crate) const fn over(opening: &Opening) -> LinkOver {
+    match opening {
+        Opening::Bluetooth { .. } => LinkOver::Bluetooth,
+        Opening::Simulated { .. } => LinkOver::Simulated,
+    }
+}
+
+/// The link the view and the wait read `over` as. The simulator stands in for USB.
+pub(crate) const fn link(over: LinkOver) -> Link {
+    match over {
+        LinkOver::Bluetooth => Link::Bluetooth,
+        LinkOver::Usb | LinkOver::Simulated => Link::Usb,
+    }
+}
+
+/// The link a capture records `over` as: none under the simulator.
+pub(crate) const fn host_link(over: LinkOver) -> Option<HostLink> {
+    match over {
+        LinkOver::Bluetooth => Some(HostLink::Bluetooth),
+        LinkOver::Usb => Some(HostLink::Usb),
+        LinkOver::Simulated => None,
+    }
+}
+
+/// Open `opening`, over `radio` for Bluetooth, remembering the bridge in `settings`. Call it
+/// inside a tokio runtime.
+///
+/// # Errors
+/// Why it did not open, in the operator's words.
+pub(crate) fn open(
+    opening: &Opening,
+    radio: Option<&Arc<dyn Radio>>,
+    simulator: &Simulator,
+    settings: &Settings,
+) -> Result<LinkHandle, String> {
+    match opening {
+        Opening::Bluetooth { bridge } => {
+            let radio = radio.ok_or_else(|| wording::NO_RADIO.to_owned())?;
+            let spec = match bridge.as_deref().map(|given| (given, given.parse::<BridgeSpec>())) {
+                Some((given, Ok(BridgeSpec::Path(_)))) => return Err(wording::not_a_bridge(given)),
+                Some((_, Ok(spec))) => Some(spec),
+                Some((_, Err(never))) => match never {},
+                None => settings.memory().recall().map(BridgeSpec::Mac),
+            };
+            let transport = match spec {
+                Some(spec) => BleTransport::with_spec(Arc::clone(radio), spec),
+                None => BleTransport::new(Arc::clone(radio)),
+            };
+            transport
+                .remember_in(settings.memory())
+                .start()
+                .map_err(|error| wording::not_opened(&error))
+        }
+        Opening::Simulated { nodes } => {
+            simulator(*nodes).map_err(|error| wording::not_simulated(&error))
+        }
+    }
+}
+
+/// One round of the wait for the bridge over `link`, keeping each notice in `notices` as it comes.
+pub(crate) async fn ready_round(
+    link: &mut LinkHandle,
+    over: LinkOver,
+    notices: &mut Vec<ReadyNotice>,
+) -> ReadyWaited {
+    let said = &mut |notice| notices.push(notice);
+    ops::ready(link, self::link(over), READY_ROUND, ops::REPLY_TIMEOUT, said).await
+}

@@ -35,6 +35,14 @@ async fn link_handle_backlog_empties_when_transport_discards_queue() {
     assert_eq!(handle.backlog(), 0);
 }
 
+#[test]
+fn link_handle_reports_ended_when_plumbing_is_dropped() {
+    let (handle, plumbing) = link_pair();
+    assert!(!handle.ended());
+    drop(plumbing);
+    assert!(handle.ended());
+}
+
 #[tokio::test]
 async fn link_handle_recv_returns_none_when_plumbing_is_dropped() {
     let (mut handle, plumbing) = link_pair();

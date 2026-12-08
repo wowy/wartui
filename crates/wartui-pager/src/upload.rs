@@ -36,7 +36,7 @@ use wartui_app::upload::{Endpoints, Prepare, Refusal, SiteRefusal};
 use wartui_core::store::UploadSite;
 
 use crate::ui::{Page, PageStage, Tone};
-use crate::words;
+use crate::wording;
 
 /// What to upload, and what with.
 #[derive(Debug, Clone)]
@@ -185,31 +185,31 @@ fn page(stage: &Stage, config: Option<&Path>) -> Page {
     match stage {
         Stage::Idle => ended("", Vec::new()),
         Stage::Preparing { .. } => Page {
-            title: words::PREPARING_TITLE.to_owned(),
-            lines: vec![(words::PREPARING.to_owned(), Tone::Text)],
+            title: wording::PREPARING_TITLE.to_owned(),
+            lines: vec![(wording::PREPARING.to_owned(), Tone::Text)],
             stage: PageStage::Working,
         },
         Stage::Confirming { all_new, found, .. } => confirm(*all_new, found),
         Stage::Sending { all_new, sends, .. } => Page {
-            title: words::SENDING_TITLE.to_owned(),
+            title: wording::SENDING_TITLE.to_owned(),
             lines: sending_lines(*all_new, sends),
             stage: PageStage::Sending,
         },
-        Stage::Ended(Ended::NoKeys) => ended(words::NO_KEYS_TITLE, words::no_keys(config)),
+        Stage::Ended(Ended::NoKeys) => ended(wording::NO_KEYS_TITLE, wording::no_keys(config)),
         Stage::Ended(Ended::PrepareDied) => ended(
-            words::CANNOT_UPLOAD_TITLE,
-            vec![(words::PREPARE_STOPPED.to_owned(), Tone::Fault)],
+            wording::CANNOT_UPLOAD_TITLE,
+            vec![(wording::PREPARE_STOPPED.to_owned(), Tone::Fault)],
         ),
         Stage::Ended(Ended::Nothing { all_new, found }) => nothing(*all_new, found, config),
         Stage::Ended(Ended::Sent { all_new, sends, died, unsent, .. }) => {
             let mut lines = sending_lines(*all_new, sends);
             if *died {
-                lines.push((words::UPLOAD_STOPPED.to_owned(), Tone::Fault));
+                lines.push((wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
             }
             if !unsent.is_empty() {
-                lines.push((words::unsent(unsent), Tone::Warning));
+                lines.push((wording::unsent(unsent), Tone::Warning));
             }
-            ended(words::SENT_TITLE, lines)
+            ended(wording::SENT_TITLE, lines)
         }
     }
 }
@@ -220,41 +220,42 @@ fn nothing(all_new: bool, found: &[Found], config: Option<&Path>) -> Page {
         |title: &str, lines| Page { title: title.to_owned(), lines, stage: PageStage::Ended };
     if all_new {
         // The headline says nothing the lines under it could contradict: each reason is its own.
-        let headline = if found.is_empty() { words::NO_CAPTURES } else { words::NOTHING_TO_SEND };
+        let headline =
+            if found.is_empty() { wording::NO_CAPTURES } else { wording::NOTHING_TO_SEND };
         let mut lines = vec![(headline.to_owned(), Tone::Text)];
         let up_to_date = all_new_summary(found).up_to_date;
         if up_to_date > 0 {
-            lines.push((words::nothing_new(up_to_date), Tone::Text));
+            lines.push((wording::nothing_new(up_to_date), Tone::Text));
         }
         lines.extend(all_new_lines(found));
-        return ended(words::NOTHING_TITLE, lines);
+        return ended(wording::NOTHING_TITLE, lines);
     }
     let Some(Found { path, outcome }) = found.first() else {
-        return ended(words::NOTHING_TITLE, Vec::new());
+        return ended(wording::NOTHING_TITLE, Vec::new());
     };
     match outcome {
-        Err(Refusal::NoCredentials) => ended(words::NO_KEYS_TITLE, words::no_keys(config)),
+        Err(Refusal::NoCredentials) => ended(wording::NO_KEYS_TITLE, wording::no_keys(config)),
         Err(Refusal::TestData) => {
-            ended(words::TEST_DATA_TITLE, vec![(words::TEST_DATA.to_owned(), Tone::Warning)])
+            ended(wording::TEST_DATA_TITLE, vec![(wording::TEST_DATA.to_owned(), Tone::Warning)])
         }
         Err(refusal) => ended(
-            words::CANNOT_UPLOAD_TITLE,
-            vec![(words::file_name(path), Tone::Text), (words::refusal(refusal), Tone::Fault)],
+            wording::CANNOT_UPLOAD_TITLE,
+            vec![(wording::file_name(path), Tone::Text), (wording::refusal(refusal), Tone::Fault)],
         ),
-        Ok(outcomes) => ended(words::NOTHING_TITLE, site_lines(outcomes)),
+        Ok(outcomes) => ended(wording::NOTHING_TITLE, site_lines(outcomes)),
     }
 }
 
 /// The confirm, which some site of some capture is ready on.
 fn confirm(all_new: bool, found: &[Found]) -> Page {
     let (title, lines) = if all_new {
-        (words::CONFIRM_ALL_NEW_TITLE, all_new_lines(found))
+        (wording::CONFIRM_ALL_NEW_TITLE, all_new_lines(found))
     } else {
         let lines = match found.first().map(|found| &found.outcome) {
             Some(Ok(outcomes)) => site_lines(outcomes),
             _ => Vec::new(),
         };
-        (words::CONFIRM_TITLE, lines)
+        (wording::CONFIRM_TITLE, lines)
     };
     Page { title: title.to_owned(), lines, stage: PageStage::Confirm }
 }
@@ -266,7 +267,7 @@ fn sending_lines(all_new: bool, sends: &[SiteSending]) -> Vec<(String, Tone)> {
     let mut capture: Option<&Path> = None;
     for send in sends {
         if all_new && capture != Some(send.capture.as_path()) {
-            lines.push((words::capture_date(&send.capture), Tone::Text));
+            lines.push((wording::capture_date(&send.capture), Tone::Text));
         }
         capture = Some(&send.capture);
         lines.extend(site_sending(send));
@@ -279,14 +280,14 @@ fn site_sending(send: &SiteSending) -> Vec<(String, Tone)> {
     let site = send.site;
     let line = |text, tone| vec![(text, tone)];
     match &send.state {
-        SendState::Waiting { bytes } => line(words::waiting(site, *bytes), Tone::Text),
+        SendState::Waiting { bytes } => line(wording::waiting(site, *bytes), Tone::Text),
         SendState::Starting { parts, bytes } => {
-            line(words::sending(site, 1, *parts, *bytes), Tone::Text)
+            line(wording::sending(site, 1, *parts, *bytes), Tone::Text)
         }
-        SendState::Going(progress) => line(words::progress(site, progress), Tone::Text),
-        SendState::Done(outcome) => words::outcome(site, outcome),
-        SendState::Stopped => line(words::stopped(site), Tone::Warning),
-        SendState::Died => line(words::site_stopped(site), Tone::Fault),
+        SendState::Going(progress) => line(wording::progress(site, progress), Tone::Text),
+        SendState::Done(outcome) => wording::outcome(site, outcome),
+        SendState::Stopped => line(wording::stopped(site), Tone::Warning),
+        SendState::Died => line(wording::site_stopped(site), Tone::Fault),
     }
 }
 
@@ -302,14 +303,14 @@ fn site_lines(outcomes: &[(UploadSite, Prepare)]) -> Vec<(String, Tone)> {
 fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepare) {
     match outcome {
         Prepare::Ready(prepared) => {
-            lines.push((words::ready(prepared), Tone::Text));
+            lines.push((wording::ready(prepared), Tone::Text));
             lines.push((
-                words::previous(site, prepared.previous(), prepared.parts().len()),
+                wording::previous(site, prepared.previous(), prepared.parts().len()),
                 Tone::Hint,
             ));
         }
         not_ready => {
-            if let Some(why) = words::not_sent(site, not_ready) {
+            if let Some(why) = wording::not_sent(site, not_ready) {
                 lines.push((why, Tone::Warning));
             }
         }
@@ -323,7 +324,7 @@ fn all_new_lines(found: &[Found]) -> Vec<(String, Tone)> {
     let summary = all_new_summary(found);
     let mut lines = Vec::new();
     for Found { path, outcome } in summary.ready {
-        lines.push((words::capture_date(path), Tone::Text));
+        lines.push((wording::capture_date(path), Tone::Text));
         for (site, outcome) in outcome.iter().flatten() {
             if !matches!(outcome, Prepare::Refused(SiteRefusal::Missing(_))) {
                 push_site(&mut lines, *site, outcome);
@@ -331,14 +332,14 @@ fn all_new_lines(found: &[Found]) -> Vec<(String, Tone)> {
         }
     }
     if summary.test_data > 0 {
-        lines.push((words::test_captures(summary.test_data), Tone::Warning));
+        lines.push((wording::test_captures(summary.test_data), Tone::Warning));
     }
     for (path, refusal) in summary.refused {
-        let line = format!("{}: {}", words::file_name(path), words::refusal(refusal));
+        let line = format!("{}: {}", wording::file_name(path), wording::refusal(refusal));
         lines.push((line, Tone::Fault));
     }
     for (_, lack) in summary.missing {
-        lines.push((words::site_refusal(&SiteRefusal::Missing(lack)), Tone::Warning));
+        lines.push((wording::site_refusal(&SiteRefusal::Missing(lack)), Tone::Warning));
     }
     lines
 }
@@ -367,8 +368,8 @@ mod tests {
     #[test]
     fn upload_page_shows_fault_when_prepare_died() {
         let page = page(&Stage::Ended(Ended::PrepareDied), None);
-        assert_eq!(page.title, words::CANNOT_UPLOAD_TITLE);
-        assert_eq!(page.lines, [(words::PREPARE_STOPPED.to_owned(), Tone::Fault)]);
+        assert_eq!(page.title, wording::CANNOT_UPLOAD_TITLE);
+        assert_eq!(page.lines, [(wording::PREPARE_STOPPED.to_owned(), Tone::Fault)]);
     }
 
     #[test]
@@ -386,9 +387,9 @@ mod tests {
             unsent: Vec::new(),
         };
         let page = page(&Stage::Ended(ended), None);
-        assert_eq!(page.title, words::SENT_TITLE);
+        assert_eq!(page.title, wording::SENT_TITLE);
         assert_eq!(page.lines.len(), 3, "{page:?}");
-        assert_eq!(page.lines[2], (words::UPLOAD_STOPPED.to_owned(), Tone::Fault));
+        assert_eq!(page.lines[2], (wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
     }
 
     #[test]
@@ -397,6 +398,6 @@ mod tests {
         let stage = Stage::Sending { all_new: false, sends, failed: vec![UploadSite::Wigle] };
         let page = page(&stage, None);
         assert_eq!(page.stage, PageStage::Sending);
-        assert_eq!(page.lines, [(words::site_stopped(UploadSite::Wigle), Tone::Fault)]);
+        assert_eq!(page.lines, [(wording::site_stopped(UploadSite::Wigle), Tone::Fault)]);
     }
 }
