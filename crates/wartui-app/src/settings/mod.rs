@@ -609,7 +609,8 @@ fn bridge_setting(text: &str) -> Option<&'static str> {
     let table: toml::Table = text.parse().ok()?;
     if table.contains_key("pool") {
         Some(
-            "the device holds the channel pool, so wartui.toml has no `pool`: set it with `wartui pool`",
+            "the device holds the channels it scans, so wartui.toml has no `pool`: set them with \
+             `wartui channels`",
         )
     } else if table.contains_key("bluetooth") {
         Some(

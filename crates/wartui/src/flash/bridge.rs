@@ -14,7 +14,7 @@
 //! not answer. When the choice is refused and a silent CH343 is left that the setup may take,
 //! the run hands it over: with the operator's consent it writes the P4 C6 loader, then the bridge
 //! firmware. With none left, the refusal stands and points at the first flash by hand
-//! ([`p4::FIRST_FLASH`]).
+//! ([`p4::RECOVERY`]).
 //!
 //! **A board found here is remembered once flashed.** `update-device` saves its address and its
 //! CH343's serial number to `wartui.toml` as `[device] mac` and `serial`, the way `run` does once
@@ -49,8 +49,8 @@ use crate::{config, spec};
 #[derive(ClapArgs, Debug)]
 pub struct Args {
     /// Which device to update, by path, by address or by the end of it (`71:F4`), which must
-    /// match one wartui device that answers; a path whose CH343 is silent is offered for setup
-    /// instead. It is not remembered. Without it, the device remembered
+    /// match one wartui device that answers; a path whose DATA port is silent is offered for
+    /// setup instead. It is not remembered. Without it, the device remembered
     /// in `wartui.toml`, which must answer; else, with none remembered, the only wartui device that
     /// answers. A board found without it is remembered as the device once flashed.
     #[arg(long = "device", value_name = "PATH|MAC")]
@@ -77,7 +77,7 @@ pub struct Args {
     pub firmware_dir: Option<PathBuf>,
 
     /// Say where the image would come from and which board would be updated, then stop. Builds,
-    /// downloads and sends no image; over USB, each CH343 is still asked which device it is.
+    /// downloads and sends no image; over USB, each DATA port is still asked which device it is.
     #[arg(long)]
     pub dry_run: bool,
 
@@ -208,7 +208,7 @@ fn target(
                 [only] => *only,
                 [] => bail!(
                     "--device {given} matches no attached wartui device. `wartui ports` asks each \
-                     CH343 which device it is; name the device by its address"
+                     DATA port which device it is; name the device by its address"
                 ),
                 several => bail!(
                     "--device {given} matches {} attached wartui devices: {}. Name the device by \
@@ -225,7 +225,7 @@ fn target(
                         let state = if candidates.iter().any(|board| board.mac() == Some(wanted)) {
                             "is attached but is not a wartui device"
                         } else {
-                            "did not answer on any CH343"
+                            "did not answer on any DATA port"
                         };
                         anyhow!(
                             "the remembered device {} {state}. Name the device to update with \
@@ -237,9 +237,9 @@ fn target(
             }
             (None, [only]) => *only,
             (None, []) => bail!(
-                "no wartui device answered, and no silent CH343 is attached for update-device to set \
-                 up. See {}",
-                p4::FIRST_FLASH
+                "no wartui device answered, and no silent DATA port is plugged in for \
+                 update-device to set up. See {}",
+                p4::RECOVERY
             ),
             (None, several) => bail!(
                 "{} wartui devices are attached and none is remembered: {}. Name the one to update \
@@ -379,7 +379,7 @@ mod tests {
         let absent = [0x02, 0x00, 0x5E, 0x10, 0x00, 0x08];
         let error = target(&listed(&[], &probed), &probed, None, Some(absent)).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("did not answer on any CH343"), "{error}");
+        assert!(error.contains("did not answer on any DATA port"), "{error}");
         assert!(error.contains(&mac::full(&absent).to_string()), "{error}");
         assert!(error.contains("--device"), "{error}");
     }
@@ -419,7 +419,7 @@ mod tests {
     fn flash_bridge_refuses_run_when_no_board_is_attached() {
         let error = target(&[], &[], None, None).unwrap_err().to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
-        assert!(error.contains(p4::FIRST_FLASH), "{error}");
+        assert!(error.contains(p4::RECOVERY), "{error}");
     }
 
     #[test]
@@ -430,7 +430,7 @@ mod tests {
         let found = listed(&[board("/dev/ttyACM0", Some(&NODE_MAC))], &probed);
         let error = target(&found, &probed, None, None).unwrap_err().to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
-        assert!(error.contains(p4::FIRST_FLASH), "{error}");
+        assert!(error.contains(p4::RECOVERY), "{error}");
     }
 
     #[test]

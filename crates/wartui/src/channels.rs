@@ -1,4 +1,4 @@
-//! `wartui pool` — read or set the channel pool the bridge holds.
+//! `wartui channels` — read or set the channel pool the bridge holds.
 //!
 //! The bridge keeps the pool on its own flash and boots into it, so it holds across the bridge's
 //! reboots and with no host attached, and `run`'s planner deals the pool it reports.
@@ -41,9 +41,10 @@ impl From<Pool> for ChannelPool {
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The pool to set. The device keeps it across its reboots. Without it, prints the pool.
-    #[arg(value_name = "POOL")]
-    pool: Option<Pool>,
+    /// The channels to scan. The device keeps them across its reboots. Without them, prints the
+    /// channels it scans.
+    #[arg(value_name = "CHANNELS")]
+    channels: Option<Pool>,
 
     /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
@@ -65,10 +66,10 @@ pub async fn run(args: Args) -> Result<()> {
         super::connect_one(args.bridge.as_deref(), args.link_flag.link, args.config.as_deref())
             .await?;
 
-    let wanted = args.pool.map(ChannelPool::from);
+    let wanted = args.channels.map(ChannelPool::from);
     let (status, taken) = match wanted {
         Some(pool) => {
-            println!("setting the pool to {pool} on device {}", mac::full(&info.mac));
+            println!("setting the channels to {pool} on device {}", mac::full(&info.mac));
             let set = ops::set_pool(&mut link, pool, &mut print_fault).await;
             let set = set.map_err(|error| link_error(error, NO_STATUS))?;
             (set.status, set.taken)
@@ -78,9 +79,9 @@ pub async fn run(args: Args) -> Result<()> {
             (status.map_err(|error| link_error(error, NO_STATUS))?, true)
         }
     };
-    println!("pool       {}", status.pool);
+    println!("channels   {}", status.pool);
     if !taken {
-        bail!("the device did not take the pool");
+        bail!("the device did not take the channels");
     }
     Ok(())
 }
@@ -93,7 +94,7 @@ mod tests {
     use super::Pool;
 
     #[test]
-    fn pool_cmd_maps_each_spelling_to_its_pool_when_parsing() {
+    fn channels_cmd_maps_each_spelling_to_its_pool_when_parsing() {
         for (spelling, pool) in
             [("us", ChannelPool::Us), ("eu", ChannelPool::Eu), ("all", ChannelPool::All)]
         {

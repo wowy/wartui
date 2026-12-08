@@ -18,10 +18,10 @@
 //! | `alive` | a node heartbeats and holds its share |
 //! | `starting` | a node first heard under two heartbeats ago |
 //! | `stale` | heartbeats have stopped, or the node is not yet drivable: no share |
-//! | `off bus` | the bridge's `Status` shows the node's slot absent |
+//! | `not found` | the device's `Status` shows the node's slot absent |
 //! | `no heartbeat` | sightings arrive and no heartbeat has |
 //! | `needs update` | the node runs an older major or minor |
-//! | `host behind` | the node runs a newer major or minor: update the app |
+//! | `newer firmware` | the node runs a newer major or minor: update the app |
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //!

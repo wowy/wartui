@@ -11,20 +11,20 @@ This is the operator's manual. The root [`README.md`](../../README.md) is the sh
 
 | Command         | What it does                                                                          |
 |-----------------|---------------------------------------------------------------------------------------|
-| `run`           | Capture a fleet into the store and watch it live                                      |
+| `run`           | Capture with the device and watch it live                                             |
 | `export`        | Write a capture as gzipped WiGLE CSV files                                            |
 | `analyze`       | Summarize a capture and what it lost; see "Analyzing a capture"                       |
 | `upload`        | Upload a capture to WDGWars and WiGLE; see "Uploading"                                |
 | `sniff`         | Print every record the device's nodes send, decoded, a line per sighting              |
 | `status`        | Ask the device for its counters and uptime                                            |
 | `reset`         | Reboot a device that has stopped answering                                            |
-| `power-cycle`   | Switch one node off and on through the carrier board; see "Power-cycling a node"      |
-| `fan`           | Read or set the carrier's lid fan duty; see "The lid fan"                             |
-| `pool`          | Read or set the device's channel pool; see "The channel pool"                         |
+| `power-cycle`   | Switch one node off and on; see "Power-cycling a node"                                |
+| `fan`           | Read or set the device's lid fan duty; see "The lid fan"                              |
+| `channels`      | Read or set the channels the nodes scan; see "The channel pool"                       |
 | `scan`          | Start or stop the device's scan, or show it; see "The scan"                           |
 | `sd`            | Show or format the device's microSD card, its log, speed and files; see "The SD card" |
 | `sd-log`        | Print the SD card's log files as text; see "Reading the SD log"                       |
-| `ports`         | List the Espressif boards and CH343s attached, and the address of each                |
+| `ports`         | List the DATA ports and nodes plugged in over USB, and the address of each            |
 | `flash-nodes`   | Flash node firmware onto every attached board of one chip; see "Flashing the nodes"   |
 | `update-device` | Update the device's firmware over its link; see "Updating the device"                 |
 | `update-nodes`  | Update node firmware through the device; see "Updating over the air"                  |
@@ -57,7 +57,7 @@ board, after a carrier power cycle, and starts afresh.
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
 
-The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The channel pool has a command, `wartui pool`,
+The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The channel pool has a command, `wartui channels`,
 and a settings row; see "The channel pool". `--log-file PATH` is global; see "When nothing arrives".
 `--usb-fd N` is global too; see "Android, in Termux".
 
@@ -191,7 +191,7 @@ of its output, after the export summary:
   queue      node-down  peak 3,102/4,160 bytes  0 dropped
   radio link 48,210 packets  2 crc_fail  1 uart_errors  4 radio_seq_gap
   host link  bluetooth  1,244 resynced_bytes
-  host       147 not stored: 140 retries  7 incompatible  0 store dropped  behind ≥500 ms 31 times (worst 612 ms)  slowest commit 58 ms  queue peak 1,204
+  host       147 skipped: 140 retries  7 incompatible  0 not saved  behind ≥500 ms 31 times (worst 612 ms)  slowest commit 58 ms  queue peak 1,204
   health     under-voltage in 3 samples  throttled in 0  since boot: under-voltage  temp max 71.2 °C  battery min 3.62 V
   batches    212 lost between node and host
   buffer full wifi 18,220  ble 1,203
@@ -235,7 +235,7 @@ include what the device received while it did not serve this host: a link that w
 Bluetooth a USB host holding the device. The capture's first device
 reply and first heartbeat per node are baselines, so what was dropped before the capture began
 is not counted. `batches` and `device` print zeros, since "0 lost" is the answer. So do
-`store dropped`, `queue` drops, `host_uart_errors` over USB and, on a Pi, the `health` counts. A `queue` peak is
+`not saved`, `queue` drops, `host_uart_errors` over USB and, on a Pi, the `health` counts. A `queue` peak is
 the most the queue held since the device booted, so it can predate the capture. Left out:
 
 - the `peak` lines, when the capture holds no sighting
@@ -261,8 +261,8 @@ device at the first and last reply, since a reply overtakes them. On the `host` 
 
 | Clause                 | What it counts                                                                 |
 |------------------------|--------------------------------------------------------------------------------|
-| `not stored`           | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
-| `store dropped`        | Rows lost because the store's queue was full or a write failed                 |
+| `skipped`              | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
+| `not saved`            | Rows lost because the store's queue was full or a write failed                 |
 | `garbled`              | USB frames that failed their checksum while the link was up                    |
 | `behind`               | Samples read behind the device: from 100 ms over USB, 500 ms over Bluetooth    |
 | `slowest commit`       | The slowest batch the store wrote                                              |
@@ -471,11 +471,11 @@ wigle-token = ""
 | `[api-keys] wigle-token` | `""`  | WiGLE API Token, as its account page gives it                                  |
 
 wartui refuses to start on an unknown key or table, naming the file and line. A `pool` key or a
-`[bluetooth]` table is refused with the command that sets it instead: `wartui pool`, or
+`[bluetooth]` table is refused with the command that sets it instead: `wartui channels`, or
 `wartui scan start --bluetooth`, since the device keeps the pool and picks the Bluetooth node. An out-of-range value,
 a malformed `[device] mac`, a `mac`, `serial` or `bluetooth-address` beside `remember = false`, or an `excluded-ssids`
 entry that is empty, over 32 bytes, or listed twice is refused too, naming the file and key.
-`status`, `sniff`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`, `update-nodes` and `bluetooth` read
+`status`, `sniff`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `update-nodes` and `bluetooth` read
 only `[device]`, and treat a broken file as no device remembered, so it cannot stop them.
 `bluetooth pair` ignores `link`. `update-device` reads only `[device]`, and refuses a broken file,
 since it decides which board gets firmware. `flash-nodes` never
@@ -957,7 +957,7 @@ wartui power-cycle --slot N3 --device 44:C0
 
 It resolves one device as `wartui reset` does, and takes `--config PATH` as `status` does. `--slot`
 takes the carrier's silk names, `N1` to `N6`, `N10` or `N14`; another name is refused with the
-range (`"N7" is not a slot on this carrier-6: name one of N1 to N6`). A device with no carrier is
+range (`"N7" is not a slot on this 6-node device: name one of N1 to N6`). A device with no carrier is
 refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, it switches every node off and powers them again
 one at a time
@@ -970,10 +970,10 @@ restarted has no time on the radio's clock, so the line says `last before radio 
 The device answers once the node is powered again, or says why not:
 
 - `N3 power-cycled`: done.
-- `this device has no carrier board, so it cannot switch node power`: the device found no
+- `this device has no node slots, so it cannot switch node power`: the device found no
   wartui-carrier at boot.
-- `N3 was not power-cycled: the carrier's I/O expander did not answer`: the device could not reach
-  the switch. One that fails at boot is a `fault` in `wartui status` too.
+- `N3 was not power-cycled: the device's node power switch did not answer`: the device could not
+  reach the switch. One that fails at boot is a `fault` in `wartui status` too.
 
 ### The lid fan
 
@@ -1000,7 +1000,7 @@ link is down. While the link is up, the header shows the fan after the device, a
 `fan 40% 1830 rpm`, or `fan 40%` with no reading: in the device's first second, and for a second or
 two after a duty change, since no reading spans two duties. `wartui status` prints a `fan` line too.
 
-After it, `wartui status` prints the chips the fan cools: `die temp   P4 48 °C · radio 45 °C`, and
+After it, `wartui status` prints the chips the fan cools: `die temp   main 48 °C · radio 45 °C`, and
 `radio rail 3.30 V · heap 64K used 40K free 104K peak`, the C6's 3.3 V rail and its heap in KiB.
 The radio reports both every 10 s once its Bluetooth controller is up, and reads
 `not reported yet` before that; `—` is a failed reading. A die runs well above the air around it.
@@ -1254,20 +1254,20 @@ reboots and with no host attached; `wartui.toml` holds none. Every device holds 
 not, and one with nothing stored holds `all`. "Channel pools" has what each pool covers.
 
 ```sh
-wartui pool                 # the pool the device holds
-wartui pool eu              # set EU, then print the pool the device reports
-wartui pool us --device 44:C0
+wartui channels             # the pool the device holds
+wartui channels eu          # set EU, then print the pool the device reports
+wartui channels us --device 44:C0
 ```
 
 It resolves one device and takes `--config PATH` as `fan` does. The device writes a pool only when
 it differs from the one it stored. One it could not save holds until its next reboot, and
-`wartui pool` prints the device's `fault` line saying so. Setting the same pool again retries the
+`wartui channels` prints the device's `fault` line saying so. Setting the same pool again retries the
 save.
 
 In `run`, settings' `channels` row shows the pool the device last reported. `Enter` sends it only
 when the row moved; `no device` means the link is down or no status has reported a pool yet, so
 there is nothing to send it to. The header shows the pool once the device has reported one, and
-`wartui status` and `wartui scan` print a `pool` line too, with a `planner` line under it
+`wartui status` and `wartui scan` print a `channels` line too, with a `planner` line under it
 (`planner    weighted, sparse nodes auto`). The strip's chart draws only that pool's channels.
 
 The device picks the node that scans Bluetooth; see "Bluetooth".
@@ -1298,7 +1298,7 @@ share      N2   20 channels  2,4,6,8,10,12,36,44,52,60,100,108,116,124,132,140,1
 share      N3   bluetooth
 ```
 
-It resolves one device and takes `--config PATH` as `pool` does, and `--sim` as `status` does. Each
+It resolves one device and takes `--config PATH` as `channels` does, and `--sim` as `status` does. Each
 action waits up to 5 s for the device to report the change and fails if it does not. `start` then
 reads the device's reports for 3 s, so nodes joining on their next heartbeat are in the plan it
 prints, under a `planner` line naming the deal that cut it. With one node that can scan,
@@ -1383,7 +1383,7 @@ to 5 Hz; the device's receiver's fixes a second, at once), the API keys: `wdgwar
 `wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the device logs to its
 microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the `format` row,
 which formats the card (see "The SD card"). `scan plan` and `sparse nodes` read `no device` while
-the link is down, and `sparse nodes` reads `even deal` under `even`; neither steps then. `debug log`
+the link is down, and `sparse nodes` reads `even plan` under `even`; neither steps then. `debug log`
 and `speed` read `no device` while the link is down and `no slot` on a device with no card slot, and
 do not step. `excluded ssids` shows how many are listed, or `none`, and opens a page that lists
 them. While an SSID is being typed there, every letter types, spaces included. `Enter` refuses one
@@ -1470,7 +1470,7 @@ pool sets where it listens, never what it emits: the choice is coverage, not leg
 because 144's twenty megahertz cross the 5725 MHz edge and 149 up is another band. Channel 14 is in
 no pool; `esp-radio` cannot reach it.
 
-Set it from settings (`c`) or with `wartui pool`; see "The channel pool".
+Set it from settings (`c`) or with `wartui channels`; see "The channel pool".
 
 An assignment's forty-two-bit mask can name any subset, and the device deals it with one of two
 planners, set from settings (`c`): `scan plan` and `sparse nodes`. The device keeps both in its
@@ -1664,16 +1664,16 @@ The border takes the state's color: red for a fault, yellow for a warning, cyan 
 A node with nothing to report is green, or blue when its assignment carries the Bluetooth scan.
 The state is spelled out as well, so color is never the only signal.
 
-| State          | Meaning                                                                                                                              |
-|----------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `alive`        | Heartbeating, so it can be given channels                                                                                            |
-| `stale`        | Still being heard, but not heartbeating, so it cannot be given channels                                                              |
-| `off bus`      | The device no longer hears its slot on the node bus: it lost power, crashed or was unplugged                                         |
-| `starting`     | Seen in the last 10 s, with its first heartbeat still to come; a node's sightings come first at every run start                      |
-| `no heartbeat` | Seen, but has never completed a sweep                                                                                                |
-| `needs update` | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
-| `host behind`  | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                              |
-| `rebooted xN`  | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the device sends it again |
+| State            | Meaning                                                                                                                              |
+|------------------|--------------------------------------------------------------------------------------------------------------------------------------|
+| `alive`          | Heartbeating, so it can be given channels                                                                                            |
+| `stale`          | Still being heard, but not heartbeating, so it cannot be given channels                                                              |
+| `not found`      | The device no longer hears its slot on the node bus: it lost power, crashed or was unplugged                                         |
+| `starting`       | Seen in the last 10 s, with its first heartbeat still to come; a node's sightings come first at every run start                      |
+| `no heartbeat`   | Seen, but has never completed a sweep                                                                                                |
+| `needs update`   | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
+| `newer firmware` | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                              |
+| `rebooted xN`    | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the device sends it again |
 
 The channel lines' color shows where an assignment stands
 ([How channels are assigned](#how-channels-are-assigned)):
@@ -1686,13 +1686,11 @@ The channel lines' color shows where an assignment stands
 | gray `idle`      | No share, because the device's scan is stopped    |
 | gray `unassigned`| No share while the device scans                   |
 
-The line under the grid shows the selected node's slot and chip, its last two address octets, its
-firmware and its latest die reading: `N1 C5 57:84  v0.1.0  41 °C`, with `—` for a node that has
+The line under the grid shows the selected node's slot, its last two address octets, its
+firmware and its latest die reading: `N1 57:84  v0.1.0  41 °C`, with `—` for a node that has
 sent none or whose read failed. The address reads `—` until the node's first heartbeat. `supply drop` follows it when the node's supply has fallen, and
 `lost N` when the node has lost batches. It is the one place the main screen shows a node's
-address, which `flash-nodes --skip` and the OS's device names go by. The chip comes from the board
-its heartbeats announce, so a node not yet heartbeating shows `—`, and a board this build has no
-name for shows `??`.
+address, which `flash-nodes --skip` and the OS's device names go by.
 
 The strip above the grid is titled by every sighting the capture holds. At its left are the
 estimated unique access points and Bluetooth devices, in big digits at every screen size, each
@@ -1708,7 +1706,7 @@ which has no channel.
 
 The firmware is its version. A node on an older version than this build's adds an arrow and this
 build's version: `v0.1.2 ↑v0.1.3`. A different patch is still driven; an older major or minor is
-`needs update` and a newer one `host behind`.
+`needs update` and a newer one `newer firmware`.
 
 Either warning is yellow on that line and in the block, and turns an `alive` node's state and
 border yellow too; any other state keeps its own color:
@@ -1724,10 +1722,10 @@ and 2.980 V. So the first reading since wartui started is that node's baseline, 
 and the warning clears if the reading recovers. A node already low at its first heartbeat cannot be
 seen this way.
 
-A `stale`, `off bus`, `no heartbeat`, `needs update`, or `host behind` node is out of
+A `stale`, `not found`, `no heartbeat`, `needs update`, or `newer firmware` node is out of
 the plan: nothing sent would reach it, it has not yet said what it is, or its frames are not this
 build's, so its share might be nobody's. Its state names which, because the fix differs: wait for a heartbeat, find out why heartbeats stopped, check the node's power and seat,
-update the node with `update-nodes`, or update wartui. Heartbeats from a `needs update` or `host behind`
+update the node with `update-nodes`, or update wartui. Heartbeats from a `needs update` or `newer firmware`
 node are not counted among the footer's frames from an older firmware. Once its heartbeat has
 named its version, its sighting batches are, since none of them is recorded.
 
@@ -1750,7 +1748,7 @@ change of share or Bluetooth role, empties it.
 | `scan wifi +bt N3`     | And the device gave N3 the Bluetooth scan                                |
 | `scan wifi +bt waiting for a second node` | Bluetooth is asked for, and fewer than two nodes can scan |
 | `waiting for nodes`    | No node has heartbeated yet this session                                 |
-| `N need update`        | Heard only from nodes on an older minor; `N host behind` for newer ones  |
+| `N need update`        | Heard only from nodes on an older minor; `N newer firmware` for newer ones |
 | `all nodes silent`     | Nodes were seen, but none is heartbeating now                            |
 | `N alive, none usable` | Heartbeating, but none can be assigned channels; the node blocks say why |
 
@@ -1776,10 +1774,6 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   summing its `lost` per node gives that node's share of the total. A gap after a batch replayed
   from the device's backlog is not counted, because those batches were dropped while no host was
   reading.
-- **`dup N`**: batches dropped as identical to the previous one (same `seq`, same bytes, within
-  2 s), the node bus resending a batch whose ack the node did not see. The first copy was
-  recorded, so nothing is lost and `dup` never overlaps `lost`. A repeat 2 s or more later is
-  recorded normally.
 - **`buffer full wifi N  ble M`**: a line below the totals, counting distinct networks and
   advertisers a node heard but had no room for in that dwell or scan, fleet-wide, this session. It
   appears when a count passes zero, omits a kind still at zero, and stays. Not a fault: an address
@@ -1800,7 +1794,7 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   `RUST_LOG=wartui_bridge=debug`, each one is logged as `undecodable frame` with its cause, its
   length, its place in the `read()` that delivered it, and its bytes as hex, which is what tells a
   truncated frame from a merged or reordered one.
-- **`pool All: 169-177 unswept, no node can tune them`**: channels of the pool the device's plan
+- **`channels All: 169-177 unswept, no node can tune them`**: channels of the pool the device's plan
   gives no node, because none in the plan can tune them, such as 5 GHz with only 2.4 GHz nodes.
   `wartui status` and `wartui scan` print them as `unswept`.
 - **`N frames from an older firmware — update`**: a fleet mid-upgrade, speaking a wire format this
@@ -1935,16 +1929,16 @@ wartui bluetooth wardrive-esp on
   5 s at first and up to 30 s, while the wartui link stays reachable. An app opened during a rest
   links when the rest ends.
 
-**The view's header names the host link** after the device, as `wartui status` names it, and
-apart from `bluetooth`, the node that scans Bluetooth. The link's details are from the device's
+**The view's header names the link** after the device, apart from `bluetooth`, the node that
+scans Bluetooth. The link's details are from the device's
 latest status, and show only while the link is up:
 
-| Header                                        | Meaning                                                              |
-|-----------------------------------------------|----------------------------------------------------------------------|
-| `device 44:C0, fw v0.4.0 — host usb, link up` | The run reaches the device over USB                                  |
-| `… — host usb; Bluetooth waits, link up`      | A paired Bluetooth host is connected to the C6 and waits while this run holds the device: why a phone goes unserved |
-| `… — host bluetooth, MTU 182, link up`        | The run reaches the device over Bluetooth, and its link: below MTU 182 it is slower. The device serves only an encrypted, bonded host, so the header does not repeat it |
-| `waiting for device — host bluetooth`         | No device has answered over Bluetooth yet                            |
+| Header                                      | Meaning                                                              |
+|---------------------------------------------|----------------------------------------------------------------------|
+| `device 44:C0 v0.4.0 — over usb, connected` | The run reaches the device over USB                                  |
+| `… — over usb; Bluetooth waits, connected`  | A paired Bluetooth host is connected to the C6 and waits while this run holds the device: why a phone goes unserved |
+| `… — over bluetooth, MTU 182, connected`    | The run reaches the device over Bluetooth, and its link: below MTU 182 it is slower. The device serves only an encrypted, bonded host, so the header does not repeat it |
+| `waiting for device — over bluetooth`       | No device has answered over Bluetooth yet                            |
 
 **`status` shows the Bluetooth host link.** Its labels are apart from `bluetooth`, the node that
 scans Bluetooth:
@@ -2042,8 +2036,8 @@ The header's `waiting for device` has five causes; the fault box names it:
   the port, such as `cat`, is reading its answers. A P4 that is still booting misses the one
   question; the next attempt asks again.
 - **`swept N boards and none answered`**: no attached CH343 answered.
-- **`no device found, as no CH343 is attached`**: attach the device, or name a device on another
-  port with `--device PATH`.
+- **`no wartui device found: connect its DATA port, or name one with --device PATH`**: plug the
+  device's DATA port in, or name a device on another port by its path.
 - **``run `wartui update-device`: …``** or **`update wartui: …`**: the device answered, on another
   major or another build ("Reading the node blocks", the footer's faults). It is reached and
   takes nothing but an update or a reset.
@@ -2076,8 +2070,9 @@ Beyond the counters, `wartui status` prints what the device reports about its in
   bytes lost or corrupted. An `update-device` run rewinds over any it costs; outside one it
   should stay 0. Each restart also logs its reason, `host UART receive stopped (…)`, `host UART
   receive overflowed` or `host UART reader lost its place …`.
-- **`board  …`**: what carries the nodes, `carrier-6`, `carrier-10` or `carrier-14`, and the slot
-  names it takes, or `no carrier`, beside the fault saying no node is driven.
+- **`board  …`**: how many nodes the device holds, `6-node device`, `10-node device` or
+  `14-node device`, and the slot names it takes, or `no node slots`, beside the fault saying no
+  node is driven.
 - **`radio  …`**: the C6's address, firmware, reset cause and last phase. After a
   C6 restart under a running P4, `last reset` names the C6's cause too.
 - **`fault  …`**: a fault the device reports while `status` waits for its counters, such as the
@@ -2086,7 +2081,7 @@ Beyond the counters, `wartui status` prints what the device reports about its in
 - **`sd log  …`**: the device's log on that card: the setting, then what it is doing; see "The SD
   card".
 - **`sd speed  …`**: the card's bus clock setting, `8 MHz` or `20 MHz`; see "The SD card".
-- **`pool  …`**: the channel pool the device holds and cuts; see "Channel pools".
+- **`channels  …`**: the channel pool the device holds and cuts; see "Channel pools".
 - **`scan  …`**: what the device scans, `stopped`, `wifi` or `wifi + bluetooth`; see "The scan".
 - **`bluetooth  …`**: the slot the device gave the Bluetooth scan, by its silk name, or `none`; see
   "Bluetooth".
@@ -2152,7 +2147,7 @@ nothing about which board it reaches. `wartui ports` names them:
 ```
 $ wartui ports
 /dev/serial/by-id/usb-1a86_USB_Single_Serial_AAAAAAAAAA-if00
-  02:00:5E:10:96:C4     wartui device on a CH343  (1a86:55d3)
+  02:00:5E:10:96:C4     wartui device (DATA port)  (1a86:55d3)
 /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_02:00:5E:10:9D:24-if00
   02:00:5E:10:9D:24     USB JTAG/serial debug unit  (303a:1001)
 ```
@@ -2168,7 +2163,7 @@ its `Ready` names: the C6's MAC, or the P4's own MAC when the C6 never answered.
 not answer reads `not answering`, as a blank P4 does, and one another program holds reads
 `busy or refused`.
 
-The device is the `wartui device on a CH343` row, with the address the header shows for the device. A
+The device is the `wartui device (DATA port)` row, with the address the header shows for the device. A
 node is a row whose heartbeats `wartui sniff` attributes to its address. Either name works as
 `--device`, as does an address's last one to five octets (two hex digits each) when exactly one
 device answers with it. An address names only a device that answers, and a path

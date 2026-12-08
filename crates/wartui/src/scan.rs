@@ -12,7 +12,7 @@
 //! no Bluetooth node, which is said and is not a failure: the bridge gives Bluetooth to a node once
 //! a second joins. Without an action, nothing is sent but a status request.
 //!
-//! The bridge is resolved to one board as `wartui pool` resolves it. A `wartui run` holds the
+//! The bridge is resolved to one board as `wartui channels` resolves it. A `wartui run` holds the
 //! port, so this runs only while none is attached; in `run`, settings' `scan bt` row toggles
 //! it and quitting stops the scan.
 
@@ -160,7 +160,7 @@ async fn show(link: &mut LinkHandle, board: NodeBoard) -> Result<Vec<String>> {
     let mut lines = vec![
         format!("scan       {}", scan_text(scan)),
         format!("bluetooth  {}", pick_text(board, scan, ble)),
-        format!("pool       {pool}"),
+        format!("channels   {pool}"),
         format!("planner    {}", planner_text(planner)),
     ];
     lines.extend(plan_lines(board, plan.as_ref()));
@@ -270,7 +270,7 @@ mod tests {
             [
                 "scan       stopped",
                 "bluetooth  none",
-                "pool       All",
+                "channels   All",
                 "planner    weighted, sparse nodes auto"
             ],
             "{lines:?}"

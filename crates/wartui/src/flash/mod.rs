@@ -148,7 +148,7 @@ impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::P4Bridge => {
-                f.write_str("a CH343, the device's DATA port, which `wartui update-device` updates")
+                f.write_str("the device's DATA port, which `wartui update-device` updates")
             }
             Self::NotSerialJtag(Some(pid)) => {
                 write!(f, "not native USB Serial/JTAG (product {pid:04x})")

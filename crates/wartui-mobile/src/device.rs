@@ -176,8 +176,6 @@ pub struct NodeCard {
     pub label: String,
     /// `alive`, `stale`, toned by severity.
     pub status: TextLine,
-    /// `C5`.
-    pub board: String,
     /// `57:84`.
     pub tail: String,
     /// `v0.1.0`, or `v0.1.0 -> v0.2.0` when it needs an update.
@@ -192,7 +190,7 @@ pub struct NodeCard {
     pub temperature: Option<TextLine>,
     /// `supply dropped`.
     pub supply: Option<TextLine>,
-    /// Why `PowerCycle` is locked: `link down`, `no carrier`. `None` when it is not.
+    /// Why `PowerCycle` is locked: `link down`, `no node slots`. `None` when it is not.
     pub power_cycle_lock: Option<TextLine>,
 }
 
@@ -411,7 +409,6 @@ fn node(row: &NodeRow, slots: u8) -> NodeCard {
         tile,
         label: row.slot.label.clone(),
         status: TextLine::new(wording::status(row.status), wording::severity_tone(row.severity)),
-        board: row.board.map_or_else(|| "—".to_owned(), wording::board),
         tail: row.mac_tail.clone().unwrap_or_else(|| "—".to_owned()),
         firmware,
         share: TextLine::new(wording::share(&row.share), share_tone),
@@ -684,7 +681,6 @@ mod tests {
         let shown = shown(Stage::Idle, &view, None);
         let labels: Vec<&str> = shown.nodes.iter().map(|node| node.label.as_str()).collect();
         assert_eq!(labels, ["N1", "N2"]);
-        assert_eq!(shown.nodes[0].board, "C5");
         assert_eq!(shown.nodes[0].tail, "57:00");
         assert_eq!(shown.nodes_line.text, wording::status_counts(&[view.nodes[0].status; 2]));
         assert_eq!(shown.disconnect_confirm, None);

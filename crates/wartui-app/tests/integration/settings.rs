@@ -96,11 +96,11 @@ fn settings_load_returns_default_when_store_holds_nothing() {
 }
 
 #[test]
-fn settings_load_points_at_pool_command_when_text_has_pool_key() {
+fn settings_load_points_at_channels_command_when_text_has_pool_key() {
     // The device holds the pool, so the settings have no key for it.
     let chain = load_error("pool = \"us\"\n");
     assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
-    assert!(chain.contains("set it with `wartui pool`"), "{chain}");
+    assert!(chain.contains("set them with `wartui channels`"), "{chain}");
     assert!(chain.contains("line 1"), "the parse error still names the line: {chain}");
 }
 
@@ -1126,7 +1126,7 @@ fn settings_split_hands_back_settings_text_when_it_does_not_parse() {
     // So `load` refuses it with the place, as it does for a file.
     let settings = Fake::holding("pool = \"eu\"\n");
     let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
-    assert!(load_error_of(&store).contains("wartui pool"), "{}", load_error_of(&store));
+    assert!(load_error_of(&store).contains("wartui channels"), "{}", load_error_of(&store));
     let unparsable =
         split(&Fake::holding("[gps"), &Secrets::holding(&serialize(&full_keys()).unwrap()));
     assert_eq!(unparsable.load().unwrap().as_deref(), Some("[gps"));

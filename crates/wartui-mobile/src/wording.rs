@@ -21,7 +21,7 @@ use wartui_app::view::{
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
-use wartui_proto::bus::{Board, Version};
+use wartui_proto::bus::Version;
 use wartui_proto::link::{
     BRIDGE_VERSION, End, HOST_SILENCE_SECS, PAIR_WINDOW_SECS, PowerOutcome, SdState, Standing,
 };
@@ -113,10 +113,10 @@ pub fn channel_list(channels: &[u8]) -> String {
 pub fn status(status: NodeStatus) -> String {
     match status {
         NodeStatus::NeedsUpdate => "needs update".to_owned(),
-        NodeStatus::HostBehind => "host behind".to_owned(),
+        NodeStatus::HostBehind => "newer firmware".to_owned(),
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
-        NodeStatus::OffBus => "off bus".to_owned(),
+        NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
@@ -145,7 +145,7 @@ pub fn planning(planning: Planning) -> String {
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
         Planning::NeedUpdate { nodes: 1 } => "1 needs update".to_owned(),
         Planning::NeedUpdate { nodes } => format!("{nodes} need update"),
-        Planning::HostBehind { nodes } => format!("{nodes} host behind"),
+        Planning::HostBehind { nodes } => format!("{nodes} newer firmware"),
         Planning::Undrivable { nodes } => format!("{nodes} undrivable"),
         Planning::AllSilent => "all nodes silent".to_owned(),
     }
@@ -185,9 +185,9 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link_fault(link)),
-        Fault::StoreDropped { rows } => format!("store dropped {}", thousands(*rows)),
+        Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
-            format!("pool {pool}: {} unswept, no node can tune them", channel_list(channels))
+            format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
         }
         Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
         Fault::GpsRejects { lines, from } => {
@@ -492,7 +492,7 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
 pub const LINK_DOWN: &str = "link down";
 
 /// Why a node's power-cycle is locked on a device with no carrier.
-pub const NO_CARRIER: &str = "no carrier";
+pub const NO_CARRIER: &str = "no node slots";
 
 /// Why `OpenPairing` is locked while the device holds no bond: its window is open already.
 pub const OPEN_UNTIL_BONDED: &str = "open until a host bonds";
@@ -685,17 +685,6 @@ pub const fn severity_tone(severity: Severity) -> Tone {
     }
 }
 
-/// A node's board: `C5`.
-#[must_use]
-pub fn board(board: Board) -> String {
-    match board {
-        Board::Esp32c5 => "C5".to_owned(),
-        Board::Esp32c6 => "C6".to_owned(),
-        Board::Esp32p4 => "P4".to_owned(),
-        Board::Unknown(byte) => format!("board {byte}"),
-    }
-}
-
 /// A node's firmware: `v0.1.0`, or `v0.1.0 -> v0.2.0` when it needs an update.
 #[must_use]
 pub fn node_firmware(firmware: &FirmwareShown) -> String {
@@ -738,14 +727,14 @@ pub fn power_answered(answer: &PowerAnswered) -> TextLine {
     match answer.outcome {
         PowerOutcome::Done => TextLine::new(format!("{node} power-cycled"), Tone::Ok),
         PowerOutcome::NoCarrier => {
-            TextLine::new(format!("{node} not power-cycled: no carrier"), Tone::Warning)
+            TextLine::new(format!("{node} not power-cycled: {NO_CARRIER}"), Tone::Warning)
         }
         PowerOutcome::NotDriven => TextLine::new(
-            format!("{node} not power-cycled: the carrier does not drive that slot"),
+            format!("{node} not power-cycled: the device has no such slot"),
             Tone::Warning,
         ),
         PowerOutcome::Failed => TextLine::new(
-            format!("{node} not power-cycled: the carrier did not answer"),
+            format!("{node} not power-cycled: the device did not answer"),
             Tone::Fault,
         ),
     }
@@ -759,10 +748,10 @@ const fn counted_as(status: NodeStatus) -> &'static str {
         NodeStatus::Rebooted { .. } => "rebooted",
         NodeStatus::Starting => "starting",
         NodeStatus::Stale => "stale",
-        NodeStatus::OffBus => "off bus",
+        NodeStatus::OffBus => "not found",
         NodeStatus::NoHeartbeat => "no heartbeat",
         NodeStatus::NeedsUpdate => "needs update",
-        NodeStatus::HostBehind => "host behind",
+        NodeStatus::HostBehind => "newer firmware",
     }
 }
 
@@ -772,10 +761,10 @@ const COUNTED: [&str; 8] = [
     "rebooted",
     "starting",
     "stale",
-    "off bus",
+    "not found",
     "no heartbeat",
     "needs update",
-    "host behind",
+    "newer firmware",
 ];
 
 /// The nodes by status: `12 ok, 1 stale`, or [`NO_NODES`].
@@ -831,15 +820,23 @@ pub fn solution(sky: &SkyView) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use wartui_app::view::SlotShown;
     use wartui_proto::plan::ChannelPool;
 
     use super::*;
 
-    #[test]
-    fn wording_covers_every_fault_and_note() {
-        let version = Version::new(0, 1, 0);
-        let link = |kind| LinkFault { kind, detail: "the transport's account".to_owned() };
-        let faults = [
+    /// A version a minor or major apart from this build's.
+    const APART: Version = Version::new(0, 1, 0);
+
+    /// A link fault of `kind`, the transport's own account beside it.
+    fn link(kind: LinkFaultKind) -> LinkFault {
+        LinkFault { kind, detail: "the transport's account".to_owned() }
+    }
+
+    /// One fault of every kind.
+    fn every_fault() -> Vec<Fault> {
+        let version = APART;
+        vec![
             Fault::BridgeIncompatible {
                 bridge: version,
                 host: BRIDGE_VERSION,
@@ -857,18 +854,51 @@ mod tests {
             Fault::BridgeRestarted { cause: ResetCause::Watchdog },
             Fault::FanStopped { duty_pct: 60 },
             Fault::NodeRestarted { node: "N3".to_owned(), cause: ResetCause::Brownout, times: 2 },
-        ];
-        for shown in &faults {
-            assert!(!fault(shown).is_empty(), "{shown:?}");
-        }
-        let notes = [
+        ]
+    }
+
+    /// One note of every kind.
+    fn every_note() -> Vec<Note> {
+        vec![
             Note::BufferFull { wifi: 10, bluetooth: 0 },
             Note::UsbHoldsBridge,
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
             Note::WaitingOnReady { notice: "waiting".to_owned() },
-            Note::BridgeMinorApart { bridge: version, host: BRIDGE_VERSION, older: End::Host },
-        ];
-        for shown in &notes {
+            Note::BridgeMinorApart { bridge: APART, host: BRIDGE_VERSION, older: End::Host },
+        ]
+    }
+
+    /// Every node status.
+    const EVERY_STATUS: [NodeStatus; 8] = [
+        NodeStatus::NeedsUpdate,
+        NodeStatus::HostBehind,
+        NodeStatus::Starting,
+        NodeStatus::NoHeartbeat,
+        NodeStatus::OffBus,
+        NodeStatus::Stale,
+        NodeStatus::Rebooted { times: 2 },
+        NodeStatus::Alive,
+    ];
+
+    /// The first word an everyday screen never says found in `text`: the board's parts, the
+    /// states named for them, and the chip `C5` as a word of its own. A `:` joins a word, so an
+    /// address's octet is never read as the chip.
+    fn jargon_in(text: &str) -> Option<&'static str> {
+        let lower = text.to_lowercase();
+        let words = ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
+        if let Some(word) = words.into_iter().find(|word| lower.contains(word)) {
+            return Some(word);
+        }
+        let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
+        text.split(|c: char| !joined(c)).any(|word| word == "C5").then_some("C5")
+    }
+
+    #[test]
+    fn wording_covers_every_fault_and_note() {
+        for shown in &every_fault() {
+            assert!(!fault(shown).is_empty(), "{shown:?}");
+        }
+        for shown in &every_note() {
             assert!(!note(shown).is_empty(), "{shown:?}");
         }
         for kind in [
@@ -883,6 +913,45 @@ mod tests {
         ] {
             assert!(!link_fault(&link(kind)).is_empty(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn wording_never_says_jargon_when_wording_any_fault_note_status_or_power_cycle() {
+        let mut texts: Vec<String> = every_fault().iter().map(fault).collect();
+        texts.extend(every_note().iter().map(note));
+        for status in EVERY_STATUS {
+            texts.push(super::status(status));
+            texts.push(counted_as(status).to_owned());
+        }
+        texts.push(status_counts(&EVERY_STATUS));
+        texts.extend(COUNTED.map(str::to_owned));
+        let planning = [
+            Planning::Shares { held: 2, of: 3 },
+            Planning::NoneUsable { alive: 2 },
+            Planning::WaitingForNodes,
+            Planning::NeedUpdate { nodes: 2 },
+            Planning::HostBehind { nodes: 3 },
+            Planning::Undrivable { nodes: 3 },
+            Planning::AllSilent,
+        ];
+        texts.extend(planning.map(super::planning));
+        for power in [PowerCycle::Allowed, PowerCycle::NotConnected, PowerCycle::NoCarrier] {
+            texts.extend(power_cycle_lock(power).map(str::to_owned));
+        }
+        let outcomes = [
+            PowerOutcome::Done,
+            PowerOutcome::NoCarrier,
+            PowerOutcome::NotDriven,
+            PowerOutcome::Failed,
+        ];
+        for outcome in outcomes {
+            let slot = SlotShown { index: 0x86, label: "N14".to_owned() };
+            texts.push(power_answered(&PowerAnswered { id: 1, slot, outcome }).text);
+        }
+        for text in &texts {
+            assert_eq!(jargon_in(text), None, "{text}");
+        }
+        assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
     }
 
     #[test]

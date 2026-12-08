@@ -62,7 +62,7 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// A node to update, by the slot name the fleet table shows (`N3`). Repeatable. Every node
+    /// A node to update, by the slot label the node blocks show (`N3`). Repeatable. Every node
     /// heard by default.
     #[arg(long = "node", value_name = "SLOT")]
     nodes: Vec<String>,
@@ -88,8 +88,8 @@ pub struct Args {
     #[arg(long, short)]
     yes: bool,
 
-    /// Update a simulated fleet instead of hardware. Its nodes run an older version, so there
-    /// is something to update.
+    /// Update simulated nodes instead of hardware. They run an older version, so there is
+    /// something to update.
     #[arg(
         long,
         value_name = "NODES",
@@ -107,7 +107,7 @@ fn slots_named(board: NodeBoard, names: &[String]) -> Result<Vec<Slot>, String> 
         return Ok(Vec::new());
     }
     if !board.is_carrier() {
-        return Err("this device has no carrier board, so no slot has a name to pick a node by; \
+        return Err("this device has no node slots, so no slot has a name to pick a node by; \
                     leave out --node to update every node heard"
             .to_owned());
     }
@@ -661,7 +661,7 @@ mod tests {
     fn ota_cmd_refuses_slot_name_when_bridge_has_no_carrier() {
         assert_eq!(slots_named(NodeBoard::NoCarrier, &[]), Ok(Vec::new()));
         let refused = slots_named(NodeBoard::NoCarrier, &["N1".to_owned()]).expect_err("refused");
-        assert!(refused.contains("no carrier board"), "{refused}");
+        assert!(refused.contains("no node slots"), "{refused}");
     }
 
     #[test]

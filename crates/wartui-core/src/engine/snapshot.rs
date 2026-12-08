@@ -261,7 +261,20 @@ pub fn sd_formatted_text(outcome: SdFormatOutcome) -> String {
 }
 
 /// Why a bridge with no carrier board cannot power-cycle a node, as the operator reads it.
-pub const NO_CARRIER: &str = "this device has no carrier board, so it cannot switch node power";
+pub const NO_CARRIER: &str = "this device has no node slots, so it cannot switch node power";
+
+/// What the operator reads of `board`: how many nodes the device holds, `14-node device`, or
+/// `no node slots`.
+///
+/// [`NodeBoard::name`] stays the store's and `sniff`'s word, `carrier-14`, which names the part.
+#[must_use]
+pub fn board_text(board: NodeBoard) -> String {
+    if board.is_carrier() {
+        format!("{}-node device", board.slot_count())
+    } else {
+        "no node slots".to_owned()
+    }
+}
 
 /// What the operator reads of a power-cycle's `outcome` for `slot` on `board`.
 #[must_use]
@@ -270,9 +283,11 @@ pub fn power_cycled_text(board: NodeBoard, slot: Slot, outcome: PowerOutcome) ->
     match outcome {
         PowerOutcome::Done => format!("{name} power-cycled"),
         PowerOutcome::NoCarrier => NO_CARRIER.to_owned(),
-        PowerOutcome::NotDriven => format!("{name} is not a slot on this {board}"),
+        // A device with no slots has none to name.
+        PowerOutcome::NotDriven if !board.is_carrier() => NO_CARRIER.to_owned(),
+        PowerOutcome::NotDriven => format!("{name} is not a slot on this {}", board_text(board)),
         PowerOutcome::Failed => {
-            format!("{name} was not power-cycled: the carrier's I/O expander did not answer")
+            format!("{name} was not power-cycled: the device's node power switch did not answer")
         }
     }
 }

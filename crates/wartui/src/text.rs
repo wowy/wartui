@@ -10,7 +10,7 @@
 //! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
-use wartui_core::engine::power_cycled_text;
+use wartui_core::engine::{board_text, power_cycled_text};
 use wartui_proto::bus::{Heartbeat, NodeBoard, NodeBus, Slot, UpMsg, Version};
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
@@ -89,7 +89,8 @@ pub(crate) fn slot_range(board: NodeBoard) -> String {
 /// does take.
 pub(crate) fn slot_named(board: NodeBoard, name: &str) -> Result<Slot, String> {
     board.parse_label(name).ok_or_else(|| {
-        format!("{name:?} is not a slot on this {board}: name one of {}", slot_range(board))
+        let board_text = board_text(board);
+        format!("{name:?} is not a slot on this {board_text}: name one of {}", slot_range(board))
     })
 }
 
@@ -384,6 +385,24 @@ fn push_run(out: &mut String, start: u8, end: u8) {
     let _ = if first == last { write!(out, "{first}") } else { write!(out, "{first}-{last}") };
 }
 
+/// Words an everyday screen never says, in lowercase: the board's parts, and states named for
+/// them. `sniff` and `sd-log` keep them, being diagnostics.
+#[cfg(test)]
+pub(crate) const JARGON: [&str; 6] =
+    ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
+
+/// The first of [`JARGON`] in `text`, ignoring case, or the chip `C5` as a word of its own. A `:`
+/// joins a word, so an address's octet is never read as the chip.
+#[cfg(test)]
+pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if let Some(word) = JARGON.into_iter().find(|word| lower.contains(word)) {
+        return Some(word);
+    }
+    let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
+    text.split(|c: char| !joined(c)).any(|word| word == "C5").then_some("C5")
+}
+
 #[cfg(test)]
 mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
@@ -401,8 +420,8 @@ mod tests {
     use wartui_proto::sd::SdSpeed;
 
     use super::{
-        SdForm, bytes_text, channel_list, heartbeat_text, kib, message_text, node_bus_text,
-        sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, thousands,
+        SdForm, bytes_text, channel_list, heartbeat_text, jargon_in, kib, message_text,
+        node_bus_text, sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, thousands,
     };
 
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
@@ -716,6 +735,22 @@ mod tests {
     fn sd_text_rounds_to_one_decimal_when_size_is_not_whole_gb() {
         let sd = Some(SdStatus::card(SdState::NoFat32, 30_436, None));
         assert_eq!(sd_text(sd, SdForm::Line), "29.7 GB, not FAT32");
+    }
+
+    #[test]
+    fn jargon_finds_chip_and_part_names_when_text_holds_them() {
+        assert_eq!(jargon_in("N7 C5 57:84"), Some("C5"));
+        assert_eq!(jargon_in("the device's CH343"), Some("ch343"));
+        assert_eq!(jargon_in("N7 host behind"), Some("host behind"));
+        // An address's octet, a longer word and a hex number are not the chip.
+        assert_eq!(jargon_in("02:00:5E:10:44:C5 0xC5 C5s N7"), None);
+    }
+
+    #[test]
+    fn slot_named_names_device_size_when_refusing_a_name() {
+        let refused = slot_named(NodeBoard::Carrier10, "N11").expect_err("past the board");
+        assert!(refused.contains("this 10-node device"), "{refused}");
+        assert_eq!(jargon_in(&refused), None, "{refused}");
     }
 
     #[test]

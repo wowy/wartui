@@ -15,8 +15,8 @@ use wartui_core::ActionBatch;
 use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
     AidAction, AidEvent, Command, Counters, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, EngineConfig,
-    Event, FleetEngine, HostSample, NodeState, NodeView, Now, POSITION_ACC_M, StorePeaks,
-    StoreStats, TIME_ACC, power_cycled_text, sd_formatted_text,
+    Event, FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M,
+    StorePeaks, StoreStats, TIME_ACC, board_text, power_cycled_text, sd_formatted_text,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
@@ -5211,9 +5211,9 @@ fn engine_names_power_cycle_outcome_when_bridge_answers() {
     let a5 = Slot::new(0, 4).expect("A5");
     let cases = [
         (b1, PowerOutcome::Done, "N4 power-cycled"),
-        (b1, PowerOutcome::NoCarrier, "this device has no carrier board, so it cannot switch"),
-        (a5, PowerOutcome::NotDriven, "A5 is not a slot on this carrier-6"),
-        (b1, PowerOutcome::Failed, "N4 was not power-cycled: the carrier's I/O expander did not"),
+        (b1, PowerOutcome::NoCarrier, "this device has no node slots, so it cannot switch"),
+        (a5, PowerOutcome::NotDriven, "A5 is not a slot on this 6-node device"),
+        (b1, PowerOutcome::Failed, "N4 was not power-cycled: the device's node power switch did"),
     ];
     let mut last_id = 0;
     for (slot, outcome, want) in cases {
@@ -5228,6 +5228,33 @@ fn engine_names_power_cycle_outcome_when_bridge_answers() {
         assert!(said.id > last_id, "{outcome:?}");
         last_id = said.id;
     }
+}
+
+#[test]
+fn board_text_counts_nodes_when_given_any_board() {
+    let said = NodeBoard::ALL.map(board_text);
+    assert_eq!(said, ["no node slots", "6-node device", "10-node device", "14-node device"]);
+}
+
+#[test]
+fn power_cycled_text_names_no_part_when_given_any_board_and_outcome() {
+    let outcomes = [
+        PowerOutcome::Done,
+        PowerOutcome::NoCarrier,
+        PowerOutcome::NotDriven,
+        PowerOutcome::Failed,
+    ];
+    let slot = Slot::new(1, 6).expect("B7");
+    for board in NodeBoard::ALL {
+        for outcome in outcomes {
+            let text = power_cycled_text(board, slot, outcome);
+            let lower = text.to_lowercase();
+            for word in ["carrier", "expander", "bridge"] {
+                assert!(!lower.contains(word), "{board:?} {outcome:?}: {text}");
+            }
+        }
+    }
+    assert!(!NO_CARRIER.contains("carrier"), "{NO_CARRIER}");
 }
 
 #[test]

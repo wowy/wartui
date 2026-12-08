@@ -289,7 +289,7 @@ fn serial_discovery_refuses_reset_when_multiple_unremembered_bridges_are_present
     let refused = serial::unambiguous_bridge(&boards, None).expect_err("no way to tell");
     assert!(matches!(refused, TransportError::AmbiguousBridge { .. }), "{refused}");
     let message = refused.to_string();
-    assert!(message.contains("several CH343s"), "{message}");
+    assert!(message.contains("several DATA ports"), "{message}");
     assert!(message.contains("/dev/ttyACM0") && message.contains("/dev/ttyACM1"), "{message}");
     assert!(message.contains("--device"), "{message}");
 }
@@ -298,7 +298,7 @@ fn serial_discovery_refuses_reset_when_multiple_unremembered_bridges_are_present
 fn serial_discovery_returns_error_when_resetting_with_no_boards_attached() {
     let refused = serial::unambiguous_bridge(&[], None).expect_err("nothing attached");
     let message = refused.to_string();
-    assert!(message.contains("no device found"), "{message}");
+    assert!(message.contains("no wartui device found: connect its DATA port"), "{message}");
     // A bridge on another port has no address the OS reports, so a path is all that names it.
     assert!(message.contains("--device PATH"), "{message}");
     assert!(message.contains(wartui_bridge::NO_FIRMWARE_P4), "{message}");

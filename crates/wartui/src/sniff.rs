@@ -143,7 +143,7 @@ pub async fn run(args: Args) -> Result<()> {
     if counts.host_behind > 0 {
         println!(
             "# {} heartbeats came from nodes on firmware newer than {NODE_VERSION}. `run` \
-             shows those nodes as `host behind` and assigns them nothing; update wartui.",
+             shows those nodes as `newer firmware` and assigns them nothing; update wartui.",
             counts.host_behind
         );
     }

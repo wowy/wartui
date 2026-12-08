@@ -336,20 +336,22 @@ pub enum DisconnectCause {
     SeveralAdvertising,
 }
 
-/// What the host sees of a P4 with no firmware, and where its first flash is described.
+/// Where a device with no firmware, which does not answer on its DATA port, is set up: the
+/// manual's section, by the address an operator opens it at.
 ///
 /// Here rather than in `wartui` because [`TransportError::NoBridgeFound`] says it too, and this
-/// crate sits below that one.
-pub const NO_FIRMWARE_P4: &str = "A P4 with no firmware is a CH343 that does not answer; see \
-     firmware/p4-bridge/README.md § \"First flash\".";
+/// crate sits below that one. Short, so the reason it ends fits a 58-column screen's fault box
+/// with the address whole.
+pub const NO_FIRMWARE_P4: &str = "No firmware? See \
+     https://github.com/wowy/wartui/blob/main/crates/wartui/README.md\
+     #building-or-recovering-a-device";
 
 /// Why the link could not be established or used.
 #[derive(Debug, Error)]
 pub enum TransportError {
     /// No CH343 is attached. A bridge on any other port is reached only by its path.
     #[error(
-        "name a device on any other port by its path, --device PATH: no device found, as \
-         no CH343 is attached. {}",
+        "no wartui device found: connect its DATA port, or name one with --device PATH. {}",
         NO_FIRMWARE_P4
     )]
     NoBridgeFound,
@@ -361,7 +363,7 @@ pub enum TransportError {
     },
     /// Several CH343s are attached and nothing says which of them is the bridge.
     #[error(
-        "several CH343s are attached and none is known to be the device ({boards}); \
+        "several DATA ports are plugged in and none is known to be the device ({boards}); \
              name one with --device"
     )]
     AmbiguousBridge {

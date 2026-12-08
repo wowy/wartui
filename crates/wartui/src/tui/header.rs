@@ -1,12 +1,12 @@
 //! The border is green only while a device's link is up and rows have a position, and
 //! red otherwise. A glance at it says whether the capture is working.
 //!
-//! The first line names the host link the run uses, `host usb` or `host bluetooth`, as `wartui
-//! status` names it: `bluetooth` alone is the node that scans Bluetooth. Over Bluetooth it adds
-//! the link's MTU from the device's latest `Status`, since less than the C6's 182 is a slower
-//! link. It does not say the link is encrypted and bonded: the device serves no other, so a
-//! `Status` that arrived says so. Over USB it adds a bonded Bluetooth host connected to the C6,
-//! which waits while USB holds the device: that is why a phone goes unserved.
+//! The first line names the link the run uses, `over usb` or `over bluetooth`, apart from
+//! `bluetooth` alone, which is the node that scans Bluetooth. Over Bluetooth it adds the link's
+//! MTU from the device's latest `Status`, since less than the C6's 182 is a slower link. It does
+//! not say the link is encrypted and bonded: the device serves no other, so a `Status` that
+//! arrived says so. Over USB it adds a bonded Bluetooth host connected to the C6, which waits
+//! while USB holds the device: that is why a phone goes unserved.
 //!
 //! The line is not wrapped, so it stays short of an 80-column terminal's 78, fan reading included.
 //!
@@ -26,9 +26,9 @@ use super::format::elapsed;
 pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
     let host = host(view.link.host);
     let (link, border_color) = if let Some(bridge) = &view.bridge {
-        let state = if view.link.up { "up" } else { "down" };
+        let state = if view.link.up { "connected" } else { "not connected" };
         (
-            format!("device {}, fw v{} — {host}, link {state}", bridge.mac_tail, bridge.firmware),
+            format!("device {} v{} — {host}, {state}", bridge.mac_tail, bridge.firmware),
             if view.link.up && view.position.located { Color::Green } else { Color::Red },
         )
     } else {
@@ -42,9 +42,9 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
         first.push(Span::raw(format!("  {fan}")));
     }
 
-    // No pool before the device's first `Status`, and a placeholder for the scan.
+    // No channels before the device's first `Status`, and a placeholder for the scan.
     let mut second: Vec<Span> =
-        view.fleet.pool.map(|pool| Span::raw(format!("pool {pool}  "))).into_iter().collect();
+        view.fleet.pool.map(|pool| Span::raw(format!("channels {pool}  "))).into_iter().collect();
     second.extend(scan(&view.fleet.scan));
     second.push(Span::raw("  "));
     second.extend([
@@ -67,23 +67,23 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
 ///
 /// | Shown | Meaning |
 /// |---|---|
-/// | `host usb` | the run reaches the device over USB |
-/// | `host usb; Bluetooth waits` | a host the device would serve is connected to the C6, and USB holds the device |
-/// | `host bluetooth` | over Bluetooth, before the device has reported the link |
-/// | `host bluetooth, MTU 182` | the link as the device last reported it |
+/// | `over usb` | the run reaches the device over USB |
+/// | `over usb; Bluetooth waits` | a host the device would serve is connected to the C6, and USB holds the device |
+/// | `over bluetooth` | over Bluetooth, before the device has reported the link |
+/// | `over bluetooth, MTU 182` | the link as the device last reported it |
 ///
 /// A central the device would not serve, one with no bond or no encryption, is not waiting for
 /// USB: the C6 drops it. `wartui status` names it.
 fn host(host: HostShown) -> String {
     match host {
-        HostShown::Usb { bluetooth_waits: true } => "host usb; Bluetooth waits".to_owned(),
-        HostShown::Usb { bluetooth_waits: false } => "host usb".to_owned(),
-        HostShown::Bluetooth { mtu: None } => "host bluetooth".to_owned(),
-        HostShown::Bluetooth { mtu: Some(mtu) } => format!("host bluetooth, MTU {mtu}"),
+        HostShown::Usb { bluetooth_waits: true } => "over usb; Bluetooth waits".to_owned(),
+        HostShown::Usb { bluetooth_waits: false } => "over usb".to_owned(),
+        HostShown::Bluetooth { mtu: None } => "over bluetooth".to_owned(),
+        HostShown::Bluetooth { mtu: Some(mtu) } => format!("over bluetooth, MTU {mtu}"),
     }
 }
 
-/// The carrier's lid fan: `fan 40% 1830 rpm`, or `fan 40%` with no tach reading.
+/// The device's lid fan: `fan 40% 1830 rpm`, or `fan 40%` with no tach reading.
 fn fan(fan: Option<FanShown>) -> Option<String> {
     let fan = fan?;
     Some(match fan.rpm {
@@ -133,7 +133,7 @@ const SECOND_NODE: &str = "waiting for a second node";
 /// | `all nodes silent` | red | every node heard has stopped heartbeating |
 ///
 /// Nodes on another major or minor read `1 needs update` or `2 need update` (older),
-/// `1 host behind` (newer), or `3 undrivable` for both.
+/// `1 newer firmware` (newer), or `3 undrivable` for both.
 fn planning(planning: Planning) -> Span<'static> {
     let (text, color) = match planning {
         Planning::Shares { held, of } => (format!("{held} of {of}"), Color::Green),
@@ -141,7 +141,7 @@ fn planning(planning: Planning) -> Span<'static> {
         Planning::WaitingForNodes => ("waiting for nodes".to_owned(), Color::Yellow),
         Planning::NeedUpdate { nodes: 1 } => ("1 needs update".to_owned(), Color::Red),
         Planning::NeedUpdate { nodes } => (format!("{nodes} need update"), Color::Red),
-        Planning::HostBehind { nodes } => (format!("{nodes} host behind"), Color::Red),
+        Planning::HostBehind { nodes } => (format!("{nodes} newer firmware"), Color::Red),
         Planning::Undrivable { nodes } => (format!("{nodes} undrivable"), Color::Red),
         Planning::AllSilent => ("all nodes silent".to_owned(), Color::Red),
     };
@@ -227,20 +227,23 @@ mod tests {
         // manual does.
         let mut snapshot = busy();
         snapshot.pool = Some(ChannelPool::Us);
-        assert!(rendered(&snapshot).contains("pool US"));
+        assert!(rendered(&snapshot).contains("channels US"));
 
         snapshot.pool = Some(ChannelPool::Eu);
-        assert!(rendered(&snapshot).contains("pool EU"));
+        assert!(rendered(&snapshot).contains("channels EU"));
 
         snapshot.pool = Some(ChannelPool::All);
-        assert!(rendered(&snapshot).contains("pool All"));
+        assert!(rendered(&snapshot).contains("channels All"));
     }
 
     #[test]
     fn header_omits_pool_when_bridge_has_reported_none() {
         let mut snapshot = busy();
         snapshot.pool = None;
-        assert!(!rendered(&snapshot).contains("pool"), "{}", rendered(&snapshot));
+        let screen = rendered(&snapshot);
+        for pool in ["US", "EU", "All"] {
+            assert!(!screen.contains(&format!("channels {pool}")), "{screen}");
+        }
     }
 
     /// The text of the header's scan spans, and the color of the last.
@@ -255,7 +258,7 @@ mod tests {
         let snapshot = Snapshot { scan: Some(ScanMode::Wifi), ..busy() };
         assert_eq!(scan_shown(&snapshot), ("scan wifi".to_owned(), None));
         let screen = rendered(&snapshot);
-        assert!(screen.contains("pool All  scan wifi  "), "{screen}");
+        assert!(screen.contains("channels All  scan wifi  "), "{screen}");
         assert!(!screen.contains("+bt"), "{screen}");
     }
 
@@ -493,7 +496,7 @@ mod tests {
 
     #[test]
     fn header_names_usb_host_when_run_is_over_usb() {
-        assert!(rendered(&busy()).contains("— host usb, link up"));
+        assert!(rendered(&busy()).contains("— over usb, connected"));
     }
 
     #[test]
@@ -507,7 +510,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(150, 20)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle_with(settings))).expect("drawing");
         let screen = terminal.backend().to_string();
-        assert!(screen.contains("— host bluetooth, MTU 182, link up"), "{screen}");
+        assert!(screen.contains("— over bluetooth, MTU 182, connected"), "{screen}");
     }
 
     #[test]
@@ -530,16 +533,32 @@ mod tests {
                 .draw(|frame| draw(frame, &snapshot, &mut idle_with(settings)))
                 .expect("drawing");
             let screen = terminal.backend().to_string();
-            assert!(screen.contains(", link up  fan 40% 1830 rpm"), "{screen}");
+            assert!(screen.contains(", connected  fan 40% 1830 rpm"), "{screen}");
         }
     }
 
     #[test]
-    fn view_never_says_bridge_when_drawn_with_or_without_a_device() {
-        for snapshot in [busy(), empty(), fleet_of(3), awaiting_fix(), with_bridge_sky(4)] {
+    fn view_never_says_jargon_when_drawn_with_or_without_a_device() {
+        let down = Snapshot { link_up: false, ..busy() };
+        for snapshot in [busy(), empty(), fleet_of(3), awaiting_fix(), with_bridge_sky(4), down] {
             let screen = rendered(&snapshot);
-            assert!(!screen.to_lowercase().contains("bridge"), "{screen}");
+            assert_eq!(crate::text::jargon_in(&screen), None, "{screen}");
         }
+        let planning = [
+            Planning::Shares { held: 2, of: 3 },
+            Planning::NoneUsable { alive: 2 },
+            Planning::WaitingForNodes,
+            Planning::NeedUpdate { nodes: 1 },
+            Planning::NeedUpdate { nodes: 2 },
+            Planning::HostBehind { nodes: 3 },
+            Planning::Undrivable { nodes: 3 },
+            Planning::AllSilent,
+        ];
+        for planning in planning {
+            let span = super::planning(planning);
+            assert_eq!(crate::text::jargon_in(&span.content), None, "{planning:?}");
+        }
+        assert_eq!(super::planning(Planning::HostBehind { nodes: 3 }).content, "3 newer firmware");
         assert!(rendered(&busy()).contains("device "), "the header names the device");
     }
 
@@ -547,9 +566,9 @@ mod tests {
     fn header_names_bluetooth_host_alone_when_bridge_has_not_reported() {
         let mut snapshot = busy();
         snapshot.bridge_status = None;
-        assert_eq!(host(View::of(&snapshot, Link::Bluetooth).link.host), "host bluetooth");
-        assert_eq!(host(View::of(&empty(), Link::Bluetooth).link.host), "host bluetooth");
-        assert!(rendered(&empty()).contains("waiting for device — host usb"));
+        assert_eq!(host(View::of(&snapshot, Link::Bluetooth).link.host), "over bluetooth");
+        assert_eq!(host(View::of(&empty(), Link::Bluetooth).link.host), "over bluetooth");
+        assert!(rendered(&empty()).contains("waiting for device — over usb"));
     }
 
     #[test]
@@ -559,8 +578,8 @@ mod tests {
             central: Some(central(ATT_MTU)),
             ..BluetoothStatus::default()
         });
-        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "host usb; Bluetooth waits");
-        assert!(rendered(&snapshot).contains("host usb; Bluetooth waits, link up"));
+        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "over usb; Bluetooth waits");
+        assert!(rendered(&snapshot).contains("over usb; Bluetooth waits, connected"));
     }
 
     #[test]
@@ -571,7 +590,7 @@ mod tests {
             central: Some(Central { bonded: false, ..central(ATT_MTU) }),
             ..BluetoothStatus::default()
         });
-        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "host usb");
+        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "over usb");
     }
 
     #[test]
@@ -583,8 +602,8 @@ mod tests {
             ..BluetoothStatus::default()
         });
         snapshot.link_up = false;
-        assert_eq!(host(View::of(&snapshot, Link::Bluetooth).link.host), "host bluetooth");
-        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "host usb");
+        assert_eq!(host(View::of(&snapshot, Link::Bluetooth).link.host), "over bluetooth");
+        assert_eq!(host(View::of(&snapshot, Link::Usb).link.host), "over usb");
     }
 
     #[test]

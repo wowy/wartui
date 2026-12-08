@@ -498,7 +498,7 @@ fn lock_text(lock: Lock) -> &'static str {
         Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
         Lock::ScanStopped => "scan stopped",
-        Lock::EvenDeal => "even deal",
+        Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
     }
 }
@@ -1068,12 +1068,12 @@ mod tests {
         assert_eq!(
             ui.modal().expect("open").form.planner(),
             Some(planner),
-            "the even deal reads no count"
+            "the even plan reads no count"
         );
 
         let rendered = modal_screen(&snapshot, &mut ui);
         assert!(rendered.contains("scan plan         ◂ even ▸"), "{rendered}");
-        assert!(rendered.contains("sparse nodes        even deal"), "{rendered}");
+        assert!(rendered.contains("sparse nodes        even plan"), "{rendered}");
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
         assert!(rx.try_recv().is_err(), "nothing moved, so nothing goes out");
@@ -2942,10 +2942,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_modal_never_says_bridge_when_drawn_in_any_link_or_card_state() {
+    fn settings_modal_never_says_jargon_when_drawn_in_any_link_or_card_state() {
         let locks = [Lock::NoBridge, Lock::NoFan, Lock::ScanStopped, Lock::EvenDeal, Lock::NoSlot];
         for lock in locks {
-            assert!(!lock_text(lock).contains("bridge"), "{lock:?}");
+            assert_eq!(crate::text::jargon_in(lock_text(lock)), None, "{lock:?}");
         }
         let snapshots = [
             busy(),
@@ -2963,7 +2963,7 @@ mod tests {
             terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
             let rendered = terminal.backend().to_string();
             assert!(rendered.contains("remember device"), "{rendered}");
-            assert!(!rendered.to_lowercase().contains("bridge"), "{rendered}");
+            assert_eq!(crate::text::jargon_in(&rendered), None, "{rendered}");
         }
     }
 

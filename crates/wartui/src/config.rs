@@ -59,9 +59,9 @@ impl clap::ValueEnum for LinkValue {
 
     fn to_possible_value(&self) -> Option<PossibleValue> {
         Some(match self.0 {
-            Link::Usb => PossibleValue::new("usb").help("The device's CH343, over USB"),
+            Link::Usb => PossibleValue::new("usb").help("The device's DATA port, over USB"),
             Link::Bluetooth => PossibleValue::new("bluetooth")
-                .help("The device's C6, over Bluetooth, to a PC paired with it"),
+                .help("The device over Bluetooth, to a PC paired with it"),
         })
     }
 }
@@ -173,8 +173,8 @@ mod tests {
         std::fs::write(&path, "pool = \"us\"\n").unwrap();
         let chain = format!("{:#}", load(Some(&path)).unwrap_err());
         assert!(chain.starts_with("parsing "), "{chain}");
-        assert!(chain.contains("wartui.toml: the device holds the channel pool"), "{chain}");
-        assert!(chain.contains("set it with `wartui pool`"), "{chain}");
+        assert!(chain.contains("wartui.toml: the device holds the channels it scans"), "{chain}");
+        assert!(chain.contains("set them with `wartui channels`"), "{chain}");
         assert!(chain.contains("line 1"), "the parse error still names the line: {chain}");
     }
 

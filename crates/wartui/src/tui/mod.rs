@@ -96,7 +96,7 @@ async fn view(
         ui.poll_power(&current);
         ui.poll_sd(&current);
         if let Err(e) = terminal.draw(|frame| draw(frame, &current, &mut ui)) {
-            break Err(e).context("drawing the fleet view");
+            break Err(e).context("drawing the screen");
         }
 
         tokio::select! {
@@ -354,7 +354,7 @@ mod tests {
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
         let rendered = terminal.backend().to_string();
 
-        assert!(rendered.contains("pool US"), "{rendered}");
+        assert!(rendered.contains("channels US"), "{rendered}");
         assert!(!rendered.contains("1 2 3 4 5 6 7 8 9 0 1 2 3"), "no 12 or 13: {rendered}");
         assert!(rendered.contains("1 2 3 4 5 6 7 8 9 0 1  6 0 4 8"), "1-11 then 36: {rendered}");
     }
@@ -374,6 +374,6 @@ mod tests {
         let blocks = rendered.lines().find(|l| l.contains(" N1 ")).expect("the first row");
         assert!(blocks.contains(" N2 "), "two blocks a row: {rendered}");
         assert!(!rendered.contains(" N5 "), "the third row is below the fold: {rendered}");
-        assert!(rendered.contains("N1 C5 57:7E"), "the detail line: {rendered}");
+        assert!(rendered.contains("N1 57:7E"), "the detail line: {rendered}");
     }
 }
