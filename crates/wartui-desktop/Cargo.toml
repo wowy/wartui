@@ -23,10 +23,10 @@ wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
 
-# `serial` sets `O_NONBLOCK` again on each port it opens. The version and features are the ones
-# `serialport` already compiles; `fs` is where nix 0.26 keeps `fcntl`.
+# `serial` sets `O_NONBLOCK` again on each port it opens, and on Linux `clock` and `health` read
+# the kernel.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.26.4", default-features = false, features = ["fs"] }
+libc = "0.2.189"
 
 # BlueZ over D-Bus on Linux, which links libdbus; CoreBluetooth on macOS. A terminal on Android has
 # no route to the phone's Bluetooth stack, and btleplug's backend there needs an app to start it.
@@ -38,7 +38,6 @@ btleplug = "0.13.5"
 # `libdbus-1-dev` on Debian and Ubuntu), as `serialport` needs libudev's.
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
-libc = "0.2.189"
 
 # Every MIPS build compiles libdbus from source and links it statically, since a cross-build has no
 # target libdbus to link; a native MIPS build skips the system copy too. Nothing here calls

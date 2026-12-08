@@ -3492,7 +3492,6 @@ dependencies = [
  "libc",
  "libdbus-sys",
  "log",
- "nix 0.26.4",
  "serialport",
  "tempfile",
  "thiserror 2.0.21",

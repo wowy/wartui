@@ -103,13 +103,33 @@ mod tty {
     /// share.
     #[cfg(unix)]
     pub(super) fn port_from(tty: serialport::TTYPort) -> io::Result<Port> {
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        update_status_flags(&tty, |flags| flags | libc::O_NONBLOCK)?;
+        Ok(Tty(Box::new(tty)))
+    }
+
+    /// Set `tty`'s file status flags to `change` of the current ones, and return the flags set.
+    #[cfg(unix)]
+    #[allow(unsafe_code, reason = "a TTYPort lends only its raw descriptor, and std has no fcntl")]
+    pub(super) fn update_status_flags(
+        tty: &serialport::TTYPort,
+        change: impl FnOnce(libc::c_int) -> libc::c_int,
+    ) -> io::Result<libc::c_int> {
         use std::os::fd::AsRawFd;
 
         let fd = tty.as_raw_fd();
-        let flags = OFlag::from_bits_truncate(fcntl(fd, FcntlArg::F_GETFL)?);
-        fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
-        Ok(Tty(Box::new(tty)))
+        // SAFETY: the borrow of `tty` keeps `fd` open until the function returns, which is why it
+        // takes the port rather than a raw descriptor. F_GETFL takes no argument and F_SETFL an
+        // integer; both touch only the status flags of the open file description.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = change(flags);
+        // SAFETY: as for F_GETFL above.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags)
     }
 
     /// `port` as a [`Port`].
@@ -436,11 +456,9 @@ mod tests {
     /// Whether `tty`'s open file description, which every clone of it shares, is non-blocking.
     #[cfg(unix)]
     fn is_nonblocking(tty: &serialport::TTYPort) -> bool {
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        use std::os::fd::AsRawFd;
-
-        let flags = fcntl(tty.as_raw_fd(), FcntlArg::F_GETFL).expect("the tty's flags");
-        OFlag::from_bits_truncate(flags).contains(OFlag::O_NONBLOCK)
+        super::tty::update_status_flags(tty, |flags| flags).expect("the tty's flags")
+            & libc::O_NONBLOCK
+            != 0
     }
 
     /// One read on `port`, failing the test rather than hanging it when the read blocks.

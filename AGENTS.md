@@ -278,7 +278,7 @@ the bottom one and a crate of its own.
   be given to the GPS receiver), `log` (the `--log-file` a front end writes,
   and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
-  `serialport`, `btleplug`, `dbus`, `libc` or `nix`, so `wartui-bridge`, `wartui-core`,
+  `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
   `wartui-app` and `wartui-ffi` compile for a phone. CI checks on every PR that none of the four
   depends on those crates (`.github/workflows/wartui.yml`), and builds all four for
   `aarch64-linux-android` and `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when
@@ -595,9 +595,10 @@ is here rather than only in a `//!`.
   `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-desktop/src/log.rs`,
   `UREQ_PROTO`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
-  host allows it on three functions, the Raspberry Pi firmware mailbox ioctl
+  host allows it on four functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization
-  state (`crates/wartui-desktop/src/clock.rs`, `kernel_clock`) and the adoption of a USB
+  state (`crates/wartui-desktop/src/clock.rs`, `kernel_clock`), setting `O_NONBLOCK` again on a
+  serial port (`crates/wartui-desktop/src/serial.rs`, `update_status_flags`) and the adoption of a USB
   descriptor by its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
