@@ -1,7 +1,8 @@
 //! Sending a capture to WDGWars and WiGLE.
 //!
 //! Each site is its own module: [`wdgwars`] and [`wigle`] know their endpoints, their answers
-//! and their limits. What both share is here.
+//! and their limits. What both share is here. [`batch`] takes one capture or many from prepare to
+//! each site's outcome, for a front end to word.
 //!
 //! **What is uploaded is the capture, not a CSV file.** The store is the system of record, and
 //! building the CSV from it at each upload means no CSV kept on disk can be stale: an upload after
@@ -41,8 +42,9 @@
 //! [`Options::recapture`] sets one for both.
 //!
 //! **Nothing is sent without the operator's yes.** An upload cannot be taken back, so [`upload`]
-//! takes a [`Consent`], which only a front end builds, once it has shown what will go and been
-//! told yes. It names every part.
+//! takes a [`Consent`], built once a front end has shown what will go and been told yes: by the
+//! front end itself (the CLI's `upload`, the TUI, the binding), or by [`batch::Batch::confirm`] on
+//! its yes. It names every part.
 //!
 //! **The capture records each upload per site**, so a repeat sends a site only what came after
 //! its last one, and an upload to one site is no cutoff for the other. A part's cutoff is the last
@@ -56,12 +58,12 @@
 //! now.
 //!
 //! **Every ready site is sent to, whatever happened to the other.** A front end finishes each
-//! before starting the next, or runs them side by side; WDGWars' jobs are followed to their end
-//! either way. [`Outcome::failed`] says whether a retry is called for: a part was not sent, or
-//! WDGWars reports a part's import failed. A WiGLE upload whose `queued` result cannot be written
-//! is none: its row is written, and is a cutoff. The retry is safe: a site that queued reads
-//! "nothing new". The exception is [`SendError::Unrecorded`]: the site holds the rows and the
-//! capture holds no cutoff, so a retry sends them again.
+//! before starting the next, or runs them side by side, as [`batch`] does; WDGWars' jobs are
+//! followed to their end either way. [`Outcome::failed`] says whether a retry is called for: a
+//! part was not sent, or WDGWars reports a part's import failed. A WiGLE upload whose `queued`
+//! result cannot be written is none: its row is written, and is a cutoff. The retry is safe: a
+//! site that queued reads "nothing new". The exception is [`SendError::Unrecorded`]: the site
+//! holds the rows and the capture holds no cutoff, so a retry sends them again.
 //!
 //! **A capture of test data is refused for every site**, whatever the options say: invented
 //! networks or a fixed position would be published as real, WDGWars and WiGLE ban both, and an
@@ -70,6 +72,7 @@
 //! **Every function blocks.** Preparing reads the whole capture, sending takes as long as the
 //! uplink, and following a WDGWars job takes up to two minutes a part. The front end picks the
 //! thread. [`prepare`] builds and [`upload`] sends, reporting each step through a callback.
+//! [`batch::SendJob::run`] starts the site threads itself, one per ready site of a capture.
 //!
 //! **A prepare stops within moments of its cancel** ([`Options::cancel`]), so a front end that
 //! exits waits for it to drop what it built rather than leave its directory. A SQLite progress
@@ -78,6 +81,7 @@
 //! Any failure of a canceled prepare is [`Refusal::Canceled`]. A send is never interrupted: a
 //! part the site took cannot be taken back.
 
+pub mod batch;
 mod http;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -634,10 +638,11 @@ fn stem(db: &Path) -> String {
     db.file_stem().map_or_else(|| "wartui".to_owned(), |s| s.to_string_lossy().into_owned())
 }
 
-/// The operator's yes to sending one prepared upload, every part of it. Only a front end builds
-/// one, after it has shown what will go and been told yes: an upload cannot be taken back. It
-/// names the upload it was given for, part by part, so it sends no other, and [`upload`] consumes
-/// it, so it sends that one once.
+/// The operator's yes to sending one prepared upload, every part of it. It is built once a front
+/// end has shown what will go and been told yes, by the front end itself (the CLI's `upload`, the
+/// TUI, the binding) or by [`batch::Batch::confirm`]: an upload cannot be taken back. It names the
+/// upload it was given for, part by part, so it sends no other, and [`upload`] consumes it, so it
+/// sends that one once.
 #[derive(Debug)]
 pub struct Consent {
     site: UploadSite,

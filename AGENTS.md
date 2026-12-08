@@ -259,10 +259,12 @@ the bottom one and a crate of its own.
   phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
   format) and `export` (a capture written as a WiGLE CSV, and what a report calls its nodes) and
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
-  consent, the send and the job followed) and `update` (the nodes and the bridge updated over the
-  link: the app-only images and their checks, a release's image fetched against its `SHA256SUMS`,
-  the node plan and its fleets, and the bridge's update, stopped with `Abort` while it sends and
-  read from `Ready` across its reboot) and
+  consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
+  rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
+  cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
+  images and their checks, a release's image fetched against its `SHA256SUMS`, the node plan and
+  its fleets, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
+  across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
@@ -322,8 +324,8 @@ the bottom one and a crate of its own.
   the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
   the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
-  WiGLE through `wartui_app::upload`, on threads that report to the loop. Its font is an embedded
-  atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words
+  the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
   its emulator test. `:app` is the phone app, `racing.deadbear.wartui`: a placeholder activity and

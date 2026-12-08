@@ -9,5 +9,6 @@ mod ops;
 mod session;
 mod settings;
 mod settings_form;
+mod upload_batch;
 mod view;
 mod watch;
