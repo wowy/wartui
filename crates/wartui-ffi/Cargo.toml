@@ -1,6 +1,6 @@
 [package]
 name = "wartui-ffi"
-description = "The UniFFI binding a wartui phone app loads: the app layer's captures, settings and Bluetooth link, for Kotlin and Swift."
+description = "The UniFFI binding a wartui phone app loads: the app core, and the app layer's captures, settings and Bluetooth link, for Kotlin and Swift."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -31,6 +31,7 @@ uniffi = { workspace = true, features = ["macro-scaffolding"] }
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
+wartui-mobile = { path = "../wartui-mobile" }
 wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]

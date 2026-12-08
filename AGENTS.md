@@ -301,17 +301,19 @@ the bottom one and a crate of its own.
   terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is
   the only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
   (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
-- **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` through UniFFI, for Kotlin
-  and Swift. It and its generator are the only crates that name UniFFI: the app's types stay free of
-  it and cross as remote declarations here, which repeat each field list, so a field added on one
-  side only fails to compile. It holds no hand-written `unsafe`. Everything it spawns runs on its
-  one tokio runtime, and no exported function blocks on it. A call into the phone's code returns at
-  once and fails as a value, so the phone's Bluetooth stack answers each request later, by its id
-  (`src/radio.rs`, an adapter under `pipe::Radio`'s contract). `smoke/run.sh` runs a capture through
-  the generated Kotlin and Swift (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an
-  app depends on, an Android AAR (`:wartui-core`, in the Gradle project at the repository's
-  `android/`) and the Swift package in `swift/` over an XCFramework, each with a test that runs
-  on an emulator or a simulator. Nothing generated is committed.
+- **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
+  UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
+  intents and draws from its models. The crate and its generator are the only crates that name
+  UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
+  field list, so a field added on one side only fails to compile. It holds no hand-written
+  `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
+  it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth
+  stack answers each request later, by its id (`src/radio.rs`, an adapter under `pipe::Radio`'s
+  contract). `smoke/run.sh` runs a capture through the generated Kotlin and Swift
+  (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on, an Android AAR
+  (`:wartui-core`, in the Gradle project at the repository's `android/`) and the Swift package in
+  `swift/` over an XCFramework, each with a test that runs on an emulator or a simulator. Nothing
+  generated is committed.
 - **`crates/wartui-bindgen`** — `uniffi-bindgen`, the generator that makes the binding's Kotlin and
   Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
   nothing of the binding's, and building it for the host compiles none of that stack.

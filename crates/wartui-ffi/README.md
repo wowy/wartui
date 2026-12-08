@@ -1,7 +1,7 @@
 # wartui-ffi
 
-The library an Android or iOS app loads: `wartui-app`'s captures, settings, Bluetooth link,
-uploads and firmware updates, through
+The library an Android or iOS app loads: the app core (`wartui-mobile`), and `wartui-app`'s
+captures, settings, Bluetooth link, uploads and firmware updates, through
 [UniFFI](https://mozilla.github.io/uniffi-rs/)-generated Kotlin and Swift. The app's own types
 cross unchanged, so a phone shows a capture by the same rules as the terminal
 (`crates/wartui-app/src/view/mod.rs`).
@@ -12,6 +12,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | | `bridgesNearby`: every bridge the radio hears or the OS lists, for a picker |
+| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `shutdown` |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
 | `LogSink` | `logTo` |
@@ -32,7 +33,27 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 Kotlin object's `close()` frees its handle. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant,
 and for the same reason the upload's `Missing` `MissingCredentials` and its `Unfollowed`
-`JobUnfollowed` (`uniffi.toml`).
+`JobUnfollowed` (`uniffi.toml`). Both also rename the app core's names that clash with a
+platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), and its `Intent` `WartuiIntent`
+(Android's `Intent`, Apple's `AppIntent`).
+
+### The app core
+
+`WartuiApp` is the app core, `wartui-mobile`'s `App`: one object that holds the link, runs the
+flow from no bridge to a capture's summary, and publishes a numbered `AppModel`, a model per tab.
+The phone draws the latest model, follows `nextModel`, and sends a `WartuiIntent` for each tap.
+`send` returns at once, and throws `Rejected.ShutDown` once `shutdown` has been called. The last
+model is the shut-down one, with no bridge and `wants.keepAlive` false; `nextModel` hands it over,
+then returns null. A dropped `WartuiApp` stops any capture in the background.
+
+| An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
+|---|---|
+| `Radio` over its `RadioDriver`; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
+
+The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
+tests use the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an
+upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
 bridge from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
@@ -248,10 +269,10 @@ once, before its first export or upload:
 Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
 ```
 
-Without it, `exportWigleCsv` throws `ExportException.NoTemporaryDirectory` and `prepareUpload`
-throws `UploadRefusal.NoTemporaryDirectory`, before any work. The script fails a library whose
-SQLite is not built to keep temporary storage in files. On iOS SQLite uses the app's `TMPDIR`
-(`src/temp.rs`, `crates/wartui-core/src/export.rs`).
+Without it, `exportWigleCsv` throws `ExportException.NoTemporaryDirectory`, `prepareUpload`
+throws `UploadRefusal.NoTemporaryDirectory`, and `WartuiApp.start` throws `AppException.NoTempDir`,
+before any work. The script fails a library whose SQLite is not built to keep temporary storage in
+files. On iOS SQLite uses the app's `TMPDIR` (`src/temp.rs`, `crates/wartui-core/src/export.rs`).
 
 ## Smoke tests
 
@@ -267,9 +288,11 @@ updated over the link once it stops, to an image the `testing` feature builds; t
 a loopback `RadioDriver` to a `WireSim` found by `bridgesNearby` and announced by `link.ready`,
 which remembers its bridge through an in-memory `SettingsStore` and keeps a typed-in API key in an
 in-memory `SecretStore`; then, with that key, the simulated capture refused for upload as test
-data, which contacts nothing. It needs `kotlinc` and `java`, or `swiftc`, on `PATH`, and fetches
-JNA and kotlinx-coroutines from Maven Central against pinned digests. CI runs it on macOS on
-`main` and on PRs labeled `bindings` (`.github/workflows/bindings.yml`).
+data, which contacts nothing; then the `app` stage, a `WartuiApp` that simulates three nodes, scans
+Wi-Fi and Bluetooth placed by a pushed fix, stops, and reads the summary. It needs `kotlinc` and
+`java`, or `swiftc`, on `PATH`, and fetches JNA and kotlinx-coroutines from Maven Central against
+pinned digests. CI runs it on macOS on `main` and on PRs labeled `bindings`
+(`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
 Swift 6 language mode. The generated file itself keeps UniFFI's checks for older compilers.

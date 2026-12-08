@@ -1,0 +1,466 @@
+//! The app core, `wartui_mobile::App`, as the phone calls it: one object that holds the link, runs
+//! the flow from no bridge to a capture's summary, and publishes a numbered [`AppModel`].
+//!
+//! **An app built on [`App`] calls little else.** It makes a [`Radio`] over its `RadioDriver`,
+//! opens [`Settings`] over its stores, feeds [`LocationFeed`] and [`HealthFeed`], sets
+//! [`log_to`](crate::log_to), and reads [`link_uuids`](crate::link_uuids) and
+//! [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). It leaves to [`App`] the `Link`,
+//! [`bridges_nearby`](crate::bridges_nearby), the `Session`,
+//! [`export_wigle_csv`](crate::export_wigle_csv), [`prepare_upload`](crate::prepare_upload), and
+//! the settings' `save` and `saved`. The binding keeps them: the updates take a `Link`, and the
+//! tests use the rest.
+//!
+//! **Threads.** The app core spawns its task when it starts, so [`App::start`] enters the
+//! library's runtime first, as `WireSim::start` does. [`App::next_model`] awaits the core's
+//! `tokio::sync::watch`, which any executor can poll. [`App::shutdown`] spawns the core's shutdown
+//! on the runtime and awaits its handle, so a phone that stops waiting still has the capture
+//! stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
+//! this crate leaves off, and brings a second runtime.
+//!
+//! **A dropped `App` stops in the background.** The core's task ends when the last sender to its
+//! inbox drops, and stops any capture first, committing its last batch. That sender lives in the
+//! core, so dropping this object drops it, and no `Drop` is written here.
+//!
+//! **Android needs a temporary directory before [`App::start`].** An export and an upload sort
+//! through SQLite's temporary files, which go where `SQLITE_TMPDIR` says, and only the app can set
+//! it (`temp.rs`). So `start` refuses without one, as [`export_wigle_csv`](crate::export_wigle_csv)
+//! does. [`AppConfig::temp_dir`] is where an upload's parts are built, not SQLite's directory.
+//!
+//! **Every model and intent crosses as a remote declaration**, grouped below by tab, so a field
+//! added in `wartui-mobile` alone fails to compile here. Both languages call [`Intent`]
+//! `WartuiIntent`, and [`App`] `WartuiApp`, which the attributes on it and its exported blocks
+//! name (`uniffi.toml` says why).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use wartui_app::session::HostBuild;
+use wartui_app::upload::Endpoints;
+use wartui_app::view::ChannelBar;
+use wartui_bridge::pipe;
+use wartui_core::health::Health;
+use wartui_mobile::{
+    AppModel, CapturesIntent, CapturesModel, Deps, DeviceIntent, DeviceModel, Dirs, FixWaitModel,
+    Intent, LinkModel, LinkOver, LocationRemedy, MapIntent, MapModel, Numbered, ScanIntent,
+    ScanModel, SettingsIntent, SettingsModel, Stage, SummaryModel, TextLine, Tone, Wants,
+};
+
+use crate::feeds::{HealthFeed, LocationFeed};
+use crate::radio::Radio;
+use crate::runtime::{runtime, spawn};
+use crate::settings::Settings;
+use crate::temp;
+#[cfg(feature = "testing")]
+use crate::upload::UploadEndpoints;
+
+/// What the app is started with.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppConfig {
+    /// Where every capture goes. It is created when the first capture starts.
+    pub captures_dir: String,
+    /// Where an upload's parts are built. SQLite's temporary files go where `SQLITE_TMPDIR` says.
+    pub temp_dir: String,
+    /// The app's build, recorded as each capture's provenance.
+    pub build: HostBuild,
+}
+
+/// Why the app did not start.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum AppError {
+    /// On Android, `SQLITE_TMPDIR` and `TMPDIR` name no directory the app can write.
+    #[error("no temporary directory is set")]
+    NoTempDir,
+}
+
+/// Why [`App::send`] took no intent.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum Rejected {
+    /// The app has shut down.
+    #[error("the app has shut down")]
+    ShutDown,
+}
+
+impl From<wartui_mobile::Rejected> for Rejected {
+    fn from(rejected: wartui_mobile::Rejected) -> Self {
+        match rejected {
+            wartui_mobile::Rejected::ShutDown => Self::ShutDown,
+        }
+    }
+}
+
+/// One model, numbered.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppModelNumbered {
+    /// Its place in the app's models, the first 1.
+    pub seq: u64,
+    pub value: AppModel,
+}
+
+impl From<Numbered<AppModel>> for AppModelNumbered {
+    fn from(numbered: Numbered<AppModel>) -> Self {
+        let Numbered { seq, value } = numbered;
+        Self { seq, value }
+    }
+}
+
+/// The running app. `WartuiApp` in Kotlin and Swift.
+#[derive(Debug, uniffi::Object)]
+#[uniffi(name = "WartuiApp")]
+pub struct App {
+    app: Arc<wartui_mobile::App>,
+}
+
+#[uniffi::export(name = "WartuiApp")]
+impl App {
+    /// Start the app, with nothing open. `radio` is `None` where the phone has no Bluetooth, and
+    /// `location` and `health` where it gives neither.
+    ///
+    /// # Errors
+    /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
+    #[uniffi::constructor]
+    pub fn start(
+        config: AppConfig,
+        radio: Option<Arc<Radio>>,
+        settings: Arc<Settings>,
+        location: Option<Arc<LocationFeed>>,
+        health: Option<Arc<HealthFeed>>,
+    ) -> Result<Arc<Self>, AppError> {
+        starting(config, radio, &settings, location, health, Endpoints::live())
+    }
+
+    /// Queue `intent`, and return at once.
+    ///
+    /// # Errors
+    /// [`Rejected::ShutDown`] once [`Self::shutdown`] has been called.
+    pub fn send(&self, intent: Intent) -> Result<(), Rejected> {
+        Ok(self.app.send(intent)?)
+    }
+
+    /// The latest model, at once.
+    #[must_use]
+    pub fn model(&self) -> AppModelNumbered {
+        self.app.model().into()
+    }
+
+    /// The newest model past `after` (0 for the first), or `None` once the app has shut down with
+    /// none past `after`. The last model, the shut-down one, is handed over first.
+    pub async fn next_model(&self, after: u64) -> Option<AppModelNumbered> {
+        self.app.next_model(after).await.map(Into::into)
+    }
+
+    /// Stop any capture, committing its last batch, close the link, publish the shut-down model
+    /// and end the models.
+    pub async fn shutdown(&self) {
+        let app = Arc::clone(&self.app);
+        if let Err(error) = spawn(async move { app.shutdown().await }).await {
+            tracing::error!(%error, "the app's shutdown panicked");
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+#[uniffi::export(name = "WartuiApp")]
+impl App {
+    /// [`Self::start`], with uploads sent to `endpoints`, for a test's local listeners.
+    ///
+    /// # Errors
+    /// As [`Self::start`].
+    #[uniffi::constructor]
+    pub fn start_with_endpoints(
+        config: AppConfig,
+        radio: Option<Arc<Radio>>,
+        settings: Arc<Settings>,
+        location: Option<Arc<LocationFeed>>,
+        health: Option<Arc<HealthFeed>>,
+        endpoints: UploadEndpoints,
+    ) -> Result<Arc<Self>, AppError> {
+        let UploadEndpoints { wdgwars, wigle } = endpoints;
+        starting(config, radio, &settings, location, health, Endpoints { wdgwars, wigle })
+    }
+}
+
+/// Start the app core on the library's runtime, with uploads sent to `endpoints`.
+fn starting(
+    config: AppConfig,
+    radio: Option<Arc<Radio>>,
+    settings: &Settings,
+    location: Option<Arc<LocationFeed>>,
+    health: Option<Arc<HealthFeed>>,
+    endpoints: Endpoints,
+) -> Result<Arc<App>, AppError> {
+    if cfg!(target_os = "android") && temp::found().is_none() {
+        return Err(AppError::NoTempDir);
+    }
+    let AppConfig { captures_dir, temp_dir, build } = config;
+    let health = health.map(|feed| {
+        let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
+        read
+    });
+    let deps = Deps {
+        radio: radio.map(|radio| radio as Arc<dyn pipe::Radio>),
+        settings: settings.app(),
+        location: location.map(|feed| feed.feed()),
+        health,
+        dirs: Dirs { captures: PathBuf::from(captures_dir), temp: PathBuf::from(temp_dir) },
+        build,
+        endpoints,
+    };
+    // The app core spawns its task here.
+    let _inside = runtime().enter();
+    Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
+}
+
+// The whole app.
+
+/// Everything a phone draws, as of one change.
+#[uniffi::remote(Record)]
+pub struct AppModel {
+    /// Where the flow is.
+    pub stage: Stage,
+    /// What the phone's adapters keep running.
+    pub wants: Wants,
+    /// The link, for a header line.
+    pub link: LinkModel,
+    /// The latest thing the operator should be told once. It clears itself.
+    pub notice: Option<TextLine>,
+    /// The Device tab.
+    pub device: DeviceModel,
+    /// The Scan tab.
+    pub scan: ScanModel,
+    /// The Map tab.
+    pub map: MapModel,
+    /// The Captures tab.
+    pub captures: CapturesModel,
+    /// The Settings tab.
+    pub settings: SettingsModel,
+}
+
+/// Where the flow is.
+#[uniffi::remote(Enum)]
+pub enum Stage {
+    /// No link is open.
+    NoBridge,
+    /// A link is open, and the bridge has not announced itself.
+    Connecting,
+    /// A watch shows the bridge and its nodes, and no capture runs.
+    Idle,
+    /// A capture runs, holding its scan for a fix.
+    WaitingForFix,
+    /// A capture runs.
+    Scanning,
+    /// The capture is stopping and committing its last batch.
+    Stopping,
+    /// A watch again, with the stopped capture's report.
+    Summary,
+}
+
+/// What the phone keeps running for the app.
+#[uniffi::remote(Record)]
+pub struct Wants {
+    /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped.
+    pub location: bool,
+    /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`.
+    pub keep_alive: bool,
+}
+
+/// The link, typed, for a header line and for anything that acts on its edges.
+#[uniffi::remote(Record)]
+pub struct LinkModel {
+    /// What reaches the bridge, or `None` with no bridge.
+    pub kind: Option<LinkOver>,
+    /// The bridge has announced itself and the link is up.
+    pub up: bool,
+    /// The header's line.
+    pub line: TextLine,
+}
+
+/// What reaches the bridge.
+#[uniffi::remote(Enum)]
+pub enum LinkOver {
+    /// The bridge's C6, over Bluetooth.
+    Bluetooth,
+    /// The bridge's CH343, over USB.
+    Usb,
+    /// The simulator, whose captures are test data.
+    Simulated,
+}
+
+/// A line of text and how it reads.
+#[uniffi::remote(Record)]
+pub struct TextLine {
+    /// The words.
+    pub text: String,
+    /// How a phone colors them.
+    pub tone: Tone,
+}
+
+/// How a line reads.
+#[uniffi::remote(Enum)]
+pub enum Tone {
+    /// Ordinary text.
+    Text,
+    /// Secondary detail.
+    Hint,
+    /// Done as asked, or healthy.
+    Ok,
+    /// Not done, and nothing broke.
+    Warning,
+    /// Something failed.
+    Fault,
+}
+
+/// Something the operator asked for. `WartuiIntent` in Kotlin and Swift.
+#[uniffi::remote(Enum)]
+pub enum Intent {
+    /// From the Device tab.
+    Device(DeviceIntent),
+    /// From the Scan tab.
+    Scan(ScanIntent),
+    /// From the Map tab.
+    Map(MapIntent),
+    /// From the Captures tab.
+    Captures(CapturesIntent),
+    /// From the Settings tab.
+    Settings(SettingsIntent),
+}
+
+// The Device tab.
+
+/// What the Device tab shows. Empty until its fields are added.
+#[uniffi::remote(Record)]
+pub struct DeviceModel {}
+
+/// What the Device tab asks for.
+#[uniffi::remote(Enum)]
+pub enum DeviceIntent {
+    /// Open the Bluetooth link to `bridge` (a whole address, or its last octets as `96:C4`), or
+    /// with `None`, to the bridge remembered, else the only one nearby.
+    Connect { bridge: Option<String> },
+    /// Stop any capture, close the link and go back to no bridge.
+    Disconnect,
+    /// Open the simulator with `nodes` nodes. Its captures are test data.
+    Simulate { nodes: u8 },
+}
+
+// The Scan tab.
+
+/// What the Scan tab shows.
+#[uniffi::remote(Record)]
+pub struct ScanModel {
+    /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi +bt N3`.
+    pub headline: TextLine,
+    /// Where rows are placed: `pos phone, 4 m`, `pos bridge, 9 sats`, `pos none`.
+    pub position: TextLine,
+    /// Seconds since the capture started, while one runs.
+    pub elapsed_s: Option<u64>,
+    /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
+    pub unique_wifi: u64,
+    /// Distinct Bluetooth advertisers, estimated.
+    pub unique_bluetooth: u64,
+    /// Wi-Fi sightings recorded.
+    pub wifi_sightings: u64,
+    /// Bluetooth sightings recorded.
+    pub bluetooth_sightings: u64,
+    /// Wi-Fi sightings per channel of the bridge's pool, in scan-table order.
+    pub chart: Vec<ChannelBar>,
+    /// Nodes alive and holding to the plan.
+    pub nodes_ok: u32,
+    /// Nodes heard.
+    pub nodes_total: u32,
+    /// `13 of 14 ok   N4 stale`.
+    pub nodes_line: TextLine,
+    /// Every fault, most urgent first.
+    pub faults: Vec<TextLine>,
+    /// What the operator should know that is no fault, in the view's order.
+    pub notes: Vec<TextLine>,
+    /// The wait for a fix, while the capture holds its scan for one.
+    pub fix_wait: Option<FixWaitModel>,
+    /// The stopped capture, in `Summary`.
+    pub summary: Option<SummaryModel>,
+    /// Why Start is locked, when it is.
+    pub can_start: Option<TextLine>,
+    /// What the phone can offer when its location feed is lost.
+    pub location_remedy: Option<LocationRemedy>,
+}
+
+/// The capture's wait for a fix.
+#[uniffi::remote(Record)]
+pub struct FixWaitModel {
+    /// What it waits on.
+    pub line: TextLine,
+    /// Seconds waited.
+    pub waited_s: u64,
+}
+
+/// A stopped capture.
+#[uniffi::remote(Record)]
+pub struct SummaryModel {
+    /// The capture file's name, in the captures directory.
+    pub file: String,
+    /// Rows written.
+    pub written: u64,
+    /// Rows dropped.
+    pub dropped: u64,
+}
+
+/// What a phone can offer the operator when its location feed is lost.
+#[uniffi::remote(Enum)]
+pub enum LocationRemedy {
+    /// Ask for the location permission again: it was refused.
+    Grant,
+    /// Open the settings that turn location on: it is off.
+    TurnOn,
+}
+
+/// What the Scan tab asks for.
+#[uniffi::remote(Enum)]
+pub enum ScanIntent {
+    /// Start a capture, scanning Bluetooth beside Wi-Fi when `bluetooth`. `utc_offset_s` is the
+    /// phone's offset from UTC in seconds, which names the capture for its local second.
+    Start { bluetooth: bool, utc_offset_s: i32 },
+    /// Start the scan without waiting for a fix.
+    StartWithoutFix,
+    /// Stop the capture.
+    Stop,
+    /// Put the summary away.
+    DismissSummary,
+}
+
+// The Map tab.
+
+/// What the Map tab shows. Empty until its fields are added.
+#[uniffi::remote(Record)]
+pub struct MapModel {}
+
+/// What the Map tab asks for. Accepted and ignored until the tab is built.
+#[uniffi::remote(Enum)]
+pub enum MapIntent {
+    /// The map is on screen, or not.
+    Visible(bool),
+}
+
+// The Captures tab.
+
+/// What the Captures tab shows. Empty until its fields are added.
+#[uniffi::remote(Record)]
+pub struct CapturesModel {}
+
+/// What the Captures tab asks for. Accepted and ignored until the tab is built.
+#[uniffi::remote(Enum)]
+pub enum CapturesIntent {
+    /// Read the captures again.
+    Refresh,
+}
+
+// The Settings tab.
+
+/// What the Settings tab shows. Empty until its fields are added.
+#[uniffi::remote(Record)]
+pub struct SettingsModel {}
+
+/// What the Settings tab asks for. Accepted and ignored until the tab is built.
+#[uniffi::remote(Enum)]
+pub enum SettingsIntent {
+    /// Drop the edits not yet applied.
+    Discard,
+}

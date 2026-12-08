@@ -1,7 +1,8 @@
 // The binding end to end from Swift: a simulated capture steered and exported, its nodes updated
-// between captures, then one over a radio written here that loops back to a simulated bridge, and
-// the first capture refused for upload as test data. Also the first example a phone developer
-// reads: the loopback driver is shaped as a `CBPeripheralDelegate` adapter is.
+// between captures, then one over a radio written here that loops back to a simulated bridge, the
+// first capture refused for upload as test data, and a capture the app core runs from intents.
+// Also the first example a phone developer reads: the loopback driver is shaped as a
+// `CBPeripheralDelegate` adapter is.
 
 import Foundation
 
@@ -362,6 +363,68 @@ func loopback(_ dir: URL) async throws -> Settings {
     return settings
 }
 
+/// Follow `app`'s models until `done` holds for one, within the deadline.
+func until(_ app: WartuiApp, _ what: String, _ done: (AppModel) -> Bool) async -> AppModel {
+    await within(what) {
+        var numbered: AppModelNumbered? = app.model()
+        while let shown = numbered, !done(shown.value) {
+            numbered = await app.nextModel(after: shown.seq)
+        }
+        guard let shown = numbered else { fail("the app shut down waiting for \(what)") }
+        return shown.value
+    }
+}
+
+/// A capture the app core runs from intents: the simulator, a Wi-Fi and Bluetooth scan placed by
+/// a pushed fix, and its summary.
+func app(_ dir: URL) async throws {
+    let location = LocationFeed()
+    let captures = dir.appendingPathComponent("app-captures")
+    let config = AppConfig(
+        capturesDir: captures.path,
+        tempDir: dir.path,
+        build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
+    )
+    let app = try WartuiApp.start(
+        config: config, radio: nil, settings: Settings.unsaved(), location: location, health: nil
+    )
+    // Shut down on a thrown error too, as `defer` cannot await. A `fail` exits at once.
+    do {
+        try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
+        _ = await until(app, "idle on three nodes") { $0.stage == .idle && $0.scan.nodesOk == 3 }
+        try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))
+        _ = await until(app, "the wait for a fix") { $0.stage == .waitingForFix }
+        // Synthetic and mid-ocean, taken now on this device's clock.
+        let fix = LocationFix(
+            lat: 10.0,
+            lon: -40.0,
+            altMsl: nil,
+            accuracyM: 5.0,
+            atMs: Int64(Date().timeIntervalSince1970 * 1000),
+            mock: false
+        )
+        guard location.push(fix: fix) == .taken else { fail("the fix was refused") }
+        _ = await until(app, "scanning, placed by the phone") {
+            $0.stage == .scanning && $0.scan.position.text == "pos phone, 5 m"
+                && $0.scan.wifiSightings > 0
+        }
+        try app.send(intent: .scan(.stop))
+        let stopped = await until(app, "the summary") { $0.stage == .summary }
+        guard let summary = stopped.scan.summary, summary.written > 0 else {
+            fail("the summary: \(String(describing: stopped.scan.summary))")
+        }
+        let file = captures.appendingPathComponent(summary.file)
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            fail("no capture at \(file.path)")
+        }
+    } catch {
+        await within("shutdown") { await app.shutdown() }
+        throw error
+    }
+    await within("shutdown") { await app.shutdown() }
+    guard await app.nextModel(after: app.model().seq) == nil else { fail("models after shutdown") }
+}
+
 let lines = Lines()
 guard logTo(sink: lines, level: .info) else { fail("a log sink was already set") }
 let dir = FileManager.default.temporaryDirectory
@@ -371,6 +434,7 @@ do {
     let simulatedDb = try await simulated(dir)
     let keyed = try await loopback(dir)
     try await refusedAsTestData(keyed, simulatedDb)
+    try await app(dir)
 } catch {
     fail("\(error)")
 }

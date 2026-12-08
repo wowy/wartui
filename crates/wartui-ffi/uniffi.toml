@@ -7,11 +7,22 @@ package_name = "racing.deadbear.wartui.core"
 # hides the type of the same name its field holds: `SettingsError::Invalid` hides `Invalid`,
 # `SiteRefusal::Missing` hides `Missing` and `Waited::Unfollowed` hides `Unfollowed`. So those
 # types are renamed, in Swift too so both languages call them the same.
+#
+# The app core's `Intent` would clash with Android's `android.content.Intent`, and `AppIntent` with
+# Apple's `AppIntents.AppIntent` protocol, so it is `WartuiIntent`. The settings form's `Row` would
+# clash with Compose's `Row`, so it is `SettingsRow` once phase 11 binds it. Both are renamed in
+# both languages.
+#
+# The app core's object, `App`, would clash with SwiftUI's `App` protocol, so both languages call it
+# `WartuiApp`. That rename is in `src/app.rs`, on the object and its `#[uniffi::export]` blocks: a
+# rename here leaves its constructors returning `App`, which the generated code then lacks.
 [bindings.kotlin.rename]
 "Link.close" = "disconnect"
 "Invalid" = "BrokenRule"
 "Missing" = "MissingCredentials"
 "Unfollowed" = "JobUnfollowed"
+"Intent" = "WartuiIntent"
+"Row" = "SettingsRow"
 
 [bindings.swift]
 module_name = "WartuiCore"
@@ -21,3 +32,5 @@ ffi_module_name = "WartuiCoreFFI"
 "Invalid" = "BrokenRule"
 "Missing" = "MissingCredentials"
 "Unfollowed" = "JobUnfollowed"
+"Intent" = "WartuiIntent"
+"Row" = "SettingsRow"

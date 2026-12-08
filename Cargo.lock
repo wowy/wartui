@@ -3526,6 +3526,7 @@ dependencies = [
  "wartui-bridge",
  "wartui-core",
  "wartui-ffi",
+ "wartui-mobile",
  "wartui-proto",
 ]
 
