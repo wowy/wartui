@@ -945,6 +945,8 @@ edit stops; follow the pointer before changing the rule.
   included. Name a board by its last two octets (`96:C4`), the form `--device` takes, and shorten
   a quoted line to them (`…:6A:4C on Esp32S3`). Where a whole address is needed, as in a test, use
   a locally administered one (`02:00:5E:10:44:C0`). Broadcast is fine.
+- **The phone app is Wartui, capitalized**: its launcher label and its wordmark. The command,
+  the crates, the package names and the binary stay `wartui`.
 - **Words and names an operator meets call the board a device**: "the device", "a wartui
   device" ("no wartui device is advertising"), never "bridge". That covers commands
   (`update-device`), flags (`--device`), `wartui.toml` (`[device]`) and release assets. The board

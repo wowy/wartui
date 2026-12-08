@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">wartui</string>
+    <string name="app_name">Wartui</string>
 
     <!-- The wordmarks, set in the marker. -->
     <string name="wordmark_wartui">Wartui</string>

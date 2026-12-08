@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.sp
 import racing.deadbear.wartui.R
 
 /** The one monospace face, and the only place that names its file. */
-private val Mono = FontFamily(Font(R.font.departure_mono))
+private val Mono = FontFamily(Font(R.font.jetbrains_mono))
 
 /** Dead Bear Racing's marker, copied in from `assets/DeadBearRacing` at build time. */
 private val Marker = FontFamily(Font(R.font.permanent_marker))
