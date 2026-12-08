@@ -10,8 +10,8 @@ package_name = "racing.deadbear.wartui.core"
 #
 # The app core's `Intent` would clash with Android's `android.content.Intent`, and `AppIntent` with
 # Apple's `AppIntents.AppIntent` protocol, so it is `WartuiIntent`. The settings form's `Row` would
-# clash with Compose's `Row`, so it is `SettingsRow` once phase 11 binds it. Both are renamed in
-# both languages.
+# clash with Compose's `Row`, so it is `SettingsRow`, and the Settings tab's `Group` with SwiftUI's
+# `Group`, so it is `SettingsGroup`. All three are renamed in both languages.
 #
 # The app core's object, `App`, would clash with SwiftUI's `App` protocol, so both languages call it
 # `WartuiApp`. That rename is in `src/app.rs`, on the object and its `#[uniffi::export]` blocks: a
@@ -23,6 +23,7 @@ package_name = "racing.deadbear.wartui.core"
 "Unfollowed" = "JobUnfollowed"
 "Intent" = "WartuiIntent"
 "Row" = "SettingsRow"
+"Group" = "SettingsGroup"
 
 [bindings.swift]
 module_name = "WartuiCore"
@@ -34,3 +35,4 @@ ffi_module_name = "WartuiCoreFFI"
 "Unfollowed" = "JobUnfollowed"
 "Intent" = "WartuiIntent"
 "Row" = "SettingsRow"
+"Group" = "SettingsGroup"

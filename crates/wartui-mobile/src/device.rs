@@ -32,6 +32,7 @@ use wartui_proto::mac::{self, Mac};
 
 use crate::flow::Stage;
 use crate::model::{LinkOver, TextLine, Tone};
+use crate::settings::Units;
 use crate::wording;
 
 /// What the Device tab shows.
@@ -265,8 +266,8 @@ pub(crate) enum Cause<'a> {
 }
 
 /// The Device tab at `stage`, over `over`, from `view`, the watch's or the capture's latest.
-/// `pairing` is the window counted down since the device reported it, and `sky` whether the
-/// receiver's sky is on screen.
+/// `pairing` is the window counted down since the device reported it, `sky` whether the
+/// receiver's sky is on screen, and `units` how lengths, speeds and temperatures read.
 #[must_use]
 pub fn model(
     stage: Stage,
@@ -275,6 +276,7 @@ pub fn model(
     connect: &ConnectModel,
     pairing: Option<PairingShown>,
     sky: bool,
+    units: Units,
 ) -> DeviceModel {
     let mut rows: Vec<&NodeRow> = view.map(|view| view.nodes.iter().collect()).unwrap_or_default();
     rows.sort_by_key(|row| row.slot.index);
@@ -283,9 +285,10 @@ pub fn model(
     let all_ok = rows.iter().all(|row| matches!(row.status, NodeStatus::Alive));
     DeviceModel {
         connect: connect.clone(),
-        bridge: view.and_then(|view| card(view, over.unwrap_or(LinkOver::Simulated), pairing)),
+        bridge: view
+            .and_then(|view| card(view, over.unwrap_or(LinkOver::Simulated), pairing, units)),
         slots,
-        nodes: rows.into_iter().map(|row| node(row, slots)).collect(),
+        nodes: rows.into_iter().map(|row| node(row, slots, units)).collect(),
         nodes_line: TextLine::new(
             wording::status_counts(&statuses),
             match (statuses.is_empty(), all_ok) {
@@ -294,7 +297,7 @@ pub fn model(
                 (false, false) => Tone::Warning,
             },
         ),
-        receiver: view.and_then(|view| receiver(view, sky)),
+        receiver: view.and_then(|view| receiver(view, sky, units)),
         faults: view.map_or_else(Vec::new, |view| {
             view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
         }),
@@ -348,7 +351,12 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
 }
 
 /// The device card, once the view has a device.
-fn card(view: &View, over: LinkOver, pairing: Option<PairingShown>) -> Option<BridgeCard> {
+fn card(
+    view: &View,
+    over: LinkOver,
+    pairing: Option<PairingShown>,
+    units: Units,
+) -> Option<BridgeCard> {
     let bridge = view.bridge.as_ref()?;
     let status = view.bridge_status;
     let link = if view.link.up {
@@ -374,7 +382,7 @@ fn card(view: &View, over: LinkOver, pairing: Option<PairingShown>) -> Option<Br
         ),
         temperature: status
             .and_then(|status| status.die_temp_c)
-            .map(|c| TextLine::new(wording::temperature(c), Tone::Text)),
+            .map(|c| TextLine::new(wording::temperature(c, units), Tone::Text)),
         fan: view.fan.map(|fan| TextLine::new(wording::fan(fan), Tone::Text)),
         sd: wording::sd(&view.settings.sd).map(|sd| TextLine::new(sd, Tone::Text)),
         bonds: status.map_or(0, |status| status.bonds),
@@ -385,7 +393,7 @@ fn card(view: &View, over: LinkOver, pairing: Option<PairingShown>) -> Option<Br
 }
 
 /// A node's card, placed on a carrier of `slots`.
-fn node(row: &NodeRow, slots: u8) -> NodeCard {
+fn node(row: &NodeRow, slots: u8, units: Units) -> NodeCard {
     let tile = Slot::from_u8(row.slot.index)
         .map_or(row.slot.index, |slot| slot.bus() * (slots / 2) + slot.index());
     let firmware = row.firmware.as_ref().map_or_else(
@@ -416,9 +424,9 @@ fn node(row: &NodeRow, slots: u8) -> NodeCard {
         batches_lost: row.batches_lost,
         temperature: row.die_temp_c.map(|c| {
             if row.hot {
-                TextLine::new(format!("{}, hot", wording::temperature(c)), Tone::Warning)
+                TextLine::new(format!("{}, hot", wording::temperature(c, units)), Tone::Warning)
             } else {
-                TextLine::new(wording::temperature(c), Tone::Text)
+                TextLine::new(wording::temperature(c, units), Tone::Text)
             }
         }),
         supply: row.supply_dropped.then(|| TextLine::new("supply dropped", Tone::Warning)),
@@ -428,14 +436,14 @@ fn node(row: &NodeRow, slots: u8) -> NodeCard {
 }
 
 /// The receiver card, while the device's receiver talks, with its sky while `sky`.
-fn receiver(view: &View, sky: bool) -> Option<ReceiverCard> {
+fn receiver(view: &View, sky: bool, units: Units) -> Option<ReceiverCard> {
     let (fix, _) = wording::bridge_receiver(view)?;
     let fixed = !matches!(fix, FixShown::Searching | FixShown::WaitingForSentences);
     let reported = view.receiver.as_ref().and_then(|receiver| receiver.sky.as_ref());
     Some(ReceiverCard {
         status: TextLine::new(wording::fix(fix), if fixed { Tone::Ok } else { Tone::Warning }),
         solution: reported.map_or_else(Vec::new, |reported| {
-            wording::solution(reported)
+            wording::solution(reported, units)
                 .into_iter()
                 .map(|line| TextLine::new(line, Tone::Text))
                 .collect()
@@ -647,7 +655,15 @@ mod tests {
     /// The tab at `stage` over Bluetooth, with the window as given.
     fn shown(stage: Stage, view: &View, pairing: Option<PairingShown>) -> DeviceModel {
         let connect = ConnectModel::default();
-        model(stage, Some(LinkOver::Bluetooth), Some(view), &connect, pairing, false)
+        model(
+            stage,
+            Some(LinkOver::Bluetooth),
+            Some(view),
+            &connect,
+            pairing,
+            false,
+            Units::default(),
+        )
     }
 
     fn down(reason: &str, cause: DisconnectCause) -> NotReady {
@@ -899,7 +915,7 @@ mod tests {
         assert_eq!(retry_in_s(Some(Duration::from_millis(1_500))), Some(2));
         assert_eq!(retry_in_s(Some(Duration::from_secs(22))), Some(22));
         let connect = ConnectModel { retry_in_s: Some(22), ..ConnectModel::default() };
-        let shown = model(Stage::NoBridge, None, None, &connect, None, false);
+        let shown = model(Stage::NoBridge, None, None, &connect, None, false, Units::default());
         assert_eq!(shown.connect.retry_in_s, Some(22));
     }
 
@@ -911,7 +927,15 @@ mod tests {
             let view = view(&snapshot(board, &[]));
             assert_eq!(shown(Stage::Idle, &view, None).slots, slots);
         }
-        let none = model(Stage::NoBridge, None, None, &ConnectModel::default(), None, false);
+        let none = model(
+            Stage::NoBridge,
+            None,
+            None,
+            &ConnectModel::default(),
+            None,
+            false,
+            Units::default(),
+        );
         assert_eq!((none.slots, none.bridge, none.nodes), (0, None, vec![]));
     }
 
