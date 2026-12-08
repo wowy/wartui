@@ -615,6 +615,9 @@ is here rather than only in a `//!`.
   first. An uncommitted experiment, such as a throwaway build that measures what a raw register
   access would buy, may add it freely, through per-function allows and never by relaxing the
   `unsafe_code` lint in a `Cargo.toml`. Check a diff for `unsafe` before committing it.
+  `crates/wartui/tests/integration/unsafe_sites.rs` fails on any site or `unsafe` count not in its
+  list, and on an allow without a `reason`, so a new site updates that list and this bullet in the
+  same PR.
 
 ### Load-bearing, and reasoned where they live
 
