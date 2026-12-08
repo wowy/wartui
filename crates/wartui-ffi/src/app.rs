@@ -12,9 +12,9 @@
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
 //! library's runtime first, as `WireSim::start` does. [`App::next_model`] and
-//! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can poll. [`App::shutdown`] spawns the core's shutdown
-//! on the runtime and awaits its handle, so a phone that stops waiting still has the capture
-//! stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
+//! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can
+//! poll. [`App::shutdown`] spawns the core's shutdown on the runtime and awaits its handle, so a
+//! phone that stops waiting still has the capture stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
 //! this crate leaves off, and brings a second runtime.
 //!
 //! **A dropped `App` stops in the background.** The core's task ends when the last sender to its

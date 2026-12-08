@@ -400,6 +400,34 @@ async fn map_model_skips_unreadable_capture_when_picking_the_default() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn map_model_reads_again_when_unreadable_capture_is_shown_again() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    trail_capture(&captures, OLDER, 7, 0.0);
+    let newer = captures.join(name(NEWER));
+    std::fs::write(&newer, b"not a capture").expect("writing the file");
+    let app = App::start(deps(dir.path(), None));
+    until(&app, |model| model.captures.loaded && model.captures.rows.len() == 2).await;
+    send(&app, MapIntent::Visible(true));
+    show(&app, Some(NEWER));
+    let unreadable = shown(&app, NEWER, TrailState::Empty(EmptyWhy::Unreadable)).await;
+    let (epoch, rev) = (unreadable.map.epoch, 0);
+    let delta = app.next_trail(epoch, 0, rev).await.expect("the trail");
+    assert!(delta.closed.is_empty() && delta.open.is_none(), "{delta:?}");
+
+    // The file becomes a capture, and the map is shown again.
+    std::fs::remove_file(&newer).expect("removing the file");
+    trail_capture(&captures, NEWER, 7, 0.0);
+    send(&app, MapIntent::Visible(false));
+    send(&app, MapIntent::Visible(true));
+
+    let model = shown(&app, NEWER, TrailState::Saved).await;
+    assert_eq!(model.map.epoch, epoch);
+    assert!(model.map.pinned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn map_model_gives_here_from_the_feed_when_no_bridge_is_connected() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = FixFeed::new(DEFAULT_MAX_AGE);

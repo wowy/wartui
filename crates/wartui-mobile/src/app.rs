@@ -597,6 +597,8 @@ struct Core {
 struct MapShown {
     /// The map is on screen.
     visible: bool,
+    /// How many times it has come on screen.
+    shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
     epoch: u32,
     /// The capture shown.
@@ -660,6 +662,7 @@ impl Core {
             ticket: 0,
             map: MapShown {
                 visible: false,
+                shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
                 pinned: false,
@@ -1052,6 +1055,11 @@ impl Core {
                 self.map.pinned = false;
                 self.pick_map();
             } else {
+                // The live read does not say how the saved capture reads: it loads until the
+                // follower's last read does, which a hidden map holds until it is shown.
+                if self.map.shown.is_some() && self.map.shown == was_running {
+                    self.map.read = None;
+                }
                 self.send_follow();
             }
         }
@@ -1464,6 +1472,9 @@ impl Core {
     fn map_intent(&mut self, intent: MapIntent) {
         match intent {
             MapIntent::Visible(visible) => {
+                if visible && !self.map.visible {
+                    self.map.shows = self.map.shows.wrapping_add(1);
+                }
                 self.map.visible = visible;
                 if visible {
                     self.check_map_shown();
@@ -1524,6 +1535,7 @@ impl Core {
             capture: self.map.shown.clone(),
             live: self.map_live(),
             visible: self.map.visible,
+            shows: self.map.shows,
         };
         self.map.follow.send_if_modified(|asked| {
             let changed = *asked != follow;
@@ -1580,6 +1592,8 @@ impl Core {
                     return;
                 }
                 self.loaded = true;
+                // A list that could not be read says nothing of what the map shows.
+                let listed = matches!(rows, Ok(Ok(_)));
                 match rows {
                     Ok(Ok(rows)) => {
                         self.rows = rows;
@@ -1599,7 +1613,9 @@ impl Core {
                 let keys = self.settings.saved().api_keys;
                 self.involved = upload::involved(&keys);
                 self.rebuild_cards();
-                self.pick_map();
+                if listed {
+                    self.pick_map();
+                }
             }
             Done::Exported { capture, result } => {
                 let job = match result {

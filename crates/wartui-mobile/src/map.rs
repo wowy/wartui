@@ -14,9 +14,14 @@
 //! own task, so a long read never holds up an intent. It reads only while the map is visible, and
 //! on resume reads from the builder's last row id, so nothing is recounted. The running capture is
 //! read every [`READ_EVERY`], on the blocking pool, and nothing is held between reads, so the
-//! writer's checkpoints can rewind the WAL. A saved capture is read once. When the scan stops, the same
-//! trail is read once more and stands as saved, so a trail built live equals the trail read from
-//! the finished file. A new epoch publishes its empty trail at once, and a read still under way for
+//! writer's checkpoints can rewind the WAL. A saved capture is read once. When the scan stops, the
+//! same trail is read once more and stands as saved, so a trail built live equals the trail read
+//! from the finished file.
+//!
+//! **A capture that will not open is unreadable, and tried again.** A first read that fails keeps
+//! none of its rows, so the trail never shows part of a capture the model calls unreadable. The
+//! running capture is tried again at each tick and at the stop, and a saved one each time the map
+//! is shown again: a passing error must not hide a whole drive. A new epoch publishes its empty trail at once, and a read still under way for
 //! the old one is dropped.
 //!
 //! **The trail is its own stream**, [`App::next_trail`](crate::App::next_trail), not part of the
@@ -161,12 +166,15 @@ pub(crate) struct Follow {
     pub live: bool,
     /// The map is on screen.
     pub visible: bool,
+    /// How many times the map has come on screen. A count, not an edge: the channel keeps only
+    /// the latest, so a hide and a show between two looks would be lost.
+    pub shows: u32,
 }
 
 impl Follow {
     /// Nothing shown, and the map hidden.
     pub(crate) const fn first() -> Self {
-        Self { epoch: FIRST_EPOCH, capture: None, live: false, visible: false }
+        Self { epoch: FIRST_EPOCH, capture: None, live: false, visible: false, shows: 0 }
     }
 }
 
@@ -350,6 +358,7 @@ pub(crate) async fn follow(
     loop {
         let want = asked.borrow_and_update().clone();
         follower.start(want.epoch);
+        follower.shown(want.shows);
         if follower.wants_read(&want) {
             if !follower.read(&want, &mut asked, &report).await {
                 return;
@@ -378,8 +387,10 @@ struct Follower {
     read: bool,
     /// A read of the capture saved has ended: nothing more is read.
     finished: bool,
-    /// The capture could not be opened or first read.
+    /// The capture could not be opened or first read, and has not been read whole since.
     unreadable: bool,
+    /// [`Follow::shows`] at the last look.
+    shows: u32,
     /// A tick came since the last read.
     due: bool,
     /// The last outcome reported for this epoch.
@@ -402,9 +413,19 @@ impl Follower {
             read: false,
             finished: false,
             unreadable: false,
+            shows: 0,
             due: false,
             reported: None,
         }
+    }
+
+    /// Note how many times the map has come on screen. Shown again, a saved capture that was unreadable is
+    /// tried again.
+    fn shown(&mut self, shows: u32) {
+        if shows != self.shows && self.unreadable {
+            self.finished = false;
+        }
+        self.shows = shows;
     }
 
     /// Follow `epoch`: when it is another, drop the trail and publish it empty at once.
@@ -428,7 +449,6 @@ impl Follower {
     fn wants_read(&self, want: &Follow) -> bool {
         want.capture.is_some()
             && want.visible
-            && !self.unreadable
             && !self.finished
             && (!self.read || !want.live || self.due)
     }
@@ -466,7 +486,9 @@ impl Follower {
         self.take(joined, live);
         self.publish();
         let outcome = self.outcome();
-        if self.reported != Some(outcome) {
+        // The read that finishes a capture is always reported: the app core forgets the live
+        // outcome when the capture stops.
+        if self.reported != Some(outcome) || self.finished {
             self.reported = Some(outcome);
             report(Report { epoch: self.epoch, outcome });
         }
@@ -477,13 +499,18 @@ impl Follower {
     /// later one keeps the trail, and the running capture is read again at the next tick.
     fn take(&mut self, joined: Result<Read, JoinError>, live: bool) {
         match joined {
-            Ok(Read { builder, failed }) => {
+            Ok(Read { builder, failed: None }) => {
                 self.builder = builder;
-                if let Some(error) = failed {
-                    tracing::warn!(error, first = !self.read, "reading the trail");
-                    if !self.read {
-                        self.unreadable = true;
-                    }
+                self.unreadable = false;
+            }
+            Ok(Read { builder, failed: Some(error) }) => {
+                let first = !self.read || self.unreadable;
+                tracing::warn!(error, first, "reading the trail");
+                if first {
+                    // Its rows are dropped: the next try starts from the first.
+                    self.unreadable = true;
+                } else {
+                    self.builder = builder;
                 }
             }
             Err(error) => {
