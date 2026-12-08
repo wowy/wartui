@@ -7,6 +7,7 @@ use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
 };
 use pagerctl::Color;
+use wartui_app::capture::CaptureRow;
 use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
 use wartui_app::view::{
@@ -738,7 +739,7 @@ fn screen_says_capture_is_starting_when_no_view_yet() {
 }
 
 /// The captures list drawn with its cursor on `cursor`.
-fn captures_at(list: Vec<wartui_pager::captures::CaptureRow>, cursor: usize) -> Frame {
+fn captures_at(list: Vec<CaptureRow>, cursor: usize) -> Frame {
     screen::draw(&UiState::at(Screen::Captures { list, cursor }), None, &fonts())
 }
 
@@ -953,7 +954,7 @@ fn screen_shows_place_only_when_page_lines_overflow() {
 }
 
 /// `capture_rows(n)`, each exported in two files.
-fn exported_rows(n: usize) -> Vec<wartui_pager::captures::CaptureRow> {
+fn exported_rows(n: usize) -> Vec<CaptureRow> {
     let mut list = capture_rows(n);
     for row in &mut list {
         row.exports = ["-1.csv.gz", "-2.csv.gz"]
@@ -967,11 +968,7 @@ fn exported_rows(n: usize) -> Vec<wartui_pager::captures::CaptureRow> {
 }
 
 /// A delete's confirm for `what` over `list`, the cursor on `cursor`, drawn.
-fn confirm_delete(
-    list: Vec<wartui_pager::captures::CaptureRow>,
-    what: Deleting,
-    cursor: usize,
-) -> Frame {
+fn confirm_delete(list: Vec<CaptureRow>, what: Deleting, cursor: usize) -> Frame {
     screen::draw(&UiState::at(Screen::ConfirmDelete { list, what, cursor }), None, &fonts())
 }
 

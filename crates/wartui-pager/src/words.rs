@@ -26,6 +26,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{Applied, SaveError, SettingsEdit};
@@ -41,8 +42,6 @@ use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
 use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
-
-use crate::captures::{CaptureRow, Deleted};
 
 pub mod upload;
 pub use upload::*;
@@ -620,7 +619,7 @@ fn counted(n: usize, noun: &str) -> String {
 /// many files that is, else that a delete is for good.
 #[must_use]
 pub fn delete_one(row: &CaptureRow) -> String {
-    let what = format!("{}, {}.", capture_date(&row.path), size(row.bytes));
+    let what = format!("{}, {}.", row_date(row), size(row.bytes));
     match row.exports.len() {
         0 => format!("{what} This cannot be undone."),
         n => format!("{what} It has an export ({}).", counted(n, "file")),

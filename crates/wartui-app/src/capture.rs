@@ -1,5 +1,5 @@
-//! What a capture is called, and how a front end finds the captures in a directory and their
-//! exports.
+//! What a capture is called, how a front end finds the captures in a directory and their
+//! exports, and how it lists, exports and deletes them.
 //!
 //! A capture is one wardriving run, and the file is named for the second the run started,
 //! so a directory of them reads as a log. Two runs begun inside the same second get the
@@ -18,11 +18,31 @@
 //! hour of a daylight-saving fall-back is the one place those names are out of order, so
 //! two runs an hour apart across it sort the wrong way round. An offset in the name would settle
 //! it and would cost every other name the width.
+//!
+//! A row ([`rows`]) reads each capture read-only, so a capture still running or written by
+//! another build never blocks the list: any open or query failure marks that row
+//! [`Uploads::Unreadable`] and leaves the rest. The export ([`export`]) is
+//! [`wigle_csv`] under the front end's own name (`OutName::Chosen`): gzip, beside the capture,
+//! split past 20 MB of CSV. An export already there is refused rather than replaced, and the files
+//! take their names only once every one is whole. It keeps the whole capture, folded into the
+//! default recapture window, less the operator's excluded SSIDs.
+//!
+//! **A delete ([`delete`]) takes a capture's `-wal` and `-shm` only once its `.db` is gone**, so a
+//! `.db` that could not be removed keeps the rows its WAL holds. An export is a capture's only when
+//! the operator picks it, and goes only once its `.db` has, so a capture that stays keeps its
+//! export. [`Exports::All`] takes every export in the directory ([`exports`]), a capture of theirs
+//! present or not, since the operator asked for all of them. An upload's `*.upload` directory is
+//! neither, and no delete touches it.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
+use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
+use wartui_core::store::{UploadRecord, UploadSite, is_simulated, last_upload, open_readonly};
+
+use crate::export::{ExportError, OutName, wigle_csv};
+use crate::settings::excluded_ssid_bytes;
 
 /// What every capture's name starts with.
 pub const PREFIX: &str = "wartui-";
@@ -118,6 +138,198 @@ pub fn exports_of(db: &Path, exports: &[PathBuf]) -> Vec<PathBuf> {
             (export_of(name) == Some(own)).then(|| db.with_file_name(name))
         })
         .collect()
+}
+
+/// One capture in a directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureRow {
+    /// The `.db` file.
+    pub path: PathBuf,
+    /// The `.db` file's length and its `-wal` file's.
+    pub bytes: u64,
+    /// When it started, read from its name ([`started`]). Every row has one: [`rows`] lists only
+    /// what [`list`] finds, and [`list`] admits only names [`dated_path`] could have written.
+    pub started: NaiveDateTime,
+    /// What each site was last sent of it.
+    pub uploads: Uploads,
+    /// Its export's files, as the list was read: none when it was never exported.
+    pub exports: Vec<PathBuf>,
+}
+
+/// What the capture records of its uploads.
+///
+/// Whether it is test data lives here, not on [`CaptureRow`], because an unreadable capture has no
+/// answer to either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Uploads {
+    /// The capture could not be opened or queried: another build's schema, or a damaged file.
+    Unreadable,
+    /// The newest upload each site did not report failed.
+    Read {
+        /// WDGWars'.
+        wdgwars: Option<UploadRecord>,
+        /// WiGLE's.
+        wigle: Option<UploadRecord>,
+        /// Whether the capture is test data, which is never uploaded.
+        test_data: bool,
+    },
+}
+
+/// The captures in `dir`, newest first. A missing `dir` holds none.
+///
+/// # Errors
+/// If `dir` exists and cannot be read.
+pub fn rows(dir: &Path) -> io::Result<Vec<CaptureRow>> {
+    let paths = match list(dir) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    // Read once for every row. Unreadable, the captures are still listed, without exports.
+    let all = exports(dir).unwrap_or_default();
+    Ok(paths
+        .into_iter()
+        .filter_map(|path| {
+            let started = started(&path)?;
+            let bytes = len(&path) + len(&wal(&path));
+            let uploads = uploads(&path);
+            let exports = exports_of(&path, &all);
+            Some(CaptureRow { path, bytes, started, uploads, exports })
+        })
+        .collect())
+}
+
+/// A file's length, or 0 when it is absent.
+fn len(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// The WAL beside capture `db`. A capture killed mid-drive keeps its last rows there; its `-shm`
+/// is an index, not data.
+fn wal(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
+}
+
+/// The shared-memory index beside capture `db`.
+fn shm(db: &Path) -> PathBuf {
+    let mut shm = db.as_os_str().to_owned();
+    shm.push("-shm");
+    PathBuf::from(shm)
+}
+
+fn uploads(path: &Path) -> Uploads {
+    let read = || {
+        let conn = open_readonly(path).ok()?;
+        let wdgwars = last_upload(&conn, UploadSite::Wdgwars).ok()?;
+        let wigle = last_upload(&conn, UploadSite::Wigle).ok()?;
+        let test_data = is_simulated(&conn).ok()?;
+        Some(Uploads::Read { wdgwars, wigle, test_data })
+    };
+    read().unwrap_or(Uploads::Unreadable)
+}
+
+/// Which exports a delete takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exports {
+    /// None.
+    None,
+    /// These files.
+    These(Vec<PathBuf>),
+    /// Every export in the directory.
+    All,
+}
+
+/// What a delete removed.
+#[derive(Debug, Default)]
+pub struct Deleted {
+    /// The captures whose `.db` it removed.
+    pub captures: usize,
+    /// The exports it removed.
+    pub exports: usize,
+    /// Each file it could not remove, and why.
+    pub failures: Vec<(PathBuf, io::Error)>,
+}
+
+/// Remove `captures`, each a `.db` with its `-wal` and `-shm`, and the exports `taking` names from
+/// `dir`. A file already gone is no failure, except a capture's `.db`. [`Exports::These`] go only
+/// when every `.db` went; [`Exports::All`] go regardless.
+pub fn delete(dir: &Path, captures: &[PathBuf], taking: &Exports) -> Deleted {
+    let mut deleted = Deleted::default();
+    for db in captures {
+        if let Err(error) = std::fs::remove_file(db) {
+            deleted.failures.push((db.clone(), error));
+            continue;
+        }
+        deleted.captures += 1;
+        for beside in [wal(db), shm(db)] {
+            remove(beside, &mut deleted.failures);
+        }
+    }
+    let every_db_went = deleted.captures == captures.len();
+    let doomed = match taking {
+        Exports::None => Vec::new(),
+        Exports::These(paths) if every_db_went => paths.clone(),
+        Exports::These(_) => Vec::new(),
+        Exports::All => match exports(dir) {
+            Ok(paths) => paths,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => {
+                deleted.failures.push((dir.to_path_buf(), error));
+                Vec::new()
+            }
+        },
+    };
+    for export in doomed {
+        if remove(export, &mut deleted.failures) {
+            deleted.exports += 1;
+        }
+    }
+    deleted
+}
+
+/// Remove `path`: whether it was there to remove. A failure but `NotFound` joins `failures`.
+fn remove(path: PathBuf, failures: &mut Vec<(PathBuf, io::Error)>) -> bool {
+    match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => {
+            failures.push((path, error));
+            false
+        }
+    }
+}
+
+/// What an export wrote.
+#[derive(Debug, Clone)]
+pub struct ExportDone {
+    /// The gzipped CSV files, beside the capture, in order.
+    pub files: Vec<PathBuf>,
+    /// What they hold.
+    pub summary: ExportSummary,
+}
+
+/// Write the capture at `db` as gzipped WiGLE CSV files beside it, leaving out `excluded_ssids`.
+/// `version` is the front end's own, which each names for itself.
+///
+/// # Errors
+/// [`ExportError::Exists`] when an export is already there, else the step that failed.
+pub fn export(
+    db: &Path,
+    excluded_ssids: &[String],
+    version: &str,
+) -> Result<ExportDone, ExportError> {
+    let out = export_path(db);
+    let filter = ExportFilter {
+        recapture_secs: DEFAULT_RECAPTURE_SECS,
+        after_uploads: None,
+        after: None,
+        through: None,
+        excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),
+    };
+    let exported = wigle_csv(db, &out, OutName::Chosen, &filter, version)?;
+    Ok(ExportDone { files: exported.files, summary: exported.summary })
 }
 
 /// Whether `name` is one [`dated_path`] could have produced.

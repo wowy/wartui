@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::common::{fleet_of, view};
 use pagerctl::Buttons;
 use tokio::sync::mpsc;
+use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{Config, Settings, SettingsEdit, SettingsStore};
@@ -18,14 +19,13 @@ use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
 use wartui_core::store::UploadSite;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::Summary;
-use wartui_pager::captures::{CaptureRow, Uploads};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{
     ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, Effect, Exports, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page,
-    PageStage, ROWS, Screen, Target, Tone, UiState,
+    CAPTURES_FIRST, Deleting, Effect, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page, PageStage, ROWS,
+    Screen, Target, Tone, UiState,
 };
 use wartui_pager::words;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -345,11 +345,15 @@ fn ui_state_opens_captures_when_picked_on_home() {
 /// Two captures, named for their evenings.
 fn rows() -> Vec<CaptureRow> {
     ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"]
-        .map(|name| CaptureRow {
-            path: PathBuf::from("/root/loot/wartui").join(name),
-            bytes: 12_300_000,
-            uploads: Uploads::Read { wdgwars: None, wigle: None },
-            exports: Vec::new(),
+        .map(|name| {
+            let path = PathBuf::from("/root/loot/wartui").join(name);
+            CaptureRow {
+                started: started(&path).expect("a dated name"),
+                path,
+                bytes: 12_300_000,
+                uploads: Uploads::Read { wdgwars: None, wigle: None, test_data: false },
+                exports: Vec::new(),
+            }
         })
         .to_vec()
 }
