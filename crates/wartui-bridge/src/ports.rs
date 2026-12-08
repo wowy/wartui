@@ -40,7 +40,7 @@
 //!   candidate, so finding a bridge writes to no node. Exclusive opening is a backstop
 //!   against two readers, not a substitute for that.
 //! - [`is_wartui_board`] is every CH343 and every node: what `wartui ports` lists, and
-//!   `flash-fleet` and `flash-bridge` choose from.
+//!   `flash-nodes` and `update-device` choose from.
 //! - [`could_be_a_receiver`] is everything else, so the GPS search, which listens to
 //!   what it opens, never opens one of the fleet's boards. A GPS receiver behind a CH343
 //!   is therefore not searched; name it with `--gps`.
@@ -54,7 +54,7 @@ pub const ESPRESSIF_VID: u16 = 0x303A;
 ///
 /// A board behind a USB-to-UART bridge chip carries the chip's vendor ID rather than
 /// Espressif's, so an Espressif device that is *not* this is of some other kind, and
-/// `flash-fleet` leaves it alone.
+/// `flash-nodes` leaves it alone.
 pub const SERIAL_JTAG_PID: u16 = 0x1001;
 
 /// WCH's USB vendor ID, which the P4 board's CH343 reports.

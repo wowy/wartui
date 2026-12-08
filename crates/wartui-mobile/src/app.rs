@@ -62,7 +62,7 @@
 //! a round that ran out while the transport waited to retry. `FindBridges`, `Connect` and the
 //! device's announcement clear it.
 //!
-//! **A remembered device connects at launch**: with a radio, a device remembered and `[bridge]
+//! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
 //! link` saved as `bluetooth`, the task sends itself `Connect` before it takes anything else. The
 //! watch saves the link and the device once one announces itself, as `run` does, so a device last
 //! reached over USB starts no Bluetooth connect.
@@ -815,13 +815,13 @@ impl Core {
                     (text, Cause::Through)
                 }
             };
-            tracing::info!(text, "the wait for the bridge");
+            tracing::info!(text, "the wait for the device");
             self.waiting = Some(TextLine::new(text, Tone::Hint));
             self.connect.problem = self.problem(cause);
         }
         match waited.ready {
             Ok(Some(info)) => {
-                tracing::info!(firmware = info.fw_version, "the bridge announced itself");
+                tracing::info!(firmware = info.fw_version, "the device announced itself");
                 self.announced = Some(info);
                 self.connect.announced();
                 self.feed(Event::Announced).await;
@@ -835,7 +835,7 @@ impl Core {
             }
             Err(why @ (NotReady::Closed | NotReady::Incompatible(_))) => {
                 let text = wording::not_ready(&why);
-                tracing::warn!(text, "the wait for the bridge ended");
+                tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
                 self.connect.problem = self.problem(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;

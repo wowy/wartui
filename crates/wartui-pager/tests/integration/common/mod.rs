@@ -50,7 +50,7 @@ pub enum Kind {
     Rebooted,
     /// Heartbeating and given no share.
     Stale,
-    /// Its slot absent from the bridge's `Status`.
+    /// Its slot absent from the device's `Status`.
     OffBus,
     /// Heard only through sightings.
     NoHeartbeat,
@@ -156,7 +156,7 @@ fn give(view: &mut NodeView, channels: ChannelSet, adopted: bool) {
     }
 }
 
-/// A capture a minute in on a bridge on `board`: the link up, scanning Wi-Fi, a fixed position,
+/// A capture a minute in on a device on `board`: the link up, scanning Wi-Fi, a fixed position,
 /// no node and no fault.
 pub fn running(board: NodeBoard) -> Snapshot {
     Snapshot {
@@ -312,7 +312,7 @@ pub fn longest() -> Snapshot {
 
 /// A transport's account of a failure, longer than any screen line.
 pub const LONG_REASON: &str = "nothing on /dev/ttyACM0 answered the link protocol in 3000ms — \
-    is it running node firmware rather than bridge firmware, or held by another program? \
+    is it running node firmware rather than device firmware, or held by another program? \
     `wartui ports` lists what is attached; --log-file records what the transport tried…";
 
 /// Every kind of fault, with long figures.
@@ -358,7 +358,7 @@ pub fn every_note() -> Vec<Note> {
         Note::BufferFull { wifi: 1_234_567, bluetooth: 89 },
         Note::UsbHoldsBridge,
         Note::WaitingOnPairing { notice: "pairing: click Connect if a dialog shows".to_owned() },
-        Note::WaitingOnReady { notice: "subscribed; waiting for the bridge to answer".to_owned() },
+        Note::WaitingOnReady { notice: "subscribed; waiting for the device to answer".to_owned() },
         Note::BridgeMinorApart {
             bridge: Version::new(0, 1, 0),
             host: Version::new(0, 2, 0),

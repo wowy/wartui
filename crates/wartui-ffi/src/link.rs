@@ -50,7 +50,7 @@ use crate::settings::Settings;
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LinkError {
     /// `given` names a USB port, not a bridge: name a bridge by its address or its last octets.
-    #[error("{given} names no bridge")]
+    #[error("{given} names no wartui device")]
     NotABridgeName { given: String },
     /// The transport would not start.
     #[error("the link did not start: {detail}")]
@@ -101,7 +101,7 @@ pub enum ReadyError {
     Retried { detail: String },
     /// The wait ran out after the subscription that waited on the pairing went through: the
     /// bridge did not answer.
-    #[error("the bridge did not answer after the pairing")]
+    #[error("the device did not answer after the pairing")]
     SilentAfterPairing,
     /// The wait ran out after the OS's pairing dialog was announced.
     #[error("the pairing wait ran out")]
@@ -109,12 +109,12 @@ pub enum ReadyError {
     /// The wait ran out with nothing to name. `garbled`: a frame arrived that failed the frame
     /// check, a bridge running firmware from before the frozen core, which only a wired flash
     /// updates.
-    #[error("no bridge answered")]
+    #[error("no wartui device answered")]
     Silent { garbled: bool },
     /// The bridge answered, and shares only the frozen core with this library: `bridge` is its
     /// firmware, `host` the one this library builds, and `standing` another major or another
     /// build. No capture runs over it; `updateBridge` updates it.
-    #[error("the bridge {bridge:?} shares only the frozen core with this library")]
+    #[error("the device {bridge:?} shares only the frozen core with this library")]
     Incompatible { bridge: Version, host: Version, standing: Standing },
     /// A session or another wait holds the link.
     #[error("the link is in use")]

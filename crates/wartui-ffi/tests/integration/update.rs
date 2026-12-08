@@ -86,7 +86,7 @@ impl BridgeUpdateListener for Said {
 /// A bridge image the simulator does not run.
 fn bridge_image() -> Arc<BridgeImage> {
     BridgeImage::parse(fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, "0.1.0", 0x1000))
-        .expect("a bridge image")
+        .expect("a device image")
 }
 
 /// `link`'s answer to a short `ready` once a call has given it back, within [`WAIT`].
@@ -260,7 +260,7 @@ async fn update_listen_leaves_no_announcement_when_bridge_goes_during_it() {
 fn remembering(driver: &Loopback) -> Arc<Settings> {
     let tail = driver.tail();
     let text = format!(
-        "[bridge]\nmac = \"02:00:00:00:{tail}\"\nbluetooth-address = \"{}\"\n",
+        "[device]\nmac = \"02:00:00:00:{tail}\"\nbluetooth-address = \"{}\"\n",
         common::PEER
     );
     Settings::open(Memory::holding(&text), None).expect("the settings load")
@@ -284,7 +284,7 @@ async fn update_takes_bluetooth_link_when_bridge_is_remembered() {
     let (radio, driver) = Loopback::steered();
     let link = Link::bluetooth(radio, remembering(&driver), None).expect("opened");
     link.ready(READY_MS, None).await.expect("announced");
-    let heard = link.hear_nodes(LISTEN_MS).await.expect("heard over the remembered bridge");
+    let heard = link.hear_nodes(LISTEN_MS).await.expect("heard over the remembered device");
     assert_eq!(heard.targets(Vec::new()).expect("targets").len(), 3);
     link.close().await.expect("closed");
 }
@@ -294,7 +294,7 @@ async fn update_takes_bluetooth_link_when_bridge_was_named() {
     let (radio, driver) = Loopback::steered();
     let link = Link::bluetooth(radio, Settings::unsaved(), Some(driver.tail())).expect("opened");
     link.ready(READY_MS, None).await.expect("announced");
-    let heard = link.hear_nodes(LISTEN_MS).await.expect("heard over the named bridge");
+    let heard = link.hear_nodes(LISTEN_MS).await.expect("heard over the named device");
     assert_eq!(heard.targets(Vec::new()).expect("targets").len(), 3);
     link.close().await.expect("closed");
 }
@@ -410,7 +410,7 @@ fn node_sum(bytes: &[u8]) -> String {
 
 /// A bridge image's SHA-256, as `sha256sum` writes it.
 fn bridge_sum(bytes: &[u8]) -> String {
-    BridgeImage::parse(bytes.to_vec()).expect("a bridge image").sha256()
+    BridgeImage::parse(bytes.to_vec()).expect("a device image").sha256()
 }
 
 /// A digest no image here has.

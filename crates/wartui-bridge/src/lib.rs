@@ -130,7 +130,7 @@ pub struct BridgeInfo {
     /// The C6 behind the P4, as it described itself. Its reset cause is the only record of
     /// a radio crash under a running bridge. `None` until it answers.
     pub radio: Option<RadioInfo>,
-    /// The digest appended to the P4's booted image. `wartui flash-bridge` reads it to tell an
+    /// The digest appended to the P4's booted image. `wartui update-device` reads it to tell an
     /// installed image from a rollback. `None` when the P4 cannot read one: its partition
     /// table did not read, or the image carries no appended digest.
     pub image: Option<[u8; DIGEST_LEN]>,
@@ -296,6 +296,10 @@ impl LinkEvent {
     }
 }
 
+/// The reason a [`DisconnectCause::UsbTookBridge`] link down gives the operator. The P4's own
+/// notice, [`wartui_proto::link::USB_TOOK_BRIDGE`], is a firmware string the transport matches.
+pub const USB_TOOK_DEVICE: &str = "the USB host took the device";
+
 /// Why a link is down, as far as the transport can tell. Only the Bluetooth transport names a
 /// cause other than [`DisconnectCause::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,21 +348,21 @@ pub const NO_FIRMWARE_P4: &str = "A P4 with no firmware is a CH343 that does not
 pub enum TransportError {
     /// No CH343 is attached. A bridge on any other port is reached only by its path.
     #[error(
-        "name a bridge on any other port by its path, --bridge PATH: no bridge found, as no \
-         CH343 is attached. {}",
+        "name a device on any other port by its path, --device PATH: no device found, as \
+         no CH343 is attached. {}",
         NO_FIRMWARE_P4
     )]
     NoBridgeFound,
     /// A bridge was named by its address, and no attached CH343 answered with it.
-    #[error("no attached bridge answered as {spec}")]
+    #[error("no attached wartui device answered as {spec}")]
     NoSuchBridge {
         /// The address that was asked for.
         spec: String,
     },
     /// Several CH343s are attached and nothing says which of them is the bridge.
     #[error(
-        "several CH343s are attached and none is known to be the bridge ({boards}); \
-             name one with --bridge"
+        "several CH343s are attached and none is known to be the device ({boards}); \
+             name one with --device"
     )]
     AmbiguousBridge {
         /// The CH343s that were found, by path.
@@ -366,7 +370,10 @@ pub enum TransportError {
     },
     /// A bridge was named by the end of its address, and several bridges answered ending that
     /// way.
-    #[error("several attached bridges end with {spec} ({boards}); name one by more of its address")]
+    #[error(
+        "several attached wartui devices end with {spec} ({boards}); name one by more of its \
+         address"
+    )]
     AmbiguousName {
         /// The octets that were asked for.
         spec: String,
@@ -405,7 +412,7 @@ pub enum TransportError {
     NoAdapter,
     /// No bridge the spec names advertised its id within the scan.
     #[error(
-        "{} over Bluetooth in {secs}s; check the bridge is powered and in range",
+        "{} over Bluetooth in {secs}s; check the device is powered and in range",
         not_advertised(.bridge.as_deref())
     )]
     NotFound {
@@ -416,15 +423,17 @@ pub enum TransportError {
         secs: u64,
     },
     /// Several bridges advertise, and nothing says which is meant.
-    #[error("several bridges advertise over Bluetooth ({bridges}); name one with --bridge XX:YY")]
+    #[error(
+        "several wartui devices advertise over Bluetooth ({bridges}); name one with --device XX:YY"
+    )]
     SeveralAdvertising {
         /// Their octets, `XX:YY`.
         bridges: String,
     },
     /// The bridge refused this host's link, which is not encrypted with a bond it holds.
     #[error(
-        "the bridge {bridge} refused this PC over Bluetooth because they are not paired; pair \
-         once with `wartui bluetooth pair --bridge {bridge}`"
+        "the device {bridge} refused this PC over Bluetooth because they are not paired; pair \
+         once with `wartui bluetooth pair --device {bridge}`"
     )]
     NotBonded {
         /// The bridge, as its last two octets.
@@ -432,8 +441,8 @@ pub enum TransportError {
     },
     /// The bridge dropped this host before serving it, when it drops a host it holds no bond for.
     #[error(
-        "if this PC is not paired, pair once with `wartui bluetooth pair --bridge {bridge}`: the \
-         bridge {bridge} dropped this PC over Bluetooth before serving it, as it drops a PC it is \
+        "if this PC is not paired, pair once with `wartui bluetooth pair --device {bridge}`: the \
+         device {bridge} dropped this PC over Bluetooth before serving it, as it drops a PC it is \
          not paired with"
     )]
     MaybeNotBonded {
@@ -448,8 +457,8 @@ pub enum TransportError {
 /// What [`TransportError::NotFound`] says did not advertise: the `bridge` named, or any.
 fn not_advertised(bridge: Option<&str>) -> String {
     bridge.map_or_else(
-        || "no bridge advertised".to_owned(),
-        |bridge| format!("bridge {bridge} did not advertise"),
+        || "no wartui device advertised".to_owned(),
+        |bridge| format!("device {bridge} did not advertise"),
     )
 }
 
@@ -466,7 +475,7 @@ pub enum SendError {
     Full,
     /// The last `Ready` heard was this bridge's, whose rest this host did not read, so it takes
     /// `Identify`, `Reset` and `Update` alone ([`Compatibility`]).
-    #[error("the bridge shares only the frozen core with this host")]
+    #[error("the device shares only the frozen core with this host")]
     Incompatible(BridgeCore),
 }
 
@@ -1056,7 +1065,7 @@ mod tests {
         let (mut handle, plumbing) = link_pair();
         plumbing.events.send(LinkEvent::Connected(bridge())).await.expect("the link reads");
         let gone = LinkEvent::Disconnected {
-            reason: "the bridge disconnected".to_owned(),
+            reason: "the device disconnected".to_owned(),
             cause: DisconnectCause::UsbTookBridge,
         };
         plumbing.events.send(gone).await.expect("the link reads");
@@ -1161,7 +1170,7 @@ mod tests {
         let (mut handle, plumbing) = link_pair();
         plumbing.compatibility.heard(&other_major());
         let gone = LinkEvent::Disconnected {
-            reason: "the bridge disconnected".to_owned(),
+            reason: "the device disconnected".to_owned(),
             cause: DisconnectCause::Other,
         };
         plumbing.events.send(gone).await.expect("the link reads");
@@ -1173,7 +1182,7 @@ mod tests {
     async fn link_handle_keeps_incompatible_bridge_until_connected_when_link_drops() {
         let (mut handle, plumbing) = link_pair();
         let gone = || LinkEvent::Disconnected {
-            reason: "the bridge disconnected".to_owned(),
+            reason: "the device disconnected".to_owned(),
             cause: DisconnectCause::Other,
         };
         let unread = LinkEvent::Incompatible { core: other_major(), fresh: true };

@@ -37,7 +37,7 @@ fn discovery_lists_only_ch343s_when_looking_for_a_bridge() {
 
 #[test]
 fn ports_scanner_prefers_by_id_symlink_when_stable_path_is_available() {
-    // The path `wartui ports` prints is the one worth copying into `--bridge`: it
+    // The path `wartui ports` prints is the one worth copying into `--device`: it
     // survives the re-enumeration that moves ttyACM0 to ttyACM1.
     let by_id = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_02:00:5E:10:44:C0-if00";
     let names = StableNames::from_pairs(

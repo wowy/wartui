@@ -19,8 +19,8 @@
 //! last, so with the log on, `--all` leaves one file behind, the new one, numbered 1.
 //!
 //! Each command reads a `Status` first, which says whether the card holds a volume and which file
-//! the log has open. A pull shows its progress as `wartui ota` does: a line redrawn in place on a
-//! terminal, and a line per file otherwise.
+//! the log has open. A pull shows its progress as `wartui update-nodes` does: a line redrawn in
+//! place on a terminal, and a line per file otherwise.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -178,7 +178,7 @@ async fn ready_card(link: &mut LinkHandle) -> Result<Option<u32>> {
 /// The card's log files, in number order, and the file the log has open.
 async fn listing(link: &mut LinkHandle) -> Result<(Vec<SdFile>, Option<u32>)> {
     let open = ready_card(link).await?;
-    let no_answer = "the bridge did not list the log's files";
+    let no_answer = "the device did not list the log's files";
     let Listing { files, outcome } = ops::list_sd_files(link, &mut print_fault)
         .await
         .map_err(|error| link_error(error, no_answer))?;
@@ -296,7 +296,7 @@ async fn pull_one(
     let outcome = match pulled {
         Ok(outcome) => outcome,
         Err(PullError::Link(error)) => {
-            let no_answer = format!("the bridge stopped sending {}", name(file.number));
+            let no_answer = format!("the device stopped sending {}", name(file.number));
             return Err(link_error(error, &no_answer));
         }
         Err(PullError::Write(error)) => {
@@ -327,7 +327,7 @@ async fn delete(link: &mut LinkHandle, picked: &Picked, out: &mut Out) -> Result
         return Ok(());
     }
     let no_answer =
-        format!("the bridge did not answer a delete within {}s", SD_DELETE_TIMEOUT.as_secs());
+        format!("the device did not answer a delete within {}s", SD_DELETE_TIMEOUT.as_secs());
     let mut failed = 0;
     for file in &chosen {
         let deleted = ops::delete_sd_file(link, file.number, &mut print_fault).await;

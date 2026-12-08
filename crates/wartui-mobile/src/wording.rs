@@ -1,6 +1,5 @@
-//! The app's wording, in the terminal's terms (the crate's `//!` has the table), except that the
-//! phone says "device" where the terminal says "bridge". `wartui_app::view` decides what to say;
-//! this only words it.
+//! The app's wording, in the terminal's terms (the crate's `//!` has the table).
+//! `wartui_app::view` decides what to say; this only words it.
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
 //! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`, `FeedLoss`,
@@ -8,7 +7,7 @@
 //! worded.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
-//! `wartui flash-bridge` only where a computer is the remedy.
+//! `wartui update-device` only where a computer is the remedy.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -61,9 +60,8 @@ pub const WAITING_FOR_FIX: &str = "waiting for a fix before the scan starts";
 /// The notice when the capture takes no command: its queue is full, or it has stopped.
 pub const ENGINE_BUSY: &str = "the capture is not accepting commands";
 
-/// Why the link is down while a USB host holds the device: the transport's
-/// `wartui_proto::link::USB_TOOK_BRIDGE`, in the phone's terms.
-const USB_TOOK_DEVICE: &str = "the USB host took the device";
+/// Why the link is down while a USB host holds the device: the transport's own reason.
+const USB_TOOK_DEVICE: &str = wartui_bridge::USB_TOOK_DEVICE;
 
 /// The notice for Connect on a phone that gave the app no Bluetooth.
 pub const NO_RADIO: &str = "Bluetooth is not available to the app";
@@ -571,14 +569,14 @@ pub fn both_versions(bridge: Version, host: Version) -> String {
 }
 
 /// The fix for a device older than the app.
-pub const UPDATE_DEVICE: &str = "update the device from a computer with wartui flash-bridge";
+pub const UPDATE_DEVICE: &str = "update the device from a computer with wartui update-device";
 
 /// The fix for an app older than the device.
 pub const UPDATE_APP: &str = "update the app";
 
 /// The fix for a device on another build of the app's version.
 pub const FLASH_THIS_BUILD: &str =
-    "put this build's firmware on the device with wartui flash-bridge";
+    "put this build's firmware on the device with wartui update-device";
 
 /// What a connect is doing: `looking for 96:C4`, or `looking for a device` with none named.
 #[must_use]

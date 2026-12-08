@@ -1,4 +1,4 @@
-//! The app core the Android and iOS apps share: the flow from "no bridge" to a capture's summary,
+//! The app core the Android and iOS apps share: the flow from "no device" to a capture's summary,
 //! a plain-data model per tab, the intents a tap sends, and the words on screen. A phone draws
 //! the models and sends intents; everything it decides is decided here once.
 //!
@@ -10,8 +10,8 @@
 //! what to say once for every front end, as data. Each front end words it for its own screen: the
 //! terminal for its columns, the Pager for its atlas, and a phone here, where Kotlin and Swift
 //! share one wording rather than writing two. [`wording`] holds it, in the terminal's terms, so
-//! an operator who knows one reads the other. The one difference: the phone says "device" where
-//! the terminal says "bridge", and names the command `wartui flash-bridge` as it is.
+//! an operator who knows one reads the other. A phone names the command `wartui update-device`
+//! only where a computer is the remedy.
 //!
 //! | Term | Meaning |
 //! |---|---|

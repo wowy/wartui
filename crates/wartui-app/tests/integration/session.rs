@@ -106,7 +106,7 @@ async fn session_records_capture_when_started_on_link_a_session_gave_back() {
         Session::start(config(&first), fleet(3), None, None, Settings::default()).expect("first");
     seen(&session, |snapshot| snapshot.bridge.is_some()).await;
     let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
-    assert!(end.bridge.is_some(), "the link still had its bridge announced");
+    assert!(end.bridge.is_some(), "the link still had its device announced");
 
     // The transport announced this bridge once; the second capture is handed the announcement.
     let db = dir.path().join("second.db");
@@ -188,7 +188,7 @@ async fn session_refuses_start_when_link_dropped_after_incompatible_ready() {
         standing: Standing::of(version, BRIDGE_VERSION, false),
     };
     plumbing.events.send(LinkEvent::Incompatible { core, fresh: true }).await.expect("read");
-    let reason = "the bridge disconnected".to_owned();
+    let reason = "the device disconnected".to_owned();
     let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
     plumbing.events.send(down).await.expect("read");
     link.recv().await.expect("the unread `Ready`");
@@ -198,7 +198,7 @@ async fn session_refuses_start_when_link_dropped_after_incompatible_ready() {
     let refused = Session::start(config(&db), link, None, None, Settings::default());
 
     let Err(Refused { reason: Refusal::Incompatible(refused), .. }) = refused else {
-        panic!("started over a bridge known to be incompatible")
+        panic!("started over a device known to be incompatible")
     };
     assert_eq!(refused, core);
     assert!(!db.exists(), "no capture file is left behind");
@@ -226,7 +226,7 @@ async fn session_refuses_start_when_announced_bridge_is_incompatible() {
     let refused = Session::start(config(&db), link, None, None, Settings::default());
 
     let Err(Refused { reason: Refusal::Incompatible(refused), link }) = refused else {
-        panic!("started over an incompatible bridge")
+        panic!("started over an incompatible device")
     };
     assert_eq!(refused, core);
     assert!(!db.exists(), "no capture file is left behind");
@@ -358,7 +358,7 @@ fn session_asks_for_no_sky_lists_when_receiver_is_a_host_port_or_sky_hidden() {
 
     controls.show_sky(true);
     controls.follow(&receiver(false));
-    assert!(rx.try_recv().is_err(), "the bridge's receiver is not the one shown");
+    assert!(rx.try_recv().is_err(), "the device's receiver is not the one shown");
 
     // The receiver read turns to the bridge's while the sky shows, and back.
     controls.follow(&receiver(true));

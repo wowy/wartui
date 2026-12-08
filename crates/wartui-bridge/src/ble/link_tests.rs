@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use wartui_proto::bus::Slot;
-use wartui_proto::link::{BridgeToHost, HostToBridge, LogStr, ToNodeBody, USB_TOOK_BRIDGE};
+use wartui_proto::link::{BridgeToHost, HostToBridge, LogStr, ToNodeBody};
 use wartui_proto::mac::{self, Mac};
 
 use super::fake::{
@@ -297,7 +297,7 @@ async fn ble_link_retries_when_recall_never_answers() {
     let mut handle = start(named(&fake).remember_in(memory));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "Bluetooth: the Bluetooth adapter did not look up the remembered bridge");
+    assert_eq!(reason, "Bluetooth: the Bluetooth adapter did not look up the remembered device");
     assert_eq!(cause, DisconnectCause::Other);
     assert_eq!(start_at.elapsed(), RECALL_WITHIN);
     until(|| count(&fake, |did| matches!(did, Did::Recall(_))) == 2).await;
@@ -452,7 +452,7 @@ async fn ble_link_reconnects_to_settled_peer_without_scan_when_link_drops() {
     connected(&mut handle).await;
 
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 1);
     assert_eq!(count(&fake, |did| *did == Did::Connect(PEER_A.into())), 2);
@@ -468,7 +468,7 @@ async fn settled_then_timed_out(traits: crate::pipe::RadioTraits) -> (FakeRadio,
 
     fake.set_connects(PEER_A, Connects::Never);
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
     // Nothing has been heard yet, so the first timeout gives power and range.
     assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", false, traits.macos));
     (fake, handle)
@@ -492,7 +492,7 @@ async fn ble_link_reconnects_without_scan_again_when_rescanned_bridge_answers_re
     assert_eq!(scans, 2, "the try after the timeout scanned");
 
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), scans);
 }
@@ -555,7 +555,7 @@ async fn ble_link_refuses_bridge_when_ready_names_another_address() {
     let named = spec("02:00:5E:10:44:C0");
     let mut handle = start(BleTransport::with_spec(fake.radio(), named.clone()));
 
-    let wrong = format!("the bridge that answered is {}, not {named}", mac::full(&other));
+    let wrong = format!("the device that answered is {}, not {named}", mac::full(&other));
     assert_eq!(reason(&mut handle).await, wrong);
 }
 
@@ -695,7 +695,7 @@ async fn ble_link_does_not_guess_bonding_when_os_already_held_the_link() {
 
     fake.drop_link(PEER_A);
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "the bridge disconnected");
+    assert_eq!(reason, "the device disconnected");
     assert_eq!(cause, DisconnectCause::Other);
 }
 
@@ -725,7 +725,7 @@ async fn ble_link_sends_no_pairing_notice_when_run_has_settled() {
 
     fake.set_subscribes(PEER_A, Subscribes::After(Duration::from_secs(5)));
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
     assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)), "no notice between");
 }
 
@@ -778,7 +778,7 @@ async fn ble_link_reports_takeover_and_stays_subscribed_when_usb_host_takes_brid
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     fake.take_over(PEER_A);
-    let took = (USB_TOOK_BRIDGE.to_owned(), DisconnectCause::UsbTookBridge);
+    let took = (crate::USB_TOOK_DEVICE.to_owned(), DisconnectCause::UsbTookBridge);
     assert_eq!(disconnected(&mut handle).await, took);
     let taken_at = Instant::now();
     // The stream starts afresh at the handback, so its `Ready` is reported.
@@ -840,7 +840,7 @@ async fn ble_link_ends_connection_when_write_is_not_answered_in_time() {
     fake.set_writes(PEER_A, Writes::NeverAnswered);
     handle.send_bulk(HostToBridge::GetStatus).expect("queued");
     let sent_at = Instant::now();
-    assert_eq!(reason(&mut handle).await, "a write to the bridge was not answered in 5s");
+    assert_eq!(reason(&mut handle).await, "a write to the device was not answered in 5s");
     assert_eq!(sent_at.elapsed(), WRITE_WITHIN);
     assert_eq!(handle.written_count(), 1, "lost with the connection, so done");
 }
@@ -866,7 +866,7 @@ async fn ble_link_reports_disconnect_when_bridge_drops() {
 
     fake.drop_link(PEER_A);
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!((reason.as_str(), cause), ("the bridge disconnected", DisconnectCause::Other));
+    assert_eq!((reason.as_str(), cause), ("the device disconnected", DisconnectCause::Other));
     assert_eq!(fake.did().last(), Some(&Did::Close { unsubscribe: false }));
 }
 
@@ -880,7 +880,7 @@ async fn ble_link_reports_disconnect_when_os_says_link_is_gone() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     fake.lose_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the bridge disconnected");
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
     assert_eq!(start_at.elapsed(), ALIVE_EVERY);
 }
 

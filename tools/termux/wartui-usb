@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run wartui on an Android phone, in Termux, with the bridge's CH343 on the phone's USB port.
-# A terminal on Android has no serial ports: `termux-usb` asks Android for the device, opens it
-# and hands wartui the open descriptor (`--usb-fd`, through `TERMUX_USB_FD`).
+# Run wartui on an Android phone, in Termux, with the wartui device's CH343 on the phone's USB
+# port. A terminal on Android has no serial ports: `termux-usb` asks Android for the USB device,
+# opens it and hands wartui the open descriptor (`--usb-fd`, through `TERMUX_USB_FD`).
 #
 # Install it beside `wartui`, from Termux, with `pkg install termux-api` and the Termux:API app
 # from the same source as Termux:
@@ -11,9 +11,9 @@
 # Then give it wartui's arguments:
 #
 #   wartui-usb status
-#   wartui-usb run --gps bridge
+#   wartui-usb run --gps device
 #
-# With several USB devices attached, name the bridge's: WARTUI_USB_DEVICE=/dev/bus/usb/001/002.
+# With several USB devices attached, name the wartui device's: WARTUI_USB_DEVICE=/dev/bus/usb/001/002.
 # `termux-usb -l` lists them. Android asks for permission once per plug.
 #
 # `termux-usb` runs its command with stdout captured, printed only when it exits, and splits the
@@ -56,9 +56,9 @@ if [[ -z $device ]]; then
     [[ $path == /dev/bus/usb/* ]] && devices+=("$path")
   done < <(tr ',' '\n' <<< "$listing" | tr -d ' \t\r' | sed 's/[]["]//g')
   case ${#devices[@]} in
-    0) fail "no USB device is attached: plug the bridge's CH343 port into the phone" ;;
+    0) fail "no USB device is attached: plug the wartui device's DATA port into the phone" ;;
     1) device=${devices[0]} ;;
-    *) fail "several USB devices are attached (${devices[*]}); name the bridge's with" \
+    *) fail "several USB devices are attached (${devices[*]}); name the wartui device's with" \
       "WARTUI_USB_DEVICE=/dev/bus/usb/BBB/DDD" ;;
   esac
 fi

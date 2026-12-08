@@ -97,7 +97,7 @@ fn settings_load_returns_default_when_store_holds_nothing() {
 
 #[test]
 fn settings_load_points_at_pool_command_when_text_has_pool_key() {
-    // The bridge holds the pool, so the settings have no key for it.
+    // The device holds the pool, so the settings have no key for it.
     let chain = load_error("pool = \"us\"\n");
     assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
     assert!(chain.contains("set it with `wartui pool`"), "{chain}");
@@ -106,21 +106,21 @@ fn settings_load_points_at_pool_command_when_text_has_pool_key() {
 
 #[test]
 fn settings_load_points_at_scan_command_when_text_has_bluetooth_table() {
-    // The bridge picks the node that scans Bluetooth, so the table is as unknown as any other.
+    // The device picks the node that scans Bluetooth, so the table is as unknown as any other.
     let chain = load_error("[bluetooth]\nremember = true\n");
     assert!(chain.contains("wartui.toml"), "{chain}");
     assert!(chain.contains("`wartui scan start --bluetooth`"), "{chain}");
 }
 
 #[test]
-fn settings_load_adds_no_bridge_hint_when_unknown_table_is_another() {
+fn settings_load_adds_no_device_hint_when_unknown_table_is_another() {
     let chain = load_error("[not-a-real-table]\nx = 1\n");
-    assert!(!chain.contains("the bridge"), "{chain}");
+    assert!(!chain.contains("the device"), "{chain}");
 }
 
 #[test]
 fn settings_load_names_store_when_settings_are_refused() {
-    let error = load(Fake::holding("[gps]\nbridge-rate-hz = 9\n").as_ref()).unwrap_err();
+    let error = load(Fake::holding("[gps]\ndevice-rate-hz = 9\n").as_ref()).unwrap_err();
     assert_eq!(error.to_string(), "in wartui.toml");
 }
 
@@ -131,7 +131,7 @@ fn settings_parse_accepts_empty_text() {
 
 #[test]
 fn settings_parse_rejects_unknown_key() {
-    assert!(parse("[bridge]\nremember = true\ntypo = 1\n").is_err());
+    assert!(parse("[device]\nremember = true\ntypo = 1\n").is_err());
 }
 
 #[test]
@@ -140,15 +140,47 @@ fn settings_parse_rejects_unknown_table() {
 }
 
 #[test]
-fn settings_parse_reads_bridge_rate_when_gps_table_present() {
-    assert_eq!(parse("[gps]\nbridge-rate-hz = 2\n").unwrap().gps.bridge_rate_hz, Some(2));
+fn settings_parse_reads_device_rate_when_gps_table_present() {
+    assert_eq!(parse("[gps]\ndevice-rate-hz = 2\n").unwrap().gps.bridge_rate_hz, Some(2));
 }
 
 #[test]
-fn settings_load_rejects_bridge_rate_when_out_of_range() {
+fn settings_parse_reads_device_table_when_every_key_is_set() {
+    let text = "[device]\nremember = true\nmac = \"02:00:5E:10:44:C0\"\nserial = \"AAAAAAAAAA\"\n\
+                bluetooth-address = \"02:00:5E:10:44:C1\"\nlink = \"bluetooth\"\n";
+    let device = parse(text).unwrap().bridge;
+    assert_eq!(device.remember, Some(true));
+    assert_eq!(device.mac, Some([0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0]));
+    assert_eq!(device.serial.as_deref(), Some("AAAAAAAAAA"));
+    assert_eq!(device.bluetooth_address.as_deref(), Some("02:00:5E:10:44:C1"));
+    assert_eq!(device.link, Some(Link::Bluetooth));
+}
+
+#[test]
+fn settings_load_points_at_bridge_table_when_text_has_one() {
+    // Every table denies unknown fields, so `[bridge]` is refused like any other: the error names
+    // its line and column and the tables the settings have, never the unknown name itself.
+    let chain = load_error("excluded-ssids = []\n[bridge]\nremember = true\n");
+    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
+    assert!(chain.contains("line 2, column "), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("`device`"), "{chain}");
+}
+
+#[test]
+fn settings_load_points_at_bridge_rate_when_gps_table_has_one() {
+    let chain = load_error("[gps]\nwait-for-fix = true\nbridge-rate-hz = 2\n");
+    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
+    assert!(chain.contains("line 3, column 1"), "{chain}");
+    assert!(chain.contains("unknown field"), "{chain}");
+    assert!(chain.contains("`device-rate-hz`"), "{chain}");
+}
+
+#[test]
+fn settings_load_rejects_device_rate_when_out_of_range() {
     for rate in [0, 6] {
-        let chain = load_error(&format!("[gps]\nbridge-rate-hz = {rate}\n"));
-        assert!(chain.contains("gps.bridge-rate-hz"), "{chain}");
+        let chain = load_error(&format!("[gps]\ndevice-rate-hz = {rate}\n"));
+        assert!(chain.contains("gps.device-rate-hz"), "{chain}");
     }
 }
 
@@ -197,23 +229,23 @@ fn settings_serialize_writes_every_key_that_reloads_when_all_are_set() {
 }
 
 #[test]
-fn settings_parse_reads_link_when_bridge_table_names_one() {
+fn settings_parse_reads_link_when_device_table_names_one() {
     assert_eq!(
-        parse("[bridge]\nlink = \"bluetooth\"\n").unwrap().bridge.link,
+        parse("[device]\nlink = \"bluetooth\"\n").unwrap().bridge.link,
         Some(Link::Bluetooth)
     );
-    assert_eq!(parse("[bridge]\nlink = \"usb\"\n").unwrap().bridge.link, Some(Link::Usb));
+    assert_eq!(parse("[device]\nlink = \"usb\"\n").unwrap().bridge.link, Some(Link::Usb));
 }
 
 #[test]
 fn settings_parse_rejects_link_when_it_names_no_link() {
-    assert!(parse("[bridge]\nlink = \"wifi\"\n").is_err());
+    assert!(parse("[device]\nlink = \"wifi\"\n").is_err());
 }
 
 #[test]
 fn settings_load_rejects_bluetooth_address_when_remember_is_off() {
     let chain =
-        load_error("[bridge]\nremember = false\nbluetooth-address = \"02:00:5E:10:44:C1\"\n");
+        load_error("[device]\nremember = false\nbluetooth-address = \"02:00:5E:10:44:C1\"\n");
     assert!(chain.contains("bluetooth-address"), "{chain}");
 }
 
@@ -256,42 +288,42 @@ fn settings_load_rejects_excluded_ssid_when_entry_is_listed_twice() {
 }
 
 #[test]
-fn settings_serialize_omits_bridge_table_when_remember_is_unset() {
+fn settings_serialize_omits_device_table_when_remember_is_unset() {
     let text = serialize(&rate_only(3)).unwrap();
-    assert!(!text.contains("[bridge]"), "{text}");
+    assert!(!text.contains("[device]"), "{text}");
 }
 
 #[test]
-fn settings_serialize_writes_bridge_table_that_reloads_when_remember_is_off() {
+fn settings_serialize_writes_device_table_that_reloads_when_remember_is_off() {
     let config = Config {
         bridge: Bridge { remember: Some(false), ..Bridge::default() },
         ..Config::default()
     };
     let text = serialize(&config).unwrap();
-    assert!(text.contains("[bridge]\nremember = false"), "{text}");
+    assert!(text.contains("[device]\nremember = false"), "{text}");
     assert_eq!(parse(&text).unwrap().bridge.remember, Some(false));
 }
 
 #[test]
-fn settings_parse_rejects_unknown_key_when_under_bridge_table() {
-    assert!(parse("[bridge]\nremember = true\nport = \"/dev/ttyACM0\"\n").is_err());
+fn settings_parse_rejects_unknown_key_when_under_device_table() {
+    assert!(parse("[device]\nremember = true\nport = \"/dev/ttyACM0\"\n").is_err());
 }
 
 #[test]
-fn settings_parse_reads_bridge_table_when_mac_is_set() {
-    let config = parse("[bridge]\nmac = \"aa:BB:cc:01:02:03\"\n").unwrap();
+fn settings_parse_reads_device_table_when_mac_is_set() {
+    let config = parse("[device]\nmac = \"aa:BB:cc:01:02:03\"\n").unwrap();
     assert_eq!(config.bridge.remember, None);
     assert_eq!(config.bridge.mac, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
 }
 
 #[test]
-fn settings_serialize_writes_bridge_table_that_reloads_when_mac_is_set() {
+fn settings_serialize_writes_device_table_that_reloads_when_mac_is_set() {
     let text = serialize(&full()).unwrap();
     let saved = parse(&text).unwrap();
     assert_eq!(saved.bridge.remember, Some(true));
     assert_eq!(saved.bridge.mac, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
     assert!(
-        text.contains("[bridge]\nremember = true\nmac = \"AA:BB:CC:01:02:03\""),
+        text.contains("[device]\nremember = true\nmac = \"AA:BB:CC:01:02:03\""),
         "as `wartui ports` prints it: {text}"
     );
     assert_eq!(saved.bridge.serial.as_deref(), Some("AAAAAAAAAA"));
@@ -299,14 +331,14 @@ fn settings_serialize_writes_bridge_table_that_reloads_when_mac_is_set() {
 
 #[test]
 fn settings_load_rejects_bridge_mac_when_malformed() {
-    let chain = load_error("[bridge]\nmac = \"AA:BB:CC\"\n");
-    assert!(chain.contains("bridge.mac"), "{chain}");
+    let chain = load_error("[device]\nmac = \"AA:BB:CC\"\n");
+    assert!(chain.contains("device.mac"), "{chain}");
 }
 
 #[test]
 fn settings_refuses_bridge_mac_when_remember_is_off() {
-    let chain = load_error("[bridge]\nremember = false\nmac = \"AA:BB:CC:01:02:03\"\n");
-    assert!(chain.contains("bridge.mac"), "{chain}");
+    let chain = load_error("[device]\nremember = false\nmac = \"AA:BB:CC:01:02:03\"\n");
+    assert!(chain.contains("device.mac"), "{chain}");
     let forgetting = Config {
         bridge: Bridge { remember: Some(false), mac: Some(BRIDGE), ..Bridge::default() },
         ..Config::default()
@@ -339,8 +371,8 @@ fn settings_bridge_memory_remembers_nothing_when_remember_is_off() {
 
 #[test]
 fn settings_load_rejects_bridge_serial_when_remember_is_off() {
-    let chain = load_error("[bridge]\nremember = false\nserial = \"AAAAAAAAAA\"\n");
-    assert!(chain.contains("bridge.serial"), "{chain}");
+    let chain = load_error("[device]\nremember = false\nserial = \"AAAAAAAAAA\"\n");
+    assert!(chain.contains("device.serial"), "{chain}");
 }
 
 #[test]
@@ -365,7 +397,7 @@ fn settings_parse_reads_wigle_keys_when_api_keys_table_holds_them() {
 
 #[test]
 fn settings_parse_returns_empty_api_key_when_table_absent() {
-    assert_eq!(parse("[gps]\nbridge-rate-hz = 2\n").unwrap().api_keys.wdgwars, "");
+    assert_eq!(parse("[gps]\ndevice-rate-hz = 2\n").unwrap().api_keys.wdgwars, "");
 }
 
 #[test]
@@ -547,7 +579,7 @@ fn settings_save_lets_the_store_read_settings_when_it_calls_back() {
 
 #[test]
 fn settings_save_keeps_link_as_store_had_it_when_bridge_has_not_announced_itself() {
-    let store = Fake::holding("[bridge]\nlink = \"usb\"\n");
+    let store = Fake::holding("[device]\nlink = \"usb\"\n");
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default()).over(Link::Bluetooth);
 
@@ -584,7 +616,7 @@ fn settings_follow_writes_nothing_when_run_is_over_usb_and_store_names_no_link()
 
 #[test]
 fn settings_follow_saves_usb_when_store_names_bluetooth_and_run_is_over_usb() {
-    let store = Fake::holding("[bridge]\nlink = \"bluetooth\"\n");
+    let store = Fake::holding("[device]\nlink = \"bluetooth\"\n");
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default()).over(Link::Usb);
 
@@ -718,7 +750,7 @@ fn settings_follow_tries_failed_bridge_save_again_when_bridge_changes() {
 
     memory.remember_on(BRIDGE, None);
     follow(&settings, &snapshot(None));
-    assert_eq!(store.config().bridge.mac, Some(BRIDGE), "a new bridge is tried again");
+    assert_eq!(store.config().bridge.mac, Some(BRIDGE), "a new device is tried again");
 }
 
 #[test]
@@ -755,7 +787,7 @@ fn settings_apply_saves_remember_on_without_bridge_when_link_is_simulated() {
 
     assert_eq!(applied.remember, Some(true));
     assert!(memory.is_enabled());
-    assert_eq!(memory.recall(), None, "the simulator's bridge is not a board");
+    assert_eq!(memory.recall(), None, "the simulator's device is not a board");
     let bridge = store.config().bridge;
     assert_eq!(bridge.remember, Some(true));
     assert_eq!(bridge.mac, None);

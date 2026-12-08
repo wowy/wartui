@@ -128,7 +128,7 @@ impl Gate {
                             mac = %mac::full(&core.mac),
                             version = %core.version,
                             uptime_ms = core.uptime_ms,
-                            "the bridge answered in a build this host cannot read"
+                            "the device answered in a build this host cannot read"
                         );
                     }
                     // The announced life, if any, is over.
@@ -152,7 +152,7 @@ impl Gate {
                         uptime_ms = info.uptime_ms,
                         board = %info.node_board,
                         radio = ?info.radio,
-                        "the bridge announced itself"
+                        "the device announced itself"
                     );
                 }
                 Admitted::Ready { info, fresh }
@@ -175,8 +175,8 @@ impl Gate {
 /// than in the engine, which does no I/O and drops these frames.
 fn log_bridge_line(msg: &BridgeToHost) {
     match msg {
-        BridgeToHost::Error { message } => tracing::warn!("bridge: {message}"),
-        BridgeToHost::Log { message } => tracing::info!("bridge: {message}"),
+        BridgeToHost::Error { message } => tracing::warn!("device: {message}"),
+        BridgeToHost::Log { message } => tracing::info!("device: {message}"),
         _ => {}
     }
 }
@@ -330,7 +330,7 @@ mod tests {
         assert!(matches!(first, Admitted::Unread { fresh: true, .. }));
         assert_eq!(gate.reads(), Reads::Core);
         assert!(!gate.announced(), "nothing is announced");
-        assert!(gate.started(), "the bridge answered");
+        assert!(gate.started(), "the device answered");
         // An update's answers pass, since the bridge is updated over the core.
         assert_eq!(gate.admit(status(), t0), Admitted::Message(status()));
         // A bridge updated under the connection reads in full again, and starts it.

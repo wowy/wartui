@@ -253,10 +253,10 @@ void app_main(void) {
     if (host_reset && recorded) {
         switch (recorded_phase()) {
         case PHASE_TRANSPORT_UP:
-            say("failed the P4 restarted during the OTA; run flash-bridge again");
+            say("failed the P4 restarted during the OTA; run update-device again");
             break;
         case PHASE_SENT:
-            say("failed the P4 restarted after the OTA; run flash-bridge again");
+            say("failed the P4 restarted after the OTA; run update-device again");
             break;
         default:
             say("skipped no ESP-Hosted on the C6 (the host restarted the P4)");

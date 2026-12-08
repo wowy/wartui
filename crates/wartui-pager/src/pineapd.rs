@@ -1,7 +1,7 @@
-//! Hak5's `pineapd`, moved off the bridge's port for the length of a USB capture.
+//! Hak5's `pineapd`, moved off the device's port for the length of a USB capture.
 //!
 //! **`pineapd` reads a GPS on the USB-A port by default**, and opens whatever is there. With the
-//! bridge plugged in it holds the bridge's tty, cycles its baud rate and takes a share of the
+//! device plugged in it holds the device's tty, cycles its baud rate and takes a share of the
 //! stream (`docs/pager-findings.md` § "Hak5's `pineapd` reads the bridge's port"). Stopping it
 //! does not hold, since procd respawns it. Turning its GPS off does: [`take`] sets
 //! `pineapgps` to `0` and restarts it, and [`give_back`] sets the value it read and restarts it

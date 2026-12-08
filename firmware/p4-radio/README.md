@@ -1,6 +1,6 @@
 # wartui P4 radio firmware
 
-The C6 half of the P4 split bridge. On a Waveshare ESP32-P4-WIFI6, the on-board ESP32-C6 runs this
+The C6 half of the wartui device. On a Waveshare ESP32-P4-WIFI6, the on-board ESP32-C6 runs this
 firmware: it carries the host link to a Bluetooth central ([below](#bluetooth-host-link)), and
 holds the UART link to the P4, answers the P4's status poll, sends its lines and takes its own
 updates. It talks to the P4 over UART1, with DMA and hardware flow control, on the board's SDIO
@@ -14,9 +14,9 @@ cargo build --release
 ## Bluetooth host link
 
 The C6 runs TrouBLE 0.8 as a GATT peripheral over `esp-radio`'s controller (`src/ble.rs`). It
-advertises the `wartui_proto::ble` service and the bridge's id, its last two octets, with the name
+advertises the `wartui_proto::ble` service and the device's id, its last two octets, with the name
 `wartui XX:YY` in its scan response. That set advertises from its own static random address, made
-from the bridge's MAC, because a phone that has linked reconnects by address. It notifies the P4's
+from the device's MAC, because a phone that has linked reconnects by address. It notifies the P4's
 host stream on Up and forwards what a central writes on Down. Beside it sits the WardriveESP
 service, which a phone app reads with no pairing while the P4 admits phones; that service's pair
 is then a second advertising set beside the first, and while a central is connected the C6
@@ -102,8 +102,8 @@ flash.
 
 ## First flash
 
-A new P4-WIFI6 needs no wiring. `wartui flash-bridge` sets it up over the Type-C cable
-(`crates/wartui/README.md` § "Flashing the bridge"). The P4 pushes the C6 a loader
+A new P4-WIFI6 needs no wiring. `wartui update-device` sets it up over the DATA port's cable
+(`crates/wartui/README.md` § "Updating the device"). The P4 pushes the C6 a loader
 ([`firmware/c6-loader`](../c6-loader/README.md)) through the ESP-Hosted OTA that the C6 ships
 with, and the loader writes this firmware, its bootloader and its table. After that, every update
 reaches the C6 through the P4: the P4 image carries this one (see [Updates](#updates)).
@@ -270,7 +270,7 @@ cannot double quietly:
 None of the five is in the check, and Dependabot ignores their minor and major releases.
 
 `embassy-sync` is held at 0.8, the copy `esp-hal` and `esp-rtos` use, for the GPS reader's
-channels and the bridge's signals. 0.6 and 0.7 are in the lockfile too, both `esp-sync`'s, which depends
+channels and the P4's signals. 0.6 and 0.7 are in the lockfile too, both `esp-sync`'s, which depends
 on all three under aliases. A second 0.x would double rather than conflict, and harmlessly: the
 channels never pass through an `esp-hal` or `esp-rtos` API, and the crate keeps no global state. It
 is held so the tree adds no copy, not because one would break the build.

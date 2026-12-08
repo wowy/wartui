@@ -28,16 +28,16 @@ pub struct Args {
     #[arg(long, value_name = "NAME")]
     slot: String,
 
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -50,8 +50,8 @@ pub async fn run(args: Args) -> Result<()> {
     let board = info.node_board;
     let slot = slot_for(board, &args.slot).map_err(anyhow::Error::msg)?;
 
-    println!("power-cycling {} on bridge {}", board.label(slot), mac::full(&info.mac));
-    let no_answer = format!("the bridge did not answer within {}s", POWER_CYCLE_TIMEOUT.as_secs());
+    println!("power-cycling {} on device {}", board.label(slot), mac::full(&info.mac));
+    let no_answer = format!("the device did not answer within {}s", POWER_CYCLE_TIMEOUT.as_secs());
     let outcome = ops::power_cycle(&mut link, slot, &mut print_fault)
         .await
         .map_err(|error| link_error(error, &no_answer))?;

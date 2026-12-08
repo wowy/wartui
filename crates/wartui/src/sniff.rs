@@ -24,16 +24,16 @@ use crate::text::{heartbeat_text, hex, message_text, node_bus_text};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -53,7 +53,7 @@ pub struct Args {
     #[arg(long)]
     raw: bool,
 
-    /// Print the bridge's own log lines, its GPS receiver's bytes as text, and each node's bus
+    /// Print the device's own log lines, its GPS receiver's bytes as text, and each node's bus
     /// counters under its heartbeat.
     #[arg(long)]
     verbose: bool,
@@ -66,7 +66,7 @@ pub async fn run(args: Args) -> Result<()> {
         args.link_flag.link,
         args.config.as_deref(),
     )?;
-    println!("# waiting for the bridge; ctrl-c to stop");
+    println!("# waiting for the device; ctrl-c to stop");
 
     let mut counts = Counts::default();
 
@@ -267,14 +267,14 @@ fn message_line(message: &BridgeToHost, board: NodeBoard) -> String {
         // `LinkEvent::Connected`, handled in `handle`, and none is forwarded as a message. Kept
         // because the match is exhaustive over the wire format rather than over what happens to
         // arrive.
-        BridgeToHost::Ready { .. } => "bridge ready: ",
+        BridgeToHost::Ready { .. } => "device ready: ",
         BridgeToHost::Status { .. } => "status: ",
-        BridgeToHost::Log { .. } => "bridge log: ",
-        BridgeToHost::Error { .. } => "bridge error: ",
+        BridgeToHost::Log { .. } => "device log: ",
+        BridgeToHost::Error { .. } => "device error: ",
         BridgeToHost::Gps { .. } => "gps  ",
-        // Answers `flash-bridge`'s update ops, which `sniff` never sends.
+        // Answers `update-device`'s update ops, which `sniff` never sends.
         BridgeToHost::Update(_) => "update status ",
-        // Answers `ota`'s cache upload, which `sniff` never sends.
+        // Answers `update-nodes`'s cache upload, which `sniff` never sends.
         BridgeToHost::CacheImage(_) => "cache status ",
         BridgeToHost::Fleet(_) => "fleet ",
         // Answer a format of the bridge's microSD card and requests for its log's files, which
@@ -494,8 +494,8 @@ mod tests {
             outcome: PowerOutcome::Done,
         };
         let lines = [
-            (log, "# bridge log: hello"),
-            (error, "# bridge error: no"),
+            (log, "# device log: hello"),
+            (error, "# device error: no"),
             (BridgeToHost::Delivered { id: 4 }, "# record 4 delivered"),
             (cycled, "# N8 power-cycled"),
             (BridgeToHost::SdFormatted { outcome: SdFormatOutcome::Done }, "# sd formatted: Done"),

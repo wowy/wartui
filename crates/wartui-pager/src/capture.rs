@@ -2,24 +2,24 @@
 //!
 //! **Every capture goes in [`LOOT_DIR`]**, the Pager's loot directory, the simulator's included,
 //! named as `wartui run` names one. `Store::create` makes no parents, so [`session_config`]
-//! creates the directory first, and the main loop names it only once the bridge has announced
-//! itself: a bridge that never answers leaves no empty capture behind. The bridge receiver's saved
+//! creates the directory first, and the main loop names it only once the device has announced
+//! itself: a device that never answers leaves no empty capture behind. The device receiver's saved
 //! database goes in the host's state directory instead, as `wartui run`'s does, out of the loot
 //! the operator empties.
 //!
 //! **The capture starts in the scan mode Home picked.** The mode reaches the engine through the
 //! session's config ([`session_config`]), which holds it until the scan starts, through the wait
 //! for a fix too. Wi-Fi only is passed as well, so a P4 an earlier run left scanning Bluetooth
-//! restarts as picked. The pick is not kept: the bridge keeps no scan mode, and `wartui.toml` has
+//! restarts as picked. The pick is not kept: the device keeps no scan mode, and `wartui.toml` has
 //! no key for one.
 //!
-//! **The bridge's receiver is the only position tier.** A host GPS search would probe the Pager's
-//! own serial ports, and there is no typed-in position on a device with no keyboard.
+//! **The device's receiver is the only position tier.** A host GPS search would probe the Pager's
+//! own serial ports, and there is no typed-in position on a Pager, which has no keyboard.
 //!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
 //! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd`
-//! with its GPS on opens the bridge's port, so it restarts only after the wait for the app's
+//! with its GPS on opens the device's port, so it restarts only after the wait for the app's
 //! handles to close.
 //!
 //! The firmware's stop gives a payload about a second between `SIGINT` and `SIGKILL`
@@ -48,7 +48,7 @@ use crate::wording;
 /// Where every capture goes.
 pub const LOOT_DIR: &str = "/root/loot/wartui";
 
-/// How old a bridge receiver's fix may be before the rows stop taking it: `wartui run`'s
+/// How old a device receiver's fix may be before the rows stop taking it: `wartui run`'s
 /// `--gps-max-age` default.
 pub const GPS_MAX_AGE: Duration = Duration::from_secs(5);
 
@@ -90,7 +90,7 @@ pub struct Summary {
 
 /// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
 /// Bluetooth beside Wi-Fi when `bluetooth`. `sim` is the simulator's capture: test data, over no
-/// link, whose bridge has no receiver to wait for.
+/// link, whose device has no receiver to wait for.
 ///
 /// # Errors
 /// When `dir` cannot be created, naming it.
@@ -115,7 +115,7 @@ pub fn session_config(
         record_raw: false,
         excluded_ssids: saved.excluded_ssids.clone(),
         gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
-        // Kept outside the loot, which the operator empties. The simulated bridge has no receiver.
+        // Kept outside the loot, which the operator empties. The simulated device has no receiver.
         gps_aid_dir: (!sim).then(gps_aid_dir).flatten(),
         clock_trusted: wartui_desktop::clock::trusted(),
         build: Some(HostBuild {
@@ -131,7 +131,7 @@ pub fn session_config(
 /// inside a tokio runtime.
 ///
 /// # Errors
-/// [`NotStarted`], with the link, when the store cannot be created or the bridge is incompatible.
+/// [`NotStarted`], with the link, when the store cannot be created or the device is incompatible.
 pub fn start(
     link: LinkHandle,
     announced: Option<BridgeInfo>,
@@ -202,7 +202,7 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
         for path in &summary.held {
             tracing::warn!(
                 path,
-                "the port has not closed; unplug and replug the bridge's USB cable"
+                "the port has not closed; unplug and replug the device's USB cable"
             );
         }
         give_back(taken, true).await;
@@ -221,7 +221,7 @@ pub async fn give_back(taken: Option<Taken>, wait: bool) {
     }
 }
 
-/// Take `pineapd`'s GPS off the bridge's port, off the runtime's workers.
+/// Take `pineapd`'s GPS off the device's port, off the runtime's workers.
 pub async fn take() -> Option<Taken> {
     tokio::task::spawn_blocking(|| pineapd::take(&mut pineapd::System)).await.ok()
 }

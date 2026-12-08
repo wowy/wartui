@@ -1,18 +1,18 @@
 name: Release
 
-# A pushed `v*` tag publishes the node, P4 bridge and P4 loader images and the host binaries built
-# from that one tree. `wartui flash-fleet`, `ota` and `flash-bridge` in a release binary fetch
-# their images from the release named by the tag baked into it (`WARTUI_RELEASE_TAG`), so the host,
-# the fleet and the bridge it flashes always share a tree. The asset names below must match the
-# app-only images' in `crates/wartui-app/src/update/release.rs` (`NODE_APP_ASSET`,
+# A pushed `v*` tag publishes the node, device and P4 loader images and the host binaries built
+# from that one tree. `wartui flash-nodes`, `update-nodes` and `update-device` in a release binary
+# fetch their images from the release named by the tag baked into it (`WARTUI_RELEASE_TAG`), so
+# the host, the fleet and the device it flashes always share a tree. The asset names below must
+# match the app-only images' in `crates/wartui-app/src/update/release.rs` (`NODE_APP_ASSET`,
 # `BRIDGE_APP_ASSET`) and the merged node image's in `crates/wartui/src/flash/mod.rs` (`NODE`).
-# The P4 bridge's merged image and the P4 loader's (`wartui-p4-c6-loader-esp32p4.bin`) serve
-# `flash-bridge`'s setup of a new board (`crates/wartui/src/flash/setup.rs`).
+# The device's merged image and the P4 loader's (`wartui-p4-c6-loader-esp32p4.bin`) serve
+# `update-device`'s setup of a new board (`crates/wartui/src/flash/setup.rs`).
 # `SHA256SUMS` is what the host checks a download against. A node's image is merged (bootloader,
 # partition table and app, flashed at 0x0) with `firmware/node/partitions.csv`, and is also
-# published app-only (`wartui-node-app-esp32c5.bin`): the image one app slot holds. The P4 bridge
+# published app-only (`wartui-node-app-esp32c5.bin`): the image one app slot holds. The device
 # publishes both too, made with `firmware/p4-bridge/partitions.csv`: the merged image for its first
-# flash, and the app image `flash-bridge` sends it over USB. The P4 loader's merged image is built
+# flash, and the app image `update-device` sends it over USB. The P4 loader's merged image is built
 # by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it. The host is built for x86_64
 # Linux, arm64 Linux (the Raspberry Pi 5 and CM5) and Apple Silicon macOS, one
 # `wartui-<target>.tar.gz` each. The Pager app ships as a payload,
@@ -68,12 +68,12 @@ jobs:
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "previous release: ${previous:-none}"
 
-      # `wartui ota` pushes a node only an image with a strictly newer version, so a node change
-      # without a raise never reaches the fleet: an error. The bridge is updated by image digest,
-      # so its version only labels the update: a warning, since AGENTS.md still asks for semver on
-      # every change. Each firmware's paths are everything its image builds from, path dependencies
-      # included, so a host-only `wartui-proto` change also asks for a node patch, which never
-      # breaks the wire. Markdown under those paths is left out: no image reads it.
+      # `wartui update-nodes` pushes a node only an image with a strictly newer version, so a node
+      # change without a raise never reaches the fleet: an error. The device is updated by image
+      # digest, so its version only labels the update: a warning, since AGENTS.md still asks for
+      # semver on every change. Each firmware's paths are everything its image builds from, path
+      # dependencies included, so a host-only `wartui-proto` change also asks for a node patch,
+      # which never breaks the wire. Markdown under those paths is left out: no image reads it.
       - name: Firmware versions moved with their changes
         env:
           PREVIOUS: ${{ steps.previous.outputs.previous }}
@@ -104,8 +104,8 @@ jobs:
               "not higher than $was there. $advice"
             if [ "$level" = error ]; then status=1; fi
           }
-          node_advice="wartui ota only pushes a strictly newer version, so the fleet would never"
-          node_advice+=" receive the change. Raise it in firmware/node/Cargo.toml and bus::NODE_VERSION."
+          node_advice="wartui update-nodes only pushes a strictly newer version, so the fleet would"
+          node_advice+=" never receive the change. Raise it in firmware/node/Cargo.toml and bus::NODE_VERSION."
           check error firmware/node "$node_advice" \
             firmware/node firmware/common crates/wartui-proto
           check warning firmware/p4-bridge \
@@ -220,18 +220,18 @@ jobs:
           elf=firmware/p4-bridge/target/riscv32imafc-unknown-none-elf/release/wartui-p4-bridge-fw
           table=(--partition-table firmware/p4-bridge/partitions.csv --flash-size 16mb)
           espflash save-image --skip-update-check --chip esp32p4 --merge --skip-padding \
-            "${table[@]}" "$elf" wartui-p4-bridge-fw-esp32p4.bin
+            "${table[@]}" "$elf" wartui-device-fw-esp32p4.bin
           espflash save-image --skip-update-check --chip esp32p4 \
-            "${table[@]}" "$elf" wartui-p4-bridge-app-esp32p4.bin
+            "${table[@]}" "$elf" wartui-device-app-esp32p4.bin
 
       - uses: actions/upload-artifact@v7
         with:
-          path: wartui-p4-bridge-fw-esp32p4.bin
+          path: wartui-device-fw-esp32p4.bin
           archive: false
 
       - uses: actions/upload-artifact@v7
         with:
-          path: wartui-p4-bridge-app-esp32p4.bin
+          path: wartui-device-app-esp32p4.bin
           archive: false
 
   p4-c6-loader:

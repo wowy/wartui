@@ -143,7 +143,7 @@ pub struct Args {
     #[arg(long, value_name = "N")]
     networks: Option<u16>,
 
-    /// Chance per advertiser slot in a scan that the Bluetooth node, the one the bridge picks,
+    /// Chance per advertiser slot in a scan that the Bluetooth node, the one the device picks,
     /// hears one. Such a node dwells on nothing, so its whole second is one scan with a fixed
     /// number of slots in it; zero means it reports nothing at all.
     #[arg(long, value_name = "P")]

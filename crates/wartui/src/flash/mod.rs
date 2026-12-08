@@ -1,5 +1,5 @@
-//! Flashing firmware through `espflash`: what `flash-fleet` and `flash-bridge` share, and where
-//! `ota` finds the node's app-only images ([`app`]).
+//! Flashing firmware through `espflash`: what `flash-nodes` and `update-device` share, and where
+//! `update-nodes` finds the node's app-only images ([`app`]).
 //!
 //! **A node's identity is cross-checked, never assumed.** Its USB serial number is its MAC
 //! (`ports.rs`), and `espflash board-info` reads the MAC out of the chip's eFuses. The two agreeing
@@ -20,13 +20,13 @@
 //! directory (`wartui_app::update::release`). A build without the tag is a checkout, and builds
 //! the firmware beside it.
 //!
-//! **The remembered bridge is read strictly.** `flash-bridge` decides which board gets firmware,
-//! and over which link, from `[bridge]`, so a `wartui.toml` that does not load stops it
+//! **The remembered device is read strictly.** `update-device` decides which board gets firmware,
+//! and over which link, from `[device]`, so a `wartui.toml` that does not load stops it
 //! ([`remembered_bridge`]), where `status` and the like read it as no bridge remembered.
-//! `flash-fleet` never reads the file: a P4 bridge's CH343 is told apart by its USB IDs.
+//! `flash-nodes` never reads the file: a wartui device's CH343 is told apart by its USB IDs.
 //!
 //! **espflash flashes every node, and resets each one on purpose.** The one port opened here is a
-//! node's after `flash-fleet` flashes it, read to see it boot ([`boot`]), and it is opened without
+//! node's after `flash-nodes` flashes it, read to see it boot ([`boot`]), and it is opened without
 //! touching DTR or RTS (`ports.rs`).
 
 pub mod app;
@@ -51,7 +51,7 @@ use wartui_proto::mac::{self, Mac};
 /// The release this binary was built for, when it was built for one.
 const RELEASE_TAG: Option<&str> = option_env!("WARTUI_RELEASE_TAG");
 
-/// The `[bridge]` table saved in `wartui.toml`, from `explicit` (`--config`) or the default file.
+/// The `[device]` table saved in `wartui.toml`, from `explicit` (`--config`) or the default file.
 /// A missing default file is none remembered; a file that does not load is an error naming it.
 fn remembered_bridge(explicit: Option<&Path>) -> Result<crate::config::Bridge> {
     Ok(crate::config::load(explicit)?.bridge)
@@ -80,7 +80,7 @@ struct Firmware {
     asset: &'static str,
 }
 
-/// The node firmware's merged images, which `flash-fleet` writes.
+/// The node firmware's merged images, which `flash-nodes` writes.
 const NODE: Firmware = Firmware {
     dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/node"),
     elf: "target/riscv32imac-unknown-none-elf/release/wartui-node-fw",
@@ -148,7 +148,7 @@ impl fmt::Display for Skip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::P4Bridge => {
-                f.write_str("a CH343, the P4 bridge's port, which `wartui flash-bridge` updates")
+                f.write_str("a CH343, the device's DATA port, which `wartui update-device` updates")
             }
             Self::NotSerialJtag(Some(pid)) => {
                 write!(f, "not native USB Serial/JTAG (product {pid:04x})")
@@ -654,7 +654,7 @@ mod tests {
     fn flash_reads_remembered_bridge_when_config_holds_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        std::fs::write(&path, format!("[bridge]\nmac = \"{}\"\n", mac::full(&BRIDGE_MAC))).unwrap();
+        std::fs::write(&path, format!("[device]\nmac = \"{}\"\n", mac::full(&BRIDGE_MAC))).unwrap();
         assert_eq!(remembered_bridge(Some(&path)).unwrap().mac, Some(BRIDGE_MAC));
     }
 

@@ -10,3 +10,4 @@ mod screen;
 mod session;
 mod ui_state;
 mod upload;
+mod wording;

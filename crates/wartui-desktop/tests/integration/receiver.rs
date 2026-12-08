@@ -85,7 +85,7 @@ fn discover_candidates_leave_out_board_when_espressif() {
 
 #[test]
 fn discover_candidates_leave_out_port_when_reserved_for_bridge() {
-    // `--bridge /dev/ttyUSB0` opens that path whatever it is, so it is named here
+    // `--device /dev/ttyUSB0` opens that path whatever it is, so it is named here
     // as well — the vendor filter cannot see it.
     let attached = vec![uart("/dev/ttyUSB0"), puck("/dev/ttyACM1")];
     let found = candidates(attached, &["/dev/ttyUSB0".to_owned()]);

@@ -79,7 +79,7 @@ pub fn looks_like_nmea(sample: &[u8]) -> bool {
 
 /// The ports worth listening to, best first.
 /// `reserved` is whatever the operator named as the bridge. Espressif boards are already absent
-/// (`could_be_a_receiver`), but a `--bridge` given as a bare path is opened as given, so it is
+/// (`could_be_a_receiver`), but a `--device` given as a bare path is opened as given, so it is
 /// named here too.
 #[must_use]
 pub fn candidates(attached: Vec<PortCandidate>, reserved: &[String]) -> Vec<PortCandidate> {

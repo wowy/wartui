@@ -1,6 +1,7 @@
 package racing.deadbear.wartui.gatt
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -49,6 +50,24 @@ class StatusesTest {
     @Test
     fun `statuses give the number when android refuses a scan with an unknown error`() {
         assertEquals("Android refused the scan: scan error 9", Statuses.scan(9).text)
+    }
+
+    @Test
+    fun `statuses never name the bridge when any status is worded`() {
+        // The operator reads these, and calls the board a device. The range holds every number
+        // the tables word, and numbers outside them, which take the fallback words.
+        val texts =
+            (0..300).flatMap { status ->
+                listOf(
+                    Statuses.request("the write", status, keyMissing = false).text,
+                    Statuses.request("the write", status, keyMissing = true).text,
+                    Statuses.end(status, keyMissing = false).text,
+                    Statuses.end(status, keyMissing = true).text,
+                    Statuses.scan(status).text,
+                )
+            }
+
+        texts.forEach { assertFalse(it.contains("bridge", ignoreCase = true), it) }
     }
 
     @Test

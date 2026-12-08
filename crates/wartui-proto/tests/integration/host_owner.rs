@@ -181,7 +181,7 @@ fn host_owner_keeps_usb_when_uart_frame_arrives_while_central_waits() {
 
 #[test]
 fn host_owner_notices_and_releases_central_when_uart_frame_arrives_while_bluetooth_owns() {
-    // `flash-bridge` over USB always gets in, and the central hears why it lost the queue.
+    // `update-device` over USB always gets in, and the central hears why it lost the queue.
     let (effects, owner, central) = step(bluetooth(), Input::UartFrame);
     assert_eq!(effects, [Effect::NoticeCentral, Effect::ReleaseBluetooth, Effect::AttachUsb]);
     assert_eq!(owner, HostOwner::Usb);

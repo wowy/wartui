@@ -23,7 +23,7 @@ use wartui_bridge::pipe::{
 pub use crate::radio_os::{is_remembered, refused_for_bonding};
 
 /// Why a terminal on Android has no Bluetooth link, and the way around it, for the operator.
-pub const UNREACHABLE: &str = "a terminal on Android has no Bluetooth of its own; reach the bridge \
+pub const UNREACHABLE: &str = "a terminal on Android has no Bluetooth of its own; reach the device \
                                 over USB with --link usb";
 
 /// What the driver needs to know of this OS: no pairing runs ahead of a connection, as on every

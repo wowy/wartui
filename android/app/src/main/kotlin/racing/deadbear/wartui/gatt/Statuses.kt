@@ -60,8 +60,8 @@ object Statuses {
      * as the words for Bluetooth being off or not allowed do: a command prints only these.
      */
     const val FORGOTTEN =
-        "the bridge holds no bond for this phone: remove the bridge in Android's " +
-            "Bluetooth settings, then pair again inside the bridge's pairing window"
+        "the device holds no bond for this phone: remove the device in Android's " +
+            "Bluetooth settings, then pair again inside the device's pairing window"
 
     /**
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no

@@ -61,7 +61,7 @@ pub enum BluezError {
     #[error("BlueZ did not answer over D-Bus ({0}); check the bluetooth service is running")]
     Unreachable(String),
     /// The bridge ended the pairing.
-    #[error("the bridge refused the pairing ({0})")]
+    #[error("the device refused the pairing ({0})")]
     Rejected(String),
     /// BlueZ never reached the device, so the pairing did not start.
     #[error("BlueZ: {0}")]

@@ -437,7 +437,7 @@ impl FleetEngine {
         }
         let mac = self.bridge.as_ref().map(|bridge| bridge.mac);
         let Some(saved) = self.aid.held.as_ref().filter(|(held, _)| Some(*held) == mac) else {
-            tracing::debug!("gps aiding: nothing saved for this bridge");
+            tracing::debug!("gps aiding: nothing saved for this device");
             self.aid.replay = Replay::Done;
             return;
         };

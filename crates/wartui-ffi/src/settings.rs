@@ -76,9 +76,9 @@ pub trait SecretStore: Send + Sync {
 /// A rule the settings break.
 #[uniffi::remote(Enum)]
 pub enum Invalid {
-    /// `[gps] bridge-rate-hz` is outside [`settings_limits`]' range.
+    /// `[gps] device-rate-hz` is outside [`settings_limits`]' range.
     GpsRate(u8),
-    /// A bridge address is remembered beside `remember = false`.
+    /// A device address is remembered beside `remember = false`.
     ForgottenMac,
     /// A USB serial number is remembered beside `remember = false`.
     ForgottenSerial,

@@ -42,10 +42,10 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Start the scan: Wi-Fi, and Bluetooth too with `--bluetooth`. The bridge scans until
+    /// Start the scan: Wi-Fi, and Bluetooth too with `--bluetooth`. The device scans until
     /// stopped, with or without a host.
     Start {
-        /// Add Bluetooth to the scan. The bridge gives it to one node once two can scan.
+        /// Add Bluetooth to the scan. The device gives it to one node once two can scan.
         #[arg(long)]
         bluetooth: bool,
 
@@ -59,24 +59,24 @@ enum Action {
     },
 }
 
-/// Which bridge, shared by the bare command and each action.
+/// Which device, shared by the bare command and each action.
 #[derive(ClapArgs)]
 struct Target {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// Ask the simulator instead of hardware. It boots stopped, as a bridge does.
+    /// Ask the simulator instead of hardware. It boots stopped, as a device does.
     #[arg(
         long,
         value_name = "NODES",
@@ -109,9 +109,9 @@ pub async fn run(args: Args) -> Result<()> {
     let bridge = mac::full(&info.mac);
     match wanted {
         Wanted::Show => {}
-        Wanted::Start(false) => println!("starting the wifi scan on bridge {bridge}"),
-        Wanted::Start(true) => println!("starting the wifi and bluetooth scan on bridge {bridge}"),
-        Wanted::Stop => println!("stopping the scan on bridge {bridge}"),
+        Wanted::Start(false) => println!("starting the wifi scan on device {bridge}"),
+        Wanted::Start(true) => println!("starting the wifi and bluetooth scan on device {bridge}"),
+        Wanted::Stop => println!("stopping the scan on device {bridge}"),
     }
     for line in act(&mut link, info.node_board, wanted).await? {
         println!("{line}");
@@ -144,7 +144,7 @@ async fn act(link: &mut LinkHandle, board: NodeBoard, wanted: Wanted) -> Result<
         Wanted::Start(bluetooth) => start(link, board, bluetooth).await,
         Wanted::Stop => {
             if !stop_scan(link, REPLY_TIMEOUT).await {
-                bail!("the bridge did not report the scan stopped");
+                bail!("the device did not report the scan stopped");
             }
             Ok(vec![format!("scan       {}", scan_text(ScanMode::Stopped))])
         }
@@ -172,7 +172,7 @@ async fn start(link: &mut LinkHandle, board: NodeBoard, bluetooth: bool) -> Resu
     let started = ops::start_scan(link, bluetooth, &mut print_fault)
         .await
         .map_err(|error| link_error(error, NO_STATUS))?;
-    let Some(seen) = started else { bail!("the bridge did not report the scan started") };
+    let Some(seen) = started else { bail!("the device did not report the scan started") };
     let mode = if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi };
     let mut lines = vec![format!("scan       {}", scan_text(mode))];
     if bluetooth {

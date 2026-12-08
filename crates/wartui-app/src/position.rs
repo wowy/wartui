@@ -170,7 +170,7 @@ mod tests {
         };
         let chain = sources.chain(DEFAULT_MAX_AGE);
         chain.stand_down(1_000, true);
-        assert!(*platform.wanted().borrow(), "the bridge's receiver holds no fix yet");
+        assert!(*platform.wanted().borrow(), "the device's receiver holds no fix yet");
         bridge.feed(&gga_at("07.038"), 1_000);
         chain.stand_down(1_000, true);
         assert!(!*platform.wanted().borrow());

@@ -66,7 +66,7 @@ async fn ops_status_returns_bridge_status_when_asked() {
     // The simulator boots stopped, as a bridge does, holding every channel.
     assert_eq!(status.scan, ScanMode::Stopped);
     assert_eq!(status.pool, ChannelPool::All);
-    assert!(status.sd.is_some(), "the simulated bridge has a card slot");
+    assert!(status.sd.is_some(), "the simulated device has a card slot");
 }
 
 #[tokio::test(start_paused = true)]
@@ -101,7 +101,7 @@ async fn ops_report_link_closed_when_transport_ends() {
 #[tokio::test(start_paused = true)]
 async fn ops_report_link_down_with_transports_reason_when_it_disconnects() {
     let (mut link, plumbing) = link_pair();
-    let reason = "the bridge went away".to_owned();
+    let reason = "the device went away".to_owned();
     let down = LinkEvent::Disconnected { reason: reason.clone(), cause: DisconnectCause::Other };
     plumbing.events.send(down).await.unwrap();
 
@@ -258,7 +258,7 @@ async fn ops_clear_bonds_reads_status_back_when_over_usb() {
 async fn ops_clear_bonds_ends_on_disconnect_when_over_bluetooth() {
     let (mut link, plumbing) = link_pair();
     let down = LinkEvent::Disconnected {
-        reason: "the bridge dropped this host".to_owned(),
+        reason: "the device dropped this host".to_owned(),
         cause: DisconnectCause::Other,
     };
     plumbing.events.send(down).await.unwrap();
@@ -284,7 +284,7 @@ async fn ops_status_and_plan_keeps_status_when_it_arrives_late() {
 
     assert_eq!(status.pool, ChannelPool::Us);
     assert!(plan.is_none(), "no plan came behind it");
-    drop(answer.await.expect("the scripted bridge"));
+    drop(answer.await.expect("the scripted device"));
 }
 
 /// The core of a bridge one major past this host's.
@@ -483,7 +483,7 @@ async fn ops_pull_asks_at_most_the_bridges_queue_when_it_asks_again_twice() {
         // A silent window: the bridge may hold the first window and the second, a full queue, so
         // nothing more is asked.
         tokio::time::sleep(ops::SD_FILE_TIMEOUT + Duration::from_millis(1)).await;
-        assert!(plumbing.commands.try_recv().is_none(), "no more than the bridge's queue");
+        assert!(plumbing.commands.try_recv().is_none(), "no more than the device's queue");
         // A frame at the written point is the bridge serving the newest requests, so it holds
         // none older: asking resumes from past it.
         say(&plumbing, vec![frames[1].clone()]).await;
@@ -544,7 +544,7 @@ async fn ops_pull_ends_busy_when_bridge_stays_busy() {
     };
     let pulled = tokio::select! {
         pulled = pulled => pulled,
-        () = bridge => unreachable!("the bridge answers forever"),
+        () = bridge => unreachable!("the device answers forever"),
     };
 
     assert_eq!(pulled.expect("an answer"), SdFileOutcome::Busy);

@@ -1,4 +1,4 @@
-//! `wartui flash-bridge` on a P4 bridge: its app image, sent over the link it bridges on.
+//! `wartui update-device` on the device: its app image, sent over its own link.
 //!
 //! **The update is `wartui_app::update::bridge`'s**, and so is its reasoning: what the link
 //! carries, what a `Ready` means while sending and after the install, how the outcome is judged
@@ -16,7 +16,7 @@
 //! before it blocks the task, so it runs with no ctrl-c handler, and a ctrl-c there ends the
 //! process.
 //!
-//! A failed update over Bluetooth is recovered over USB, by running `flash-bridge` there.
+//! A failed update over Bluetooth is recovered over USB, by running `update-device` there.
 //!
 //! **A bridge this build reads only for its frozen core is updated all the same.** One on another
 //! major, or another build of this one, answers with a `Ready` whose rest this build does not
@@ -53,12 +53,12 @@ use super::bridge::Args;
 use super::{Firmware, RELEASE_TAG, Source, app, espflash_present, obtain, read, source};
 use crate::config::Link;
 
-/// The P4 bridge's app-only image, which `flash-bridge` sends it over its link. A board that is
+/// The device's app-only image, which `update-device` sends it over its link. A board that is
 /// set up takes the merged one, [`P4_BRIDGE`], by wire.
 const P4_BRIDGE_APP: Firmware = Firmware {
     dir: concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/p4-bridge"),
     elf: "target/riscv32imafc-unknown-none-elf/release/wartui-p4-bridge-fw",
-    what: "P4 bridge",
+    what: "device",
     chip: Chip::Esp32p4,
     partition_table: "partitions.csv",
     // The table ends at 0xFF1000, past espflash's default 4 MB. The board's flash is 32 MB, so a
@@ -69,9 +69,9 @@ const P4_BRIDGE_APP: Firmware = Firmware {
     asset: release::BRIDGE_APP_ASSET,
 };
 
-/// The P4 bridge's merged image, which a setup writes once the C6 is set up (`super::setup`).
+/// The device's merged image, which a setup writes once the C6 is set up (`super::setup`).
 pub(super) const P4_BRIDGE: Firmware =
-    Firmware { merged: true, asset: "wartui-p4-bridge-fw-esp32p4.bin", ..P4_BRIDGE_APP };
+    Firmware { merged: true, asset: "wartui-device-fw-esp32p4.bin", ..P4_BRIDGE_APP };
 
 /// The longest to wait for the P4's `Ready`. It announces once its C6 answers, or after 2 s
 /// without. The transport's first failure ends the wait sooner: a held port at once, and a silent
@@ -149,7 +149,7 @@ fn before_update(
     }
     if core.image == Some(*digest) {
         return Err(format!(
-            "{label} already runs this image, bridge firmware {}, which this build of wartui \
+            "{label} already runs this image, device firmware {}, which this build of wartui \
              ({BRIDGE_VERSION}) reads only for its frozen core. Use a wartui built from the tree \
              the image came from, or send a different image",
             core.version
@@ -168,7 +168,7 @@ fn found_text(core: &BridgeCore) -> String {
             format!("another build than wartui {BRIDGE_VERSION}'s")
         }
     };
-    format!("runs bridge firmware {bridge}, {against}; updating it over the frozen core")
+    format!("runs device firmware {bridge}, {against}; updating it over the frozen core")
 }
 
 /// Open the link to the bridge `target` names and wait for its `Ready`: the link, which it is,
@@ -240,7 +240,7 @@ async fn update_over_link(
 /// What a stop while the image was sent leaves, the bridge named `label`.
 fn stopped_text(label: &str) -> String {
     format!(
-        "stopped before the install; {label} keeps its image, and flash-bridge can be run again"
+        "stopped before the install; {label} keeps its image, and update-device can be run again"
     )
 }
 
@@ -321,40 +321,40 @@ fn no_ready_text(board: &str, path: &str, why: &str, garbled: bool) -> String {
     } else {
         format!(
             "{board} on {path} did not announce itself ({why}). Another program may hold the \
-             port, such as a running `wartui run`, or the bridge is still starting; try again"
+             port, such as a running `wartui run`, or the device is still starting; try again"
         )
     }
 }
 
 /// What follows a confirm that was not seen.
 const ROLLS_BACK: &str = "It rolls back to its old image unless a host confirms this one: run \
-                          flash-bridge again, or any wartui command that opens the bridge";
+                          update-device again, or any wartui command that opens the device";
 
 /// How the update ended when it failed, as the operator reads it, the bridge named `label`.
 fn failed_error(label: &str, failed: Failed) -> anyhow::Error {
     match failed {
         Failed::Dropped { reason } => anyhow!(
-            "the link dropped before the update finished ({reason}); the bridge keeps its image, \
-             and flash-bridge can be run again"
+            "the link dropped before the update finished ({reason}); the device keeps its image, \
+             and update-device can be run again"
         ),
         Failed::Closed => anyhow!("the link closed"),
         Failed::RestartedIntoOther => anyhow!(
-            "the bridge restarted into another image before the update finished; run \
-             flash-bridge again"
+            "the device restarted into another image before the update finished; run \
+             update-device again"
         ),
         Failed::PortStalled { percent } => anyhow!(port_stall_text(percent)),
         Failed::Sender { failure, image_known } => anyhow!(failure_text(failure, image_known)),
         Failed::Queue(error) => anyhow::Error::new(error).context("queueing an update op"),
         Failed::Stopped => anyhow!(stopped_text(label)),
         Failed::NoComeBack { over: Link::Usb, secs } => anyhow!(
-            "the bridge did not come back within {secs} s of the install; check its CH343 log"
+            "the device did not come back within {secs} s of the install; check its CH343 log"
         ),
         Failed::NoComeBack { over: Link::Bluetooth, secs } => anyhow!(
-            "the bridge did not come back over Bluetooth within {secs} s of the install; \
-             flash-bridge --link usb recovers it, and its CH343 shows its log"
+            "the device did not come back over Bluetooth within {secs} s of the install; \
+             update-device --link usb recovers it, and its CH343 shows its log"
         ),
         Failed::NeverTookInstall => {
-            anyhow!("{label} never took the install, and keeps its image; run flash-bridge again")
+            anyhow!("{label} never took the install, and keeps its image; run update-device again")
         }
         Failed::RolledBack => anyhow!("{label} did not boot the new image; rolled back"),
         Failed::OtherImage => anyhow!("{label} came back running another image"),
@@ -375,9 +375,9 @@ fn failed_error(label: &str, failed: Failed) -> anyhow::Error {
 /// Why the update stopped when the link stopped writing it at `percent`, and what fixes it.
 fn port_stall_text(percent: u8) -> String {
     format!(
-        "the bridge's port stopped taking the image at {percent}%. The bridge keeps its image. \
-         If this command does not return, unplug and replug the bridge's USB data cable. \
-         `flash-bridge --link bluetooth` carries the update"
+        "the device's port stopped taking the image at {percent}%. The device keeps its image. \
+         If this command does not return, unplug and replug the cable in the device's DATA port. \
+         `update-device --link bluetooth` carries the update"
     )
 }
 
@@ -385,28 +385,28 @@ fn port_stall_text(percent: u8) -> String {
 fn failure_text(failure: Failure, image_known: bool) -> String {
     match failure {
         Failure::Silent if !image_known => format!(
-            "the bridge did not answer the update, and its `Ready` names no image: it runs \
+            "the device did not answer the update, and its `Ready` names no image: it runs \
              firmware that takes no update over its link. Flash it once by hand, per \
              {FIRST_FLASH}"
         ),
-        Failure::Silent => "the bridge stopped answering the update".to_owned(),
+        Failure::Silent => "the device stopped answering the update".to_owned(),
         Failure::Refused(UpdateState::FlashError) => format!(
-            "the bridge refused the update: it has no second app slot or trial sector, or is \
+            "the device refused the update: it has no second app slot or trial sector, or is \
              still on trial. A board on espflash's default partition table needs one flash by \
-             hand with the bridge's own, per {FIRST_FLASH}"
+             hand with the device's own, per {FIRST_FLASH}"
         ),
         Failure::Refused(UpdateState::HashMismatch) => {
-            "the bridge received the image damaged; run flash-bridge again".to_owned()
+            "the device received the image damaged; run update-device again".to_owned()
         }
         Failure::Refused(UpdateState::TooLarge) => {
-            "the image is larger than the bridge's update slot".to_owned()
+            "the image is larger than the device's update slot".to_owned()
         }
-        Failure::Refused(state) => format!("the bridge refused the update: {state:?}"),
-        Failure::SwitchFailed(_) => "the bridge received the image whole, but switching to it \
-                                     failed; run flash-bridge again"
+        Failure::Refused(state) => format!("the device refused the update: {state:?}"),
+        Failure::SwitchFailed(_) => "the device received the image whole, but switching to it \
+                                     failed; run update-device again"
             .to_owned(),
         Failure::LostSession => {
-            "the bridge kept dropping the update session; run flash-bridge again".to_owned()
+            "the device kept dropping the update session; run update-device again".to_owned()
         }
     }
 }
@@ -432,7 +432,7 @@ impl ProgressLine {
         if self.installing {
             self.say("installing, so the update runs to its outcome; ctrl-c again exits now");
         } else {
-            self.say("stopping; ending the bridge's update session");
+            self.say("stopping; ending the device's update session");
         }
     }
 
@@ -482,10 +482,10 @@ impl ProgressLine {
             Progress::Sending { percent } => self.show(percent),
             Progress::Installing => {
                 self.installing = true;
-                self.say("installing; waiting for the bridge to come back");
+                self.say("installing; waiting for the device to come back");
             }
             Progress::LinkDropped => {
-                self.say("the link dropped as the bridge restarts; reconnecting")
+                self.say("the link dropped as the device restarts; reconnecting")
             }
             Progress::Confirmed => self.say("installed and confirmed"),
             Progress::RadioRestarted => self.say("the radio restarted on its bundled image"),
@@ -536,8 +536,8 @@ mod tests {
 
     #[test]
     fn flash_p4_fetches_release_asset_when_built_for_a_release() {
-        // The name `release.yml` publishes the P4 bridge's app image under.
-        let asset = "wartui-p4-bridge-app-esp32p4.bin";
+        // The name `release.yml` publishes the device's app image under.
+        let asset = "wartui-device-app-esp32p4.bin";
         assert_eq!(
             source(&P4_BRIDGE_APP, None, None, Some("v1")),
             Source::Release { tag: "v1".to_owned(), asset }
@@ -587,8 +587,8 @@ mod tests {
         // the cable, and the command itself may not return.
         let text = failed_error("71:F4", Failed::PortStalled { percent: 42 }).to_string();
         assert!(text.contains("stopped taking the image at 42%"), "{text}");
-        assert!(text.contains("replug the bridge's USB data cable"), "{text}");
-        assert!(text.contains("`flash-bridge --link bluetooth`"), "{text}");
+        assert!(text.contains("replug the cable in the device's DATA port"), "{text}");
+        assert!(text.contains("`update-device --link bluetooth`"), "{text}");
     }
 
     #[test]
@@ -603,7 +603,7 @@ mod tests {
     fn flash_p4_says_run_again_when_switch_to_image_fails() {
         // A refusal after `Install`: the image arrived whole, so the table is not at fault.
         let text = failure_text(Failure::SwitchFailed(UpdateState::FlashError), true);
-        assert!(text.contains("switching") && text.contains("run flash-bridge again"), "{text}");
+        assert!(text.contains("switching") && text.contains("run update-device again"), "{text}");
         assert!(!text.contains("partition table") && !text.contains(FIRST_FLASH), "{text}");
     }
 
@@ -691,7 +691,7 @@ mod tests {
         let text = stopped_text("71:F4");
         assert_eq!(
             text,
-            "stopped before the install; 71:F4 keeps its image, and flash-bridge can be run again"
+            "stopped before the install; 71:F4 keeps its image, and update-device can be run again"
         );
     }
 
@@ -712,7 +712,7 @@ mod tests {
         let text = failed_error("71:F4", Failed::NeverTookInstall).to_string();
         assert_eq!(
             text,
-            "71:F4 never took the install, and keeps its image; run flash-bridge again"
+            "71:F4 never took the install, and keeps its image; run update-device again"
         );
         assert_eq!(failed_error("71:F4", Failed::NotBack).to_string(), "71:F4 did not come back");
     }
@@ -721,7 +721,7 @@ mod tests {
     fn flash_p4_names_the_link_when_bridge_does_not_come_back() {
         let usb = failed_error("71:F4", Failed::NoComeBack { over: Link::Usb, secs: 120 });
         let usb = usb.to_string();
-        assert!(usb.starts_with("the bridge did not come back within 120 s"), "{usb}");
+        assert!(usb.starts_with("the device did not come back within 120 s"), "{usb}");
         let bt = failed_error("71:F4", Failed::NoComeBack { over: Link::Bluetooth, secs: 180 });
         let bt = bt.to_string();
         assert!(bt.contains("over Bluetooth within 180 s") && bt.contains("--link usb"), "{bt}");

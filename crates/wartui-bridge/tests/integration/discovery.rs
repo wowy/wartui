@@ -257,13 +257,13 @@ fn serial_discovery_refuses_tail_when_several_attached_boards_end_with_it() {
 
 #[test]
 fn serial_discovery_refuses_address_when_only_a_node_carries_it() {
-    // `wartui reset --bridge` transmits at once to the board this names, so answering
+    // `wartui reset --device` transmits at once to the board this names, so answering
     // with the node would reboot it. A node is never probed, so it names nothing.
     let listed = vec![ch343("/dev/ttyACM0", BRIDGE_SERIAL), esp("/dev/ttyACM1", NODE_MAC)];
     assert_eq!(serial::bridges_among(listed).len(), 1);
     let probed = [answered("/dev/ttyACM0", BRIDGE_MAC)];
     let spec: BridgeSpec = "9D:24".parse().expect("parsing cannot fail");
-    let refused = serial::named_board(&probed, &spec).expect_err("no bridge");
+    let refused = serial::named_board(&probed, &spec).expect_err("no wartui device");
     assert!(matches!(refused, TransportError::NoSuchBridge { .. }), "{refused}");
 }
 
@@ -291,15 +291,15 @@ fn serial_discovery_refuses_reset_when_multiple_unremembered_bridges_are_present
     let message = refused.to_string();
     assert!(message.contains("several CH343s"), "{message}");
     assert!(message.contains("/dev/ttyACM0") && message.contains("/dev/ttyACM1"), "{message}");
-    assert!(message.contains("--bridge"), "{message}");
+    assert!(message.contains("--device"), "{message}");
 }
 
 #[test]
 fn serial_discovery_returns_error_when_resetting_with_no_boards_attached() {
     let refused = serial::unambiguous_bridge(&[], None).expect_err("nothing attached");
     let message = refused.to_string();
-    assert!(message.contains("no bridge found"), "{message}");
+    assert!(message.contains("no device found"), "{message}");
     // A bridge on another port has no address the OS reports, so a path is all that names it.
-    assert!(message.contains("--bridge PATH"), "{message}");
+    assert!(message.contains("--device PATH"), "{message}");
     assert!(message.contains(wartui_bridge::NO_FIRMWARE_P4), "{message}");
 }

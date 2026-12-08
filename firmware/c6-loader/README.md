@@ -11,7 +11,7 @@ way in without soldering header H4. The design is
 
 ## What it carries
 
-`build.rs` builds p4-radio through [`radio-image`](../radio-image), the crate the P4 bridge's
+`build.rs` builds p4-radio through [`radio-image`](../radio-image), the crate the device's P4
 build also uses, so both embed the same app. From p4-radio's merged image it takes the bootloader
 (0x0..0x8000) and the table sector (0x8000..0x9000), saved with the wired flash's flash mode,
 frequency and size.

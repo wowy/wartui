@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut connecting = UiState::at(Screen::Connecting);
     connecting.say(
-        "no bridge found: nothing on /dev/ttyACM0 answered the link protocol".to_owned(),
+        "no device found: nothing on /dev/ttyACM0 answered the link protocol".to_owned(),
         None,
     );
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
     let mut applied = UiState::at(Screen::Menu { cursor: 1 });
     applied.say(
-        "channels EU sent to the bridge; wardrive esp on sent to the bridge, open to any phone in \
+        "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
          range; saved to /root/.config/wartui/wartui.toml"
             .to_owned(),
         Some(fleet.now_ms),

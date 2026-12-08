@@ -170,7 +170,7 @@ mod tests {
         let (link, plumbing) = link_pair();
         let parked = park(announcing(link, &plumbing, bridge(60_000)).await);
         let gone = LinkEvent::Disconnected {
-            reason: "the bridge disconnected".to_owned(),
+            reason: "the device disconnected".to_owned(),
             cause: DisconnectCause::Other,
         };
         plumbing.events.send(gone).await.expect("the link reads");
@@ -187,7 +187,7 @@ mod tests {
         let parked = park(announcing(link, &plumbing, bridge(60_000)).await);
         // A cause the transport retries under a held subscription clears it as well.
         let taken = LinkEvent::Disconnected {
-            reason: "a USB host took the bridge".to_owned(),
+            reason: "a USB host took the device".to_owned(),
             cause: DisconnectCause::UsbTookBridge,
         };
         plumbing.events.send(taken).await.expect("the link reads");
@@ -214,7 +214,7 @@ mod tests {
         let parked = park(announcing(link, &plumbing, bridge(60_000)).await);
         assert_eq!(parked.announced(), Some(bridge(60_000)));
         let gone = LinkEvent::Disconnected {
-            reason: "the bridge disconnected".to_owned(),
+            reason: "the device disconnected".to_owned(),
             cause: DisconnectCause::Other,
         };
         plumbing.events.send(gone).await.expect("the link reads");

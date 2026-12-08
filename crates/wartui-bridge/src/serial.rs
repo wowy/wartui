@@ -606,7 +606,7 @@ async fn sweep(
     if candidates.is_empty() {
         let reason = match settled {
             Some(settled) => {
-                format!("the bridge {} is no longer attached", mac::full(&settled.mac))
+                format!("the device {} is no longer attached", mac::full(&settled.mac))
             }
             None => TransportError::NoBridgeFound.to_string(),
         };
@@ -620,7 +620,10 @@ async fn sweep(
         // Said once per sweep, so that the announcement below reads as a choice
         // rather than as the only board there was. With two bridges attached it is
         // the only record of which one this run is driving and which it passed over.
-        tracing::info!(boards = candidates.len(), "no bridge is known yet; asking each in turn");
+        tracing::info!(
+            boards = candidates.len(),
+            "no wartui device is known yet; asking each in turn"
+        );
     }
 
     let mut reasons = Vec::new();
@@ -850,13 +853,13 @@ async fn connect(
             if unreported { tracing::info!($($arg)*) } else { tracing::debug!($($arg)*) }
         };
     }
-    progress!(port = %path, "opening the bridge");
+    progress!(port = %path, "opening the device");
 
     let port = transport.ports.open(candidate).map_err(|e| e.to_string())?;
     // Distinct from being connected: the port is ours, and whether anything is
     // listening is the next question. Which line is last in the log is the diagnosis.
     state.opened.store(true, Ordering::Relaxed);
-    progress!(port = %path, "port open; asking the bridge to identify itself");
+    progress!(port = %path, "port open; asking the device to identify itself");
     // The reader's, the writer's, and a third handle, given to the guard below so that the
     // cleanup it does is owned by a value rather than by a code path.
     let SerialParts { reader: port, writer, abort } =
@@ -921,7 +924,7 @@ async fn connect(
     // drains its UART whatever is behind it, so a repeated ask never piles up on the host.
     //
     // **Any other port is asked exactly once, and then only waited on.** A path given to
-    // `--bridge` is opened whatever it reaches, and a node's USB Serial/JTAG absorbs exactly
+    // `--device` is opened whatever it reaches, and a node's USB Serial/JTAG absorbs exactly
     // one packet: it takes one into its OUT FIFO and NACKs every one after it until firmware
     // reads that FIFO, which node firmware never does. A second frame is therefore still in
     // flight when the port is closed, and `close` waits for the tty's output queue —
@@ -965,7 +968,7 @@ async fn connect(
                 // unanswered delivers nothing until it gives up and the next one asks again.
                 if waited >= patience {
                     // Says what was observed, and stops short of concluding
-                    // "it is not a bridge", which may be false: a bridge that has
+                    // "it is not a device", which may be false: a device that has
                     // stopped answering may still read every frame sent to it,
                     // which is why the remedy named here is a command rather than a
                     // shrug.
@@ -977,7 +980,7 @@ async fn connect(
                     break Err(if proven {
                         format!(
                             "nothing on {path} answered the link protocol in {}s; \
-                             if it is the bridge, `wartui reset` reboots one that has \
+                             if it is the device, `wartui reset` reboots one that has \
                              stopped answering",
                             millis / 1000
                         )
@@ -1225,7 +1228,7 @@ fn read_frames<R: Read>(
     if state.announced.load(Ordering::Relaxed) {
         "link closed".to_owned()
     } else {
-        "bridge never announced itself".to_owned()
+        "device never announced itself".to_owned()
     }
 }
 
@@ -1433,7 +1436,7 @@ mod tests {
 
     #[test]
     fn serial_link_preserves_remembered_board_when_another_named_board_is_silent() {
-        // `run --bridge` attaches the memory, so another named board's silence must not
+        // `run --device` attaches the memory, so another named board's silence must not
         // erase the remembered bridge.
         assert!(!silence_disowns_it(true, true, Some(BRIDGE_SERIAL), &board(OTHER_SERIAL)));
     }
@@ -1498,7 +1501,7 @@ mod tests {
 
     #[test]
     fn serial_link_reports_new_life_when_c6_restarts_with_higher_uptime_than_last_ready() {
-        // `flash-bridge` updating both chips: the P4's `Ready` carries the uptime of a C6
+        // `update-device` updating both chips: the P4's `Ready` carries the uptime of a C6
         // reset with it, and the C6 restarts into its new image 5 s later. The new life's
         // uptime is above the old `Ready`'s, but far below that life's projection.
         let t0 = Instant::now();
@@ -1725,7 +1728,7 @@ mod tests {
 
     #[test]
     fn serial_link_passes_bridge_error_on_when_logging_it() {
-        // `status`, `sniff` and `flash-bridge` print these from the event, so logging one must not
+        // `status`, `sniff` and `update-device` print these from the event, so logging one must not
         // consume it.
         let message = "the radio has stopped answering".try_into().unwrap();
         let mut bytes = frame(&ready());

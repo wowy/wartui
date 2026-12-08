@@ -44,8 +44,8 @@
 //! as `wartui pool` reaches it. Turning it on says what it costs: any phone in range can then hold
 //! the bridge's one Bluetooth connection and start or stop the scan.
 //!
-//! **None saves `wartui.toml`.** Only `run` and `flash-bridge` save the bridge
-//! ([`crate::memory`]). The next `run --link bluetooth` finds a paired bridge and remembers it.
+//! **None saves `wartui.toml`.** Only `run` and `update-device` save the device
+//! ([`crate::memory`]). The next `run --link bluetooth` finds a paired device and remembers it.
 //! A remembered Bluetooth address BlueZ does not list, or one that does not answer, is followed by
 //! a scan (`wartui_bridge::ble`).
 
@@ -77,7 +77,7 @@ use crate::status::{
 };
 
 /// What turning `wardrive-esp` on lets a stranger do.
-const PHONES_NOTICE: &str = "Any phone in range can now link to the bridge with no pairing, hold \
+const PHONES_NOTICE: &str = "Any phone in range can now link to the device with no pairing, hold \
                              its one Bluetooth connection, and start or stop the scan.";
 
 #[derive(ClapArgs)]
@@ -88,31 +88,31 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Pair this PC with the bridge, once. Opens the bridge's pairing window over USB when it is
-    /// plugged in; otherwise pair within 120 s of the bridge powering up.
+    /// Pair this PC with the device, once. Opens the device's pairing window over USB when it is
+    /// plugged in; otherwise pair within 120 s of the device powering up.
     Pair(PairArgs),
-    /// Clear every Bluetooth bond the bridge keeps, and forget it on this PC. Every other host
+    /// Clear every Bluetooth bond the device keeps, and forget it on this PC. Every other host
     /// that paired with it must forget it too.
     Forget(ForgetArgs),
-    /// Read or set whether phones may link to the bridge as a WardriveESP board, with no pairing.
-    /// The bridge keeps it across its reboots.
+    /// Read or set whether phones may link to the device as a WardriveESP board, with no pairing.
+    /// The device keeps it across its reboots.
     WardriveEsp(WardriveEspArgs),
 }
 
 #[derive(ClapArgs)]
 struct PairArgs {
-    /// The bridge, by its address or the end of it (`44:C0`). The remembered bridge, else the
+    /// The device, by its address or the end of it (`44:C0`). The remembered device, else the
     /// only one heard, when omitted.
-    #[arg(long, value_name = "MAC")]
+    #[arg(long = "device", value_name = "MAC")]
     bridge: Option<String>,
 
-    /// Remove this PC's pairing with the bridge first, then pair again: for a bridge that has
+    /// Remove this PC's pairing with the device first, then pair again: for a device that has
     /// forgotten this PC.
     #[arg(long)]
     fresh: bool,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -120,16 +120,16 @@ struct PairArgs {
 
 #[derive(ClapArgs)]
 struct ForgetArgs {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -141,16 +141,16 @@ struct WardriveEspArgs {
     #[arg(value_name = "on|off")]
     state: Option<OnOff>,
 
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -190,16 +190,16 @@ impl Window {
     fn line(&self) -> String {
         match self {
             Self::Opened { mac, status } => format!(
-                "opened the pairing window of bridge {} over USB: {}",
+                "opened the pairing window of device {} over USB: {}",
                 mac::full(mac),
                 pairing_text(status)
             ),
             Self::NotOnUsb => format!(
-                "the bridge is not on USB, so its pairing window is open only for \
+                "the device is not on USB, so its pairing window is open only for \
                  {PAIR_WINDOW_SECS} s after it powers up, and while it holds no bond"
             ),
             Self::Several(labels) => format!(
-                "several bridges answer on USB ({labels}); name one with --bridge to open its \
+                "several devices answer on USB ({labels}); name one with --device to open its \
                  pairing window over USB"
             ),
             Self::Failed(why) => format!("could not open the pairing window over USB: {why}"),
@@ -248,7 +248,7 @@ async fn pair(args: PairArgs) -> Result<()> {
     let remembered = crate::config::remembered_bridge(args.config.as_deref());
     let named = args.bridge.as_deref().map(crate::spec);
     if let Some(BridgeSpec::Path(path)) = &named {
-        bail!("--bridge {path} is a USB port; name the bridge by its address: --bridge XX:YY");
+        bail!("--device {path} is a USB port; name the device by its address: --device XX:YY");
     }
     let window = open_window(named.as_ref(), remembered.mac).await;
     println!("{}", window.line());
@@ -283,7 +283,7 @@ fn first_step(paired: bool, fresh: bool) -> First {
 #[cfg(any(target_os = "linux", test))]
 fn fresh_hint(octets: [u8; 2]) -> String {
     format!(
-        "If the bridge has forgotten this PC, run `wartui bluetooth pair --fresh --bridge {}`",
+        "If the device has forgotten this PC, run `wartui bluetooth pair --fresh --device {}`",
         mac::octets(&octets)
     )
 }
@@ -303,7 +303,7 @@ async fn open_window(named: Option<&BridgeSpec>, remembered: Option<Mac>) -> Win
     };
     match open_over_usb(&board.candidate.path).await {
         Ok((mac, status)) if status.window != PairWindow::Closed => Window::Opened { mac, status },
-        Ok(_) => Window::Failed("the bridge reported its window still closed".to_owned()),
+        Ok(_) => Window::Failed("the device reported its window still closed".to_owned()),
         Err(why) => Window::Failed(format!("{why:#}")),
     }
 }
@@ -315,7 +315,7 @@ async fn open_over_usb(path: &str) -> Result<(Mac, BluetoothStatus)> {
     let opened = async {
         let info = wait_for_ready(&mut link, Link::Usb, crate::CONNECT_NOTICE_AFTER)
             .await?
-            .context("the bridge did not announce itself")?;
+            .context("the device did not announce itself")?;
         let opened = ops::open_pairing(&mut link, &mut print_fault).await;
         Ok((info.mac, opened.map_err(|error| link_error(error, NO_STATUS))?.bluetooth))
     }
@@ -341,7 +341,7 @@ fn paired_line(found: &Advertiser, status: &BluetoothStatus) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn pair_failed(found: &Advertiser, why: &str) -> String {
     format!(
-        "could not pair with {} (BlueZ: {why}). The bridge may be starting or out of range; \
+        "could not pair with {} (BlueZ: {why}). The device may be starting or out of range; \
          run `wartui bluetooth pair` again",
         found.label()
     )
@@ -353,13 +353,13 @@ fn pair_failed(found: &Advertiser, why: &str) -> String {
 fn not_kept(window: &Window, why: &str) -> String {
     match window {
         Window::Opened { .. } => format!(
-            "the bridge did not keep the pairing although its window was open ({why}). Run \
+            "the device did not keep the pairing although its window was open ({why}). Run \
              `wartui bluetooth pair` again; `wartui status` over USB shows its pairing counters"
         ),
         _ => format!(
-            "the bridge did not keep the pairing ({why}), so its pairing window is most likely \
+            "the device did not keep the pairing ({why}), so its pairing window is most likely \
              closed. Plug in its USB cable and run `wartui bluetooth pair` again, or power-cycle \
-             the bridge and pair within {PAIR_WINDOW_SECS} s of it powering up"
+             the device and pair within {PAIR_WINDOW_SECS} s of it powering up"
         ),
     }
 }
@@ -410,7 +410,7 @@ fn unserved(found: &Advertiser, dropped: bool) -> String {
         ""
     };
     format!(
-        "{} did not serve this PC over Bluetooth{dropped}. A USB host may hold the bridge: \
+        "{} did not serve this PC over Bluetooth{dropped}. A USB host may hold the device: \
          it serves this PC {HOST_SILENCE_SECS} s after its USB link goes quiet. Nothing was \
          removed; run `wartui bluetooth pair` again.\n{}",
         found.label(),
@@ -483,7 +483,7 @@ mod linux {
         }
         if first == First::Check {
             let label = found.label();
-            println!("this PC is paired with {label} already; checking the bridge keeps it");
+            println!("this PC is paired with {label} already; checking the device keeps it");
             let proof =
                 prove(&found, window).await.with_context(|| super::fresh_hint(found.octets))?;
             match proof {
@@ -492,7 +492,7 @@ mod linux {
                     return Ok(());
                 }
                 Proof::NotBonded => {
-                    println!("the bridge holds no bond for this PC; removing it and pairing again");
+                    println!("the device holds no bond for this PC; removing it and pairing again");
                     (found, device) = remove_and_find(device, spec, preferred).await?;
                 }
                 Proof::Unserved { dropped } => bail!("{}", unserved(&found, dropped)),
@@ -593,7 +593,7 @@ mod linux {
         let mut link = BleTransport::with_spec(ble_radio(), spec).start()?;
         if matches!(window, Window::Opened { .. }) {
             println!(
-                "waiting for the bridge to serve this PC, up to {HOST_SILENCE_SECS} s after its \
+                "waiting for the device to serve this PC, up to {HOST_SILENCE_SECS} s after its \
                  USB link went quiet"
             );
         }
@@ -620,7 +620,7 @@ mod linux {
                 Served::Refused => return Ok(false),
                 Served::Dropped => {
                     *dropped = true;
-                    tracing::info!("the bridge dropped the proof's connection; retrying");
+                    tracing::info!("the device dropped the proof's connection; retrying");
                 }
                 Served::Failed(reason) => {
                     tracing::info!(%reason, "the proof's connection failed; retrying");
@@ -642,7 +642,7 @@ mod linux {
     /// Remove the bridge `mac` from BlueZ, by its advertised octets or the `address` remembered
     /// for it, and say what was done.
     pub(super) async fn forget_here(mac: Mac, address: Option<String>) {
-        let name = format!("bridge {}", mac::short(&mac));
+        let name = format!("device {}", mac::short(&mac));
         let octets = [mac[4], mac[5]];
         let listed = blocking(move || -> Result<Vec<Device>, BluezError> {
             let devices = bluez::devices()?;
@@ -694,7 +694,7 @@ mod linux {
                     outcomes[calls - 1].clone()
                 },
                 Duration::ZERO,
-                "bridge 44:C0",
+                "device 44:C0",
             );
             (outcome, calls)
         }
@@ -753,11 +753,11 @@ const fn os_pairs(os: PairingOs) -> &'static str {
     match os {
         PairingOs::Android => {
             "On Android, wartui does not pair: a terminal there, such as Termux, has no \
-             Bluetooth of its own, so it cannot pair. Reach the bridge over USB with `--link usb`."
+             Bluetooth of its own, so it cannot pair. Reach the device over USB with `--link usb`."
         }
         PairingOs::Desktop => {
             "On this OS, wartui does not pair itself: the OS pairs on the first `--link \
-             bluetooth` connection made inside the bridge's pairing window, such as `wartui \
+             bluetooth` connection made inside the device's pairing window, such as `wartui \
              status --link bluetooth`. On macOS, click Connect in the dialog it raises. The \
              command says when the dialog may be up, and waits up to 30 s for the click."
         }
@@ -773,7 +773,7 @@ async fn pair_with(
 ) -> Result<()> {
     if fresh {
         println!(
-            "On this OS, remove the bridge's pairing in the system's Bluetooth settings first."
+            "On this OS, remove the device's pairing in the system's Bluetooth settings first."
         );
     }
     println!("{}", os_pairs(PAIRING_OS));
@@ -802,8 +802,8 @@ async fn forget(args: ForgetArgs) -> Result<()> {
     let (mut link, info) =
         crate::connect_one(args.bridge.as_deref(), args.link_flag.link, args.config.as_deref())
             .await?;
-    let name = format!("bridge {}", mac::short(&info.mac));
-    println!("clearing every Bluetooth bond on bridge {}", mac::full(&info.mac));
+    let name = format!("device {}", mac::short(&info.mac));
+    println!("clearing every Bluetooth bond on device {}", mac::full(&info.mac));
     let cleared = cleared(&mut link, over).await;
     link.close().await;
     cleared?;
@@ -824,7 +824,7 @@ async fn wardrive_esp(args: WardriveEspArgs) -> Result<()> {
     let (bluetooth, taken) = match wanted {
         Some(on) => {
             let state = if on { "on" } else { "off" };
-            println!("turning wardrive esp {state} on bridge {}", mac::full(&info.mac));
+            println!("turning wardrive esp {state} on device {}", mac::full(&info.mac));
             let set = ops::set_wardrive_esp(&mut link, on, &mut print_fault).await;
             let set = set.map_err(|error| link_error(error, NO_STATUS))?;
             (set.status.bluetooth, set.taken)
@@ -833,7 +833,7 @@ async fn wardrive_esp(args: WardriveEspArgs) -> Result<()> {
     };
     println!("phones     {}", wardrive_esp_text(&bluetooth));
     if !taken {
-        bail!("the bridge did not take the setting");
+        bail!("the device did not take the setting");
     }
     if wanted == Some(true) {
         println!("{PHONES_NOTICE}");
@@ -850,7 +850,7 @@ async fn cleared(link: &mut LinkHandle, over: Link) -> Result<()> {
     let Cleared::Status(status) = cleared else { return Ok(()) };
     println!("pairing    {}", pairing_text(&status.bluetooth));
     if status.bluetooth.bonds > 0 {
-        bail!("the bridge did not clear its bonds");
+        bail!("the device did not clear its bonds");
     }
     Ok(())
 }
@@ -864,11 +864,11 @@ fn stranded_notice(name: &str) -> String {
                 Bluetooth settings.";
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let here = "Remove it in this PC's Bluetooth settings too; this PC pairs again on its next \
-                `--link bluetooth` connection inside the bridge's pairing window.";
+                `--link bluetooth` connection inside the device's pairing window.";
     format!(
-        "Every other host that paired with {name} keeps a bond the bridge no longer holds, and \
-         cannot connect until it forgets the bridge: remove it in that host's Bluetooth settings, \
-         then pair again inside the bridge's pairing window. {here}"
+        "Every other host that paired with {name} keeps a bond the device no longer holds, and \
+         cannot connect until it forgets the device: remove it in that host's Bluetooth settings, \
+         then pair again inside the device's pairing window. {here}"
     )
 }
 
@@ -948,7 +948,7 @@ mod tests {
         let text = not_kept(&Window::NotOnUsb, "it refused this PC as unbonded");
         assert!(text.contains("pairing window is most likely closed"), "{text}");
         assert!(text.contains("Plug in its USB cable"), "{text}");
-        assert!(text.contains("power-cycle the bridge and pair within 120 s"), "{text}");
+        assert!(text.contains("power-cycle the device and pair within 120 s"), "{text}");
     }
 
     #[test]
@@ -965,7 +965,7 @@ mod tests {
         let line = paired_line(&found(Some("wartui 44:C0")), &status);
         assert_eq!(line, "wartui 44:C0 paired and bonded, 2 bonds stored");
         let line = paired_line(&found(None), &status);
-        assert_eq!(line, "bridge 44:C0 paired and bonded, 2 bonds stored", "no name heard");
+        assert_eq!(line, "device 44:C0 paired and bonded, 2 bonds stored", "no name heard");
     }
 
     #[test]
@@ -1015,7 +1015,7 @@ mod tests {
         let last = text.lines().last().unwrap_or_default();
         assert_eq!(
             last,
-            "If the bridge has forgotten this PC, run `wartui bluetooth pair --fresh --bridge 44:C0`"
+            "If the device has forgotten this PC, run `wartui bluetooth pair --fresh --device 44:C0`"
         );
     }
 
@@ -1024,7 +1024,7 @@ mod tests {
         let text = unserved(&found(Some("wartui 44:C0")), true);
         assert!(text.contains("wartui 44:C0 did not serve this PC over Bluetooth"), "{text}");
         assert!(text.contains("as it drops a PC it holds no bond for"), "{text}");
-        assert!(text.contains("A USB host may hold the bridge"), "{text}");
+        assert!(text.contains("A USB host may hold the device"), "{text}");
         assert!(text.contains("Nothing was removed"), "{text}");
         assert!(!unserved(&found(None), false).contains("dropped"));
     }
@@ -1048,8 +1048,8 @@ mod tests {
 
     #[test]
     fn bluetooth_forget_tells_every_other_host_to_forget_when_bonds_are_cleared() {
-        let notice = stranded_notice("bridge 44:C0");
-        assert!(notice.contains("Every other host that paired with bridge 44:C0"), "{notice}");
-        assert!(notice.contains("forgets the bridge"), "{notice}");
+        let notice = stranded_notice("device 44:C0");
+        assert!(notice.contains("Every other host that paired with device 44:C0"), "{notice}");
+        assert!(notice.contains("forgets the device"), "{notice}");
     }
 }

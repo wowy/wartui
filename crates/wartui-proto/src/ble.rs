@@ -8,7 +8,7 @@
 //! the C6 offers a phone the WardriveESP service ([`crate::wardrive_esp::frame`]).
 //!
 //! **A host finds a bridge by its id, not its name.** The id is service data under [`ID_UUID`]
-//! carrying the bridge's last two octets, the form `--bridge` takes ([`advertised_octets`]). The
+//! carrying the bridge's last two octets, the form `--device` takes ([`advertised_octets`]). The
 //! name, [`NAME_PREFIX`] and the same octets (`wartui 96:C4`), is a label a person reads.
 //!
 //! **The id is in the wartui pair alone.** That pair advertises from [`link_address`], apart from

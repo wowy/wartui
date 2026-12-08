@@ -1,6 +1,6 @@
-//! `wartui flash-fleet` — one node image onto every attached ESP32-C5.
+//! `wartui flash-nodes` — one node image onto every attached ESP32-C5.
 //!
-//! **No bridge has to be known.** A P4 bridge's CH343 is told apart by its USB IDs, skipped and
+//! **No device has to be known.** The device's CH343 is told apart by its USB IDs, skipped and
 //! never probed, so this command reads no `wartui.toml`. Every other attached Espressif native-USB
 //! ESP32-C5 gets node firmware, including any other C5 board on the host: `--skip` is what keeps
 //! one, and any other chip fails the cross-check below.
@@ -145,7 +145,7 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     if report.is_empty() {
-        println!("No Espressif board or P4 bridge is attached.");
+        println!("No Espressif board or wartui device is attached.");
     }
     report.sort_by(|a, b| a.0.path.cmp(&b.0.path));
     for (candidate, outcome) in &report {
@@ -435,7 +435,7 @@ mod tests {
         let p4 = candidate("/dev/ttyACM3", Some(CH343_VID), Some(CH343_PID), None);
         let verdicts = select(std::slice::from_ref(&p4), &[]);
         assert_eq!(verdicts, [Verdict::Skip(p4, Skip::P4Bridge)]);
-        assert!(Skip::P4Bridge.to_string().contains("wartui flash-bridge"));
+        assert!(Skip::P4Bridge.to_string().contains("wartui update-device"));
     }
 
     #[test]

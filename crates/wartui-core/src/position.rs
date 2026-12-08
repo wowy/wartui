@@ -698,7 +698,7 @@ mod tests {
         chain.stand_down(1_000, false);
         assert!(*feed.wanted().borrow());
         chain.stand_down(1_000, true);
-        assert!(!*feed.wanted().borrow(), "the same fix counts once a bridge is connected");
+        assert!(!*feed.wanted().borrow(), "the same fix counts once a device is connected");
     }
 
     #[test]
@@ -734,11 +734,11 @@ mod tests {
         // No sky: sentences every epoch, and the operator watches the bridge's receiver acquire.
         let (host, bridge, chain) = searched_under_bridge();
         chain.stand_down(1_000, true);
-        assert!(!host.is_suspended(), "a bridge whose receiver says nothing");
+        assert!(!host.is_suspended(), "a device whose receiver says nothing");
         let _ = bridge.feed_bytes(GGA_NO_FIX, 1_000);
         let _ = bridge.feed_bytes(GSV, 1_000);
         chain.stand_down(1_000, false);
-        assert!(!host.is_suspended(), "sentences with no bridge connected");
+        assert!(!host.is_suspended(), "sentences with no wartui device connected");
         chain.stand_down(1_000, true);
         assert!(host.is_suspended());
     }

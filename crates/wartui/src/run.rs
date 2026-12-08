@@ -2,7 +2,7 @@
 //!
 //! It listens, it writes rows, and it draws what it heard — each row stamped
 //! with wherever the host believed it was at that moment: a GPS pinned with
-//! `--gps`, else the bridge's GPS receiver, else a GPS found on its own, else
+//! `--gps`, else the device's GPS receiver, else a GPS found on its own, else
 //! `--lat`/`--lon`, else nothing.
 //!
 //! It also transmits, and without being asked: the planner partitions the pool
@@ -43,9 +43,9 @@ use wartui_desktop::gps::GpsConfig;
     arg.help(format!("{help}. The link a run connects over is saved there"))
 }))]
 pub struct Args {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
-    /// if omitted. A board named here that answers is remembered as the bridge.
-    #[arg(long, value_name = "PATH|MAC")]
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
+    /// if omitted. A board named here that answers is remembered as the device.
+    #[arg(long = "device", value_name = "PATH|MAC")]
     pub(crate) bridge: Option<String>,
 
     #[command(flatten)]
@@ -73,18 +73,18 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     db: Option<PathBuf>,
 
-    /// Serial port of an NMEA GPS, or `bridge` to read only the bridge's receiver and
+    /// Serial port of an NMEA GPS, or `device` to read only the device's receiver and
     /// open no host port. One is searched for when this is omitted, and whichever is
     /// read is preferred over a `--lat`/`--lon` test position while its fix is recent.
-    #[arg(long, value_name = "PATH|bridge", conflicts_with = "no_gps")]
+    #[arg(long, value_name = "PATH|device", conflicts_with = "no_gps")]
     gps: Option<String>,
 
-    /// Read no receiver at all: neither a host GPS nor the bridge's.
+    /// Read no receiver at all: neither a host GPS nor the device's.
     #[arg(long)]
     no_gps: bool,
 
-    /// Neither replay the bridge receiver's saved database at its power-up nor save a new one:
-    /// the unaided arm of a time-to-first-fix comparison.
+    /// Neither replay the saved database of the device's receiver at its power-up nor save a
+    /// new one: the unaided arm of a time-to-first-fix comparison.
     #[arg(long, hide = true)]
     no_gps_aid: bool,
 
@@ -129,17 +129,17 @@ enum GpsChoice {
     Search,
     /// The bridge's, and this host port.
     Port(String),
-    /// `--gps bridge`: the bridge's only; no host port is opened.
+    /// `--gps device`: the device's only; no host port is opened.
     Bridge,
 }
 
 fn gps_choice(no_gps: bool, gps: Option<&str>, baud: Option<u32>) -> Result<GpsChoice> {
     Ok(match gps {
         _ if no_gps => GpsChoice::Off,
-        Some("bridge") if baud.is_some() => {
-            bail!("--gps-baud sets a host port's line rate; --gps bridge opens none")
+        Some("device") if baud.is_some() => {
+            bail!("--gps-baud sets a host port's line rate; --gps device opens none")
         }
-        Some("bridge") => GpsChoice::Bridge,
+        Some("device") => GpsChoice::Bridge,
         Some(port) => GpsChoice::Port(port.to_owned()),
         None => GpsChoice::Search,
     })
@@ -208,7 +208,7 @@ pub async fn run(args: Args) -> Result<()> {
     let gps = looking.then(|| {
         let config = match &choice {
             GpsChoice::Port(port) => GpsConfig::pinned(port),
-            // A `--bridge` given as a path is opened as given, whatever it is, so
+            // A `--device` given as a path is opened as given, whatever it is, so
             // the search is told to leave it alone. The fleet's boards are already
             // outside the search: `ports::could_be_a_receiver` leaves out
             // `ports::is_wartui_board`, so neither a node nor the bridge is ever read as
@@ -236,7 +236,7 @@ pub async fn run(args: Args) -> Result<()> {
     let position = sources.chain(max_age);
 
     // Seeded from the file, and saved back by the view when the transport changes it. The
-    // simulator never changes it, so a simulated run leaves `[bridge]` as it found it.
+    // simulator never changes it, so a simulated run leaves `[device]` as it found it.
     let memory = config.bridge.memory();
     let link = crate::open(args.bridge.as_deref(), args.sim, over, memory.clone())?;
 
@@ -333,17 +333,17 @@ pub async fn run(args: Args) -> Result<()> {
             ),
             // Both receivers talked; neither fixed.
             (_, true, Some((port, baud))) => println!(
-                "Neither the bridge's GPS receiver nor the one on {port} at {baud} reported a \n\
+                "Neither the device's GPS receiver nor the one on {port} at {baud} reported a \n\
                  fix, so nothing in this capture can be uploaded. Check that they can see the sky."
             ),
             // The bridge's receiver talked; no fix.
             (_, true, None) => println!(
-                "The bridge's GPS receiver never reported a fix, so nothing in this capture \n\
+                "The device's GPS receiver never reported a fix, so nothing in this capture \n\
                  can be uploaded. Check that it can see the sky."
             ),
             (GpsChoice::Bridge, false, _) => println!(
-                "Nothing came from a GPS receiver on the bridge, so nothing in this capture \n\
-                 can be uploaded. Check that the bridge has one, or leave --gps off and let \n\
+                "Nothing came from a GPS receiver on the device, so nothing in this capture \n\
+                 can be uploaded. Check that the device has one, or leave --gps off and let \n\
                  wartui look on this host."
             ),
             // Receiver found; no fix.
@@ -375,13 +375,13 @@ mod tests {
     use super::{GpsChoice, gps_choice, test_data};
 
     #[test]
-    fn run_cmd_reads_only_bridge_receiver_when_gps_is_bridge() {
-        assert_eq!(gps_choice(false, Some("bridge"), None).unwrap(), GpsChoice::Bridge);
+    fn run_cmd_reads_only_device_receiver_when_gps_is_device() {
+        assert_eq!(gps_choice(false, Some("device"), None).unwrap(), GpsChoice::Bridge);
     }
 
     #[test]
-    fn run_cmd_refuses_gps_baud_when_gps_is_bridge() {
-        assert!(gps_choice(false, Some("bridge"), Some(9600)).is_err());
+    fn run_cmd_refuses_gps_baud_when_gps_is_device() {
+        assert!(gps_choice(false, Some("device"), Some(9600)).is_err());
     }
 
     #[test]

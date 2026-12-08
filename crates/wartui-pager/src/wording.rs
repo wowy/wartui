@@ -6,13 +6,13 @@
 //! | `alive` | a node heartbeats and holds its share |
 //! | `starting` | a node first heard under two heartbeats ago |
 //! | `stale` | heartbeats have stopped, or the node is not yet drivable: no share |
-//! | `off bus` | the bridge's `Status` shows the node's slot absent |
+//! | `off bus` | the device's `Status` shows the node's slot absent |
 //! | `no heartbeat` | sightings arrive and no heartbeat has |
 //! | `needs update` | the node runs an older major or minor |
 //! | `host behind` | the node runs a newer major or minor: update the host |
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
-//! | `pending` | a share in the bridge's plan that the node's heartbeat does not yet carry |
+//! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
 //! other character silently, so `…` would vanish and `→` leave a gap. These words write `...`,
@@ -34,11 +34,11 @@ use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
     ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
 };
-use wartui_bridge::TransportError;
+use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::nmea::Constellation;
 use wartui_proto::bus::{Board, Version};
 use wartui_proto::link::BRIDGE_VERSION;
-use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing, USB_TOOK_BRIDGE};
+use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
 use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
@@ -176,7 +176,7 @@ pub fn die_temp(celsius: Option<i16>) -> String {
     celsius.map_or_else(|| NONE.to_owned(), |c| format!("{c} °C"))
 }
 
-/// The host link, `usb` or `bluetooth`, and what the bridge says of it while the link is up.
+/// The host link, `usb` or `bluetooth`, and what the device says of it while the link is up.
 #[must_use]
 pub fn host(host: HostShown) -> String {
     match host {
@@ -187,27 +187,27 @@ pub fn host(host: HostShown) -> String {
     }
 }
 
-/// The link, the bridge's last two octets and whether it is up: `usb 96:C4`, `usb 96:C4 down`,
-/// or `usb, waiting for bridge`.
+/// The link, the device's last two octets and whether it is up: `usb 96:C4`, `usb 96:C4 down`,
+/// or `usb, waiting for device`.
 #[must_use]
 pub fn link(view: &View) -> String {
     let host = host(view.link.host);
     match &view.bridge {
         Some(bridge) if view.link.up => format!("{host} {}", bridge.mac_tail),
         Some(bridge) => format!("{host} {} down", bridge.mac_tail),
-        None => format!("{host}, waiting for bridge"),
+        None => format!("{host}, waiting for device"),
     }
 }
 
-/// The link and whether it is up, without the bridge's address, for the fleet header: `usb`,
-/// `usb down`, or `usb, waiting for bridge`.
+/// The link and whether it is up, without the device's address, for the fleet header: `usb`,
+/// `usb down`, or `usb, waiting for device`.
 #[must_use]
 pub fn header_link(view: &View) -> String {
     let host = host(view.link.host);
     match &view.bridge {
         Some(_) if view.link.up => host,
         Some(_) => format!("{host} down"),
-        None => format!("{host}, waiting for bridge"),
+        None => format!("{host}, waiting for device"),
     }
 }
 
@@ -224,7 +224,7 @@ pub fn battery(pct: u8) -> String {
     format!("{pct}%")
 }
 
-/// What the bridge's planner scans: `scan wifi`, `scan wifi +bt N7`.
+/// What the device's planner scans: `scan wifi`, `scan wifi +bt N7`.
 #[must_use]
 pub fn scan(scan: &ScanShown) -> String {
     match scan {
@@ -232,7 +232,7 @@ pub fn scan(scan: &ScanShown) -> String {
         ScanShown::Stopped => "scan stopped".to_owned(),
         ScanShown::Wifi => "scan wifi".to_owned(),
         ScanShown::WifiBluetooth { node: Some(node) } => format!("scan wifi +bt {node}"),
-        // The bridge keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
+        // The device keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
         ScanShown::WifiBluetooth { node: None } => "scan wifi +bt waiting for a second node".into(),
     }
 }
@@ -334,7 +334,7 @@ pub fn fault(fault: &Fault) -> String {
             match from {
                 RejectsFrom::Bridge => {
                     format!(
-                        "gps: {rejected} unreadable lines and no fix from the bridge's receiver"
+                        "gps: {rejected} unreadable lines and no fix from the device's receiver"
                     )
                 }
                 RejectsFrom::PinnedBaud => {
@@ -351,7 +351,7 @@ pub fn fault(fault: &Fault) -> String {
         Fault::Incompatible { frames } => {
             format!("{} frames from an older firmware - update", thousands(*frames))
         }
-        Fault::BridgeDropped { frames } => format!("bridge dropped {}", thousands(*frames)),
+        Fault::BridgeDropped { frames } => format!("device dropped {}", thousands(*frames)),
         Fault::BridgeRestarted { cause } => restart(*cause).to_owned(),
         Fault::FanStopped { duty_pct } => {
             format!("fan stopped at {duty_pct}%: unplugged or stalled")
@@ -364,35 +364,35 @@ pub fn fault(fault: &Fault) -> String {
     ascii(&text)
 }
 
-/// A bridge restart's cause.
+/// A device restart's cause.
 const fn restart(cause: ResetCause) -> &'static str {
     match cause {
         // Never a fault, so never asked for.
-        ResetCause::PowerOn => "bridge powered on",
-        ResetCause::Software => "bridge rebooted (firmware reset)",
-        ResetCause::Watchdog => "bridge rebooted (watchdog)",
-        ResetCause::Lockup => "bridge rebooted (CPU lockup)",
-        ResetCause::Brownout => "bridge rebooted (brownout)",
-        ResetCause::External => "bridge rebooted (reset over USB)",
-        ResetCause::Unknown => "bridge rebooted (cause unknown)",
+        ResetCause::PowerOn => "device powered on",
+        ResetCause::Software => "device rebooted (firmware reset)",
+        ResetCause::Watchdog => "device rebooted (watchdog)",
+        ResetCause::Lockup => "device rebooted (CPU lockup)",
+        ResetCause::Brownout => "device rebooted (brownout)",
+        ResetCause::External => "device rebooted (reset over USB)",
+        ResetCause::Unknown => "device rebooted (cause unknown)",
     }
 }
 
-/// A bridge that shares only the frozen core with this build, and the fix, first: the bridge's
+/// A device that shares only the frozen core with this build, and the fix, first: the device's
 /// firmware is updated from a desktop, since the Pager carries none.
 #[must_use]
 pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> String {
     match standing {
         Standing::Apart { older: End::Bridge } => format!(
-            "update the bridge with flash-bridge on a desktop: firmware {bridge} is older than \
+            "run wartui update-device on a desktop: device firmware {bridge} is older than \
              wartui {host}"
         ),
         Standing::Apart { older: End::Host } => {
-            format!("update wartui-pager: bridge firmware {bridge} is newer than wartui {host}")
+            format!("update wartui-pager: device firmware {bridge} is newer than wartui {host}")
         }
         // The last two are never incompatible, and read as a build this one cannot read.
         Standing::OtherBuild | Standing::Same | Standing::Fewer { .. } => format!(
-            "update the bridge with flash-bridge on a desktop: firmware {bridge} and wartui \
+            "run wartui update-device on a desktop: device firmware {bridge} and wartui \
              {host} are different builds"
         ),
     }
@@ -411,14 +411,14 @@ pub fn note(note: &Note) -> String {
             format!("buffer full {}", figures.join("  "))
         }
         Note::UsbHoldsBridge => {
-            format!("link down: {USB_TOOK_BRIDGE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
+            format!("link down: {USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
         }
         Note::WaitingOnPairing { notice } | Note::WaitingOnReady { notice } => notice.clone(),
         Note::BridgeMinorApart { bridge, host, older: End::Bridge } => {
-            format!("flash-bridge: bridge {bridge} is older than wartui {host}")
+            format!("update-device: device {bridge} is older than wartui {host}")
         }
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
-            format!("update wartui-pager: bridge {bridge} is newer than wartui {host}")
+            format!("update wartui-pager: device {bridge} is newer than wartui {host}")
         }
     };
     ascii(&text)
@@ -428,19 +428,19 @@ pub fn note(note: &Note) -> String {
 pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 
 /// The notice when a power-cycle is asked for with the link down. The transport holds commands
-/// while it reconnects, so one sent now would cut the node whenever the bridge comes back.
-pub const NOT_CONNECTED: &str = "the bridge is not connected, so it cannot switch node power";
+/// while it reconnects, so one sent now would cut the node whenever the device comes back.
+pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
-/// The Connecting screen's line while no bridge has answered.
-pub const CONNECTING: &str = "looking for the bridge on USB...";
+/// The Connecting screen's line while no device has answered.
+pub const CONNECTING: &str = "looking for the device on USB...";
 
 /// The Connecting screen's line when no CH343 is attached. The transport's own text names a
 /// desktop flag and a README; the Pager operator has a cable to check. DATA is the enclosure's
 /// label on the CH343's USB-C port.
 pub const NO_BRIDGE: &str =
-    "no bridge on the USB-A port: check its cable goes to the board's DATA port";
+    "no wartui device on the USB-A port: check its cable goes to the board's DATA port";
 
-/// Why the wait for the bridge's `Ready` ended without it, for the Connecting screen.
+/// Why the wait for the device's `Ready` ended without it, for the Connecting screen.
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     let text = match why {
@@ -452,7 +452,7 @@ pub fn not_ready(why: &NotReady) -> String {
         }
         NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason.clone(),
         NotReady::Closed => "the link closed".to_owned(),
-        NotReady::SilentAfterPairing => "the bridge did not answer".to_owned(),
+        NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
         NotReady::Incompatible(core) => incompatible(core.version, BRIDGE_VERSION, core.standing),
     };
@@ -469,7 +469,7 @@ pub const fn row(row: Row) -> &'static str {
         Row::Fan => "fan",
         Row::Bluetooth => "scan bt",
         Row::WardriveEsp => "wardrive esp",
-        Row::RememberBridge => "remember bridge",
+        Row::RememberBridge => "remember device",
         Row::WaitForFix => "wait for gps",
         Row::GpsRate => "update rate",
         Row::SdLog => "sd debug log",
@@ -503,7 +503,7 @@ pub fn row_value(form: &Form, row: Row) -> Option<String> {
 #[must_use]
 pub const fn lock(lock: Lock) -> &'static str {
     match lock {
-        Lock::NoBridge => "no bridge",
+        Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
         Lock::ScanStopped => "scan stopped",
         Lock::EvenDeal => "even deal",
@@ -511,48 +511,48 @@ pub const fn lock(lock: Lock) -> &'static str {
     }
 }
 
-/// The notice once `edit` is in force: what went to the bridge, and where the file was saved or
+/// The notice once `edit` is in force: what went to the device, and where the file was saved or
 /// why it was not.
 #[must_use]
 pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     let mut text = match edit.pool {
-        Some(pool) => format!("channels {pool} sent to the bridge"),
+        Some(pool) => format!("channels {pool} sent to the device"),
         None => "settings applied".to_owned(),
     };
     // Writing into a `String` cannot fail.
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
         let _ =
-            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the bridge");
+            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the device");
     }
     if let Some(duty) = edit.fan {
-        let _ = write!(text, "; fan {duty} sent to the bridge");
+        let _ = write!(text, "; fan {duty} sent to the device");
     }
     if let Some(on) = edit.bluetooth {
         text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
-            "; wardrive esp on sent to the bridge, open to any phone in range"
+            "; wardrive esp on sent to the device, open to any phone in range"
         } else {
-            "; wardrive esp off sent to the bridge"
+            "; wardrive esp off sent to the device"
         });
     }
     if let Some(on) = edit.sd_log {
         text.push_str(if on {
-            "; sd debug log on sent to the bridge"
+            "; sd debug log on sent to the device"
         } else {
-            "; sd debug log off sent to the bridge"
+            "; sd debug log off sent to the device"
         });
     }
     if let Some(speed) = edit.sd_speed {
-        let _ = write!(text, "; sd speed {speed} sent to the bridge");
+        let _ = write!(text, "; sd speed {speed} sent to the device");
     }
     if let Some(rate) = edit.gps_rate {
         let _ = write!(text, "; gps {rate} Hz");
     }
     match applied.remember {
-        Some(true) => text.push_str("; bridge remembered"),
-        Some(false) => text.push_str("; bridge forgotten - each start scans for it"),
+        Some(true) => text.push_str("; device remembered"),
+        Some(false) => text.push_str("; device forgotten - each start scans for it"),
         None => {}
     }
     match &applied.saved {
@@ -580,7 +580,7 @@ pub fn unsaved(error: &SaveError) -> String {
 /// The Summary screen's line for a port still held after the stop.
 #[must_use]
 pub fn held_port(path: &str) -> String {
-    ascii(&format!("{path} has not closed; unplug and replug the bridge's USB cable"))
+    ascii(&format!("{path} has not closed; unplug and replug the device's USB cable"))
 }
 
 /// The Captures row that deletes every capture's DB.
@@ -713,7 +713,8 @@ mod tests {
         let reason = TransportError::NoBridgeFound.to_string();
         let line = not_ready(&NotReady::Down { reason, cause: DisconnectCause::Other });
         assert_eq!(line, NO_BRIDGE);
-        assert!(!line.contains("--bridge"), "{line}");
+        assert!(line.starts_with("no wartui device on the USB-A port"), "{line}");
+        assert!(!line.contains("--device"), "{line}");
     }
 
     #[test]

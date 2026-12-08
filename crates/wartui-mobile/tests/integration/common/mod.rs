@@ -167,7 +167,7 @@ pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
                     }
                     dropped = *down.borrow_and_update();
                     let event = if dropped {
-                        let reason = "the bridge disconnected".to_owned();
+                        let reason = "the device disconnected".to_owned();
                         LinkEvent::Disconnected { reason, cause: DisconnectCause::Other }
                     } else {
                         match &announced {

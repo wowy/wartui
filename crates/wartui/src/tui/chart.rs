@@ -1,10 +1,10 @@
-//! Wi-Fi sightings per channel, one bar per channel of the pool the bridge holds, in scan-table
+//! Wi-Fi sightings per channel, one bar per channel of the pool the device holds, in scan-table
 //! order, so a band the fleet is not hearing shows as a gap where its bars should be.
 //!
 //! Only the pool's channels are charted because the fleet sweeps no others: under `Us` or `Eu` a
 //! bar for an unswept channel would take a column and say nothing. A sighting on a channel
 //! outside the pool, heard from a neighbor or counted before a pool change, has no bar and still
-//! counts in the strip's title. Before the bridge reports a pool the chart shows all of `All`.
+//! counts in the strip's title. Before the device reports a pool the chart shows all of `All`.
 //!
 //! `tui-bar-graph` draws the bars and nothing else, so the axis and the channel labels are drawn
 //! here by hand, aligned to the columns the bars are given. Channel 14 has no bar because it is in

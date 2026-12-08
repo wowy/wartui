@@ -205,7 +205,7 @@ async fn run(mut link: LinkHandle, mut down: mpsc::UnboundedReceiver<Vec<u8>>, m
                                 tracing::debug!(error = %e, "the simulator did not take a command");
                             }
                         }
-                        Ok(None) => tracing::debug!("a host frame this bridge does not read"),
+                        Ok(None) => tracing::debug!("a host frame this device does not read"),
                         Err(e) => tracing::debug!(error = %e, "undecodable host frame on Down"),
                     }
                 }
@@ -279,12 +279,12 @@ mod tests {
         async fn next(&mut self) -> BridgeToHost {
             loop {
                 let value = tokio::time::timeout(WITHIN, self.up.notified()).await;
-                let value = value.expect("a value in time").expect("the bridge is up");
+                let value = value.expect("a value in time").expect("the device is up");
                 self.lens.push(value.len());
                 let mut decoded = None;
                 for byte in value {
                     if let Some(frame) = self.acc.push(byte) {
-                        let msg = decode_frame(frame, Reads::All).expect("a bridge frame");
+                        let msg = decode_frame(frame, Reads::All).expect("a device frame");
                         decoded = Some(msg.expect("a code this build knows"));
                     }
                 }

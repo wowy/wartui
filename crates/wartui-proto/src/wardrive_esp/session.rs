@@ -203,7 +203,7 @@ fn answer(sink: &mut impl Sink, lines: &[core::fmt::Arguments<'_>]) {
 /// The help list.
 fn help(sink: &mut impl Sink) {
     const LINES: [&str; 18] = [
-        "wartui bridge, WardriveESP commands:",
+        "wartui device, WardriveESP commands:",
         "  wdstream start -wifi [-ch 1,6,11]",
         "  wdstream start -bt",
         "  wdstream stop",
@@ -403,7 +403,7 @@ impl Session {
                 answer(
                     sink,
                     &[
-                        format_args!("wartui bridge {a:02X}:{b:02X} fw {}", ctx.version),
+                        format_args!("wartui device {a:02X}:{b:02X} fw {}", ctx.version),
                         format_args!("WardriveESP protocol {FW}"),
                         format_args!("uptime {} s nodes {}", ctx.uptime_ms / 1000, ctx.nodes),
                     ],

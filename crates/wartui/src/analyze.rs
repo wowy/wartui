@@ -103,7 +103,7 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
     if let Some(bridge) = &loss.bridge {
         let mut line = format!(
             "  {:<11}{} frames received  {} dropped",
-            "bridge",
+            "device",
             thousands(bridge.received),
             thousands(bridge.dropped)
         );
@@ -513,7 +513,7 @@ mod tests {
         assert!(text.contains("  batches    212 lost between node and host\n"), "{text}");
         assert!(
             text.starts_with(
-                "  bridge     1,203,551 frames received  1,300 dropped (0.1%)  1 reboot\n"
+                "  device     1,203,551 frames received  1,300 dropped (0.1%)  1 reboot\n"
             ),
             "{text}"
         );
@@ -524,7 +524,7 @@ mod tests {
         let mut loss = evening();
         loss.bridge = None;
         let text = loss_text(&loss);
-        assert!(!text.contains("bridge"), "{text}");
+        assert!(!text.contains("device"), "{text}");
         assert!(text.starts_with("  batches "), "{text}");
     }
 
@@ -544,7 +544,7 @@ mod tests {
             bluetooth: BluetoothLoss::default(),
         });
         let text = loss_text(&loss);
-        assert!(text.starts_with("  bridge     10 frames received  0 dropped (0.0%)\n"), "{text}");
+        assert!(text.starts_with("  device     10 frames received  0 dropped (0.0%)\n"), "{text}");
     }
 
     /// A bridge line for `received`, `dropped` and `host_read`, `link_lost` taken as
@@ -597,7 +597,7 @@ mod tests {
         };
         assert_eq!(
             first_line(&loss_text(&loss)),
-            "  bridge     1,000 frames received  10 dropped (1.0%)  host read 990  \
+            "  device     1,000 frames received  10 dropped (1.0%)  host read 990  \
              42 oversize (not a node's)\n"
         );
     }
@@ -613,14 +613,14 @@ mod tests {
         let text = bridge_line(1_000, 10, 985);
         assert_eq!(
             text,
-            "  bridge     1,000 frames received  10 dropped (1.0%)  host read 985  5 lost on USB\n"
+            "  device     1,000 frames received  10 dropped (1.0%)  host read 985  5 lost on USB\n"
         );
     }
 
     #[test]
     fn analyze_report_omits_usb_clause_when_host_read_all_the_bridge_sent() {
         let text = bridge_line(1_000, 10, 990);
-        assert_eq!(text, "  bridge     1,000 frames received  10 dropped (1.0%)  host read 990\n");
+        assert_eq!(text, "  device     1,000 frames received  10 dropped (1.0%)  host read 990\n");
     }
 
     #[test]
@@ -630,7 +630,7 @@ mod tests {
         let text = bridge_line(1_000, 10, 1_004);
         assert_eq!(
             text,
-            "  bridge     1,000 frames received  10 dropped (1.0%)  host read 1,004\n"
+            "  device     1,000 frames received  10 dropped (1.0%)  host read 1,004\n"
         );
     }
 
@@ -665,7 +665,7 @@ mod tests {
     fn analyze_report_prints_queue_lines_when_bridge_reports_queues() {
         assert_eq!(
             loss_text(&bridge_with_link(RadioLinkLoss { packets: 9, ..Default::default() })),
-            "  bridge     1,000 frames received  0 dropped (0.0%)  host read 1,000\n\
+            "  device     1,000 frames received  0 dropped (0.0%)  host read 1,000\n\
              \x20 queue      host-bulk  peak 1,024/262,144 bytes  0 dropped\n\
              \x20 queue      node-down  peak 3,102/4,096 bytes  3 dropped\n\
              \x20 radio link 9 packets\n\
@@ -761,7 +761,7 @@ mod tests {
         let text = loss_text(&drive());
         assert_eq!(
             text,
-            "  bridge     31,821 frames received  0 dropped (0.0%)  host read 31,821\n\
+            "  device     31,821 frames received  0 dropped (0.0%)  host read 31,821\n\
              \x20 radio link 0 packets\n\
              \x20 host link  0 host_uart_errors\n\
              \x20 host       147 not stored: 140 retries  7 incompatible  0 store dropped  \

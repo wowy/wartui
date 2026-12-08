@@ -202,7 +202,7 @@ pub fn clear(shared: &Shared) {
             shared.push_error(&message);
         }
     }
-    shared.push_log("every host that paired must forget the bridge, then pair again");
+    shared.push_log("every host that paired must forget the device, then pair again");
 }
 
 /// Apply `record`, store it, and send the C6 the result.

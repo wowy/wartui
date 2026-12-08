@@ -422,7 +422,7 @@ mod tests {
         let target = dir.path().join("wartui.toml");
         std::fs::write(
             &target,
-            "# notes\nexcluded-ssids = [\"HomeNet\"]\n[bridge]\nremember = false\n",
+            "# notes\nexcluded-ssids = [\"HomeNet\"]\n[device]\nremember = false\n",
         )
         .unwrap();
 
@@ -452,7 +452,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real.toml");
         let link = dir.path().join("wartui.toml");
-        std::fs::write(&real, "[gps]\nbridge-rate-hz = 1\n").unwrap();
+        std::fs::write(&real, "[gps]\ndevice-rate-hz = 1\n").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
         save(&link, &rate_only(3)).unwrap();
@@ -518,7 +518,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\nbridge-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         save(&target, &rate_only(3)).unwrap();
@@ -548,7 +548,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\nbridge-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         save(&target, &full()).unwrap();
@@ -564,7 +564,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\nbridge-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
         let config = Config {
             api_keys: ApiKeys { wigle_token: "exampletoken789".to_owned(), ..ApiKeys::default() },
@@ -600,7 +600,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\nbridge-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         save(&target, &rate_only(3)).unwrap();

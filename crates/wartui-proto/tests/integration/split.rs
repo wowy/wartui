@@ -639,7 +639,7 @@ fn pair_fault_says_installing_when_install_is_sent() {
 
 #[test]
 fn pair_fault_starts_with_radio_updating_when_radio_is_updating() {
-    // `wartui flash-bridge` follows the C6's update by this prefix.
+    // `wartui update-device` follows the C6's update by this prefix.
     let mut updating = updating_pair();
     assert!(updating.fault().unwrap().starts_with(RADIO_UPDATING));
     updating.note_installed(9_000);
@@ -772,7 +772,7 @@ fn pair_deadline_is_none_when_hello_follows_install() {
     assert_eq!(pair.next_deadline_ms(), None);
 }
 
-const SILENT_FAULT: &str = "the radio has stopped answering; wartui reset restarts the bridge";
+const SILENT_FAULT: &str = "the radio has stopped answering; wartui reset restarts the device";
 
 #[test]
 fn pair_faults_once_when_radio_stays_silent_after_poll() {

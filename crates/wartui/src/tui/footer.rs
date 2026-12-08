@@ -3,12 +3,12 @@
 //! clean.
 //!
 //! What the operator should know that is no fault takes a plain line of its own
-//! ([`note_line`]): a full pending buffer, a USB host holding the bridge this Bluetooth host
-//! reaches, the transport waiting on the OS's pairing dialog or past it on the bridge's answer, or
-//! a bridge a minor apart from this build. The link is down in the middle three, but nothing is
+//! ([`note_line`]): a full pending buffer, a USB host holding the device this Bluetooth host
+//! reaches, the transport waiting on the OS's pairing dialog or past it on the device's answer, or
+//! a device a minor apart from this build. The link is down in the middle three, but nothing is
 //! broken.
 //!
-//! A bridge this build reads only for its frozen core is the first fault, in place of the link's:
+//! A device this build reads only for its frozen core is the first fault, in place of the link's:
 //! it names both versions and the fix (`crate::text::incompatible_text`).
 
 use ratatui::Frame;
@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use wartui_app::view::{Fault, Note, RejectsFrom, View};
-use wartui_proto::link::{HOST_SILENCE_SECS, USB_TOOK_BRIDGE};
+use wartui_proto::link::HOST_SILENCE_SECS;
 use wartui_proto::reset::ResetCause;
 
 use super::format::channel_set;
@@ -96,7 +96,8 @@ pub(super) fn note_line(note: &Note) -> String {
         }
         Note::UsbHoldsBridge => {
             format!(
-                "  link down: {USB_TOOK_BRIDGE}; back {HOST_SILENCE_SECS} s after USB goes quiet"
+                "  link down: {}; back {HOST_SILENCE_SECS} s after USB goes quiet",
+                wartui_bridge::USB_TOOK_DEVICE
             )
         }
         Note::WaitingOnPairing { notice } | Note::WaitingOnReady { notice } => {
@@ -132,7 +133,7 @@ fn fault_line(fault: &Fault) -> String {
             match from {
                 RejectsFrom::Bridge => {
                     format!(
-                        "gps: {rejected} unreadable lines and no fix from the bridge's receiver"
+                        "gps: {rejected} unreadable lines and no fix from the device's receiver"
                     )
                 }
                 RejectsFrom::PinnedBaud => {
@@ -149,7 +150,7 @@ fn fault_line(fault: &Fault) -> String {
         Fault::Incompatible { frames } => {
             format!("{} frames from an older firmware — update", thousands(*frames))
         }
-        Fault::BridgeDropped { frames } => format!("bridge dropped {}", thousands(*frames)),
+        Fault::BridgeDropped { frames } => format!("device dropped {}", thousands(*frames)),
         Fault::BridgeRestarted { cause } => restart_line(*cause).to_owned(),
         Fault::FanStopped { duty_pct } => {
             format!("fan stopped at {duty_pct}%: unplugged or stalled")
@@ -161,17 +162,17 @@ fn fault_line(fault: &Fault) -> String {
     }
 }
 
-/// The fault-box line for a bridge restart.
+/// The fault-box line for a device restart.
 fn restart_line(cause: ResetCause) -> &'static str {
     match cause {
         // Never a fault, so never asked for.
-        ResetCause::PowerOn => "bridge powered on",
-        ResetCause::Software => "bridge rebooted (firmware reset)",
-        ResetCause::Watchdog => "bridge rebooted (watchdog)",
-        ResetCause::Lockup => "bridge rebooted (CPU lockup)",
-        ResetCause::Brownout => "bridge rebooted (brownout)",
-        ResetCause::External => "bridge rebooted (reset over USB)",
-        ResetCause::Unknown => "bridge rebooted (cause unknown)",
+        ResetCause::PowerOn => "device powered on",
+        ResetCause::Software => "device rebooted (firmware reset)",
+        ResetCause::Watchdog => "device rebooted (watchdog)",
+        ResetCause::Lockup => "device rebooted (CPU lockup)",
+        ResetCause::Brownout => "device rebooted (brownout)",
+        ResetCause::External => "device rebooted (reset over USB)",
+        ResetCause::Unknown => "device rebooted (cause unknown)",
     }
 }
 
@@ -288,7 +289,7 @@ mod tests {
     use wartui_core::position::PositionSource;
     use wartui_proto::bus::Version;
     use wartui_proto::fan::{FanDuty, FanStats};
-    use wartui_proto::link::{BRIDGE_VERSION, End, Standing, Trial};
+    use wartui_proto::link::{BRIDGE_VERSION, End, Standing, Trial, USB_TOOK_BRIDGE};
     use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun};
 
     use super::*;
@@ -305,12 +306,12 @@ mod tests {
         view(snapshot).notes.iter().find(|note| pick(note)).map(note_line)
     }
 
-    /// The takeover's line, while a USB host holds the bridge.
+    /// The takeover's line, while a USB host holds the device.
     fn takeover_line(snapshot: &Snapshot) -> Option<String> {
         note(snapshot, |note| matches!(note, Note::UsbHoldsBridge))
     }
 
-    /// The transport's waiting notice, while it waits on pairing or the bridge's answer.
+    /// The transport's waiting notice, while it waits on pairing or the device's answer.
     fn waiting_line(snapshot: &Snapshot) -> Option<String> {
         note(snapshot, |note| {
             matches!(note, Note::WaitingOnPairing { .. } | Note::WaitingOnReady { .. })
@@ -385,16 +386,91 @@ mod tests {
     }
 
     #[test]
+    fn fault_line_never_says_bridge_when_wording_any_fault_or_note() {
+        let host = BRIDGE_VERSION;
+        let mut faults = vec![
+            Fault::StoreDropped { rows: 7 },
+            Fault::Unswept { pool: ChannelPool::All, channels: vec![0] },
+            Fault::GpsUnreadable { reason: "no such file".to_owned() },
+            Fault::Undecodable { frames: 1 },
+            Fault::Garbled { frames: 1 },
+            Fault::Incompatible { frames: 1 },
+            Fault::BridgeDropped { frames: 1 },
+            Fault::FanStopped { duty_pct: 40 },
+            Fault::NodeRestarted { node: "N4".to_owned(), cause: ResetCause::Brownout, times: 2 },
+        ];
+        let standings = [
+            Standing::Same,
+            Standing::Fewer { older: End::Bridge },
+            Standing::Apart { older: End::Bridge },
+            Standing::Apart { older: End::Host },
+            Standing::OtherBuild,
+        ];
+        faults.extend(standings.map(|standing| Fault::BridgeIncompatible {
+            bridge: host,
+            host,
+            standing,
+        }));
+        let rejects = [
+            RejectsFrom::Bridge,
+            RejectsFrom::PinnedBaud,
+            RejectsFrom::Port { port: "/dev/ttyUSB0".to_owned(), baud: 9600 },
+            RejectsFrom::Unknown,
+        ];
+        faults.extend(rejects.map(|from| Fault::GpsRejects { lines: 300, from }));
+        let causes = [
+            ResetCause::PowerOn,
+            ResetCause::Software,
+            ResetCause::Watchdog,
+            ResetCause::Lockup,
+            ResetCause::Brownout,
+            ResetCause::External,
+            ResetCause::Unknown,
+        ];
+        faults.extend(causes.map(|cause| Fault::BridgeRestarted { cause }));
+        // The link's own reasons are the transport's words (`wartui-bridge`).
+        let reasons = [
+            TransportError::NoBridgeFound,
+            TransportError::NoSuchBridge { spec: "44:C0".to_owned() },
+            TransportError::AmbiguousBridge { boards: "/dev/ttyACM0, /dev/ttyACM1".to_owned() },
+            TransportError::AmbiguousName {
+                spec: "44:C0".to_owned(),
+                boards: "02:00:5E:10:44:C0, 02:00:5E:11:44:C0".to_owned(),
+            },
+            TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 },
+            TransportError::NotFound { bridge: None, secs: 12 },
+            TransportError::SeveralAdvertising { bridges: "44:C0, A1:B0".to_owned() },
+            TransportError::NotBonded { bridge: "44:C0".to_owned() },
+            TransportError::MaybeNotBonded { bridge: "44:C0".to_owned() },
+        ];
+        let mut lines: Vec<String> = faults.iter().map(fault_line).collect();
+        lines.extend(reasons.iter().map(|reason| format!("link down: {reason}")));
+        let notes = [
+            Note::BufferFull { wifi: 3, bluetooth: 1 },
+            Note::UsbHoldsBridge,
+            Note::BridgeMinorApart { bridge: host, host, older: End::Bridge },
+            Note::BridgeMinorApart { bridge: host, host, older: End::Host },
+        ];
+        lines.extend(notes.iter().map(note_line));
+        for line in lines {
+            assert!(!line.trim().is_empty());
+            // A path names the firmware's directory, `firmware/p4-bridge`, which keeps its name.
+            let words = line.replace("firmware/p4-bridge/", "");
+            assert!(!words.to_lowercase().contains("bridge"), "{line}");
+        }
+    }
+
+    #[test]
     fn fault_lines_keeps_link_down_fix_when_second_fault_cuts_reason() {
         // Each reason leads with its fix, so the cut costs the explanation. The second fault is
         // too long to share the reason's last line, so it always overflows the box.
-        let second = "gps: 300 unreadable lines and no fix from the bridge's receiver".to_owned();
+        let second = "gps: 300 unreadable lines and no fix from the device's receiver".to_owned();
         let cases = [
             (
                 TransportError::MaybeNotBonded { bridge: "44:C0".to_owned() },
-                "`wartui bluetooth pair --bridge 44:C0`",
+                "`wartui bluetooth pair --device 44:C0`",
             ),
-            (TransportError::NoBridgeFound, "--bridge PATH"),
+            (TransportError::NoBridgeFound, "--device PATH"),
         ];
         for (reason, fix) in cases {
             let faults = [format!("link down: {reason}"), second.clone()];
@@ -429,7 +505,7 @@ mod tests {
 
     #[test]
     fn fault_lines_breaks_at_spaces_when_fault_wraps() {
-        let fault = "the bridge answered nothing within the window, so the port was closed";
+        let fault = "the device answered nothing within the window, so the port was closed";
         let lines = fault_lines(&[fault.to_owned()], 40);
         assert!(lines.len() > 1, "{lines:?}");
         let words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
@@ -552,11 +628,11 @@ mod tests {
         assert!(!faults(&snapshot).iter().any(|fault| fault.contains("link down")));
         assert_eq!(
             takeover_line(&snapshot).as_deref(),
-            Some("  link down: the USB host took the bridge; back 15 s after USB goes quiet")
+            Some("  link down: the USB host took the device; back 15 s after USB goes quiet")
         );
         assert!(takeover_line(&snapshot).is_some_and(|line| line.chars().count() <= 80));
         let screen = rendered(&snapshot);
-        assert!(screen.contains("link down: the USB host took the bridge"), "{screen}");
+        assert!(screen.contains("link down: the USB host took the device"), "{screen}");
 
         // Any other cause is a fault.
         snapshot.link_cause = Some(DisconnectCause::Other);
@@ -610,8 +686,8 @@ mod tests {
         terminal.draw(|frame| draw(frame, &empty(), &mut idle())).expect("drawing");
         let rendered = terminal.backend().to_string();
 
-        assert!(rendered.contains("waiting for bridge"));
-        assert!(rendered.contains("no bridge found"));
+        assert!(rendered.contains("waiting for device"));
+        assert!(rendered.contains("no device found"));
     }
 
     #[test]
@@ -641,7 +717,7 @@ mod tests {
         let drawn = rendered(&noisy);
         assert!(!drawn.contains("--gps-baud"), "{drawn}");
         assert!(!drawn.contains("/dev/"), "{drawn}");
-        assert!(drawn.contains("300 unreadable lines and no fix from the bridge"), "{drawn}");
+        assert!(drawn.contains("300 unreadable lines and no fix from the device"), "{drawn}");
     }
 
     #[test]
@@ -679,7 +755,7 @@ mod tests {
         let mut snapshot = busy();
         snapshot.counters = Counters::default();
         snapshot.store.dropped = 0;
-        snapshot.bridge_status.as_mut().expect("busy() has a bridge").dropped_since_attach =
+        snapshot.bridge_status.as_mut().expect("busy() has a device").dropped_since_attach =
             dropped_since_attach;
         snapshot
     }
@@ -687,11 +763,11 @@ mod tests {
     #[test]
     fn view_reports_bridge_drops_only_when_drops_occur_during_current_capture() {
         let screen = rendered(&with_bridge_drops(5));
-        assert!(screen.contains("bridge dropped 5"), "{screen}");
+        assert!(screen.contains("device dropped 5"), "{screen}");
 
         // `busy()`'s bridge dropped 1300 frames before this host attached.
         let screen = rendered(&busy());
-        assert!(!screen.contains("bridge dropped"), "{screen}");
+        assert!(!screen.contains("device dropped"), "{screen}");
     }
 
     /// The footer's totals line, found by `frames`. A plain search for "lost" could
@@ -796,8 +872,8 @@ mod tests {
         let mut snapshot = busy();
         snapshot.counters = Counters::default();
         snapshot.store.dropped = 0;
-        snapshot.bridge_status.as_mut().expect("busy() has a bridge").dropped_since_attach = 0;
-        let bridge = snapshot.bridge.as_mut().expect("busy() has a bridge");
+        snapshot.bridge_status.as_mut().expect("busy() has a device").dropped_since_attach = 0;
+        let bridge = snapshot.bridge.as_mut().expect("busy() has a device");
         bridge.reset_cause = reset_cause;
         snapshot
     }
@@ -807,10 +883,10 @@ mod tests {
         let screen = rendered(&with_restart(ResetCause::Watchdog));
         assert!(screen.contains("watchdog"), "{screen}");
 
-        // Every capture starts with a powered-on bridge. Matched on the full phrase,
+        // Every capture starts with a powered-on device. Matched on the full phrase,
         // because nodes have their own `rebooted` state.
         let screen = rendered(&with_restart(ResetCause::PowerOn));
-        assert!(!screen.contains("bridge rebooted"), "{screen}");
+        assert!(!screen.contains("device rebooted"), "{screen}");
     }
 
     /// A capture with no fault of its own, for the node faults to stand alone in.
@@ -923,7 +999,7 @@ mod tests {
         snapshot
     }
 
-    /// The incompatible bridge's line for `snapshot`, and the fault box's lines at 58 columns
+    /// The incompatible device's line for `snapshot`, and the fault box's lines at 58 columns
     /// behind a second fault.
     fn incompatible_at_58(mut snapshot: Snapshot) -> (String, Vec<String>) {
         snapshot.store.dropped = 7;
@@ -936,7 +1012,7 @@ mod tests {
     #[test]
     fn fault_lines_show_incompatible_bridge_first_when_bridge_is_older() {
         let (line, lines) = incompatible_at_58(reached_older());
-        assert!(line.starts_with("run `wartui flash-bridge`:"), "{line}");
+        assert!(line.starts_with("run `wartui update-device`:"), "{line}");
         assert!(line.contains(&format!("0.0.9 is older than wartui {BRIDGE_VERSION}")), "{line}");
         assert!(lines.iter().all(|l| l.chars().count() <= 58), "{lines:?}");
         assert!(rejoined(&lines).starts_with(&line), "whole, and first: {lines:?}");
@@ -956,7 +1032,7 @@ mod tests {
     fn fault_lines_show_incompatible_bridge_first_when_bridge_is_another_build() {
         let (line, lines) = incompatible_at_58(reached_unread(BRIDGE_VERSION));
         assert!(
-            line.starts_with("run `wartui flash-bridge` to put this build's firmware"),
+            line.starts_with("run `wartui update-device` to put this build's firmware"),
             "{line}"
         );
         assert!(line.contains("different builds of one version"), "{line}");
@@ -991,9 +1067,9 @@ mod tests {
     fn footer_shows_minor_apart_note_whole_when_screen_is_58_by_26() {
         let newer = Version::new(BRIDGE_VERSION.major, BRIDGE_VERSION.minor + 1, 0);
         let older = Version::new(BRIDGE_VERSION.major, BRIDGE_VERSION.minor.saturating_sub(1), 0);
-        for (version, says) in [(newer, "update wartui"), (older, "flash-bridge")] {
+        for (version, says) in [(newer, "update wartui"), (older, "update-device")] {
             let mut snapshot = quiet();
-            snapshot.bridge.as_mut().expect("a bridge").version = version;
+            snapshot.bridge.as_mut().expect("a device").version = version;
             let note = note(&snapshot, |note| matches!(note, Note::BridgeMinorApart { .. }));
             if version.minor == BRIDGE_VERSION.minor {
                 // Minor 0 has no minor below it.

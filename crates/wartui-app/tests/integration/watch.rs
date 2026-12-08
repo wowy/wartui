@@ -106,7 +106,7 @@ fn status(scan: ScanMode) -> LinkEvent {
 
 /// The bridge announcing itself on a scripted link.
 async fn announce(plumbing: &LinkPlumbing) {
-    let info = snapshot(Some(BRIDGE)).bridge.expect("an announced bridge");
+    let info = snapshot(Some(BRIDGE)).bridge.expect("an announced device");
     plumbing.events.send(LinkEvent::Connected(info)).await.expect("the link reads");
 }
 
@@ -257,7 +257,7 @@ async fn watch_gives_link_back_with_announcement_when_stopped() {
 
     let end = timeout(WAIT, watch.stop()).await.expect("stopped in time").expect("no panic");
 
-    assert!(end.bridge.is_some(), "the link still had its bridge announced");
+    assert!(end.bridge.is_some(), "the link still had its device announced");
     let mut link = end.link;
     link.send_bulk(HostToBridge::GetStatus).expect("the link takes a command");
     let answered = timeout(WAIT, async {

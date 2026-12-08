@@ -4,18 +4,19 @@
 //!
 //! **The operator's own decision**, so a mistake in it is refused rather than absorbed:
 //! an unknown key or an out-of-range value stops `run`, `export`, `analyze`, `upload`
-//! and `flash-bridge` from starting, and names the file and the problem.
+//! and `update-device` from starting, and names the file and the problem.
 //! `--config` is one of each's own arguments. Within `run`, the file beats the built-in
 //! default. `export`, `analyze` and `upload` read the excluded SSIDs, `upload` the API keys
 //! too, and none of them creates or saves the file.
 //!
-//! **The remembered bridge is the one value other commands read.** `status`, `sniff`,
-//! `reset`, `power-cycle`, `fan`, `pool`, `scan`, `ota` and `bluetooth` take `[bridge] mac`,
-//! `serial` and `bluetooth-address` through [`remembered_bridge`] to pick or order boards, and all
-//! but `bluetooth pair` take `link` to pick the link, and a missing or broken file is no bridge
-//! remembered there, so a bad `wartui.toml` cannot stop a command that checks the link.
-//! `flash-bridge` takes it through [`load`] and refuses a broken file: which board it writes
-//! firmware over depends on it. It takes `link` as the others do. `flash-fleet` never reads the
+//! **The remembered device is the one value other commands read.** `status`, `sniff`,
+//! `reset`, `power-cycle`, `fan`, `pool`, `scan`, `update-nodes` and `bluetooth` take
+//! `[device] mac`, `serial` and `bluetooth-address` through [`remembered_bridge`] to pick or
+//! order boards, and all but `bluetooth pair` take `link` to pick the link, and a missing or
+//! broken file is no device remembered there, so a bad `wartui.toml` cannot stop a command that
+//! checks the link.
+//! `update-device` takes it through [`load`] and refuses a broken file: which board it writes
+//! firmware over depends on it. It takes `link` as the others do. `flash-nodes` never reads the
 //! file. Neither `bluetooth pair` nor `bluetooth forget` writes it.
 //!
 //! **Two commands write the bridge.** `run` creates the file once when it is absent,
@@ -24,10 +25,10 @@
 //! (`wartui_app::settings::Settings`). The view saves the settings modal and the box on the
 //! waiting-for-GPS pop-up, which writes `[gps] wait-for-fix`. The run's session
 //! (`wartui_app::session`) saves a change to the bridge the transport remembers, and the link the
-//! run connected over, which writes `[bridge] link`.
-//! `flash-bridge` saves the board it found and flashed as the bridge, unless remembering
-//! is off, so `run` and the next `flash-bridge` open the new bridge first. A board named
-//! with `--bridge` is often some other device, and is not saved.
+//! run connected over, which writes `[device] link`.
+//! `update-device` saves the board it found and flashed as the device, unless remembering
+//! is off, so `run` and the next `update-device` open the new device first. A board named
+//! with `--device` is often some other board, and is not saved.
 
 use std::path::{Path, PathBuf};
 
@@ -41,8 +42,8 @@ pub use wartui_app::settings::{Bridge, Config, Link, SsidRefusal, excluded_ssid_
 /// The `--link` flag, flattened into every command that reaches the bridge.
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub struct LinkFlag {
-    /// Which link reaches the bridge. `[bridge] link` in `wartui.toml` when omitted, else
-    /// `usb`. A `--bridge` path is always USB.
+    /// Which link reaches the device. `[device] link` in `wartui.toml` when omitted, else
+    /// `usb`. A `--device` path is always USB.
     #[arg(long, value_name = "LINK", value_parser = link_parser())]
     pub link: Option<Link>,
 }
@@ -58,9 +59,9 @@ impl clap::ValueEnum for LinkValue {
 
     fn to_possible_value(&self) -> Option<PossibleValue> {
         Some(match self.0 {
-            Link::Usb => PossibleValue::new("usb").help("The board's CH343, over USB"),
+            Link::Usb => PossibleValue::new("usb").help("The device's CH343, over USB"),
             Link::Bluetooth => PossibleValue::new("bluetooth")
-                .help("The board's C6, over Bluetooth, to a PC paired with it"),
+                .help("The device's C6, over Bluetooth, to a PC paired with it"),
         })
     }
 }
@@ -103,7 +104,7 @@ fn remembered_bridge_in(file: Option<&ConfigFile>) -> Bridge {
     match load_file(file) {
         Ok(config) => config.bridge,
         Err(error) => {
-            tracing::debug!(error = format_args!("{error:#}"), "no remembered bridge");
+            tracing::debug!(error = format_args!("{error:#}"), "no remembered device");
             Bridge::default()
         }
     }
@@ -172,7 +173,7 @@ mod tests {
         std::fs::write(&path, "pool = \"us\"\n").unwrap();
         let chain = format!("{:#}", load(Some(&path)).unwrap_err());
         assert!(chain.starts_with("parsing "), "{chain}");
-        assert!(chain.contains("wartui.toml: the bridge holds the channel pool"), "{chain}");
+        assert!(chain.contains("wartui.toml: the device holds the channel pool"), "{chain}");
         assert!(chain.contains("set it with `wartui pool`"), "{chain}");
         assert!(chain.contains("line 1"), "the parse error still names the line: {chain}");
     }
@@ -204,7 +205,7 @@ mod tests {
     fn config_remembered_bridge_returns_mac_when_file_holds_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        std::fs::write(&path, "[bridge]\nmac = \"AA:BB:CC:01:02:03\"\n").unwrap();
+        std::fs::write(&path, "[device]\nmac = \"AA:BB:CC:01:02:03\"\n").unwrap();
         assert_eq!(remembered(None, Some(path)).mac, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
     }
 
@@ -221,7 +222,7 @@ mod tests {
         // A broken config must not stop a command that only reads the bridge.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        for text in ["this is [not toml\n", "[bridge]\nmac = \"AA:BB:CC:01:02:03\"\ntypo = 1\n"] {
+        for text in ["this is [not toml\n", "[device]\nmac = \"AA:BB:CC:01:02:03\"\ntypo = 1\n"] {
             std::fs::write(&path, text).unwrap();
             assert_eq!(remembered(None, Some(path.clone())).mac, None, "{text:?}");
         }
@@ -232,8 +233,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let named = dir.path().join("named.toml");
         let default = dir.path().join("wartui.toml");
-        std::fs::write(&named, "[bridge]\nmac = \"AA:BB:CC:01:02:03\"\n").unwrap();
-        std::fs::write(&default, "[bridge]\nmac = \"02:00:5E:10:44:C0\"\n").unwrap();
+        std::fs::write(&named, "[device]\nmac = \"AA:BB:CC:01:02:03\"\n").unwrap();
+        std::fs::write(&default, "[device]\nmac = \"02:00:5E:10:44:C0\"\n").unwrap();
         let found = remembered(Some(&named), Some(default)).mac;
         assert_eq!(found, Some([0xAA, 0xBB, 0xCC, 1, 2, 3]));
     }
@@ -249,7 +250,7 @@ mod tests {
     fn config_remembered_bridge_returns_none_when_remember_is_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        std::fs::write(&path, "[bridge]\nremember = false\n").unwrap();
+        std::fs::write(&path, "[device]\nremember = false\n").unwrap();
         assert_eq!(remembered(None, Some(path)).mac, None);
     }
 
@@ -257,7 +258,7 @@ mod tests {
     fn config_remembered_bridge_returns_serial_when_file_holds_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        let text = "[bridge]\nmac = \"AA:BB:CC:01:02:03\"\nserial = \"AAAAAAAAAA\"\n";
+        let text = "[device]\nmac = \"AA:BB:CC:01:02:03\"\nserial = \"AAAAAAAAAA\"\n";
         std::fs::write(&path, text).unwrap();
         let bridge = remembered(None, Some(path));
         assert_eq!(bridge.serial.as_deref(), Some("AAAAAAAAAA"));
@@ -267,7 +268,7 @@ mod tests {
     fn config_save_refuses_out_of_range_value_and_leaves_file_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        let original = "[gps]\nbridge-rate-hz = 1\n";
+        let original = "[gps]\ndevice-rate-hz = 1\n";
         std::fs::write(&target, original).unwrap();
         let invalid = Config {
             gps: Gps { bridge_rate_hz: Some(9), wait_for_fix: None },
@@ -299,7 +300,7 @@ mod tests {
     fn config_create_if_missing_leaves_file_untouched_when_present() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        let original = "# mine\n[gps]\nbridge-rate-hz = 1\n";
+        let original = "# mine\n[gps]\ndevice-rate-hz = 1\n";
         std::fs::write(&target, original).unwrap();
 
         assert!(!create_if_missing(&target).unwrap());

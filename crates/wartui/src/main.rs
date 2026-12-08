@@ -1,7 +1,7 @@
 //! wartui's command line.
 //!
-//! `run` is the tool; `flash-fleet` and `flash-bridge` put the firmware on the boards it
-//! drives, and `ota` updates the nodes' firmware through the bridge. Everything else checks one
+//! `run` is the tool; `flash-nodes` and `update-device` put the firmware on the boards it
+//! drives, and `update-nodes` updates the nodes' firmware through the device. Everything else checks one
 //! link in the chain when `run` is not showing what it should, and `crates/wartui/README.md`
 //! § "When nothing arrives" has which to reach for.
 //! `--log-file` is there because the TUI owns the terminal, so the transport has nowhere else
@@ -11,10 +11,11 @@
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
 //! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`, `bluetooth` and
-//! `gps-cold-start` stop at one, `flash-bridge` once its link is open, and `sniff`, `ota` and
+//! `gps-cold-start` stop at one, `update-device` once its link is open, and `sniff`,
+//! `update-nodes` and
 //! `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view also reading a
 //! typed one as a key. Watching installs tokio's handler for the rest of the process, and
-//! `flash-bridge`'s download or build blocks its task, so it watches only once the link is open;
+//! `update-device`'s download or build blocks its task, so it watches only once the link is open;
 //! until then a ctrl-c ends the process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
@@ -85,8 +86,8 @@ struct Cli {
     #[arg(long, value_name = "PATH", global = true)]
     log_file: Option<PathBuf>,
 
-    /// The number of an open USB descriptor for the bridge's CH343, as `termux-usb -E` exports
-    /// it. The bridge is then reached through it instead of a serial port.
+    /// The number of an open USB descriptor for the device's CH343, as `termux-usb -E` exports
+    /// it. The device is then reached through it instead of a serial port.
     #[arg(long, value_name = "N", global = true, env = "TERMUX_USB_FD")]
     usb_fd: Option<i32>,
 
@@ -105,40 +106,43 @@ enum Command {
     Analyze(analyze::Args),
     /// Upload a capture to WDGWars and WiGLE.
     Upload(upload::Args),
-    /// Print every frame the bridge hears.
+    /// Print every frame the device hears.
     Sniff(sniff::Args),
-    /// Ask the bridge for its counters and uptime.
+    /// Ask the device for its counters and uptime.
     Status(status::Args),
-    /// Reboot the bridge, for when it has stopped answering.
+    /// Reboot the device, for when it has stopped answering.
     Reset(reset::Args),
     /// Switch one node off and on through the carrier board.
     PowerCycle(power_cycle::Args),
-    /// Read or set the carrier's lid fan duty, which the bridge keeps across its reboots.
+    /// Read or set the carrier's lid fan duty, which the device keeps across its reboots.
     Fan(fan::Args),
-    /// Read or set the channel pool, which the bridge keeps across its reboots.
+    /// Read or set the channel pool, which the device keeps across its reboots.
     Pool(pool::Args),
-    /// Start or stop the bridge's scan, or show it. The bridge scans on with no host attached.
+    /// Start or stop the device's scan, or show it. The device scans on with no host attached.
     Scan(scan::Args),
-    /// Show the bridge's microSD card, format it, set whether the bridge logs to it and its bus
+    /// Show the device's microSD card, format it, set whether the device logs to it and its bus
     /// clock, or list, pull and delete the log's files.
     Sd(sd::Args),
     /// Print an SD card log as text, from log files read off the card. `sd log` is the setting.
     SdLog(sd_log::Args),
     /// List the Espressif boards and CH343s attached, and the address of each, asking each CH343.
     Ports,
-    /// Flash node firmware onto every attached ESP32-C5, skipping the P4 bridge.
+    /// Flash node firmware onto every attached ESP32-C5, skipping the device.
+    #[command(name = "flash-nodes")]
     FlashFleet(flash::fleet::Args),
-    /// Update the P4 bridge's firmware over its link.
+    /// Update the device's firmware over its USB or Bluetooth link.
+    #[command(name = "update-device")]
     FlashBridge(flash::bridge::Args),
-    /// Update nodes' firmware through the bridge.
+    /// Update the nodes' firmware through the device.
+    #[command(name = "update-nodes")]
     Ota(ota::Args),
-    /// Pair this PC with the bridge over Bluetooth, forget it, or let phones link to it.
+    /// Pair this PC with the device over Bluetooth, forget it, or let phones link to it.
     Bluetooth(bluetooth::Args),
     /// Drive the simulator into a store with nothing drawn, and report what it
     /// cost the disk.
     #[command(hide = true)]
     Bench(bench::Args),
-    /// Cold-start the bridge's GPS receiver, or with `--dump` measure its navigation database.
+    /// Cold-start the device's GPS receiver, or with `--dump` measure its navigation database.
     #[command(hide = true)]
     GpsColdStart(gps_bench::Args),
 }
@@ -184,8 +188,8 @@ async fn command(cli: Cli) -> std::process::ExitCode {
     }
     let outcome = match cli.command {
         // Each command loads `wartui.toml` itself, if at all. `status`, `sniff`, `reset`,
-        // `power-cycle`, `fan`, `pool`, `scan`, `ota`, `bluetooth` and `gps-cold-start` read a
-        // broken one as no bridge remembered, and `ports` and `flash-fleet` never read it.
+        // `power-cycle`, `fan`, `pool`, `scan`, `update-nodes`, `bluetooth` and `gps-cold-start`
+        // read a broken one as no device remembered, and `ports` and `flash-nodes` never read it.
         None => run::run(cli.run).await,
         Some(Command::Run(args)) => run::run(args).await,
         Some(Command::Export(args)) => export::run(args),
@@ -226,7 +230,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
         // The exit that follows can still free it: the kernel lets some held ports go there.
         eprintln!(
             "{path} has not closed. If this command does not return, unplug and replug the \
-             bridge's USB data cable"
+             cable in the device's DATA port"
         );
     }
     drop(log);
@@ -261,8 +265,8 @@ pub(crate) async fn interruptible<T>(command: impl Future<Output = Result<T>>) -
 ///
 /// They are flattened into [`Cli`] so that a bare `wartui` runs, which means clap
 /// accepts them before any subcommand too, and then nothing reads them:
-/// `wartui --bridge X status` opens whatever board detection found and reports that
-/// no bridge was there. An argument that silently does nothing is worse than an error,
+/// `wartui --device X status` opens whatever board detection found and reports that
+/// no device was there. An argument that silently does nothing is worse than an error,
 /// so one typed there is refused. `--log-file` is global and means the same in either
 /// place.
 fn parse<I, T>(args: I) -> Result<Cli, clap::Error>
@@ -312,7 +316,7 @@ fn logging(path: Option<&Path>) -> Result<Option<wartui_desktop::log::WorkerGuar
 /// and sits on an adjacent device node, so a path says nothing about which node it
 /// reaches — while a node's USB serial number *is* its MAC, so the OS has already
 /// answered, with nothing opened and no `esp` tool. A CH343's serial number is its own,
-/// so each is asked with `Identify` (`serial::probe`), and the row names the bridge
+/// so each is asked with `Identify` (`serial::probe`), and the row names the device
 /// that answered. A node is the row `wartui sniff` attributes heartbeats to.
 async fn ports() -> Result<()> {
     let attached = ports::attached();
@@ -326,7 +330,7 @@ async fn ports() -> Result<()> {
         let (address, product) = if is_ch343(&candidate) {
             let probed = serial::probe(&attached, candidate.clone()).await;
             match (probed.mac, probed.opened) {
-                (Some(mac), _) => (mac::full(&mac).to_string(), "P4 bridge on a CH343"),
+                (Some(mac), _) => (mac::full(&mac).to_string(), "wartui device on a CH343"),
                 (None, true) => ("not answering".to_owned(), "CH343"),
                 (None, false) => ("busy or refused".to_owned(), "CH343"),
             }
@@ -353,16 +357,16 @@ fn no_boards_notice() -> String {
     [
         "No Espressif board or CH343 is attached.".to_owned(),
         NO_FIRMWARE_P4.to_owned(),
-        "A bridge not listed here can be named only by its path: --bridge PATH.".to_owned(),
+        "A device not listed here can be named only by its path: --device PATH.".to_owned(),
     ]
     .join("\n")
 }
 
-/// The bridge saved in `wartui.toml`, from `explicit` (`--config`) or the default file, for a
+/// The device saved in `wartui.toml`, from `explicit` (`--config`) or the default file, for a
 /// command that does not save it to open first.
 ///
-/// What the transport remembers into it is dropped at exit. Only `run` and `flash-bridge` save
-/// the bridge, so a one-off `wartui status --bridge X` never decides what every later run opens.
+/// What the transport remembers into it is dropped at exit. Only `run` and `update-device` save
+/// the device, so a one-off `wartui status --device X` never decides what every later run opens.
 fn memory(explicit: Option<&Path>) -> BridgeMemory {
     unsaved_memory(&config::remembered_bridge(explicit))
 }
@@ -377,17 +381,17 @@ fn unsaved_memory(saved: &config::Bridge) -> BridgeMemory {
     memory
 }
 
-/// The link a command reaches the bridge over: `--link`, else what a `--bridge` path says, since
-/// a path is a USB port, else `[bridge] link` as `saved`, else USB.
+/// The link a command reaches the device over: `--link`, else what a `--device` path says, since
+/// a path is a USB port, else `[device] link` as `saved`, else USB.
 ///
 /// # Errors
-/// When `--link bluetooth` is given with a `--bridge` path.
+/// When `--link bluetooth` is given with a `--device` path.
 fn link_for(flag: Option<Link>, bridge: Option<&str>, saved: Option<Link>) -> Result<Link> {
     let by_path = bridge.filter(|bridge| matches!(spec(bridge), BridgeSpec::Path(_)));
     match (flag, by_path) {
         (Some(Link::Bluetooth), Some(path)) => anyhow::bail!(
-            "--bridge {path} is a USB port; over --link bluetooth, name the bridge by its \
-             address: --bridge XX:YY"
+            "--device {path} is a USB port; over --link bluetooth, name the device by its \
+             address: --device XX:YY"
         ),
         (Some(link), _) => Ok(link),
         (None, Some(_)) => Ok(Link::Usb),
@@ -531,7 +535,7 @@ impl OnOff {
     }
 }
 
-/// How a `--bridge` value was meant. Parsing it cannot fail: what is not an address
+/// How a `--device` value was meant. Parsing it cannot fail: what is not an address
 /// is a path, and whether that path exists is the transport's question.
 fn spec(bridge: &str) -> BridgeSpec {
     bridge.parse().unwrap_or_else(|never| match never {})
@@ -544,7 +548,7 @@ fn spec(bridge: &str) -> BridgeSpec {
 fn describe(event: &LinkEvent) -> Option<String> {
     match event {
         LinkEvent::Connected(info) => {
-            Some(format!("bridge {}, firmware {}", mac::full(&info.mac), info.fw_version))
+            Some(format!("device {}, firmware {}", mac::full(&info.mac), info.fw_version))
         }
         // The transport is connected and waits on the OS's pairing dialog, or past it on the
         // bridge's answer: its notice alone.
@@ -648,30 +652,31 @@ fn bluetooth_silence_text(bridge: Option<&str>, listing: Listing) -> String {
     let where_ = bridge.map_or_else(String::new, |name| format!(" as {name}"));
     let mut lines = vec![
         format!(
-            "nothing has identified itself as a bridge{where_} over Bluetooth after {seconds}s."
+            "nothing has identified itself as a wartui device{where_} over Bluetooth after \
+             {seconds}s."
         ),
         "Usually one of:".to_owned(),
     ];
     if listing == Listing::Unpaired {
         lines.push(
-            "  - this PC is not paired with the bridge, which serves no other: pair once with \
+            "  - this PC is not paired with the device, which serves no other: pair once with \
              `wartui bluetooth pair`"
                 .to_owned(),
         );
     }
     lines.push(format!(
-        "  - a USB host holds the bridge, which serves Bluetooth again {}s after USB falls silent",
+        "  - a USB host holds the device, which serves Bluetooth again {}s after USB falls silent",
         wartui_proto::link::HOST_SILENCE_SECS
     ));
     if listing == Listing::Paired {
         lines.push(
-            "  - the bridge has forgotten this PC, as after another host's `wartui bluetooth \
+            "  - the device has forgotten this PC, as after another host's `wartui bluetooth \
              forget`: pair again with `wartui bluetooth pair --fresh`"
                 .to_owned(),
         );
     }
     lines.extend([
-        "  - the bridge is starting, or out of range".to_owned(),
+        "  - the device is starting, or out of range".to_owned(),
         "`--log-file` records what the transport tried.".to_owned(),
     ]);
     lines.join("\n")
@@ -745,32 +750,32 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
     let (where_, wartui_reset, opened) = match (bridge, &named) {
         (Some(name), Some(BridgeSpec::Path(path))) => (
             format!("on {path}"),
-            format!("wartui reset --bridge {name}"),
-            "The port opened, so a device is there and it is not speaking the link protocol.",
+            format!("wartui reset --device {name}"),
+            "The port opened, so a board is there and it is not speaking the link protocol.",
         ),
         (Some(name), _) => (
             format!("as {name}"),
-            format!("wartui reset --bridge {name}"),
+            format!("wartui reset --device {name}"),
             "Each CH343 attached was asked, and none has answered with that address.",
         ),
         (None, _) => (
             "on the board that was detected".to_owned(),
             "wartui reset".to_owned(),
-            "The port opened, so a device is there and it is not speaking the link protocol.",
+            "The port opened, so a board is there and it is not speaking the link protocol.",
         ),
     };
     // Assembled a line at a time: a continued literal puts the source's own
     // indentation inside the string.
     let mut lines = vec![
-        format!("nothing has identified itself as a bridge {where_} after {seconds}s."),
+        format!("nothing has identified itself as a wartui device {where_} after {seconds}s."),
         opened.to_owned(),
         "Usually one of:".to_owned(),
     ];
     if by_path {
-        lines.push("  - it is running node firmware rather than bridge firmware".to_owned());
+        lines.push("  - it is running node firmware rather than device firmware".to_owned());
     }
     lines.extend([
-        format!("  - the bridge is wedged, which a reboot clears: {wartui_reset}"),
+        format!("  - the device is wedged, which a reboot clears: {wartui_reset}"),
         // Reachable with the port open: the exclusive open is refused only by a holder that
         // took `TIOCEXCL` or `flock`. One that took neither, such as `cat`, keeps reading from it.
         "  - another program is holding the port".to_owned(),
@@ -831,10 +836,10 @@ mod tests {
     }
 
     #[test]
-    fn cli_parser_rejects_global_bridge_flag_when_placed_before_subcommand() {
-        let error = parse(["wartui", "--bridge", "/dev/ttyACM2", "status"]).err().unwrap();
+    fn cli_parser_rejects_global_device_flag_when_placed_before_subcommand() {
+        let error = parse(["wartui", "--device", "/dev/ttyACM2", "status"]).err().unwrap();
         let message = error.to_string();
-        assert!(message.contains("wartui status --bridge"), "{message}");
+        assert!(message.contains("wartui status --device"), "{message}");
     }
 
     #[test]
@@ -846,29 +851,29 @@ mod tests {
     }
 
     #[test]
-    fn cli_parser_passes_bridge_argument_when_placed_after_subcommand() {
-        let cli = parse(["wartui", "status", "--bridge", "/dev/ttyACM2"]).unwrap();
+    fn cli_parser_passes_device_argument_when_placed_after_subcommand() {
+        let cli = parse(["wartui", "status", "--device", "/dev/ttyACM2"]).unwrap();
         let Some(Command::Status(args)) = cli.command else { panic!("not status") };
         assert_eq!(args.bridge.as_deref(), Some("/dev/ttyACM2"));
     }
 
     #[test]
-    fn cli_parser_accepts_mac_address_as_bridge_spec_when_parsing_args() {
-        let cli = parse(["wartui", "status", "--bridge", "02:00:5E:10:44:C0"]).unwrap();
+    fn cli_parser_accepts_mac_address_as_device_spec_when_parsing_args() {
+        let cli = parse(["wartui", "status", "--device", "02:00:5E:10:44:C0"]).unwrap();
         let Some(Command::Status(args)) = cli.command else { panic!("not status") };
-        assert!(matches!(spec(args.bridge.as_deref().expect("a bridge")), BridgeSpec::Mac(_)));
+        assert!(matches!(spec(args.bridge.as_deref().expect("a device")), BridgeSpec::Mac(_)));
     }
 
     #[test]
     fn cli_parser_defaults_to_run_command_when_subcommand_is_omitted() {
-        let cli = parse(["wartui", "--bridge", "/dev/ttyACM2"]).unwrap();
+        let cli = parse(["wartui", "--device", "/dev/ttyACM2"]).unwrap();
         assert!(cli.command.is_none());
         assert_eq!(cli.run.bridge.as_deref(), Some("/dev/ttyACM2"));
     }
 
     #[test]
     fn cli_parser_rejects_removed_flags_when_given_before_or_after_subcommand() {
-        // The bridge holds the pool, set with `wartui pool` or the settings modal; the store
+        // The device holds the pool, set with `wartui pool` or the settings modal; the store
         // commits at its built-in interval.
         for flag in [["--pool", "eu"], ["--commit-interval", "500"]] {
             for args in [
@@ -884,7 +889,7 @@ mod tests {
     fn cli_parser_rejects_sim_node_count_when_over_max_nodes() {
         let max = wartui_proto::plan::MAX_NODES.to_string();
         let over = (wartui_proto::plan::MAX_NODES + 1).to_string();
-        for command in [None, Some("run"), Some("sniff"), Some("status"), Some("ota")] {
+        for command in [None, Some("run"), Some("sniff"), Some("status"), Some("update-nodes")] {
             let args: Vec<&str> =
                 ["wartui"].into_iter().chain(command).chain(["--sim", &over]).collect();
             assert!(parse(args.as_slice()).is_err(), "{args:?} should be refused");
@@ -895,8 +900,8 @@ mod tests {
     #[test]
     fn cli_parser_accepts_log_file_flag_when_placed_before_or_after_subcommand() {
         for args in [
-            ["wartui", "--log-file", "w.log", "status", "--bridge", "/dev/x"],
-            ["wartui", "status", "--log-file", "w.log", "--bridge", "/dev/x"],
+            ["wartui", "--log-file", "w.log", "status", "--device", "/dev/x"],
+            ["wartui", "status", "--log-file", "w.log", "--device", "/dev/x"],
         ] {
             let cli = parse(args).unwrap();
             assert_eq!(cli.log_file.as_deref(), Some(std::path::Path::new("w.log")));
@@ -923,15 +928,15 @@ mod tests {
 
     #[test]
     fn cli_parser_accepts_config_flag_when_passed_after_bridge_reading_subcommand() {
-        for command in ["status", "sniff", "reset", "ota"] {
+        for command in ["status", "sniff", "reset", "update-nodes"] {
             assert!(parse(["wartui", command, "--config", "w.toml"]).is_ok(), "{command}");
         }
-        assert!(parse(["wartui", "flash-bridge", "--config", "w.toml"]).is_ok());
+        assert!(parse(["wartui", "update-device", "--config", "w.toml"]).is_ok());
     }
 
     #[test]
     fn cli_parser_accepts_power_cycle_when_given_slot_bridge_and_config() {
-        let args = ["wartui", "power-cycle", "--slot", "N3", "--bridge", "44:C0", "--config", "w"];
+        let args = ["wartui", "power-cycle", "--slot", "N3", "--device", "44:C0", "--config", "w"];
         assert!(matches!(parse(args).unwrap().command, Some(Command::PowerCycle(_))));
         // Which node is the whole question, so there is no default.
         assert!(parse(["wartui", "power-cycle"]).is_err());
@@ -939,7 +944,7 @@ mod tests {
 
     #[test]
     fn cli_parser_accepts_gps_cold_start_when_given_dump_bridge_and_config() {
-        let args = ["wartui", "gps-cold-start", "--dump", "--bridge", "44:C0", "--config", "w"];
+        let args = ["wartui", "gps-cold-start", "--dump", "--device", "44:C0", "--config", "w"];
         assert!(matches!(parse(args).unwrap().command, Some(Command::GpsColdStart(_))));
         assert!(matches!(
             parse(["wartui", "gps-cold-start"]).unwrap().command,
@@ -949,8 +954,8 @@ mod tests {
 
     #[test]
     fn cli_parser_refuses_bluetooth_when_given_a_slot() {
-        // The bridge picks the node that scans Bluetooth; `scan start --bluetooth` asks for it.
-        // `bluetooth` pairs this PC with the bridge, and names no node.
+        // The device picks the node that scans Bluetooth; `scan start --bluetooth` asks for it.
+        // `bluetooth` pairs this PC with the device, and names no node.
         assert!(parse(["wartui", "bluetooth", "N3"]).is_err());
         assert!(parse(["wartui", "bluetooth"]).is_err(), "an action is required");
     }
@@ -959,9 +964,9 @@ mod tests {
     fn cli_parser_accepts_bluetooth_pair_and_forget_when_given_their_flags() {
         for args in [
             ["wartui", "bluetooth", "pair"].as_slice(),
-            &["wartui", "bluetooth", "pair", "--bridge", "44:C0", "--config", "w.toml"],
+            &["wartui", "bluetooth", "pair", "--device", "44:C0", "--config", "w.toml"],
             &["wartui", "bluetooth", "forget"],
-            &["wartui", "bluetooth", "forget", "--bridge", "44:C0", "--link", "bluetooth"],
+            &["wartui", "bluetooth", "forget", "--device", "44:C0", "--link", "bluetooth"],
             &["wartui", "bluetooth", "forget", "--link", "usb", "--config", "w.toml"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
@@ -974,7 +979,7 @@ mod tests {
         for args in [
             ["wartui", "bluetooth", "wardrive-esp"].as_slice(),
             &["wartui", "bluetooth", "wardrive-esp", "on"],
-            &["wartui", "bluetooth", "wardrive-esp", "off", "--bridge", "44:C0", "--link", "usb"],
+            &["wartui", "bluetooth", "wardrive-esp", "off", "--device", "44:C0", "--link", "usb"],
             &["wartui", "bluetooth", "wardrive-esp", "--config", "w.toml"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
@@ -995,7 +1000,7 @@ mod tests {
 
     #[test]
     fn cli_parser_accepts_fresh_only_when_passed_to_bluetooth_pair() {
-        let fresh = ["wartui", "bluetooth", "pair", "--fresh", "--bridge", "44:C0"];
+        let fresh = ["wartui", "bluetooth", "pair", "--fresh", "--device", "44:C0"];
         assert!(matches!(parse(fresh).map(|cli| cli.command), Ok(Some(Command::Bluetooth(_)))));
         assert!(parse(["wartui", "bluetooth", "forget", "--fresh"]).is_err());
     }
@@ -1010,9 +1015,9 @@ mod tests {
     fn cli_parser_accepts_scan_when_given_an_action_or_none() {
         for args in [
             ["wartui", "scan"].as_slice(),
-            &["wartui", "scan", "--bridge", "44:C0", "--config", "w.toml"],
+            &["wartui", "scan", "--device", "44:C0", "--config", "w.toml"],
             &["wartui", "scan", "start"],
-            &["wartui", "scan", "start", "--bluetooth", "--bridge", "44:C0"],
+            &["wartui", "scan", "start", "--bluetooth", "--device", "44:C0"],
             &["wartui", "scan", "stop", "--config", "w.toml"],
             &["wartui", "scan", "stop", "--sim"],
         ] {
@@ -1029,7 +1034,7 @@ mod tests {
             &["wartui", "scan", "wifi"],
             &["wartui", "scan", "stop", "--bluetooth"],
             &["wartui", "scan", "--bluetooth"],
-            &["wartui", "scan", "--bridge", "44:C0", "start"],
+            &["wartui", "scan", "--device", "44:C0", "start"],
         ] {
             assert!(parse(args).is_err(), "{args:?} should be refused");
         }
@@ -1039,7 +1044,7 @@ mod tests {
     fn cli_parser_accepts_sd_when_given_format_or_nothing() {
         for args in [
             ["wartui", "sd"].as_slice(),
-            &["wartui", "sd", "--bridge", "44:C0", "--config", "w.toml"],
+            &["wartui", "sd", "--device", "44:C0", "--config", "w.toml"],
             &["wartui", "sd", "format"],
             &["wartui", "sd", "format", "--link", "usb", "--log-file", "w.log"],
             &["wartui", "sd", "format", "--sim"],
@@ -1055,7 +1060,7 @@ mod tests {
             ["wartui", "sd", "log"].as_slice(),
             &["wartui", "sd", "log", "on"],
             &["wartui", "sd", "log", "off"],
-            &["wartui", "sd", "log", "off", "--bridge", "44:C0", "--link", "usb"],
+            &["wartui", "sd", "log", "off", "--device", "44:C0", "--link", "usb"],
             &["wartui", "sd", "log", "on", "--sim"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
@@ -1080,7 +1085,7 @@ mod tests {
             ["wartui", "sd", "speed"].as_slice(),
             &["wartui", "sd", "speed", "8"],
             &["wartui", "sd", "speed", "20"],
-            &["wartui", "sd", "speed", "20", "--bridge", "44:C0", "--link", "usb"],
+            &["wartui", "sd", "speed", "20", "--device", "44:C0", "--link", "usb"],
             &["wartui", "sd", "speed", "8", "--sim"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
@@ -1104,13 +1109,13 @@ mod tests {
         for args in [
             ["wartui", "sd", "files"].as_slice(),
             &["wartui", "sd", "files", "--sim"],
-            &["wartui", "sd", "files", "--bridge", "44:C0", "--link", "bluetooth"],
+            &["wartui", "sd", "files", "--device", "44:C0", "--link", "bluetooth"],
             &["wartui", "sd", "files", "pull", "7"],
             &["wartui", "sd", "files", "pull", "7", "00000008.BIN", "LOG/00000009.BIN"],
             &["wartui", "sd", "files", "pull", "--all", "--to", "logs", "--force"],
             &["wartui", "sd", "files", "pull", "--all", "--sim"],
             &["wartui", "sd", "files", "delete", "7", "8"],
-            &["wartui", "sd", "files", "delete", "--all", "--bridge", "44:C0"],
+            &["wartui", "sd", "files", "delete", "--all", "--device", "44:C0"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert!(matches!(cli.command, Some(Command::Sd(_))), "{args:?}");
@@ -1149,7 +1154,7 @@ mod tests {
         for args in [
             ["wartui", "sd-log"].as_slice(),
             &["wartui", "sd-log", "--verbose"],
-            &["wartui", "sd-log", "LOG", "--bridge", "44:C0"],
+            &["wartui", "sd-log", "LOG", "--device", "44:C0"],
         ] {
             assert!(parse(args).is_err(), "{args:?} should be refused");
         }
@@ -1159,7 +1164,7 @@ mod tests {
     fn cli_parser_refuses_sd_when_given_unknown_action_or_flag_before_it() {
         for args in [
             ["wartui", "sd", "erase"].as_slice(),
-            &["wartui", "sd", "--bridge", "44:C0", "format"],
+            &["wartui", "sd", "--device", "44:C0", "format"],
             &["wartui", "sd", "format", "--yes"],
         ] {
             assert!(parse(args).is_err(), "{args:?} should be refused");
@@ -1168,7 +1173,7 @@ mod tests {
 
     #[test]
     fn cli_parser_accepts_fan_when_given_duty_bridge_and_config_or_nothing() {
-        let args = ["wartui", "fan", "40", "--bridge", "44:C0", "--config", "w"];
+        let args = ["wartui", "fan", "40", "--device", "44:C0", "--config", "w"];
         assert!(matches!(parse(args).unwrap().command, Some(Command::Fan(_))));
         assert!(matches!(parse(["wartui", "fan"]).unwrap().command, Some(Command::Fan(_))));
     }
@@ -1180,17 +1185,17 @@ mod tests {
     }
 
     #[test]
-    fn cli_parser_rejects_bridge_and_config_flags_when_passed_to_flash_fleet() {
-        // It knows a P4 bridge by its USB IDs, so it has no use for either.
-        for flag in [["--bridge", "/dev/x"], ["--config", "w.toml"]] {
-            let args = ["wartui", "flash-fleet", flag[0], flag[1]];
+    fn cli_parser_rejects_device_and_config_flags_when_passed_to_flash_nodes() {
+        // It knows the device by its USB IDs, so it has no use for either.
+        for flag in [["--device", "/dev/x"], ["--config", "w.toml"]] {
+            let args = ["wartui", "flash-nodes", flag[0], flag[1]];
             assert!(parse(args).is_err(), "{args:?} should be refused");
         }
     }
 
     #[test]
     fn cli_parser_rejects_config_flag_when_placed_before_other_subcommand() {
-        // `run`'s flags are refused ahead of another subcommand, same as `--bridge` above.
+        // `run`'s flags are refused ahead of another subcommand, same as `--device` above.
         let error = parse(["wartui", "--config", "w.toml", "status"]).err().unwrap();
         let advice = "put it after the subcommand: wartui status --config";
         assert!(error.to_string().contains(advice), "{error}");
@@ -1202,58 +1207,58 @@ mod tests {
     }
 
     #[test]
-    fn cli_parser_accepts_flash_fleet_when_given_image_and_dry_run() {
-        let cli = parse(["wartui", "flash-fleet", "--image", "fw.bin", "--dry-run"]).unwrap();
-        let Some(Command::FlashFleet(args)) = cli.command else { panic!("not flash-fleet") };
+    fn cli_parser_accepts_flash_nodes_when_given_image_and_dry_run() {
+        let cli = parse(["wartui", "flash-nodes", "--image", "fw.bin", "--dry-run"]).unwrap();
+        let Some(Command::FlashFleet(args)) = cli.command else { panic!("not flash-nodes") };
         assert_eq!(args.image.as_deref(), Some(std::path::Path::new("fw.bin")));
         assert!(args.dry_run);
         assert_eq!(args.jobs, 4);
     }
 
     #[test]
-    fn cli_parser_refuses_flash_fleet_when_given_features() {
+    fn cli_parser_refuses_flash_nodes_when_given_features() {
         // The node firmware builds for one chip and has no features to choose.
-        assert!(parse(["wartui", "flash-fleet", "--features", "esp32c5"]).is_err());
+        assert!(parse(["wartui", "flash-nodes", "--features", "esp32c5"]).is_err());
     }
 
     #[test]
-    fn cli_parser_accepts_flash_bridge_when_given_image_and_dry_run() {
-        let cli = parse(["wartui", "flash-bridge", "--image", "fw.bin", "--dry-run"]).unwrap();
-        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not flash-bridge") };
+    fn cli_parser_accepts_update_device_when_given_image_and_dry_run() {
+        let cli = parse(["wartui", "update-device", "--image", "fw.bin", "--dry-run"]).unwrap();
+        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
         assert_eq!(args.image.as_deref(), Some(std::path::Path::new("fw.bin")));
         assert!(args.dry_run);
         assert_eq!(args.bridge, None);
     }
 
     #[test]
-    fn cli_parser_accepts_flash_bridge_when_given_bridge() {
-        let cli = parse(["wartui", "flash-bridge", "--bridge", "71:F4"]).unwrap();
-        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not flash-bridge") };
+    fn cli_parser_accepts_update_device_when_given_device() {
+        let cli = parse(["wartui", "update-device", "--device", "71:F4"]).unwrap();
+        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
         assert_eq!(args.bridge.as_deref(), Some("71:F4"));
     }
 
     #[test]
-    fn cli_parser_accepts_flash_bridge_when_given_first_flash_and_loader() {
+    fn cli_parser_accepts_update_device_when_given_first_flash_and_loader() {
         let cli = parse([
             "wartui",
-            "flash-bridge",
-            "--bridge",
+            "update-device",
+            "--device",
             "/dev/ttyACM0",
             "--first-flash",
             "--loader",
             "l.bin",
         ])
         .unwrap();
-        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not flash-bridge") };
+        let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
         assert!(args.first_flash);
         assert_eq!(args.loader.as_deref(), Some(std::path::Path::new("l.bin")));
         assert_eq!(args.bridge.as_deref(), Some("/dev/ttyACM0"));
     }
 
     #[test]
-    fn cli_parser_refuses_flash_bridge_when_given_features() {
-        // The P4 bridge firmware has no features to select.
-        assert!(parse(["wartui", "flash-bridge", "--features", "gps"]).is_err());
+    fn cli_parser_refuses_update_device_when_given_features() {
+        // The device firmware has no features to select.
+        assert!(parse(["wartui", "update-device", "--features", "gps"]).is_err());
     }
 
     #[test]
@@ -1288,7 +1293,7 @@ mod tests {
             &["wartui", "scan"],
             &["wartui", "scan", "start"],
             &["wartui", "scan", "stop"],
-            &["wartui", "ota"],
+            &["wartui", "update-nodes"],
         ] {
             for flags in
                 [["--link", "bluetooth", "--sim"].as_slice(), &["--sim", "2", "--link", "usb"]]
@@ -1303,24 +1308,84 @@ mod tests {
     #[test]
     fn cli_parser_takes_link_when_passed_to_an_update() {
         for (args, link) in [
-            (["wartui", "flash-bridge", "--link", "bluetooth"].as_slice(), Link::Bluetooth),
-            (&["wartui", "flash-bridge", "--bridge", "44:C0", "--link", "usb"], Link::Usb),
-            (&["wartui", "flash-bridge", "--link=bluetooth", "--dry-run"], Link::Bluetooth),
+            (["wartui", "update-device", "--link", "bluetooth"].as_slice(), Link::Bluetooth),
+            (&["wartui", "update-device", "--device", "44:C0", "--link", "usb"], Link::Usb),
+            (&["wartui", "update-device", "--link=bluetooth", "--dry-run"], Link::Bluetooth),
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
-            let Some(Command::FlashBridge(args)) = cli.command else { panic!("not flash-bridge") };
+            let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
             assert_eq!(args.link, Some(link));
         }
         for args in [
-            ["wartui", "ota", "--link", "bluetooth"].as_slice(),
-            &["wartui", "--log-file", "w.log", "ota", "--node", "N3", "--link", "usb"],
+            ["wartui", "update-nodes", "--link", "bluetooth"].as_slice(),
+            &["wartui", "--log-file", "w.log", "update-nodes", "--node", "N3", "--link", "usb"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert!(matches!(cli.command, Some(Command::Ota(_))), "{args:?}");
         }
         // Before the subcommand it is `run`'s, and refused there as any other.
-        let error = parse(["wartui", "--link", "bluetooth", "flash-bridge"]).err().unwrap();
-        assert!(error.to_string().contains("wartui flash-bridge --link"), "{error}");
+        let error = parse(["wartui", "--link", "bluetooth", "update-device"]).err().unwrap();
+        assert!(error.to_string().contains("wartui update-device --link"), "{error}");
+    }
+
+    #[test]
+    fn cli_parser_accepts_updates_when_given_update_device_update_nodes_or_flash_nodes() {
+        let cli = parse(["wartui", "update-device"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::FlashBridge(_))));
+        let cli = parse(["wartui", "update-nodes"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Ota(_))));
+        let cli = parse(["wartui", "flash-nodes"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::FlashFleet(_))));
+    }
+
+    #[test]
+    fn cli_parser_refuses_command_when_given_flash_bridge_ota_or_flash_fleet() {
+        for command in ["flash-bridge", "ota", "flash-fleet"] {
+            let Err(error) = parse(["wartui", command]) else { panic!("{command} parsed") };
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand, "{command}");
+        }
+    }
+
+    #[test]
+    fn cli_parser_accepts_device_flag_when_given_to_any_command_that_opens_a_device() {
+        for command in [
+            ["wartui"].as_slice(),
+            &["wartui", "run"],
+            &["wartui", "status"],
+            &["wartui", "sniff"],
+            &["wartui", "reset"],
+            &["wartui", "power-cycle", "--slot", "N3"],
+            &["wartui", "fan"],
+            &["wartui", "pool"],
+            &["wartui", "scan"],
+            &["wartui", "sd"],
+            &["wartui", "bluetooth", "pair"],
+            &["wartui", "bluetooth", "forget"],
+            &["wartui", "bluetooth", "wardrive-esp"],
+            &["wartui", "gps-cold-start"],
+            &["wartui", "update-device"],
+            &["wartui", "update-nodes"],
+        ] {
+            let args: Vec<&str> = command.iter().copied().chain(["--device", "44:C0"]).collect();
+            assert!(parse(args.as_slice()).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn cli_parser_refuses_bridge_flag_when_given_to_any_command() {
+        for command in [
+            ["wartui"].as_slice(),
+            &["wartui", "run"],
+            &["wartui", "status"],
+            &["wartui", "reset"],
+            &["wartui", "bluetooth", "pair"],
+            &["wartui", "update-device"],
+            &["wartui", "update-nodes"],
+        ] {
+            let args: Vec<&str> = command.iter().copied().chain(["--bridge", "44:C0"]).collect();
+            let Err(error) = parse(args.as_slice()) else { panic!("{args:?} parsed") };
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument, "{args:?}");
+        }
     }
 
     #[test]
@@ -1356,7 +1421,7 @@ mod tests {
     fn link_choice_refuses_bluetooth_when_bridge_is_a_path() {
         let error = link_for(Some(Link::Bluetooth), Some("/dev/ttyACM0"), None).unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("--bridge XX:YY"), "{message}");
+        assert!(message.contains("--device XX:YY"), "{message}");
         assert!(message.contains("--link bluetooth"), "{message}");
     }
 
@@ -1366,7 +1431,7 @@ mod tests {
         let seconds = connect_wait(Link::Bluetooth).as_secs();
         let after = format!("as 44:C0 over Bluetooth after {seconds}s");
         assert!(notice.contains(&after), "{notice}");
-        assert!(notice.contains("a USB host holds the bridge"), "{notice}");
+        assert!(notice.contains("a USB host holds the device"), "{notice}");
         // Nothing about ports: none was opened.
         assert!(!notice.contains("CH343"), "{notice}");
         assert!(!notice.contains("not paired"), "{notice}");
@@ -1378,7 +1443,7 @@ mod tests {
         let notice = bluetooth_silence_text(None, Listing::Unpaired);
         let lines: Vec<&str> = notice.lines().collect();
         assert!(lines[2].contains("not paired") && lines[2].contains("wartui bluetooth pair"));
-        assert!(lines[3].contains("a USB host holds the bridge"), "{notice}");
+        assert!(lines[3].contains("a USB host holds the device"), "{notice}");
         assert!(!notice.contains("forgotten"), "{notice}");
     }
 
@@ -1386,8 +1451,8 @@ mod tests {
     fn cli_diagnostics_names_forgotten_pairing_when_pc_is_paired_with_silent_bridge() {
         let notice = bluetooth_silence_text(None, Listing::Paired);
         let lines: Vec<&str> = notice.lines().collect();
-        assert!(lines[2].contains("a USB host holds the bridge"), "{notice}");
-        assert!(lines[3].contains("the bridge has forgotten this PC"), "{notice}");
+        assert!(lines[2].contains("a USB host holds the device"), "{notice}");
+        assert!(lines[3].contains("the device has forgotten this PC"), "{notice}");
         assert!(lines[3].contains("`wartui bluetooth pair --fresh`"), "{notice}");
         assert!(!notice.contains("not paired"), "{notice}");
     }
@@ -1439,7 +1504,7 @@ mod tests {
         let notice = no_boards_notice();
         assert!(notice.contains("CH343"), "{notice}");
         assert!(notice.contains("firmware/p4-bridge/README.md"), "{notice}");
-        assert!(notice.contains("--bridge PATH"), "{notice}");
+        assert!(notice.contains("--device PATH"), "{notice}");
     }
 
     #[test]
@@ -1448,7 +1513,7 @@ mod tests {
         assert!(notice.contains("on /dev/cu.usbmodem2101 after 5s"), "{notice}");
         // The remedy has to be runnable as printed, which means carrying the
         // same board through rather than leaving the reader to fill it in.
-        assert!(notice.contains("wartui reset --bridge /dev/cu.usbmodem2101"), "{notice}");
+        assert!(notice.contains("wartui reset --device /dev/cu.usbmodem2101"), "{notice}");
     }
 
     #[test]
@@ -1461,8 +1526,8 @@ mod tests {
         assert!(notice.contains("power-cycle"), "{notice}");
         // A sweep opens only CH343s.
         assert!(!notice.contains("node firmware"), "{notice}");
-        // No dangling `--bridge` with nothing after it.
-        assert!(!notice.contains("--bridge"), "{notice}");
+        // No dangling `--device` with nothing after it.
+        assert!(!notice.contains("--device"), "{notice}");
     }
 
     #[test]
@@ -1483,7 +1548,7 @@ mod tests {
         let notice = silence_notice(Some("44:C0"), &[p4_bridge("/dev/ttyACM0")]);
         assert!(notice.contains("as 44:C0 after 5s"), "{notice}");
         assert!(notice.contains("none has answered with that address"), "{notice}");
-        assert!(notice.contains("wartui reset --bridge 44:C0"), "{notice}");
+        assert!(notice.contains("wartui reset --device 44:C0"), "{notice}");
         assert!(!notice.contains("node firmware"), "{notice}");
     }
 

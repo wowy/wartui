@@ -401,7 +401,7 @@ impl Gps {
             return;
         }
         if suspended {
-            tracing::info!("gps search stands down: the bridge's receiver is sending sentences");
+            tracing::info!("gps search stands down: the device's receiver is sending sentences");
         } else {
             tracing::info!("gps search resumes");
         }

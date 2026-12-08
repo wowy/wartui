@@ -171,7 +171,7 @@ fn view_shows_no_bridge_status_when_link_is_down_or_bridge_has_not_reported() {
     let mut unreported = running(Vec::new());
     unreported.bridge_status = None;
     assert_eq!(usb(&unreported).bridge_status, None);
-    assert_eq!(usb(&snapshot(None)).slots, 0, "no bridge has announced a carrier");
+    assert_eq!(usb(&snapshot(None)).slots, 0, "no wartui device has announced a carrier");
 }
 
 #[test]
@@ -497,7 +497,7 @@ fn view_charts_every_channel_of_all_but_14_when_bridge_has_reported_no_pool() {
     assert_eq!(
         bars,
         charted(Some(ChannelPool::All)),
-        "All, the pool a bridge with none stored holds"
+        "All, the pool a device with none stored holds"
     );
     let channels: Vec<u8> = bars.iter().map(|bar| bar.channel).collect();
     assert_eq!(channels.len(), 41);
@@ -858,8 +858,8 @@ fn view_lists_link_fault_first_when_link_is_down() {
 #[test]
 fn view_lists_link_fault_of_kind_other_when_transport_names_no_cause() {
     for cause in [Some(DisconnectCause::Other), None] {
-        let view = down(Some("no bridge found"), cause);
-        let link = LinkFault { kind: LinkFaultKind::Other, detail: "no bridge found".to_owned() };
+        let view = down(Some("no device found"), cause);
+        let link = LinkFault { kind: LinkFaultKind::Other, detail: "no device found".to_owned() };
         assert_eq!(view.faults, [Fault::LinkDown(link)], "{cause:?}");
         assert!(view.notes.is_empty());
     }
@@ -892,7 +892,7 @@ fn view_lists_no_link_fault_when_link_is_up_or_no_reason_is_held() {
 
 #[test]
 fn view_notes_usb_taking_bridge_and_not_fault_when_usb_takes_it() {
-    for reason in [Some("the USB host took the bridge"), None] {
+    for reason in [Some("the USB host took the device"), None] {
         let view = down(reason, Some(DisconnectCause::UsbTookBridge));
         assert_eq!(view.notes, [Note::UsbHoldsBridge], "{reason:?}");
         assert!(view.faults.is_empty(), "{:?}", view.faults);
@@ -946,7 +946,7 @@ fn view_lists_every_fault_most_urgent_first_when_all_are_raised() {
     let status = snapshot.bridge_status.as_mut().expect("a status");
     status.dropped_since_attach = 9;
     status.fan = Some(FanStats { duty: FanDuty::new(40).expect("in range"), rpm: Some(0) });
-    snapshot.bridge.as_mut().expect("a bridge").reset_cause = ResetCause::Watchdog;
+    snapshot.bridge.as_mut().expect("a device").reset_cause = ResetCause::Watchdog;
 
     let faults = usb(&snapshot).faults;
     let link = LinkFault { kind: LinkFaultKind::NotBonded, detail: "unplugged".to_owned() };
@@ -973,7 +973,7 @@ fn view_lists_every_fault_most_urgent_first_when_all_are_raised() {
     let faults = usb(&snapshot).faults;
     assert!(!matches!(faults[0], Fault::LinkDown(_)), "{faults:?}");
     let fan = faults.iter().position(|f| *f == Fault::FanStopped { duty_pct: 40 });
-    assert_eq!(fan, Some(faults.len() - 2), "after the bridge's, before the nodes': {faults:?}");
+    assert_eq!(fan, Some(faults.len() - 2), "after the device's, before the nodes': {faults:?}");
 }
 
 #[test]
@@ -1004,7 +1004,7 @@ fn view_lists_fan_fault_only_when_fan_is_still_at_a_turning_duty_with_link_up() 
 fn view_lists_bridge_restart_only_when_cause_is_not_power_on() {
     let restarted = |cause| {
         let mut snapshot = running(Vec::new());
-        snapshot.bridge.as_mut().expect("a bridge").reset_cause = cause;
+        snapshot.bridge.as_mut().expect("a device").reset_cause = cause;
         usb(&snapshot).faults
     };
     assert!(restarted(ResetCause::PowerOn).is_empty(), "how a capture starts");

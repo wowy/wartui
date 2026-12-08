@@ -79,7 +79,7 @@ async fn drive_stores_sightings_that_export_when_fleet_simulated() {
         .query_row("SELECT ended_at, bridge_mac FROM capture", [], |r| Ok((r.get(0)?, r.get(1)?)))
         .expect("capture row");
     assert!(ended.is_some(), "a stopped capture should close its capture row out");
-    assert!(bridge.is_some(), "and should say which bridge it came through");
+    assert!(bridge.is_some(), "and should say which device it came through");
 
     // The P4's plan as its `Fleet` reports gave it: a share per slot, which a later heartbeat
     // from that slot reports holding, and that heartbeat names the node.
@@ -183,7 +183,7 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
     snapshot_rx
         .wait_for(|s| s.pool.is_some() && s.nodes.iter().filter(|n| n.adopted).count() == 2)
         .await
-        .expect("the bridge reports a pool and the scan starts");
+        .expect("the device reports a pool and the scan starts");
     command_tx
         .send(Command::SetPool { pool: wartui_proto::plan::ChannelPool::Us })
         .await
@@ -196,18 +196,18 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
     snapshot_rx
         .wait_for(|s| s.pool == Some(wartui_proto::plan::ChannelPool::Us))
         .await
-        .expect("the bridge takes the pool");
+        .expect("the device takes the pool");
     command_tx.send(Command::SetBluetooth(true)).await.expect("bluetooth command");
     snapshot_rx
         .wait_for(|s| s.ble_slot.is_some())
         .await
-        .expect("the bridge gives one node the scan");
+        .expect("the device gives one node the scan");
     let weighted = PlanSettings { planner: Planner::Weighted, ..PlanSettings::DEFAULT };
     command_tx.send(Command::SetPlanner(weighted)).await.expect("planner command");
     snapshot_rx
         .wait_for(|s| s.planner == Some(weighted))
         .await
-        .expect("the bridge takes the planner");
+        .expect("the device takes the planner");
     tokio::time::sleep(Duration::from_secs(1)).await;
     stop_tx.send(()).expect("stop");
     assert_eq!(capture.await.expect("capture").dropped, 0);
@@ -233,7 +233,7 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
         .collect();
     history.dedup();
     assert_eq!(history.len(), 5, "initial settings and four changes, not the repeated request");
-    assert!(history[0].contains("pool=none;"), "before the bridge's first `Status`");
+    assert!(history[0].contains("pool=none;"), "before the device's first `Status`");
     assert!(history[0].ends_with(";planner=none;sparse_nodes=none"), "{}", history[0]);
     assert!(history[1].ends_with(";planner=even;sparse_nodes=auto"), "{}", history[1]);
     assert!(history[1].contains("pool=all;"));
@@ -528,7 +528,7 @@ async fn drive_ends_on_host_row_with_final_counts_when_stopped() {
 
     let host_frames: i64 = conn
         .query_row("SELECT MAX(host_frames) FROM bridge_status", [], |r| r.get(0))
-        .expect("a bridge status row");
+        .expect("a device status row");
     assert!(host_frames > 0, "status replies carry the frames read so far");
 }
 

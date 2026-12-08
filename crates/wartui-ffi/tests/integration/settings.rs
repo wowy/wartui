@@ -82,7 +82,7 @@ async fn announced(store: &Arc<Memory>, radio: Arc<Radio>) -> (Arc<Settings>, Ar
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_save_remembers_connected_bridge_when_remember_turns_on_between_captures() {
-    let store = Memory::holding("[bridge]\nremember = false\n");
+    let store = Memory::holding("[device]\nremember = false\n");
     let (settings, link) = announced(&store, Loopback::radio()).await;
 
     let saved = settings.save(host_rows(true, true)).expect("converted");
@@ -96,7 +96,7 @@ async fn settings_save_remembers_connected_bridge_when_remember_turns_on_between
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_save_remembers_no_bridge_when_link_is_closed() {
-    let store = Memory::holding("[bridge]\nremember = false\n");
+    let store = Memory::holding("[device]\nremember = false\n");
     let (settings, link) = announced(&store, Loopback::radio()).await;
     link.close().await.expect("closed");
 
@@ -108,7 +108,7 @@ async fn settings_save_remembers_no_bridge_when_link_is_closed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_save_remembers_no_bridge_when_bridge_goes_while_idle() {
-    let store = Memory::holding("[bridge]\nremember = false\n");
+    let store = Memory::holding("[device]\nremember = false\n");
     let (radio, driver) = Loopback::steered();
     let (settings, link) = announced(&store, radio).await;
     driver.go();

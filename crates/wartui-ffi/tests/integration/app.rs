@@ -211,7 +211,7 @@ async fn app_shows_node_cards_when_simulated_bridge_is_idle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved = "[bridge]\nmac = \"02:00:00:00:BB:01\"\nlink = \"bluetooth\"\n";
+    let saved = "[device]\nmac = \"02:00:00:00:BB:01\"\nlink = \"bluetooth\"\n";
     let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
     let app = app_with(dir.path(), Some(Loopback::radio()), settings);
 
@@ -229,7 +229,7 @@ async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_starts_no_bluetooth_connect_when_saved_link_is_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved = "[bridge]\nmac = \"02:00:00:00:BB:01\"\nlink = \"usb\"\n";
+    let saved = "[device]\nmac = \"02:00:00:00:BB:01\"\nlink = \"usb\"\n";
     let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
     let (radio, driver) = Loopback::steered();
     let app = app_with(dir.path(), Some(radio), settings);

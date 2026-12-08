@@ -1,6 +1,6 @@
 #!/bin/bash
 # Title: wartui
-# Description: Wardrive with a wartui bridge and its fleet, on the Pager's screen and buttons.
+# Description: Wardrive with a wartui device and its fleet, on the Pager's screen and buttons.
 # Author: wowy
 # Version: @WARTUI_PAGER_VERSION@
 # Category: reconnaissance

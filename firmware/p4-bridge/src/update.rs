@@ -1,4 +1,4 @@
-//! The P4's own image: its trial, and the update `wartui flash-bridge` sends over the host link.
+//! The P4's own image: its trial, and the update `wartui update-device` sends over the host link.
 //!
 //! The host sends [`HostToBridge::Update`](wartui_proto::link::HostToBridge::Update) frames
 //! carrying the `wartui_proto::radio_link::update` ops the C6 takes over UART, and the P4 drives
