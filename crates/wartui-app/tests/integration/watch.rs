@@ -57,6 +57,7 @@ fn config(db: &Path) -> SessionConfig {
         gps_rate_hz: ubx::DEFAULT_RATE_HZ,
         gps_aid_dir: None,
         clock_trusted: false,
+        bluetooth: None,
         build: None,
     }
 }
