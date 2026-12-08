@@ -151,7 +151,9 @@ impl Upload {
     /// nothing.
     pub fn send(&mut self) {
         let &Stage::Confirming { ticket, .. } = self.batch.stage() else { return };
-        // The ticket of the confirm on show, so the yes is to what the operator read.
+        // The stage's ticket is the confirm's on the ui: the loop hands every page change to the
+        // ui (`ui.upload_page(upload.page())`) before it handles the next button, and the ui
+        // emits `SendUpload` only while its page is a confirm.
         if let Ok(job) = self.batch.confirm(ticket) {
             self.spawn_send(job);
         }

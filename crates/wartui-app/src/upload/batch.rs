@@ -12,9 +12,11 @@
 //! a thread of its own, because a send takes as long as the uplink and the two end separately,
 //! and [`SendJob::run`] joins them before the next capture. One capture at a time keeps the uplink
 //! to two sends and a front end's lines in order. Each job reports its end however it ends, panic
-//! included, so a batch never stays on preparing or sending. A site whose thread panicked counts
-//! as failed ([`SendState::Died`]). So does every site not yet joined when the send itself
-//! panicked, which [`Ended::Sent`]'s `died` says.
+//! included, so a batch never stays on preparing or sending. A site that never said its outcome
+//! counts as failed ([`SendState::Died`]): its thread panicked, never started, or the send itself
+//! panicked before its capture began. A send that panicked before joining every site says so in
+//! [`Ended::Sent`]'s `died`. A site that said its outcome keeps it, joined or not, so no site is
+//! counted twice.
 //!
 //! **Every report carries its batch's generation.** A start that is taken and a cancel that drops
 //! something move it on, so the report of an upload the operator left behind changes nothing,
@@ -149,7 +151,8 @@ pub enum SendState {
     Done(Outcome),
     /// A stop left its capture unsent.
     Stopped,
-    /// Its thread panicked; the site counts as failed.
+    /// It never said its outcome: its thread panicked or never started, or the send panicked
+    /// before its capture began. The site counts as failed.
     Died,
 }
 
@@ -166,9 +169,9 @@ pub enum Ended {
     Sent {
         all_new: bool,
         sends: Vec<SiteSending>,
-        /// The sites that failed, those not joined when the send died included.
+        /// The sites that failed, each once: those that said so, and those [`SendState::Died`].
         failed: Vec<UploadSite>,
-        /// The send's thread panicked before every site was joined.
+        /// The send panicked before it joined every site.
         died: bool,
         /// The captures a stop left.
         unsent: Vec<PathBuf>,
@@ -317,11 +320,18 @@ impl SendJob {
     pub fn run(self, report: impl Fn(Report) + Send + Sync) {
         let Self { plan, endpoints, stop, generation } = self;
         let say = |event| report(Report { generation, event });
-        let sites = plan.iter().flat_map(|capture| capture.sites.iter().map(|send| send.site));
+        let sites: Vec<(usize, UploadSite)> = plan
+            .iter()
+            .flat_map(|capture| capture.sites.iter().map(|send| (send.at, send.site)))
+            .collect();
+        // Set once a site's outcome is said, indexed by `at`. Declared before `ended`, which
+        // reads it as it drops.
+        let site_ended: Vec<AtomicBool> = sites.iter().map(|_| AtomicBool::new(false)).collect();
         let mut ended = SendEnded {
             report: &report,
             generation,
-            sites: sites.collect(),
+            sites,
+            site_ended: &site_ended,
             joined: 0,
             unsent: Vec::new(),
         };
@@ -330,6 +340,7 @@ impl SendJob {
                 if stop.load(Ordering::Relaxed) {
                     for send in sites {
                         say(Event::Site { at: send.at, state: SendState::Stopped });
+                        site_ended[send.at].store(true, Ordering::Relaxed);
                         ended.joined += 1;
                     }
                     ended.unsent.push(db);
@@ -340,6 +351,7 @@ impl SendJob {
                     .map(|SiteSend { at, site, prepared, consent }| {
                         say(Event::Site { at, state: starting(&prepared) });
                         let (db, endpoints, report) = (db.clone(), &endpoints, &report);
+                        let site_ended = &site_ended[at];
                         let thread = scope.spawn(move || {
                             let say = |event| report(Report { generation, event });
                             let outcome = upload(prepared, consent, &db, endpoints, |progress| {
@@ -349,12 +361,13 @@ impl SendJob {
                                 say(Event::Failed(site));
                             }
                             say(Event::Site { at, state: SendState::Done(outcome) });
+                            site_ended.store(true, Ordering::Relaxed);
                         });
                         (site, at, thread)
                     })
                     .collect();
                 for (site, at, thread) in threads {
-                    join_site(thread, site, at, &report, generation);
+                    join_site(thread, site, at, &site_ended[at], &report, generation);
                     ended.joined += 1;
                 }
             }
@@ -368,16 +381,18 @@ fn starting(prepared: &Prepared) -> SendState {
     SendState::Starting { parts: prepared.parts().len(), bytes }
 }
 
-/// Wait for `site`'s send, at `at`. One that panicked said no outcome, so it is counted failed and
-/// its state says so; the next capture still goes. Joined here, so the scope does not panic too.
+/// Wait for `site`'s send, at `at`. One that panicked before it said its outcome is counted failed
+/// and its state says so, and `ended` is set; the next capture still goes. Joined here, so the
+/// scope does not panic too.
 fn join_site(
     thread: ScopedJoinHandle<'_, ()>,
     site: UploadSite,
     at: usize,
+    ended: &AtomicBool,
     report: &impl Fn(Report),
     generation: u64,
 ) {
-    if thread.join().is_err() {
+    if thread.join().is_err() && !ended.swap(true, Ordering::Relaxed) {
         report(Report { generation, event: Event::Failed(site) });
         report(Report { generation, event: Event::Site { at, state: SendState::Died } });
     }
@@ -413,8 +428,10 @@ impl<F: FnOnce(Report)> Drop for PrepareEnded<F> {
 struct SendEnded<'a, F: Fn(Report)> {
     report: &'a F,
     generation: u64,
-    /// Every ready site, in the order the send joins them.
-    sites: Vec<UploadSite>,
+    /// Every ready site and its `at`, in the order the send joins them.
+    sites: Vec<(usize, UploadSite)>,
+    /// Whether each site, by `at`, has said its outcome.
+    site_ended: &'a [AtomicBool],
     /// How many of `sites` it has joined.
     joined: usize,
     /// The captures a stop left unsent.
@@ -422,16 +439,21 @@ struct SendEnded<'a, F: Fn(Report)> {
 }
 
 impl<F: Fn(Report)> Drop for SendEnded<'_, F> {
-    // Every site joined has said its outcome. One not joined has not, so the send panicked: that
-    // site counts as failed and the send `died`.
+    // A site that has not said its outcome never will: its thread never started, or the send
+    // panicked before its capture began. It counts as failed. One that said it, joined or not, is
+    // left as it said. The scope has joined every site thread before this runs, so each flag is
+    // final. The send `died` when it did not join every site.
     fn drop(&mut self) {
         let generation = self.generation;
-        let unjoined = self.sites.get(self.joined..).unwrap_or_default();
-        for &site in unjoined {
-            (self.report)(Report { generation, event: Event::Failed(site) });
+        for &(at, site) in &self.sites {
+            if !self.site_ended.get(at).is_some_and(|ended| ended.load(Ordering::Relaxed)) {
+                (self.report)(Report { generation, event: Event::Failed(site) });
+                let state = SendState::Died;
+                (self.report)(Report { generation, event: Event::Site { at, state } });
+            }
         }
-        let event =
-            Event::Sent { died: !unjoined.is_empty(), unsent: std::mem::take(&mut self.unsent) };
+        let died = self.joined < self.sites.len();
+        let event = Event::Sent { died, unsent: std::mem::take(&mut self.unsent) };
         (self.report)(Report { generation, event });
     }
 }
@@ -546,6 +568,7 @@ impl Batch {
 
     /// Take a job's report. One from another generation is ignored. The second value is the
     /// prepare that waited for the one that just ended, for the front end to run.
+    #[must_use = "a released prepare job never run never reports, and its batch waits forever"]
     pub fn on_report(&mut self, report: Report) -> (Reported, Option<PrepareJob>) {
         // Whatever its generation, a prepare's report says it has ended.
         let prepare_ended = matches!(report.event, Event::Prepared(_));
@@ -906,18 +929,33 @@ mod tests {
         batch
     }
 
+    /// Every report on `rx` so far, through `batch`, and the finish if one came.
+    fn take_all(batch: &mut Batch, rx: &Receiver<Report>) -> Option<Reported> {
+        let mut finished = None;
+        while let Ok(report) = rx.try_recv() {
+            let (reported, _) = batch.on_report(report);
+            if matches!(reported, Reported::Finished { .. }) {
+                finished = Some(reported);
+            }
+        }
+        finished
+    }
+
     #[test]
     fn upload_batch_ends_died_when_send_panicked() {
         let (tx, rx) = channel();
         let mut batch = sending_both();
         let report = reporter(&tx);
-        // WDGWars was joined; WiGLE's send was under way when the send panicked.
-        let sites = vec![UploadSite::Wdgwars, UploadSite::Wigle];
+        // The send panicked before joining either site. WDGWars' thread had said its outcome;
+        // WiGLE's never did.
+        let site_ended = [AtomicBool::new(true), AtomicBool::new(false)];
+        let sites = vec![(0, UploadSite::Wdgwars), (1, UploadSite::Wigle)];
         let ended = SendEnded {
             report: &report,
             generation: batch.generation,
             sites,
-            joined: 1,
+            site_ended: &site_ended,
+            joined: 0,
             unsent: Vec::new(),
         };
         std::thread::scope(|scope| {
@@ -928,15 +966,16 @@ mod tests {
                 })
                 .join();
         });
-        assert_eq!(batch.on_report(next(&rx)).0, Reported::Ignored);
         let finished = Reported::Finished { failed: vec![UploadSite::Wigle], unsent: Vec::new() };
-        assert_eq!(batch.on_report(next(&rx)).0, finished);
+        assert_eq!(take_all(&mut batch, &rx), Some(finished));
         assert!(!batch.under_way());
-        let Stage::Ended(Ended::Sent { died, failed, .. }) = batch.stage() else {
+        let Stage::Ended(Ended::Sent { died, failed, sends, .. }) = batch.stage() else {
             panic!("not sent: {batch:?}");
         };
         assert!(died);
-        assert_eq!(failed, &[UploadSite::Wigle]);
+        assert_eq!(failed, &[UploadSite::Wigle], "a site counted twice or a success counted");
+        assert!(matches!(sends[0].state, SendState::Starting { .. }), "{sends:?}");
+        assert!(matches!(sends[1].state, SendState::Died), "{sends:?}");
     }
 
     #[test]
@@ -944,16 +983,18 @@ mod tests {
         let (tx, rx) = channel();
         let mut batch = sending_both();
         let report = reporter(&tx);
-        let sites = vec![UploadSite::Wdgwars, UploadSite::Wigle];
+        let site_ended = [AtomicBool::new(true), AtomicBool::new(true)];
+        let sites = vec![(0, UploadSite::Wdgwars), (1, UploadSite::Wigle)];
         drop(SendEnded {
             report: &report,
             generation: batch.generation,
             sites,
+            site_ended: &site_ended,
             joined: 2,
             unsent: Vec::new(),
         });
         let finished = Reported::Finished { failed: Vec::new(), unsent: Vec::new() };
-        assert_eq!(batch.on_report(next(&rx)).0, finished);
+        assert_eq!(take_all(&mut batch, &rx), Some(finished));
         assert!(
             matches!(batch.stage(), Stage::Ended(Ended::Sent { died: false, .. })),
             "{batch:?}"
@@ -964,10 +1005,12 @@ mod tests {
     fn upload_batch_join_site_counts_site_failed_when_its_thread_panicked() {
         let (tx, rx) = channel();
         let report = reporter(&tx);
+        let ended = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let thread = scope.spawn(|| panic!("send"));
-            join_site(thread, UploadSite::Wigle, 3, &report, 7);
+            join_site(thread, UploadSite::Wigle, 3, &ended, &report, 7);
         });
+        assert!(ended.load(Ordering::Relaxed), "its outcome was not marked said");
         let failed = next(&rx);
         assert!(matches!(failed.event, Event::Failed(UploadSite::Wigle)), "{failed:?}");
         let died = next(&rx);
@@ -995,13 +1038,7 @@ mod tests {
         batch.stop();
         job.run(reporter(&tx));
 
-        let mut finished = None;
-        while let Ok(report) = rx.try_recv() {
-            let (reported, _) = batch.on_report(report);
-            if matches!(reported, Reported::Finished { .. }) {
-                finished = Some(reported);
-            }
-        }
+        let finished = take_all(&mut batch, &rx);
         let unsent = vec![first, second];
         assert_eq!(
             finished,
