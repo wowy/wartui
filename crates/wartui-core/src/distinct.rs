@@ -7,20 +7,24 @@
 //! WAL one commit long. A table or index keyed by address is a random-key B-tree, and the one the
 //! schema dropped (`obs_bssid`) made capture write fourteen times as much.
 //!
-//! So the figure is an estimate: a HyperLogLog of 2^14 one-byte registers, 16 KiB whatever the
-//! session hears, with about 0.8% standard error. Below a few tens of thousands of addresses linear
-//! counting takes over, off by a handful. It is for a person watching a capture. The store holds
-//! every sighting, and export counts networks exactly.
+//! So the figure is an estimate: a HyperLogLog of 2^16 one-byte registers, 64 KiB whatever the
+//! session hears, with about 0.4% standard error. Below roughly 160 thousand addresses linear
+//! counting takes over: off by a handful at a few thousand, and by about the same 0.4% near the
+//! switch. It is for a person watching a capture. The store holds every sighting, and export
+//! counts networks exactly.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use wartui_proto::mac::Mac;
 
 /// Bits of the hash that choose a register.
-const PRECISION: u32 = 14;
+const PRECISION: u32 = 16;
 
 /// Registers, and so bytes, held.
 pub const REGISTERS: usize = 1 << PRECISION;
+
+/// The highest rank a register holds: the bits left after the index, plus one.
+const MAX_RANK: u32 = u64::BITS - PRECISION + 1;
 
 /// A cardinality estimate over addresses, in fixed memory.
 #[derive(Debug, Clone)]
@@ -51,7 +55,7 @@ impl Distinct {
         let index = (hash >> (u64::BITS - PRECISION)) as usize;
         let rest = hash << PRECISION;
         // The run of zeros in what is left, plus one, capped at the bits there are.
-        let rank = (rest.leading_zeros() + 1).min(u64::BITS - PRECISION + 1) as u8;
+        let rank = (rest.leading_zeros() + 1).min(MAX_RANK) as u8;
         let register = &mut self.registers[index];
         *register = (*register).max(rank);
     }
@@ -60,19 +64,24 @@ impl Distinct {
     #[must_use]
     pub fn estimate(&self) -> u64 {
         let m = REGISTERS as f64;
-        let mut sum = 0.0;
-        let mut zeros = 0usize;
+        // How many registers hold each rank, so the sum below is one term per rank rather than
+        // one per register.
+        let mut ranks = [0u32; MAX_RANK as usize + 1];
         for &rank in &*self.registers {
-            sum += 2f64.powi(-i32::from(rank));
-            if rank == 0 {
-                zeros += 1;
-            }
+            ranks[usize::from(rank)] += 1;
         }
+        let sum: f64 = ranks
+            .iter()
+            .zip(0i32..)
+            .map(|(&count, rank)| f64::from(count) * 2f64.powi(-rank))
+            .sum();
+        let zeros = ranks[0];
         let alpha = 0.7213 / (1.0 + 1.079 / m);
         let raw = alpha * m * m / sum;
         // Small counts leave registers empty, where the raw estimate runs high and counting empties
         // is far closer. A 64-bit hash needs no top-end correction.
-        let estimate = if raw <= 2.5 * m && zeros > 0 { m * (m / zeros as f64).ln() } else { raw };
+        let estimate =
+            if raw <= 2.5 * m && zeros > 0 { m * (m / f64::from(zeros)).ln() } else { raw };
         estimate.round() as u64
     }
 }
@@ -107,7 +116,7 @@ mod tests {
 
     #[test]
     fn distinct_stays_within_a_handful_when_under_a_thousand_addresses() {
-        // Linear counting's own noise is about five addresses at a thousand, so a
+        // Linear counting's own noise is about three addresses at a thousand, so a
         // bound much tighter than this would be testing the hash, not the estimator.
         let mut distinct = Distinct::new();
         for n in 0..1_000 {
@@ -119,17 +128,17 @@ mod tests {
     }
 
     #[test]
-    fn distinct_stays_within_two_percent_when_millions_heard() {
+    fn distinct_stays_within_one_percent_when_millions_heard() {
         let mut distinct = Distinct::new();
         for n in 0..2_000_000 {
             distinct.insert(&mac(n));
             if n + 1 == 500_000 {
                 let estimate = distinct.estimate();
-                assert!(within(estimate, 500_000, 0.02), "{estimate} for a drive's 500 k");
+                assert!(within(estimate, 500_000, 0.01), "{estimate} for a drive's 500 k");
             }
         }
         let estimate = distinct.estimate();
-        assert!(within(estimate, 2_000_000, 0.02), "{estimate} for 2 M");
+        assert!(within(estimate, 2_000_000, 0.01), "{estimate} for 2 M");
         assert_eq!(distinct.registers.len(), REGISTERS);
     }
 }

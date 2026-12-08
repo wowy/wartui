@@ -153,7 +153,7 @@ pub struct Snapshot {
     pub host_behind: usize,
     /// The most recent observations, newest last.
     pub tail: Vec<TailEntry>,
-    /// Distinct Wi-Fi BSSIDs this session, estimated to about 0.8% standard error
+    /// Distinct Wi-Fi BSSIDs this session, estimated to about 0.4% standard error
     /// ([`crate::distinct`]).
     pub unique_wifi_aps: u64,
     /// Distinct BLE addresses seen this session, estimated the same way.
