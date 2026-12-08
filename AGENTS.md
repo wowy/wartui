@@ -82,6 +82,12 @@ See the Pager's screens without a Pager, a PNG each, drawn from the test fixture
 cargo run -p wartui-pager --example render -- OUT_DIR
 ```
 
+See the phone app's Compose previews without a device, a PNG each, through the `android` CLI:
+
+```sh
+tools/android/previews.sh OUT_DIR
+```
+
 Build the Pager's payload, `dist/wartui-pager-payload-<version>.tar.gz`
 (`crates/wartui-pager/README.md` § "Installing"):
 
@@ -968,9 +974,10 @@ edit stops; follow the pointer before changing the rule.
   attribution, not a changelog.
 - Rustfmt is configured with `max_width = 100` and `use_small_heuristics = "Max"`.
 - ktlint formats the Kotlin on its defaults: `./gradlew ktlintFormat` in `android/`, which also
-  reaches the binding's smoke test. `android/.editorconfig` and
-  `crates/wartui-ffi/smoke/.editorconfig` set no rule. They only stop ktlint reading one from
-  above the checkout.
+  reaches the binding's smoke test. Both `.editorconfig` files stop ktlint reading one from
+  above the checkout. `crates/wartui-ffi/smoke/.editorconfig` sets no rule;
+  `android/.editorconfig` sets one, under a `[*.{kt,kts}]` section: a `@Composable` keeps its
+  PascalCase name (`ktlint_function_naming_ignore_when_annotated_with = Composable`).
 - Tests follow the Rust convention: unit tests live in a `#[cfg(test)]` module beside the code
   they test, and tests that exercise a crate through its public API live under
   `crates/*/tests/`. Most of the suite is the latter; `nmea`, `position` and `export` carry unit

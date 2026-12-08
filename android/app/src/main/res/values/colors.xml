@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The theme's ground (`ui/theme/WartuiColors.kt`), so the window matches it before Compose draws. -->
+    <color name="ground">#FF060C06</color>
+    <!-- The launcher icon's green, sampled from the icon's source art. -->
+    <color name="ic_launcher_background">#FF043602</color>
+</resources>

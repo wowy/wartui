@@ -13,6 +13,7 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.junit) apply false
+    alias(libs.plugins.compose.compiler) apply false
 }
 
 // With no plugin applied here, the root project has no clean task of its own.
