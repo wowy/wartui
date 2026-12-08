@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use wartui_app::capture::export;
 
 use crate::ui::{Page, PageStage, Tone};
-use crate::words;
+use crate::wording;
 
 /// Export the capture at `db` as `wartui_app::capture::export` does, on a thread of its own, and
 /// send the page that says how it went on `tx`.
@@ -24,9 +24,9 @@ pub fn spawn_export(db: PathBuf, excluded_ssids: Vec<String>, tx: UnboundedSende
             export(&db, &excluded_ssids, env!("CARGO_PKG_VERSION"))
         }));
         let page = match exported {
-            Ok(Ok(done)) => ended(words::EXPORTED_TITLE, words::exported(&done)),
-            Ok(Err(error)) => not_exported(words::export_failed(&error)),
-            Err(_) => not_exported(words::EXPORT_STOPPED.to_owned()),
+            Ok(Ok(done)) => ended(wording::EXPORTED_TITLE, wording::exported(&done)),
+            Ok(Err(error)) => not_exported(wording::export_failed(&error)),
+            Err(_) => not_exported(wording::EXPORT_STOPPED.to_owned()),
         };
         let _ = tx.send(page);
     });
@@ -35,7 +35,7 @@ pub fn spawn_export(db: PathBuf, excluded_ssids: Vec<String>, tx: UnboundedSende
 /// The page of an export that wrote nothing, saying `why`.
 #[must_use]
 pub fn not_exported(why: String) -> Page {
-    ended(words::NOT_EXPORTED_TITLE, vec![(why, Tone::Fault)])
+    ended(wording::NOT_EXPORTED_TITLE, vec![(why, Tone::Fault)])
 }
 
 fn ended(title: &str, lines: Vec<(String, Tone)>) -> Page {

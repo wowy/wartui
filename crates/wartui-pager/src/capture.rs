@@ -43,7 +43,7 @@ use wartui_core::ubx;
 use wartui_desktop::config::gps_aid_dir;
 
 use crate::pineapd::{self, Taken};
-use crate::words;
+use crate::wording;
 
 /// Where every capture goes.
 pub const LOOT_DIR: &str = "/root/loot/wartui";
@@ -148,7 +148,7 @@ pub fn start(
         Err(Refused { reason, link }) => {
             let why = match &reason {
                 Refusal::Store(error) => format!("creating {}: {error}", planned.path.display()),
-                Refusal::Incompatible(core) => words::incompatible(
+                Refusal::Incompatible(core) => wording::incompatible(
                     core.version,
                     wartui_proto::link::BRIDGE_VERSION,
                     core.standing,

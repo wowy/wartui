@@ -27,7 +27,7 @@ use wartui_pager::ui::{
     CAPTURES_FIRST, Deleting, Effect, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page, PageStage, ROWS,
     Screen, Target, Tone, UiState,
 };
-use wartui_pager::words;
+use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::link::PowerOutcome;
@@ -748,7 +748,7 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     let edited = ui.screen.clone();
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.screen, edited, "the edits stay for another A");
-    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(words::ENGINE_BUSY));
+    assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(wording::ENGINE_BUSY));
 }
 
 #[test]
@@ -798,13 +798,13 @@ fn ui_state_sends_nothing_when_link_drops_before_power_cycle_is_confirmed() {
     let down = Snapshot { link_up: false, ..snapshot };
     steer(&mut ui, effect, &controls, &down);
     assert!(sent(&mut rx).is_empty());
-    assert_eq!(ui.notice(Some(down.now_ms)), Some(words::NOT_CONNECTED));
+    assert_eq!(ui.notice(Some(down.now_ms)), Some(wording::NOT_CONNECTED));
 }
 
 #[test]
 fn ui_state_says_why_and_asks_nothing_when_node_cannot_be_power_cycled() {
     let cases = [
-        (Snapshot { link_up: false, ..fleet_of(7, NodeBoard::Carrier14) }, words::NOT_CONNECTED),
+        (Snapshot { link_up: false, ..fleet_of(7, NodeBoard::Carrier14) }, wording::NOT_CONNECTED),
         (fleet_of(7, NodeBoard::NoCarrier), NO_CARRIER),
     ];
     for (snapshot, why) in cases {
@@ -913,7 +913,7 @@ fn ui_state_says_no_captures_and_asks_nothing_when_delete_dbs_finds_none() {
     let mut ui = UiState::at(Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_DBS });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_DBS });
-    assert_eq!(ui.notice(None), Some(words::NO_CAPTURES_TO_DELETE));
+    assert_eq!(ui.notice(None), Some(wording::NO_CAPTURES_TO_DELETE));
 }
 
 #[test]
@@ -1005,7 +1005,7 @@ fn ui_state_says_not_deleted_and_goes_back_when_b_is_pressed_on_confirm() {
         let mut ui = UiState::at(Screen::ConfirmDelete { list: rows(), what, cursor: 0 });
         assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw, "{what:?}");
         assert_eq!(ui.screen, back, "{what:?}");
-        assert_eq!(ui.notice(None), Some(words::NOT_DELETED), "{what:?}");
+        assert_eq!(ui.notice(None), Some(wording::NOT_DELETED), "{what:?}");
     }
 }
 
@@ -1015,9 +1015,9 @@ fn ui_state_clears_notice_when_a_or_b_is_pressed_on_actions() {
         let mut ui =
             UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::One(0), cursor: 0 });
         ui.on_button(Buttons::B, None);
-        assert_eq!(ui.notice(None), Some(words::NOT_DELETED));
+        assert_eq!(ui.notice(None), Some(wording::NOT_DELETED));
         ui.on_button(Buttons::UP, None);
-        assert_eq!(ui.notice(None), Some(words::NOT_DELETED), "moving keeps it");
+        assert_eq!(ui.notice(None), Some(wording::NOT_DELETED), "moving keeps it");
         ui.on_button(button, None);
         assert_eq!(ui.notice(None), None, "{button:?}");
     }

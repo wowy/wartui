@@ -321,7 +321,7 @@ the bottom one and a crate of its own.
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
   uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
-  the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
+  the `Pager` to a paint thread and reads its buttons on another; `wording` is its own, in
   the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
   WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words

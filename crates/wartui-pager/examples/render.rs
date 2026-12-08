@@ -27,7 +27,7 @@ use wartui_pager::ui::{
     ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, Page, PageStage, ROWS,
     Screen, Tone, UiState,
 };
-use wartui_pager::words;
+use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(fleet.now_ms),
     );
     let mut busy = settings(0);
-    busy.say(words::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
+    busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
         written: 123_456,
@@ -101,9 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         title: "Upload?".to_owned(),
         lines: vec![
             ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
+            (wording::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
             ("WiGLE  812,345 sightings  412,345 deduped".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wigle, None, 1), Tone::Hint),
+            (wording::previous(UploadSite::Wigle, None, 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };
@@ -141,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         |list, what, cursor| UiState::at(Screen::ConfirmDelete { list, what, cursor });
     let mut not_deleted =
         UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: ACTION_DELETE });
-    not_deleted.say(words::NOT_DELETED.to_owned(), None);
+    not_deleted.say(wording::NOT_DELETED.to_owned(), None);
     let mut deleted =
         UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH });
     deleted.say("deleted 7 captures, 4 exports".to_owned(), None);

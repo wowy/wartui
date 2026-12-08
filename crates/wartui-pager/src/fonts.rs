@@ -8,7 +8,7 @@
 //! so it reads at arm's length in a car.
 //!
 //! The atlas holds ASCII 32 to 126 and `°`. pagerctl skips any other character without moving the
-//! pen, so `crate::words` writes nothing else.
+//! pen, so `crate::wording` writes nothing else.
 
 use std::io;
 

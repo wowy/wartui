@@ -21,7 +21,7 @@ use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
     Deleting, Page, PageStage, ROWS, Screen, Tone, UiState,
 };
-use wartui_pager::words;
+use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 
 fn fonts() -> Fonts {
@@ -176,7 +176,7 @@ fn screen_shows_every_label_and_worst_status_when_fleet_is_up() {
                 .filter(|node| node.severity != Severity::Ok)
                 .min_by_key(|node| (rank(node.severity), node.slot.index));
             if let Some(node) = worst {
-                let line = format!("{} {}", node.name(), words::status(node.status));
+                let line = format!("{} {}", node.name(), wording::status(node.status));
                 assert!(shown.contains(&line.as_str()), "{board} {n}: {line} in {shown:?}");
             }
         }
@@ -233,7 +233,7 @@ fn screen_shows_fault_when_a_node_faults() {
 #[test]
 fn screen_shows_fault_footer_at_body_size_when_a_fault_is_listed() {
     for view in with_each_fault() {
-        let lead = words::fault(&view.faults[0]);
+        let lead = wording::fault(&view.faults[0]);
         let frame = drawn(Screen::Fleet { selected: 0 }, &view);
         let footer = frame.items.iter().find_map(|item| match item {
             Item::Text { text, color, size, y, h, .. }
@@ -277,7 +277,7 @@ fn screen_shows_planner_when_no_node_holds_a_share() {
     let mut view = view(&all_alive(7, NodeBoard::Carrier14));
     view.fleet.planning = Planning::NoneUsable { alive: 7 };
     let frame = drawn(Screen::Fleet { selected: 0 }, &view);
-    let words = words::planning(view.fleet.planning);
+    let words = wording::planning(view.fleet.planning);
     let shown = colored(&frame);
     assert!(shown.contains(&(words.as_str(), screen::palette::FAULT)), "{shown:?}");
 }
@@ -290,11 +290,11 @@ fn screen_shows_scan_planner_and_sightings_when_menu_is_up() {
             let frame = drawn(Screen::Menu { cursor: 0 }, &view);
             let shown = texts(&frame);
             for expected in [
-                words::link(&view),
-                words::scan(&view.fleet.scan),
-                words::planning(view.fleet.planning),
-                format!("wifi {} sightings", words::thousands(view.totals.wifi_sightings)),
-                format!("ble {} sightings", words::thousands(view.totals.bluetooth_sightings)),
+                wording::link(&view),
+                wording::scan(&view.fleet.scan),
+                wording::planning(view.fleet.planning),
+                format!("wifi {} sightings", wording::thousands(view.totals.wifi_sightings)),
+                format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings)),
             ] {
                 assert!(shown.contains(&expected.as_str()), "{board} {n}: {expected} in {shown:?}");
             }
@@ -345,7 +345,7 @@ fn screen_leaves_out_bridge_address_in_header_when_link_is_up_down_or_waiting() 
     for (view, expected) in
         [(&up, "usb"), (&down, "usb down"), (&waiting, "usb, waiting for bridge")]
     {
-        let line = words::header_link(view);
+        let line = wording::header_link(view);
         assert_eq!(line, expected);
         assert!(!line.contains(&tail), "{line}");
     }
@@ -379,8 +379,8 @@ fn screen_shows_node_state_when_node_screen_is_up() {
                 let frame = drawn(Screen::Node { index: node.slot.index }, &view);
                 let shown = joined(&frame);
                 assert!(texts(&frame).contains(&node.name()), "{shown}");
-                assert!(shown.contains(&words::status(node.status)), "{shown}");
-                assert!(shown.contains(&words::share(&node.share)), "{shown}");
+                assert!(shown.contains(&wording::status(node.status)), "{shown}");
+                assert!(shown.contains(&wording::share(&node.share)), "{shown}");
                 assert!(shown.contains("sightings "), "{shown}");
                 assert!(shown.contains("die "), "{shown}");
                 assert!(shown.contains("firmware "), "{shown}");
@@ -452,7 +452,7 @@ fn screen_shows_reason_on_home_when_link_closed() {
 fn screen_shows_latest_reason_when_connecting() {
     let mut ui = UiState::at(Screen::Connecting);
     let frame = screen::draw(&ui, None, &fonts());
-    assert!(texts(&frame).contains(&words::CONNECTING), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&wording::CONNECTING), "{:?}", texts(&frame));
     assert!(texts(&frame).contains(&"B cancel"), "{:?}", texts(&frame));
     ui.say("no bridge found".to_owned(), None);
     let shown = joined(&screen::draw(&ui, None, &fonts()));
@@ -473,7 +473,7 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         seen.push('\n');
     }
     for &row in &ROWS {
-        assert!(seen.contains(words::row(row)), "{} in {seen}", words::row(row));
+        assert!(seen.contains(wording::row(row)), "{} in {seen}", wording::row(row));
     }
     for expected in ["< All >", "even deal", "no fan", "update rate", "< 5 Hz >", "1 of 11"] {
         assert!(seen.contains(expected), "{expected} in {seen}");
@@ -485,7 +485,7 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
-    assert!(texts(&frame).contains(&words::row(last)), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&wording::row(last)), "{:?}", texts(&frame));
     assert!(texts(&frame).contains(&"11 of 11"), "{:?}", texts(&frame));
 }
 
@@ -518,7 +518,7 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
     let frame = screen::draw(&ui, Some(&view), &fonts());
     let shown = texts(&frame);
     assert!(shown.contains(&"A yes  B no"), "{shown:?}");
-    let notice = words::ascii(&common::LONG_REASON.repeat(3));
+    let notice = wording::ascii(&common::LONG_REASON.repeat(3));
     let first = notice.split(' ').find(|word| !word.is_empty()).expect("a word");
     assert!(shown.iter().any(|text| text.starts_with(first)), "{first} in {shown:?}");
     let hint_y = frame.items.iter().find_map(|item| match item {
@@ -567,7 +567,7 @@ fn screen_shows_notice_in_footer_in_place_of_fault_when_one_is_said() {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert!(shown.contains(&"power-cycling N3".to_owned()), "{shown:?}");
-    assert!(!shown.contains(&words::fault(&view.faults[0])), "{shown:?}");
+    assert!(!shown.contains(&wording::fault(&view.faults[0])), "{shown:?}");
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn screen_counts_rest_of_sky_when_satellites_overflow() {
 fn screen_leads_footer_with_fault_when_each_fault_kind_is_first() {
     let fonts = fonts();
     for view in with_each_fault() {
-        let lead = words::fault(&view.faults[0]);
+        let lead = wording::fault(&view.faults[0]);
         let frame = drawn(Screen::Fleet { selected: 0 }, &view);
         // The footer is the lowest body line, cut to fit beside its count.
         let footer = frame
@@ -728,7 +728,7 @@ fn screen_says_capture_is_stopping_when_stopping_is_up() {
 fn screen_says_upload_is_stopping_when_stopping_upload_is_up() {
     let ui = UiState::at(Screen::StoppingUpload);
     let frame = screen::draw(&ui, None, &fonts());
-    assert_eq!(texts(&frame), [words::STOPPING_UPLOAD]);
+    assert_eq!(texts(&frame), [wording::STOPPING_UPLOAD]);
 }
 
 #[test]
@@ -746,9 +746,9 @@ fn captures_at(list: Vec<CaptureRow>, cursor: usize) -> Frame {
 /// The label of the Captures row `row` above the first capture.
 fn top_row(row: usize) -> &'static str {
     match row {
-        CAPTURES_DELETE_DBS => words::DELETE_DBS,
-        CAPTURES_DELETE_EXPORTS => words::DELETE_EXPORTS,
-        CAPTURES_DELETE_BOTH => words::DELETE_BOTH,
+        CAPTURES_DELETE_DBS => wording::DELETE_DBS,
+        CAPTURES_DELETE_EXPORTS => wording::DELETE_EXPORTS,
+        CAPTURES_DELETE_BOTH => wording::DELETE_BOTH,
         _ => "Upload all new",
     }
 }
@@ -762,12 +762,12 @@ fn screen_keeps_cursor_row_on_screen_when_captures_list_is_long() {
         let place = format!("{} of {}", cursor + 1, list.len() + CAPTURES_FIRST);
         assert!(shown.contains(&place.as_str()), "{place} in {shown:?}");
         let row = match cursor.checked_sub(CAPTURES_FIRST) {
-            Some(i) => words::capture_line(&list[i]),
+            Some(i) => wording::capture_line(&list[i]),
             None => top_row(cursor).to_owned(),
         };
         assert!(shown.contains(&row.as_str()), "{row} in {shown:?}");
         if let Some(i) = cursor.checked_sub(CAPTURES_FIRST) {
-            let (detail, _) = words::last_uploads(&list[i].uploads);
+            let (detail, _) = wording::last_uploads(&list[i].uploads);
             assert!(shown.contains(&detail.as_str()), "{detail} in {shown:?}");
         }
     }
@@ -813,7 +813,7 @@ fn screen_says_no_captures_when_loot_is_empty() {
             _ => None,
         })
     };
-    assert!(y_of(words::NO_CAPTURES) > y_of(words::DELETE_BOTH), "{shown}");
+    assert!(y_of(wording::NO_CAPTURES) > y_of(wording::DELETE_BOTH), "{shown}");
 }
 
 #[test]
@@ -926,7 +926,7 @@ fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
         title: "Upload?".to_owned(),
         lines: vec![
             ("WDGWars  40 sightings  12 deduped".to_owned(), Tone::Text),
-            (words::previous(UploadSite::Wdgwars, Some(&record), 1), Tone::Hint),
+            (wording::previous(UploadSite::Wdgwars, Some(&record), 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };
@@ -1005,7 +1005,7 @@ fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
                 _ => None,
             })
         };
-        let items = words::DELETE_ONE_ITEMS;
+        let items = wording::DELETE_ONE_ITEMS;
         assert!(y_of(items[0]).is_some() && y_of(items[1]).is_some(), "{shown}");
         assert_eq!(y_of(">"), y_of(items[cursor]), "{shown}");
     }
@@ -1032,7 +1032,7 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
     ] {
         let mut ui = UiState::at(Screen::ConfirmDelete { list: capture_rows(7), what, cursor: 0 });
         // A notice takes the line above the hint, and the warning still shows whole.
-        ui.say(words::NOT_DELETED.to_owned(), None);
+        ui.say(wording::NOT_DELETED.to_owned(), None);
         let frame = screen::draw(&ui, None, &fonts);
         let warned: Vec<&str> = frame
             .items
@@ -1044,18 +1044,18 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
                 _ => None,
             })
             .collect();
-        assert_eq!(warned.join(" "), words::ALL_EXPORTS_WARNING, "{what:?}");
+        assert_eq!(warned.join(" "), wording::ALL_EXPORTS_WARNING, "{what:?}");
         assert!(warned.last().is_some_and(|line| line.ends_with("undone.")), "{warned:?}");
         let shown = texts(&frame);
         assert!(shown.contains(&title) && shown.contains(&"A delete  B cancel"), "{shown:?}");
-        assert!(shown.contains(&words::NOT_DELETED), "{shown:?}");
+        assert!(shown.contains(&wording::NOT_DELETED), "{shown:?}");
     }
 }
 
 #[test]
 fn screen_shows_notice_above_hint_when_actions_are_up() {
     let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor: 2 });
-    ui.say(words::NOT_DELETED.to_owned(), None);
+    ui.say(wording::NOT_DELETED.to_owned(), None);
     let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-    assert!(shown.contains(words::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
+    assert!(shown.contains(wording::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
 }

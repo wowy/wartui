@@ -72,7 +72,7 @@ use wartui_core::store::UploadSite;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
-use crate::words;
+use crate::wording;
 
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,7 +444,7 @@ impl UiState {
     /// page is not up, say how.
     pub fn upload_ended(&mut self, failed: &[UploadSite], unsent: &[PathBuf], now_ms: Option<i64>) {
         if !matches!(self.screen, Screen::Upload { .. }) {
-            self.say(words::upload_ended(failed, unsent), now_ms);
+            self.say(wording::upload_ended(failed, unsent), now_ms);
         }
     }
 
@@ -597,7 +597,7 @@ impl UiState {
             }
             (Screen::ConfirmDelete { list, what, .. }, Buttons::B) => {
                 let (list, what) = (std::mem::take(list), *what);
-                self.say(words::NOT_DELETED.to_owned(), now);
+                self.say(wording::NOT_DELETED.to_owned(), now);
                 match what {
                     Deleting::One(at) => Screen::CaptureActions { list, at, cursor: ACTION_DELETE },
                     Deleting::Dbs => Screen::Captures { list, cursor: CAPTURES_DELETE_DBS },
@@ -776,7 +776,7 @@ impl UiState {
             }
             CAPTURES_DELETE_DBS if list.is_empty() => {
                 self.screen = Screen::Captures { list, cursor };
-                self.say(words::NO_CAPTURES_TO_DELETE.to_owned(), now);
+                self.say(wording::NO_CAPTURES_TO_DELETE.to_owned(), now);
                 return Effect::Redraw;
             }
             CAPTURES_DELETE_DBS => Deleting::Dbs,
@@ -800,7 +800,7 @@ impl UiState {
             (PageStage::Working, false) => self.leave_upload(Effect::CancelUpload),
             (PageStage::Confirm, true) => Effect::SendUpload,
             (PageStage::Confirm, false) => {
-                self.say(words::NOT_UPLOADED.to_owned(), now);
+                self.say(wording::NOT_UPLOADED.to_owned(), now);
                 self.leave_upload(Effect::CancelUpload)
             }
             (PageStage::Sending, false) => self.leave_upload(Effect::StopUpload),
@@ -835,7 +835,7 @@ impl UiState {
         // A bridge with no carrier is refused here, so it is never sent a request it can only
         // refuse.
         let why = match row.power_cycle {
-            PowerCycle::NotConnected => words::NOT_CONNECTED,
+            PowerCycle::NotConnected => wording::NOT_CONNECTED,
             PowerCycle::NoCarrier => NO_CARRIER,
             PowerCycle::Allowed => {
                 // The view gives only an index that names a slot.
@@ -883,8 +883,8 @@ fn confirm_delete(list: &[CaptureRow], what: Deleting, cursor: usize) -> Effect 
 /// An upload's screen, up from the press while the loop starts it.
 fn upload_screen(back: Back) -> Screen {
     let page = Page {
-        title: words::PREPARING_TITLE.to_owned(),
-        lines: vec![(words::PREPARING.to_owned(), Tone::Text)],
+        title: wording::PREPARING_TITLE.to_owned(),
+        lines: vec![(wording::PREPARING.to_owned(), Tone::Text)],
         stage: PageStage::Working,
     };
     Screen::Upload { page, scroll: 0, back }
@@ -893,8 +893,8 @@ fn upload_screen(back: Back) -> Screen {
 /// The Exported screen while the export of `list[at]` runs.
 fn exporting_screen(list: Vec<CaptureRow>, at: usize) -> Screen {
     let page = Page {
-        title: words::EXPORTING_TITLE.to_owned(),
-        lines: vec![(words::EXPORTING.to_owned(), Tone::Text)],
+        title: wording::EXPORTING_TITLE.to_owned(),
+        lines: vec![(wording::EXPORTING.to_owned(), Tone::Text)],
         stage: PageStage::Working,
     };
     Screen::Exported { page, scroll: 0, list, at }
