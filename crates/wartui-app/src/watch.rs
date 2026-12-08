@@ -7,29 +7,30 @@
 //! end steers it through the session's [`Controls`], so the bridge's settings, a power-cycle, a
 //! format and the pairing window take the path a running capture's take.
 //!
-//! **A watch that finds the bridge scanning stops it, once.** Over Bluetooth that scan is the
-//! leftover of a host that died, and it fills the bridge's queue with sightings no capture takes.
-//! After the stop is sent the watch never sends another, so a scan started from elsewhere runs.
+//! **A watch stops a scan it finds running, once per connection, on every link.** A scan no
+//! capture takes fills the bridge's queue with sightings; over Bluetooth it is usually a dead
+//! host's leftover. The engine holds the rule (`EngineConfig::stop_found_scan`), so it is ordered
+//! with every event: each connection's first `Status` decides, a scan started later on that
+//! connection runs, and a reconnect to a bridge still scanning stops it again.
 //!
 //! **[`Watch::stop`] gives the link back, open, with the bridge it still had announced**, as
 //! [`Session::stop`](crate::session::Session::stop) does. A `Session` started on that link starts
 //! caught up, as one started after `ops::park` does: the watch read every event, so no backlog
 //! waits in the link to be read as a host that fell behind.
 //!
-//! `ops::park` stays for a front end that does not watch: the binding's `Link` parks its link.
+//! A front end that does not watch parks its link with `ops::park`, as the binding's `Link` does.
 
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use wartui_bridge::{BridgeInfo, LinkHandle};
-use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StoreStats};
+use wartui_core::engine::{EngineConfig, FleetEngine, Snapshot, StoreStats};
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
 use wartui_core::record::HostLink;
 use wartui_core::runtime::{self, COMMAND_QUEUE, now};
 use wartui_core::ubx;
-use wartui_proto::fleet::ScanMode;
 
 use crate::session::{Controls, Panicked, follow};
 use crate::settings::{Settings, excluded_ssid_bytes};
@@ -79,6 +80,7 @@ impl Watch {
         let engine = FleetEngine::new(
             EngineConfig {
                 auto_start: false,
+                stop_found_scan: true,
                 position,
                 link: over,
                 // What a settings form is seeded from, so the saved list, not an empty one.
@@ -103,7 +105,7 @@ impl Watch {
                 .await;
             link
         });
-        let follow = tokio::spawn(follow(controls.clone(), snapshots.clone(), stop_once()));
+        let follow = tokio::spawn(follow(controls.clone(), snapshots.clone()));
         Self { snapshots, controls, stop, task, follow }
     }
 
@@ -135,19 +137,5 @@ impl Watch {
         let last = self.snapshots.borrow().clone();
         let bridge = last.bridge.clone().filter(|_| last.link_up);
         Ok(WatchEnd { link, bridge })
-    }
-}
-
-/// The stop-once rule: [`Command::StopScan`] on the first snapshot that shows the bridge up and
-/// scanning, tried again on the next while the queue is full, and never after one is sent.
-// Over Bluetooth such a scan is a dead host's leftover, and it fills the bridge's queue with
-// sightings no capture takes.
-fn stop_once() -> impl FnMut(&Controls, &Snapshot) + Send + 'static {
-    let mut sent = false;
-    move |controls, snapshot| {
-        let scanning = matches!(snapshot.scan, Some(ScanMode::Wifi | ScanMode::WifiBluetooth));
-        if !sent && snapshot.link_up && scanning {
-            sent = controls.command(Command::StopScan).is_ok();
-        }
     }
 }

@@ -228,7 +228,7 @@ impl Session {
             .await;
             (report, link)
         });
-        let follow = tokio::spawn(follow(controls.clone(), snapshots.clone(), |_, _| {}));
+        let follow = tokio::spawn(follow(controls.clone(), snapshots.clone()));
         Ok(Self { snapshots, controls, stop, capture, follow })
     }
 
@@ -263,17 +263,12 @@ impl Session {
     }
 }
 
-/// Follow the capture: [`Controls::follow`] then `on_snapshot` on the first snapshot, on every
-/// change and when the sky's visibility changes, until the capture ends.
-pub(crate) async fn follow(
-    controls: Controls,
-    mut snapshots: watch::Receiver<Arc<Snapshot>>,
-    mut on_snapshot: impl FnMut(&Controls, &Snapshot) + Send + 'static,
-) {
+/// Follow the capture: [`Controls::follow`] on the first snapshot, on every change and when the
+/// sky's visibility changes, until the capture ends.
+pub(crate) async fn follow(controls: Controls, mut snapshots: watch::Receiver<Arc<Snapshot>>) {
     loop {
         let snapshot = snapshots.borrow_and_update().clone();
         controls.follow(&snapshot);
-        on_snapshot(&controls, &snapshot);
         tokio::select! {
             changed = snapshots.changed() => {
                 if changed.is_err() {

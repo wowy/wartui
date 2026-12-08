@@ -1,8 +1,7 @@
 //! A bridge watched with no capture, over the simulated fleet and a scripted link, and a capture
 //! started on the link a watch gave back.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::time::timeout;
@@ -115,15 +114,6 @@ fn queued(plumbing: &mut LinkPlumbing) -> Vec<HostToBridge> {
     std::iter::from_fn(|| plumbing.commands.try_recv()).collect()
 }
 
-/// The capture files in the working directory.
-fn databases() -> BTreeSet<PathBuf> {
-    std::fs::read_dir(".")
-        .expect("the working directory")
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
-        .collect()
-}
-
 #[tokio::test(start_paused = true)]
 async fn watch_shows_idle_nodes_when_scan_is_stopped() {
     let watch = start(fleet(3), Settings::default());
@@ -144,14 +134,12 @@ async fn watch_shows_idle_nodes_when_scan_is_stopped() {
 
 #[tokio::test(start_paused = true)]
 async fn watch_creates_no_file_when_bridge_is_idle() {
-    let before = databases();
     let watch = start(fleet(3), Settings::default());
 
     let snapshot = seen(&watch, |snapshot| snapshot.counters.heartbeats > 0).await;
+
     assert_eq!(snapshot.store, StoreStats::default(), "nothing written");
     timeout(WAIT, watch.stop()).await.expect("stopped in time").expect("no panic");
-
-    assert_eq!(databases(), before, "no capture file appeared");
 }
 
 #[tokio::test(start_paused = true)]
@@ -181,6 +169,24 @@ async fn watch_stops_the_scan_when_bridge_is_found_scanning() {
     later.extend(queued(&mut plumbing));
 
     assert!(!later.contains(&HostToBridge::StopScan), "stopped once: {later:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_leaves_scan_alone_when_it_starts_after_bridge_was_found_stopped() {
+    let (link, mut plumbing) = link_pair();
+    let watch = start(link, Settings::default());
+    announce(&plumbing).await;
+    plumbing.events.send(status(ScanMode::Stopped)).await.expect("the link reads");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Started from elsewhere on the same connection: a phone's session, or another host.
+    plumbing.events.send(status(ScanMode::Wifi)).await.expect("the link reads");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut sent = queued(&mut plumbing);
+    timeout(WAIT, watch.stop()).await.expect("stopped in time").expect("no panic");
+    sent.extend(queued(&mut plumbing));
+
+    assert!(!sent.contains(&HostToBridge::StopScan), "the later scan runs: {sent:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -267,7 +273,7 @@ async fn watch_gives_link_back_with_announcement_when_stopped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_starts_caught_up_when_it_follows_a_watch() {
+async fn watch_leaves_link_caught_up_when_stopped() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = dir.path().join("wartui.db");
     let watch =

@@ -57,6 +57,13 @@
 //! every plan change, and resending on each would multiply the traffic it answers. An operator's
 //! [`Command::StopScan`], which a clean quit sends too, clears what the run wants first, so
 //! nothing restarts a fleet the operator stopped.
+//!
+//! **A watch stops a scan it finds running, once per connection**
+//! ([`EngineConfig::stop_found_scan`](super::EngineConfig::stop_found_scan)). A scan no capture
+//! takes fills the bridge's queue with sightings; over Bluetooth it is usually a dead host's
+//! leftover. The rule applies on every link. Only each connection's first `Status` decides, so a
+//! scan started later on that connection runs, and a reconnect to a bridge still scanning, its
+//! stop lost, stops it again.
 
 use std::time::{Duration, Instant};
 
@@ -338,6 +345,10 @@ impl FleetEngine {
             }
             (Startup::Done, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
                 let bluetooth = mode == ScanMode::WifiBluetooth;
+                if self.config.stop_found_scan && first_status && self.wanted.is_none() {
+                    tracing::info!(?mode, "bridge found scanning with no capture; stopping it");
+                    stop(batch);
+                }
                 match self.wanted {
                     // A reconnect adopts what the P4 is doing.
                     Some(_) if first_status => self.wanted = Some(bluetooth),
