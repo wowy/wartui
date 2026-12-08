@@ -80,6 +80,23 @@ class WartuiCoreTest {
             listOf("", "-wal", "-shm").forEach { File(db.path + it).delete() }
         }
 
+    /**
+     * Run [block] with no temporary directory named, then restore what the process had. The
+     * variables are process-wide, so a test that clears them leaves the next test's to chance
+     * unless it puts them back.
+     */
+    private inline fun <T> withoutTempDirs(block: () -> T): T {
+        val saved = listOf("SQLITE_TMPDIR", "TMPDIR").associateWith { Os.getenv(it) }
+        saved.keys.forEach { Os.unsetenv(it) }
+        try {
+            return block()
+        } finally {
+            saved.forEach { (name, value) ->
+                if (value == null) Os.unsetenv(name) else Os.setenv(name, value, true)
+            }
+        }
+    }
+
     /** Follow [session]'s views until [done] holds for one, within the deadline. */
     private suspend fun until(
         session: Session,
@@ -138,56 +155,56 @@ class WartuiCoreTest {
         runBlocking {
             // An export sorts through temporary files, so it refuses until the app names their
             // directory.
-            Os.unsetenv("SQLITE_TMPDIR")
-            Os.unsetenv("TMPDIR")
-            val db = freshDb("simulated.db")
-            val location = LocationFeed()
-            val session =
-                Session.start(
-                    capture(db),
-                    Link.simulated(3u),
-                    Settings.unsaved(),
-                    PositionSources(bridgeReceiver = false, location = location, fixed = null),
-                    null,
-                )
-            until(session, "three nodes") { it.nodes.size == 3 }
-            assertEquals(Pushed.TAKEN, location.push(midOcean()))
-            until(session, "three nodes heard, placed") { view ->
-                view.position.located && view.nodes.size == 3 && view.nodes.all { it.sightings > 0UL }
-            }
-            val end = withTimeout(DEADLINE_MS) { session.stop() }
-            assertTrue(end.written > 0UL, "no rows were written")
-
-            val csv = File(context.cacheDir, "simulated.csv")
-            // Gzipped, under the name with `.gz` added.
-            val gz = File(context.cacheDir, "simulated.csv.gz").also { it.delete() }
-
-            suspend fun export() =
-                withTimeout(DEADLINE_MS) {
-                    exportWigleCsv(
+            withoutTempDirs {
+                val db = freshDb("simulated.db")
+                val location = LocationFeed()
+                val session =
+                    Session.start(
+                        capture(db),
+                        Link.simulated(3u),
                         Settings.unsaved(),
-                        db.absolutePath,
-                        csv.absolutePath,
-                        ExportOptions(),
-                        "android-test",
+                        PositionSources(bridgeReceiver = false, location = location, fixed = null),
+                        null,
                     )
+                until(session, "three nodes") { it.nodes.size == 3 }
+                assertEquals(Pushed.TAKEN, location.push(midOcean()))
+                until(session, "three nodes heard, placed") { view ->
+                    view.position.located && view.nodes.size == 3 && view.nodes.all { it.sightings > 0UL }
                 }
-            val refused =
-                try {
-                    export()
-                    null
-                } catch (error: ExportException.NoTemporaryDirectory) {
-                    error
-                }
-            assertNotNull(refused, "the export ran with no temporary directory")
-            assertFalse(gz.exists(), "the refused export wrote $gz")
+                val end = withTimeout(DEADLINE_MS) { session.stop() }
+                assertTrue(end.written > 0UL, "no rows were written")
 
-            Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
-            val exported = export()
-            assertEquals(listOf(gz.absolutePath), exported.files)
-            assertTrue(gz.isFile, "no export at $gz")
-            assertTrue(exported.rows > 0UL, "the export wrote no rows")
-            assertEquals(3, exported.nodes.size)
+                val csv = File(context.cacheDir, "simulated.csv")
+                // Gzipped, under the name with `.gz` added.
+                val gz = File(context.cacheDir, "simulated.csv.gz").also { it.delete() }
+
+                suspend fun export() =
+                    withTimeout(DEADLINE_MS) {
+                        exportWigleCsv(
+                            Settings.unsaved(),
+                            db.absolutePath,
+                            csv.absolutePath,
+                            ExportOptions(),
+                            "android-test",
+                        )
+                    }
+                val refused =
+                    try {
+                        export()
+                        null
+                    } catch (error: ExportException.NoTemporaryDirectory) {
+                        error
+                    }
+                assertNotNull(refused, "the export ran with no temporary directory")
+                assertFalse(gz.exists(), "the refused export wrote $gz")
+
+                Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
+                val exported = export()
+                assertEquals(listOf(gz.absolutePath), exported.files)
+                assertTrue(gz.isFile, "no export at $gz")
+                assertTrue(exported.rows > 0UL, "the export wrote no rows")
+                assertEquals(3, exported.nodes.size)
+            }
         }
 
     @Test
@@ -219,7 +236,7 @@ class WartuiCoreTest {
     @Test
     fun app_scans_on_the_simulator_when_driven_by_intents() =
         runBlocking {
-            // Another test unsets it.
+            // An app sets it before it starts the app core; the test process starts with none.
             Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
             val captures = File(context.filesDir, "captures-test").also { it.deleteRecursively() }
             val location = LocationFeed()
@@ -252,23 +269,23 @@ class WartuiCoreTest {
         runBlocking {
             // An export and an upload go through temporary files, so the app core refuses to
             // start until the app names their directory.
-            Os.unsetenv("SQLITE_TMPDIR")
-            Os.unsetenv("TMPDIR")
-            val captures = File(context.filesDir, "captures-refused").also { it.deleteRecursively() }
+            withoutTempDirs {
+                val captures = File(context.filesDir, "captures-refused").also { it.deleteRecursively() }
 
-            fun start() = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), null, null)
-            val refused =
-                try {
-                    val started = start()
-                    withTimeout(DEADLINE_MS) { started.shutdown() }
-                    null
-                } catch (error: AppException.NoTempDir) {
-                    error
-                }
-            assertNotNull(refused, "the app started with no temporary directory")
+                fun start() = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), null, null)
+                val refused =
+                    try {
+                        val started = start()
+                        withTimeout(DEADLINE_MS) { started.shutdown() }
+                        null
+                    } catch (error: AppException.NoTempDir) {
+                        error
+                    }
+                assertNotNull(refused, "the app started with no temporary directory")
 
-            Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
-            val app = start()
-            withTimeout(DEADLINE_MS) { app.shutdown() }
+                Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
+                val app = start()
+                withTimeout(DEADLINE_MS) { app.shutdown() }
+            }
         }
 }

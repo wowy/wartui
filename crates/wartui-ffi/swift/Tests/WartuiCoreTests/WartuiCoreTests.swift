@@ -211,29 +211,37 @@ func freshDirectory() throws -> URL {
         location: location,
         health: nil
     )
-    try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
-    _ = try await until(app, "idle on three nodes") { $0.stage == .idle && $0.scan.nodesOk == 3 }
-    try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))
-    _ = try await until(app, "the wait for a fix") { $0.stage == .waitingForFix }
-    // Synthetic and mid-ocean, taken now on this device's clock.
-    let fix = LocationFix(
-        lat: 10.0,
-        lon: -40.0,
-        altMsl: nil,
-        accuracyM: 5.0,
-        atMs: Int64(Date().timeIntervalSince1970 * 1000),
-        mock: false
-    )
-    #expect(location.push(fix: fix) == .taken)
-    _ = try await until(app, "scanning, placed by the phone") {
-        $0.stage == .scanning && $0.scan.position.text == "pos phone, 5 m"
-            && $0.scan.wifiSightings > 0
+    // Shut down on every path, a thrown error included, as `defer` cannot await.
+    do {
+        try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
+        _ = try await until(app, "idle on three nodes") {
+            $0.stage == .idle && $0.scan.nodesOk == 3
+        }
+        try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))
+        _ = try await until(app, "the wait for a fix") { $0.stage == .waitingForFix }
+        // Synthetic and mid-ocean, taken now on this device's clock.
+        let fix = LocationFix(
+            lat: 10.0,
+            lon: -40.0,
+            altMsl: nil,
+            accuracyM: 5.0,
+            atMs: Int64(Date().timeIntervalSince1970 * 1000),
+            mock: false
+        )
+        #expect(location.push(fix: fix) == .taken)
+        _ = try await until(app, "scanning, placed by the phone") {
+            $0.stage == .scanning && $0.scan.position.text == "pos phone, 5 m"
+                && $0.scan.wifiSightings > 0
+        }
+        try app.send(intent: .scan(.stop))
+        let stopped = try await until(app, "the summary") { $0.stage == .summary }
+        let summary = try #require(stopped.scan.summary)
+        #expect(summary.written > 0)
+        let file = captures.appendingPathComponent(summary.file)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    } catch {
+        _ = try? await within("shutdown") { await app.shutdown() }
+        throw error
     }
-    try app.send(intent: .scan(.stop))
-    let stopped = try await until(app, "the summary") { $0.stage == .summary }
-    let summary = try #require(stopped.scan.summary)
-    #expect(summary.written > 0)
-    let file = captures.appendingPathComponent(summary.file)
-    #expect(FileManager.default.fileExists(atPath: file.path))
     try await within("shutdown") { await app.shutdown() }
 }

@@ -63,7 +63,14 @@ async fn app_streams_models_when_link_is_simulated() {
     };
     let idle = timeout(WAIT, following).await.expect("idle in time");
 
-    assert_eq!(stages, [Stage::NoBridge, Stage::Connecting, Stage::Idle]);
+    // The core keeps only the newest model, so a reader that wakes late may skip `Connecting`.
+    let order = [Stage::NoBridge, Stage::Connecting, Stage::Idle];
+    assert_eq!((stages.first(), stages.last()), (Some(&Stage::NoBridge), Some(&Stage::Idle)));
+    let mut rest = order.iter();
+    assert!(
+        stages.iter().all(|stage| rest.any(|next| next == stage)),
+        "{stages:?} runs in the order of {order:?}"
+    );
     assert_eq!(idle.link.kind, Some(LinkOver::Simulated));
     assert!(idle.link.up, "{:?}", idle.link);
     app.shutdown().await;
@@ -151,6 +158,8 @@ async fn app_ends_models_when_shut_down() {
     timeout(WAIT, app.shutdown()).await.expect("shut down in time");
 
     let last = app.model();
+    assert_eq!(last.value.stage, Stage::NoBridge, "the last model is the shut-down one");
+    assert!(!last.value.wants.keep_alive);
     assert_eq!(timeout(WAIT, app.next_model(last.seq)).await.expect("at once"), None);
 }
 

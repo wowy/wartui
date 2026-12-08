@@ -12,6 +12,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | | `bridgesNearby`: every bridge the radio hears or the OS lists, for a picker |
+| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `shutdown` |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
 | `LogSink` | `logTo` |
@@ -27,33 +28,32 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 | | `NodesHeard`: `targets`, `boards`, `plan`; `NodePlan`: `rows`, `chosen` |
 | `BridgeUpdateListener` | `Link`'s bridge update: `updateBridge` |
 | | `Stopper`: `stop`, for either update |
-| | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `shutdown` |
 
 `linkUuids()` gives the link service's UUIDs. Kotlin calls `Link.close` `disconnect`, since every
 Kotlin object's `close()` frees its handle. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant,
 and for the same reason the upload's `Missing` `MissingCredentials` and its `Unfollowed`
 `JobUnfollowed` (`uniffi.toml`). Both also rename the app core's names that clash with a
-platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), its `Intent` `WartuiIntent`
-(Android's `Intent`, Apple's `AppIntent`), and the settings form's `Row` `SettingsRow` (Compose's
-`Row`).
+platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), and its `Intent` `WartuiIntent`
+(Android's `Intent`, Apple's `AppIntent`).
 
 ### The app core
 
 `WartuiApp` is the app core, `wartui-mobile`'s `App`: one object that holds the link, runs the
 flow from no bridge to a capture's summary, and publishes a numbered `AppModel`, a model per tab.
 The phone draws the latest model, follows `nextModel`, and sends a `WartuiIntent` for each tap.
-`send` returns at once, and throws `Rejected.ShutDown` once `shutdown` has been called. A dropped
-`WartuiApp` stops any capture in the background.
+`send` returns at once, and throws `Rejected.ShutDown` once `shutdown` has been called. The last
+model is the shut-down one, with no bridge and `wants.keepAlive` false; `nextModel` hands it over,
+then returns null. A dropped `WartuiApp` stops any capture in the background.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
 | `Radio` over its `RadioDriver`; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
 
-Nothing is removed: the updates still take a `Link`, and the smoke and integration tests use
-the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an upload's parts are
-built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the app sets
-`SQLITE_TMPDIR` (§ "Packaging").
+The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
+tests use the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an
+upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
 bridge from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,

@@ -214,7 +214,9 @@ async fn app_ends_models_when_shut_down() {
 
     timeout(WAIT, app.shutdown()).await.expect("shut down in time");
 
-    assert_eq!(app.next_model(0).await, None);
+    let last = app.model();
+    assert_eq!(last.value.stage, Stage::NoBridge, "the last model is the shut-down one");
+    assert_eq!(app.next_model(last.seq).await, None);
     assert_eq!(app.send(start(false, 0)), Err(Rejected::ShutDown));
     // The capture closed out: its last batch committed and its end written.
     let names = captures(&dir.path().join("captures"));
@@ -222,4 +224,22 @@ async fn app_ends_models_when_shut_down() {
     let ended: Option<i64> =
         conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
     assert!(ended.is_some(), "a shut-down capture closes its capture row out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_hands_over_last_model_when_shut_down_unread() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), 3, None).await;
+    app.send(start(false, 0)).expect("the app takes it");
+    let read = until(&app, |model| model.stage == Stage::Scanning).await;
+    assert!(read.value.wants.keep_alive);
+
+    // The reader looks away while the app shuts down.
+    timeout(WAIT, app.shutdown()).await.expect("shut down in time");
+    let last = app.next_model(read.seq).await.expect("the shut-down model is unread");
+
+    assert!(last.seq > read.seq, "{} after {}", last.seq, read.seq);
+    assert_eq!(last.value.stage, Stage::NoBridge);
+    assert!(!last.value.wants.keep_alive);
+    assert_eq!(app.next_model(last.seq).await, None);
 }

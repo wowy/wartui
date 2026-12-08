@@ -7,8 +7,8 @@
 //! [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). It leaves to [`App`] the `Link`,
 //! [`bridges_nearby`](crate::bridges_nearby), the `Session`,
 //! [`export_wigle_csv`](crate::export_wigle_csv), [`prepare_upload`](crate::prepare_upload), and
-//! the settings' `save` and `saved`. Those stay bound: the updates take a `Link`, and the tests
-//! use the rest.
+//! the settings' `save` and `saved`. The binding keeps them: the updates take a `Link`, and the
+//! tests use the rest.
 //!
 //! **Threads.** The app core spawns its task when it starts, so [`App::start`] enters the
 //! library's runtime first, as `WireSim::start` does. [`App::next_model`] awaits the core's
@@ -142,12 +142,14 @@ impl App {
         self.app.model().into()
     }
 
-    /// The newest model past `after` (0 for the first), or `None` once the app has shut down.
+    /// The newest model past `after` (0 for the first), or `None` once the app has shut down with
+    /// none past `after`. The last model, the shut-down one, is handed over first.
     pub async fn next_model(&self, after: u64) -> Option<AppModelNumbered> {
         self.app.next_model(after).await.map(Into::into)
     }
 
-    /// Stop any capture, committing its last batch, close the link and end the models.
+    /// Stop any capture, committing its last batch, close the link, publish the shut-down model
+    /// and end the models.
     pub async fn shutdown(&self) {
         let app = Arc::clone(&self.app);
         if let Err(error) = spawn(async move { app.shutdown().await }).await {

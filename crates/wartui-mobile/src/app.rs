@@ -9,6 +9,10 @@
 //! when the model differs from the last, on a channel that keeps the newest alone. A slow reader
 //! skips to it, and [`App::next_model`] never returns a number at or below the one it was given.
 //!
+//! **The last model is the shut-down one**: no bridge, nothing to keep alive. The task publishes
+//! it after the capture stops and the link closes, then ends. [`App::next_model`] hands over a
+//! model its reader has not seen before it returns `None`, so a phone sees the app stop.
+//!
 //! **The notice clears itself** 8 s after it was set, on tokio's clock, so a phone sends nothing to
 //! dismiss it and a test with a paused clock reads it.
 //!
@@ -171,23 +175,23 @@ impl App {
     }
 
     /// The newest model numbered past `after`, once there is one, or `None` once the app has shut
-    /// down.
+    /// down with none past `after`. The last model, the shut-down one, is handed over first.
     pub async fn next_model(&self, after: u64) -> Option<Numbered<AppModel>> {
         let mut models = self.models.clone();
         loop {
-            // Closed: the app has shut down.
-            models.has_changed().ok()?;
             {
                 let model = models.borrow_and_update();
                 if model.seq > after {
                     return Some(model.clone());
                 }
             }
+            // Closed with nothing newer: the app has shut down.
             models.changed().await.ok()?;
         }
     }
 
-    /// Stop a capture, committing its last batch, close the link and end the models.
+    /// Stop a capture, committing its last batch, close the link, publish the shut-down model and
+    /// end the models.
     pub async fn shutdown(&self) {
         self.shut.store(true, Ordering::Relaxed);
         let _ = self.inbox.send(Message::Shutdown);
@@ -208,6 +212,7 @@ impl App {
 }
 
 /// The task: take what it hears, one thing at a time, and publish the model when it changed.
+/// Last, the shut-down model; the channel closes as the task ends.
 async fn run(
     mut core: Core,
     mut inbox: mpsc::UnboundedReceiver<Message>,
@@ -228,15 +233,25 @@ async fn run(
                 core.notice_until = None;
             }
         }
-        let model = core.model();
-        if model != last {
-            seq += 1;
-            publish.send_replace(Numbered { seq, value: model.clone() });
-            last = model;
-        }
+        publish_changed(&publish, &mut seq, &mut last, core.model());
     }
     core.shut_down().await;
+    publish_changed(&publish, &mut seq, &mut last, core.model());
     tracing::info!("the app shut down");
+}
+
+/// Publish `model` as the next number, when it differs from `last`.
+fn publish_changed(
+    publish: &watch::Sender<Numbered<AppModel>>,
+    seq: &mut u64,
+    last: &mut AppModel,
+    model: AppModel,
+) {
+    if model != *last {
+        *seq += 1;
+        publish.send_replace(Numbered { seq: *seq, value: model.clone() });
+        *last = model;
+    }
 }
 
 /// Resolves at `until`, or never.
