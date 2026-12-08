@@ -249,8 +249,11 @@ A device arrives flashed. To build one, or recover one:
 
 After that, every update goes over the DATA cable or Bluetooth ("Keeping it up to date").
 [§ "Building or recovering a device"](crates/wartui/README.md#building-or-recovering-a-device)
-in the manual has the steps and what to do when one fails. A C6 the setup's loader refuses is
-flashed through the board's header H4 ([`firmware/p4-radio`](firmware/p4-radio/README.md#first-flash)).
+in the manual has the steps and what to do when one fails.
+
+**When `update-device` says to flash the board by hand**, running it again will not help. Flash
+the chip by wire instead, per the manual's [§ "By hand"](crates/wartui/README.md#by-hand): the
+P4 with espflash over DATA, or a C6 the setup's loader refuses through the board's header H4.
 
 ## Limits
 

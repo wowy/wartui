@@ -125,9 +125,10 @@ enum Command {
     Sd(sd::Args),
     /// Print an SD card log as text, from log files read off the card. `sd log` is the setting.
     SdLog(sd_log::Args),
-    /// List the DATA ports and nodes plugged in over USB, and the address of each.
+    /// List the wartui devices, nodes and USB serial ports plugged in over USB, and the address
+    /// of each.
     Ports,
-    /// Flash node firmware onto every attached ESP32-C5, skipping the device.
+    /// Flash node firmware onto every node plugged in over USB, skipping the device.
     #[command(name = "flash-nodes")]
     FlashFleet(flash::fleet::Args),
     /// Update the device's firmware over its USB or Bluetooth link.
@@ -332,8 +333,9 @@ async fn ports() -> Result<()> {
             let probed = serial::probe(&attached, candidate.clone()).await;
             match (probed.mac, probed.opened) {
                 (Some(mac), _) => (mac::full(&mac).to_string(), "wartui device (DATA port)"),
-                (None, true) => ("not answering".to_owned(), "DATA port"),
-                (None, false) => ("busy or refused".to_owned(), "DATA port"),
+                // Only its USB IDs match: an unrelated adapter has the same ones.
+                (None, true) => ("not answering".to_owned(), "USB serial"),
+                (None, false) => ("busy or refused".to_owned(), "USB serial"),
             }
         } else {
             let address = candidate.mac().map_or_else(
@@ -356,7 +358,7 @@ async fn ports() -> Result<()> {
 /// name it by, so only a path reaches it.
 fn no_boards_notice() -> String {
     [
-        "No DATA port or node is plugged in over USB.".to_owned(),
+        "Nothing is plugged in over USB: no wartui device, node or USB serial port.".to_owned(),
         NO_FIRMWARE_P4.to_owned(),
         "A device not listed here can be named only by its path: --device PATH.".to_owned(),
     ]
@@ -742,7 +744,8 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
     if bridges.is_empty() && !by_path {
         // Nothing to open, so nothing to reset: `wartui reset` would refuse too.
         return [
-            "no DATA port is plugged in, so nothing was opened.".to_owned(),
+            "no USB serial port that could be the device is plugged in, so nothing was opened."
+                .to_owned(),
             "`wartui ports` lists what is attached, each board with its address.".to_owned(),
             NO_FIRMWARE_P4.to_owned(),
         ]
@@ -757,7 +760,8 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
         (Some(name), _) => (
             format!("as {name}"),
             format!("wartui reset --device {name}"),
-            "Each DATA port plugged in was asked, and none has answered with that address.",
+            "Each USB serial port that could be the device was asked, and none answered with that \
+             address.",
         ),
         (None, _) => (
             "on the board that was detected".to_owned(),
@@ -1515,7 +1519,7 @@ mod tests {
     #[test]
     fn cli_diagnostics_points_at_first_flash_and_path_when_no_board_is_attached() {
         let notice = no_boards_notice();
-        assert!(notice.contains("DATA port"), "{notice}");
+        assert!(notice.contains("no wartui device, node or USB serial port"), "{notice}");
         assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         assert!(notice.contains("--device PATH"), "{notice}");
     }
@@ -1544,9 +1548,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_diagnostics_says_nothing_opened_when_no_data_port_is_plugged_in() {
+    fn cli_diagnostics_says_nothing_opened_when_no_usb_serial_port_is_plugged_in() {
         let notice = silence_notice(None, &[]);
-        assert!(notice.contains("no DATA port is plugged in, so nothing was opened"), "{notice}");
+        assert!(
+            notice.contains("could be the device is plugged in, so nothing was opened"),
+            "{notice}"
+        );
         assert!(notice.contains("wartui ports"), "{notice}");
         assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         // There is no port for any of these to be about.
@@ -1559,15 +1566,18 @@ mod tests {
     fn cli_diagnostics_omits_node_firmware_when_address_names_silent_p4_bridge() {
         let notice = silence_notice(Some("44:C0"), &[p4_bridge("/dev/ttyACM0")]);
         assert!(notice.contains("as 44:C0 after 5s"), "{notice}");
-        assert!(notice.contains("none has answered with that address"), "{notice}");
+        assert!(notice.contains("none answered with that address"), "{notice}");
         assert!(notice.contains("wartui reset --device 44:C0"), "{notice}");
         assert!(!notice.contains("node firmware"), "{notice}");
     }
 
     #[test]
-    fn cli_diagnostics_says_nothing_opened_when_address_is_named_and_no_data_port_is_plugged_in() {
+    fn cli_diagnostics_says_nothing_opened_when_address_is_named_and_no_port_is_plugged_in() {
         let notice = silence_notice(Some("A1:B0"), &[]);
-        assert!(notice.contains("no DATA port is plugged in, so nothing was opened"), "{notice}");
+        assert!(
+            notice.contains("could be the device is plugged in, so nothing was opened"),
+            "{notice}"
+        );
         assert!(!notice.contains("wartui reset"), "{notice}");
     }
 

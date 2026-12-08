@@ -140,12 +140,14 @@ pub(super) fn choose(
     match p4s.len() {
         1 => Ok(p4s.remove(0)),
         0 => bail!(
-            "no wartui device answered, and no silent DATA port reaches an ESP32-P4: {}. See {}",
+            "no wartui device answered, and no silent USB serial port reaches an ESP32-P4: {}. \
+             See {}",
             refused.join("; "),
             RECOVERY_ADDRESS
         ),
         n => bail!(
-            "{n} silent DATA ports reach ESP32-P4s: {}. Name the one to set up with --device PATH",
+            "{n} silent USB serial ports reach ESP32-P4s: {}. Name the one to set up with \
+             --device PATH",
             p4s.iter().map(|(board, _)| board.path.as_str()).collect::<Vec<_>>().join(", ")
         ),
     }

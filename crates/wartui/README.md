@@ -52,8 +52,8 @@ air" have the detail.
 | `scan`          | Start or stop the device's scan, or show it; see "The scan"                           |
 | `sd`            | Show or format the device's microSD card, its log, speed and files; see "The SD card" |
 | `sd-log`        | Print the SD card's log files as text; see "Reading the SD log"                       |
-| `ports`         | List the DATA ports and nodes plugged in over USB, and the address of each            |
-| `flash-nodes`   | Flash node firmware onto every attached board of one chip; see "Flashing the nodes"   |
+| `ports`         | List wartui devices, nodes and USB serial ports plugged in, and the address of each   |
+| `flash-nodes`   | Flash node firmware onto every node plugged in over USB; see "Flashing the nodes"     |
 | `update-device` | Update the device's firmware over its link; see "Updating the device"                 |
 | `update-nodes`  | Update node firmware through the device; see "Updating over the air"                  |
 | `bluetooth`     | `pair` this PC, `forget` it, or let phones link; see "The Bluetooth link"             |
@@ -529,7 +529,8 @@ cold start then a run measures the unaided first fix (see "Positions").
 
 ### Flashing the nodes
 
-`flash-nodes` puts one node image on every attached ESP32-C5, several at once, never on the device.
+`flash-nodes` puts one node image on every node plugged in over USB, several at once, never on the
+device.
 It uses `espflash`, which must be on `PATH`.
 
 ```sh
@@ -546,14 +547,15 @@ wartui flash-nodes --skip 02:00:5E:10:44:C0
 | `--jobs N`              | `4`            | How many boards to probe or flash at once                                  |
 | `--dry-run`             | off            | Probe and report; build, fetch and flash nothing                           |
 
-**No device has to be known.** A device's DATA port is told apart by its USB IDs and skipped, so
-the run reads no `wartui.toml`. Every attached Espressif native-USB ESP32-C5 that isn't named with `--skip` gets
-node firmware, including any other C5 board on the host.
+**No device has to be known.** A USB serial port that could be the device is told apart by its USB
+IDs and skipped, so the run reads no `wartui.toml`. Every attached Espressif native-USB ESP32-C5
+that isn't named with `--skip` gets node firmware, including any other C5 board on the host.
 
 A board is flashed only when all five hold; otherwise it is skipped and listed with the reason:
 
 1. It is native USB Serial/JTAG (`303a:1001`) and reports its address as its serial number. A
-   DATA port is skipped with its own reason: it is the device's, which `update-device` updates.
+   USB serial port that could be the device is skipped with its own reason, since
+   `update-device` updates the device.
 2. It is not named with `--skip`.
 3. `espflash board-info` reads an ESP32-C5.
 4. `espflash board-info` reads the same address from the chip that the OS reported for the port.
@@ -625,9 +627,9 @@ wartui update-device --link bluetooth --device 44:C0
 | `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a main board"              |
 | `--loader BIN`          | —               | The merged P4 C6 loader for a blank P4; a rehearsal one stops after the C6   |
 
-**Over USB, the board is chosen before any image is sent.** Each DATA port plugged in is asked
-which device it is, as `wartui ports` asks, and the choice is made among those that answered,
-from the first that applies. A node beside the device changes nothing.
+**Over USB, the board is chosen before any image is sent.** Each USB serial port that could be the
+device is asked which device it is, as `wartui ports` asks, and the choice is made among those that
+answered, from the first that applies. A node beside the device changes nothing.
 
 1. The board `--device` names.
 2. The device remembered in `wartui.toml`, which must answer.
@@ -640,7 +642,7 @@ The run is refused when:
 - `--device` matches no device that answered, or several. Naming a node is the first of these.
 - Several devices answer and none is known. The refusal lists their addresses; pick one with
   `--device`.
-- No device answers, and no silent DATA port is left to set up ("Setting up a main board").
+- No device answers, and no silent USB serial port is left to set up ("Setting up a main board").
 
 A board found without `--device` is saved to `wartui.toml` as the device once updated, so `run` and
 the next `update-device` open it first; with `remember device` off, nothing is saved. A board
@@ -1945,14 +1947,15 @@ those counts that rose.
 
 ## When nothing arrives
 
-**wartui finds the device by asking.** It opens each DATA port plugged in, in turn, and never a
-node, and keeps the first that answers the link protocol. `run` saves that address to `wartui.toml`
-as `[device] mac`, and the port's USB serial number as `serial`, so later runs open only that port. A
-capture given `--device` saves the named board once it answers, since naming it for a capture is
-choosing it. `update-device` over USB saves the board it found and flashed. `status`, `sniff`, `reset`,
-`power-cycle`, `fan`, `channels`, `sd` and `update-nodes` read it and save nothing, so questioning a board
-changes nothing later, and `flash-nodes` never reads it. An answering board is held for the run:
-unplug the device to reflash a node, and wartui waits rather than transmit into it.
+**wartui finds the device by asking.** It opens each USB serial port that could be the device, in
+turn, and never a node, and keeps the first that answers the link protocol. `run` saves that address
+to `wartui.toml` as `[device] mac`, and the port's USB serial number as `serial`, so later runs open
+only that port. A capture given `--device` saves the named board once it answers, since naming it
+for a capture is choosing it. `update-device` over USB saves the board it found and flashed.
+`status`, `sniff`, `reset`, `power-cycle`, `fan`, `channels`, `sd` and `update-nodes` read it and
+save nothing, so questioning a board changes nothing later, and `flash-nodes` never reads it. An
+answering board is held for the run: unplug the device to reflash a node, and wartui waits rather
+than transmit into it.
 
 Deleting the `mac` and `serial` lines is always safe, costs one slower start, and fixes wartui
 opening the wrong board. It also self-corrects: an answering board replaces it, and the remembered board is dropped
@@ -1969,7 +1972,7 @@ The header's `waiting for device` has five causes; the fault box names it:
 - **No fault**: the port opened and the device is not answering, or a program that took no lock on
   the port, such as `cat`, is reading its answers. A P4 that is still booting misses the one
   question; the next attempt asks again.
-- **`swept N boards and none answered`**: no DATA port plugged in answered.
+- **`swept N boards and none answered`**: no USB serial port plugged in answered.
 - **`no wartui device found: connect its DATA port, or name one with --device PATH`**: plug the
   device's DATA port in, or name a device on another port by its path.
 - **``run `wartui update-device`: …``** or **`update wartui: …`**: the device answered, on another

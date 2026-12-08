@@ -289,7 +289,7 @@ fn serial_discovery_refuses_reset_when_multiple_unremembered_bridges_are_present
     let refused = serial::unambiguous_bridge(&boards, None).expect_err("no way to tell");
     assert!(matches!(refused, TransportError::AmbiguousBridge { .. }), "{refused}");
     let message = refused.to_string();
-    assert!(message.contains("several DATA ports"), "{message}");
+    assert!(message.contains("several USB serial ports could be the device"), "{message}");
     assert!(message.contains("/dev/ttyACM0") && message.contains("/dev/ttyACM1"), "{message}");
     assert!(message.contains("--device"), "{message}");
 }

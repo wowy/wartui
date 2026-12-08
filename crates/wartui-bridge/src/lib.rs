@@ -372,7 +372,7 @@ pub enum TransportError {
     },
     /// Several CH343s are attached and nothing says which of them is the bridge.
     #[error(
-        "several DATA ports are plugged in and none is known to be the device ({boards}); \
+        "several USB serial ports could be the device and none is known to be ({boards}); \
              name one with --device"
     )]
     AmbiguousBridge {
