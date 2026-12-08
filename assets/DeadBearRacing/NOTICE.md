@@ -14,7 +14,8 @@ Every app reads these files from here. No app keeps its own copy.
 |---|---|
 | `logo/bear-black-line.svg` | The bear, black line, vector |
 | `logo/bear-white-line.png` | The bear, white line on transparent, 1215×598 |
-| `logo/bear-on-icon-green.png` | The bear on green, 3200×3200: the app icon's source |
+| `logo/bear-white-line-icon.png` | The bear, heavy white line on transparent, 940×483: the app icon and small sizes |
+| `logo/bear-on-icon-green.png` | The bear on green, 3200×3200: the icon's look, and the source of its green |
 | `logo/dead-bear-racing-logo-black.svg` | The bear over the Dead Bear Racing wordmark, black, vector |
 | `logo/dead-bear-racing-logo-white.png` | The same logo, white on transparent, 6000×3620 |
 | `fonts/PermanentMarker-Regular.ttf` | Permanent Marker, for the Wartui and Dead Bear Racing wordmarks |
