@@ -20,7 +20,7 @@ use wartui_proto::mac;
 use crate::status::{NO_STATUS, link_error, print_fault};
 
 /// What a bridge with no carrier answers.
-const NO_FAN: &str = "this device has no carrier board, so it has no fan";
+const NO_FAN: &str = "this device has no lid fan";
 
 #[derive(ClapArgs)]
 pub struct Args {

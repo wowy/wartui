@@ -31,8 +31,8 @@
 //! more Wi-Fi slots no node carries two of them, and every Wi-Fi slot holds a channel, the set
 //! dealt again when it is smaller than the fleet.
 //!
-//! The operator's manual has the rest of the reasoning (`crates/wartui/README.md` § "Channel
-//! pools").
+//! The operator's manual has the rest of the reasoning (`crates/wartui/README.md` § "Choosing
+//! channels").
 //!
 //! A fleet is a slice of [`Job`]s rather than of radios, because the node scanning
 //! Bluetooth is dealt nothing. It is still a slot, counted in [`Plan::node_count`].
@@ -343,7 +343,7 @@ pub fn plan(pool: ChannelPool, node_count: u8) -> Option<Plan> {
 /// `dealer` is handed one empty share per [`Job::Wifi`] slot, in slot order, and each share it
 /// returns goes to that slot, masked to `channels`. A [`Job::Bluetooth`] slot is counted but not
 /// dealt to, so the sniffing slots' shares come out as though it were not there.
-/// `crates/wartui/README.md` § "Channel pools" is the operator's account.
+/// `crates/wartui/README.md` § "Choosing channels" is the operator's account.
 ///
 /// [`Plan::unreachable`] is `channels` less every share. When the whole fleet scans Bluetooth the
 /// dealer is not called and that is all of `channels`. Such a fleet still gets a plan: a refusal

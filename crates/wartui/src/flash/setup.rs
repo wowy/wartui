@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use wartui_app::update::image::Chip;
+use wartui_bridge::RECOVERY_ADDRESS;
 use wartui_bridge::ports::PortCandidate;
 use wartui_bridge::serial::Probed;
 use wartui_bridge::spec::BridgeSpec;
@@ -139,12 +140,14 @@ pub(super) fn choose(
     match p4s.len() {
         1 => Ok(p4s.remove(0)),
         0 => bail!(
-            "no wartui device answered, and no silent CH343 is an ESP32-P4: {}. See {}",
+            "no wartui device answered, and no silent USB serial port reaches an ESP32-P4: {}. \
+             See {}",
             refused.join("; "),
-            p4::FIRST_FLASH
+            RECOVERY_ADDRESS
         ),
         n => bail!(
-            "{n} silent CH343s are ESP32-P4s: {}. Name the one to set up with --device PATH",
+            "{n} silent USB serial ports reach ESP32-P4s: {}. Name the one to set up with \
+             --device PATH",
             p4s.iter().map(|(board, _)| board.path.as_str()).collect::<Vec<_>>().join(", ")
         ),
     }
@@ -608,8 +611,8 @@ fn loader_failed_text(path: &str, stopped: &Stopped) -> String {
         }
     };
     format!(
-        "setting up {path} stopped: {stopped}. {next}. The C6's header is the fallback, per {}",
-        p4::FIRST_FLASH
+        "setting up {path} stopped: {stopped}. {next}. The C6's header is the fallback: see {}",
+        RECOVERY_ADDRESS
     )
 }
 
@@ -630,8 +633,8 @@ fn c6_silent_text(path: &str, named: bool) -> String {
         "{path} runs the device firmware, but its C6 is not answering, so the device is not \
          remembered. Running update-device again updates the P4 and does not retry the setup. To \
          retry it, blank the P4 with `espflash erase-region --chip esp32p4 --port {path} \
-         --non-interactive 0x0 0x10000`, then run {retry}. The C6's header is the fallback, per {}",
-        p4::FIRST_FLASH
+         --non-interactive 0x0 0x10000`, then run {retry}. The C6's header is the fallback: see {}",
+        RECOVERY_ADDRESS
     )
 }
 
@@ -737,7 +740,7 @@ mod tests {
             .to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains("/dev/ttyACM0") && error.contains("port is busy"), "{error}");
-        assert!(error.contains(p4::FIRST_FLASH), "{error}");
+        assert!(error.contains(RECOVERY_ADDRESS), "{error}");
     }
 
     #[test]
@@ -856,7 +859,7 @@ mod tests {
         let stopped = Stopped::Failed("ota_begin: ESP_FAIL".into());
         let text = loader_failed_text("/dev/ttyACM0", &stopped);
         assert!(
-            text.contains("running update-device again retries") && text.contains(p4::FIRST_FLASH),
+            text.contains("running update-device again retries") && text.contains(RECOVERY_ADDRESS),
             "{text}"
         );
         assert!(!text.contains("wait a minute"), "{text}");
@@ -878,7 +881,7 @@ mod tests {
         let stopped = Stopped::Failed("c6 loader: no slot boots under this table".into());
         let text = loader_failed_text("/dev/ttyACM0", &stopped);
         assert!(text.contains("The C6 loader refused or failed"), "{text}");
-        assert!(text.contains(p4::FIRST_FLASH), "{text}");
+        assert!(text.contains(RECOVERY_ADDRESS), "{text}");
         assert!(!text.contains("again retries"), "{text}");
     }
 
@@ -893,7 +896,7 @@ mod tests {
                 ),
                 "{text}"
             );
-            assert!(text.contains(p4::FIRST_FLASH), "{text}");
+            assert!(text.contains(RECOVERY_ADDRESS), "{text}");
         }
     }
 
@@ -910,7 +913,7 @@ mod tests {
     #[test]
     fn setup_says_how_to_retry_when_c6_stays_silent_and_board_was_found() {
         let text = c6_silent_text("/dev/ttyACM0", false);
-        assert!(text.contains("not remembered") && text.contains(p4::FIRST_FLASH), "{text}");
+        assert!(text.contains("not remembered") && text.contains(RECOVERY_ADDRESS), "{text}");
         assert!(text.contains("does not retry the setup"), "{text}");
         assert!(text.contains(BLANK), "{text}");
         assert!(text.contains("then run update-device --first-flash. The C6's header"), "{text}");
@@ -933,7 +936,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains(p4::FIRST_FLASH), "{text}");
+        assert!(text.contains(RECOVERY_ADDRESS), "{text}");
     }
 
     #[test]

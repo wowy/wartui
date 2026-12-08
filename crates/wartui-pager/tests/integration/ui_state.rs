@@ -705,7 +705,7 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
 
 #[test]
 fn ui_state_steps_nothing_and_shows_lock_when_row_is_locked() {
-    // The even deal reads no sparse node count, and no fan has reported.
+    // The even plan reads no sparse node count, and no fan has reported.
     let mut snapshot = fleet_of(7, NodeBoard::Carrier14);
     snapshot.planner = Some(PlanSettings { planner: Planner::Even, ..PlanSettings::DEFAULT });
     let (controls, _rx) = controls(Settings::default());
@@ -723,7 +723,7 @@ fn ui_state_steps_nothing_and_shows_lock_when_row_is_locked() {
         assert_eq!(ui.screen, before);
         let fonts = Fonts::load().expect("the atlas");
         let drawn = screen::draw(&ui, Some(&shown), &fonts);
-        let lock = if row == Row::Fan { "no fan" } else { "even deal" };
+        let lock = if row == Row::Fan { "no fan" } else { "even plan" };
         assert!(
             drawn
                 .items

@@ -103,7 +103,7 @@ flash.
 ## First flash
 
 A new P4-WIFI6 needs no wiring. `wartui update-device` sets it up over the DATA port's cable
-(`crates/wartui/README.md` § "Updating the device"). The P4 pushes the C6 a loader
+(`crates/wartui/README.md` § "Building or recovering a device"). The P4 pushes the C6 a loader
 ([`firmware/c6-loader`](../c6-loader/README.md)) through the ESP-Hosted OTA that the C6 ships
 with, and the loader writes this firmware, its bootloader and its table. After that, every update
 reaches the C6 through the P4: the P4 image carries this one (see [Updates](#updates)).

@@ -24,7 +24,7 @@ use crate::status::{link_error, print_fault};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The node, by the name the fleet table shows: `N3` on a carrier.
+    /// The node, by the slot label the node blocks show (`N3`).
     #[arg(long, value_name = "NAME")]
     slot: String,
 
@@ -86,13 +86,13 @@ mod tests {
         for name in ["N11", "N0", "B1", "A1", "3"] {
             let refused = slot_for(NodeBoard::Carrier10, name).expect_err(name);
             assert!(refused.contains("N1 to N10"), "{name}: {refused}");
-            assert!(refused.contains("carrier-10"), "{name}: {refused}");
+            assert!(refused.contains("10-node device"), "{name}: {refused}");
         }
     }
 
     #[test]
     fn power_cycle_cmd_refuses_before_sending_when_bridge_has_no_carrier() {
         let refused = slot_for(NodeBoard::NoCarrier, "A1").expect_err("no carrier");
-        assert!(refused.contains("no carrier board"), "{refused}");
+        assert!(refused.contains("no node slots"), "{refused}");
     }
 }

@@ -10,7 +10,7 @@
 //! **Every Bluetooth link is closed before the process exits.** `main` waits for each to
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
-//! `status`, `reset`, `power-cycle`, `fan`, `pool`, `scan`, `sd`, `bluetooth` and
+//! `status`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `bluetooth` and
 //! `gps-cold-start` stop at one, `update-device` once its link is open, and `sniff`,
 //! `update-nodes` and
 //! `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view also reading a
@@ -47,13 +47,13 @@ use crate::config::Link;
 mod analyze;
 mod bench;
 mod bluetooth;
+mod channels;
 mod config;
 mod export;
 mod fan;
 mod flash;
 mod gps_bench;
 mod ota;
-mod pool;
 mod ports;
 mod power_cycle;
 mod reset;
@@ -72,7 +72,7 @@ mod upload;
 #[command(
     name = "wartui",
     version = env!("WARTUI_VERSION"),
-    about = "Fleet controller for ESP32-C5 wardriving nodes"
+    about = "Run a wartui wardriving device: capture, watch, export, upload"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -86,8 +86,8 @@ struct Cli {
     #[arg(long, value_name = "PATH", global = true)]
     log_file: Option<PathBuf>,
 
-    /// The number of an open USB descriptor for the device's CH343, as `termux-usb -E` exports
-    /// it. The device is then reached through it instead of a serial port.
+    /// The number of an open USB descriptor for the device's DATA port, as `termux-usb -E`
+    /// exports it. The device is then reached through it instead of a serial port.
     #[arg(long, value_name = "N", global = true, env = "TERMUX_USB_FD")]
     usb_fd: Option<i32>,
 
@@ -98,7 +98,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Capture a fleet into the store and watch it live. The default.
+    /// Capture with the device and watch it live. The default.
     Run(run::Args),
     /// Write a capture as gzipped WiGLE CSV files.
     Export(export::Args),
@@ -112,12 +112,12 @@ enum Command {
     Status(status::Args),
     /// Reboot the device, for when it has stopped answering.
     Reset(reset::Args),
-    /// Switch one node off and on through the carrier board.
+    /// Switch one node off and on.
     PowerCycle(power_cycle::Args),
-    /// Read or set the carrier's lid fan duty, which the device keeps across its reboots.
+    /// Read or set the device's lid fan duty, which the device keeps across its reboots.
     Fan(fan::Args),
-    /// Read or set the channel pool, which the device keeps across its reboots.
-    Pool(pool::Args),
+    /// Read or set the channels the nodes scan, which the device keeps across its reboots.
+    Channels(channels::Args),
     /// Start or stop the device's scan, or show it. The device scans on with no host attached.
     Scan(scan::Args),
     /// Show the device's microSD card, format it, set whether the device logs to it and its bus
@@ -125,9 +125,10 @@ enum Command {
     Sd(sd::Args),
     /// Print an SD card log as text, from log files read off the card. `sd log` is the setting.
     SdLog(sd_log::Args),
-    /// List the Espressif boards and CH343s attached, and the address of each, asking each CH343.
+    /// List the wartui devices, nodes and USB serial ports plugged in over USB, and the address
+    /// of each.
     Ports,
-    /// Flash node firmware onto every attached ESP32-C5, skipping the device.
+    /// Flash node firmware onto every node plugged in over USB, skipping the device.
     #[command(name = "flash-nodes")]
     FlashFleet(flash::fleet::Args),
     /// Update the device's firmware over its USB or Bluetooth link.
@@ -188,8 +189,9 @@ async fn command(cli: Cli) -> std::process::ExitCode {
     }
     let outcome = match cli.command {
         // Each command loads `wartui.toml` itself, if at all. `status`, `sniff`, `reset`,
-        // `power-cycle`, `fan`, `pool`, `scan`, `update-nodes`, `bluetooth` and `gps-cold-start`
-        // read a broken one as no device remembered, and `ports` and `flash-nodes` never read it.
+        // `power-cycle`, `fan`, `channels`, `scan`, `update-nodes`, `bluetooth` and
+        // `gps-cold-start` read a broken one as no device remembered, and `ports` and
+        // `flash-nodes` never read it.
         None => run::run(cli.run).await,
         Some(Command::Run(args)) => run::run(args).await,
         Some(Command::Export(args)) => export::run(args),
@@ -200,7 +202,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
         Some(Command::Reset(args)) => interruptible(reset::run(args)).await,
         Some(Command::PowerCycle(args)) => interruptible(power_cycle::run(args)).await,
         Some(Command::Fan(args)) => interruptible(fan::run(args)).await,
-        Some(Command::Pool(args)) => interruptible(pool::run(args)).await,
+        Some(Command::Channels(args)) => interruptible(channels::run(args)).await,
         Some(Command::Scan(args)) => interruptible(scan::run(args)).await,
         Some(Command::Sd(args)) => interruptible(sd::run(args)).await,
         Some(Command::SdLog(args)) => sd_log::run(args),
@@ -330,9 +332,10 @@ async fn ports() -> Result<()> {
         let (address, product) = if is_ch343(&candidate) {
             let probed = serial::probe(&attached, candidate.clone()).await;
             match (probed.mac, probed.opened) {
-                (Some(mac), _) => (mac::full(&mac).to_string(), "wartui device on a CH343"),
-                (None, true) => ("not answering".to_owned(), "CH343"),
-                (None, false) => ("busy or refused".to_owned(), "CH343"),
+                (Some(mac), _) => (mac::full(&mac).to_string(), "wartui device (DATA port)"),
+                // Only its USB IDs match: an unrelated adapter has the same ones.
+                (None, true) => ("not answering".to_owned(), "USB serial"),
+                (None, false) => ("busy or refused".to_owned(), "USB serial"),
             }
         } else {
             let address = candidate.mac().map_or_else(
@@ -355,7 +358,7 @@ async fn ports() -> Result<()> {
 /// name it by, so only a path reaches it.
 fn no_boards_notice() -> String {
     [
-        "No Espressif board or CH343 is attached.".to_owned(),
+        "Nothing is plugged in over USB: no wartui device, node or USB serial port.".to_owned(),
         NO_FIRMWARE_P4.to_owned(),
         "A device not listed here can be named only by its path: --device PATH.".to_owned(),
     ]
@@ -484,8 +487,8 @@ fn open_remembered(
 }
 
 /// Open the one bridge `named` resolves to, with the remembered bridge read from `config`, and
-/// wait for its `Ready`. `fan`, `pool`, `scan`, `sd`, `power-cycle` and `gps-cold-start` connect
-/// through this.
+/// wait for its `Ready`. `fan`, `channels`, `scan`, `sd`, `power-cycle` and `gps-cold-start`
+/// connect through this.
 ///
 /// Over USB it resolves as `wartui reset` does ([`reset::board_to_reset`]). Over Bluetooth the
 /// transport refuses a `named` that several advertising bridges match, and the `Ready` names the
@@ -741,7 +744,8 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
     if bridges.is_empty() && !by_path {
         // Nothing to open, so nothing to reset: `wartui reset` would refuse too.
         return [
-            "no CH343 is attached, so nothing was opened.".to_owned(),
+            "no USB serial port that could be the device is plugged in, so nothing was opened."
+                .to_owned(),
             "`wartui ports` lists what is attached, each board with its address.".to_owned(),
             NO_FIRMWARE_P4.to_owned(),
         ]
@@ -756,7 +760,8 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
         (Some(name), _) => (
             format!("as {name}"),
             format!("wartui reset --device {name}"),
-            "Each CH343 attached was asked, and none has answered with that address.",
+            "Each USB serial port that could be the device was asked, and none answered with that \
+             address.",
         ),
         (None, _) => (
             "on the board that was detected".to_owned(),
@@ -873,7 +878,7 @@ mod tests {
 
     #[test]
     fn cli_parser_rejects_removed_flags_when_given_before_or_after_subcommand() {
-        // The device holds the pool, set with `wartui pool` or the settings modal; the store
+        // The device holds the pool, set with `wartui channels` or the settings modal; the store
         // commits at its built-in interval.
         for flag in [["--pool", "eu"], ["--commit-interval", "500"]] {
             for args in [
@@ -1270,7 +1275,7 @@ mod tests {
             &["wartui", "reset"],
             &["wartui", "power-cycle", "--slot", "N3"],
             &["wartui", "fan"],
-            &["wartui", "pool"],
+            &["wartui", "channels"],
             &["wartui", "scan"],
             &["wartui", "scan", "start", "--bluetooth"],
             &["wartui", "scan", "stop"],
@@ -1347,6 +1352,18 @@ mod tests {
     }
 
     #[test]
+    fn cli_parser_takes_channels_when_given_with_or_without_a_pool() {
+        for args in [["wartui", "channels"].as_slice(), &["wartui", "channels", "us"]] {
+            let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert!(matches!(cli.command, Some(Command::Channels(_))), "{args:?}");
+        }
+        for args in [["wartui", "pool"].as_slice(), &["wartui", "pool", "us"]] {
+            let Err(error) = parse(args) else { panic!("{args:?} parsed") };
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand, "{args:?}");
+        }
+    }
+
+    #[test]
     fn cli_parser_accepts_device_flag_when_given_to_any_command_that_opens_a_device() {
         for command in [
             ["wartui"].as_slice(),
@@ -1356,7 +1373,7 @@ mod tests {
             &["wartui", "reset"],
             &["wartui", "power-cycle", "--slot", "N3"],
             &["wartui", "fan"],
-            &["wartui", "pool"],
+            &["wartui", "channels"],
             &["wartui", "scan"],
             &["wartui", "sd"],
             &["wartui", "bluetooth", "pair"],
@@ -1433,7 +1450,7 @@ mod tests {
         assert!(notice.contains(&after), "{notice}");
         assert!(notice.contains("a USB host holds the device"), "{notice}");
         // Nothing about ports: none was opened.
-        assert!(!notice.contains("CH343"), "{notice}");
+        assert!(!notice.contains("DATA port"), "{notice}");
         assert!(!notice.contains("not paired"), "{notice}");
         assert!(!notice.contains("forgotten"), "{notice}");
     }
@@ -1502,8 +1519,8 @@ mod tests {
     #[test]
     fn cli_diagnostics_points_at_first_flash_and_path_when_no_board_is_attached() {
         let notice = no_boards_notice();
-        assert!(notice.contains("CH343"), "{notice}");
-        assert!(notice.contains("firmware/p4-bridge/README.md"), "{notice}");
+        assert!(notice.contains("no wartui device, node or USB serial port"), "{notice}");
+        assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         assert!(notice.contains("--device PATH"), "{notice}");
     }
 
@@ -1531,12 +1548,14 @@ mod tests {
     }
 
     #[test]
-    fn cli_diagnostics_says_nothing_opened_when_no_ch343_is_attached() {
+    fn cli_diagnostics_says_nothing_opened_when_no_usb_serial_port_is_plugged_in() {
         let notice = silence_notice(None, &[]);
-        assert!(notice.contains("no CH343 is attached, so nothing was opened"), "{notice}");
+        assert!(
+            notice.contains("could be the device is plugged in, so nothing was opened"),
+            "{notice}"
+        );
         assert!(notice.contains("wartui ports"), "{notice}");
-        assert!(notice.contains("CH343"), "{notice}");
-        assert!(notice.contains("firmware/p4-bridge/README.md"), "{notice}");
+        assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         // There is no port for any of these to be about.
         for wrong in ["wartui reset", "The port opened", "power-cycle"] {
             assert!(!notice.contains(wrong), "{wrong}: {notice}");
@@ -1547,15 +1566,18 @@ mod tests {
     fn cli_diagnostics_omits_node_firmware_when_address_names_silent_p4_bridge() {
         let notice = silence_notice(Some("44:C0"), &[p4_bridge("/dev/ttyACM0")]);
         assert!(notice.contains("as 44:C0 after 5s"), "{notice}");
-        assert!(notice.contains("none has answered with that address"), "{notice}");
+        assert!(notice.contains("none answered with that address"), "{notice}");
         assert!(notice.contains("wartui reset --device 44:C0"), "{notice}");
         assert!(!notice.contains("node firmware"), "{notice}");
     }
 
     #[test]
-    fn cli_diagnostics_says_nothing_opened_when_address_is_named_and_no_ch343_is_attached() {
+    fn cli_diagnostics_says_nothing_opened_when_address_is_named_and_no_port_is_plugged_in() {
         let notice = silence_notice(Some("A1:B0"), &[]);
-        assert!(notice.contains("no CH343 is attached, so nothing was opened"), "{notice}");
+        assert!(
+            notice.contains("could be the device is plugged in, so nothing was opened"),
+            "{notice}"
+        );
         assert!(!notice.contains("wartui reset"), "{notice}");
     }
 

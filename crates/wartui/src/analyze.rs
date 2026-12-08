@@ -230,8 +230,9 @@ fn radio_link_line(radio_link: &RadioLinkLoss) -> String {
     line
 }
 
-/// The host's figures, each clause only when non-zero but `store dropped`, which is the
-/// answer even at 0. `behind` names the capture link's threshold.
+/// The host's figures, each clause only when non-zero but `not saved`, the rows the store
+/// dropped, which is the answer even at 0. `skipped` counts frames read and deliberately not
+/// stored. `behind` names the capture link's threshold.
 fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
     let nonzero = |n: u64, what: &str| (n > 0).then(|| format!("{} {what}", thousands(n)));
     let mut clauses = Vec::new();
@@ -245,9 +246,9 @@ fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
         .into_iter()
         .flatten()
         .collect();
-        clauses.push(format!("{} not stored: {}", thousands(not_stored), why.join("  ")));
+        clauses.push(format!("{} skipped: {}", thousands(not_stored), why.join("  ")));
     }
-    clauses.push(format!("{} store dropped", thousands(host.store_dropped)));
+    clauses.push(format!("{} not saved", thousands(host.store_dropped)));
     clauses.extend(nonzero(host.garbled, "garbled"));
     if host.lag_behind > 0 {
         let plural = if host.lag_behind == 1 { "" } else { "s" };
@@ -764,7 +765,7 @@ mod tests {
             "  device     31,821 frames received  0 dropped (0.0%)  host read 31,821\n\
              \x20 radio link 0 packets\n\
              \x20 host link  0 host_uart_errors\n\
-             \x20 host       147 not stored: 140 retries  7 incompatible  0 store dropped  \
+             \x20 host       147 skipped: 140 retries  7 incompatible  0 not saved  \
              behind ≥100 ms 31 times (worst 412 ms)  slowest commit 58 ms  queue peak 1,204\n\
              \x20 health     under-voltage in 3 samples  throttled in 0  \
              since boot: under-voltage  temp max 71.2 °C  battery min 3.62 V\n"
@@ -792,11 +793,11 @@ mod tests {
     }
 
     #[test]
-    fn analyze_report_prints_store_dropped_alone_when_host_figures_are_zero() {
+    fn analyze_report_prints_not_saved_alone_when_host_figures_are_zero() {
         let mut loss = drive();
         loss.host = Some(HostLoss::default());
         let text = loss_text(&loss);
-        assert!(text.contains("\n  host       0 store dropped\n"), "{text}");
+        assert!(text.contains("\n  host       0 not saved\n"), "{text}");
         assert!(!text.contains("health "), "no health column was read: {text}");
     }
 

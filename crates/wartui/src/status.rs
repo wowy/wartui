@@ -19,8 +19,8 @@
 //! 58 columns, the Linux handheld's width. `sd card` is the bridge's microSD card: its size and
 //! free space, `not FAT32` for a card `wartui sd format` has to format first, `no card`, or
 //! `no slot` for a bridge that drives none. `sd log` is the bridge's log on that card: the
-//! setting, then what its writer is doing. `pool` is the channel pool the bridge holds, which its
-//! planner deals, and `planner` the deal it uses and the sparse node count the weighted deal
+//! setting, then what its writer is doing. `channels` is the channel pool the bridge holds, which
+//! its planner deals, and `planner` the deal it uses and the sparse node count the weighted deal
 //! takes. `slots` names the slots the bridge counts a node in, as the operator reads them on its
 //! board. `scan`, `bluetooth` and the `share` lines are the planner's: its mode, the node it
 //! picked for Bluetooth, and each node's share, from the `Fleet` report the bridge sends behind
@@ -38,6 +38,7 @@ use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use wartui_app::ops::{self, LinkError, NotReady, ReadyNotice, Request, Status};
 use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_core::engine::board_text;
 use wartui_proto::bus::{MAX_SLOTS, NodeBoard, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::{Report, ScanMode};
@@ -144,7 +145,7 @@ pub async fn run(args: Args) -> Result<()> {
     println!("sd card    {}", sd_text(sd, SdForm::Line));
     println!("sd log     {}", sd_log_text(sd));
     println!("sd speed   {}", sd_speed_text(sd));
-    println!("pool       {pool}");
+    println!("channels   {pool}");
     println!("planner    {}", planner_text(planner));
     println!("scan       {}", scan_text(scan));
     println!("bluetooth  {}", ble_text(info.node_board, ble));
@@ -185,7 +186,7 @@ pub(crate) fn fan_text(fan: Option<FanStats>) -> String {
         Some(FanStats { duty, rpm: Some(rpm) }) => format!("{duty}, {rpm} rpm"),
         // The bridge reads its tach for a second after boot before it has a speed.
         Some(FanStats { duty, rpm: None }) => format!("{duty}, rpm not read yet"),
-        None => "no carrier, so no fan".to_owned(),
+        None => "no lid fan".to_owned(),
     }
 }
 
@@ -224,12 +225,13 @@ fn outage_text(ms: u32) -> String {
     if ms < 60_000 { format!("{:.1} s", f64::from(ms) / 1000.0) } else { human_uptime(ms) }
 }
 
-/// The die temperature of each chip on the bridge: `P4 48 °C · radio 45 °C`. The radio's waits
-/// for its first report, which it sends every 10 s once its Bluetooth controller is up.
+/// The die temperature of each chip on the bridge, the P4 as `main`: `main 48 °C · radio 45 °C`.
+/// The radio's waits for its first report, which it sends every 10 s once its Bluetooth
+/// controller is up.
 pub(crate) fn die_text(health: &BridgeHealth) -> String {
     match health.radio {
-        Some(radio) => format!("P4 {} · radio {}", health.p4_die_temp, radio.die_temp),
-        None => format!("P4 {} · radio not reported yet", health.p4_die_temp),
+        Some(radio) => format!("main {} · radio {}", health.p4_die_temp, radio.die_temp),
+        None => format!("main {} · radio not reported yet", health.p4_die_temp),
     }
 }
 
@@ -391,12 +393,13 @@ fn slots_text(board: NodeBoard, present: u32) -> String {
     if labels.is_empty() { "none".to_owned() } else { labels.join(" ") }
 }
 
-/// What carries the bridge's nodes, and the slots it drives.
+/// How many nodes the bridge holds, and the slots it drives: `14-node device, N1 to N14`.
 fn board_line(board: NodeBoard) -> String {
+    let text = board_text(board);
     if !board.is_carrier() {
-        return board.to_string();
+        return text;
     }
-    format!("{board}, {} node slots, {}", board.slot_count(), crate::text::slot_range(board))
+    format!("{text}, {}", crate::text::slot_range(board))
 }
 
 /// The radio coprocessor behind a split bridge.
@@ -542,7 +545,7 @@ const fn queueing(request: Request) -> &'static str {
     match request {
         Request::Status => "queueing the status request",
         Request::FanDuty => "queueing the fan duty",
-        Request::Pool => "queueing the pool",
+        Request::Pool => "queueing the channels",
         Request::SdLog | Request::SdSpeed | Request::WardriveEsp => "queueing the setting",
         Request::OpenPairing | Request::ClearBonds => "queueing the request",
         Request::PowerCycle => "queueing the power-cycle",
@@ -615,8 +618,9 @@ mod tests {
 
     #[test]
     fn status_prints_board_and_its_slots_when_bridge_announces() {
-        assert_eq!(board_line(NodeBoard::Carrier6), "carrier-6, 6 node slots, N1 to N6");
-        assert_eq!(board_line(NodeBoard::Carrier10), "carrier-10, 10 node slots, N1 to N10");
+        assert_eq!(board_line(NodeBoard::Carrier6), "6-node device, N1 to N6");
+        assert_eq!(board_line(NodeBoard::Carrier10), "10-node device, N1 to N10");
+        assert_eq!(board_line(NodeBoard::Carrier14), "14-node device, N1 to N14");
     }
 
     #[test]
@@ -687,8 +691,8 @@ mod tests {
     }
 
     #[test]
-    fn status_prints_board_as_no_carrier_when_bridge_has_no_carrier() {
-        assert_eq!(board_line(NodeBoard::NoCarrier), "no carrier");
+    fn status_prints_board_as_no_node_slots_when_bridge_has_no_carrier() {
+        assert_eq!(board_line(NodeBoard::NoCarrier), "no node slots");
     }
 
     #[test]
@@ -885,20 +889,21 @@ mod tests {
             heap_high_water: 104 * 1024,
         };
         let health = BridgeHealth { p4_die_temp: DieTemp::from_c(48), radio: Some(radio) };
-        assert_eq!(die_text(&health), "P4 48 °C · radio 45 °C");
+        assert_eq!(die_text(&health), "main 48 °C · radio 45 °C");
         assert_eq!(radio_health_text(&health), "3.30 V · heap 64K used 40K free 104K peak");
     }
 
     #[test]
     fn status_prints_not_reported_when_radio_sent_no_health() {
         let health = BridgeHealth { p4_die_temp: DieTemp::NONE, radio: None };
-        assert_eq!(die_text(&health), "P4 — · radio not reported yet");
+        assert_eq!(die_text(&health), "main — · radio not reported yet");
         assert_eq!(radio_health_text(&health), "not reported yet");
     }
 
     #[test]
-    fn status_prints_no_carrier_when_bridge_reports_no_fan() {
-        assert_eq!(fan_text(None), "no carrier, so no fan");
+    fn status_prints_no_lid_fan_when_bridge_reports_no_fan() {
+        assert_eq!(fan_text(None), "no lid fan");
+        assert!(!fan_text(None).contains("carrier"));
     }
 
     /// A bonded host on an encrypted 2M link at a 30 ms interval.

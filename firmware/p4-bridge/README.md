@@ -124,7 +124,7 @@ temperature, rail and heap, or none before the C6 has sent one. esp-hal has no P
 ## First flash
 
 A new board is set up by `wartui update-device`, over the DATA port's cable
-(`crates/wartui/README.md` § "Updating the device"). It writes this firmware's merged image whole,
+(`crates/wartui/README.md` § "Building or recovering a device"). It writes this firmware's merged image whole,
 which clears `nvs`, where the P4 keeps its settings and bonds.
 
 The runner below is for a board that already ran wartui, and leaves `nvs` as it was. The DATA port

@@ -4,16 +4,17 @@ Guidance for coding agents working in this repository.
 
 ## What this is
 
-A terminal fleet controller for ESP32-C5 wardriving nodes, wired over SPI to an ESP32-P4 bridge
-(the node bus), reached over USB through the board's CH343, or over Bluetooth through the board's
-C6. The C6 sits on a UART link to the P4, which updates it and reports on it. `README.md`
-introduces it and says which chip goes where.
+wartui runs a wartui device, a wardriving rig of 10 or 14 Wi-Fi and Bluetooth scanners in one
+box, from a terminal, a WiFi Pineapple Pager or a phone. The nodes are ESP32-C5s, wired over SPI
+(the node bus) to the device's ESP32-P4, which a host reaches over USB or over Bluetooth through
+the board's C6. `README.md` introduces it, and its § "Inside the device" says which chip goes
+where.
 
 Where the prose lives:
 
 - `README.md` — the front door, and stays short. It also carries the full keyboard list.
-- `crates/wartui/README.md` — the operator's manual: keys, fleet states, channel pools,
-  GPS, troubleshooting. Read it before changing view or CLI behavior, and **keep it true
+- `crates/wartui/README.md` — the operator's manual: keys, node states, channels, GPS,
+  troubleshooting. Read it before changing view or CLI behavior, and **keep it true
   when that behavior changes.**
 - `firmware/*/README.md` — each firmware's own constraints, including the `esp-*` dependency
   set (`firmware/p4-radio/README.md`).
@@ -95,7 +96,7 @@ binary on a pty and prints the screen as text, `--keys jc` presses keys first, a
 points it at the boards attached rather than the simulator. `README.md` § "Suggested tools" says
 when to reach for it over the `TestBackend` tests in `crates/wartui/src/tui/`.
 
-Refer to nodes by their slot label (`N7`), which is printed on the carrier. Use the last two
+Refer to nodes by their slot label (`N7`), which is printed under each node's USB-C port. Use the last two
 octets only for devices and USB-attached boards; `wartui ports` names each attached board by its
 address, and `crates/wartui/README.md` § "Telling the boards apart" says why that works.
 
@@ -324,7 +325,7 @@ the bottom one and a crate of its own.
   Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
   nothing of the binding's, and building it for the host compiles none of that stack.
 - **`crates/wartui`** — clap CLI (`run`/`export`/`analyze`/`upload`/`sniff`/`status`/`reset`/
-  `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-nodes`/`update-device`/
+  `power-cycle`/`fan`/`channels`/`sd`/`sd-log`/`scan`/`ports`/`flash-nodes`/`update-device`/
   `update-nodes`/`bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
   `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
@@ -486,7 +487,7 @@ is here rather than only in a `//!`.
   firmware. A record whose body is not its type's length is counted as `incompatible` and named in
   the footer (`N frames from an older firmware — update`), never admitted to the node table and
   never half-decoded. A heartbeat whose prefix names another major or minor is the exception: its
-  node is shown as `needs update` (older) or `host behind` (newer), and the P4 leaves it out of
+  node is shown as `needs update` (older) or `newer firmware` (newer), and the P4 leaves it out of
   its plan and sends it nothing. Once its heartbeat has named that version, its sighting batches
   are counted `incompatible` and not recorded. The P4 decodes heartbeats and sighting batches and encodes `Assign` and
   `Stop`, so a change to those four layouts costs a P4 reflash too (`wartui update-device`, from
@@ -555,7 +556,7 @@ is here rather than only in a `//!`.
   next heartbeat, and its share goes at the cut that follows (`fleet::REGROUP_MS`). The timeout is the backstop for a node that answers the bus but has stopped
   heartbeating. The host mirrors the rule for the view with the same 20 s, dropping a node on the
   first `Status` that shows its slot absent (`crates/wartui-core/src/engine/mod.rs`, `on_bus`,
-  `is_assignable`). `stale`, `off bus`, `no heartbeat` and
+  `is_assignable`). `stale`, `not found`, `no heartbeat` and
   silence are deliberately distinct states, and `SCAN_CHANNELS` order is load-bearing: never sort
   or deduplicate it, because those indices *are* the wire format.
 - **A node is only in the plan once it has said what it is.** The P4 makes a slot a member only
@@ -689,7 +690,7 @@ edit stops; follow the pointer before changing the rule.
   `Plan::unreachable` rather than being dealt anyway. A `Job::Bluetooth` slot takes nothing, so a
   fleet whose one member held the scan would report the whole pool, and the P4 gives Bluetooth to
   no member below two.
-  → `crates/wartui-proto/src/plan/mod.rs`, `plan_with`; `crates/wartui/README.md` § "Channel pools"
+  → `crates/wartui-proto/src/plan/mod.rs`, `plan_with`; `crates/wartui/README.md` § "Choosing channels"
 - **Channel 14 is in no pool and is never dealt**, and stays in the scan table because that table's
   indices are the wire format. → `crates/wartui-proto/src/plan/channels.rs`, `UNSUPPORTED_INDEX`
 - **At most one node scans Bluetooth, by default none does, and it is that node's whole job.**
@@ -947,6 +948,12 @@ edit stops; follow the pointer before changing the rule.
 - **Name a port by its label on the case**: DATA (the P4's USB-C), POWER (the USB-PD input),
   QWIIC (the Qwiic I2C port, which takes the optional GPS), and each node's USB-C, labeled with
   its slot (`N4`). Never "Type-C" or "the CH343 port".
+- **An operator's everyday screens say what the operator sees or does, not which chip does it**:
+  the TUI, the Pager, the phone, CLI help and errors (`N7`, not `N7 C5`; "the DATA port", not
+  "CH343"; `newer firmware`, not "host behind"). Diagnostics keep their terms: `sniff`, `sd-log`,
+  `status`'s bus, radio-link and host-link counters, the `sd` bus clock, `--image`'s merged and
+  app-only wording, and first-time setup's progress lines. Each front end's wording tests refuse
+  the jargon: `crate::text::jargon_in` in wartui, and the Pager's and mobile's wording tests.
 - Use American spellings at all times: in prose, doc comments, identifiers, test names and
   commit messages (`meters`, `behavior`, `color`, `recognize`).
 - Write short sentences with one idea each. Lead with what the reader does or sees, then the

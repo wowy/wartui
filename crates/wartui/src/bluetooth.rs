@@ -41,8 +41,8 @@
 //!
 //! **`wardrive-esp` reads or sets whether phones may link** as to a WardriveESP board, with no
 //! pairing. The bridge keeps the setting on its own flash, as it keeps the pool, and is reached
-//! as `wartui pool` reaches it. Turning it on says what it costs: any phone in range can then hold
-//! the bridge's one Bluetooth connection and start or stop the scan.
+//! as `wartui channels` reaches it. Turning it on says what it costs: any phone in range can then
+//! hold the bridge's one Bluetooth connection and start or stop the scan.
 //!
 //! **None saves `wartui.toml`.** Only `run` and `update-device` save the device
 //! ([`crate::memory`]). The next `run --link bluetooth` finds a paired device and remembers it.

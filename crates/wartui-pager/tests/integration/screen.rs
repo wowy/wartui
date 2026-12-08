@@ -189,7 +189,7 @@ fn screen_lists_problems_worst_first_when_nodes_are_not_ok() {
     let shown = texts(&frame);
     let at = shown.iter().position(|text| *text == "8 ok").expect("the ok count");
     // The two faults by slot, then the warnings.
-    assert_eq!(shown[at + 1..at + 4], ["N10 needs update", "N13 host behind", "N5 stale"]);
+    assert_eq!(shown[at + 1..at + 4], ["N10 needs update", "N13 newer firmware", "N5 stale"]);
     assert!(shown.last().is_some_and(|text| text.ends_with("...")), "{shown:?}");
 }
 
@@ -461,7 +461,7 @@ fn screen_shows_latest_reason_when_connecting() {
 
 #[test]
 fn screen_shows_each_row_and_lock_when_settings_are_up() {
-    // Seven nodes on a carrier with no fan, scanning on the even deal.
+    // Seven nodes on a carrier with no fan, scanning on the even plan.
     let mut snapshot = fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14);
     let even = wartui_proto::plan::Planner::Even;
     snapshot.planner =
@@ -475,7 +475,7 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
     for &row in &ROWS {
         assert!(seen.contains(wording::row(row)), "{} in {seen}", wording::row(row));
     }
-    for expected in ["< All >", "even deal", "no fan", "update rate", "< 5 Hz >", "1 of 11"] {
+    for expected in ["< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 11"] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
 }

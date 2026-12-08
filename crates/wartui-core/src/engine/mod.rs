@@ -91,7 +91,7 @@ pub use node::NodeState;
 pub use scan::FIX_WAIT;
 pub use snapshot::{
     BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
-    TailEntry, power_cycled_text, sd_formatted_text,
+    TailEntry, board_text, power_cycled_text, sd_formatted_text,
 };
 
 pub(crate) use node::supply_dropped_from;

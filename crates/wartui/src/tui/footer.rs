@@ -49,17 +49,13 @@ pub(super) fn draw_footer(
             Style::new().fg(Color::Black).bg(Color::Gray).add_modifier(Modifier::BOLD),
         )];
         spans.push(Span::raw(format!(
-            "  frames {}  obs {}  beats {}  stored {}",
-            thousands(t.frames),
+            "  seen {}  check-ins {}  saved {}",
             thousands(t.sightings),
             thousands(t.heartbeats),
             thousands(t.stored)
         )));
         if t.batches_lost > 0 {
             spans.push(Span::raw(format!("  lost {}", thousands(t.batches_lost))));
-        }
-        if t.duplicate_batches > 0 {
-            spans.push(Span::raw(format!("  dup {}", thousands(t.duplicate_batches))));
         }
         lines.push(Line::from(spans));
     }
@@ -121,9 +117,9 @@ fn fault_line(fault: &Fault) -> String {
             incompatible_text(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link.detail),
-        Fault::StoreDropped { rows } => format!("store dropped {}", thousands(*rows)),
+        Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => format!(
-            "pool {pool}: {} unswept, no node can tune them",
+            "channels {pool}: {} unswept, no node can tune them",
             crate::text::channel_list(channel_set(channels))
         ),
         Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
@@ -247,16 +243,21 @@ fn marker(hidden: usize, width: usize) -> String {
 
 /// One fault, wrapped on words across as many lines as it needs.
 ///
-/// A word joins the line while it fits, and the space at a break is dropped. A word wider than
-/// the line is split at the line's end, so nothing is wider than the frame.
+/// A word joins the line while it fits, and the space at a break is dropped. An address
+/// (`https://`) takes a line of its own, whole, so an operator can read or copy it at a glance;
+/// [`wartui_bridge::RECOVERY_ADDRESS`] fits a line at 58 columns. A word wider than the line
+/// starts a fresh one and is split at the line's end, so nothing is wider than the frame.
 fn chunks(fault: &str, width: usize) -> Vec<String> {
     let room = width.saturating_sub(2).max(1);
     let indent = |line: &[char]| format!("  {}", line.iter().collect::<String>());
     let mut out = Vec::new();
     let mut line: Vec<char> = Vec::new();
+    // The line holds an address, so the next word starts a fresh one.
+    let mut closed = false;
     for word in fault.split_whitespace() {
+        let address = word.starts_with("https://");
         let word: Vec<char> = word.chars().collect();
-        if !line.is_empty() && line.len() + 1 + word.len() <= room {
+        if !closed && !address && !line.is_empty() && line.len() + 1 + word.len() <= room {
             line.push(' ');
             line.extend(word);
             continue;
@@ -272,6 +273,7 @@ fn chunks(fault: &str, width: usize) -> Vec<String> {
             rest = tail;
         }
         line.extend_from_slice(rest);
+        closed = address;
     }
     if !line.is_empty() {
         out.push(indent(&line));
@@ -327,7 +329,7 @@ mod tests {
         let mut faulty = Terminal::new(TestBackend::new(200, 40)).expect("test backend");
         faulty.draw(|frame| draw(frame, &busy(), &mut idle())).expect("drawing");
         let rendered = faulty.backend().to_string();
-        assert!(rendered.contains("store dropped 7"));
+        assert!(rendered.contains("not saved 7"));
         assert!(rendered.contains("older firmware"));
     }
 
@@ -386,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn fault_line_never_says_bridge_when_wording_any_fault_or_note() {
+    fn fault_line_never_says_jargon_when_wording_any_fault_or_note() {
         let host = BRIDGE_VERSION;
         let mut faults = vec![
             Fault::StoreDropped { rows: 7 },
@@ -454,17 +456,18 @@ mod tests {
         lines.extend(notes.iter().map(note_line));
         for line in lines {
             assert!(!line.trim().is_empty());
-            // A path names the firmware's directory, `firmware/p4-bridge`, which keeps its name.
-            let words = line.replace("firmware/p4-bridge/", "");
-            assert!(!words.to_lowercase().contains("bridge"), "{line}");
+            assert_eq!(crate::text::jargon_in(&line), None, "{line}");
         }
+        assert!(wartui_bridge::NO_FIRMWARE_P4.ends_with(wartui_bridge::RECOVERY_ADDRESS));
     }
 
     #[test]
     fn fault_lines_keeps_link_down_fix_when_second_fault_cuts_reason() {
-        // Each reason leads with its fix, so the cut costs the explanation. The second fault is
-        // too long to share the reason's last line, so it always overflows the box.
-        let second = "gps: 300 unreadable lines and no fix from the device's receiver".to_owned();
+        // Each reason leads with its fix, so a cut costs the explanation. The second fault takes
+        // two lines up to 80 columns, so it always overflows the box. No device found takes 3
+        // lines alone: whole under 80 columns, with the second fault cut, and cut at 80.
+        let port = "/dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00";
+        let second = format!("gps: 300 unreadable lines and no fix from {port} @9600");
         let cases = [
             (
                 TransportError::MaybeNotBonded { bridge: "44:C0".to_owned() },
@@ -474,11 +477,13 @@ mod tests {
         ];
         for (reason, fix) in cases {
             let faults = [format!("link down: {reason}"), second.clone()];
-            // At 70 both reasons take 4 lines alone.
             for width in [58_u16, 70, 80] {
                 let lines = fault_lines(&faults, width);
                 let (last, shown) = lines.split_last().expect("a line");
-                assert_eq!(last, "  +2 more", "at {width}: {lines:?}");
+                assert!(
+                    last.starts_with("  +") && last.ends_with(" more"),
+                    "at {width}: {lines:?}"
+                );
                 assert!(rejoined(shown).contains(fix), "at {width}: {lines:?}");
             }
         }
@@ -520,22 +525,36 @@ mod tests {
 
     #[test]
     fn fault_lines_combines_messages_into_one_line_when_faults_fit_within_width() {
-        let faults = ["store dropped 7".to_owned(), "unparsed 3".to_owned()];
-        assert_eq!(fault_lines(&faults, 200), vec!["  store dropped 7  unparsed 3".to_owned()]);
+        let faults = ["not saved 7".to_owned(), "unparsed 3".to_owned()];
+        assert_eq!(fault_lines(&faults, 200), vec!["  not saved 7  unparsed 3".to_owned()]);
     }
 
     #[test]
     fn fault_lines_appends_overflow_count_when_faults_exceed_footer_capacity() {
         let faults: Vec<String> = (0..12).map(|n| format!("fault number {n} of twelve")).collect();
         let lines = fault_lines(&faults, 40);
-        assert_eq!(
-            lines.len(),
-            max_fault_lines(40),
-            "the fleet table keeps the rest of the screen"
-        );
+        assert_eq!(lines.len(), max_fault_lines(40), "the node blocks keep the rest of the screen");
         assert!(lines.iter().all(|l| l.chars().count() <= 40), "{lines:?}");
         let last = lines.last().expect("a line");
         assert!(last.contains("more"), "how many are not shown: {last}");
+    }
+
+    #[test]
+    fn chunks_gives_address_its_own_line_when_it_would_fit_after_preceding_words() {
+        let fault = "No firmware? See https://example.com/recovery and retry";
+        let lines = chunks(fault, 200);
+        assert_eq!(lines, ["  No firmware? See", "  https://example.com/recovery", "  and retry"]);
+    }
+
+    #[test]
+    fn chunks_splits_address_on_lines_of_its_own_when_address_is_wider_than_line() {
+        // Nothing is wider than the frame, and the address still shares no line.
+        let fault = format!("See {} now", wartui_bridge::RECOVERY_ADDRESS);
+        let lines = chunks(&fault, 30);
+        assert_eq!(
+            lines,
+            ["  See", "  https://github.com/wowy/wart", "  ui#recovering-a-device", "  now"]
+        );
     }
 
     #[test]
@@ -556,7 +575,7 @@ mod tests {
         // The marker takes its own line. Taking its room from the last fault would
         // leave a sentence that looks complete and says something the OS never said.
         // At 25 columns the first fault alone fills the box, and the second overflows it.
-        let faults = [format!("link down: {BUSY}"), "store dropped 4".to_owned()];
+        let faults = [format!("link down: {BUSY}"), "not saved 4".to_owned()];
         let lines = fault_lines(&faults, 25);
         let (last, shown) = lines.split_last().expect("a line");
         assert_eq!(last, "  +2 more", "both faults are cut, and it says so: {lines:?}");
@@ -593,20 +612,34 @@ mod tests {
         assert!(screen.contains("busy"), "{screen}");
     }
 
-    #[test]
-    fn view_displays_first_flash_pointer_when_no_bridge_is_found_at_58_columns() {
-        // The HackberryPi's screen. The pointer is the reason's last sentence.
+    /// The screen drawn at `width` by `height` when no device answers.
+    fn no_device_screen(width: u16, height: u16) -> String {
         let mut snapshot = empty();
         snapshot.link_error = Some(TransportError::NoBridgeFound.to_string());
-        let mut terminal = Terminal::new(TestBackend::new(58, 26)).expect("test backend");
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
-        let screen = terminal.backend().to_string();
-        assert!(screen.contains("First flash"), "{screen}");
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn view_displays_recovery_address_on_its_own_line_when_no_bridge_is_found() {
+        // The HackberryPi's screen and a laptop's. The address ends the reason, whole on its
+        // line, so an operator can read or copy it.
+        for (width, height) in [(58, 26), (80, 30)] {
+            let screen = no_device_screen(width, height);
+            assert!(screen.contains("No firmware? See"), "at {width}: {screen}");
+            let address = wartui_bridge::RECOVERY_ADDRESS;
+            assert!(
+                screen.lines().any(|line| line.trim_matches(['"', ' ']) == address),
+                "at {width}: {screen}"
+            );
+            assert!(!screen.contains(" more"), "nothing cut at {width}: {screen}");
+        }
     }
 
     #[test]
     fn view_keeps_node_blocks_when_no_bridge_is_found_at_58_columns() {
-        // The 4-line reason takes the HackberryPi's rows from the fleet, and leaves it some.
+        // The 3-line reason takes the HackberryPi's rows from the fleet, and leaves it some.
         let mut snapshot = quiet();
         snapshot.link_up = false;
         snapshot.link_error = Some(TransportError::NoBridgeFound.to_string());
@@ -616,7 +649,7 @@ mod tests {
         let screen = terminal.backend().to_string();
         assert!(screen.contains("┌ N8 "), "a node block's title: {screen}");
         assert!(screen.contains("340 sightings"), "a node block's body: {screen}");
-        assert!(screen.contains("First flash"), "{screen}");
+        assert!(screen.contains("No firmware? See"), "{screen}");
     }
 
     #[test]
@@ -770,10 +803,10 @@ mod tests {
         assert!(!screen.contains("device dropped"), "{screen}");
     }
 
-    /// The footer's totals line, found by `frames`. A plain search for "lost" could
+    /// The footer's totals line, found by `check-ins`. A plain search for "lost" could
     /// match elsewhere on screen.
     fn totals_line(screen: &str) -> String {
-        screen.lines().find(|line| line.contains("frames")).unwrap_or_default().to_owned()
+        screen.lines().find(|line| line.contains("check-ins")).unwrap_or_default().to_owned()
     }
 
     #[test]
@@ -789,15 +822,19 @@ mod tests {
     }
 
     #[test]
-    fn view_shows_dup_total_when_duplicate_batches_is_nonzero() {
+    fn view_shows_seen_check_ins_and_saved_when_drawn() {
         let mut snapshot = busy();
-        snapshot.counters.duplicate_batches = 3;
+        snapshot.counters.frames = 9;
+        snapshot.counters.observations = 5;
+        snapshot.counters.heartbeats = 3;
+        snapshot.counters.duplicate_batches = 2;
         let screen = rendered(&snapshot);
-        assert!(totals_line(&screen).contains("dup 3"), "{screen}");
-
-        // `busy()` has nothing duplicated, so the total is left out, as `lost` is.
-        let screen = rendered(&busy());
-        assert!(!totals_line(&screen).contains("dup"), "{screen}");
+        let totals = totals_line(&screen);
+        assert!(totals.contains("seen 5  check-ins 3  saved "), "{screen}");
+        // Frames and resent batches are the link's business, not the operator's.
+        for gone in ["frames", "dup", "obs", "beats"] {
+            assert!(!totals.contains(gone), "{gone}: {screen}");
+        }
     }
 
     #[test]
@@ -835,10 +872,10 @@ mod tests {
     fn footer_separates_thousands_when_count_large() {
         // Every count is separated, as `wartui analyze` separates them.
         let mut snapshot = busy();
-        snapshot.counters.frames = 12_345;
+        snapshot.counters.observations = 12_345;
         snapshot.counters.wifi_refused = 1_234;
         let screen = rendered(&snapshot);
-        assert!(totals_line(&screen).contains("frames 12,345"), "{screen}");
+        assert!(totals_line(&screen).contains("seen 12,345"), "{screen}");
         assert_eq!(buffer_full_row(&screen), "  buffer full wifi 1,234", "{screen}");
     }
 
@@ -959,7 +996,7 @@ mod tests {
         let mut snapshot = quiet();
         snapshot.pool = Some(ChannelPool::Us);
         snapshot.unreachable = ChannelSet::from_run(IndexRun::new(14, 38));
-        assert_eq!(faults(&snapshot), ["pool US: 36-165 unswept, no node can tune them"]);
+        assert_eq!(faults(&snapshot), ["channels US: 36-165 unswept, no node can tune them"]);
         let mut terminal = Terminal::new(TestBackend::new(200, 40)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
         let rendered = terminal.backend().to_string();

@@ -24,7 +24,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 use wartui_app::view::{FirmwareShown, NodeRow, NodeStatus, Severity, ShareShown, View};
-use wartui_proto::bus::Board;
 use wartui_proto::plan::ChannelSet;
 
 use super::format::channel_set;
@@ -301,7 +300,7 @@ const fn severity_style(severity: Severity) -> Style {
 }
 
 /// The selected node's address tail, firmware and latest die reading, `—` for none, in the warning
-/// style when hot: `N7 C5 57:84  v0.1.0  41 °C  lost 3`. `supply drop` follows, in the warning
+/// style when hot: `N7 57:84  v0.1.0  41 °C  lost 3`. `supply drop` follows, in the warning
 /// style, while `NodeState::supply_dropped` holds, then `lost N`, in the warning style, once the
 /// node has lost a batch. The rail reading itself never shows: its per-chip
 /// offset makes the figure meaningless. A block has no width left for these, so they show for
@@ -311,7 +310,7 @@ fn health_line(node: &NodeRow) -> Line<'static> {
     let mut spans = vec![
         Span::raw(format!(
             "{} {}  {}  ",
-            node_label(node).trim_start(),
+            node.name(),
             node.mac_tail.as_deref().unwrap_or("—"),
             version_label(node.firmware.as_ref())
         )),
@@ -355,24 +354,6 @@ fn share_span(share: &ShareShown, width: usize) -> Span<'static> {
     Span::styled(text, share_style(share))
 }
 
-/// The node's slot label and chip, `" N7 C5"`: the slot right-aligned to three columns, so `N1`
-/// and `N14` line up with the chip beside them.
-fn node_label(node: &NodeRow) -> String {
-    format!("{:>3} {}", node.name(), chip(node.board))
-}
-
-/// The node's chip, from the board its heartbeats announce. A node heard only through sightings
-/// shows `—` until its first heartbeat, and a board this build has no name for shows `??`.
-fn chip(board: Option<Board>) -> &'static str {
-    match board {
-        Some(Board::Esp32c5) => "C5",
-        Some(Board::Esp32c6) => "C6",
-        Some(Board::Esp32p4) => "P4",
-        Some(Board::Unknown(_)) => "??",
-        None => "—",
-    }
-}
-
 /// The node's firmware, `v0.1.0`, with this build's after an arrow when the node's is older:
 /// `v0.1.2 ↑v0.1.3`. `—` before a heartbeat.
 fn version_label(firmware: Option<&FirmwareShown>) -> String {
@@ -386,15 +367,15 @@ fn version_label(firmware: Option<&FirmwareShown>) -> String {
 /// The state line: what the operator most needs to know about a node.
 ///
 /// `stale`: sightings arrive, heartbeats do not. The device deals it no share. This
-/// differs from silence, which has other causes. `off bus`: the device's `Status` shows the
+/// differs from silence, which has other causes. `not found`: the device's `Status` shows the
 /// node's slot absent, so the node lost power, crashed or was unplugged.
 fn status_word(status: NodeStatus) -> String {
     match status {
         NodeStatus::NeedsUpdate => "needs update".to_owned(),
-        NodeStatus::HostBehind => "host behind".to_owned(),
+        NodeStatus::HostBehind => "newer firmware".to_owned(),
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
-        NodeStatus::OffBus => "off bus".to_owned(),
+        NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
@@ -439,7 +420,7 @@ mod tests {
     use tokio::sync::mpsc;
     use wartui_app::settings::Settings;
     use wartui_core::engine::{NodeView, Snapshot};
-    use wartui_proto::bus::{Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd};
+    use wartui_proto::bus::{Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd};
     use wartui_proto::fleet::ScanMode;
     use wartui_proto::plan::ChannelPool;
 
@@ -766,7 +747,7 @@ mod tests {
     fn blocks_draw_dash_for_address_when_slot_has_not_heartbeated() {
         let snapshot = Snapshot { nodes: vec![unannounced(0x84)], tail: Vec::new(), ..busy() };
         let screen = rendered(&snapshot);
-        assert!(screen.contains("N7 — —  —  —"), "{screen}");
+        assert!(screen.contains("N7 —  —  —"), "{screen}");
     }
 
     #[test]
@@ -781,13 +762,13 @@ mod tests {
         let mut ui = idle();
         let mut terminal = terminal(&snapshot, &mut ui, 200, 40);
         let screen = terminal.backend().to_string();
-        assert!(screen.contains(&format!("N7 C5 57:84  v{NODE_VERSION}  41 °C")), "{screen}");
+        assert!(screen.contains(&format!("N7 57:84  v{NODE_VERSION}  41 °C")), "{screen}");
 
         ui.on_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &snapshot);
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains(&format!("N8 C5 57:85  v{NODE_VERSION}  —")),
+            screen.contains(&format!("N8 57:85  v{NODE_VERSION}  —")),
             "no reading is a dash: {screen}"
         );
     }
@@ -908,11 +889,11 @@ mod tests {
     }
 
     #[test]
-    fn node_state_returns_off_bus_label_when_heartbeating_node_slot_is_absent() {
+    fn node_state_returns_not_found_label_when_heartbeating_node_slot_is_absent() {
         let mut view = node(0x21, 0, false);
         view.alive = false;
         view.on_bus = false;
-        assert_eq!(node_state(&view), ("off bus".to_owned(), Severity::Warning));
+        assert_eq!(node_state(&view), ("not found".to_owned(), Severity::Warning));
     }
 
     #[test]
@@ -941,10 +922,10 @@ mod tests {
     }
 
     #[test]
-    fn node_state_returns_host_behind_label_when_node_runs_newer_minor() {
+    fn node_state_returns_newer_firmware_label_when_node_runs_newer_minor() {
         let view = ahead(0x84);
         let (label, severity) = node_state(&view);
-        assert_eq!(label, "host behind");
+        assert_eq!(label, "newer firmware");
         assert_eq!(severity, Severity::Fault);
         assert_eq!(
             version_label(row(view.clone()).firmware.as_ref()),
@@ -1022,22 +1003,30 @@ mod tests {
     }
 
     #[test]
-    fn node_label_names_chip_from_board_when_node_has_heartbeated() {
-        assert_eq!(node_label(&row(node(0x84, 0, true))), " N7 C5");
-        let mut c6 = node(0x84, 0, true);
-        c6.state.capabilities = Some(Capabilities::here(Board::Esp32c6));
-        assert_eq!(node_label(&row(c6)), " N7 C6");
-        let mut unknown = node(0x84, 0, true);
-        unknown.state.capabilities = Some(Capabilities::here(Board::Unknown(0x40)));
-        assert_eq!(node_label(&row(unknown)), " N7 ??");
-        assert_eq!(node_label(&row(unannounced(0x84))), " N7 —");
-    }
-
-    #[test]
-    fn node_label_aligns_slot_when_slot_is_two_digits() {
-        // Byte 0x8B is B7, `N14`.
-        assert_eq!(node_label(&row(node(0x8B, 0, true))), "N14 C5");
-        assert_eq!(node_label(&row(node(0x84, 0, true))), " N7 C5");
+    fn blocks_never_say_jargon_when_wording_any_node_status_or_detail_line() {
+        let statuses = [
+            NodeStatus::NeedsUpdate,
+            NodeStatus::HostBehind,
+            NodeStatus::Starting,
+            NodeStatus::NoHeartbeat,
+            NodeStatus::OffBus,
+            NodeStatus::Stale,
+            NodeStatus::Rebooted { times: 2 },
+            NodeStatus::Alive,
+        ];
+        for status in statuses {
+            let word = status_word(status);
+            assert_eq!(crate::text::jargon_in(&word), None, "{status:?}: {word}");
+        }
+        assert_eq!(status_word(NodeStatus::HostBehind), "newer firmware");
+        assert_eq!(status_word(NodeStatus::OffBus), "not found");
+        let mut hot = node(0x84, 0, true);
+        hot.state.die_temp = DieTemp::from_c(90);
+        for node in [node(0x84, 0, true), unannounced(0x85), ahead(0x86), outdated(0x87), hot] {
+            let line = health_line(&row(node));
+            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            assert_eq!(crate::text::jargon_in(&text), None, "{text}");
+        }
     }
 
     #[test]
@@ -1064,15 +1053,15 @@ mod tests {
     }
 
     #[test]
-    fn blocks_show_host_behind_when_node_runs_newer_minor() {
+    fn blocks_show_newer_firmware_when_node_runs_newer_minor() {
         let view = ahead(0x84);
         let caps = view.state.capabilities.expect("set");
         let snapshot = Snapshot { nodes: vec![view], tail: Vec::new(), ..busy() };
         let screen = rendered(&snapshot);
-        assert!(screen.contains("host behind"), "{screen}");
+        assert!(screen.contains("newer firmware"), "{screen}");
         assert!(!screen.contains("needs update"), "{screen}");
         // The detail line: the node's version alone, no arrow toward this build's.
-        assert!(screen.contains(&format!("N7 C5 57:84  v{}  ", caps.version)), "{screen}");
+        assert!(screen.contains(&format!("N7 57:84  v{}  ", caps.version)), "{screen}");
     }
 
     #[test]

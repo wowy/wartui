@@ -541,7 +541,7 @@ mod tests {
         assert!(!ui.power_confirming());
         assert!(rx.try_recv().is_err());
         let notice = ui.notice(snapshot.now_ms).expect("a reason");
-        assert!(notice.contains("no carrier board"), "{notice}");
+        assert!(notice.contains("no node slots"), "{notice}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # wartui-pager
 
-wartui on Hak5's WiFi Pineapple Pager: the fleet drawn on the Pager's 480×222 screen with
+wartui on Hak5's WiFi Pineapple Pager: a capture drawn on the Pager's 480×222 screen with
 [`pagerctl`](https://crates.io/crates/pagerctl), and steered with its buttons. It runs the same
 capture as the terminal view, from `wartui_app::view::View`.
 
@@ -70,10 +70,10 @@ since the device keeps no scan mode, so Home opens on Start WiFi capture.
 | Home | move | pick: Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
 | Connecting | nothing | nothing | Home |
 | Capture not started | nothing | nothing | Home |
-| Fleet | move between nodes | open the node | capture menu |
-| Fleet, waiting for a GPS fix | nothing | start without a fix | capture menu |
-| Node | up and down: the previous or next node | power-cycle it, after a confirm | fleet |
-| Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | fleet |
+| Nodes | move between nodes | open the node | capture menu |
+| Nodes, waiting for a GPS fix | nothing | start without a fix | capture menu |
+| Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
+| Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
@@ -89,7 +89,7 @@ since the device keeps no scan mode, so Home opens on Start WiFi capture.
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
-The fleet screen shows the unique AP and Bluetooth counts, a cell per slot in its node's color,
+The nodes screen shows the unique AP and Bluetooth counts, a cell per slot in its node's color,
 and a line naming each node that is not ok, worst first. Its header shows the link, the receiver,
 the Pager's temperature as its About menu shows it, and its battery charge, green above 30%,
 yellow down to 10%, red below. The capture menu shows the link, the scan, the planner and the

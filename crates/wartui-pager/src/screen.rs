@@ -212,7 +212,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 3);
         }
         (Screen::Menu { cursor }, Some(view)) => {
-            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), "B back to the fleet");
+            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), "B back to nodes");
             figures(&mut canvas, view);
             bottom(&mut canvas, notice, 3);
         }
@@ -1015,21 +1015,20 @@ fn footer_line(canvas: &mut Canvas<'_>, view: &View) {
     canvas.text(MARGIN, y, right - MARGIN, &text, color, size);
 }
 
-/// One node: its label, chip and address, then a row each for its state.
+/// One node: its label and address, then a row each for its state.
 fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
     let Some(node) = view.nodes.iter().find(|node| node.slot.index == index) else {
         canvas.title("no node in this slot");
-        canvas.hint("B back to the fleet");
+        canvas.hint("B back to nodes");
         return;
     };
     canvas.text(MARGIN + 4, MARGIN, WIDTH, node.name(), palette::TEXT, Fonts::TITLE);
     let name_w = canvas.fonts.width(node.name(), Fonts::TITLE);
     let tail = node.mac_tail.as_deref().unwrap_or(wording::NONE);
-    let chip = format!("{} {tail}", wording::chip(node.board));
     let body = canvas.fonts.line(Fonts::BODY);
     let title = canvas.fonts.line(Fonts::TITLE);
     let x = MARGIN + 4 + name_w + canvas.fonts.width("  ", Fonts::BODY);
-    canvas.text(x, MARGIN + title - body, WIDTH, &chip, palette::HINT, Fonts::BODY);
+    canvas.text(x, MARGIN + title - body, WIDTH, tail, palette::HINT, Fonts::BODY);
 
     let share_color =
         match &node.share {
@@ -1064,7 +1063,7 @@ fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
         canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
         y += body;
     }
-    canvas.hint("up/down node  A power-cycle  B back to the fleet");
+    canvas.hint("up/down node  A power-cycle  B back to nodes");
 }
 
 /// The receiver: its summary, its fix and position on the left, its sky on the right.

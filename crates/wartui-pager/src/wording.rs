@@ -6,10 +6,10 @@
 //! | `alive` | a node heartbeats and holds its share |
 //! | `starting` | a node first heard under two heartbeats ago |
 //! | `stale` | heartbeats have stopped, or the node is not yet drivable: no share |
-//! | `off bus` | the device's `Status` shows the node's slot absent |
+//! | `not found` | the device's `Status` shows the node's slot absent |
 //! | `no heartbeat` | sightings arrive and no heartbeat has |
 //! | `needs update` | the node runs an older major or minor |
-//! | `host behind` | the node runs a newer major or minor: update the host |
+//! | `newer firmware` | the node runs a newer major or minor: update wartui |
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
@@ -36,7 +36,7 @@ use wartui_app::view::{
 };
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::nmea::Constellation;
-use wartui_proto::bus::{Board, Version};
+use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
 use wartui_proto::plan::PlanSettings;
@@ -94,10 +94,10 @@ pub fn thousands(n: u64) -> String {
 pub fn status(status: NodeStatus) -> String {
     match status {
         NodeStatus::NeedsUpdate => "needs update".to_owned(),
-        NodeStatus::HostBehind => "host behind".to_owned(),
+        NodeStatus::HostBehind => "newer firmware".to_owned(),
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
-        NodeStatus::OffBus => "off bus".to_owned(),
+        NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
@@ -145,18 +145,6 @@ pub fn channel_list(channels: &[u8]) -> String {
         };
     }
     if out.is_empty() { "none".to_owned() } else { out }
-}
-
-/// A node's chip, from the board its heartbeats announce, or `-` before one.
-#[must_use]
-pub const fn chip(board: Option<Board>) -> &'static str {
-    match board {
-        Some(Board::Esp32c5) => "C5",
-        Some(Board::Esp32c6) => "C6",
-        Some(Board::Esp32p4) => "P4",
-        Some(Board::Unknown(_)) => "??",
-        None => NONE,
-    }
 }
 
 /// A node's firmware, `v0.1.2`, with this build's after an arrow when the node's is older:
@@ -246,7 +234,7 @@ pub fn planning(planning: Planning) -> String {
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
         Planning::NeedUpdate { nodes: 1 } => "1 needs update".to_owned(),
         Planning::NeedUpdate { nodes } => format!("{nodes} need update"),
-        Planning::HostBehind { nodes } => format!("{nodes} host behind"),
+        Planning::HostBehind { nodes } => format!("{nodes} newer firmware"),
         Planning::Undrivable { nodes } => format!("{nodes} undrivable"),
         Planning::AllSilent => "all nodes silent".to_owned(),
     }
@@ -324,9 +312,9 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link.detail),
-        Fault::StoreDropped { rows } => format!("store dropped {}", thousands(*rows)),
+        Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
-            format!("pool {pool}: {} unswept, no node can tune them", channel_list(channels))
+            format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
         }
         Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
         Fault::GpsRejects { lines, from } => {
@@ -506,7 +494,7 @@ pub const fn lock(lock: Lock) -> &'static str {
         Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
         Lock::ScanStopped => "scan stopped",
-        Lock::EvenDeal => "even deal",
+        Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
     }
 }
