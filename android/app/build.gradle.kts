@@ -95,7 +95,8 @@ androidComponents {
         val copy =
             tasks.register<BrandResources>("${variant.name}BrandResources") {
                 font.set(brand.file("fonts/PermanentMarker-Regular.ttf"))
-                bear.set(brand.file("logo/bear-white-line.png"))
+                // The heavy-line export: the plain line is too thin to read at launcher size.
+                bear.set(brand.file("logo/bear-white-line-icon.png"))
             }
         variant.sources.res?.addGeneratedSourceDirectory(copy, BrandResources::resources)
     }
