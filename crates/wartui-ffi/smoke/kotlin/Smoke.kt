@@ -1,7 +1,8 @@
 // The binding end to end from Kotlin: a simulated capture steered and exported, its nodes updated
-// between captures, then one over a radio written here that loops back to a simulated bridge, and
-// the first capture refused for upload as test data. Also the first example a phone developer
-// reads: the loopback driver is shaped as an Android `BluetoothGattCallback` adapter is.
+// between captures, then one over a radio written here that loops back to a simulated bridge, the
+// first capture refused for upload as test data, and a capture the app core runs from intents.
+// Also the first example a phone developer reads: the loopback driver is shaped as an Android
+// `BluetoothGattCallback` adapter is.
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,10 +11,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import racing.deadbear.wartui.core.AppConfig
+import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Board
 import racing.deadbear.wartui.core.CaptureConfig
 import racing.deadbear.wartui.core.ChannelPool
 import racing.deadbear.wartui.core.Completion
+import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.ExportOptions
 import racing.deadbear.wartui.core.HealthFeed
 import racing.deadbear.wartui.core.Heard
@@ -33,14 +37,18 @@ import racing.deadbear.wartui.core.Pushed
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.RadioDriver
 import racing.deadbear.wartui.core.Saved
+import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.SecretStore
 import racing.deadbear.wartui.core.Session
 import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.SettingsEdit
 import racing.deadbear.wartui.core.SettingsStore
+import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.UploadOptions
 import racing.deadbear.wartui.core.UploadRefusal
 import racing.deadbear.wartui.core.View
+import racing.deadbear.wartui.core.WartuiApp
+import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.WireSim
 import racing.deadbear.wartui.core.bridgesNearby
 import racing.deadbear.wartui.core.exportWigleCsv
@@ -220,6 +228,17 @@ fun unmoved(
     )
 }
 
+/** A fix that is synthetic and mid-ocean, taken now on this device's clock. */
+fun midOcean() =
+    LocationFix(
+        lat = 10.0,
+        lon = -40.0,
+        altMsl = null,
+        accuracyM = 5.0,
+        atMs = System.currentTimeMillis(),
+        mock = false,
+    )
+
 fun capture(db: Path) =
     CaptureConfig(
         dbPath = db.toString(),
@@ -249,17 +268,7 @@ suspend fun simulated(dir: Path): Path {
         until(session, "three nodes, the link up and the pool") {
             it.nodes.size == 3 && it.link.up && it.settings.pool != null
         }
-    // Synthetic and mid-ocean, taken now on this device's clock.
-    val fix =
-        LocationFix(
-            lat = 10.0,
-            lon = -40.0,
-            altMsl = null,
-            accuracyM = 5.0,
-            atMs = System.currentTimeMillis(),
-            mock = false,
-        )
-    check(location.push(fix) == Pushed.TAKEN) { "the fix was refused" }
+    check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
     until(session, "rows placed by the platform") {
         it.position.located && it.position.source == PositionSource.PLATFORM
     }
@@ -369,6 +378,57 @@ suspend fun loopback(dir: Path): Settings {
     return settings
 }
 
+/** Follow [app]'s models until [done] holds for one, within the deadline. */
+suspend fun until(
+    app: WartuiApp,
+    what: String,
+    done: (AppModel) -> Boolean,
+): AppModel =
+    withTimeout(DEADLINE_MS) {
+        var numbered = app.model()
+        while (!done(numbered.value)) {
+            numbered = app.nextModel(numbered.seq) ?: error("the app shut down waiting for $what")
+        }
+        numbered.value
+    }
+
+/**
+ * A capture the app core runs from intents: the simulator, a Wi-Fi and Bluetooth scan placed by a
+ * pushed fix, and its summary.
+ */
+suspend fun app(dir: Path) {
+    val location = LocationFeed()
+    val captures = dir.resolve("app-captures")
+    val config =
+        AppConfig(
+            capturesDir = captures.toString(),
+            tempDir = dir.toString(),
+            build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
+        )
+    val app = WartuiApp.start(config, null, Settings.unsaved(), location, null)
+    try {
+        app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+        until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
+        app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))
+        until(app, "the wait for a fix") { it.stage == Stage.WAITING_FOR_FIX }
+        check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
+        until(app, "scanning, placed by the phone") {
+            it.stage == Stage.SCANNING &&
+                it.scan.position.text == "pos phone, 5 m" &&
+                it.scan.wifiSightings > 0UL
+        }
+        app.send(WartuiIntent.Scan(ScanIntent.Stop))
+        val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
+        val summary = checkNotNull(stopped.scan.summary) { "the summary stage has no summary" }
+        check(summary.written > 0UL) { "the summary: $summary" }
+        val file = captures.resolve(summary.file)
+        check(Files.exists(file)) { "no capture at $file" }
+    } finally {
+        withTimeout(DEADLINE_MS) { app.shutdown() }
+    }
+    check(app.nextModel(app.model().seq) == null) { "models after shutdown" }
+}
+
 fun main() {
     try {
         runBlocking {
@@ -378,6 +438,7 @@ fun main() {
             val simulatedDb = simulated(dir)
             val keyed = loopback(dir)
             refusedAsTestData(keyed, simulatedDb)
+            app(dir)
             check(sink.lines.isNotEmpty()) { "the log sink saw nothing" }
         }
     } catch (failure: Throwable) {

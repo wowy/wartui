@@ -1,4 +1,5 @@
-//! The library a phone app loads: `wartui-app` through UniFFI, for Kotlin and Swift.
+//! The library a phone app loads: `wartui-app` and the app core, `wartui-mobile`, through UniFFI,
+//! for Kotlin and Swift.
 //!
 //! This is the only crate that names UniFFI. The app's types stay free of it and cross as remote
 //! declarations here (`#[uniffi::remote(Record)]`, `#[uniffi::remote(Enum)]`), which repeat each
@@ -26,10 +27,16 @@
 //! | | [`NodesHeard`]: `targets`, `boards`, `plan`; [`NodePlan`]: `rows`, `chosen` |
 //! | [`BridgeUpdateListener`] | [`Link`]'s bridge update: `update_bridge` |
 //! | | [`Stopper`]: `new`, `stop`, for either update |
+//! | | [`App`]: `start`, `send`, `model`, `next_model`, `shutdown` |
+//!
+//! An app built on [`App`] calls only [`Radio`], [`Settings`]' `open`, the two feeds, [`log_to`],
+//! [`link_uuids`] and [`max_fix_accuracy_m`], and leaves the rest of the capture to [`App`]
+//! (`app.rs`).
 //!
 //! Kotlin calls `Link::close` `disconnect`. Both languages call the rule enum `Invalid`
 //! `BrokenRule`, the upload's `Missing` `MissingCredentials` and its `Unfollowed`
-//! `JobUnfollowed` (`uniffi.toml`).
+//! `JobUnfollowed`, the app core's `Intent` `WartuiIntent`, [`App`] `WartuiApp`, and the settings
+//! form's `Row` `SettingsRow` (`uniffi.toml`).
 //!
 //! **Threads.** Calls arrive on any thread, a new one each time on Kotlin. Every task runs on the
 //! library's one runtime (`runtime`), and no exported function blocks on it: an exported
@@ -47,6 +54,7 @@
 //! named `detail`. An object's methods take `&self`, so what one consumes is held in a
 //! `Mutex<Option<_>>` and a second call is a typed error.
 
+mod app;
 mod export;
 mod feeds;
 mod link;
@@ -62,6 +70,7 @@ mod update;
 mod upload;
 mod view;
 
+pub use app::{App, AppConfig, AppError, AppModelNumbered, Rejected};
 pub use export::{ExportError, ExportOptions, Exported, ExportedNode, export_wigle_csv};
 pub use feeds::{HealthFeed, LocationFeed, max_fix_accuracy_m};
 pub use link::{Announced, Link, LinkError, ReadyError, ReadyListener};

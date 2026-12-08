@@ -1,6 +1,6 @@
 //! What the binding's tests share: a loopback radio over a `WireSim`, or one that hears no
 //! bridge, settings and secret stores held in memory, edits that move nothing or only the host's
-//! rows, and waits with deadlines.
+//! rows, and waits with deadlines, on a capture's views or an app's models.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,9 +13,11 @@ use wartui_app::settings::ApiKeys;
 use wartui_app::view::View;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_ffi::{
-    CaptureConfig, Completion, DriverError, Heard, Link, PositionSources, Radio, RadioDriver,
-    SecretStore, Session, Settings, SettingsEdit, SettingsStore, StoreFailure, Viewed, WireSim,
+    App, AppModelNumbered, CaptureConfig, Completion, DriverError, Heard, Link, PositionSources,
+    Radio, RadioDriver, SecretStore, Session, Settings, SettingsEdit, SettingsStore, StoreFailure,
+    Viewed, WireSim,
 };
+use wartui_mobile::AppModel;
 use wartui_proto::mac;
 
 /// The longest any wait takes before the test fails rather than hangs. The simulator announces
@@ -325,6 +327,18 @@ pub async fn until(session: &Session, mut done: impl FnMut(&View) -> bool) -> Vi
         }
     };
     timeout(WAIT, following).await.expect("a view in time")
+}
+
+/// The first model of `app` that `done` holds for, within [`WAIT`].
+pub async fn until_model(app: &App, mut done: impl FnMut(&AppModel) -> bool) -> AppModelNumbered {
+    let following = async {
+        let mut model = app.model();
+        while !done(&model.value) {
+            model = app.next_model(model.seq).await.expect("the app is running");
+        }
+        model
+    };
+    timeout(WAIT, following).await.expect("a model in time")
 }
 
 /// Whether `view` shows the three nodes the simulator runs.

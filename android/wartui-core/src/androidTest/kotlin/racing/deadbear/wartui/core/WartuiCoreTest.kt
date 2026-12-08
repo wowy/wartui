@@ -6,9 +6,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertNotNull
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -56,6 +56,24 @@ class WartuiCoreTest {
             build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
         )
 
+    private fun appConfig(captures: File) =
+        AppConfig(
+            capturesDir = captures.absolutePath,
+            tempDir = context.cacheDir.absolutePath,
+            build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
+        )
+
+    /** A fix that is synthetic and mid-ocean, taken now on this device's clock. */
+    private fun midOcean() =
+        LocationFix(
+            lat = 10.0,
+            lon = -40.0,
+            altMsl = null,
+            accuracyM = 5.0,
+            atMs = System.currentTimeMillis(),
+            mock = false,
+        )
+
     /** A capture's file under the app's files, none there before. */
     private fun freshDb(name: String): File =
         File(context.filesDir, name).also { db ->
@@ -75,6 +93,20 @@ class WartuiCoreTest {
                 viewed = session.nextView(viewed.seq) ?: error(ended)
             }
             viewed.view
+        }
+
+    /** Follow [app]'s models until [done] holds for one, within the deadline. */
+    private suspend fun until(
+        app: WartuiApp,
+        what: String,
+        done: (AppModel) -> Boolean,
+    ): AppModel =
+        withTimeout(DEADLINE_MS) {
+            var numbered = app.model()
+            while (!done(numbered.value)) {
+                numbered = app.nextModel(numbered.seq) ?: error("the app shut down waiting for $what")
+            }
+            numbered.value
         }
 
     @Test
@@ -119,17 +151,7 @@ class WartuiCoreTest {
                     null,
                 )
             until(session, "three nodes") { it.nodes.size == 3 }
-            // Synthetic and mid-ocean, taken now on this device's clock.
-            val fix =
-                LocationFix(
-                    lat = 10.0,
-                    lon = -40.0,
-                    altMsl = null,
-                    accuracyM = 5.0,
-                    atMs = System.currentTimeMillis(),
-                    mock = false,
-                )
-            assertEquals(Pushed.TAKEN, location.push(fix))
+            assertEquals(Pushed.TAKEN, location.push(midOcean()))
             until(session, "three nodes heard, placed") { view ->
                 view.position.located && view.nodes.size == 3 && view.nodes.all { it.sightings > 0UL }
             }
@@ -192,5 +214,61 @@ class WartuiCoreTest {
                 withTimeout(DEADLINE_MS) { session.stop() }
             }
             Unit
+        }
+
+    @Test
+    fun app_scans_on_the_simulator_when_driven_by_intents() =
+        runBlocking {
+            // Another test unsets it.
+            Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
+            val captures = File(context.filesDir, "captures-test").also { it.deleteRecursively() }
+            val location = LocationFeed()
+            val app = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), location, null)
+            try {
+                app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+                until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
+                app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))
+                until(app, "the wait for a fix") { it.stage == Stage.WAITING_FOR_FIX }
+                assertEquals(Pushed.TAKEN, location.push(midOcean()))
+                until(app, "scanning, placed by the phone") {
+                    it.stage == Stage.SCANNING &&
+                        it.scan.position.text == "pos phone, 5 m" &&
+                        it.scan.wifiSightings > 0UL
+                }
+                app.send(WartuiIntent.Scan(ScanIntent.Stop))
+                val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
+                val summary = stopped.scan.summary
+                assertNotNull(summary, "the summary stage has no summary")
+                assertTrue(summary.written > 0UL, "no rows were written")
+                val file = File(captures, summary.file)
+                assertTrue(file.isFile, "no capture at $file")
+            } finally {
+                withTimeout(DEADLINE_MS) { app.shutdown() }
+            }
+        }
+
+    @Test
+    fun app_refuses_to_start_when_no_temporary_directory_is_set() =
+        runBlocking {
+            // An export and an upload go through temporary files, so the app core refuses to
+            // start until the app names their directory.
+            Os.unsetenv("SQLITE_TMPDIR")
+            Os.unsetenv("TMPDIR")
+            val captures = File(context.filesDir, "captures-refused").also { it.deleteRecursively() }
+
+            fun start() = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), null, null)
+            val refused =
+                try {
+                    val started = start()
+                    withTimeout(DEADLINE_MS) { started.shutdown() }
+                    null
+                } catch (error: AppException.NoTempDir) {
+                    error
+                }
+            assertNotNull(refused, "the app started with no temporary directory")
+
+            Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
+            val app = start()
+            withTimeout(DEADLINE_MS) { app.shutdown() }
         }
 }

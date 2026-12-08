@@ -1,5 +1,6 @@
 // The shipped binding in an iOS simulator, with no `testing` feature: the static library loads,
-// a store written in Swift is called back, a simulated capture exports, and a log sink hears it.
+// a store written in Swift is called back, a simulated capture exports, a log sink hears it, and
+// the app core runs a capture from intents.
 
 import Foundation
 import Testing
@@ -78,6 +79,20 @@ func until(
         }
         guard let shown = viewed else { throw TimedOut(what: "\(what): the capture ended") }
         return shown.view
+    }
+}
+
+/// Follow `app`'s models until `done` holds for one.
+func until(
+    _ app: WartuiApp, _ what: String, _ done: @escaping @Sendable (AppModel) -> Bool
+) async throws -> AppModel {
+    try await within(what) {
+        var numbered: AppModelNumbered? = app.model()
+        while let shown = numbered, !done(shown.value) {
+            numbered = await app.nextModel(after: shown.seq)
+        }
+        guard let shown = numbered else { throw TimedOut(what: "\(what): the app shut down") }
+        return shown.value
     }
 }
 
@@ -179,4 +194,46 @@ func freshDirectory() throws -> URL {
     _ = try await until(session, "a log line") { _ in lines.count > 0 }
     _ = try await within("stop") { try await session.stop() }
     #expect(lines.count > 0)
+}
+
+@Test func appScansOnTheSimulatorWhenDrivenByIntents() async throws {
+    let dir = try freshDirectory()
+    let captures = dir.appendingPathComponent("captures")
+    let location = LocationFeed()
+    let app = try WartuiApp.start(
+        config: AppConfig(
+            capturesDir: captures.path,
+            tempDir: dir.path,
+            build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil)
+        ),
+        radio: nil,
+        settings: Settings.unsaved(),
+        location: location,
+        health: nil
+    )
+    try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
+    _ = try await until(app, "idle on three nodes") { $0.stage == .idle && $0.scan.nodesOk == 3 }
+    try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))
+    _ = try await until(app, "the wait for a fix") { $0.stage == .waitingForFix }
+    // Synthetic and mid-ocean, taken now on this device's clock.
+    let fix = LocationFix(
+        lat: 10.0,
+        lon: -40.0,
+        altMsl: nil,
+        accuracyM: 5.0,
+        atMs: Int64(Date().timeIntervalSince1970 * 1000),
+        mock: false
+    )
+    #expect(location.push(fix: fix) == .taken)
+    _ = try await until(app, "scanning, placed by the phone") {
+        $0.stage == .scanning && $0.scan.position.text == "pos phone, 5 m"
+            && $0.scan.wifiSightings > 0
+    }
+    try app.send(intent: .scan(.stop))
+    let stopped = try await until(app, "the summary") { $0.stage == .summary }
+    let summary = try #require(stopped.scan.summary)
+    #expect(summary.written > 0)
+    let file = captures.appendingPathComponent(summary.file)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    try await within("shutdown") { await app.shutdown() }
 }
