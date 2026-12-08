@@ -3438,6 +3438,7 @@ dependencies = [
  "toml",
  "tracing",
  "ureq",
+ "wartui-app",
  "wartui-bridge",
  "wartui-core",
  "wartui-proto",

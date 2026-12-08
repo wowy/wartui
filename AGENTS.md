@@ -265,8 +265,9 @@ the bottom one and a crate of its own.
   read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
-  directory, newest first, and their exports). It words nothing for the operator, and names no
-  desktop I/O and no terminal.
+  directory, newest first, as rows of size, start, last upload per site, test data and exports,
+  their deletion with their exports, and one written as a WiGLE CSV). It words nothing for the
+  operator, and names no desktop I/O and no terminal.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
@@ -319,10 +320,10 @@ the bottom one and a crate of its own.
   `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
   uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
   the `Pager` to a paint thread and reads its buttons on another; `words` is its own wording, in
-  the TUI's terms and the atlas's characters; `captures` lists the loot's captures, exports one
-  and deletes them, and `upload` sends them to WDGWars and WiGLE through `wartui_app::upload`, on
-  threads that report to the loop. Its font is an embedded atlas that `tools/pager/fonts.sh`
-  builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
+  words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
+  WiGLE through `wartui_app::upload`, on threads that report to the loop. Its font is an embedded
+  atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
   its emulator test. `:app` is the phone app, `racing.deadbear.wartui`: a placeholder activity and

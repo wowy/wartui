@@ -21,6 +21,7 @@
 //! and the sightings, are on the capture menu.
 
 use pagerctl::Color;
+use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::view::{
     NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
@@ -28,7 +29,6 @@ use wartui_app::view::{
 use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
-use crate::captures::CaptureRow;
 use crate::fonts::Fonts;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
@@ -173,9 +173,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             above_hint(&mut canvas, notice, 1);
         }
         (Screen::CaptureActions { list, at, cursor }, _) => {
-            let title = list
-                .get(*at)
-                .map_or_else(|| "Capture".to_owned(), |row| words::capture_date(&row.path));
+            let title = list.get(*at).map_or_else(|| "Capture".to_owned(), words::row_date);
             menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "A pick  B back");
             above_hint(&mut canvas, notice, 1);
         }

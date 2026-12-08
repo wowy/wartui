@@ -7,8 +7,8 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local};
-use wartui_app::capture::started;
+use chrono::{DateTime, Local, NaiveDateTime};
+use wartui_app::capture::{CaptureRow, ExportDone, Uploads, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
@@ -18,7 +18,6 @@ use wartui_app::upload::{
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
-use crate::captures::{CaptureRow, ExportDone, Uploads};
 use crate::ui::Tone;
 
 /// The upload page's title while the captures are read.
@@ -126,13 +125,24 @@ pub fn local_minute(ms: i64) -> String {
 /// for one.
 #[must_use]
 pub fn capture_date(path: &Path) -> String {
-    started(path).map_or_else(|| file_name(path), |at| at.format("%Y-%m-%d %H:%M:%S").to_string())
+    started(path).map_or_else(|| file_name(path), date)
+}
+
+/// A listed capture's date, `2026-12-05 14:30:07`.
+#[must_use]
+pub fn row_date(row: &CaptureRow) -> String {
+    date(row.started)
+}
+
+/// `at` as a capture's date is shown, `2026-12-05 14:30:07`.
+fn date(at: NaiveDateTime) -> String {
+    at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// A capture's row on the Captures list, `2026-12-05 14:30:07  12.3 MB`.
 #[must_use]
 pub fn capture_line(row: &CaptureRow) -> String {
-    format!("{}  {}", capture_date(&row.path), size(row.bytes))
+    format!("{}  {}", row_date(row), size(row.bytes))
 }
 
 /// What a capture's row says of its uploads, `WDGWars 12-05 15:02  WiGLE never`, or `unreadable`
@@ -146,7 +156,7 @@ pub fn last_uploads(uploads: &Uploads) -> (String, Tone) {
     };
     match uploads {
         Uploads::Unreadable => ("unreadable".to_owned(), Tone::Warning),
-        Uploads::Read { wdgwars, wigle } => (
+        Uploads::Read { wdgwars, wigle, .. } => (
             format!("{}  {}", when(UploadSite::Wdgwars, wdgwars), when(UploadSite::Wigle, wigle)),
             Tone::Hint,
         ),
@@ -551,7 +561,7 @@ mod tests {
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
     use super::*;
-    use crate::captures::ExportDone;
+    use wartui_app::capture::ExportDone;
 
     const W: UploadSite = UploadSite::Wdgwars;
     const G: UploadSite = UploadSite::Wigle;

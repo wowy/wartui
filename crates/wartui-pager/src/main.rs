@@ -350,7 +350,7 @@ async fn run(
                             words::DELETE_UPLOADING.to_owned()
                         } else {
                             let deleted = tokio::task::spawn_blocking(move || {
-                                captures::delete(Path::new(LOOT_DIR), &captures, &exports)
+                                wartui_app::capture::delete(Path::new(LOOT_DIR), &captures, &exports)
                             })
                             .await;
                             match deleted {
@@ -516,7 +516,7 @@ async fn remove_leftover_uploads() {
 /// # Errors
 /// Why they could not be read, for the caller to say; the screen is left as it was.
 async fn reread(ui: &mut UiState, cursor: usize) -> Result<(), String> {
-    match tokio::task::spawn_blocking(|| captures::rows(Path::new(LOOT_DIR))).await {
+    match tokio::task::spawn_blocking(|| wartui_app::capture::rows(Path::new(LOOT_DIR))).await {
         Ok(Ok(list)) => {
             ui.captures(list, cursor);
             Ok(())

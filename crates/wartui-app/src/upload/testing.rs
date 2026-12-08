@@ -53,7 +53,18 @@ pub fn capture(dir: &Path, records: Vec<Record>) -> PathBuf {
 /// [`capture`], marked as test data when `simulated`.
 #[must_use]
 pub fn capture_simulated(dir: &Path, records: Vec<Record>, simulated: bool) -> PathBuf {
-    let path = dir.join("wartui.db");
+    capture_at(dir.join("wartui.db"), records, simulated)
+}
+
+/// A capture holding `records`, named for the evening `stamp` (`2026-05-01-18-00-00`) as
+/// [`crate::capture::dated_path`] names one, in `dir`, and marked as test data when `simulated`.
+#[must_use]
+pub fn dated_capture(dir: &Path, stamp: &str, records: Vec<Record>, simulated: bool) -> PathBuf {
+    capture_at(dir.join(format!("wartui-{stamp}.db")), records, simulated)
+}
+
+/// A capture at `path` holding `records`, marked as test data when `simulated`.
+fn capture_at(path: PathBuf, records: Vec<Record>, simulated: bool) -> PathBuf {
     let mut config = StoreConfig::new(&path);
     config.batch_interval = Duration::from_millis(10);
     let info = CaptureInfo { notes: None, simulated, link: None };

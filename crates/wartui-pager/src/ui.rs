@@ -64,6 +64,7 @@
 use std::path::PathBuf;
 
 use pagerctl::Buttons;
+use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::view::{PowerCycle, View};
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -71,7 +72,6 @@ use wartui_core::store::UploadSite;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
-use crate::captures::CaptureRow;
 use crate::words;
 
 /// The screen that is up.
@@ -220,17 +220,6 @@ pub enum Deleting {
     Exports,
     /// Both.
     DbsAndExports,
-}
-
-/// Which exports a delete takes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Exports {
-    /// None.
-    None,
-    /// These files.
-    These(Vec<PathBuf>),
-    /// Every export in the loot.
-    All,
 }
 
 /// What an upload sends.

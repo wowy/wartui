@@ -3,8 +3,9 @@
 //! It holds what a front end does beyond drawing: the operator's settings, their rules, where
 //! they are stored and the one path that writes them ([`settings`]), and the capture it runs,
 //! assembled, followed and stopped the same way whatever starts it ([`session`]), a bridge and its
-//! nodes shown before any capture, with no file ([`watch`]), what a capture
-//! is named and the captures in a directory, newest first ([`capture`]), what it asks a bridge
+//! nodes shown before any capture, with no file ([`watch`]), what a capture is named, the
+//! captures in a directory, newest first, with their size, start, uploads and exports, deleted
+//! with their exports, and one written as a WiGLE CSV ([`capture`]), what it asks a bridge
 //! outside a capture: its status, a setting, the pairing window, a power-cycle ([`ops`]),
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent

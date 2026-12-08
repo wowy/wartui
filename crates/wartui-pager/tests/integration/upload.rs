@@ -8,13 +8,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{EPOCH_MS, serve_once, serve_sequence, sighting};
+use wartui_app::upload::testing::{EPOCH_MS, dated_capture, serve_once, serve_sequence, sighting};
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::ui::{Page, PageStage, Tone};
 use wartui_pager::upload::{Report, Reported, Request, Upload};
-
-use crate::common::dated_capture;
 
 /// A local server for a site the test should never reach.
 const NOWHERE: &str = "http://127.0.0.1:9";

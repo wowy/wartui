@@ -10,9 +10,9 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Fixtures for upload and update tests, here and in `wartui`: captures to send and a local
-# listener to send them to, so no test reaches a real site, and app images that pass every
-# check. No shipped build enables it.
+# Fixtures for capture, upload and update tests, here and in each front end: captures to list
+# and send, a local listener to send them to, so no test reaches a real site, and app images that
+# pass every check. No shipped build enables it.
 testing = []
 
 [dependencies]
@@ -35,3 +35,6 @@ wartui-proto = { path = "../wartui-proto" }
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }
+# The integration tests build captures with `upload::testing`, so `cargo test -p wartui-app` builds
+# it with them.
+wartui-app = { path = ".", features = ["testing"] }
