@@ -431,7 +431,7 @@ fn totals(snapshot: &Snapshot) -> Totals {
 }
 
 /// A count in at most six characters: as it is below 10,000, then three significant figures with a
-/// unit, `12.3k`, `506k`, `2.35M`, up to `18.4E`. The unique counts are estimates with about 0.8%
+/// unit, `12.3k`, `506k`, `2.35M`, up to `18.4E`. The unique counts are estimates with about 0.4%
 /// standard error ([`wartui_core::distinct`]), so later digits are noise.
 #[must_use]
 pub fn approx(n: u64) -> String {
