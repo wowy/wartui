@@ -336,15 +336,24 @@ pub enum DisconnectCause {
     SeveralAdvertising,
 }
 
-/// Where a device with no firmware, which does not answer on its DATA port, is set up: the
-/// manual's section, by the address an operator opens it at.
+/// [`RECOVERY_ADDRESS`] as a literal, for `concat!`.
+macro_rules! recovery_address {
+    () => {
+        "https://github.com/wowy/wartui#recovering-a-device"
+    };
+}
+
+/// Where a device is built or recovered: the root README's "Recovering a device", which links
+/// the manual's steps. An operator has no checkout to open a path in, so it is the page's address.
 ///
 /// Here rather than in `wartui` because [`TransportError::NoBridgeFound`] says it too, and this
-/// crate sits below that one. Short, so the reason it ends fits a 58-column screen's fault box
-/// with the address whole.
-pub const NO_FIRMWARE_P4: &str = "No firmware? See \
-     https://github.com/wowy/wartui/blob/main/crates/wartui/README.md\
-     #building-or-recovering-a-device";
+/// crate sits below that one. At 50 characters it fits a line of the fault box at 58 columns, so
+/// the TUI shows it whole.
+pub const RECOVERY_ADDRESS: &str = recovery_address!();
+
+/// Where a device with no firmware, which does not answer on its DATA port, is set up. Short, so
+/// the reason it ends fits a 58-column screen's fault box.
+pub const NO_FIRMWARE_P4: &str = concat!("No firmware? See ", recovery_address!());
 
 /// Why the link could not be established or used.
 #[derive(Debug, Error)]

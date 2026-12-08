@@ -1516,7 +1516,7 @@ mod tests {
     fn cli_diagnostics_points_at_first_flash_and_path_when_no_board_is_attached() {
         let notice = no_boards_notice();
         assert!(notice.contains("DATA port"), "{notice}");
-        assert!(notice.contains("#building-or-recovering-a-device"), "{notice}");
+        assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         assert!(notice.contains("--device PATH"), "{notice}");
     }
 
@@ -1548,7 +1548,7 @@ mod tests {
         let notice = silence_notice(None, &[]);
         assert!(notice.contains("no DATA port is plugged in, so nothing was opened"), "{notice}");
         assert!(notice.contains("wartui ports"), "{notice}");
-        assert!(notice.contains("#building-or-recovering-a-device"), "{notice}");
+        assert!(notice.contains(wartui_bridge::RECOVERY_ADDRESS), "{notice}");
         // There is no port for any of these to be about.
         for wrong in ["wartui reset", "The port opened", "power-cycle"] {
             assert!(!notice.contains(wrong), "{wrong}: {notice}");

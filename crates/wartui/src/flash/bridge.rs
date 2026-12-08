@@ -14,7 +14,7 @@
 //! not answer. When the choice is refused and a silent CH343 is left that the setup may take,
 //! the run hands it over: with the operator's consent it writes the P4 C6 loader, then the bridge
 //! firmware. With none left, the refusal stands and points at the first flash by hand
-//! ([`p4::RECOVERY`]).
+//! ([`RECOVERY_ADDRESS`]).
 //!
 //! **A board found here is remembered once flashed.** `update-device` saves its address and its
 //! CH343's serial number to `wartui.toml` as `[device] mac` and `serial`, the way `run` does once
@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args as ClapArgs;
+use wartui_bridge::RECOVERY_ADDRESS;
 use wartui_bridge::ports::{PortCandidate, could_be_a_bridge};
 use wartui_bridge::serial::{Probed, discover_ports, probe_all};
 use wartui_bridge::spec::BridgeSpec;
@@ -239,7 +240,7 @@ fn target(
             (None, []) => bail!(
                 "no wartui device answered, and no silent DATA port is plugged in for \
                  update-device to set up. See {}",
-                p4::RECOVERY
+                RECOVERY_ADDRESS
             ),
             (None, several) => bail!(
                 "{} wartui devices are attached and none is remembered: {}. Name the one to update \
@@ -419,7 +420,7 @@ mod tests {
     fn flash_bridge_refuses_run_when_no_board_is_attached() {
         let error = target(&[], &[], None, None).unwrap_err().to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
-        assert!(error.contains(p4::RECOVERY), "{error}");
+        assert!(error.contains(RECOVERY_ADDRESS), "{error}");
     }
 
     #[test]
@@ -430,7 +431,7 @@ mod tests {
         let found = listed(&[board("/dev/ttyACM0", Some(&NODE_MAC))], &probed);
         let error = target(&found, &probed, None, None).unwrap_err().to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
-        assert!(error.contains(p4::RECOVERY), "{error}");
+        assert!(error.contains(RECOVERY_ADDRESS), "{error}");
     }
 
     #[test]

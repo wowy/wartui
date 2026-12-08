@@ -42,7 +42,7 @@ use wartui_bridge::ports::PortCandidate;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::spec::BridgeSpec;
-use wartui_bridge::{BridgeCore, LinkHandle};
+use wartui_bridge::{BridgeCore, LinkHandle, RECOVERY_ADDRESS};
 use wartui_proto::bus::UpdateState;
 use wartui_proto::link::{BRIDGE_VERSION, End, Standing};
 use wartui_proto::mac::{self, Mac};
@@ -77,11 +77,6 @@ pub(super) const P4_BRIDGE: Firmware =
 /// without. The transport's first failure ends the wait sooner: a held port at once, and a silent
 /// lone board after the transport's 6 s.
 const READY_WAIT: Duration = Duration::from_secs(10);
-
-/// The manual's section on building or recovering a device, which covers a wired flash. An
-/// operator reads it on GitHub, so it is the page's address.
-pub(crate) const RECOVERY: &str = "https://github.com/wowy/wartui/blob/main/crates/wartui/README.md\
-     #building-or-recovering-a-device";
 
 /// Which bridge to update, and over which link.
 pub(super) enum Target {
@@ -303,7 +298,7 @@ fn no_ready_over_bluetooth(board: &str, why: &str, garbled: bool) -> String {
         format!(
             "{board} sent frames over Bluetooth that fail this build's frame check ({why}): it \
              runs firmware from before the frozen core, which takes no update over its link. \
-             Flash it once by hand: see {RECOVERY}"
+             Flash it once by hand: see {RECOVERY_ADDRESS}"
         )
     } else {
         format!("{board} did not announce itself over Bluetooth: {why}")
@@ -318,7 +313,7 @@ fn no_ready_text(board: &str, path: &str, why: &str, garbled: bool) -> String {
         format!(
             "{board} on {path} sent frames that fail this build's frame check ({why}): it runs \
              firmware from before the frozen core, which takes no update over its link. Flash it \
-             once by hand: see {RECOVERY}"
+             once by hand: see {RECOVERY_ADDRESS}"
         )
     } else {
         format!(
@@ -390,13 +385,13 @@ fn failure_text(failure: Failure, image_known: bool) -> String {
         Failure::Silent if !image_known => format!(
             "the device did not answer the update, and its `Ready` names no image: it runs \
              firmware that takes no update over its link. Flash it once by hand: \
-             see {RECOVERY}"
+             see {RECOVERY_ADDRESS}"
         ),
         Failure::Silent => "the device stopped answering the update".to_owned(),
         Failure::Refused(UpdateState::FlashError) => format!(
             "the device refused the update: it has no second app slot or trial sector, or is \
              still on trial. A board on espflash's default partition table needs one flash by \
-             hand with the device's own: see {RECOVERY}"
+             hand with the device's own: see {RECOVERY_ADDRESS}"
         ),
         Failure::Refused(UpdateState::HashMismatch) => {
             "the device received the image damaged; run update-device again".to_owned()
@@ -580,8 +575,8 @@ mod tests {
     #[test]
     fn flash_p4_names_wired_flash_when_bridge_reports_no_digest() {
         let text = failure_text(Failure::Silent, false);
-        assert!(text.contains("names no image") && text.contains(RECOVERY), "{text}");
-        assert!(!failure_text(Failure::Silent, true).contains(RECOVERY));
+        assert!(text.contains("names no image") && text.contains(RECOVERY_ADDRESS), "{text}");
+        assert!(!failure_text(Failure::Silent, true).contains(RECOVERY_ADDRESS));
     }
 
     #[test]
@@ -599,7 +594,7 @@ mod tests {
         let failure = Failure::Refused(UpdateState::FlashError);
         let text = failed_error("71:F4", Failed::Sender { failure, image_known: true });
         let text = text.to_string();
-        assert!(text.contains("partition table") && text.contains(RECOVERY), "{text}");
+        assert!(text.contains("partition table") && text.contains(RECOVERY_ADDRESS), "{text}");
     }
 
     #[test]
@@ -607,16 +602,22 @@ mod tests {
         // A refusal after `Install`: the image arrived whole, so the table is not at fault.
         let text = failure_text(Failure::SwitchFailed(UpdateState::FlashError), true);
         assert!(text.contains("switching") && text.contains("run update-device again"), "{text}");
-        assert!(!text.contains("partition table") && !text.contains(RECOVERY), "{text}");
+        assert!(!text.contains("partition table") && !text.contains(RECOVERY_ADDRESS), "{text}");
     }
 
     #[test]
     fn flash_p4_names_wired_flash_when_frames_fail_the_frame_check() {
         // A build from before the frozen core: no `Ready` of it reads, so only a wire reaches it.
         let text = no_ready_text("71:F4", "/dev/ttyACM0", "no answer in 10 s", true);
-        assert!(text.contains("before the frozen core") && text.contains(RECOVERY), "{text}");
+        assert!(
+            text.contains("before the frozen core") && text.contains(RECOVERY_ADDRESS),
+            "{text}"
+        );
         let text = no_ready_over_bluetooth("71:F4", "no answer in 30 s", true);
-        assert!(text.contains("before the frozen core") && text.contains(RECOVERY), "{text}");
+        assert!(
+            text.contains("before the frozen core") && text.contains(RECOVERY_ADDRESS),
+            "{text}"
+        );
     }
 
     #[test]
@@ -665,7 +666,7 @@ mod tests {
     fn flash_p4_names_held_port_when_nothing_arrived() {
         let text = no_ready_text("71:F4", "/dev/ttyACM0", "no answer in 10 s", false);
         assert!(text.contains("wartui run") && text.contains("still starting"), "{text}");
-        assert!(!text.contains("frame check") && !text.contains(RECOVERY), "{text}");
+        assert!(!text.contains("frame check") && !text.contains(RECOVERY_ADDRESS), "{text}");
     }
 
     #[test]
@@ -674,12 +675,6 @@ mod tests {
         let text = no_ready_text("71:F4", "/dev/ttyACM0", "could not open /dev/ttyACM0", false);
         assert!(text.contains("(could not open /dev/ttyACM0)"), "{text}");
         assert!(!text.contains(" s "), "{text}");
-    }
-
-    #[test]
-    fn flash_p4_names_same_section_when_bridge_crate_describes_no_firmware() {
-        // `wartui-bridge` sits below this crate, so it spells the section out.
-        assert!(wartui_bridge::NO_FIRMWARE_P4.contains(RECOVERY));
     }
 
     #[test]

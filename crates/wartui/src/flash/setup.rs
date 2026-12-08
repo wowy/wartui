@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use wartui_app::update::image::Chip;
+use wartui_bridge::RECOVERY_ADDRESS;
 use wartui_bridge::ports::PortCandidate;
 use wartui_bridge::serial::Probed;
 use wartui_bridge::spec::BridgeSpec;
@@ -141,7 +142,7 @@ pub(super) fn choose(
         0 => bail!(
             "no wartui device answered, and no silent DATA port reaches an ESP32-P4: {}. See {}",
             refused.join("; "),
-            p4::RECOVERY
+            RECOVERY_ADDRESS
         ),
         n => bail!(
             "{n} silent DATA ports reach ESP32-P4s: {}. Name the one to set up with --device PATH",
@@ -609,7 +610,7 @@ fn loader_failed_text(path: &str, stopped: &Stopped) -> String {
     };
     format!(
         "setting up {path} stopped: {stopped}. {next}. The C6's header is the fallback: see {}",
-        p4::RECOVERY
+        RECOVERY_ADDRESS
     )
 }
 
@@ -631,7 +632,7 @@ fn c6_silent_text(path: &str, named: bool) -> String {
          remembered. Running update-device again updates the P4 and does not retry the setup. To \
          retry it, blank the P4 with `espflash erase-region --chip esp32p4 --port {path} \
          --non-interactive 0x0 0x10000`, then run {retry}. The C6's header is the fallback: see {}",
-        p4::RECOVERY
+        RECOVERY_ADDRESS
     )
 }
 
@@ -737,7 +738,7 @@ mod tests {
             .to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains("/dev/ttyACM0") && error.contains("port is busy"), "{error}");
-        assert!(error.contains(p4::RECOVERY), "{error}");
+        assert!(error.contains(RECOVERY_ADDRESS), "{error}");
     }
 
     #[test]
@@ -856,7 +857,7 @@ mod tests {
         let stopped = Stopped::Failed("ota_begin: ESP_FAIL".into());
         let text = loader_failed_text("/dev/ttyACM0", &stopped);
         assert!(
-            text.contains("running update-device again retries") && text.contains(p4::RECOVERY),
+            text.contains("running update-device again retries") && text.contains(RECOVERY_ADDRESS),
             "{text}"
         );
         assert!(!text.contains("wait a minute"), "{text}");
@@ -878,7 +879,7 @@ mod tests {
         let stopped = Stopped::Failed("c6 loader: no slot boots under this table".into());
         let text = loader_failed_text("/dev/ttyACM0", &stopped);
         assert!(text.contains("The C6 loader refused or failed"), "{text}");
-        assert!(text.contains(p4::RECOVERY), "{text}");
+        assert!(text.contains(RECOVERY_ADDRESS), "{text}");
         assert!(!text.contains("again retries"), "{text}");
     }
 
@@ -893,7 +894,7 @@ mod tests {
                 ),
                 "{text}"
             );
-            assert!(text.contains(p4::RECOVERY), "{text}");
+            assert!(text.contains(RECOVERY_ADDRESS), "{text}");
         }
     }
 
@@ -910,7 +911,7 @@ mod tests {
     #[test]
     fn setup_says_how_to_retry_when_c6_stays_silent_and_board_was_found() {
         let text = c6_silent_text("/dev/ttyACM0", false);
-        assert!(text.contains("not remembered") && text.contains(p4::RECOVERY), "{text}");
+        assert!(text.contains("not remembered") && text.contains(RECOVERY_ADDRESS), "{text}");
         assert!(text.contains("does not retry the setup"), "{text}");
         assert!(text.contains(BLANK), "{text}");
         assert!(text.contains("then run update-device --first-flash. The C6's header"), "{text}");
@@ -933,7 +934,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains(p4::RECOVERY), "{text}");
+        assert!(text.contains(RECOVERY_ADDRESS), "{text}");
     }
 
     #[test]

@@ -243,37 +243,37 @@ fn marker(hidden: usize, width: usize) -> String {
 
 /// One fault, wrapped on words across as many lines as it needs.
 ///
-/// A word joins the line while it fits, and the space at a break is dropped. A word wider than
-/// the line is split at the line's end, so nothing is wider than the frame. It starts on the line
-/// before it, since a fresh line would not hold it either: the manual's address, which ends the
-/// reason no device was found, keeps to the fault box at 58 and 80 columns that way.
+/// A word joins the line while it fits, and the space at a break is dropped. An address
+/// (`https://`) takes a line of its own, whole, so an operator can read or copy it at a glance;
+/// [`wartui_bridge::RECOVERY_ADDRESS`] fits a line at 58 columns. A word wider than the line
+/// starts a fresh one and is split at the line's end, so nothing is wider than the frame.
 fn chunks(fault: &str, width: usize) -> Vec<String> {
     let room = width.saturating_sub(2).max(1);
     let indent = |line: &[char]| format!("  {}", line.iter().collect::<String>());
     let mut out = Vec::new();
     let mut line: Vec<char> = Vec::new();
+    // The line holds an address, so the next word starts a fresh one.
+    let mut closed = false;
     for word in fault.split_whitespace() {
+        let address = word.starts_with("https://");
         let word: Vec<char> = word.chars().collect();
-        if !line.is_empty() && line.len() + 1 + word.len() <= room {
+        if !closed && !address && !line.is_empty() && line.len() + 1 + word.len() <= room {
             line.push(' ');
             line.extend(word);
             continue;
         }
-        if !line.is_empty() && word.len() > room && line.len() + 1 < room {
-            line.push(' ');
-        } else if !line.is_empty() {
+        if !line.is_empty() {
             out.push(indent(&line));
             line.clear();
         }
         let mut rest = word.as_slice();
-        while line.len() + rest.len() > room {
-            let (head, tail) = rest.split_at(room - line.len());
-            line.extend_from_slice(head);
-            out.push(indent(&line));
-            line.clear();
+        while rest.len() > room {
+            let (head, tail) = rest.split_at(room);
+            out.push(indent(head));
             rest = tail;
         }
         line.extend_from_slice(rest);
+        closed = address;
     }
     if !line.is_empty() {
         out.push(indent(&line));
@@ -297,10 +297,6 @@ mod tests {
     use super::*;
     use crate::tui::draw;
     use crate::tui::fixtures::*;
-
-    /// The manual's section a device with no firmware is set up by.
-    const RECOVERY_ADDRESS: &str = "https://github.com/wowy/wartui/blob/main/crates/wartui/\
-         README.md#building-or-recovering-a-device";
 
     /// The fault box's lines for `snapshot`, before they are fitted.
     fn faults(snapshot: &Snapshot) -> Vec<String> {
@@ -386,15 +382,7 @@ mod tests {
                     !lines.iter().any(|l| l.trim().starts_with('+')),
                     "cut at {width}: {lines:?}"
                 );
-                // The manual's address is wider than a line under 98 columns, so it is split
-                // there, every character kept.
-                let longest = fault.split(' ').map(|word| word.chars().count()).max();
-                if longest.is_some_and(|longest| longest + 2 > room) {
-                    let joined: String = lines.iter().map(|l| l.replace(' ', "")).collect();
-                    assert_eq!(joined, fault.replace(' ', ""), "at {width}: {lines:?}");
-                } else {
-                    assert_eq!(rejoined(&lines), fault, "at {width}: {lines:?}");
-                }
+                assert_eq!(rejoined(&lines), fault, "at {width}: {lines:?}");
             }
         }
     }
@@ -470,13 +458,14 @@ mod tests {
             assert!(!line.trim().is_empty());
             assert_eq!(crate::text::jargon_in(&line), None, "{line}");
         }
-        assert!(wartui_bridge::NO_FIRMWARE_P4.ends_with(RECOVERY_ADDRESS));
+        assert!(wartui_bridge::NO_FIRMWARE_P4.ends_with(wartui_bridge::RECOVERY_ADDRESS));
     }
 
     #[test]
     fn fault_lines_keeps_link_down_fix_when_second_fault_cuts_reason() {
-        // Each reason leads with its fix, so the cut costs the explanation. The second fault is
-        // too long to share the reason's last line, so it always overflows the box.
+        // Each reason leads with its fix, so a cut costs the explanation. The second fault takes
+        // two lines up to 80 columns, so it always overflows the box. No device found takes 3
+        // lines alone: whole under 80 columns, with the second fault cut, and cut at 80.
         let port = "/dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00";
         let second = format!("gps: 300 unreadable lines and no fix from {port} @9600");
         let cases = [
@@ -488,11 +477,13 @@ mod tests {
         ];
         for (reason, fix) in cases {
             let faults = [format!("link down: {reason}"), second.clone()];
-            // At 70 both reasons take 4 lines alone.
             for width in [58_u16, 70, 80] {
                 let lines = fault_lines(&faults, width);
                 let (last, shown) = lines.split_last().expect("a line");
-                assert_eq!(last, "  +2 more", "at {width}: {lines:?}");
+                assert!(
+                    last.starts_with("  +") && last.ends_with(" more"),
+                    "at {width}: {lines:?}"
+                );
                 assert!(rejoined(shown).contains(fix), "at {width}: {lines:?}");
             }
         }
@@ -549,12 +540,30 @@ mod tests {
     }
 
     #[test]
+    fn chunks_gives_address_its_own_line_when_it_would_fit_after_preceding_words() {
+        let fault = "No firmware? See https://example.com/recovery and retry";
+        let lines = chunks(fault, 200);
+        assert_eq!(lines, ["  No firmware? See", "  https://example.com/recovery", "  and retry"]);
+    }
+
+    #[test]
+    fn chunks_splits_address_on_lines_of_its_own_when_address_is_wider_than_line() {
+        // Nothing is wider than the frame, and the address still shares no line.
+        let fault = format!("See {} now", wartui_bridge::RECOVERY_ADDRESS);
+        let lines = chunks(&fault, 30);
+        assert_eq!(
+            lines,
+            ["  See", "  https://github.com/wowy/wart", "  ui#recovering-a-device", "  now"]
+        );
+    }
+
+    #[test]
     fn fault_lines_appends_truncated_indicator_when_single_fault_exceeds_box_capacity() {
-        // Four lines of sixteen columns cannot hold this, and the half that names
+        // Four lines of twenty columns cannot hold this, and the half that names
         // the fix is the half that goes.
         let fault = format!("link down: {BUSY}");
-        let lines = fault_lines(std::slice::from_ref(&fault), 16);
-        assert_eq!(lines.len(), max_fault_lines(16), "{lines:?}");
+        let lines = fault_lines(std::slice::from_ref(&fault), 20);
+        assert_eq!(lines.len(), max_fault_lines(20), "{lines:?}");
         let (last, shown) = lines.split_last().expect("a line");
         assert_eq!(last, "  +1 more", "the operator is told the reason is cut short");
         let shown = rejoined(shown);
@@ -603,26 +612,34 @@ mod tests {
         assert!(screen.contains("busy"), "{screen}");
     }
 
-    #[test]
-    fn view_displays_recovery_address_when_no_bridge_is_found_at_58_columns() {
-        // The HackberryPi's screen. The address is the reason's end, and wider than a line, so
-        // it is split across two with every character kept.
+    /// The screen drawn at `width` by `height` when no device answers.
+    fn no_device_screen(width: u16, height: u16) -> String {
         let mut snapshot = empty();
         snapshot.link_error = Some(TransportError::NoBridgeFound.to_string());
-        let mut terminal = Terminal::new(TestBackend::new(58, 26)).expect("test backend");
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
-        let screen = terminal.backend().to_string();
-        assert!(screen.contains("No firmware? See"), "{screen}");
-        let fault = format!("link down: {}", TransportError::NoBridgeFound);
-        let lines = fault_lines(std::slice::from_ref(&fault), 58);
-        assert!(!lines.iter().any(|l| l.trim().starts_with('+')), "nothing cut: {lines:?}");
-        let joined: String = lines.iter().map(|l| l.trim()).collect();
-        assert!(joined.contains(RECOVERY_ADDRESS), "{lines:?}");
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn view_displays_recovery_address_on_its_own_line_when_no_bridge_is_found() {
+        // The HackberryPi's screen and a laptop's. The address ends the reason, whole on its
+        // line, so an operator can read or copy it.
+        for (width, height) in [(58, 26), (80, 30)] {
+            let screen = no_device_screen(width, height);
+            assert!(screen.contains("No firmware? See"), "at {width}: {screen}");
+            let address = wartui_bridge::RECOVERY_ADDRESS;
+            assert!(
+                screen.lines().any(|line| line.trim_matches(['"', ' ']) == address),
+                "at {width}: {screen}"
+            );
+            assert!(!screen.contains(" more"), "nothing cut at {width}: {screen}");
+        }
     }
 
     #[test]
     fn view_keeps_node_blocks_when_no_bridge_is_found_at_58_columns() {
-        // The 4-line reason takes the HackberryPi's rows from the fleet, and leaves it some.
+        // The 3-line reason takes the HackberryPi's rows from the fleet, and leaves it some.
         let mut snapshot = quiet();
         snapshot.link_up = false;
         snapshot.link_error = Some(TransportError::NoBridgeFound.to_string());
