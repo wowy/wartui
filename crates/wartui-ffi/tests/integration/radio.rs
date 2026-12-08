@@ -200,9 +200,9 @@ async fn radio_drops_heard_device_when_it_carries_no_id_and_was_never_identified
     let (radio, mut requests) = scripted();
     let mut sightings = scanning(&radio, &mut requests).await;
     radio.heard(Heard { peer: "stranger".to_owned(), id: None, name: None, live: true });
-    radio.heard(advertising("bridge"));
+    radio.heard(advertising("device"));
     let first = timeout(WAIT, sightings.next()).await.expect("in time").expect("scanning");
-    assert_eq!(first.peer, "bridge");
+    assert_eq!(first.peer, "device");
     assert_eq!(first.octets, OCTETS);
 }
 
@@ -210,17 +210,17 @@ async fn radio_drops_heard_device_when_it_carries_no_id_and_was_never_identified
 async fn radio_keeps_octets_when_identified_device_is_listed_without_an_id() {
     let (radio, mut requests) = scripted();
     let mut sightings = scanning(&radio, &mut requests).await;
-    radio.heard(advertising("bridge"));
+    radio.heard(advertising("device"));
     timeout(WAIT, sightings.next()).await.expect("in time").expect("scanning");
 
     let asker = Arc::clone(&radio);
     let listing = tokio::spawn(async move { pipe::Radio::known(&*asker).await });
     let Asked::Known(id) = next(&mut requests).await else { panic!("not a listing") };
-    let listed = Heard { peer: "bridge".to_owned(), id: None, name: None, live: false };
+    let listed = Heard { peer: "device".to_owned(), id: None, name: None, live: false };
     let unknown = Heard { peer: "stranger".to_owned(), id: None, name: None, live: false };
     radio.completed(id, Completion::Known { bridges: vec![listed, unknown] });
     let known = listing.await.expect("no panic").expect("listed");
-    let expected = Sighting { peer: "bridge".to_owned(), octets: OCTETS, name: None, live: false };
+    let expected = Sighting { peer: "device".to_owned(), octets: OCTETS, name: None, live: false };
     assert_eq!(known, vec![expected]);
 }
 

@@ -1,6 +1,6 @@
 # The node bus
 
-The node bus is SPI between the P4 bridge and its nodes, and the nodes' only link. The P4 is the
+The node bus is SPI between the device's P4 and its nodes, and the nodes' only link. The P4 is the
 controller on two buses, A and B, and each node has its own CS line, called a slot: `A1` to `A7`
 and `B1` to `B7`. The nodes sit on the wartui-carrier, which takes three, five or seven per bus
 and names its sockets by the silk, `N1` to `Nn` ([On the carrier board](#on-the-carrier-board)).
@@ -71,7 +71,7 @@ image cache need:
 | --- | --- | --- |
 | Reads | `Heartbeat`, which it also forwards | [`firmware/p4-bridge/src/fleet.rs`](../firmware/p4-bridge/src/fleet.rs) |
 | Writes | `Assign` and `Stop`: the planner decides what every node scans | [`crates/wartui-proto/src/fleet.rs`](../crates/wartui-proto/src/fleet.rs) |
-| Writes | `UpdateChunk`, built from the node image it caches for `wartui ota` | [`firmware/p4-bridge/src/cache.rs`](../firmware/p4-bridge/src/cache.rs) |
+| Writes | `UpdateChunk`, built from the node image it caches for `wartui update-nodes` | [`firmware/p4-bridge/src/cache.rs`](../firmware/p4-bridge/src/cache.rs) |
 
 The host sends only the update conversation's records. A change to `Heartbeat`, `Assign` or `Stop`
 costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the frozen core.

@@ -1,6 +1,6 @@
 //! The settings an operator wants to stop typing every run, and the rules any stored copy follows.
 //!
-//! [`Config`] is everything the settings hold: the excluded SSIDs, the `[bridge]` remembered and
+//! [`Config`] is everything the settings hold: the excluded SSIDs, the `[device]` remembered and
 //! the link that reaches it, the `[gps]` rate and wait, and the `[api-keys]`. Every table denies
 //! unknown fields, so a typo is caught rather than silently ignored.
 //!
@@ -8,7 +8,7 @@
 //! refuses an unknown key or an out-of-range value and says which, and [`load`] names the store
 //! too. [`serialize`] checks the same rules, so a save never leaves text a load would refuse.
 //!
-//! The bridge holds the pool, the planner, the fan duty, the scan mode and the SD log setting, and
+//! The device holds the pool, the planner, the fan duty, the scan mode and the SD log setting, and
 //! boots into them, so the settings have no key for any of them. Text that names the pool or a
 //! `[bluetooth]` table is refused with a hint saying where that setting is set.
 //!
@@ -49,7 +49,7 @@ pub struct Config {
     /// byte-for-byte. Declared before the tables, since TOML root keys must come first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_ssids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Bridge::is_empty")]
+    #[serde(default, rename = "device", skip_serializing_if = "Bridge::is_empty")]
     pub bridge: Bridge,
     #[serde(default, skip_serializing_if = "Gps::is_empty")]
     pub gps: Gps,
@@ -57,8 +57,8 @@ pub struct Config {
     pub api_keys: ApiKeys,
 }
 
-/// The `[bridge]` table: which link reaches the bridge, whether `run` and `flash-bridge`
-/// remember the bridge, and the bridge remembered, so the next start opens that board rather
+/// The `[device]` table: which link reaches the device, whether `run` and `update-device`
+/// remember the device, and the device remembered, so the next start opens that board rather
 /// than sweeping. `link` absent means USB. `remember` absent means on. `mac` is written the way
 /// `wartui ports` prints a MAC, `serial` is the USB serial number of the CH343 it answered on,
 /// which the OS reports before anything is opened, and `bluetooth-address` is the address the OS
@@ -85,7 +85,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// A handle holding the bridge this table remembers, remembering as `remember` says: on
+    /// A handle holding the device this table remembers, remembering as `remember` says: on
     /// unless it is `false`. A transport remembers into it, and [`Settings`] saves from it.
     #[must_use]
     pub fn memory(&self) -> BridgeMemory {
@@ -96,7 +96,7 @@ impl Bridge {
         memory
     }
 
-    /// Whether no key is set, so [`serialize`] writes no `[bridge]` table at all.
+    /// Whether no key is set, so [`serialize`] writes no `[device]` table at all.
     fn is_empty(&self) -> bool {
         self.link.is_none()
             && self.remember.is_none()
@@ -106,7 +106,7 @@ impl Bridge {
     }
 }
 
-/// Which link reaches the bridge: `[bridge] link`, and a front end's choice of link.
+/// Which link reaches the device: `[device] link`, and a front end's choice of link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Link {
@@ -126,15 +126,15 @@ impl From<Link> for wartui_core::record::HostLink {
     }
 }
 
-/// The `[gps]` table: how often a bridge's GPS receiver reports a fix, in whole hertz
+/// The `[gps]` table: how often the device's GPS receiver reports a fix, in whole hertz
 /// within [`GPS_RATE_HZ`], and whether `run` holds the scan until a receiver holds a fix.
-/// `bridge-rate-hz` absent means [`wartui_core::ubx::DEFAULT_RATE_HZ`], and
+/// `device-rate-hz` absent means [`wartui_core::ubx::DEFAULT_RATE_HZ`], and
 /// `wait-for-fix` absent means wait. [`crate::session::Controls::apply`] writes both, and leaves
 /// each as the stored copy had it while its row is unmoved.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Gps {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "device-rate-hz", skip_serializing_if = "Option::is_none")]
     pub bridge_rate_hz: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_fix: Option<bool>,
@@ -341,7 +341,7 @@ fn write_mac<S: Serializer>(mac: &Option<Mac>, serializer: S) -> Result<S::Ok, S
 }
 
 fn read_bridge_mac<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Mac>, D::Error> {
-    read_mac("bridge.mac", deserializer)
+    read_mac("device.mac", deserializer)
 }
 
 /// A MAC at `key`, named in the error when the text is not one.
@@ -357,7 +357,7 @@ fn read_mac<'de, D: Deserializer<'de>>(
     })
 }
 
-/// Valid `[gps] bridge-rate-hz` values: the rates the receiver configuration takes.
+/// Valid `[gps] device-rate-hz` values: the rates the receiver configuration takes.
 pub const GPS_RATE_HZ: RangeInclusive<u8> = wartui_core::ubx::RATE_HZ;
 
 /// Each excluded SSID as the bytes a sighting's SSID is matched against.
@@ -370,16 +370,16 @@ pub fn excluded_ssid_bytes(ssids: &[String]) -> impl Iterator<Item = Vec<u8>> + 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Invalid {
     #[error(
-        "gps.bridge-rate-hz = {0} is outside {low} to {high} Hz",
+        "gps.device-rate-hz = {0} is outside {low} to {high} Hz",
         low = GPS_RATE_HZ.start(),
         high = GPS_RATE_HZ.end()
     )]
     GpsRate(u8),
-    #[error("bridge.mac is set while bridge.remember = false, which forgets it")]
+    #[error("device.mac is set while device.remember = false, which forgets it")]
     ForgottenMac,
-    #[error("bridge.serial is set while bridge.remember = false, which forgets it")]
+    #[error("device.serial is set while device.remember = false, which forgets it")]
     ForgottenSerial,
-    #[error("bridge.bluetooth-address is set while bridge.remember = false, which forgets it")]
+    #[error("device.bluetooth-address is set while device.remember = false, which forgets it")]
     ForgottenBluetoothAddress,
     #[error("excluded-ssids: an entry is empty")]
     EmptySsid,
@@ -393,7 +393,7 @@ pub enum Invalid {
 }
 
 impl Config {
-    /// Check the rules no table's type can: the rate's range, no remembered bridge beside
+    /// Check the rules no table's type can: the rate's range, no remembered device beside
     /// `remember = false`, and the excluded list's entries.
     ///
     /// # Errors
@@ -465,7 +465,7 @@ pub enum Malformed {
     /// The text is not TOML, or not this schema, at the line [`TomlError`] names.
     #[error(transparent)]
     Toml(TomlError),
-    /// The text holds a setting the bridge keeps instead. The [`TomlError`] after the hint names
+    /// The text holds a setting the device keeps instead. The [`TomlError`] after the hint names
     /// the line.
     #[error("{hint}")]
     BridgeSetting {
@@ -580,7 +580,7 @@ pub enum SettingsError {
 /// The settings `text` holds: parsed, then checked with [`Config::validate`].
 ///
 /// # Errors
-/// Text that is not TOML or not this schema, with a hint when it holds a setting the bridge
+/// Text that is not TOML or not this schema, with a hint when it holds a setting the device
 /// keeps, or settings that break a rule.
 pub fn parse(text: &str) -> Result<Config, ParseError> {
     let config: Config = toml::from_str(text).map_err(|error| {
@@ -603,17 +603,17 @@ pub fn serialize(config: &Config) -> Result<String, SerializeError> {
     toml::to_string(config).map_err(SerializeError::Toml)
 }
 
-/// Why text is refused, when it holds a setting the bridge keeps instead: the pool, and the
-/// Bluetooth scan, whose node the bridge picks. The parse error that follows names the line.
+/// Why text is refused, when it holds a setting the device keeps instead: the pool, and the
+/// Bluetooth scan, whose node the device picks. The parse error that follows names the line.
 fn bridge_setting(text: &str) -> Option<&'static str> {
     let table: toml::Table = text.parse().ok()?;
     if table.contains_key("pool") {
         Some(
-            "the bridge holds the channel pool, so wartui.toml has no `pool`: set it with `wartui pool`",
+            "the device holds the channel pool, so wartui.toml has no `pool`: set it with `wartui pool`",
         )
     } else if table.contains_key("bluetooth") {
         Some(
-            "the bridge picks the node that scans Bluetooth, so wartui.toml has no `[bluetooth]`: \
+            "the device picks the node that scans Bluetooth, so wartui.toml has no `[bluetooth]`: \
              add Bluetooth to the scan with `wartui scan start --bluetooth`, or the `bluetooth` \
              row in `run`'s settings (`c`)",
         )

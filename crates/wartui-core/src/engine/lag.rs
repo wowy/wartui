@@ -86,7 +86,7 @@ impl FleetEngine {
     ///
     /// This is an estimate, not clock synchronization. Its jobs:
     ///
-    /// - The "host fell behind the bridge" and "caught up" logs, and [`Self::lag_peak_us`] for
+    /// - The "host fell behind the device" and "caught up" logs, and [`Self::lag_peak_us`] for
     ///   the host status row.
     /// - A heartbeat read behind is history (`on_heartbeat`): its epoch does not set what the node
     ///   holds, so the view does not show it adopting from one, and an epoch of 0 in it does not
@@ -117,7 +117,7 @@ impl FleetEngine {
                         bridge_elapsed_us,
                         host_elapsed_us,
                         lag_us,
-                        "host fell behind the bridge"
+                        "host fell behind the device"
                     );
                 }
                 Some(LagTransition::CaughtUp) => self.close_behind(now),
@@ -132,7 +132,7 @@ impl FleetEngine {
         let Some(since) = self.behind_since.take() else { return };
         let peak_us = std::mem::take(&mut self.behind_peak_us);
         let lasted_ms = now.mono.saturating_duration_since(since).as_millis() as u64;
-        tracing::info!(peak_us, lasted_ms, "host caught up with the bridge");
+        tracing::info!(peak_us, lasted_ms, "host caught up with the device");
     }
 
     /// Forget every arrival and assume the host is caught up, as on start: the link just came up
@@ -235,13 +235,13 @@ mod tests {
     fn engine_opens_no_spell_when_bluetooth_clump_lags_under_its_threshold() {
         let engine = clumped(Some(HostLink::Bluetooth));
         assert!(engine.reading_live());
-        assert!(engine.behind_since.is_none(), "no spell behind the bridge");
+        assert!(engine.behind_since.is_none(), "no spell behind the device");
     }
 
     #[test]
     fn engine_opens_spell_when_usb_clump_lags_over_its_threshold() {
         let engine = clumped(Some(HostLink::Usb));
         assert!(!engine.reading_live());
-        assert!(engine.behind_since.is_some(), "a spell behind the bridge");
+        assert!(engine.behind_since.is_some(), "a spell behind the device");
     }
 }

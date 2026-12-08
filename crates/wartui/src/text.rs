@@ -1,13 +1,13 @@
 //! Number, label and message text shared by the subcommands' reports and the TUI.
 //!
-//! [`message_text`] is the one-liner for each bridge message. `wartui sniff` prints it for a
-//! message the bridge sends now, and `wartui sd-log` for one its log kept, so a message reads
+//! [`message_text`] is the one-liner for each message from the device. `wartui sniff` prints it
+//! for a message the device sends now, and `wartui sd-log` for one its log kept, so a message reads
 //! alike in both.
 //!
-//! [`incompatible_text`] is what the operator reads of a bridge that shares only the frozen core
+//! [`incompatible_text`] is what the operator reads of a device that shares only the frozen core
 //! with this build, wherever it is met: the footer's fault line and every command's refusal. It
 //! names both versions and the fix, which depends on which end is older. [`minor_apart_text`] is
-//! the footer's note for a bridge a minor apart, which leads with its fix too, since a note is
+//! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
 use wartui_core::engine::power_cycled_text;
@@ -42,38 +42,38 @@ pub(crate) fn buffer_full(wifi: u64, ble: u64) -> Option<String> {
     (!figures.is_empty()).then(|| format!("buffer full {}", figures.join("  ")))
 }
 
-/// Why a bridge on `bridge`, standing `standing` against this build's `host`, takes no command but
-/// an update or a reset, and what to do: `wartui flash-bridge` when the bridge is older or another
+/// Why a device on `device`, standing `standing` against this build's `host`, takes no command but
+/// an update or a reset, and what to do: `wartui update-device` when the device is older or another
 /// build, an update of wartui when wartui is older. Leads with the fix, so a footer that cuts the
 /// line keeps it.
-pub(crate) fn incompatible_text(bridge: Version, host: Version, standing: Standing) -> String {
+pub(crate) fn incompatible_text(device: Version, host: Version, standing: Standing) -> String {
     match standing {
         Standing::Apart { older: End::Bridge } => format!(
-            "run `wartui flash-bridge`: bridge firmware {bridge} is older than wartui {host}, \
+            "run `wartui update-device`: device firmware {device} is older than wartui {host}, \
              which only updates or resets it"
         ),
         Standing::Apart { older: End::Host } => format!(
-            "update wartui: bridge firmware {bridge} is newer than wartui {host}, which only \
+            "update wartui: device firmware {device} is newer than wartui {host}, which only \
              updates or resets it"
         ),
         // The last two are never incompatible, and read as a build this one cannot read.
         Standing::OtherBuild | Standing::Same | Standing::Fewer { .. } => {
-            let of = if bridge == host { "one version" } else { "one major" };
+            let of = if device == host { "one version" } else { "one major" };
             format!(
-                "run `wartui flash-bridge` to put this build's firmware on the bridge: bridge \
-                 firmware {bridge} and wartui {host} are different builds of {of}"
+                "run `wartui update-device` to put this build's firmware on the device: device \
+                 firmware {device} and wartui {host} are different builds of {of}"
             )
         }
     }
 }
 
-/// A bridge on `bridge`, a minor apart from this build's `host`, with the `older` end lacking
+/// A device on `device`, a minor apart from this build's `host`, with the `older` end lacking
 /// the other's newer messages until it is updated. Leads with the fix, so a footer that clips the
 /// line keeps it.
-pub(crate) fn minor_apart_text(bridge: Version, host: Version, older: End) -> String {
+pub(crate) fn minor_apart_text(device: Version, host: Version, older: End) -> String {
     match older {
-        End::Bridge => format!("flash-bridge: bridge {bridge} is older than wartui {host}"),
-        End::Host => format!("update wartui: bridge {bridge} is newer than wartui {host}"),
+        End::Bridge => format!("update-device: device {device} is older than wartui {host}"),
+        End::Host => format!("update wartui: device {device} is newer than wartui {host}"),
     }
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn slot_named(board: NodeBoard, name: &str) -> Result<Slot, String> {
     })
 }
 
-/// The slot `name` means on a carrier `board`, or why it is refused: `no_carrier` for a bridge
+/// The slot `name` means on a carrier `board`, or why it is refused: `no_carrier` for a device
 /// with no carrier, and otherwise the names the board does take.
 pub(crate) fn carrier_slot_named(
     board: NodeBoard,
@@ -106,7 +106,7 @@ pub(crate) fn carrier_slot_named(
     slot_named(board, name)
 }
 
-/// Where the bridge's microSD card is shown.
+/// Where the device's microSD card is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SdForm {
     /// `wartui status` and `wartui sd`: a line printed once.
@@ -120,8 +120,8 @@ pub(crate) fn gb(mib: u32) -> String {
     format!("{:.1}", f64::from(mib) / 1024.0)
 }
 
-/// The bridge's microSD card, as `form` shows it: `53.7 of 58.9 GB free`, or `no slot` for a
-/// bridge with none.
+/// The device's microSD card, as `form` shows it: `53.7 of 58.9 GB free`, or `no slot` for a
+/// device with none.
 pub(crate) fn sd_text(sd: Option<SdStatus>, form: SdForm) -> String {
     let Some(SdStatus { state, card_mb, free_mb, .. }) = sd else { return "no slot".to_owned() };
     sd_card_text(state, card_mb, free_mb, form)
@@ -223,7 +223,7 @@ pub(crate) fn node_bus_text(bus: &NodeBus) -> String {
     )
 }
 
-/// The bridge's own chips, after a status line: ` · P4 48 °C`, then ` · C6 45 °C 3.30 V heap 40K
+/// The device's own chips, after a status line: ` · P4 48 °C`, then ` · C6 45 °C 3.30 V heap 40K
 /// free` once the C6 has reported.
 fn health_text(health: &BridgeHealth) -> String {
     let c6 = health.radio.map_or_else(String::new, |radio| {
@@ -246,8 +246,8 @@ fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static
     }
 }
 
-/// The bridge's SD log: `off`, `on · waiting for a card`, `on · writing LOG/00000007.BIN · 1.2 MB
-/// written · 0 dropped · 0 errors · longest step 90 µs`, or `no slot` for a bridge with no card
+/// The device's SD log: `off`, `on · waiting for a card`, `on · writing LOG/00000007.BIN · 1.2 MB
+/// written · 0 dropped · 0 errors · longest step 90 µs`, or `no slot` for a device with no card
 /// slot. The longest step is the writer's longest stretch without yielding.
 pub(crate) fn sd_log_text(sd: Option<SdStatus>) -> String {
     let Some(SdStatus { log, .. }) = sd else { return "no slot".to_owned() };
@@ -275,12 +275,12 @@ pub(crate) fn sd_log_text(sd: Option<SdStatus>) -> String {
     format!("on · {doing}")
 }
 
-/// The bridge's SD bus clock: `8 MHz`, `20 MHz`, or `no slot` for a bridge with no card slot.
+/// The device's SD bus clock: `8 MHz`, `20 MHz`, or `no slot` for a device with no card slot.
 pub(crate) fn sd_speed_text(sd: Option<SdStatus>) -> String {
     sd.map_or_else(|| "no slot".to_owned(), |sd| sd.speed.to_string())
 }
 
-/// A bridge message as one line.
+/// A message from the device as one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageText {
     /// What the message is, in a word: `status`, `log`, `fleet`.
@@ -534,6 +534,41 @@ mod tests {
     }
 
     #[test]
+    fn incompatible_text_never_says_bridge_when_given_any_standing() {
+        use wartui_proto::link::{End, Standing};
+        let host = wartui_proto::bus::Version::new(3, 1, 0);
+        let standings = [
+            Standing::Same,
+            Standing::Fewer { older: End::Bridge },
+            Standing::Fewer { older: End::Host },
+            Standing::Apart { older: End::Bridge },
+            Standing::Apart { older: End::Host },
+            Standing::OtherBuild,
+        ];
+        for standing in standings {
+            let text = super::incompatible_text(host, host, standing);
+            assert!(text.contains("device"), "{standing:?}: {text}");
+            assert!(!text.to_lowercase().contains("bridge"), "{standing:?}: {text}");
+        }
+        for older in [End::Bridge, End::Host] {
+            let text = super::minor_apart_text(host, host, older);
+            assert!(text.contains("device"), "{older:?}: {text}");
+            assert!(!text.to_lowercase().contains("bridge"), "{older:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn incompatible_text_names_update_device_when_device_is_older() {
+        use wartui_proto::link::{End, Standing};
+        let (device, host) =
+            (wartui_proto::bus::Version::new(2, 0, 0), wartui_proto::bus::Version::new(3, 0, 0));
+        let text = super::incompatible_text(device, host, Standing::Apart { older: End::Bridge });
+        assert!(text.starts_with("run `wartui update-device`: device firmware 2.0.0"), "{text}");
+        let note = super::minor_apart_text(device, host, End::Bridge);
+        assert_eq!(note, "update-device: device 2.0.0 is older than wartui 3.0.0");
+    }
+
+    #[test]
     fn message_text_names_address_and_version_when_ready_rest_is_unread() {
         let core = wartui_proto::link::ReadyCore {
             mac: [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0],
@@ -555,7 +590,7 @@ mod tests {
         let said =
             message_text(&from_node(UpType::Panic.as_u8(), &body[..len]), NodeBoard::Carrier14);
         assert_eq!(said.kind, "panic");
-        // On one line, as `sd-log --verbose` prints a bridge's last panic.
+        // On one line, as `sd-log --verbose` prints a device's last panic.
         assert_eq!(said.text, "N8 last boot: src/main.rs:1:1: oops\\nmore");
     }
 

@@ -11,7 +11,7 @@
 //! whole spec, and a bridge that only shares the octets is refused. The rule is the serial
 //! transport's ([`look`]):
 //!
-//! - **A bridge named with `--bridge` is the only one taken**, remembered or not.
+//! - **A bridge named with `--device` is the only one taken**, remembered or not.
 //! - **A remembered bridge is tried first**, as the serial sweep opens its CH343 first: its
 //!   Bluetooth address is connected to without a scan when it stands for a bridge the spec names
 //!   and the OS lists it ([`Radio::recall`]). BlueZ lists every bonded device, and CoreBluetooth
@@ -54,7 +54,8 @@
 //!
 //! **A USB takeover is a link going down, not a fault.** The P4 sends the central one
 //! `BridgeToHost::Error` with [`USB_TOOK_BRIDGE`] ahead of releasing it. The transport reports
-//! [`LinkEvent::Disconnected`] with [`DisconnectCause::UsbTookBridge`], stays subscribed, and
+//! [`LinkEvent::Disconnected`] with [`DisconnectCause::UsbTookBridge`] and the reason
+//! [`USB_TOOK_DEVICE`](crate::USB_TOOK_DEVICE), stays subscribed, and
 //! reports `Connected` on the `Ready` that hands the queue back, though it is the same life, since
 //! the stream starts afresh there.
 //!
@@ -340,11 +341,11 @@ fn connect_timeout_text(label: &str, heard: bool, macos: bool) -> String {
     if heard && macos {
         format!(
             "could not connect to {label} in {secs}s, though it advertises. Come closer, or \
-             forget it in System Settings → Bluetooth if the bridge dropped this Mac's bond, then \
+             forget it in System Settings → Bluetooth if the device dropped this Mac's bond, then \
              pair again."
         )
     } else {
-        format!("could not connect to {label} in {secs}s; check the bridge is powered and in range")
+        format!("could not connect to {label} in {secs}s; check the device is powered and in range")
     }
 }
 
@@ -421,8 +422,8 @@ impl BleTransport {
     pub fn start(self) -> Result<LinkHandle, TransportError> {
         if let Some(BridgeSpec::Path(path)) = &self.spec {
             return Err(TransportError::Bluetooth(format!(
-                "{path} is a USB port; over Bluetooth, name the bridge by its address: \
-                 --bridge XX:YY"
+                "{path} is a USB port; over Bluetooth, name the device by its address: \
+                 --device XX:YY"
             )));
         }
         let (handle, plumbing) = link_pair_awaited();
@@ -472,7 +473,7 @@ impl Advertiser {
     /// The bridge, for messages: its advertised name, else `bridge XX:YY`.
     #[must_use]
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| format!("bridge {}", mac::octets(&self.octets)))
+        self.name.clone().unwrap_or_else(|| format!("device {}", mac::octets(&self.octets)))
     }
 }
 
@@ -686,7 +687,7 @@ impl Inbound {
                     // The stream starts afresh at the handback, with a `Ready` of the same life.
                     self.gate.restart();
                     heard.push(Heard::Event(LinkEvent::Disconnected {
-                        reason: USB_TOOK_BRIDGE.to_owned(),
+                        reason: crate::USB_TOOK_DEVICE.to_owned(),
                         cause: DisconnectCause::UsbTookBridge,
                     }));
                 }
@@ -980,7 +981,7 @@ async fn find(transport: &BleTransport, direct_failed: bool) -> Result<Found, Mi
         && let Some(Recalled { peer, octets }) = within(
             RECALL_WITHIN,
             radio.recall(&remembered),
-            "did not look up the remembered bridge",
+            "did not look up the remembered device",
         )
         .await?
     {
@@ -1219,7 +1220,7 @@ async fn connect(
     let traits = radio.traits();
     let Found { peer, octets, heard, .. } = found;
     let label = label_of(octets, transport);
-    progress!(bridge = %label, "connecting to the bridge over Bluetooth");
+    progress!(bridge = %label, "connecting to the device over Bluetooth");
 
     let connecting = tokio::select! {
         connecting = tokio::time::timeout(CONNECT_WITHIN, radio.connect(&peer)) => connecting,
@@ -1294,7 +1295,7 @@ async fn serve(
         Err(end) => return (end, false),
     };
     let mtu = connection.mtu();
-    tracing::info!(bridge = %label, mtu, "subscribed to the bridge over Bluetooth");
+    tracing::info!(bridge = %label, mtu, "subscribed to the device over Bluetooth");
 
     let end = pump(connection, &mut incoming, (transport, peer, label), plumbing, course).await;
     (end, true)
@@ -1422,7 +1423,7 @@ async fn pump(
                 let value = match heard {
                     Some(Incoming::Notified(value)) => value,
                     Some(Incoming::Dropped(e)) if e.kind == RadioErrorKind::Disconnected => {
-                        return over("the bridge disconnected", ever_announced);
+                        return over("the device disconnected", ever_announced);
                     }
                     Some(Incoming::Dropped(e)) => {
                         return failed(Failure::radio(e.text, e.kind), ever_announced);
@@ -1441,7 +1442,7 @@ async fn pump(
                         Heard::WrongBridge(mac) => {
                             let named = wanted.as_ref().map(ToString::to_string);
                             return End::failed(format!(
-                                "the bridge that answered is {}, not {}",
+                                "the device that answered is {}, not {}",
                                 mac::full(&mac),
                                 named.unwrap_or_default()
                             ));
@@ -1459,7 +1460,7 @@ async fn pump(
                                 }
                             }
                             if let LinkEvent::Disconnected { reason, .. } = &event {
-                                tracing::warn!(reason = %reason, "the bridge let this host go");
+                                tracing::warn!(reason = %reason, "the device let this host go");
                                 // The handback is expected, and is no reason to warn again.
                                 warned = true;
                                 // The gate restarted: ask again a period from now.
@@ -1474,13 +1475,13 @@ async fn pump(
             }
             _ = alive.tick() => {
                 if !connection.is_connected().await {
-                    return over("the bridge disconnected", ever_announced);
+                    return over("the device disconnected", ever_announced);
                 }
             }
             () = &mut ready_warn, if !warned && !inbound.announced() => {
                 warned = true;
                 tracing::warn!(
-                    "no Ready {}s after subscribing; the bridge may be held by a USB host, \
+                    "no Ready {}s after subscribing; the device may be held by a USB host, \
                      and is waited for",
                     READY_WARN_AFTER.as_secs()
                 );
@@ -1580,7 +1581,7 @@ async fn send(
             }
             Err(_) => {
                 return Err(Failure::other(format!(
-                    "a write to the bridge was not answered in {}s",
+                    "a write to the device was not answered in {}s",
                     WRITE_WITHIN.as_secs()
                 )));
             }
@@ -1641,7 +1642,7 @@ mod tests {
         hearing.note(sighting("other", [0xA1, 0xB0], true));
         hearing.note(sighting("remembered", [0x44, 0xC0], true));
         let chosen = choose(hearing.into_bridges(), Some(&BridgeSpec::Mac(BRIDGE)));
-        let chosen = chosen.expect("one bridge");
+        let chosen = chosen.expect("one device");
         assert_eq!((chosen.peer.as_str(), chosen.live), ("remembered", true));
     }
 
@@ -1815,7 +1816,7 @@ mod tests {
         assert_eq!(
             connect_timeout_text("44:C0", true, true),
             "could not connect to 44:C0 in 10s, though it advertises. Come closer, or forget it \
-             in System Settings → Bluetooth if the bridge dropped this Mac's bond, then pair \
+             in System Settings → Bluetooth if the device dropped this Mac's bond, then pair \
              again."
         );
     }
@@ -1838,7 +1839,7 @@ mod tests {
     fn ble_connect_timeout_says_power_and_range_when_bridge_was_not_heard() {
         assert_eq!(
             connect_timeout_text("44:C0", false, true),
-            "could not connect to 44:C0 in 10s; check the bridge is powered and in range"
+            "could not connect to 44:C0 in 10s; check the device is powered and in range"
         );
     }
 
@@ -1847,7 +1848,7 @@ mod tests {
         for heard in [true, false] {
             assert_eq!(
                 connect_timeout_text("44:C0", heard, false),
-                "could not connect to 44:C0 in 10s; check the bridge is powered and in range"
+                "could not connect to 44:C0 in 10s; check the device is powered and in range"
             );
         }
     }

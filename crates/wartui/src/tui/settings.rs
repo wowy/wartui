@@ -9,9 +9,9 @@
 //!
 //! The rows' rules are [`Form`]'s (`wartui_app::settings::form` `//!`): what each is seeded from,
 //! how it steps, when it is locked and what `Enter` sends. The modal words them, and adds the
-//! pages, the typed rows and the format row. The bridge's rows are never written to
-//! `wartui.toml`. The bridge keeps no scan mode, so the scan bt row is held by the run, which
-//! starts the scan in that mode again after the bridge reboots. The bridge picks which node scans
+//! pages, the typed rows and the format row. The device's rows are never written to
+//! `wartui.toml`. The device keeps no scan mode, so the scan bt row is held by the run, which
+//! starts the scan in that mode again after the device reboots. The device picks which node scans
 //! Bluetooth.
 //!
 //! The sd card's format row is an action, not a setting: nothing in it is applied or saved. Its
@@ -22,14 +22,14 @@
 //! The gps section holds two rows. Wait for gps is the file's `[gps] wait-for-fix`, which `run`
 //! reads at launch. A run decides at launch whether it waits, so the row applies from the next
 //! launch. The waiting-for-GPS pop-up's box writes the same key, through
-//! [`Settings::save_wait_for_fix`]. Update rate is the bridge receiver's rate, which the host holds
-//! rather than the bridge: it shows the rate in force, `Enter` sends it to the engine when it
-//! moved, which writes it to the receiver at once, and saves it as `[gps] bridge-rate-hz` for the
+//! [`Settings::save_wait_for_fix`]. Update rate is the device receiver's rate, which the host holds
+//! rather than the device: it shows the rate in force, `Enter` sends it to the engine when it
+//! moved, which writes it to the receiver at once, and saves it as `[gps] device-rate-hz` for the
 //! next launch.
 //!
 //! On `Enter` the modal hands its rows to [`Controls::apply`] as [`Form::edit`] makes them, and
 //! words what it did. Every write to `wartui.toml` goes through [`Settings`]
-//! (`crates/wartui-app/src/settings/saved.rs` `//!` gives the save rules). `flash-bridge` is the
+//! (`crates/wartui-app/src/settings/saved.rs` `//!` gives the save rules). `update-device` is the
 //! one other writer, and runs as its own command.
 
 use std::fmt::Display;
@@ -378,43 +378,43 @@ pub(super) fn apply(
     let edit = modal.form.edit();
     let applied = controls.apply(&edit, snapshot).map_err(|Busy| ENGINE_BUSY)?;
     let mut text = match edit.pool {
-        Some(pool) => format!("channels {pool} sent to the bridge"),
+        Some(pool) => format!("channels {pool} sent to the device"),
         None => "settings applied".to_owned(),
     };
     if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
         text.push_str(&format!(
-            "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the bridge"
+            "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the device"
         ));
     }
     if let Some(duty) = edit.fan {
-        text.push_str(&format!("; fan {duty} sent to the bridge"));
+        text.push_str(&format!("; fan {duty} sent to the device"));
     }
     if let Some(on) = edit.bluetooth {
         text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
-            "; wardrive esp on sent to the bridge, open to any phone in range"
+            "; wardrive esp on sent to the device, open to any phone in range"
         } else {
-            "; wardrive esp off sent to the bridge"
+            "; wardrive esp off sent to the device"
         });
     }
     if let Some(on) = edit.sd_log {
         text.push_str(if on {
-            "; sd debug log on sent to the bridge"
+            "; sd debug log on sent to the device"
         } else {
-            "; sd debug log off sent to the bridge"
+            "; sd debug log off sent to the device"
         });
     }
     if let Some(speed) = edit.sd_speed {
-        text.push_str(&format!("; sd speed {speed} sent to the bridge"));
+        text.push_str(&format!("; sd speed {speed} sent to the device"));
     }
     if let Some(rate) = edit.gps_rate {
         text.push_str(&format!("; gps {rate} Hz"));
     }
     match applied.remember {
-        Some(true) => text.push_str("; bridge remembered"),
-        Some(false) => text.push_str("; bridge forgotten — each start scans for it"),
+        Some(true) => text.push_str("; device remembered"),
+        Some(false) => text.push_str("; device forgotten — each start scans for it"),
         None => {}
     }
     match applied.saved {
@@ -464,7 +464,7 @@ const FORMAT_TIP: &str = "enter formats the card and erases it";
 ///
 /// | Card | Value | `Enter` |
 /// |---|---|---|
-/// | link down | `no bridge` | nothing |
+/// | link down | `no device` | nothing |
 /// | no `Status` yet | `waiting` | nothing |
 /// | none | `no slot` | nothing |
 /// | no card | `no card` | nothing |
@@ -473,13 +473,13 @@ const FORMAT_TIP: &str = "enter formats the card and erases it";
 fn sd_row(sd: &SdShown) -> (String, Result<(), &'static str>) {
     match *sd {
         SdShown::NoBridge => {
-            ("no bridge".to_owned(), Err("no bridge to format a card on · esc cancel"))
+            ("no device".to_owned(), Err("no device to format a card on · esc cancel"))
         }
         SdShown::Waiting => {
-            ("waiting".to_owned(), Err("waiting for the bridge's status · esc cancel"))
+            ("waiting".to_owned(), Err("waiting for the device's status · esc cancel"))
         }
         SdShown::NoSlot => {
-            (sd_text(None, SdForm::Row), Err("this bridge has no card slot · esc cancel"))
+            (sd_text(None, SdForm::Row), Err("this device has no card slot · esc cancel"))
         }
         SdShown::Card { state, card_mb, free_mb, can_format, .. } => {
             let action = match state {
@@ -495,7 +495,7 @@ fn sd_row(sd: &SdShown) -> (String, Result<(), &'static str>) {
 /// A lock as a row shows it, in place of the value.
 fn lock_text(lock: Lock) -> &'static str {
     match lock {
-        Lock::NoBridge => "no bridge",
+        Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
         Lock::ScanStopped => "scan stopped",
         Lock::EvenDeal => "even deal",
@@ -599,7 +599,7 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         ),
         (
             Some(Field::RememberBridge),
-            row("remember bridge", &on_off(modal.form.remember_bridge()), Field::RememberBridge),
+            row("remember device", &on_off(modal.form.remember_bridge()), Field::RememberBridge),
         ),
         (
             Some(Field::ExcludedSsids),
@@ -879,7 +879,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
-        assert!(rendered.contains("channels            no bridge"), "{rendered}");
+        assert!(rendered.contains("channels            no device"), "{rendered}");
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
         assert!(rx.try_recv().is_err(), "no pool to send");
@@ -988,8 +988,8 @@ mod tests {
             assert_eq!(ui.modal().expect("open").form.planner(), None, "{field:?}");
 
             let rendered = modal_screen(&snapshot, &mut ui);
-            assert!(rendered.contains("scan plan           no bridge"), "{rendered}");
-            assert!(rendered.contains("sparse nodes        no bridge"), "{rendered}");
+            assert!(rendered.contains("scan plan           no device"), "{rendered}");
+            assert!(rendered.contains("sparse nodes        no device"), "{rendered}");
 
             ui.on_modal_key(key(KeyCode::Enter), &snapshot);
             assert!(rx.try_recv().is_err(), "no planner to send");
@@ -1006,8 +1006,8 @@ mod tests {
         // A value sent while the link is down would be dropped, not stored.
         assert_eq!(ui.modal().expect("open").form.planner(), None);
         let rendered = modal_screen(&snapshot, &mut ui);
-        assert!(rendered.contains("scan plan           no bridge"), "{rendered}");
-        assert!(rendered.contains("sparse nodes        no bridge"), "{rendered}");
+        assert!(rendered.contains("scan plan           no device"), "{rendered}");
+        assert!(rendered.contains("sparse nodes        no device"), "{rendered}");
     }
 
     #[test]
@@ -1096,7 +1096,7 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "settings applied; scan plan even, sparse nodes auto sent to the bridge;"
+                "settings applied; scan plan even, sparse nodes auto sent to the device;"
             ),
             "{notice}"
         );
@@ -1120,7 +1120,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
-            notice.contains("; scan plan weighted, sparse nodes 2 sent to the bridge"),
+            notice.contains("; scan plan weighted, sparse nodes 2 sent to the device"),
             "{notice}"
         );
     }
@@ -1162,8 +1162,8 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
             notice.starts_with(
-                "channels EU sent to the bridge; scan plan even, sparse nodes auto sent to the \
-                 bridge;"
+                "channels EU sent to the device; scan plan even, sparse nodes auto sent to the \
+                 device;"
             ),
             "{notice}"
         );
@@ -1201,9 +1201,9 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetPool { pool: ChannelPool::Eu });
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.starts_with("channels EU sent to the bridge;"), "{notice}");
+        assert!(notice.starts_with("channels EU sent to the device;"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("pool"), "the bridge keeps it, not the file: {file}");
+        assert!(!file.contains("pool"), "the device keeps it, not the file: {file}");
     }
 
     #[test]
@@ -1512,14 +1512,14 @@ mod tests {
         // while the modal is open is overwritten like anything else.
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[bridge]\nremember = false\n").unwrap();
+        std::fs::write(&target, "[device]\nremember = false\n").unwrap();
         let snapshot = busy();
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, saving_to(&target));
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
 
         // Hand-edited while the modal is open: a different list and remember switch.
-        let edit = "excluded-ssids = [\"Hand\"]\n[bridge]\nremember = false\n";
+        let edit = "excluded-ssids = [\"Hand\"]\n[device]\nremember = false\n";
         std::fs::write(&target, edit).unwrap();
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
 
@@ -1622,7 +1622,7 @@ mod tests {
         }
     }
 
-    /// Open the modal and walk down to the `remember bridge` row.
+    /// Open the modal and walk down to the `remember device` row.
     fn select_remember_bridge(ui: &mut Ui, snapshot: &Snapshot) {
         select(Field::RememberBridge, ui, snapshot);
     }
@@ -1670,9 +1670,9 @@ mod tests {
         assert_eq!(memory.recall(), None);
         let saved = saved_bridge(dir.path());
         assert_eq!(saved.remember, Some(false));
-        assert_eq!(saved.mac, None, "off saves no bridge");
+        assert_eq!(saved.mac, None, "off saves no device");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("bridge forgotten"), "{notice}");
+        assert!(notice.contains("device forgotten"), "{notice}");
     }
 
     #[test]
@@ -1681,7 +1681,7 @@ mod tests {
         let memory = BridgeMemory::none();
         memory.set_enabled(false);
         let snapshot = busy();
-        let bridge = snapshot.bridge.as_ref().expect("a bridge").mac;
+        let bridge = snapshot.bridge.as_ref().expect("a device").mac;
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = ui_with_bridge_memory(&tx, dir.path(), &memory);
         select_remember_bridge(&mut ui, &snapshot);
@@ -1691,12 +1691,12 @@ mod tests {
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
 
         assert!(memory.is_enabled());
-        assert_eq!(memory.recall(), Some(bridge), "the bridge connected now");
+        assert_eq!(memory.recall(), Some(bridge), "the device connected now");
         let saved = saved_bridge(dir.path());
         assert_eq!(saved.remember, Some(true));
         assert_eq!(saved.mac, Some(bridge));
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("bridge remembered"), "{notice}");
+        assert!(notice.contains("device remembered"), "{notice}");
     }
 
     #[test]
@@ -1715,8 +1715,8 @@ mod tests {
         assert_eq!(memory.recall(), Some(OTHER_BRIDGE));
         assert_eq!(saved_bridge(dir.path()).mac, Some(OTHER_BRIDGE));
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(!notice.contains("bridge forgotten"), "{notice}");
-        assert!(!notice.contains("bridge remembered"), "{notice}");
+        assert!(!notice.contains("device forgotten"), "{notice}");
+        assert!(!notice.contains("device remembered"), "{notice}");
     }
 
     #[test]
@@ -1732,9 +1732,9 @@ mod tests {
 
         assert!(rendered.contains("settings"), "{rendered}");
         assert!(rendered.contains("channels          ◂ All ▸"), "{rendered}");
-        assert!(!rendered.contains("remember bt node"), "the bridge keeps that: {rendered}");
+        assert!(!rendered.contains("remember bt node"), "the device keeps that: {rendered}");
         assert!(!rendered.contains("tx power"), "{rendered}");
-        assert!(rendered.contains("remember bridge"), "{rendered}");
+        assert!(rendered.contains("remember device"), "{rendered}");
         // The view behind it is still live, not blanked out.
         assert!(rendered.contains(" N7 "), "{rendered}");
     }
@@ -2507,8 +2507,8 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
-        assert!(rendered.contains("channels            no bridge"), "{rendered}");
-        assert!(rendered.contains("fan                 no bridge"), "{rendered}");
+        assert!(rendered.contains("channels            no device"), "{rendered}");
+        assert!(rendered.contains("fan                 no device"), "{rendered}");
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
         let sent: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -2533,9 +2533,9 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetFanDuty { duty: duty(35) });
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("fan 35% sent to the bridge"), "{notice}");
+        assert!(notice.contains("fan 35% sent to the device"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("fan"), "the bridge keeps it, not the file: {file}");
+        assert!(!file.contains("fan"), "the device keeps it, not the file: {file}");
     }
 
     #[test]
@@ -2564,7 +2564,7 @@ mod tests {
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &snapshot);
 
-        assert!(rx.try_recv().is_err(), "Esc leaves the bridge's duty alone");
+        assert!(rx.try_recv().is_err(), "Esc leaves the device's duty alone");
     }
 
     #[test]
@@ -2583,11 +2583,11 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(
-            notice.contains("wardrive esp on sent to the bridge, open to any phone in range"),
+            notice.contains("wardrive esp on sent to the device, open to any phone in range"),
             "{notice}"
         );
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("wardrive"), "the bridge keeps it, not the file: {file}");
+        assert!(!file.contains("wardrive"), "the device keeps it, not the file: {file}");
     }
 
     #[test]
@@ -2616,7 +2616,7 @@ mod tests {
         ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
         assert_eq!(ui.modal().expect("open").form.wardrive_esp(), None);
         let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("wardrive esp        no bridge"), "{screen}");
+        assert!(screen.contains("wardrive esp        no device"), "{screen}");
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
 
@@ -2688,9 +2688,9 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetSdLog(false));
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("sd debug log off sent to the bridge"), "{notice}");
+        assert!(notice.contains("sd debug log off sent to the device"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("log"), "the bridge keeps it, not the file: {file}");
+        assert!(!file.contains("log"), "the device keeps it, not the file: {file}");
     }
 
     #[test]
@@ -2714,7 +2714,7 @@ mod tests {
     fn ui_keeps_sd_log_row_still_when_bridge_is_down_or_has_no_slot() {
         let down = Snapshot { link_up: false, ..busy() };
         let no_slot = Snapshot { sd_log: None, ..sd_snapshot(None) };
-        for (snapshot, value) in [(down, "no bridge"), (no_slot, "no slot")] {
+        for (snapshot, value) in [(down, "no device"), (no_slot, "no slot")] {
             let (tx, mut rx) = mpsc::channel(4);
             let mut ui = steering(&tx, Settings::default());
             select(Field::SdLog, &mut ui, &snapshot);
@@ -2782,9 +2782,9 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Command::SetSdSpeed(SdSpeed::Mhz20));
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("; sd speed 20 MHz sent to the bridge"), "{notice}");
+        assert!(notice.contains("; sd speed 20 MHz sent to the device"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("speed"), "the bridge keeps it, not the file: {file}");
+        assert!(!file.contains("speed"), "the device keeps it, not the file: {file}");
     }
 
     #[test]
@@ -2808,7 +2808,7 @@ mod tests {
     fn ui_keeps_sd_speed_row_still_when_bridge_is_down_or_has_no_slot() {
         let down = Snapshot { link_up: false, ..busy() };
         let no_slot = Snapshot { sd_speed: None, ..sd_snapshot(None) };
-        for (snapshot, value) in [(down, "no bridge"), (no_slot, "no slot")] {
+        for (snapshot, value) in [(down, "no device"), (no_slot, "no slot")] {
             let (tx, mut rx) = mpsc::channel(4);
             let mut ui = steering(&tx, Settings::default());
             select(Field::SdSpeed, &mut ui, &snapshot);
@@ -2851,7 +2851,7 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(notice.contains("scan bt on"), "{notice}");
         let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("bluetooth"), "the bridge's scan, not the file's: {file}");
+        assert!(!file.contains("bluetooth"), "the device's scan, not the file's: {file}");
     }
 
     #[test]
@@ -2942,12 +2942,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_modal_never_says_bridge_when_drawn_in_any_link_or_card_state() {
+        let locks = [Lock::NoBridge, Lock::NoFan, Lock::ScanStopped, Lock::EvenDeal, Lock::NoSlot];
+        for lock in locks {
+            assert!(!lock_text(lock).contains("bridge"), "{lock:?}");
+        }
+        let snapshots = [
+            busy(),
+            Snapshot { link_up: false, ..busy() },
+            Snapshot { bridge_status: None, ..busy() },
+            sd_snapshot(None),
+            sd_snapshot(Some(SdStatus::card(SdState::NoCard, 0, None))),
+            empty(),
+        ];
+        for snapshot in snapshots {
+            let (tx, _rx) = mpsc::channel(4);
+            let mut ui = steering(&tx, Settings::default());
+            select(Field::SdCard, &mut ui, &snapshot);
+            let mut terminal = Terminal::new(TestBackend::new(120, 60)).expect("test backend");
+            terminal.draw(|frame| draw(frame, &snapshot, &mut ui)).expect("drawing");
+            let rendered = terminal.backend().to_string();
+            assert!(rendered.contains("remember device"), "{rendered}");
+            assert!(!rendered.to_lowercase().contains("bridge"), "{rendered}");
+        }
+    }
+
+    #[test]
     fn ui_shows_sd_row_and_asks_only_where_card_can_be_formatted_when_enter_pressed() {
         let down = Snapshot { link_up: false, ..busy() };
         let no_card = Some(SdStatus::card(SdState::NoCard, 0, None));
         let cases = [
-            (down, "no bridge", "no bridge to format a card on · esc cancel", false),
-            (sd_snapshot(None), "no slot", "this bridge has no card slot · esc cancel", false),
+            (down, "no device", "no device to format a card on · esc cancel", false),
+            (sd_snapshot(None), "no slot", "this device has no card slot · esc cancel", false),
             (sd_snapshot(no_card), "no card", "no card in the slot · esc cancel", false),
             (sd_snapshot(card(SdState::NoFat32, None)), "58.9 GB, not FAT32", FORMAT_TIP, true),
             (
@@ -2994,7 +3020,7 @@ mod tests {
         let screen = modal_screen(&snapshot, &mut ui);
         let row = line_with(&screen, "format   ");
         assert!(row.contains("format              waiting"), "{screen}");
-        assert!(screen.contains("waiting for the bridge's status · esc cancel"), "{screen}");
+        assert!(screen.contains("waiting for the device's status · esc cancel"), "{screen}");
 
         ui.on_modal_key(key(KeyCode::Enter), &snapshot);
         assert!(!ui.sd_confirming());
@@ -3212,7 +3238,7 @@ mod tests {
         "fan",
         "scan bt",
         "wardrive esp",
-        "remember bridge",
+        "remember device",
         "excluded ssids",
     ];
 

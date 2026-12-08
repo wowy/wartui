@@ -245,7 +245,7 @@ pub const GPS_BUS_REFUSED: &str = "the GPS port's I2C bus refused its configurat
 pub const GPS_RECEIVER_ANSWERED: &str = "the GPS receiver answered on the I2C bus (GPIO7/GPIO8)";
 
 /// The start of the P4's [`BridgeToHost::Error`] while it updates its C6
-/// (`split::Pair::fault`). `wartui flash-bridge` follows the C6's update by it.
+/// (`split::Pair::fault`). `wartui update-device` follows the C6's update by it.
 pub const RADIO_UPDATING: &str = "updating the radio";
 
 /// The P4's [`BridgeToHost::Error`] to a Bluetooth central when a USB host takes the host queue

@@ -238,12 +238,12 @@ async fn fresh(adapter: &Adapter, peripheral: Peripheral) -> Peripheral {
         // btleplug's handles carry no identity to compare, so every retrieval is logged.
         Ok(retrieved) => match retrieved.into_iter().find(|p| p.id() == id) {
             Some(found) => {
-                tracing::debug!(%id, "took the bridge's peripheral from CoreBluetooth");
+                tracing::debug!(%id, "took the device's peripheral from CoreBluetooth");
                 return found;
             }
-            None => tracing::debug!(%id, "CoreBluetooth does not know the bridge's peripheral"),
+            None => tracing::debug!(%id, "CoreBluetooth does not know the device's peripheral"),
         },
-        Err(e) => tracing::debug!(error = %e, "could not retrieve the bridge's peripheral"),
+        Err(e) => tracing::debug!(error = %e, "could not retrieve the device's peripheral"),
     }
     peripheral
 }
@@ -421,7 +421,7 @@ struct BleConnection {
 }
 
 fn no_service() -> RadioError {
-    RadioError::new(RadioErrorKind::NoService, "the bridge offers no wartui link service")
+    RadioError::new(RadioErrorKind::NoService, "the device offers no wartui link service")
 }
 
 impl Connection for BleConnection {
@@ -527,7 +527,7 @@ fn incoming(
                 event = feed.events.next() => {
                     let dropped = match event {
                         Some(CentralEvent::DeviceDisconnected(gone)) if gone == feed.id => {
-                            RadioError::new(RadioErrorKind::Disconnected, "the bridge disconnected")
+                            RadioError::new(RadioErrorKind::Disconnected, "the device disconnected")
                         }
                         Some(_) => continue,
                         None => RadioError::new(
@@ -638,7 +638,7 @@ mod tests {
         // BlueZ replays a bonded bridge as discovered before the scan has heard it.
         let mut rationing = Rationing::default();
         rationing.noted(1, "peer".to_owned(), read([0x44, 0xC0], false));
-        assert!(rationing.wants(&1, false), "a bridge not heard advertising is read again");
+        assert!(rationing.wants(&1, false), "a device not heard advertising is read again");
         rationing.noted(1, "peer".to_owned(), read([0x44, 0xC0], true));
         assert!(!rationing.wants(&1, false), "nor once it has been");
         assert!(!rationing.wants(&1, true), "even when heard with the id");

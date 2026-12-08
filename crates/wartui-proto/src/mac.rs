@@ -2,7 +2,7 @@
 //!
 //! The host, the node's logs and the WiGLE export all print it, so an
 //! address greps across every one of them, and changing it changes the export. What it
-//! prints pastes back in as `--bridge`.
+//! prints pastes back in as `--device`.
 //!
 //! The form is a `Display` wrapper rather than a `String` because this crate is `no_std`
 //! and allocation-free, the same as [`crate::beacon::RcoiText`].

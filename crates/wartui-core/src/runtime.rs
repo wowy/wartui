@@ -205,7 +205,7 @@ async fn run(
                 () = tokio::time::sleep_until(quitting.unwrap_or_else(tokio::time::Instant::now)),
                     if quitting.is_some() =>
                 {
-                    tracing::warn!("the bridge did not report its scan stopped; quitting anyway");
+                    tracing::warn!("the device did not report its scan stopped; quitting anyway");
                     break;
                 }
                 // Ahead of the ticker, so pressing a key does not wait out a tick
@@ -380,8 +380,8 @@ fn save_aid(files: &AidFiles, mac: &wartui_proto::mac::Mac, file: &SavedAid) {
 }
 
 /// Ask the P4 to stop its scan and wait up to `wait` for it to report stopped, returning whether
-/// it did. `wartui ota` calls it before its first update record, so no node is sweeping while it
-/// takes an image. What arrives meanwhile is read and dropped.
+/// it did. `wartui update-nodes` calls it before its first update record, so no node is sweeping
+/// while it takes an image. What arrives meanwhile is read and dropped.
 pub async fn stop_scan(link: &mut LinkHandle, wait: Duration) -> bool {
     if link.send_urgent(HostToBridge::StopScan).is_err()
         || link.send_bulk(HostToBridge::GetStatus).is_err()

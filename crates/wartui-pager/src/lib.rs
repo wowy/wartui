@@ -6,7 +6,7 @@
 //! words it ([`wording`]), lays it out ([`screen`]), moves between screens ([`ui`]), carries out
 //! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), runs a
 //! capture's export on its own thread over `wartui_app::capture` ([`captures`]), uploads the
-//! loot's captures ([`upload`]), moves Hak5's `pineapd` off the bridge's port for its length
+//! loot's captures ([`upload`]), moves Hak5's `pineapd` off the device's port for its length
 //! ([`pineapd`]) and drives the hardware ([`device`], from [`lights`]). The layout, the state
 //! machine and the lights are pure, so tests read frames, effects and requests rather than pixels.
 //!

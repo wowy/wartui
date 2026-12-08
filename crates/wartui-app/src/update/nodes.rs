@@ -288,16 +288,16 @@ pub enum CutShort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Failed {
     /// The bridge did not take the node image, after `done` nodes were updated.
-    #[error("the bridge did not take the node image ({failure:?}); {done} done before it")]
+    #[error("the device did not take the node image ({failure:?}); {done} done before it")]
     Upload { failure: update::Failure, done: usize },
     /// The bridge lost the node image.
-    #[error("the bridge lost the node image")]
+    #[error("the device lost the node image")]
     CacheLost,
     /// The run was stopped.
     #[error("canceled")]
     Canceled,
     /// The bridge shares only the frozen core with this host, which carries no node update.
-    #[error("the bridge {} shares only the frozen core with this host", .0.version)]
+    #[error("the device {} shares only the frozen core with this host", .0.version)]
     Incompatible(BridgeCore),
     /// `failed` of `total` nodes did not update.
     #[error("{failed} of {total} nodes failed")]

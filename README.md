@@ -6,11 +6,11 @@ Wartui runs on Linux and macOS, with the goal being good performance on somethin
 a Raspberry Pi 5 using a microSD card (like the [HackberryPi5](https://github.com/ZitaoTech/HackberryPi5)).
 Using an NVMe drive is preferred, but not a requirement. If you're running into poor performance on a microSD card,
 please open an [issue](https://github.com/wowy/wartui/issues).
-It also runs on an Android phone in Termux, reaching the bridge over USB
+It also runs on an Android phone in Termux, reaching the device over USB
 ([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
 
-On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the bridge. Plugged straight in,
-the Pi's USB controller corrupts the bridge's longer bursts, and a full sighting batch from a dense
+On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the device. Plugged straight in,
+the Pi's USB controller corrupts the device's longer bursts, and a full sighting batch from a dense
 area is one of them: the footer's `garbled` count climbs by the second and batches are `lost`.
 Measured on both; `docs/p4-host-uart-findings.md` has the detail.
 
@@ -33,8 +33,8 @@ The 10-node carrier boards have arrived and are currently undergoing testing. So
 **Be cool! This project is for fun and maybe some learning along the way.**
 
 This project is meant for _passive_ scanning of Wi-Fi networks and Bluetooth devices. The nodes
-only listen: they send no Wi-Fi and scan Bluetooth passively, and they reach the bridge over wires.
-The bridge sends no Wi-Fi either; its only radio traffic is the Bluetooth link to the host, when
+only listen: they send no Wi-Fi and scan Bluetooth passively, and they reach the device over wires.
+The device sends no Wi-Fi either; its only radio traffic is the Bluetooth link to the host, when
 you use one.
 
 It is not intended for any malicious or unauthorized use. By using this project, you agree to use it
@@ -53,7 +53,7 @@ with some lightly modified firmware ended up as an entirely separate project.
 I wanted a way to motivate myself to relearn Rust, and a fun little TUI sounded like just the
 ticket. I hope you enjoy what I've built, modify it, and share with others!
 
-The bridge also speaks the Bluetooth protocol of RocketGod's
+The device also speaks the Bluetooth protocol of RocketGod's
 [WardriveESP](https://rocketgod.dev/WardriveESP/), so the Wardrive Go phone app can read the fleet
 as one board. wartui's implementation is its own code, written from WardriveESP's MIT-licensed
 protocol document, which is vendored with its license in
@@ -74,7 +74,7 @@ assignment, dedup what they see, and heartbeat every 5 seconds once assigned.
 
 ### On real hardware
 
-The bridge is a Waveshare ESP32-P4-WIFI6. Each node is a XIAO ESP32-C5, seated on the
+The wartui device is a Waveshare ESP32-P4-WIFI6. Each node is a XIAO ESP32-C5, seated on the
 wartui-carrier (6, 10 or 14 slots), which wires it to the P4
 ([`docs/node-bus.md`](docs/node-bus.md) has the pins).
 
@@ -87,7 +87,7 @@ Install a release binary from [the releases page](https://github.com/wowy/wartui
    `shasum -a 256 -c --ignore-missing SHA256SUMS`.
 3. Extract it with `tar -xzf wartui-<target>.tar.gz` and put `wartui` on your `PATH`.
 
-A release binary's `flash-fleet`, `ota` and `flash-bridge` fetch that same release's firmware
+A release binary's `flash-nodes`, `update-nodes` and `update-device` fetch that same release's firmware
 images. To build from source instead:
 
 ```sh
@@ -101,16 +101,16 @@ For a 32-bit MIPS device, cross-build it instead
 
 Flash each board by wire once:
 
-1. The bridge's C6, through its header H4:
+1. The device's C6, through its header H4:
    [`firmware/p4-radio`](firmware/p4-radio/README.md#first-flash).
-2. The P4, through its Type-C: [`firmware/p4-bridge`](firmware/p4-bridge/README.md#first-flash).
-3. Every node plugged in over USB, with `wartui flash-fleet`
-   ([§ "Flashing the fleet"](crates/wartui/README.md#flashing-the-fleet)).
+2. The P4, through its DATA port: [`firmware/p4-bridge`](firmware/p4-bridge/README.md#first-flash).
+3. Every node plugged in over USB, with `wartui flash-nodes`
+   ([§ "Flashing the nodes"](crates/wartui/README.md#flashing-the-nodes)).
 
-After that, the bridge's one cable carries every update: `wartui flash-bridge` updates the bridge,
-its C6 included, and `wartui ota` the nodes.
+After that, the device's one cable carries every update: `wartui update-device` updates the
+device, its C6 included, and `wartui update-nodes` the nodes.
 
-With a bridge plugged in, start a capture and export it. `run` is the default subcommand, so it can
+With a device plugged in, start a capture and export it. `run` is the default subcommand, so it can
 be omitted.
 
 ```sh
@@ -123,20 +123,20 @@ Each run creates a new `wartui-YYYY-MM-DD-HH-MM-SS.db` in the working directory,
 second it started. A capture holds one run, so `run` refuses a `--db` that exists. `export` reads the
 newest one; pass `--db` to pick another.
 
-`q` stops a capture, stops the bridge's scan and commits the last batch. The database is the
+`q` stops a capture, stops the device's scan and commits the last batch. The database is the
 record; `export` can rebuild the CSV at any time, even while a capture is still running.
 
 ```sh
 wartui ports      # list attached boards and their addresses
 wartui status     # check the link and count dropped frames
 wartui sniff      # decode every frame the fleet sends
-wartui reset      # reboot an unresponsive bridge
+wartui reset      # reboot an unresponsive device
 wartui analyze    # summarize a capture, how fast it arrived and what it lost
-wartui ota        # update node firmware through the bridge
-wartui bluetooth pair # pair this PC with the bridge, for `--link bluetooth`
-wartui scan start # set the bridge scanning with no host attached; `scan stop` idles it
-wartui sd format  # erase the bridge's microSD card and format it FAT32; `sd` shows it
-wartui sd-log LOG/ # print the bridge's log as text, from the card's files
+wartui update-nodes # update node firmware through the device
+wartui bluetooth pair # pair this PC with the device, for `--link bluetooth`
+wartui scan start # set the device scanning with no host attached; `scan stop` idles it
+wartui sd format  # erase the device's microSD card and format it FAT32; `sd` shows it
+wartui sd-log LOG/ # print the device's log as text, from the card's files
 ```
 
 ### On a WiFi Pineapple Pager
@@ -151,27 +151,27 @@ release carries it as a payload, `wartui-pager-payload-vX.Y.Z.tar.gz`.
 |----------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
 | [`crates/wartui`](crates/wartui/README.md)               | The CLI and the [ratatui](https://ratatui.rs/) UI — **view the linked README for the full operator's manual**                  |
 | `crates/wartui-core`                                     | Headless fleet engine, SQLite store, position, WiGLE export                                                                    |
-| `crates/wartui-app`                                      | The headless app layer a phone binds to: settings and their save path, the `Session`, bridge ops, the `View`, uploads, updates |
+| `crates/wartui-app`                                      | The headless app layer a phone binds to: settings and their save path, the `Session`, device ops, the `View`, uploads, updates |
 | [`crates/wartui-ffi`](crates/wartui-ffi/README.md)       | The UniFFI library a phone app loads: Kotlin and Swift bindings to `wartui-app`, and their smoke tests                         |
 | `crates/wartui-bindgen`                                  | `uniffi-bindgen`, which generates `wartui-ffi`'s Kotlin and Swift                                                              |
 | `crates/wartui-desktop`                                  | The desktop's adapters: serial ports, Bluetooth radio, BlueZ pairing, host health, the `wartui.toml` file                      |
-| `crates/wartui-bridge`                                   | Host-side link to the bridge: transport over USB and Bluetooth, what a serial port is, simulator                               |
+| `crates/wartui-bridge`                                   | Host-side link to the device: transport over USB and Bluetooth, what a serial port is, simulator                               |
 | `crates/wartui-proto`                                    | `no_std` wire formats and parsers, shared with every firmware                                                                  |
-| [`firmware/p4-bridge`](firmware/p4-bridge/README.md)     | The bridge, on an ESP32-P4: the host link, the node buses, the C6 link and the fleet planner                                   |
+| [`firmware/p4-bridge`](firmware/p4-bridge/README.md)     | The device's P4: the host link, the node buses, the C6 link and the fleet planner                                              |
 | [`firmware/p4-radio`](firmware/p4-radio/README.md)       | The board's ESP32-C6: its link to the P4, its updates and the Bluetooth host link                                              |
 | [`firmware/node`](firmware/node/README.md)               | The nodes: sniffs, reports, takes assignments                                                                                  |
 | `tools/beacons`                                          | Turns a monitor-mode capture into fixtures for the beacon parser                                                               |
 | `tools/render.py`                                        | Renders the running view as text, for a diff or an agent                                                                       |
 
-The nodes connect by SPI to a USB-attached ESP32-P4 board, the bridge, on two buses
-([`docs/node-bus.md`](docs/node-bus.md)). The bridge assigns their channels. wartui reaches them
+The nodes connect by SPI to a USB-attached ESP32-P4 board, the device, on two buses
+([`docs/node-bus.md`](docs/node-bus.md)). The device assigns their channels. wartui reaches them
 through it: it starts and stops the scan, shows the fleet, and stores everything the nodes see.
-wartui reaches the bridge over USB, or over Bluetooth through its C6 once paired (`--link
+wartui reaches the device over USB, or over Bluetooth through its C6 once paired (`--link
 bluetooth`; [The Bluetooth link](crates/wartui/README.md#the-bluetooth-link)). Updates go over
 either link, more slowly over Bluetooth, and a failed one there is recovered over USB.
 
-The nodes run `firmware/node` and the bridge runs `firmware/p4-bridge` and `firmware/p4-radio`, all
-in this repository. A node is a C5, for its 5 GHz radio. The bridge is a Waveshare ESP32-P4-WIFI6:
+The nodes run `firmware/node` and the device runs `firmware/p4-bridge` and `firmware/p4-radio`, all
+in this repository. A node is a C5, for its 5 GHz radio. The device is a Waveshare ESP32-P4-WIFI6:
 the P4 talks to the host, drives the node buses and plans the fleet, and its on-board C6 runs the
 Bluetooth host link.
 
@@ -189,7 +189,7 @@ have no README; their `//!` module docs hold the detail.
 | `g`                    | Show GPS diagnostics: fix and satellites                                     |
 | `p`                    | Power-cycle the selected node through the carrier board, after asking        |
 | `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
-| `q` / `Esc` / `ctrl-c` | Quit: stop the bridge's scan and commit the last batch                       |
+| `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
 
 ### While waiting for GPS
 
@@ -198,7 +198,7 @@ have no README; their `//!` module docs hold the detail.
 | `Space`                | Tick or untick `skip this wait at every launch`; saved at once   |
 | `Enter`                | Start this run's scan without a fix                              |
 | `g`                    | Show GPS diagnostics: fix and satellites, as in the fleet view   |
-| `q` / `Esc` / `ctrl-c` | Quit: stop the bridge's scan and commit the last batch           |
+| `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch           |
 
 Every other key does nothing while the pop-up is up. `g` opens over it, and closing that shows
 the pop-up again if the run still waits.
@@ -212,7 +212,7 @@ the pop-up again if the run still waits.
 | Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
 | `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
 | `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
-| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the bridge, rest to `wartui.toml` |
+| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the device, rest to `wartui.toml` |
 | `Esc` / `q`         | Close without changing anything                                                                                                                |
 | `ctrl-c`            | Quit                                                                                                                                           |
 
@@ -228,11 +228,11 @@ On the `excluded ssids` page:
 | `Enter`                | Apply and save the list to `wartui.toml`, then return to the rows |
 | `Esc` / `q`            | Exit this menu, dropping this page's edits                        |
 
-The bridge splits the channel pool across its nodes, and re-splits it whenever a node joins or
-leaves. That split is what the fleet is for. `run` starts the bridge's scan once a GPS receiver
+The device splits the channel pool across its nodes, and re-splits it whenever a node joins or
+leaves. That split is what the fleet is for. `run` starts the device's scan once a GPS receiver
 holds a fix, and a clean quit stops it; a run that is killed leaves the fleet scanning, and the
 next `run` restarts it clean. No key or flag assigns channels to a node. The settings' `scan bt`
-row only adds Bluetooth to the scan or takes it off; the bridge picks the node and shares that
+row only adds Bluetooth to the scan or takes it off; the device picks the node and shares that
 node's channels among the rest.
 
 `u` asks before it uploads to WDGWars and WiGLE, sends each site only what is new since its last
@@ -241,13 +241,13 @@ upload, and leaves the capture running.
 A node's `channels` line ends in `…` until its heartbeat, every 5 seconds once a node is assigned,
 says it holds its share.
 
-Set the pool from settings (`c`) or with `wartui pool`. The bridge keeps it across its reboots.
+Set the pool from settings (`c`) or with `wartui pool`. The device keeps it across its reboots.
 The default, `all`, is every channel a node can tune; `us` and `eu` are what the FCC and ETSI
 permit ([§ "Channel pools"](crates/wartui/README.md#channel-pools)).
 
 At most one node scans Bluetooth, and none does by default. That node scans back to back, does no
 Wi-Fi, and its block's `channels` line reads `bluetooth`. The settings' `scan bt` row asks the
-bridge for the scan, which it gives to one node once two can scan.
+device for the scan, which it gives to one node once two can scan.
 
 **Fleet states, GPS, channel-pool detail, and troubleshooting are in
 [`crates/wartui/README.md`](crates/wartui/README.md).**
@@ -257,14 +257,14 @@ bridge for the scan, which it gives to one node once two can scan.
 - **Maximum fourteen nodes** (`plan::MAX_NODES`), seven slots on each of the two node buses. The
   P4 drives seven per bus on the 14-node carrier, and none without a carrier
   ([`docs/node-bus.md`](docs/node-bus.md)).
-- **The Bluetooth node sniffs no Wi-Fi.** So the bridge keeps a lone node on Wi-Fi, and gives
+- **The Bluetooth node sniffs no Wi-Fi.** So the device keeps a lone node on Wi-Fi, and gives
   Bluetooth to one node only once two can scan.
 - **Channel 14 is never scanned**, because `esp-radio` can't tune it. It's Japan-only 802.11b, so
   this should rarely matter.
 - **No compatibility with earlier versions until 1.0.** Build the host and flash every board from
-  the same tree. A host and bridge on different majors share only the link's frozen core: the host
-  names the bridge's version and updates it with `wartui flash-bridge`, and captures nothing until
-  then. The bridge assigns no node whose firmware is another major or minor.
+  the same tree. A host and device on different majors share only the link's frozen core: the host
+  names the device's version and updates it with `wartui update-device`, and captures nothing until
+  then. The device assigns no node whose firmware is another major or minor.
 
 ## Development
 
@@ -306,18 +306,19 @@ sudo dnf install python3-pyte    # or pip install pyte
 python3 tools/render.py --cols 120 --rows 30    # wide layout: counts and chart above the node blocks
 python3 tools/render.py --cols 80 --rows 24     # narrow layout: scrolling blocks
 python3 tools/render.py --keys jc --attrs       # press two keys first, then list what is drawn in color
-python3 tools/render.py --bridge 00:08          # the attached fleet, naming its bridge
+python3 tools/render.py --device 00:08          # the attached fleet, naming its device
 ```
 
 The output is text, so it diffs, greps, and is readable by a coding agent without an image. `--keys`
 presses keys before the screen is read. The capture goes to a temporary database, deleted on exit,
 unless `--db` names one to keep. Settings go to an empty temporary `wartui.toml` the same way, so a
-render never touches your own, and a `--bridge` render runs the fleet on default settings. A bare
-`--bridge` sweeps for the board because it has none remembered; name the bridge to avoid opening
+render never touches your own, and a `--device` render runs the fleet on default settings. A bare
+`--device` sweeps for the board because it has none remembered; name the device to avoid opening
 other boards.
 
-`--bridge` renders the attached boards instead of the simulator, optionally naming which one is
-the bridge. A real node's share shows as held only on its next heartbeat, up to 5 s later, so
+`--device` renders the attached boards instead of the simulator, optionally naming which one is
+the device.
+ A real node's share shows as held only on its next heartbeat, up to 5 s later, so
 `--after` and `--settle` default to much longer waits than the simulator. Read any sooner, a share
 not yet adopted shows as pending.
 

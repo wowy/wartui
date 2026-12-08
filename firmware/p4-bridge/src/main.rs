@@ -1,6 +1,6 @@
 //! The host half of wartui's P4 split bridge, on a Waveshare ESP32-P4-WIFI6.
 //!
-//! The P4 talks to the host over UART0, which the board's CH343 carries to the Type-C, with
+//! The P4 talks to the host over UART0, which the board's CH343 carries to the DATA port, with
 //! wartui's link protocol, through UHCI's DMA. It talks to the board's ESP32-C6 over UART1 with
 //! hardware flow control, on the FIFO; the C6 runs a Bluetooth host link over it
 //! (`firmware/p4-radio`). The host sees one bridge, reporting both chips'

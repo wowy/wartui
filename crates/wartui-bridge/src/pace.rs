@@ -353,7 +353,7 @@ mod tests {
         (0..IMAGE_LEN).map(|i| u8::try_from(i % 251).unwrap_or(0)).collect()
     }
 
-    /// Drive `paced` over `link` as `flash-bridge` does, until it installs, and return the
+    /// Drive `paced` over `link` as `update-device` does, until it installs, and return the
     /// largest backlog it left after a pump, or how it failed.
     async fn drive(link: &mut LinkHandle, paced: &mut PacedSender<'_>) -> Result<u64, Failure> {
         let start = Instant::now();
@@ -494,7 +494,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn paced_sender_reports_stall_when_link_writes_nothing_for_stall_ms() {
-        // `flash-bridge` names a port that stopped taking the image apart from a receiver that
+        // `update-device` names a port that stopped taking the image apart from a receiver that
         // stopped answering, and this is how it tells them apart.
         let image = image();
         let sha256: [u8; 32] = Sha256::digest(&image).into();
@@ -572,7 +572,7 @@ mod tests {
         tokio::spawn(async move {
             let _held = plumbing.commands.recv().await;
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let reason = "the bridge disconnected".to_owned();
+            let reason = "the device disconnected".to_owned();
             let gone = LinkEvent::Disconnected { reason, cause: crate::DisconnectCause::Other };
             let _ = plumbing.events.send(gone).await;
             std::future::pending::<()>().await;

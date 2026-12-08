@@ -304,7 +304,7 @@ async fn session_shows_no_receiver_when_bridge_has_none_and_phone_places_rows() 
         view.position.located && view.position.source == PositionSource::Platform
     })
     .await;
-    assert_eq!(viewed.view.receiver, None, "the bridge's missing receiver goes unsaid");
+    assert_eq!(viewed.view.receiver, None, "the device's missing receiver goes unsaid");
     let platform = viewed.view.platform.expect("the phone's feed");
     assert_eq!((platform.accuracy_m, platform.loss), (Some(5.0), None));
     session.stop().await.expect("stopped");

@@ -1,14 +1,14 @@
 //! The node image cache: one node image in PSRAM, which the P4 builds every node's
 //! `UpdateChunk` from.
 //!
-//! Every node on a board takes the same image, so `wartui ota` sends it over the host link once,
-//! as [`HostToBridge::CacheImage`] ops in the `wartui_proto::radio_link::update` layout. The P4
-//! drives a [`Receiver`] over the PSRAM with them, as it does over flash for its own image
-//! (`src/update.rs`), and answers each status as a priority [`BridgeToHost::CacheImage`]. The
-//! rules below are [`NodeImageCache`]'s, which the simulator keeps too; this module maps the
-//! PSRAM and carries the cache's ops and chunks to and from the host. Each
-//! [`HostToBridge::ToNodeChunk`] then names a range of the image, and the P4 builds the record
-//! with [`cache_chunk_body`] and queues it as it queues a `ToNode` (`src/bus.rs`), so
+//! Every node on a board takes the same image, so `wartui update-nodes` sends it over the host
+//! link once, as [`HostToBridge::CacheImage`] ops in the `wartui_proto::radio_link::update`
+//! layout. The P4 drives a [`Receiver`] over the PSRAM with them, as it does over flash for its
+//! own image (`src/update.rs`), and answers each status as a priority
+//! [`BridgeToHost::CacheImage`]. The rules below are [`NodeImageCache`]'s, which the simulator
+//! keeps too; this module maps the PSRAM and carries the cache's ops and chunks to and from the
+//! host. Each [`HostToBridge::ToNodeChunk`] then names a range of the image, and the P4 builds
+//! the record with [`cache_chunk_body`] and queues it as it queues a `ToNode` (`src/bus.rs`), so
 //! `Delivered` and `Undelivered` follow unchanged. This is the one record the P4 writes, and its
 //! layout is in the node bus's frozen core.
 //!

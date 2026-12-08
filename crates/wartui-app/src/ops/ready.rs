@@ -377,7 +377,7 @@ mod tests {
         let ready = "waiting for 44:C0 to answer";
         let through = wait.take(down(ready, DisconnectCause::AwaitingReady));
         assert!(matches!(through, Taken::Notice(ReadyNotice::Through(_))));
-        let failed = "the bridge disconnected";
+        let failed = "the device disconnected";
         assert_eq!(wait.take(down(failed, DisconnectCause::Other)), Taken::Waiting);
         assert_eq!(wait.timed_out(), Some(retried(failed, DisconnectCause::Other)));
     }
@@ -429,7 +429,7 @@ mod tests {
         let (mut link, plumbing) = link_pair();
         let event = LinkEvent::Incompatible { core: other_major(), fresh: true };
         plumbing.events.send(event).await.expect("the link reads");
-        let reason = "the bridge disconnected".to_owned();
+        let reason = "the device disconnected".to_owned();
         let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
         plumbing.events.send(down).await.expect("the link reads");
         link.recv().await.expect("the unread `Ready`");
@@ -438,7 +438,7 @@ mod tests {
         let within = Duration::from_secs(30);
         let waited = super::ready(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
         assert_eq!(waited.ready, Err(NotReady::Incompatible(other_major())));
-        assert_eq!(start.elapsed(), Duration::ZERO, "the bridge is known already");
+        assert_eq!(start.elapsed(), Duration::ZERO, "the device is known already");
     }
 
     #[tokio::test(start_paused = true)]

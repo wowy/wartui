@@ -11,7 +11,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 | The phone implements | The phone calls |
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
-| | `bridgesNearby`: every bridge the radio hears or the OS lists, for a picker |
+| | `bridgesNearby`: every device the radio hears or the OS lists, for a picker |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `shutdown` |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
@@ -26,7 +26,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 | | `NodeImage`, `BridgeImage`: `parse`; `fetchNodeImage`, `fetchBridgeImage` |
 | `NodeUpdateListener` | `Link`'s node update: `hearNodes`, then `updateNodes` |
 | | `NodesHeard`: `targets`, `boards`, `plan`; `NodePlan`: `rows`, `chosen` |
-| `BridgeUpdateListener` | `Link`'s bridge update: `updateBridge` |
+| `BridgeUpdateListener` | `Link`'s device update: `updateBridge` |
 | | `Stopper`: `stop`, for either update |
 
 `linkUuids()` gives the link service's UUIDs. Kotlin calls `Link.close` `disconnect`, since every
@@ -40,10 +40,10 @@ platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), and its `Intent` 
 ### The app core
 
 `WartuiApp` is the app core, `wartui-mobile`'s `App`: one object that holds the link, runs the
-flow from no bridge to a capture's summary, and publishes a numbered `AppModel`, a model per tab.
+flow from no device to a capture's summary, and publishes a numbered `AppModel`, a model per tab.
 The phone draws the latest model, follows `nextModel`, and sends a `WartuiIntent` for each tap.
 `send` returns at once, and throws `Rejected.ShutDown` once `shutdown` has been called. The last
-model is the shut-down one, with no bridge and `wants.keepAlive` false; `nextModel` hands it over,
+model is the shut-down one, with no device and `wants.keepAlive` false; `nextModel` hands it over,
 then returns null. A dropped `WartuiApp` stops any capture in the background.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
@@ -56,21 +56,21 @@ upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoT
 app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
-bridge from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
+device from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
 `Session.start` over it (a `suspend` function in Kotlin, `async` in Swift) in the scan mode
-`CaptureConfig.bluetooth` gives (absent keeps what the bridge does, or Wi-Fi from stopped), follow
-`nextView`, and `stop`. The link stays open for the next capture, read meanwhile so the bridge's
-stream never backs up into it, with the bridge it announced. `exportWigleCsv` writes the capture out
+`CaptureConfig.bluetooth` gives (absent keeps what the device does, or Wi-Fi from stopped), follow
+`nextView`, and `stop`. The link stays open for the next capture, read meanwhile so the device's
+stream never backs up into it, with the device it announced. `exportWigleCsv` writes the capture out
 afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exclude, as
 `wartui export` does: `.gz` is added to the path, a split past 20 MB of CSV numbers the files
 (`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them. A file at the single name or the first
 split name is refused with `Exists`, even when the export would not split, and a name that is the
 capture itself with `IsCapture`.
 `smoke/kotlin/Smoke.kt` and `smoke/swift/main.swift` do exactly that. Under `Link.simulated` the
-view's `link.host` shows the simulator as a bridge on USB, as the terminal does: it describes no
+view's `link.host` shows the simulator as a device on USB, as the terminal does: it describes no
 real link.
 
-`powerCycle` and `formatSd` are answered by the bridge in the view's `answers`, each answer
+`powerCycle` and `formatSd` are answered by the device in the view's `answers`, each answer
 numbered so a new one is told from the last.
 
 ## Settings
@@ -79,12 +79,12 @@ The settings text is the TOML a desktop keeps in `wartui.toml`, in the app's `Se
 Given a `SecretStore` too, `Settings.open` keeps the `[api-keys]` table there, in the Keychain or
 the Keystore, and the rest in the settings store. A save writes both, the keys first.
 
-A settings screen builds a `SettingsEdit`: the rows the bridge holds only when moved, and the
+A settings screen builds a `SettingsEdit`: the rows the device holds only when moved, and the
 host's rows as shown. In a capture it seeds its rows from the view's `settings`, `Session.apply`
 sends the moved rows and saves the host's, and `Session.applyExcluded` sends and saves the
 excluded list alone.
-With none running, `Settings.save` saves the host's rows and ignores the bridge's. Turning
-remember on there remembers the bridge an idle `Link.bluetooth` opened with those settings has
+With none running, `Settings.save` saves the host's rows and ignores the device's. Turning
+remember on there remembers the device an idle `Link.bluetooth` opened with those settings has
 announced, in the same save. `settingsLimits` gives the ranges an edit must keep to, and a value
 outside them, or an excluded list `checkExcludedSsid` refuses, is a `SteerError` with nothing sent
 or saved. What a save came to is a `Saved`, its rule typed when the settings break one.
@@ -118,34 +118,34 @@ position, is refused for every site.
 
 `hearNodes` listens for the fleet's heartbeats, and its `plan`, made from checked `NodeImage`s,
 is what a confirm screen shows and what `updateNodes` runs. `updateBridge` sends a checked
-`BridgeImage` and reads the outcome across the bridge's reboot from the bridge's announcements,
+`BridgeImage` and reads the outcome across the device's reboot from the device's announcements,
 which name the image it runs and whether it is still on trial. `fetchNodeImage` and
 `fetchBridgeImage` take a release's images, checked against its `SHA256SUMS`, for the release tag
 the app is built against.
 
-- **Name the bridge, or remember it.** `Link.bluetooth` pins the link to the bridge named, else
+- **Name the device, or remember it.** `Link.bluetooth` pins the link to the device named, else
   to the one the settings remember when it opens, and its transport refuses every other, so the
-  app moves to another bridge by naming it. With neither it takes the only bridge heard, whose
+  app moves to another device by naming it. With neither it takes the only device heard, whose
   fleet would take the image, and an update over it is refused with `NotPinned`.
-- **There is no USB fallback from a phone.** A bridge update that fails over Bluetooth is
+- **There is no USB fallback from a phone.** A device update that fails over Bluetooth is
   recovered from a computer, so the app says so before it starts.
-- **Run either in a background task the OS does not suspend.** A bridge update can run several
+- **Run either in a background task the OS does not suspend.** A device update can run several
   minutes and reads its outcome across reconnects. A `Stopper`, or an await the app cancels,
-  cancels a node update, telling each node under way. It stops a bridge update only while the
-  image is sent, ending the update's session on the bridge, which keeps the image it runs, with
+  cancels a node update, telling each node under way. It stops a device update only while the
+  image is sent, ending the update's session on the device, which keeps the image it runs, with
   `Stopped`; from `Installing` on, the update runs to its outcome.
-- **A bridge update needs the bridge's `Ready`**, from `link.ready`. The link keeps the latest
+- **A device update needs the device's `Ready`**, from `link.ready`. The link keeps the latest
   one it reads, so after an install it names the new image.
-- **A bridge on another major, or another build of this one, takes an update and nothing else.**
-  The two share only the frozen core of the link, which names, updates and restarts the bridge.
+- **A device on another major, or another build of this one, takes an update and nothing else.**
+  The two share only the frozen core of the link, which names, updates and restarts the device.
   `link.ready` refuses it with `ReadyError.Incompatible`, carrying both versions and how they
   stand (`Standing`: `Apart` names the older end, `OtherBuild` the same major read as another
   build); `Session.start` refuses it with `StartError.Incompatible` and creates no capture, and
   `hearNodes` and `updateNodes` with `UpdateError.Incompatible`. `updateBridge` updates it, after a
-  drop of the link too, which is the fix when the bridge is older; when the library is older, the
-  app is. A bridge a minor
+  drop of the link too, which is the fix when the device is older; when the library is older, the
+  app is. A device a minor
   apart is captured over, and the view says so as a `Note.BridgeMinorApart`. A capture whose
-  bridge turns incompatible under it shows `Fault.BridgeIncompatible` first, in place of a link
+  device turns incompatible under it shows `Fault.BridgeIncompatible` first, in place of a link
   fault.
 
 ## What a phone's adapter keeps to
@@ -162,15 +162,15 @@ the app is built against.
   library's threads; on Kotlin, JNA may use a new one for each call. Keep the methods short and
   thread-safe, and hand work to the stack's own queue.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;
-  the bridge serves 182, and the transport cuts its writes to the MTU it reads from `mtu`.
+  the device serves 182, and the transport cuts its writes to the MTU it reads from `mtu`.
 - **A fix is stamped on this device's clock.** `LocationFix.atMs` is when it was taken, in Unix
   milliseconds; where the platform stamps satellite time, give the wall clock less the fix's age.
   Mock fixes, and fixes without an accuracy or worse than `maxFixAccuracyM()`, are refused
   (`crates/wartui-core/src/feed.rs`).
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
-- **With the phone's location in the chain, the bridge's receiver is a bonus.** `View.receiver`
-  carries it only while it talks or once it has rejected a line, so a bridge without one is never
+- **With the phone's location in the chain, the device's receiver is a bonus.** `View.receiver`
+  carries it only while it talks or once it has rejected a line, so a device without one is never
   a "no receiver", and a receiver whose lines fail still raises `Fault.GpsRejects`.
   `View.platform` carries the phone's location state; its `loss` (off, denied, unavailable) is the
   one line worth wording. `View.position` carries the coordinates for a "you are here".
@@ -280,13 +280,13 @@ files. On iOS SQLite uses the app's `TMPDIR` (`src/temp.rs`, `crates/wartui-core
 crates/wartui-ffi/smoke/run.sh [kotlin|swift|all]    # default all; prints OK <language>
 ```
 
-It builds the library with the `testing` feature, which adds `WireSim`, a simulated bridge at the
+It builds the library with the `testing` feature, which adds `WireSim`, a simulated device at the
 byte level, `testingNodeImage`, and uploads and release fetches sent to a local listener. It
 generates both bindings under `target/ffi-smoke/`, and runs a program in each language: a
 simulated capture placed by a pushed fix, its pool moved and its rows exported, and its nodes
 updated over the link once it stops, to an image the `testing` feature builds; then a capture over
 a loopback `RadioDriver` to a `WireSim` found by `bridgesNearby` and announced by `link.ready`,
-which remembers its bridge through an in-memory `SettingsStore` and keeps a typed-in API key in an
+which remembers its device through an in-memory `SettingsStore` and keeps a typed-in API key in an
 in-memory `SecretStore`; then, with that key, the simulated capture refused for upload as test
 data, which contacts nothing; then the `app` stage, a `WartuiApp` that simulates three nodes, scans
 Wi-Fi and Bluetooth placed by a pushed fix, stops, and reads the summary. It needs `kotlinc` and

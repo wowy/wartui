@@ -1,17 +1,17 @@
 //! `wartui-pager`: a capture driven from the Pager's buttons, over USB or against the simulator.
 //!
-//! **The flags are parsed by hand**, since clap's weight buys nothing on a device with no keyboard:
-//! `--sim N` (0 to 14 simulated nodes; without it the bridge is reached over USB), `--config PATH`
-//! for `wartui.toml`, and `--log-file PATH`, without which the transport's logs are lost on the
-//! device.
+//! **The flags are parsed by hand**, since clap's weight buys nothing on a Pager, which has no
+//! keyboard: `--sim N` (0 to 14 simulated nodes; without it the device is reached over USB),
+//! `--config PATH` for `wartui.toml`, and `--log-file PATH`, without which the transport's logs
+//! are lost on the Pager.
 //!
 //! **The Pager is opened before the runtime**, since opening it and spawning its threads block,
 //! and is stopped after the loop returns, so the screen is given back before the process exits.
 //!
-//! **A USB capture starts at the bridge's `Ready`.** Either Start item takes `pineapd` off the
-//! bridge's port, opens the link and waits on Connecting for the bridge to announce itself, so a
-//! bridge that never answers leaves no capture file. Each reason the transport gives is shown,
-//! and the wait goes on, since the transport retries. Once a bridge has been heard as
+//! **A USB capture starts at the device's `Ready`.** Either Start item takes `pineapd` off the
+//! device's port, opens the link and waits on Connecting for the device to announce itself, so a
+//! device that never answers leaves no capture file. Each reason the transport gives is shown,
+//! and the wait goes on, since the transport retries. Once a device has been heard as
 //! incompatible, the wait reads the link for a readable `Ready` instead: `ops::ready` answers at
 //! once for such a link. B on Connecting closes the link and gives `pineapd` back.
 //!
@@ -19,9 +19,9 @@
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
 //! second later) and an engine that stopped all run `capture::stop`, which commits the last batch,
 //! closes the link and gives `pineapd` back, in the order its `//!` gives. A button stop shows the
-//! Summary; a signal stop exits. The device threads are joined and the runtime shut down only at
-//! exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself, since the
-//! `LED` command takes about 0.4 s of that second.
+//! Summary; a signal stop exits. The Pager's threads ([`Device`]) are joined and the runtime shut
+//! down only at exit. A signal stop sends no `LED FINISH`: the payload hands the LED back itself,
+//! since the `LED` command takes about 0.4 s of that second.
 //!
 //! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
 //! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
@@ -93,7 +93,7 @@ use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
 use wartui_proto::plan::MAX_NODES;
 
-/// How long one wait for the bridge's `Ready` runs before it is begun again.
+/// How long one wait for the device's `Ready` runs before it is begun again.
 const READY_WITHIN: Duration = Duration::from_secs(5);
 
 /// Presses queued for the loop.
@@ -102,7 +102,7 @@ const BUTTON_QUEUE: usize = 16;
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
-    /// `--sim N`: the simulator, with this many nodes. `None` reaches the bridge over USB.
+    /// `--sim N`: the simulator, with this many nodes. `None` reaches the device over USB.
     sim: Option<u8>,
     /// `--config PATH`: `wartui.toml`.
     config: Option<PathBuf>,
@@ -227,7 +227,7 @@ fn with_pager(args: &Args) -> ExitCode {
         };
     let clean = runtime.block_on(run(args, &fonts, &device, buttons));
     device.stop();
-    tracing::info!("device stopped");
+    tracing::info!("the Pager's screen and buttons stopped");
     // Not waited on: what is left is a blocking call nobody awaits.
     runtime.shutdown_background();
     tracing::info!("runtime shut down");
@@ -246,7 +246,7 @@ struct Running {
     link: Link,
 }
 
-/// A capture waiting for the bridge to announce itself.
+/// A capture waiting for the device to announce itself.
 struct Connecting {
     link: LinkHandle,
     settings: Settings,
@@ -261,7 +261,7 @@ struct Connecting {
 enum Phase {
     /// No capture.
     Idle,
-    /// Waiting for the bridge to announce itself.
+    /// Waiting for the device to announce itself.
     Connecting(Box<Connecting>),
     /// A capture runs.
     Running(Box<Running>),
@@ -269,7 +269,7 @@ enum Phase {
     Refused { link: Option<Box<LinkHandle>>, taken: Option<Taken> },
 }
 
-/// The loop: draw, then wait for a press, a new snapshot, the bridge or a stop signal. Returns
+/// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. Returns
 /// whether every capture stopped cleanly.
 async fn run(
     args: &Args,
@@ -413,7 +413,7 @@ async fn run(
                     device.send(lights.finish());
                     view = None;
                 }
-                // No bridge yet, and nothing new to say.
+                // No device yet, and nothing new to say.
                 Heard::Ready(Ok(None)) => continue,
                 Heard::Ready(Ok(Some(info))) => {
                     let Phase::Connecting(connecting) = std::mem::replace(&mut phase, Phase::Idle)
@@ -588,7 +588,7 @@ fn lit(shown: View, lights: &mut Lights, device: &Device) -> View {
     shown
 }
 
-/// What the phase heard: a running capture's next snapshot, or the end of a wait for the bridge.
+/// What the phase heard: a running capture's next snapshot, or the end of a wait for the device.
 enum Heard {
     Snapshot(Result<(), watch::error::RecvError>),
     Ready(Result<Option<BridgeInfo>, NotReady>),
@@ -603,7 +603,7 @@ async fn heard(phase: &mut Phase) -> Heard {
     }
 }
 
-/// The bridge's announcement over `link`. Safe to drop mid-wait: the handle keeps what it reads.
+/// The device's announcement over `link`. Safe to drop mid-wait: the handle keeps what it reads.
 async fn connect(link: &mut LinkHandle) -> Result<Option<BridgeInfo>, NotReady> {
     if link.heard_incompatible().is_none() {
         let waited =
@@ -622,7 +622,7 @@ async fn connect(link: &mut LinkHandle) -> Result<Option<BridgeInfo>, NotReady> 
 }
 
 /// A Start item, scanning Bluetooth beside Wi-Fi when `bluetooth`: the simulator's capture at once,
-/// or the wait for the bridge over USB, with `pineapd` off its port. A failure goes back Home, or
+/// or the wait for the device over USB, with `pineapd` off its port. A failure goes back Home, or
 /// to Refused.
 async fn begin(args: &Args, ui: &mut UiState, bluetooth: bool) -> Phase {
     let saved = match load_saved(args) {
@@ -777,6 +777,6 @@ mod tests {
 
     #[test]
     fn args_refuse_flag_when_unknown() {
-        assert!(args("--bridge 96:C4").is_err());
+        assert!(args("--device 96:C4").is_err());
     }
 }

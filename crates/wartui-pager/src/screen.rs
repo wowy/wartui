@@ -724,7 +724,7 @@ fn settings(canvas: &mut Canvas<'_>, form: &Form, cursor: usize, live: &View) {
     let first = cursor.saturating_sub(room - 1);
     let indent = canvas.fonts.width("> ", Fonts::BODY);
     let x = MARGIN + 4;
-    let value_x = x + indent + canvas.fonts.width("remember bridge  ", Fonts::BODY);
+    let value_x = x + indent + canvas.fonts.width("remember device  ", Fonts::BODY);
     let mut y = top;
     for (i, &row) in ROWS.iter().enumerate().skip(first).take(room) {
         if i == cursor {
@@ -787,7 +787,7 @@ fn battery_gauge(canvas: &mut Canvas<'_>, right: i32, y: i32, pct: u8) -> i32 {
     body_x
 }
 
-/// The scan's color: dim before the bridge reports, yellow while nothing or no Bluetooth node
+/// The scan's color: dim before the device reports, yellow while nothing or no Bluetooth node
 /// scans.
 const fn scan_color(scan: &ScanShown) -> Color {
     match scan {
@@ -807,7 +807,7 @@ const fn planning_color(planning: Planning) -> Color {
     }
 }
 
-/// The header's left side: the link without the bridge's address, the receiver and a missing
+/// The header's left side: the link without the device's address, the receiver and a missing
 /// position.
 fn link_line(view: &View) -> Vec<(String, Color)> {
     let mut segments = vec![(wording::header_link(view), link_color(view))];

@@ -10,7 +10,7 @@
 //! waits for that queue to drain against a device that may not be reading. The wait is inside
 //! the driver, so the process survives `SIGKILL` still holding the port and the only way out is
 //! unplugging the board. None of these stops should cost a replug. This is the rule `wartui`'s
-//! view, `sniff` and `ota` point at.
+//! view, `sniff` and `update-nodes` point at.
 //!
 //! Built **once**, before the loop that selects on it, which is why it is a value
 //! rather than an `async fn` called in the arm: asking tokio for a signal stream

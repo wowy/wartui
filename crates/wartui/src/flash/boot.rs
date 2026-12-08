@@ -1,4 +1,4 @@
-//! Watching a node's own port for the lines every boot prints, so `flash-fleet` knows the new
+//! Watching a node's own port for the lines every boot prints, so `flash-nodes` knows the new
 //! image is running rather than the old one carrying on from RAM.
 //!
 //! **Either of two lines says the board rebooted.** The bootloader prints `Loaded app from

@@ -43,15 +43,15 @@ pub struct Args {
     #[arg(long)]
     dump: bool,
 
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. Never
+    /// Read the remembered device from this file instead of the default `wartui.toml`. Never
     /// written.
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -78,12 +78,12 @@ async fn cold_start(probe: &mut Probe, bridge: &str) -> Result<()> {
     while let Some(heard) = probe.next(until).await? {
         // Bytes read before the reset left the host do not show it was taken.
         if heard.gps && probe.link.written_count() >= queued {
-            println!("cold-started the GPS receiver on bridge {bridge}");
+            println!("cold-started the GPS receiver on device {bridge}");
             return Ok(());
         }
     }
     bail!(
-        "the GPS receiver on bridge {bridge} did not answer within {}s of its cold start",
+        "the GPS receiver on device {bridge} did not answer within {}s of its cold start",
         RESUME_WITHIN.as_secs()
     )
 }
@@ -114,7 +114,7 @@ async fn dump(probe: &mut Probe, bridge: &str) -> Result<()> {
     }
     let Some(last) = last else {
         bail!(
-            "the GPS receiver on bridge {bridge} sent no database within {}s of the poll",
+            "the GPS receiver on device {bridge} sent no database within {}s of the poll",
             DUMP_GIVE_UP.as_secs()
         );
     };
@@ -122,7 +122,7 @@ async fn dump(probe: &mut Probe, bridge: &str) -> Result<()> {
     let sizes = histogram(&frames);
     let total: usize = frames.iter().map(Vec::len).sum();
     let largest = sizes.keys().next_back().copied().unwrap_or(0);
-    println!("database from bridge {bridge}");
+    println!("database from device {bridge}");
     println!("  frames      {}", frames.len());
     println!("  total       {total} B");
     println!("  largest     {largest} B");
@@ -161,7 +161,7 @@ async fn dump(probe: &mut Probe, bridge: &str) -> Result<()> {
         println!("  too long    {} (over {GPS_WRITE_MAX} B, not sent)", packed.unsendable);
     }
     let refused = if probe.refused { "yes" } else { "no" };
-    println!("  bridge reported a refused write: {refused}");
+    println!("  device reported a refused write: {refused}");
     Ok(())
 }
 
@@ -285,7 +285,7 @@ impl Probe {
                 print_fault(&message);
             }
             Some(LinkEvent::Disconnected { reason, .. }) => bail!("{reason}"),
-            Some(LinkEvent::Incompatible { .. }) => bail!("the bridge answered as incompatible"),
+            Some(LinkEvent::Incompatible { .. }) => bail!("the device answered as incompatible"),
             None => bail!("the link closed"),
             Some(_) => {}
         }

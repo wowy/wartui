@@ -54,7 +54,7 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
-    /// Read or set the SD log setting: whether the bridge logs to its card. The bridge keeps it
+    /// Read or set the SD log setting: whether the device logs to its card. The device keeps it
     /// across its reboots. This is the setting; it reads no log.
     Log {
         /// `on` logs, `off` does not. Without it, prints the setting.
@@ -64,7 +64,7 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
-    /// Read or set the card's bus clock, in MHz. The bridge keeps it across its reboots, and
+    /// Read or set the card's bus clock, in MHz. The device keeps it across its reboots, and
     /// identifies the card again at once at a new one.
     Speed {
         /// `8`, the default, for any card, or `20` for a card that runs clean at it. Without it,
@@ -99,19 +99,19 @@ impl From<Speed> for SdSpeed {
     }
 }
 
-/// Which bridge, shared by the bare command and its action.
+/// Which device, shared by the bare command and its action.
 #[derive(ClapArgs)]
 pub(crate) struct Target {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -149,7 +149,7 @@ pub async fn run(args: Args) -> Result<()> {
     };
     let (mut link, info) = connect(&target).await?;
     if wanted == Wanted::Format {
-        println!("formatting the SD card on bridge {}", mac::full(&info.mac));
+        println!("formatting the SD card on device {}", mac::full(&info.mac));
     }
     for line in act(&mut link, wanted).await? {
         println!("{line}");
@@ -162,12 +162,12 @@ async fn log(wanted: Option<bool>, target: &Target) -> Result<()> {
     let (mut link, info) = connect(target).await?;
     if let Some(on) = wanted {
         let state = if on { "on" } else { "off" };
-        println!("turning sd log {state} on bridge {}", mac::full(&info.mac));
+        println!("turning sd log {state} on device {}", mac::full(&info.mac));
     }
     let (line, taken) = set_log(&mut link, wanted).await?;
     println!("{line}");
     if !taken {
-        bail!("the bridge did not take the setting");
+        bail!("the device did not take the setting");
     }
     Ok(())
 }
@@ -190,12 +190,12 @@ async fn set_log(link: &mut LinkHandle, wanted: Option<bool>) -> Result<(String,
 async fn speed_cmd(wanted: Option<SdSpeed>, target: &Target) -> Result<()> {
     let (mut link, info) = connect(target).await?;
     if let Some(speed) = wanted {
-        println!("setting the sd speed to {speed} on bridge {}", mac::full(&info.mac));
+        println!("setting the sd speed to {speed} on device {}", mac::full(&info.mac));
     }
     let (line, taken) = set_speed(&mut link, wanted).await?;
     println!("{line}");
     if !taken {
-        bail!("the bridge did not take the setting");
+        bail!("the device did not take the setting");
     }
     Ok(())
 }
@@ -238,7 +238,7 @@ async fn act(link: &mut LinkHandle, wanted: Wanted) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     if wanted == Wanted::Format {
         let no_answer =
-            format!("the bridge did not finish the format within {}s", FORMAT_TIMEOUT.as_secs());
+            format!("the device did not finish the format within {}s", FORMAT_TIMEOUT.as_secs());
         let outcome = ops::format_sd(link, &mut print_fault)
             .await
             .map_err(|error| link_error(error, &no_answer))?;

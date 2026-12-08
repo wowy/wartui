@@ -233,7 +233,7 @@ fn list() -> serialport::Result<Vec<PortCandidate>> {
 /// The OS's reason a port would not open, with the remedy for the one that has one.
 ///
 /// Permission is the failure worth separating: on Linux a serial port belongs to
-/// `dialout`, and "no bridge found" is exactly the wrong thing to say about a board
+/// `dialout`, and "no device found" is exactly the wrong thing to say about a board
 /// that was found and refused.
 fn open_failure(path: &str, error: &serialport::Error) -> TransportError {
     if matches!(error.kind(), serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied)) {
@@ -442,7 +442,8 @@ mod tests {
 
     #[test]
     fn desktop_ports_word_refusal_as_forbidden_when_open_is_denied() {
-        // A port that belongs to `dialout` was found and refused, which "no bridge found" is not.
+        // A port that belongs to `dialout` was found and refused, which "no device found"
+        // is not.
         let denied = serialport::Error::new(
             serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied),
             "Permission denied",

@@ -32,7 +32,7 @@ GPIO14 and GPIO19 are SDIO lines too. ESP-Hosted routes GPIO14–19 for SDIO fro
 ## What it reports
 
 Lines on UART0, the console, which reaches the host through the CH343, at 115200. Each is a
-whole line. `wartui flash-bridge` parses them.
+whole line. `wartui update-device` parses them.
 
 | Line | Meaning |
 | --- | --- |
@@ -42,7 +42,7 @@ whole line. `wartui flash-bridge` parses them.
 | `wartui-loader: sent` | `ota_end` (and `ota_activate` on 2.6 or later) succeeded |
 | `wartui-loader: c6 <text>` | each `c6-loader: <text>` line, relayed |
 | `wartui-loader: done` | the C6 loader sent `done` or `done rehearsal` |
-| `wartui-loader: failed <why>` | `ota_write at 123000: ESP_FAIL`, `c6 loader: <why>`, `no verdict from the C6 loader in 120 s`, `the P4 restarted during the OTA; run flash-bridge again`, `the P4 restarted after the OTA; run flash-bridge again` |
+| `wartui-loader: failed <why>` | `ota_write at 123000: ESP_FAIL`, `c6 loader: <why>`, `no verdict from the C6 loader in 120 s`, `the P4 restarted during the OTA; run update-device again`, `the P4 restarted after the OTA; run update-device again` |
 | `wartui-loader: skipped <why>` | `no ESP-Hosted on the C6`, `no ESP-Hosted on the C6 (the host restarted the P4)` |
 
 Every failed call reads `failed <call>: <error>`, as `ota_begin: ESP_ERR_TIMEOUT`. ESP-IDF's own
@@ -77,12 +77,12 @@ loop:
 | Phase | Line |
 | --- | --- |
 | `attempted`: the transport never came up | `skipped no ESP-Hosted on the C6 (the host restarted the P4)` |
-| `transport up`: ESP-Hosted answered, and nothing was sent yet | `failed the P4 restarted during the OTA; run flash-bridge again` |
-| `sent`: the C6 loader was sent | `failed the P4 restarted after the OTA; run flash-bridge again` |
+| `transport up`: ESP-Hosted answered, and nothing was sent yet | `failed the P4 restarted during the OTA; run update-device again` |
+| `sent`: the C6 loader was sent | `failed the P4 restarted after the OTA; run update-device again` |
 
 A restart after the transport came up is ESP-Hosted giving up mid-OTA, a watchdog or a panic.
 The C6 may then hold a part-written OTA or run the C6 loader, so the loader fails rather than
-skips, and the setup does not write the bridge over it.
+skips, and the setup does not write the device's firmware over it.
 
 ## Building
 
@@ -109,7 +109,7 @@ espflash write-bin --port <P4 port> --chip esp32p4 0x0 build/wartui-p4-c6-loader
 **On a C6 that runs ESP-Hosted, this write lands the C6 loader at once**: espflash resets the P4
 into the loader, which writes the C6 with nobody watching. Try it with a rehearsal build, or
 blank the P4 (`espflash erase-region --chip esp32p4 --port <P4 port> --non-interactive 0x0 0x10000`) and let
-`wartui flash-bridge` write and watch it.
+`wartui update-device` write and watch it.
 
 ## Dependency versions
 

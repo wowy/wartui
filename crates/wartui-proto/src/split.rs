@@ -4,7 +4,7 @@
 //! The firmware consults [`Pair`] for these decisions so they are testable on the host.
 //!
 //! - **`Ready.mac` is the C6's**, because that is the address the host finds the bridge by
-//!   (`[bridge]` in `wartui.toml`, `wartui ports`). The P4 therefore waits [`RADIO_WAIT_MS`] for the C6's first hello
+//!   (`[device]` in `wartui.toml`, `wartui ports`). The P4 therefore waits [`RADIO_WAIT_MS`] for the C6's first hello
 //!   before it announces anything. Only if the C6 never answers does it announce its own MAC,
 //!   with a fault.
 //! - **`Ready.uptime_ms` is the C6's uptime now.** The host detects a bridge restart by

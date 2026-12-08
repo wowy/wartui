@@ -486,12 +486,12 @@ pub enum UpdateError {
     /// The Bluetooth link was opened with no bridge named and none remembered, so the bridge it
     /// reaches is one a scan heard. An app names the bridge, or opens the link once the settings
     /// remember one.
-    #[error("the link is pinned to no bridge")]
+    #[error("the link is pinned to no wartui device")]
     NotPinned,
     /// The bridge shares only the frozen core with this library, which carries no node update:
     /// `bridge` is its firmware, `host` the one this library builds, and `standing` another major
     /// or another build. `updateBridge` updates it first.
-    #[error("the bridge {bridge:?} shares only the frozen core with this library")]
+    #[error("the device {bridge:?} shares only the frozen core with this library")]
     Incompatible { bridge: Version, host: Version, standing: Standing },
 }
 
@@ -1041,7 +1041,7 @@ pub enum BridgeUpdateFailed {
     #[error("the link closed")]
     Closed,
     /// While sending, the bridge restarted into another image than the send began against.
-    #[error("the bridge restarted into another image while sending")]
+    #[error("the device restarted into another image while sending")]
     RestartedIntoOther,
     /// The link stopped writing the image at `percent`.
     #[error("the link stopped taking the image at {percent}%")]
@@ -1054,10 +1054,10 @@ pub enum BridgeUpdateFailed {
     #[error("an update op could not be queued")]
     Queue { failure: QueueFailure },
     /// No new life answered within `secs` of the install, over `over`.
-    #[error("the bridge did not come back within {secs} s")]
+    #[error("the device did not come back within {secs} s")]
     NoComeBack { over: LinkKind, secs: u64 },
     /// Over Bluetooth, a `Ready` from the life before the install: the install never reached it.
-    #[error("the bridge never took the install")]
+    #[error("the device never took the install")]
     NeverTookInstall,
     /// The bridge came back on the image it ran before.
     #[error("rolled back")]
@@ -1074,17 +1074,17 @@ pub enum BridgeUpdateFailed {
     #[error("installed, still on trial")]
     NoConfirm { secs: Option<u64> },
     /// Over Bluetooth, the wait ended with no new life judged.
-    #[error("the bridge did not come back")]
+    #[error("the device did not come back")]
     NotBack,
     /// A session or another call holds the link.
     #[error("the link is in use")]
     InUse,
     /// The link has reached no bridge, whose `Ready` names the image it runs: wait for one with
     /// `ready` first. A bridge `ready` refused as incompatible has been reached.
-    #[error("no bridge has answered")]
+    #[error("no wartui device has answered")]
     NotAnnounced,
     /// As [`UpdateError::NotPinned`].
-    #[error("the link is pinned to no bridge")]
+    #[error("the link is pinned to no wartui device")]
     NotPinned,
     /// The stopper, or a phone that stopped awaiting, stopped it before
     /// [`BridgeUpdateProgress::Installing`] was reported, and the update's session on the bridge
@@ -1481,7 +1481,7 @@ mod tests {
         assert_eq!(running_image(&link), None, "no `Ready` yet");
         let core = BridgeCore { image: Some(image), ..other_major() };
         plumbing.events.send(LinkEvent::Incompatible { core, fresh: true }).await.unwrap();
-        let reason = "the bridge disconnected".to_owned();
+        let reason = "the device disconnected".to_owned();
         let down = LinkEvent::Disconnected { reason, cause: wartui_bridge::DisconnectCause::Other };
         plumbing.events.send(down).await.unwrap();
         link.recv().await.expect("the unread `Ready`");
@@ -1498,7 +1498,7 @@ mod tests {
         let period = Duration::from_secs(6);
         let (heard, _plumbing) =
             tokio::join!(listened(&mut link, Over::Bluetooth, period), answer_unread(plumbing));
-        let Err(error) = heard else { panic!("listened over an incompatible bridge") };
+        let Err(error) = heard else { panic!("listened over an incompatible device") };
         assert_eq!(error.to_string(), refused(other_major()).to_string());
         assert!(matches!(error, UpdateError::Incompatible { .. }));
         assert!(start.elapsed() < period, "refused at the answer, not after the listen");

@@ -82,7 +82,7 @@ pub enum Screen {
         /// The item under the cursor, an index into [`HOME`].
         cursor: usize,
     },
-    /// Waiting for the bridge to announce itself over USB.
+    /// Waiting for the device to announce itself over USB.
     Connecting,
     /// The capture did not start.
     Refused {
@@ -240,12 +240,12 @@ pub enum Effect {
     None,
     /// The screen changed: draw it.
     Redraw,
-    /// Start a capture: wait for the bridge, or start the simulator.
+    /// Start a capture: wait for the device, or start the simulator.
     StartCapture {
         /// Scan Bluetooth beside Wi-Fi.
         bluetooth: bool,
     },
-    /// Stop waiting for the bridge and close the link.
+    /// Stop waiting for the device and close the link.
     CancelConnect,
     /// Home is up: let go of what a refused start held.
     Home,
@@ -505,7 +505,7 @@ impl UiState {
         }
     }
 
-    /// Show the bridge's answer to a power-cycle in `snapshot`, once.
+    /// Show the device's answer to a power-cycle in `snapshot`, once.
     pub fn power_answer(&mut self, snapshot: &Snapshot) {
         let Some(answer) = snapshot.power_answer else { return };
         if self.power_shown == Some(answer.id) {
@@ -832,7 +832,7 @@ impl UiState {
         let Some(row) = view.nodes.iter().find(|node| node.slot.index == index) else {
             return Effect::None;
         };
-        // A bridge with no carrier is refused here, so it is never sent a request it can only
+        // A device with no carrier is refused here, so it is never sent a request it can only
         // refuse.
         let why = match row.power_cycle {
             PowerCycle::NotConnected => wording::NOT_CONNECTED,

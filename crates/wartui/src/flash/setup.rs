@@ -1,4 +1,4 @@
-//! `flash-bridge`'s setup of a blank P4-WIFI6: choosing the board, asking the operator, writing
+//! `update-device`'s setup of a blank P4-WIFI6: choosing the board, asking the operator, writing
 //! the P4 C6 loader, reading its verdict, then writing the bridge firmware and waiting for it.
 //!
 //! **A silent CH343 is offered only after `board-info` names an ESP32-P4.** A CH343 that does
@@ -11,7 +11,7 @@
 //! the bridge, and a bridge that stopped answering is broken or absent, not blank; a setup
 //! would wipe its settings and Bluetooth bonds. The same holds for a bridge named by address:
 //! the probe heard no address from a blank P4, so an address cannot name one. Only a
-//! `--bridge` path can, and it is offered whenever its own CH343 is silent.
+//! `--device` path can, and it is offered whenever its own CH343 is silent.
 //!
 //! **Both images are had before the board is written**, so a failed build or download leaves
 //! the board as it was. Both are merged, written at 0x0, and replace the board's settings.
@@ -32,7 +32,7 @@
 //!
 //! **The bridge is known by its C6's address afterwards.** The running bridge reports its C6's
 //! address, and its P4's own only while the C6 does not answer. So the setup succeeds only on a
-//! `Ready` carrying another address than `board-info` read, and the `[bridge]` memory is written
+//! `Ready` carrying another address than `board-info` read, and the `[device]` memory is written
 //! from that one. A C6 that stays silent leaves nothing remembered, and a P4 that answers is
 //! never set up, so a rerun updates it; retrying the setup means blanking the P4 first.
 
@@ -89,8 +89,8 @@ const MAX_LINE: usize = 1024;
 /// What the loader prints before each of its lines.
 const PREFIX: &str = "wartui-loader: ";
 
-/// The silent CH343s flash-bridge may offer to set up, given what `target` refused: the one a
-/// `--bridge` path names; else, with nothing named or remembered and no bridge answering, every
+/// The silent CH343s update-device may offer to set up, given what `target` refused: the one a
+/// `--device` path names; else, with nothing named or remembered and no device answering, every
 /// silent one; else none.
 pub(super) fn blank_candidates(
     probed: &[Probed],
@@ -139,12 +139,12 @@ pub(super) fn choose(
     match p4s.len() {
         1 => Ok(p4s.remove(0)),
         0 => bail!(
-            "no P4 bridge answered, and no silent CH343 is an ESP32-P4: {}. See {}",
+            "no wartui device answered, and no silent CH343 is an ESP32-P4: {}. See {}",
             refused.join("; "),
             p4::FIRST_FLASH
         ),
         n => bail!(
-            "{n} silent CH343s are ESP32-P4s: {}. Name the one to set up with --bridge PATH",
+            "{n} silent CH343s are ESP32-P4s: {}. Name the one to set up with --device PATH",
             p4s.iter().map(|(board, _)| board.path.as_str()).collect::<Vec<_>>().join(", ")
         ),
     }
@@ -173,9 +173,9 @@ pub(super) fn consent(first_flash: bool, terminal: bool) -> Consent {
 /// The question put to the operator before a blank P4 is written.
 pub(super) fn prompt_text(board: &PortCandidate, p4: &BoardInfo) -> String {
     format!(
-        "{} is a blank ESP32-P4 ({}). Set it up as the bridge? This writes both chips, takes \
-         about two minutes, and clears any settings and Bluetooth bonds on it. The bridge is \
-         known afterwards by its C6's address. [y/N] ",
+        "{} is a blank ESP32-P4 ({}). Set it up as a wartui device? This writes both chips, \
+         takes about two minutes, and clears any settings and Bluetooth bonds on it. The device \
+         is known afterwards by its C6's address. [y/N] ",
         board.path,
         mac::short(&p4.mac)
     )
@@ -290,7 +290,7 @@ fn next(path: &str, verdict: &Verdict) -> Next {
             "{path}  rehearsal done; the C6 runs ESP-Hosted again, and nothing more is written"
         )),
         Verdict::Skipped(why) => Next::Bridge(Some(format!(
-            "{path}  the C6 loader was skipped: {why}; writing the bridge firmware"
+            "{path}  the C6 loader was skipped: {why}; writing the device firmware"
         ))),
     }
 }
@@ -415,7 +415,7 @@ impl Lines {
                 return Some(format!("{:<6} {text}", "C6"));
             }
             Said::Done if self.rehearsal => return None,
-            Said::Done => "the C6 is set up; writing the bridge firmware".to_owned(),
+            Said::Done => "the C6 is set up; writing the device firmware".to_owned(),
             Said::Failed(_) | Said::Skipped(_) => return None,
         };
         Some(format!("{:<6} {text}", self.label))
@@ -423,7 +423,7 @@ impl Lines {
 }
 
 /// Set up the blank P4 among the `silent` CH343s: the loader, its verdict, the bridge firmware
-/// and its C6's answer. `named` is whether `--bridge` named it, which keeps it unremembered.
+/// and its C6's answer. `named` is whether `--device` named it, which keeps it unremembered.
 pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) -> Result<()> {
     refuse_image(args.image.as_deref())?;
     espflash_present()?;
@@ -437,7 +437,7 @@ pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) ->
     let (board, info) = choose(judged)?;
     let path = board.path.clone();
     let label = mac::short(&info.mac).to_string();
-    println!("found  {path}: an ESP32-P4 ({label}) whose bridge did not answer");
+    println!("found  {path}: an ESP32-P4 ({label}) that did not answer as a wartui device");
     let loader = source(&P4_C6_LOADER, args.loader.as_deref(), None, RELEASE_TAG);
     println!("loader {}", loader.describe(args.dry_run));
     let image = source(&p4::P4_BRIDGE, None, args.firmware_dir.as_deref(), RELEASE_TAG);
@@ -447,7 +447,7 @@ pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) ->
             check_image(&read(file)?, Chip::Esp32p4, true)
                 .with_context(|| format!("checking {}", file.display()))?;
         }
-        println!("{path} would be set up: the loader, then the bridge firmware");
+        println!("{path} would be set up: the loader, then the device firmware");
         return Ok(());
     }
     match consent(args.first_flash, std::io::stdin().is_terminal()) {
@@ -511,13 +511,13 @@ pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) ->
         }
     }
     write(&path, &image)
-        .map_err(|why| anyhow::anyhow!("writing the bridge firmware to {path} failed: {why}"))?;
+        .map_err(|why| anyhow::anyhow!("writing the device firmware to {path} failed: {why}"))?;
 
-    println!("{path}  waiting for the bridge to answer with its C6's address");
+    println!("{path}  waiting for the device to answer with its C6's address");
     let Some(c6) = crate::interruptible(come_up(&label, &path, info.mac)).await? else {
         bail!("{}", c6_silent_text(&path, named));
     };
-    println!("{:<6} set up; the bridge is known by its C6's address", mac::short(&c6));
+    println!("{:<6} set up; the device is known by its C6's address", mac::short(&c6));
     bridge::remember(args, named, &board, c6);
     Ok(())
 }
@@ -532,7 +532,7 @@ fn write(path: &str, image: &Path) -> Result<(), String> {
 fn refuse_image(image: Option<&Path>) -> Result<()> {
     ensure!(
         image.is_none(),
-        "--image is an app-only image, and a new board needs the bridge's merged image; drop \
+        "--image is an app-only image, and a new board needs the device's merged image; drop \
          --image, or use --firmware-dir"
     );
     Ok(())
@@ -596,15 +596,15 @@ const C6_NO_VERDICT: &str = "no verdict from the C6 loader";
 
 /// Why the setup of `path` stopped while the loader ran, and what to do.
 fn loader_failed_text(path: &str, stopped: &Stopped) -> String {
-    const WAIT: &str = "The P4 runs the loader, and running flash-bridge again retries. The C6 \
+    const WAIT: &str = "The P4 runs the loader, and running update-device again retries. The C6 \
                         loader may still be writing, so wait a minute before running \
-                        flash-bridge again";
+                        update-device again";
     let next = match stopped {
         Stopped::Failed(why) if why.starts_with(C6_FAILED) => "The C6 loader refused or failed",
         Stopped::Failed(why) if why.starts_with(C6_NO_VERDICT) => WAIT,
         Stopped::Quiet(_) | Stopped::Overdue(_) | Stopped::FailedAfterC6(_) => WAIT,
         Stopped::Failed(_) | Stopped::Port(_) => {
-            "The P4 runs the loader, and running flash-bridge again retries"
+            "The P4 runs the loader, and running update-device again retries"
         }
     };
     format!(
@@ -615,20 +615,20 @@ fn loader_failed_text(path: &str, stopped: &Stopped) -> String {
 
 /// Why the setup of `path` ended without its C6 answering. The P4 then answers with its own
 /// address, so a plain rerun takes the ordinary update rather than the setup. An unnamed setup
-/// found the board on its own, so a plain retry finds it again; a named one needs `--bridge`.
+/// found the board on its own, so a plain retry finds it again; a named one needs `--device`.
 fn c6_silent_text(path: &str, named: bool) -> String {
     let retry = if named {
         format!(
-            "flash-bridge --bridge {path} --first-flash. A board named with --bridge is not \
-             remembered. To remember it, run `wartui flash-bridge` or `wartui run` once without \
-             --bridge while it is the only bridge attached, or keep naming it"
+            "update-device --device {path} --first-flash. A board named with --device is not \
+             remembered. To remember it, run `wartui update-device` or `wartui run` once without \
+             --device while it is the only wartui device attached, or keep naming it"
         )
     } else {
-        "flash-bridge --first-flash".to_owned()
+        "update-device --first-flash".to_owned()
     };
     format!(
-        "{path} runs the bridge firmware, but its C6 is not answering, so the bridge is not \
-         remembered. Running flash-bridge again updates the P4 and does not retry the setup. To \
+        "{path} runs the device firmware, but its C6 is not answering, so the device is not \
+         remembered. Running update-device again updates the P4 and does not retry the setup. To \
          retry it, blank the P4 with `espflash erase-region --chip esp32p4 --port {path} \
          --non-interactive 0x0 0x10000`, then run {retry}. The C6's header is the fallback, per {}",
         p4::FIRST_FLASH
@@ -725,7 +725,7 @@ mod tests {
             vec![(ch343("/dev/ttyACM0"), Ok(p4_info())), (ch343("/dev/ttyACM1"), Ok(p4_info()))];
         let error = choose(judged).unwrap_err().to_string();
         assert!(error.contains("/dev/ttyACM0") && error.contains("/dev/ttyACM1"), "{error}");
-        assert!(error.contains("--bridge"), "{error}");
+        assert!(error.contains("--device"), "{error}");
     }
 
     #[test]
@@ -735,7 +735,7 @@ mod tests {
         let error = choose(vec![(a, Err(Skip::ProbeFailed("port is busy".into())))])
             .unwrap_err()
             .to_string();
-        assert!(error.contains("no P4 bridge answered"), "{error}");
+        assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains("/dev/ttyACM0") && error.contains("port is busy"), "{error}");
         assert!(error.contains(p4::FIRST_FLASH), "{error}");
     }
@@ -856,7 +856,7 @@ mod tests {
         let stopped = Stopped::Failed("ota_begin: ESP_FAIL".into());
         let text = loader_failed_text("/dev/ttyACM0", &stopped);
         assert!(
-            text.contains("running flash-bridge again retries") && text.contains(p4::FIRST_FLASH),
+            text.contains("running update-device again retries") && text.contains(p4::FIRST_FLASH),
             "{text}"
         );
         assert!(!text.contains("wait a minute"), "{text}");
@@ -869,7 +869,7 @@ mod tests {
             Stopped::FailedAfterC6("something broke".into()),
         ] {
             let text = loader_failed_text("/dev/ttyACM0", &stopped);
-            assert!(text.contains("wait a minute before running flash-bridge"), "{text}");
+            assert!(text.contains("wait a minute before running update-device"), "{text}");
         }
     }
 
@@ -888,7 +888,9 @@ mod tests {
             let text = loader_failed_text("/dev/ttyACM0", &stopped);
             assert!(text.contains(&stopped.to_string()), "{text}");
             assert!(
-                text.contains("may still be writing, so wait a minute before running flash-bridge"),
+                text.contains(
+                    "may still be writing, so wait a minute before running update-device"
+                ),
                 "{text}"
             );
             assert!(text.contains(p4::FIRST_FLASH), "{text}");
@@ -911,8 +913,8 @@ mod tests {
         assert!(text.contains("not remembered") && text.contains(p4::FIRST_FLASH), "{text}");
         assert!(text.contains("does not retry the setup"), "{text}");
         assert!(text.contains(BLANK), "{text}");
-        assert!(text.contains("then run flash-bridge --first-flash. The C6's header"), "{text}");
-        assert!(!text.contains("--bridge") && !text.contains("several P4s"), "{text}");
+        assert!(text.contains("then run update-device --first-flash. The C6's header"), "{text}");
+        assert!(!text.contains("--device") && !text.contains("several P4s"), "{text}");
     }
 
     #[test]
@@ -920,14 +922,14 @@ mod tests {
         let text = c6_silent_text("/dev/ttyACM0", true);
         assert!(text.contains(BLANK), "{text}");
         assert!(
-            text.contains("then run flash-bridge --bridge /dev/ttyACM0 --first-flash. "),
+            text.contains("then run update-device --device /dev/ttyACM0 --first-flash. "),
             "{text}"
         );
         assert!(
             text.contains(
-                "A board named with --bridge is not remembered. To remember it, run `wartui \
-                 flash-bridge` or `wartui run` once without --bridge while it is the only bridge \
-                 attached, or keep naming it"
+                "A board named with --device is not remembered. To remember it, run `wartui \
+                 update-device` or `wartui run` once without --device while it is the only \
+                 wartui device attached, or keep naming it"
             ),
             "{text}"
         );
@@ -940,16 +942,18 @@ mod tests {
         for when in ["during", "after"] {
             let transcript = format!(
                 "wartui-loader: start\r\nwartui-loader: failed the P4 restarted {when} the OTA; \
-                 run flash-bridge again\r\n"
+                 run update-device again\r\n"
             );
             let mut port = transcript.as_bytes();
             let stopped = watch(&mut port, QUIET, WATCH_FOR, |_| {}).unwrap_err();
             assert_eq!(
                 stopped,
-                Stopped::Failed(format!("the P4 restarted {when} the OTA; run flash-bridge again"))
+                Stopped::Failed(format!(
+                    "the P4 restarted {when} the OTA; run update-device again"
+                ))
             );
             let text = loader_failed_text("/dev/ttyACM0", &stopped);
-            assert!(text.contains("running flash-bridge again retries"), "{text}");
+            assert!(text.contains("running update-device again retries"), "{text}");
             assert!(!text.contains("wait a minute"), "{text}");
         }
     }
@@ -990,9 +994,9 @@ mod tests {
         let Next::Bridge(Some(line)) =
             next("/dev/ttyACM0", &Verdict::Skipped("no ESP-Hosted on the C6".into()))
         else {
-            panic!("a skipped C6 loader goes on to the bridge firmware");
+            panic!("a skipped C6 loader goes on to the device firmware");
         };
-        assert!(line.ends_with("writing the bridge firmware"), "{line}");
+        assert!(line.ends_with("writing the device firmware"), "{line}");
     }
 
     #[test]
@@ -1003,7 +1007,7 @@ mod tests {
         );
         assert_eq!(
             source(&p4::P4_BRIDGE, None, None, Some("v1")),
-            Source::Release { tag: "v1".into(), asset: "wartui-p4-bridge-fw-esp32p4.bin" }
+            Source::Release { tag: "v1".into(), asset: "wartui-device-fw-esp32p4.bin" }
         );
         assert_eq!(
             source(&P4_C6_LOADER, Some(Path::new("l.bin")), None, Some("v1")),
@@ -1026,7 +1030,7 @@ mod tests {
         let refused = refuse_image(Some(Path::new("fw.bin"))).unwrap_err().to_string();
         assert_eq!(
             refused,
-            "--image is an app-only image, and a new board needs the bridge's merged image; \
+            "--image is an app-only image, and a new board needs the device's merged image; \
              drop --image, or use --firmware-dir"
         );
         assert!(refuse_image(None).is_ok());

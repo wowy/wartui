@@ -41,20 +41,20 @@ impl From<Pool> for ChannelPool {
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The pool to set. The bridge keeps it across its reboots. Without it, prints the pool.
+    /// The pool to set. The device keeps it across its reboots. Without it, prints the pool.
     #[arg(value_name = "POOL")]
     pool: Option<Pool>,
 
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -68,7 +68,7 @@ pub async fn run(args: Args) -> Result<()> {
     let wanted = args.pool.map(ChannelPool::from);
     let (status, taken) = match wanted {
         Some(pool) => {
-            println!("setting the pool to {pool} on bridge {}", mac::full(&info.mac));
+            println!("setting the pool to {pool} on device {}", mac::full(&info.mac));
             let set = ops::set_pool(&mut link, pool, &mut print_fault).await;
             let set = set.map_err(|error| link_error(error, NO_STATUS))?;
             (set.status, set.taken)
@@ -80,7 +80,7 @@ pub async fn run(args: Args) -> Result<()> {
     };
     println!("pool       {}", status.pool);
     if !taken {
-        bail!("the bridge did not take the pool");
+        bail!("the device did not take the pool");
     }
     Ok(())
 }

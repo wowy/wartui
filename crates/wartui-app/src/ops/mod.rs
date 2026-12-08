@@ -113,7 +113,7 @@ pub enum LinkError {
     #[error("{error}")]
     Queue { request: Request, error: SendError },
     /// The bridge shares only the frozen core with this host, so it takes no command here.
-    #[error("the bridge {} shares only the frozen core with this host", .0.version)]
+    #[error("the device {} shares only the frozen core with this host", .0.version)]
     Incompatible(BridgeCore),
 }
 
@@ -210,7 +210,7 @@ pub struct Setting {
 pub enum Cleared {
     /// Over USB: the status after, which shows whether the bonds went.
     Status(Box<Status>),
-    /// Over Bluetooth this host's bond went with the others, and the bridge disconnected it, or
+    /// Over Bluetooth this host's bond went with the others, and the device disconnected it, or
     /// the wait ran out first. Either is the expected end.
     Disconnected,
 }

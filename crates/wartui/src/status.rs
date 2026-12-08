@@ -1,4 +1,4 @@
-//! `wartui status` — ask the bridge how it is doing.
+//! `wartui status` — ask the device how it is doing.
 //!
 //! The only command that proves the link works in both directions, which makes
 //! it the first thing to reach for when records are not arriving: a bridge that
@@ -53,16 +53,16 @@ use crate::text::{SdForm, kib, sd_log_text, sd_speed_text, sd_text};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     pub(crate) bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -93,7 +93,7 @@ pub async fn run(args: Args) -> Result<()> {
     let Some(info) = wait_for_ready(&mut link, over, super::connect_wait(over)).await? else {
         bail!("{}", super::no_bridge_notice(args.bridge.as_deref(), over).await)
     };
-    println!("bridge     {}, firmware {}", mac::full(&info.mac), info.fw_version);
+    println!("device     {}, firmware {}", mac::full(&info.mac), info.fw_version);
     if let Standing::Fewer { older } = info.standing() {
         println!(
             "note       {}",
@@ -166,7 +166,7 @@ pub async fn run(args: Args) -> Result<()> {
         println!(
             "\n{dropped_tx} frames were discarded over those {}, because a host was \n\
              not reading or a burst arrived faster than the link could drain it. That \n\
-             includes any time the bridge spent powered with nothing attached. \n\
+             includes any time the device spent powered with nothing attached. \n\
              `wartui run` reports drops from the moment it connects, which is the \n\
              number that says whether a capture lost data.",
             human_uptime(uptime_ms)
@@ -449,11 +449,11 @@ fn silence_note(rx_count: u32, rx_oversize: u32) -> Option<String> {
         return None;
     }
     let heard = if rx_oversize > 0 {
-        "A node is sending records too long for this build; update it with `wartui ota`."
+        "A node is sending records too long for this build; update it with `wartui update-nodes`."
     } else {
-        "The bridge has had no record from a node."
+        "The device has had no record from a node."
     };
-    Some(format!("{heard} Check the nodes are powered and wired to the bridge's node bus."))
+    Some(format!("{heard} Check the nodes are powered and wired to the device's node bus."))
 }
 
 /// The bridge's announcement over `over` within `within`, or why the link went down first.
@@ -492,7 +492,7 @@ const PAIRING_RAN_OUT: &str =
 /// would understate it.
 fn ready_ran_out() -> String {
     format!(
-        "the bridge did not answer after the pairing. A USB host may hold it: it serves this PC \
+        "the device did not answer after the pairing. A USB host may hold it: it serves this PC \
          {HOST_SILENCE_SECS} s after its USB link goes quiet; run the command again"
     )
 }
@@ -511,7 +511,7 @@ pub(crate) fn not_ready_text(why: NotReady) -> String {
 }
 
 /// What every command says when the bridge does not answer its status request in time.
-pub(crate) const NO_STATUS: &str = "the bridge did not answer a status request";
+pub(crate) const NO_STATUS: &str = "the device did not answer a status request";
 
 /// Print a fault the bridge reports while a command waits, as `status` prints it. The bridge
 /// announces a standing fault as an `Error` once a host connects, such as a P4 updating its
@@ -756,13 +756,13 @@ mod tests {
     fn status_cmd_names_other_build_when_bridge_counted_only_oversize_records() {
         let note = silence_note(0, 3).expect("no node was heard");
         assert!(note.starts_with("A node is sending records too long"), "{note}");
-        assert!(note.contains("wired to the bridge's node bus"), "{note}");
+        assert!(note.contains("wired to the device's node bus"), "{note}");
     }
 
     #[test]
     fn status_cmd_says_no_record_when_bridge_counted_none() {
         let note = silence_note(0, 0).expect("no node was heard");
-        assert!(note.starts_with("The bridge has had no record from a node."), "{note}");
+        assert!(note.starts_with("The device has had no record from a node."), "{note}");
     }
 
     #[test]
@@ -996,7 +996,7 @@ mod tests {
         );
         assert_eq!(
             not_ready_text(NotReady::SilentAfterPairing),
-            "the bridge did not answer after the pairing. A USB host may hold it: it serves \
+            "the device did not answer after the pairing. A USB host may hold it: it serves \
              this PC 15 s after its USB link goes quiet; run the command again"
         );
     }
@@ -1021,7 +1021,7 @@ mod tests {
             .expect_err("runs out");
         assert_eq!(
             format!("{:?}", link_error(LinkError::NoAnswer(elapsed), NO_STATUS)),
-            "the bridge did not answer a status request\n\nCaused by:\n    deadline has elapsed"
+            "the device did not answer a status request\n\nCaused by:\n    deadline has elapsed"
         );
     }
 }

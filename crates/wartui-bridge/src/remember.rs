@@ -13,14 +13,14 @@
 //! scan. Each writes the address and its own value on every connection and clears them when the
 //! remembered board goes quiet, but it touches no file. Whoever seeds the handle
 //! decides whether the values outlive the process: `wartui run` keeps them in
-//! `wartui.toml` as `[bridge] mac`, `serial` and `bluetooth-address`, and every other command lets them go at exit.
-//! `wartui flash-bridge` writes that key too, for the board it found and flashed over USB, from
+//! `wartui.toml` as `[device] mac`, `serial` and `bluetooth-address`, and every other command lets them go at exit.
+//! `wartui update-device` writes that key too, for the board it found and flashed over USB, from
 //! its own probe rather than a handle; the link it updates over remembers into a handle it lets
 //! go. One owner for the file within a process is what keeps two threads from racing on
 //! whole-file saves.
 //!
 //! **Whether to remember at all is the operator's decision**, made in
-//! `wartui.toml` as `[bridge] remember` or from the settings modal. Off holds
+//! `wartui.toml` as `[device] remember` or from the settings modal. Off holds
 //! nothing: turning it off clears the slot, and nothing is recalled or
 //! remembered while it stays off. The slot and the switch are shared by every
 //! clone of one handle, because the transport and the view each hold one: a

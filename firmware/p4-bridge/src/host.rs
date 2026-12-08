@@ -31,8 +31,8 @@
 //! `src/wardrive_esp.rs`). A central's frames take [`take_frame`] too, from their own
 //! accumulator; a phone's commands never do. This writer takes the queue only while USB holds it,
 //! so it never writes a phone's lines to the CH343. Any UART0 frame but `Identify` takes the queue
-//! from the central or the phone, so `wartui flash-bridge` always gets in. An `Identify` leaves it
-//! where it is and is answered with one `Ready` written straight to UART0 ([`owe_ready`]), so a
+//! from the central or the phone, so `wartui update-device` always gets in. An `Identify` leaves
+//! it where it is and is answered with one `Ready` written straight to UART0 ([`owe_ready`]), so a
 //! port probe on the PC the bridge is plugged into costs the central or the phone nothing. Once
 //! UART0's gate closes on silence, a central still subscribed takes the queue back.
 //!

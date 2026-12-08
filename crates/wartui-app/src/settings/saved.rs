@@ -2,7 +2,7 @@
 //!
 //! **Every write goes through one path** (`State::prepare`, then `Settings::write`). It overlays
 //! the bridge the transport holds in the shared [`BridgeMemory`], so a save never writes back a
-//! bridge the transport has since replaced or forgotten. It writes `[bridge] link` only once a
+//! bridge the transport has since replaced or forgotten. It writes `[device] link` only once a
 //! bridge has announced itself over the run's link, since a link that never connected is no link
 //! to remember. It makes `remember` follow the live switch, whatever an earlier failed save left
 //! in the copy, so `remember` never contradicts `mac`. On success the written copy becomes the
@@ -129,11 +129,11 @@ struct State {
     memory: BridgeMemory,
     /// Whether the link is the simulator, whose bridge is not a board to remember.
     simulated: bool,
-    /// The link this run reaches its bridge over, saved as `[bridge] link` once it connects;
+    /// The link this run reaches its bridge over, saved as `[device] link` once it connects;
     /// `None` under the simulator, which saves no link.
     link: Option<Link>,
     /// Whether a bridge has announced itself over [`Self::link`]. Until then a save keeps
-    /// `[bridge] link` as the store had it.
+    /// `[device] link` as the store had it.
     link_proved: bool,
     /// The bridge [`Settings::follow`] last tried to save, so a failed save waits for the next
     /// change rather than repeating every frame.
@@ -263,7 +263,7 @@ impl Settings {
         let _saving = self.saving();
         let bridge = self.lock().follow_bridge();
         if let Some(Err(error)) = bridge.map(|pending| self.write(pending?)) {
-            tracing::debug!(%error, "could not save the bridge");
+            tracing::debug!(%error, "could not save the device");
         }
         let link = self.lock().follow_link(snapshot);
         if let Some(Err(error)) = link.map(|pending| self.write(pending?)) {
@@ -436,7 +436,7 @@ const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
 }
 
-/// What `[bridge] link` says once `link` is saved over `saved`: absent stays absent for USB,
+/// What `[device] link` says once `link` is saved over `saved`: absent stays absent for USB,
 /// since absent means USB.
 fn link_written(link: Link, saved: Option<Link>) -> Option<Link> {
     match (link, saved) {

@@ -450,7 +450,7 @@ fn store_round_trips_record_when_each_type_written() {
     assert_eq!(refused, (12, 3), "the since-boot counts as the heartbeat carried them");
 
     let live: bool = conn.query_row("SELECT live FROM heartbeat", [], |r| r.get(0)).unwrap();
-    assert!(!live, "replayed from the bridge's backlog");
+    assert!(!live, "replayed from the device's backlog");
 
     let mac: Vec<u8> = conn.query_row("SELECT mac FROM node", [], |r| r.get(0)).unwrap();
     assert_eq!(mac, NODE.to_vec(), "MACs are stored as six raw bytes, never as text");

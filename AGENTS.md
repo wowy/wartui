@@ -71,7 +71,7 @@ Run it without hardware — the simulator runs a fake fleet on a fake clock:
 
 ```sh
 cargo run -- --sim 3 --lat 37.7749 --lon -122.4194
-cargo run -- ports | status | sniff        # with a bridge plugged in
+cargo run -- ports | status | sniff        # with a device plugged in
 cargo run -- --log-file wartui.log run     # the only way to see transport logs
 ```
 
@@ -91,12 +91,12 @@ tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dis
 ```
 
 See what the view draws without a terminal: `tools/render.py --cols 120 --rows 30` runs the
-binary on a pty and prints the screen as text, `--keys jc` presses keys first, and `--bridge`
+binary on a pty and prints the screen as text, `--keys jc` presses keys first, and `--device`
 points it at the boards attached rather than the simulator. `README.md` § "Suggested tools" says
 when to reach for it over the `TestBackend` tests in `crates/wartui/src/tui/`.
 
 Refer to nodes by their slot label (`N7`), which is printed on the carrier. Use the last two
-octets only for bridges and USB-attached boards; `wartui ports` names each attached board by its
+octets only for devices and USB-attached boards; `wartui ports` names each attached board by its
 address, and `crates/wartui/README.md` § "Telling the boards apart" says why that works.
 
 **Never upload to WDGWars or WiGLE without asking the user directly first, every time.** That
@@ -170,9 +170,10 @@ binaries and creates the release.
    being tagged. A cancelled run counts as not green; dispatch another with
    `gh workflow run bindings.yml --ref main`. Then push `vX.Y.Z-rc.N` for a dry run, which
    publishes a pre-release: a draft's assets are not served at the URL a release binary fetches
-   from. On the bench, check that the rc binary's `flash-fleet`, `ota` and `flash-bridge` fetch the
-   rc's own assets. The rc stays as a pre-release: it is history, and `verify` skips `*-*` tags
-   when it finds the previous release, so a kept rc is never a final release's base.
+   from. On the bench, check that the rc binary's `flash-nodes`, `update-nodes` and
+   `update-device` fetch the rc's own assets. The rc stays as a pre-release: it is history, and
+   `verify` skips `*-*` tags when it finds the previous release, so a kept rc is never a final
+   release's base.
 3. Push `vX.Y.Z`, review the draft and publish it.
 
 A final release's notes are generated from the PRs merged since the previous final release,
@@ -321,8 +322,8 @@ the bottom one and a crate of its own.
   Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
   nothing of the binding's, and building it for the host compiles none of that stack.
 - **`crates/wartui`** — clap CLI (`run`/`export`/`analyze`/`upload`/`sniff`/`status`/`reset`/
-  `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-fleet`/`flash-bridge`/`ota`/
-  `bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
+  `power-cycle`/`fan`/`pool`/`sd`/`sd-log`/`scan`/`ports`/`flash-nodes`/`update-device`/
+  `update-nodes`/`bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
   `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
   `--usb-fd`, with no Bluetooth (`crates/wartui/README.md` § "Android, in Termux"). CI checks on
@@ -356,11 +357,11 @@ the bottom one and a crate of its own.
   a reflash and a fix there is tested with `cargo test --workspace` first. It forwards every node
   record to the host, heartbeats included. It reads heartbeats, and sighting batches while a phone
   is linked, and no other kind. Its image carries the C6's, and
-  updates it. It caches a node image in PSRAM for `wartui ota`, and builds `UpdateChunk`s from it,
-  a layout in the bus's frozen core (`src/cache.rs`). On a carrier it drives the lid fan
-  (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive esp` setting, the SD
-  log setting (`L`), the planner and its sparse node count, and the SD speed (`C`) in the `nvs`
-  partition, the settings the bridge rather than the host holds
+  updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
+  `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
+  drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
+  esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD
+  speed (`C`) in the `nvs` partition, the settings the bridge rather than the host holds
   (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over
   Bluetooth, through the C6, can be its host instead of USB (`src/ble.rs`): it keeps the C6's
   bonds in `nvs` too (`src/bonds.rs`), and the host bulk ring in PSRAM, past the node image cache.
@@ -392,7 +393,7 @@ the bottom one and a crate of its own.
   (`wartui_proto::first_flash`). Built with `rehearse`, it writes only into flash no table uses.
 - **`firmware/p4-c6-loader`** — the P4 half of that first flash: an ESP-IDF C app, built with
   `build.sh` and ESP-IDF v5.5.4, that pushes the C6 loader over SDIO and relays its lines to
-  `wartui flash-bridge`'s setup of a new board (`crates/wartui/src/flash/setup.rs`).
+  `wartui update-device`'s setup of a new board (`crates/wartui/src/flash/setup.rs`).
 - **`firmware/radio-image`** — the host-side crate both the P4 bridge's and the C6 loader's build
   scripts build p4-radio through, so both embed the same app.
 - **`firmware/common`** (`wartui-firmware`) — chip-level code the firmwares need and that needs
@@ -486,9 +487,9 @@ is here rather than only in a `//!`.
   node is shown as `needs update` (older) or `host behind` (newer), and the P4 leaves it out of
   its plan and sends it nothing. Once its heartbeat has named that version, its sighting batches
   are counted `incompatible` and not recorded. The P4 decodes heartbeats and sighting batches and encodes `Assign` and
-  `Stop`, so a change to those four layouts costs a P4 reflash too (`wartui flash-bridge`, from
+  `Stop`, so a change to those four layouts costs a P4 reflash too (`wartui update-device`, from
   the same tree); any other node message passes through it unread and does not.
-  `wartui ota` updates the nodes over the bus.
+  `wartui update-nodes` updates the nodes over the bus.
 - **The sighting trailer means what the kind says it means, and the wire layer never interprets
   it.** For Wi-Fi it is the roaming consortium element's body verbatim; for BLE it is a flags
   byte (random address, connectable), then two bytes of company identifier when the advertiser
@@ -502,7 +503,7 @@ is here rather than only in a `//!`.
   migration path is built for a fleet mid-upgrade and no code reads an older wire format to be
   helpful about it. Nothing decodes or drives a node on another major or minor: the P4 never
   assigns it and the host never records its sightings. Both identify it by the frozen heartbeat
-  identity, and `wartui ota` updates it, so update the fleet together. The node
+  identity, and `wartui update-nodes` updates it, so update the fleet together. The node
   firmware's `version` in `firmware/node/Cargo.toml` is bumped on every change to what its image
   builds from, Markdown aside: before 1.0 a minor bump may break the wire and a patch bump may not.
   `bus::NODE_VERSION` mirrors it, and `crates/wartui-proto/tests/integration/version.rs` fails
@@ -592,8 +593,8 @@ is here rather than only in a `//!`.
 - **An updated node image is confirmed only by hearing the bridge.** The first record from the P4 a
   trial image decodes — assign, stop, update confirm or an update record — marks it valid; nothing
   else does, because hearing the bridge is the whole test. A stopped P4 sends an idle node
-  nothing, so on a stopped fleet `wartui ota`'s `UpdateConfirm` or the next scan's `Assign` is what
-  confirms a trial image. Rollback is the node app's
+  nothing, so on a stopped fleet `wartui update-nodes`'s `UpdateConfirm` or the next scan's
+  `Assign` is what confirms a trial image. Rollback is the node app's
   job, since the prebuilt espflash bootloader has none and reads no image state: the third
   unconfirmed boot returns `otadata` to the other slot. The `trial` flash sector, not `otadata`,
   records which slot is on trial and how many times it has booted, one cleared bit per boot,
@@ -649,20 +650,20 @@ edit stops; follow the pointer before changing the rule.
   nothing else, which means finding a bridge never writes to a node, and `wartui reset` — which
   transmits before anything has identified itself — never sweeps at all. A CH343 reports a serial
   number of its own, so the bridge's address is learned only by asking: any CH343 gets
-  `Identify` every 500 ms for up to 3 s (`serial::probe`), for `wartui ports`, `flash-bridge` and
-  an address `--bridge` names, and the CH343's serial number is remembered beside the address so
+  `Identify` every 500 ms for up to 3 s (`serial::probe`), for `wartui ports`, `update-device` and
+  an address `--device` names, and the CH343's serial number is remembered beside the address so
   a run opens that port first.
   The GPS search is the other side: it opens everything but the fleet's boards (any CH343 and any
   Espressif vendor ID), and writes to none of them. `discover_ports` lists those boards for
-  `flash-fleet`, `flash-bridge`, boot watching and `wartui ports`, and `discover_bridges` is what the
-  sweep, the probe and `reset` read.
+  `flash-nodes`, `update-device`, boot watching and `wartui ports`, and `discover_bridges` is
+  what the sweep, the probe and `reset` read.
   → `crates/wartui-bridge/src/ports.rs` `//!`, `serial::probe` /
   `serial::select` / `serial::unambiguous_bridge`, `crates/wartui-desktop/src/discover.rs` `//!`
 - **A connection starts at its first `Ready`, on both links, and asks with `Identify` until one
   answers.** What decodes ahead of it was written before the connection and is dropped
   (`gate`), and until a `Ready` whose rest the host reads, it decodes only the frozen messages. Over USB a connection asks a CH343 every 500 ms, and any other port once. A CH343
   drains its UART, and a P4 booting behind it loses the first `Identify`. A path named with
-  `--bridge` that is not a listed CH343 may be a node, and a node that is not reading its USB
+  `--device` that is not a listed CH343 may be a node, and a node that is not reading its USB
   endpoint absorbs exactly one packet and NACKs the rest, which sit in the tty's output queue
   through a `close` that no signal can interrupt — 30 s measured against a node, during which the
   process cannot exit. The transport leaves a thread held in `write` or `close` behind after 2 s,
@@ -732,7 +733,7 @@ edit stops; follow the pointer before changing the rule.
   frozen core with it and nothing else.** Its `Ready`'s rest goes unread, and it is reported as
   `LinkEvent::Incompatible`, never as a connection. Toward it the host reads `Ready` and `Update`,
   sends `Identify`, `Reset` and `Update`, starts no capture and updates it; every other command
-  refuses it with one wording, and `flash-bridge` and a phone's `updateBridge` are the fix. A
+  refuses it with one wording, and `update-device` and a phone's `updateBridge` are the fix. A
   bridge a minor apart is compatible and a note. The send rule is enforced once, in `LinkHandle`'s
   sends, from a flag the transport sets from each `Ready`, since over USB a bridge turns
   compatible under a held connection. → `crates/wartui-bridge/src/lib.rs` `//!`, `src/gate.rs`
@@ -740,7 +741,7 @@ edit stops; follow the pointer before changing the rule.
 - **The P4's core 1 stays off.** Every future, the microSD card's included, is joined on core 0,
   and nothing calls `start_second_core`. esp-storage stalls the other core for every flash write,
   wherever it is, so a core 1 frozen holding a lock leaves core 0 spinning on it: on the bench,
-  `flash-bridge` updates restarted or hung the P4. → `firmware/p4-bridge/src/sd.rs` `//!`,
+  `update-device` updates restarted or hung the P4. → `firmware/p4-bridge/src/sd.rs` `//!`,
   `docs/p4-sd-findings.md`
 - **The SD log is the lowest-priority work on the P4, and never waits on anything or makes anything
   wait.** Producers copy each record into a ring that evicts its oldest, and a snapshot asks the
@@ -782,9 +783,9 @@ edit stops; follow the pointer before changing the rule.
   phone.** There is one stream and one credit window, so the queue goes to USB, to a central or to
   a phone, never two. A UART0 frame takes it from a phone with no notice, and the C6 admits no
   phone until UART0 has been silent 15 s.
-  Any other UART0 frame takes it, so `flash-bridge` over USB always gets in, and the central is
+  Any other UART0 frame takes it, so `update-device` over USB always gets in, and the central is
   told why. An `Identify` while a central owns it gets a `Ready` written straight to UART0: `wartui
-  ports`, `--bridge` lookups and a probe from another PC all send one, and taking the queue for
+  ports`, `--device` lookups and a probe from another PC all send one, and taking the queue for
   each dropped what was queued for the central. Once UART0 falls silent for 15 s, a central still
   subscribed takes the queue back.
   → `crates/wartui-proto/src/host_owner.rs` `//!`, `firmware/p4-bridge/src/ble.rs`
@@ -856,12 +857,12 @@ edit stops; follow the pointer before changing the rule.
   `firmware/p4-radio/src/last_panic.rs`;
   `firmware/p4-bridge/src/link.rs`, `relay`, and `src/main.rs`, `Shared::announce`
 - **Updates follow the link, and a failed one over Bluetooth is recovered over USB.**
-  `flash-bridge` and `ota` pick theirs as every command does (`link_for`). `flash-bridge` reads
-  its outcome from the frozen `image` and `trial` of each `Ready` that answers its `Identify` polls,
-  never from a log line. Over Bluetooth the P4's reboot and its C6's update each drop the link, so
-  it reads them across the reconnects, and nothing resumes a partly sent image. An upload the host
-  gives up on before it is verified, the bridge's own image or the node image cache's, is ended
-  with `Abort` (`wartui_bridge::pace::abort`).
+  `update-device` and `update-nodes` pick theirs as every command does (`link_for`).
+  `update-device` reads its outcome from the frozen `image` and `trial` of each `Ready` that
+  answers its `Identify` polls, never from a log line. Over Bluetooth the P4's reboot and its
+  C6's update each drop the link, so it reads them across the reconnects, and nothing resumes a
+  partly sent image. An upload the host gives up on before it is verified, the bridge's own image
+  or the node image cache's, is ended with `Abort` (`wartui_bridge::pace::abort`).
   → `crates/wartui-app/src/update/bridge.rs` `//!`
 - **One receiver write in flight: none within 50 ms of the last.** The bridge holds one host write
   for its GPS receiver and drops a write that finds it full, so the engine sends no `GpsWrite`
@@ -932,14 +933,18 @@ edit stops; follow the pointer before changing the rule.
   The lid fan's model, a Noctua NF-A6x15 5V PWM, may be named: it is the operator's fan, plugged
   into the header, not a part of the board.
 - **No full real MAC address** in docs, comments, tests, commit messages or PRs, quoted output
-  included. Name a board by its last two octets (`96:C4`), the form `--bridge` takes, and shorten
+  included. Name a board by its last two octets (`96:C4`), the form `--device` takes, and shorten
   a quoted line to them (`…:6A:4C on Esp32S3`). Where a whole address is needed, as in a test, use
   a locally administered one (`02:00:5E:10:44:C0`). Broadcast is fine.
-- **Words an operator reads call the board a device**: "the device", "a wartui device" ("no
-  wartui device is advertising"), never "bridge". The board is one wardriving device, not a
-  bridge to another. Command names (`wartui flash-bridge`) and identifiers (`wartui-bridge`,
-  `BridgeInfo`, `Stage::NoBridge`) keep the word. `wartui-mobile`'s wording follows this rule;
-  the TUI's and the Pager's do not yet.
+- **Words and names an operator meets call the board a device**: "the device", "a wartui
+  device" ("no wartui device is advertising"), never "bridge". That covers commands
+  (`update-device`), flags (`--device`), `wartui.toml` (`[device]`) and release assets. The board
+  is one wardriving device, not a bridge to another. Rust identifiers and crate names
+  (`wartui-bridge`, `BridgeInfo`) keep the word. Text that names one chip keeps the chip: "the
+  device's C6".
+- **Name a port by its label on the case**: DATA (the P4's USB-C), POWER (the USB-PD input),
+  QWIIC (the Qwiic I2C port, which takes the optional GPS), and each node's USB-C, labeled with
+  its slot (`N4`). Never "Type-C" or "the CH343 port".
 - Use American spellings at all times: in prose, doc comments, identifiers, test names and
   commit messages (`meters`, `behavior`, `color`, `recognize`).
 - Write short sentences with one idea each. Lead with what the reader does or sees, then the

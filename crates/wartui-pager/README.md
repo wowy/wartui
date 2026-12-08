@@ -4,13 +4,13 @@ wartui on Hak5's WiFi Pineapple Pager: the fleet drawn on the Pager's 480×222 s
 [`pagerctl`](https://crates.io/crates/pagerctl), and steered with its buttons. It runs the same
 capture as the terminal view, from `wartui_app::view::View`.
 
-It reaches the bridge over USB, on the Pager's USB-A port, or runs the simulator. It uploads
+It reaches a wartui device over USB, on the Pager's USB-A port, or runs the simulator. It uploads
 captures to WDGWars and WiGLE, exports them as WiGLE CSVs, and deletes them.
 
 ## Installing
 
-It needs Pager firmware 2.0 or later. Plug the bridge into the Pager's USB-A port, with the cable
-to the board's DATA port.
+It needs Pager firmware 2.0 or later. Plug the device into the Pager's USB-A port, with the cable
+to its DATA port.
 
 1. Download a release's `wartui-pager-payload-vX.Y.Z.tar.gz`, or a CI run's
    `wartui-pager-payload-vX.Y.Z-N-g<commit>.tar.gz`: N commits after `vX.Y.Z`, at `<commit>`.
@@ -39,15 +39,15 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The payload | `/root/payloads/user/reconnaissance/wartui` |
 | The config | `/root/.config/wartui/wartui.toml`: the payload sets `HOME` to `/root` |
 | Captures and exports | `/root/loot/wartui` |
-| The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per bridge |
+| The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per device |
 
 ## Running it
 
 ```sh
-wartui-pager                                # the bridge over USB
+wartui-pager                                # the device over USB
 wartui-pager --sim 14                       # 0 to 14 simulated nodes instead
 wartui-pager --config PATH                  # wartui.toml, as `wartui --config` reads it
-wartui-pager --log-file PATH                # the only way to see transport logs on the device
+wartui-pager --log-file PATH                # the only way to see transport logs on the Pager
 ```
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
@@ -55,15 +55,15 @@ one. The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL
 binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary
 takes the screen itself.
 
-Either start waits on Connecting until the bridge announces itself, showing each reason the
-link gives. With no bridge attached, it says to check the cable goes to the board's DATA port.
-No capture file exists until then. For a bridge on another firmware, Connecting shows the fix
-(update it with `flash-bridge` on a desktop) and keeps waiting, and B goes Home. A capture file
-that cannot be created shows Capture not started.
+Either start waits on Connecting until the device announces itself, showing each reason the
+link gives. With no device attached, it says to check the cable goes to its DATA port.
+No capture file exists until then. For a device on another firmware, Connecting shows the fix
+(update it with `wartui update-device` on a desktop) and keeps waiting, and B goes Home. A
+capture file that cannot be created shows Capture not started.
 
-Start WiFi + BT capture adds Bluetooth to the scan, on the node the bridge picks. The settings'
+Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The settings'
 `scan bt` row shows the mode and still toggles it during the capture. The choice is not kept,
-since the bridge keeps no scan mode, so Home opens on Start WiFi capture.
+since the device keeps no scan mode, so Home opens on Start WiFi capture.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
@@ -172,7 +172,7 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 
 ## Hak5's `pineapd`
 
-`pineapd` reads a GPS on the USB-A port by default, and takes a share of the bridge's stream. A
+`pineapd` reads a GPS on the USB-A port by default, and takes a share of the device's stream. A
 USB capture turns its GPS off (`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before
 the link opens, and sets the value it read back and restarts it again when the capture ends. The
 change is never committed, so a reboot restores it after a `SIGKILL`. If `pineapd`'s GPS is
@@ -195,7 +195,7 @@ command takes about 0.4 s of the second the firmware allows.
 
 ## Troubleshooting
 
-- **No bridge found.** Check that the cable goes to the board's DATA port.
+- **No device found.** Check that the cable goes to the device's DATA port.
 - **The screen stays taken after the app.** A stop that overruns the firmware's second kills the
   payload before it gives the screen back. Run `UI_RELEASE` over SSH.
 - **Stopping it from SSH.** Send `SIGINT` to the payload's process group, as the firmware does:

@@ -26,14 +26,14 @@ because a first `draw` writes only the cells it considers non-empty: cargo's
 compile chatter would sit under the view for the rest of the render. Building
 first also puts a compile error in front of you instead of inside the grid.
 
-The simulator is what runs unless `--bridge` asks for the fleet on the desk. It needs
+The simulator is what runs unless `--device` asks for the fleet on the desk. It needs
 no hardware, and it is also what keeps the GPS search from opening every serial port on
-the machine — so `--bridge` passes `--gps bridge`, unless the caller passes a GPS flag of
-their own: the bridge's own receiver is read if it has one, and no host port is opened. `--lat`/`--lon`
-pin a position for whatever that leaves unfixed.
+the machine — so `--device` passes `--gps device`, unless the caller passes a GPS flag of
+their own: the device's own receiver is read if it has one, and no host port is opened.
+`--lat`/`--lon` pin a position for whatever that leaves unfixed.
 
 Real nodes answer on their own schedule rather than an accelerated clock, which is what
-`--after` and `--settle` default differently for: the bridge sends a share at once, but
+`--after` and `--settle` default differently for: the device sends a share at once, but
 the node's next heartbeat, up to 5 s away, is what shows it held, so a Bluetooth toggle read
 a second later reads as pending when it is merely early.
 
@@ -42,14 +42,14 @@ otherwise leaves a `wartui-<date>.db` wherever it was started. `--db` keeps it i
 which is worth having on hardware: what the fleet heard is not reproducible.
 
 The settings go to a temporary `wartui.toml` that starts empty and is deleted the same way, since
-`run` saves the settings modal and a `--bridge` that answers to whichever config it was given,
+`run` saves the settings modal and a `--device` that answers to whichever config it was given,
 and the operator's own is not a render's to change. Nor is it read, so a render depends on nothing
-about the machine. `--config` passed through `-- ARGS` is used instead. A bare `--bridge` therefore
-has no remembered bridge and finds the board by sweeping the attached P4 bridges, so naming the
-bridge is the way to avoid opening another one. A `--bridge` render also drives the real fleet:
-`run` starts the bridge's scan on the pool it holds, on otherwise default host settings, so
+about the machine. `--config` passed through `-- ARGS` is used instead. A bare `--device` therefore
+has no remembered device and finds the board by sweeping the attached wartui devices, so naming the
+device is the way to avoid opening another one. A `--device` render also drives the real fleet:
+`run` starts the device's scan on the pool it holds, on otherwise default host settings, so
 the screen is not the operator's own setup, and the settings' `scan bt` row toggles the
-bridge's Bluetooth scan. Its closing `q` stops the scan.
+device's Bluetooth scan. Its closing `q` stops the scan.
 """
 
 import argparse
@@ -78,8 +78,8 @@ DEFAULT_LAT, DEFAULT_LON = 37.7749, -122.4194
 
 PLAIN = ("default", "default", False, False)
 
-# `--bridge` given without a value: wartui finds the board, exactly as it does when its
-# own `--bridge` is left off. A sentinel rather than a string, so no device could name it.
+# `--device` given without a value: wartui finds the board, exactly as it does when its
+# own `--device` is left off. A sentinel rather than a string, so no port could name it.
 DETECT = object()
 
 DEFAULT_SIM_NODES = 3
@@ -90,7 +90,7 @@ DEFAULT_SIM_NODES = 3
 # comes every five seconds once the node is assigned, so a screen read any sooner than this
 # shows a share that is still on its way as one that never arrives.
 SIM_AFTER, SIM_SETTLE = 4.0, 1.0
-BRIDGE_AFTER, BRIDGE_SETTLE = 15.0, 15.0
+DEVICE_AFTER, DEVICE_SETTLE = 15.0, 15.0
 
 # How much of what the child writes after `q` to keep, and how much of that to report if it
 # never gave the terminal back, when all of it is the end of a frame.
@@ -295,13 +295,13 @@ def main(args):
     lat = DEFAULT_LAT if args.lat is None else args.lat
     lon = DEFAULT_LON if args.lon is None else args.lon
 
-    bridge = args.bridge is not None
-    if bridge and args.sim is not None:
-        sys.exit("--bridge renders the fleet on the desk, and --sim a fake one; pick one")
+    device = args.device is not None
+    if device and args.sim is not None:
+        sys.exit("--device renders the fleet on the desk, and --sim a fake one; pick one")
     if args.after is None:
-        args.after = BRIDGE_AFTER if bridge else SIM_AFTER
+        args.after = DEVICE_AFTER if device else SIM_AFTER
     if args.settle is None:
-        args.settle = BRIDGE_SETTLE if bridge else SIM_SETTLE
+        args.settle = DEVICE_SETTLE if device else SIM_SETTLE
 
     binary = args.bin or build()
     # The config is a temporary file from here on, and so is the capture unless `--db`
@@ -325,23 +325,23 @@ def command_for(args, binary, db, config, lat, lon):
     # A `--config` passed through means the caller has chosen, and clap refuses a second.
     if not any(arg == "--config" or arg.startswith("--config=") for arg in args.rest):
         command += ["--config", config]
-    if args.bridge is None:
+    if args.device is None:
         command += ["--sim", str(DEFAULT_SIM_NODES if args.sim is None else args.sim)]
     else:
-        if args.bridge is not DETECT:
-            command += ["--bridge", args.bridge]
+        if args.device is not DETECT:
+            command += ["--device", args.device]
         # Not simulating means `run` goes looking for a receiver, opening every attached
-        # port that is not an Espressif board. `--gps bridge` reads the bridge's own
+        # port that is not an Espressif board. `--gps device` reads the device's own
         # receiver, if it has one, and opens no host port: a search is a poor thing to run
         # across someone's desk for the sake of a screenshot. Any GPS flag passed through
         # means the caller has chosen: `--gps` names a receiver, `--no-gps` reads none, and
-        # `run` refuses `--gps-baud` beside `--gps bridge`.
+        # `run` refuses `--gps-baud` beside `--gps device`.
         gps_flags = ("--gps", "--no-gps", "--gps-baud")
         chosen = any(
             arg in gps_flags or arg.startswith(("--gps=", "--gps-baud=")) for arg in args.rest
         )
         if not chosen:
-            command += ["--gps", "bridge"]
+            command += ["--gps", "device"]
     command += ["--lat", repr(lat), "--lon", repr(lon)]
     return command + args.rest
 
@@ -392,18 +392,18 @@ def render(args, binary, db, config, lat, lon):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Render the running view as text.")
     parser.add_argument("--sim", type=int, metavar="NODES",
-                        help=f"fake nodes to run; {DEFAULT_SIM_NODES} unless --bridge")
-    parser.add_argument("--bridge", nargs="?", const=DETECT, metavar="PATH|MAC",
-                        help="render the attached fleet instead, optionally naming the bridge")
+                        help=f"fake nodes to run; {DEFAULT_SIM_NODES} unless --device")
+    parser.add_argument("--device", nargs="?", const=DETECT, metavar="PATH|MAC",
+                        help="render the attached fleet instead, optionally naming the device")
     parser.add_argument("--cols", type=int, default=120, help="terminal width to lay out at")
     parser.add_argument("--rows", type=int, default=30, help="terminal height to lay out at")
     parser.add_argument("--after", type=float, metavar="SECONDS",
                         help=f"how long to let the fleet fill in first; {SIM_AFTER:g}s, "
-                             f"or {BRIDGE_AFTER:g}s with --bridge")
+                             f"or {DEVICE_AFTER:g}s with --device")
     parser.add_argument("--keys", default="", help="keys to press first, e.g. jjc")
     parser.add_argument("--settle", type=float, metavar="SECONDS",
                         help=f"how long to let a key land; {SIM_SETTLE:g}s, or "
-                             f"{BRIDGE_SETTLE:g}s with --bridge")
+                             f"{DEVICE_SETTLE:g}s with --device")
     parser.add_argument("--attrs", action="store_true", help="also list everything drawn in color")
     parser.add_argument("--lat", type=float, help="position to record; both halves or neither")
     parser.add_argument("--lon", type=float)

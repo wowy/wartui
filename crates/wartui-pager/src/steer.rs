@@ -2,9 +2,9 @@
 //! saying what happened. Tests build `Controls::new(tx, settings)` and read what arrives on the
 //! other end, so every interaction is checked without a session.
 //!
-//! **What reaches the bridge is checked again as it goes.** A power-cycle confirmed after the link
+//! **What reaches the device is checked again as it goes.** A power-cycle confirmed after the link
 //! dropped is refused, since the transport holds commands while it reconnects and would cut the
-//! node whenever the bridge came back. A settings screen whose apply finds the engine busy stays
+//! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
 
 use wartui_app::session::Controls;

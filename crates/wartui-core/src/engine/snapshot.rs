@@ -261,7 +261,7 @@ pub fn sd_formatted_text(outcome: SdFormatOutcome) -> String {
 }
 
 /// Why a bridge with no carrier board cannot power-cycle a node, as the operator reads it.
-pub const NO_CARRIER: &str = "this bridge has no carrier board, so it cannot switch node power";
+pub const NO_CARRIER: &str = "this device has no carrier board, so it cannot switch node power";
 
 /// What the operator reads of a power-cycle's `outcome` for `slot` on `board`.
 #[must_use]
@@ -517,7 +517,7 @@ mod tests {
         host.set_status(GpsStatus::NoReceiver);
         let gps = shown(&engine_without_bridge_receiver(&host, start), start);
         assert_eq!(gps.status, GpsStatus::NoReceiver);
-        assert!(gps.via_bridge, "the host's search found nothing, so the bridge's is shown");
+        assert!(gps.via_bridge, "the host's search found nothing, so the device's is shown");
     }
 
     #[test]

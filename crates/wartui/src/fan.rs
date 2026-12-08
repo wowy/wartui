@@ -20,25 +20,25 @@ use wartui_proto::mac;
 use crate::status::{NO_STATUS, link_error, print_fault};
 
 /// What a bridge with no carrier answers.
-const NO_FAN: &str = "this bridge has no carrier board, so it has no fan";
+const NO_FAN: &str = "this device has no carrier board, so it has no fan";
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The duty to set, 0 to 100 percent. The bridge keeps it across its reboots. Without it,
+    /// The duty to set, 0 to 100 percent. The device keeps it across its reboots. Without it,
     /// prints the duty and speed.
     #[arg(value_name = "DUTY", value_parser = clap::value_parser!(u8).range(0..=100))]
     duty: Option<u8>,
 
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -53,7 +53,7 @@ pub async fn run(args: Args) -> Result<()> {
     let duty = args.duty.and_then(FanDuty::new);
     let (status, taken) = match duty {
         Some(duty) => {
-            println!("setting the fan to {duty} on bridge {}", mac::full(&info.mac));
+            println!("setting the fan to {duty} on device {}", mac::full(&info.mac));
             let set = ops::set_fan(&mut link, duty, &mut print_fault).await;
             let set = set.map_err(|error| link_error(error, NO_STATUS))?;
             (set.status, set.taken)
@@ -65,7 +65,7 @@ pub async fn run(args: Args) -> Result<()> {
     };
     println!("fan        {}", crate::status::fan_text(status.fan));
     if !taken {
-        bail!("the bridge did not take the duty");
+        bail!("the device did not take the duty");
     }
     Ok(())
 }

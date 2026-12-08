@@ -16,8 +16,8 @@ changelog:
       labels: [pager-app]
     - title: Node firmware
       labels: [node-firmware]
-    - title: Bridge firmware
-      labels: [bridge-firmware]
+    - title: Device firmware
+      labels: [device-firmware]
     - title: Dependencies
       labels: [dependencies]
     - title: Docs and tooling

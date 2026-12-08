@@ -689,7 +689,7 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
                 let now = !BridgeMemory::default().is_enabled();
                 assert_eq!(edit.remember_bridge, now);
                 assert_eq!(controls.settings().memory().is_enabled(), now);
-                let said = if now { "bridge remembered" } else { "bridge forgotten" };
+                let said = if now { "device remembered" } else { "device forgotten" };
                 assert!(notice.contains(said), "{notice}");
             }
             Row::WaitForFix => {

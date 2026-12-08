@@ -17,7 +17,7 @@ pager-app:
 node-firmware:
   - changed-files:
       - all-globs-to-any-file: ['firmware/{node,common}/**', '!**/*.md']
-bridge-firmware:
+device-firmware:
   - changed-files:
       - all-globs-to-any-file: ['firmware/{p4-bridge,p4-radio,radio-image,p4-c6-loader,c6-loader,common}/**', '!**/*.md']
 documentation:

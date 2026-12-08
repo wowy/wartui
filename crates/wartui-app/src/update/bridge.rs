@@ -1,6 +1,6 @@
 //! The P4 bridge's update, sent over the link the host already reaches it over.
 //!
-//! **The link carries the update.** Over USB the board's Type-C reaches the P4's UART0 through a
+//! **The link carries the update.** Over USB the board's DATA port reaches the P4's UART0 through a
 //! CH343, the port the first flash also uses (`firmware/p4-bridge/README.md` § "First flash");
 //! over Bluetooth the C6 forwards the host's frames to the P4. After the first flash the P4 takes
 //! its app image as `HostToBridge::Update` ops: the `radio_link::update` layout it sends its own
@@ -190,7 +190,7 @@ pub enum Failed {
     #[error("the link closed")]
     Closed,
     /// While sending, the bridge restarted into another image than the send began against.
-    #[error("the bridge restarted into another image while sending")]
+    #[error("the device restarted into another image while sending")]
     RestartedIntoOther,
     /// The link stopped writing the image at `percent`: a port that stopped draining, not a
     /// receiver that stopped answering.
@@ -208,10 +208,10 @@ pub enum Failed {
     #[error("stopped before the install")]
     Stopped,
     /// No new life answered within `secs` of the install, over `over`.
-    #[error("the bridge did not come back within {secs} s over {over:?}")]
+    #[error("the device did not come back within {secs} s over {over:?}")]
     NoComeBack { over: Link, secs: u64 },
     /// Over Bluetooth, a `Ready` from the life before the install: the install never reached it.
-    #[error("the bridge never took the install")]
+    #[error("the device never took the install")]
     NeverTookInstall,
     /// The bridge came back on the image it ran before.
     #[error("rolled back")]
@@ -228,7 +228,7 @@ pub enum Failed {
     #[error("installed, still on trial")]
     NoConfirm { secs: Option<u64> },
     /// Over Bluetooth, the wait ended with no new life judged.
-    #[error("the bridge did not come back")]
+    #[error("the device did not come back")]
     NotBack,
 }
 
@@ -447,7 +447,7 @@ impl<'a> Update<'a> {
     async fn abort(&mut self, link: &mut LinkHandle) -> Failed {
         let session = self.sender.session();
         let ended = pace::abort(link, session, HostToBridge::Update, update_status).await;
-        tracing::debug!(session, ended, "bridge update aborted");
+        tracing::debug!(session, ended, "device update aborted");
         Failed::Stopped
     }
 
@@ -1499,7 +1499,7 @@ mod tests {
     ) -> (tokio::time::Instant, usize) {
         let trial = script.trials[0];
         let uptime_ms = if script.over == Link::Bluetooth {
-            let reason = "the bridge disconnected".to_owned();
+            let reason = "the device disconnected".to_owned();
             let cause = DisconnectCause::Other;
             events.push(LinkEvent::Disconnected { reason, cause });
             0

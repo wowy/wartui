@@ -1,12 +1,12 @@
-//! `wartui flash-bridge` — bridge firmware onto exactly one board, the P4 bridge.
+//! `wartui update-device` — device firmware onto exactly one wartui device.
 //!
 //! **The board is chosen before any image is sent, and only when the choice is certain.** Each
-//! attached CH343 is asked which bridge it is (`serial::probe`), and the choice is made among
+//! attached CH343 is asked which device it is (`serial::probe`), and the choice is made among
 //! those that answered: a node beside one blocks nothing, and no node can be chosen. So the target
-//! is the P4 bridge `--bridge` names, which must answer; else the bridge remembered in
-//! `wartui.toml`, which must answer; else, with none remembered, the only P4 bridge that answered.
-//! A remembered bridge that does not answer is a refusal even when another P4 bridge does: that
-//! board is known not to be the bridge. A remembered address that a node carries is refused too,
+//! is the device `--device` names, which must answer; else the device remembered in
+//! `wartui.toml`, which must answer; else, with none remembered, the only device that answered.
+//! A remembered device that does not answer is a refusal even when another device does: that
+//! board is known not to be the device. A remembered address that a node carries is refused too,
 //! which is why the listing holds every fleet board: the refusal has to say which of the two it
 //! is. Several and none known is a refusal that lists them, never a guess.
 //!
@@ -16,15 +16,15 @@
 //! firmware. With none left, the refusal stands and points at the first flash by hand
 //! ([`p4::FIRST_FLASH`]).
 //!
-//! **A board found here is remembered once flashed.** `flash-bridge` saves its address and its
-//! CH343's serial number to `wartui.toml` as `[bridge] mac` and `serial`, the way `run` does once
-//! it connects, so `run` and the next `flash-bridge` open that board first. Nothing is saved with remembering off, or for a board
-//! named with `--bridge`: one flashed by name is often some other device, and must not disturb
-//! which bridge the main fleet's `run` uses. A save that fails leaves the flash a success, and says
+//! **A board found here is remembered once flashed.** `update-device` saves its address and its
+//! CH343's serial number to `wartui.toml` as `[device] mac` and `serial`, the way `run` does once
+//! it connects, so `run` and the next `update-device` open that board first. Nothing is saved with remembering off, or for a board
+//! named with `--device`: one flashed by name is often some other device, and must not disturb
+//! which device the main fleet's `run` uses. A save that fails leaves the flash a success, and says
 //! so.
 //!
-//! **A P4 bridge is updated over its own link** (`super::p4`), picked as every command picks one
-//! (`crate::link_for`): `--link`, else a `--bridge` path's USB, else `[bridge] link`, else USB.
+//! **The device is updated over its own link** (`super::p4`), picked as every command picks one
+//! (`crate::link_for`): `--link`, else a `--device` path's USB, else `[device] link`, else USB.
 //!
 //! **Over Bluetooth, the bridge is the one named or remembered there**
 //! (`reset::bluetooth_target`), never one a scan happens to hear, and nothing is probed or saved:
@@ -48,22 +48,22 @@ use crate::{config, spec};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
-    /// Which P4 bridge to flash, by path, by address or by the end of it (`71:F4`), which must
-    /// match one P4 bridge that answers; a path whose CH343 is silent is offered for setup
-    /// instead. It is not remembered. Without it, the bridge remembered
-    /// in `wartui.toml`, which must answer; else, with none remembered, the only P4 bridge that
-    /// answers. A board found without it is remembered as the bridge once flashed.
-    #[arg(long, value_name = "PATH|MAC")]
+    /// Which device to update, by path, by address or by the end of it (`71:F4`), which must
+    /// match one wartui device that answers; a path whose CH343 is silent is offered for setup
+    /// instead. It is not remembered. Without it, the device remembered
+    /// in `wartui.toml`, which must answer; else, with none remembered, the only wartui device that
+    /// answers. A board found without it is remembered as the device once flashed.
+    #[arg(long = "device", value_name = "PATH|MAC")]
     pub bridge: Option<String>,
 
-    /// Send the update over this link: `usb` or `bluetooth`. `[bridge] link` in `wartui.toml`
-    /// when omitted, else `usb`; a `--bridge` path is always USB. Over Bluetooth it goes to the
-    /// bridge `--bridge` names or the one remembered there, slower than over USB, and a failed
+    /// Send the update over this link: `usb` or `bluetooth`. `[device] link` in `wartui.toml`
+    /// when omitted, else `usb`; a `--device` path is always USB. Over Bluetooth it goes to the
+    /// device `--device` names or the one remembered there, slower than over USB, and a failed
     /// update is recovered over USB.
     #[arg(long, value_name = "LINK", value_parser = crate::config::link_parser())]
     pub link: Option<Link>,
 
-    /// Read and save the remembered bridge in this file instead of the default `wartui.toml`. A
+    /// Read and save the remembered device in this file instead of the default `wartui.toml`. A
     /// file that does not load refuses the run; see `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
@@ -72,16 +72,16 @@ pub struct Args {
     #[arg(long, value_name = "BIN", conflicts_with = "firmware_dir")]
     pub image: Option<PathBuf>,
 
-    /// Build the image from the P4 bridge firmware in this directory.
+    /// Build the image from the device firmware in this directory.
     #[arg(long, value_name = "DIR")]
     pub firmware_dir: Option<PathBuf>,
 
     /// Say where the image would come from and which board would be updated, then stop. Builds,
-    /// downloads and sends no image; over USB, each CH343 is still asked which bridge it is.
+    /// downloads and sends no image; over USB, each CH343 is still asked which device it is.
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Set up a P4 that does not answer without asking: the answer to flash-bridge's
+    /// Set up a P4 that does not answer without asking: the answer to update-device's
     /// y/N. A P4 that answers is updated as always, flag or not.
     #[arg(long)]
     pub first_flash: bool,
@@ -126,7 +126,7 @@ pub async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// The link the update goes over, given the `[bridge]` table `wartui.toml` holds.
+/// The link the update goes over, given the `[device]` table `wartui.toml` holds.
 fn link(args: &Args, remembered: &config::Bridge) -> Result<Link> {
     crate::link_for(args.link, args.bridge.as_deref(), remembered.link)
 }
@@ -135,13 +135,14 @@ fn link(args: &Args, remembered: &config::Bridge) -> Result<Link> {
 /// where this program has no Bluetooth.
 async fn over_bluetooth(args: &Args, remembered: &config::Bridge) -> Result<()> {
     crate::refuse_absent_bluetooth()?;
-    let bridge = crate::reset::bluetooth_target(args.bridge.as_deref(), remembered, "flash-bridge")
-        .map_err(anyhow::Error::msg)?;
+    let bridge =
+        crate::reset::bluetooth_target(args.bridge.as_deref(), remembered, "update-device")
+            .map_err(anyhow::Error::msg)?;
     let memory = crate::unsaved_memory(remembered);
     p4::run(args, p4::Target::Bluetooth { bridge, memory }).await
 }
 
-/// Remember the flashed board as the bridge, unless `--bridge` named it, saying so when that
+/// Remember the flashed board as the device, unless `--device` named it, saying so when that
 /// fails.
 pub(super) fn remember(args: &Args, named: bool, board: &PortCandidate, mac: Mac) {
     if named {
@@ -152,7 +153,7 @@ pub(super) fn remember(args: &Args, named: bool, board: &PortCandidate, mac: Mac
         .and_then(|path| remember_flashed(&path, mac, board.serial.clone()));
     if let Err(why) = saved {
         println!(
-            "{:<6} not remembered as the bridge, so `run` and the next flash-bridge will not \
+            "{:<6} not remembered as the device, so `run` and the next update-device will not \
              open it first: {why:#}",
             mac::short(&mac)
         );
@@ -189,7 +190,7 @@ fn names(spec: &BridgeSpec, board: &Probed) -> bool {
 /// The one board to flash, and the address it answered with, out of the CH343s `probed`.
 /// `candidates` is every fleet board attached. Reads nothing and opens nothing.
 ///
-/// `named` is `--bridge` as typed and as matched; `remembered` is the bridge in `wartui.toml`.
+/// `named` is `--device` as typed and as matched; `remembered` is the device in `wartui.toml`.
 fn target(
     candidates: &[PortCandidate],
     probed: &[Probed],
@@ -206,11 +207,11 @@ fn target(
             match named.as_slice() {
                 [only] => *only,
                 [] => bail!(
-                    "--bridge {given} matches no attached P4 bridge. `wartui ports` asks each \
-                     CH343 which bridge it is; name the bridge by its address"
+                    "--device {given} matches no attached wartui device. `wartui ports` asks each \
+                     CH343 which device it is; name the device by its address"
                 ),
                 several => bail!(
-                    "--bridge {given} matches {} attached P4 bridges: {}. Name the bridge by \
+                    "--device {given} matches {} attached wartui devices: {}. Name the device by \
                      more of its address",
                     several.len(),
                     several.iter().map(|board| board.label()).collect::<Vec<_>>().join(", ")
@@ -222,13 +223,13 @@ fn target(
                 bridges.iter().copied().find(|board| board.mac == Some(wanted)).ok_or_else(
                     || {
                         let state = if candidates.iter().any(|board| board.mac() == Some(wanted)) {
-                            "is attached but is not a P4 bridge"
+                            "is attached but is not a wartui device"
                         } else {
                             "did not answer on any CH343"
                         };
                         anyhow!(
-                            "the remembered bridge {} {state}. Name the P4 bridge to flash with \
-                             --bridge (`wartui ports` lists each board's address)",
+                            "the remembered device {} {state}. Name the device to update with \
+                             --device (`wartui ports` lists each board's address)",
                             mac::full(&wanted)
                         )
                     },
@@ -236,13 +237,13 @@ fn target(
             }
             (None, [only]) => *only,
             (None, []) => bail!(
-                "no P4 bridge answered, and no silent CH343 is attached for flash-bridge to set \
+                "no wartui device answered, and no silent CH343 is attached for update-device to set \
                  up. See {}",
                 p4::FIRST_FLASH
             ),
             (None, several) => bail!(
-                "{} P4 bridges are attached and none is known to be the bridge: {}. Name it with \
-                 --bridge (`wartui ports` lists each board's address)",
+                "{} wartui devices are attached and none is remembered: {}. Name the one to update \
+                 with --device (`wartui ports` lists each board's address)",
                 several.len(),
                 several.iter().map(|board| board.label()).collect::<Vec<_>>().join(", "),
             ),
@@ -288,7 +289,7 @@ mod tests {
         let found = listed(&[], &probed);
         let (given, spec) = named("02:00:5E:10:44:C0");
         let error = target(&found, &probed, Some((given, &spec)), None).unwrap_err().to_string();
-        assert!(error.contains("--bridge 02:00:5E:10:44:C0"), "{error}");
+        assert!(error.contains("--device 02:00:5E:10:44:C0"), "{error}");
         assert!(error.contains("wartui ports"), "{error}");
     }
 
@@ -302,7 +303,7 @@ mod tests {
             let (given, spec) = named(given);
             let error =
                 target(&found, &probed, Some((given, &spec)), None).unwrap_err().to_string();
-            assert!(error.contains("matches no attached P4 bridge"), "{error}");
+            assert!(error.contains("matches no attached wartui device"), "{error}");
         }
     }
 
@@ -311,7 +312,7 @@ mod tests {
         let probed = [silent("/dev/ttyACM0")];
         let (given, spec) = named("/dev/ttyACM0");
         let error = target(&listed(&[], &probed), &probed, Some((given, &spec)), None);
-        assert!(error.unwrap_err().to_string().contains("matches no attached P4 bridge"));
+        assert!(error.unwrap_err().to_string().contains("matches no attached wartui device"));
     }
 
     #[test]
@@ -332,7 +333,7 @@ mod tests {
         let error = target(&found, &probed, Some((given, &spec)), Some(BRIDGE_MAC))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("--bridge 44:C0 matches 2 attached P4 bridges"), "{error}");
+        assert!(error.contains("--device 44:C0 matches 2 attached wartui devices"), "{error}");
         assert!(
             error.contains(&mac::full(&BRIDGE_MAC).to_string())
                 && error.contains(&mac::full(&twin).to_string()),
@@ -380,7 +381,7 @@ mod tests {
         let error = error.to_string();
         assert!(error.contains("did not answer on any CH343"), "{error}");
         assert!(error.contains(&mac::full(&absent).to_string()), "{error}");
-        assert!(error.contains("--bridge"), "{error}");
+        assert!(error.contains("--device"), "{error}");
     }
 
     #[test]
@@ -390,9 +391,9 @@ mod tests {
         let probed = [bridge("/dev/ttyACM1", &BRIDGE_MAC)];
         let found = listed(&[board("/dev/ttyACM0", Some(&NODE_MAC))], &probed);
         let error = target(&found, &probed, None, Some(NODE_MAC)).unwrap_err().to_string();
-        assert!(error.contains("is attached but is not a P4 bridge"), "{error}");
+        assert!(error.contains("is attached but is not a wartui device"), "{error}");
         assert!(error.contains(&mac::full(&NODE_MAC).to_string()), "{error}");
-        assert!(error.contains("--bridge"), "{error}");
+        assert!(error.contains("--device"), "{error}");
     }
 
     #[test]
@@ -411,13 +412,13 @@ mod tests {
                 && error.contains(&mac::full(&NODE_MAC).to_string()),
             "{error}"
         );
-        assert!(error.contains("--bridge"), "{error}");
+        assert!(error.contains("--device"), "{error}");
     }
 
     #[test]
     fn flash_bridge_refuses_run_when_no_board_is_attached() {
         let error = target(&[], &[], None, None).unwrap_err().to_string();
-        assert!(error.contains("no P4 bridge answered"), "{error}");
+        assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains(p4::FIRST_FLASH), "{error}");
     }
 
@@ -428,7 +429,7 @@ mod tests {
         let probed = [silent("/dev/ttyACM1")];
         let found = listed(&[board("/dev/ttyACM0", Some(&NODE_MAC))], &probed);
         let error = target(&found, &probed, None, None).unwrap_err().to_string();
-        assert!(error.contains("no P4 bridge answered"), "{error}");
+        assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains(p4::FIRST_FLASH), "{error}");
     }
 
@@ -436,13 +437,13 @@ mod tests {
     fn flash_bridge_remembers_flashed_board_when_file_holds_other_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        let text = "excluded-ssids = [\"HomeNet\"]\n[bridge]\nmac = \"02:00:5E:10:A1:B0\"\n";
+        let text = "excluded-ssids = [\"HomeNet\"]\n[device]\nmac = \"02:00:5E:10:A1:B0\"\n";
         std::fs::write(&path, text).unwrap();
 
         remember_flashed(&path, BRIDGE_MAC, Some("AAAAAAAAAA".to_owned())).unwrap();
 
         let saved = config::load(Some(&path)).unwrap();
-        assert_eq!(saved.bridge.mac, Some(BRIDGE_MAC), "the new bridge replaces the old");
+        assert_eq!(saved.bridge.mac, Some(BRIDGE_MAC), "the new device replaces the old");
         assert_eq!(saved.bridge.serial.as_deref(), Some("AAAAAAAAAA"), "with its port");
         assert_eq!(saved.excluded_ssids, ["HomeNet"], "the rest is kept");
     }
@@ -451,7 +452,7 @@ mod tests {
     fn flash_bridge_drops_bluetooth_address_when_flashed_board_is_another() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        let text = "[bridge]\nmac = \"02:00:5E:10:A1:B0\"\nbluetooth-address = \"02:00:5E:10:A1:B1\"\n\
+        let text = "[device]\nmac = \"02:00:5E:10:A1:B0\"\nbluetooth-address = \"02:00:5E:10:A1:B1\"\n\
                     link = \"bluetooth\"\n";
         std::fs::write(&path, text).unwrap();
 
@@ -466,7 +467,7 @@ mod tests {
     fn flash_bridge_writes_nothing_when_remember_is_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        let original = "[bridge]\nremember = false\n";
+        let original = "[device]\nremember = false\n";
         std::fs::write(&path, original).unwrap();
 
         remember_flashed(&path, BRIDGE_MAC, Some("AAAAAAAAAA".to_owned())).unwrap();
@@ -474,7 +475,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
-    /// `flash-bridge` as typed with `bridge` and `link`, reading `config`.
+    /// `update-device` as typed with `--device` and `--link`, reading `config`.
     fn args(bridge: Option<&str>, link: Option<Link>, config: Option<&Path>) -> Args {
         Args {
             bridge: bridge.map(str::to_owned),
@@ -501,21 +502,21 @@ mod tests {
         // Remembered over USB only: only a scan would find it, and a scan may find another
         // fleet's bridge. A dry run, so nothing is built or sent if the refusal ever goes.
         let (_dir, path) =
-            config_file("[bridge]\nmac = \"02:00:5E:10:44:C0\"\nlink = \"bluetooth\"\n");
+            config_file("[device]\nmac = \"02:00:5E:10:44:C0\"\nlink = \"bluetooth\"\n");
         let args = Args { dry_run: true, ..args(None, None, Some(&path)) };
         let refused = run(args).await.unwrap_err().to_string();
-        assert!(refused.contains("`wartui flash-bridge`"), "{refused}");
-        assert!(refused.contains("--bridge XX:YY"), "{refused}");
+        assert!(refused.contains("`wartui update-device`"), "{refused}");
+        assert!(refused.contains("--device XX:YY"), "{refused}");
     }
 
     #[tokio::test]
     async fn flash_bridge_dry_runs_over_bluetooth_when_bridge_is_named_or_remembered_there() {
-        let (_dir, usb_only) = config_file("[bridge]\nmac = \"02:00:5E:10:44:C0\"\n");
+        let (_dir, usb_only) = config_file("[device]\nmac = \"02:00:5E:10:44:C0\"\n");
         let named =
             Args { dry_run: true, ..args(Some("44:C0"), Some(Link::Bluetooth), Some(&usb_only)) };
-        run(named).await.expect("the named bridge");
+        run(named).await.expect("the named device");
         let (_dir, there) = config_file(
-            "[bridge]\nmac = \"02:00:5E:10:44:C0\"\nbluetooth-address = \"02:00:5E:10:44:C2\"\n\
+            "[device]\nmac = \"02:00:5E:10:44:C0\"\nbluetooth-address = \"02:00:5E:10:44:C2\"\n\
              link = \"bluetooth\"\n",
         );
         run(Args { dry_run: true, ..args(None, None, Some(&there)) }).await.expect("remembered");
@@ -536,7 +537,7 @@ mod tests {
     fn flash_bridge_follows_file_link_when_no_flag_is_given() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wartui.toml");
-        std::fs::write(&path, "[bridge]\nlink = \"bluetooth\"\n").unwrap();
+        std::fs::write(&path, "[device]\nlink = \"bluetooth\"\n").unwrap();
         let remembered = super::super::remembered_bridge(Some(&path)).unwrap();
         for bridge in [None, Some("44:C0")] {
             let over = link(&args(bridge, None, Some(&path)), &remembered).unwrap();

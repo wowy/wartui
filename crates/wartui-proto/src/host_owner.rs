@@ -8,13 +8,13 @@
 //! cannot share the window with another reader. So one host owns the queue, and taking it clears
 //! the queue and announces the bridge to the new owner.
 //!
-//! **A UART0 frame takes the queue, subscriber or not**, so `wartui flash-bridge` over USB always
+//! **A UART0 frame takes the queue, subscriber or not**, so `wartui update-device` over USB always
 //! gets in, whatever the C6 or a central does. The central is first sent a notice
 //! ([`Effect::NoticeCentral`]), then released. Once UART0 falls silent for the host gate's 15 s,
 //! a central still subscribed takes the queue back. A central that subscribes while USB owns the
 //! queue waits for that.
 //!
-//! **An `Identify` never takes the queue from a Bluetooth host.** `wartui ports`, every `--bridge`
+//! **An `Identify` never takes the queue from a Bluetooth host.** `wartui ports`, every `--device`
 //! lookup and the probe on another PC send `Identify` to each CH343 they find. Taking the queue
 //! for one drops what was queued for the central, twice: once on taking it and once on the
 //! handback 15 s later. Run 10 lost a batch from every node at each such probe

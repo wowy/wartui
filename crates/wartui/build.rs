@@ -5,10 +5,10 @@
 //! The commit's rerun path is the reflog, which moves whenever HEAD does, including on a commit to
 //! a packed ref.
 //!
-//! The crate version names the release, and moves with each tag. `wartui`'s `flash-fleet`, `ota`
-//! and `flash-bridge` still fetch from the release the tag names, not the version: a checkout build
-//! carries the same crate version and no tag, and builds its firmware from source instead. An
-//! empty tag counts as none, as `flash::source` reads it.
+//! The crate version names the release, and moves with each tag. `wartui`'s `flash-nodes`,
+//! `update-nodes` and `update-device` still fetch from the release the tag names, not the
+//! version: a checkout build carries the same crate version and no tag, and builds its firmware
+//! from source instead. An empty tag counts as none, as `flash::source` reads it.
 
 use std::process::Command;
 

@@ -176,7 +176,7 @@ async fn app_keeps_capture_when_link_drops_and_returns() {
     down.send_replace(true);
     let dropped = until(&app, |model| !model.link.up).await.value;
     assert_eq!(dropped.stage, Stage::Scanning, "the capture runs on");
-    assert_eq!(dropped.link.line.text, "link down: the bridge disconnected");
+    assert_eq!(dropped.link.line.text, "link down: the device disconnected");
 
     down.send_replace(false);
     until(&app, |model| model.link.up).await;

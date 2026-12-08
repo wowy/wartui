@@ -408,7 +408,7 @@ impl Form {
         self.sd_speed
     }
 
-    /// The remember bridge row.
+    /// The remember device row.
     #[must_use]
     pub fn remember_bridge(&self) -> bool {
         self.remember_bridge

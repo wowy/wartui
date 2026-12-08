@@ -1,7 +1,7 @@
 //! The app-only images an update carries, as the command line finds them for each board, and
 //! the words for why one was refused.
 //!
-//! **The image comes from the sources `flash-fleet` uses**: `--image`, a build of the checkout
+//! **The image comes from the sources `flash-nodes` uses**: `--image`, a build of the checkout
 //! (saved without `--merge`), or this binary's release, checked against its `SHA256SUMS`. What
 //! an image must be before it is sent, and why, is `wartui_app::update::image`'s.
 
@@ -53,7 +53,7 @@ pub fn image_error_text(error: &ImageError) -> String {
             format!("built for project '{project}', which is no node board")
         }
         ImageError::Project { project, of: ImageOf::Bridge } => {
-            format!("built for project '{project}', and a P4 bridge runs {BRIDGE_PROJECT}")
+            format!("built for project '{project}', and the device runs {BRIDGE_PROJECT}")
         }
         ImageError::Version { version } => {
             format!("its version '{version}' is not major.minor.patch")
@@ -279,7 +279,7 @@ mod tests {
         let error = image_error_text(&ImageError::Project { project, of: ImageOf::Bridge });
         assert_eq!(
             error,
-            "built for project 'wartui-node-esp32c6', and a P4 bridge runs wartui-p4-bridge-fw"
+            "built for project 'wartui-node-esp32c6', and the device runs wartui-p4-bridge-fw"
         );
     }
 

@@ -22,7 +22,7 @@ pub const SUMS: &str = "SHA256SUMS";
 pub const NODE_APP_ASSET: &str = "wartui-node-app-esp32c5.bin";
 
 /// The P4 bridge's app-only image, which its update carries. Must match `release.yml`.
-pub const BRIDGE_APP_ASSET: &str = "wartui-p4-bridge-app-esp32p4.bin";
+pub const BRIDGE_APP_ASSET: &str = "wartui-device-app-esp32p4.bin";
 
 /// The largest asset a download reads.
 const BODY_LIMIT: u64 = 16 * 1024 * 1024;

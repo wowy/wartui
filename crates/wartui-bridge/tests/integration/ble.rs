@@ -12,7 +12,7 @@ use wartui_bridge::ble::{
     dropped_as_unbonded, is_takeover, look, matches_octets, named_octets, settled_spec,
 };
 use wartui_bridge::spec::BridgeSpec;
-use wartui_bridge::{DisconnectCause, LinkEvent, TransportError};
+use wartui_bridge::{DisconnectCause, LinkEvent, TransportError, USB_TOOK_DEVICE};
 use wartui_proto::ble::{ATT_MTU, DOWN_VALUE_MAX};
 use wartui_proto::bus::{NodeBoard, Slot, Version};
 use wartui_proto::link::{
@@ -95,7 +95,7 @@ fn ble_octets_match_bridge_when_spec_names_them() {
     assert!(matches_octets(Some(&spec("44:C0")), [0x44, 0xC0]));
     assert!(matches_octets(Some(&spec("02:00:5E:10:44:C0")), [0x44, 0xC0]));
     assert!(matches_octets(Some(&spec("C0")), [0x44, 0xC0]), "one octet matches the last");
-    assert!(matches_octets(None, [0x96, 0xC4]), "no spec takes any bridge");
+    assert!(matches_octets(None, [0x96, 0xC4]), "no spec takes any device");
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn ble_advertiser_label_is_name_when_os_heard_one_else_its_octets() {
     };
     assert_eq!(named.label(), "wartui 44:C0");
     let unnamed = Advertiser { name: None, ..named };
-    assert_eq!(unnamed.label(), "bridge 44:C0");
+    assert_eq!(unnamed.label(), "device 44:C0");
 }
 
 /// A `ToNode` whose body is `len` bytes.
@@ -358,7 +358,7 @@ fn ble_inbound_reports_incompatible_when_ready_is_from_another_major() {
     bytes.extend(frame(&takeover()));
     let mut inbound = Inbound::new(None);
     let heard = inbound.feed(&bytes, Instant::now());
-    assert_eq!(heard[0], Heard::Proved(BRIDGE), "remembered as a readable bridge is");
+    assert_eq!(heard[0], Heard::Proved(BRIDGE), "remembered as a readable device is");
     let events = events(heard);
     let [LinkEvent::Incompatible { core, fresh: true }] = &events[..] else {
         panic!("not reported incompatible: {events:?}")
@@ -396,7 +396,7 @@ fn ble_inbound_reports_disconnect_then_same_life_when_usb_takes_and_returns_brid
 
     let gone = events(inbound.feed(&frame(&takeover()), t0 + Duration::from_secs(1)));
     let cause = DisconnectCause::UsbTookBridge;
-    assert_eq!(gone, [LinkEvent::Disconnected { reason: USB_TOOK_BRIDGE.to_owned(), cause }]);
+    assert_eq!(gone, [LinkEvent::Disconnected { reason: USB_TOOK_DEVICE.to_owned(), cause }]);
     assert!(!inbound.announced(), "subscribed, waiting for the handback");
 
     // Anything ahead of the handback's `Ready` is not this stream's.
@@ -464,7 +464,7 @@ fn ble_drop_reads_as_maybe_not_bonded_when_bridge_hangs_up_about_ten_seconds_in_
     let after = |secs| Some(Duration::from_secs(secs));
     assert!(dropped_as_unbonded(after(10), false));
     assert!(dropped_as_unbonded(after(30), false), "inside the pairing window");
-    assert!(!dropped_as_unbonded(after(10), true), "a bridge that announced");
+    assert!(!dropped_as_unbonded(after(10), true), "a device that announced");
     assert!(!dropped_as_unbonded(after(1), false), "a connect that failed");
     assert!(!dropped_as_unbonded(after(120), false));
 }
@@ -494,7 +494,7 @@ fn ble_look_connects_to_remembered_address_when_no_direct_connect_has_failed() {
     let want = Look { direct: Some(ADDRESS.to_owned()), preferred: Some(BridgeSpec::Mac(BRIDGE)) };
     assert_eq!(looked, want);
     let named = look(Some(&spec("44:C0")), Some(BRIDGE), Some(ADDRESS.to_owned()), false);
-    assert_eq!(named.direct.as_deref(), Some(ADDRESS), "the remembered bridge is the one named");
+    assert_eq!(named.direct.as_deref(), Some(ADDRESS), "the remembered device is the one named");
 }
 
 #[test]
@@ -532,7 +532,8 @@ fn ble_choose_takes_preferred_bridge_when_several_advertise() {
     let refused = choose(both, None).unwrap_err().to_string();
     assert_eq!(
         refused,
-        "several bridges advertise over Bluetooth (44:C0, A1:B0); name one with --bridge XX:YY"
+        "several wartui devices advertise over Bluetooth (44:C0, A1:B0); name one with \
+         --device XX:YY"
     );
 }
 
@@ -541,9 +542,9 @@ fn ble_error_names_bridge_by_octets_when_none_advertised() {
     let named = TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 };
     assert_eq!(
         named.to_string(),
-        "bridge 44:C0 did not advertise over Bluetooth in 12s; check the bridge is powered and \
+        "device 44:C0 did not advertise over Bluetooth in 12s; check the device is powered and \
          in range"
     );
     let any = TransportError::NotFound { bridge: None, secs: 12 }.to_string();
-    assert!(any.starts_with("no bridge advertised over Bluetooth in 12s"), "{any}");
+    assert!(any.starts_with("no wartui device advertised over Bluetooth in 12s"), "{any}");
 }

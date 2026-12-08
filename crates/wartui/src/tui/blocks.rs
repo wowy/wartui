@@ -6,9 +6,9 @@
 //! because color alone is not the signal: a terminal without color, or an operator who cannot
 //! tell red from green, reads the word.
 //!
-//! The channel lines show each node's share of the bridge's plan, colored by whether the node
+//! The channel lines show each node's share of the device's plan, colored by whether the node
 //! holds it. Only the node's heartbeat, carrying the epoch it holds, shows it took the share
-//! (`wartui_app::view::ShareShown`'s `pending`), so nothing here waits on the bridge's own delivery.
+//! (`wartui_app::view::ShareShown`'s `pending`), so nothing here waits on the device's own delivery.
 //!
 //! | State | Wi-Fi share | Bluetooth node |
 //! |---|---|---|
@@ -385,8 +385,8 @@ fn version_label(firmware: Option<&FirmwareShown>) -> String {
 
 /// The state line: what the operator most needs to know about a node.
 ///
-/// `stale`: sightings arrive, heartbeats do not. The bridge deals it no share. This
-/// differs from silence, which has other causes. `off bus`: the bridge's `Status` shows the
+/// `stale`: sightings arrive, heartbeats do not. The device deals it no share. This
+/// differs from silence, which has other causes. `off bus`: the device's `Status` shows the
 /// node's slot absent, so the node lost power, crashed or was unplugged.
 fn status_word(status: NodeStatus) -> String {
     match status {

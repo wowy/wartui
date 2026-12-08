@@ -217,7 +217,7 @@ fn strip_min(counts: &counts::Counts, width: u16, wide: bool) -> u16 {
 }
 
 /// The strip under the header: the big unique counts, and the chart of Wi-Fi sightings per
-/// channel of the bridge's pool, under a title of every sighting this capture holds.
+/// channel of the device's pool, under a title of every sighting this capture holds.
 fn draw_strip(frame: &mut Frame<'_>, area: Rect, view: &View, counts: &counts::Counts, wide: bool) {
     let title = format!(" {} sightings ", crate::text::thousands(view.totals.sightings));
     let right = " wifi sightings per channel ";

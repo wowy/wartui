@@ -1,17 +1,17 @@
-//! The border is green only while a bridge's link is up and rows have a position, and
+//! The border is green only while a device's link is up and rows have a position, and
 //! red otherwise. A glance at it says whether the capture is working.
 //!
 //! The first line names the host link the run uses, `host usb` or `host bluetooth`, as `wartui
 //! status` names it: `bluetooth` alone is the node that scans Bluetooth. Over Bluetooth it adds
-//! the link's MTU from the bridge's latest `Status`, since less than the C6's 182 is a slower
-//! link. It does not say the link is encrypted and bonded: the bridge serves no other, so a
+//! the link's MTU from the device's latest `Status`, since less than the C6's 182 is a slower
+//! link. It does not say the link is encrypted and bonded: the device serves no other, so a
 //! `Status` that arrived says so. Over USB it adds a bonded Bluetooth host connected to the C6,
-//! which waits while USB holds the bridge: that is why a phone goes unserved.
+//! which waits while USB holds the device: that is why a phone goes unserved.
 //!
 //! The line is not wrapped, so it stays short of an 80-column terminal's 78, fan reading included.
 //!
-//! The second line starts with what the bridge's planner scans, because the bridge decides it and
-//! keeps it with no host attached: the run asks for it, and only the bridge's report says it took.
+//! The second line starts with what the device's planner scans, because the device decides it and
+//! keeps it with no host attached: the run asks for it, and only the device's report says it took.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -28,11 +28,11 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
     let (link, border_color) = if let Some(bridge) = &view.bridge {
         let state = if view.link.up { "up" } else { "down" };
         (
-            format!("bridge {}, fw v{} — {host}, link {state}", bridge.mac_tail, bridge.firmware),
+            format!("device {}, fw v{} — {host}, link {state}", bridge.mac_tail, bridge.firmware),
             if view.link.up && view.position.located { Color::Green } else { Color::Red },
         )
     } else {
-        (format!("waiting for bridge — {host}"), Color::Red)
+        (format!("waiting for device — {host}"), Color::Red)
     };
 
     // The link-down reason goes in the fault box, which wraps. Here a narrow
@@ -42,7 +42,7 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
         first.push(Span::raw(format!("  {fan}")));
     }
 
-    // No pool before the bridge's first `Status`, and a placeholder for the scan.
+    // No pool before the device's first `Status`, and a placeholder for the scan.
     let mut second: Vec<Span> =
         view.fleet.pool.map(|pool| Span::raw(format!("pool {pool}  "))).into_iter().collect();
     second.extend(scan(&view.fleet.scan));
@@ -62,17 +62,17 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
     );
 }
 
-/// The host link the run uses, and what the bridge's latest `Status` says of it while the link is
+/// The host link the run uses, and what the device's latest `Status` says of it while the link is
 /// up.
 ///
 /// | Shown | Meaning |
 /// |---|---|
-/// | `host usb` | the run reaches the bridge over USB |
-/// | `host usb; Bluetooth waits` | a host the bridge would serve is connected to the C6, and USB holds the bridge |
-/// | `host bluetooth` | over Bluetooth, before the bridge has reported the link |
-/// | `host bluetooth, MTU 182` | the link as the bridge last reported it |
+/// | `host usb` | the run reaches the device over USB |
+/// | `host usb; Bluetooth waits` | a host the device would serve is connected to the C6, and USB holds the device |
+/// | `host bluetooth` | over Bluetooth, before the device has reported the link |
+/// | `host bluetooth, MTU 182` | the link as the device last reported it |
 ///
-/// A central the bridge would not serve, one with no bond or no encryption, is not waiting for
+/// A central the device would not serve, one with no bond or no encryption, is not waiting for
 /// USB: the C6 drops it. `wartui status` names it.
 fn host(host: HostShown) -> String {
     match host {
@@ -92,14 +92,14 @@ fn fan(fan: Option<FanShown>) -> Option<String> {
     })
 }
 
-/// What the bridge's planner scans.
+/// What the device's planner scans.
 ///
 /// | Shown | Color | Meaning |
 /// |---|---|---|
-/// | `scan —` | gray | the bridge has not reported yet |
-/// | `scan stopped` | yellow | every node idles; the run starts the scan when the bridge answers |
+/// | `scan —` | gray | the device has not reported yet |
+/// | `scan stopped` | yellow | every node idles; the run starts the scan when the device answers |
 /// | `scan wifi` | plain | every node sniffs Wi-Fi |
-/// | `scan wifi +bt N7` | plain | and the bridge gave N7 the Bluetooth scan |
+/// | `scan wifi +bt N7` | plain | and the device gave N7 the Bluetooth scan |
 /// | `scan wifi +bt waiting for a second node` | yellow hint | Bluetooth asked for, no node picked |
 fn scan(scan: &ScanShown) -> Vec<Span<'static>> {
     match scan {
@@ -111,7 +111,7 @@ fn scan(scan: &ScanShown) -> Vec<Span<'static>> {
         ScanShown::WifiBluetooth { node: Some(node) } => {
             vec![Span::raw(format!("scan wifi +bt {node}"))]
         }
-        // The bridge keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
+        // The device keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
         ScanShown::WifiBluetooth { node: None } => vec![
             Span::raw("scan wifi +bt "),
             Span::styled(SECOND_NODE, Style::new().fg(Color::Yellow)),
@@ -122,7 +122,7 @@ fn scan(scan: &ScanShown) -> Vec<Span<'static>> {
 /// The header's hint while Bluetooth is asked for and no node holds it.
 const SECOND_NODE: &str = "waiting for a second node";
 
-/// Planner status: `N of M` nodes holding a share of the bridge's plan, or why none does.
+/// Planner status: `N of M` nodes holding a share of the device's plan, or why none does.
 ///
 /// | Shown | Color | Meaning |
 /// |---|---|---|
@@ -170,7 +170,7 @@ fn position(view: &View) -> Vec<Span<'static>> {
 /// A GPS that stops supplying positions is otherwise easy to miss, because rows keep
 /// arriving with the fallback position. The note stays up until it is fixed.
 ///
-/// `gps no receiver` when neither the host nor the bridge has one. Every P4 reads a GPS port,
+/// `gps no receiver` when neither the host nor the device has one. Every P4 reads a GPS port,
 /// so its absence is worth a word.
 fn receiver_span(summary: &ReceiverSummary) -> Span<'static> {
     let text = match summary {
@@ -535,12 +535,21 @@ mod tests {
     }
 
     #[test]
+    fn view_never_says_bridge_when_drawn_with_or_without_a_device() {
+        for snapshot in [busy(), empty(), fleet_of(3), awaiting_fix(), with_bridge_sky(4)] {
+            let screen = rendered(&snapshot);
+            assert!(!screen.to_lowercase().contains("bridge"), "{screen}");
+        }
+        assert!(rendered(&busy()).contains("device "), "the header names the device");
+    }
+
+    #[test]
     fn header_names_bluetooth_host_alone_when_bridge_has_not_reported() {
         let mut snapshot = busy();
         snapshot.bridge_status = None;
         assert_eq!(host(View::of(&snapshot, Link::Bluetooth).link.host), "host bluetooth");
         assert_eq!(host(View::of(&empty(), Link::Bluetooth).link.host), "host bluetooth");
-        assert!(rendered(&empty()).contains("waiting for bridge — host usb"));
+        assert!(rendered(&empty()).contains("waiting for device — host usb"));
     }
 
     #[test]

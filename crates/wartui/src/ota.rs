@@ -1,4 +1,4 @@
-//! `wartui ota` — update nodes over the node bus, all at once, through the bridge.
+//! `wartui update-nodes` — update nodes over the node bus, all at once, through the device.
 //!
 //! **The update is `wartui_app::update::nodes`'s**, and so is its reasoning: why it listens
 //! first, why the plan is the decision, why the image crosses the host link once, why every node
@@ -12,7 +12,7 @@
 //! yes, or `--yes` said it already.
 //!
 //! **The link is picked as every command picks it** (`crate::link_for`): `--link`, else a
-//! `--bridge` path's USB, else `[bridge] link`. Over Bluetooth the bridge is the one named or
+//! `--device` path's USB, else `[device] link`. Over Bluetooth the bridge is the one named or
 //! remembered there (`reset::bluetooth_target`), never one a scan hears, whose fleet would take
 //! the image. The upload and every session's records go through the one `LinkHandle` as over USB,
 //! more slowly.
@@ -48,16 +48,16 @@ use crate::flash::app::{self, board_name};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). If
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). If
     /// omitted, detected over USB, and over Bluetooth the one remembered there.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -107,7 +107,7 @@ fn slots_named(board: NodeBoard, names: &[String]) -> Result<Vec<Slot>, String> 
         return Ok(Vec::new());
     }
     if !board.is_carrier() {
-        return Err("this bridge has no carrier board, so no slot has a name to pick a node by; \
+        return Err("this device has no carrier board, so no slot has a name to pick a node by; \
                     leave out --node to update every node heard"
             .to_owned());
     }
@@ -129,7 +129,7 @@ fn action_text(action: &Action) -> String {
 fn select_text(error: SelectError, board: NodeBoard, listened: Duration) -> String {
     match error {
         SelectError::NoneHeard => {
-            "no node heartbeated; check they are powered and in range of the bridge".to_owned()
+            "no node heartbeated; check they are powered and in range of the device".to_owned()
         }
         SelectError::NoneInSlot(slot) => {
             format!("no node heartbeated from {} in {}s", board.label(slot), listened.as_secs())
@@ -152,7 +152,7 @@ pub async fn run(args: Args) -> Result<()> {
     };
     let board = info.node_board;
     let named = slots_named(board, &args.nodes).map_err(anyhow::Error::msg)?;
-    println!("bridge  {}, firmware {}", mac::full(&info.mac), info.fw_version);
+    println!("device  {}, firmware {}", mac::full(&info.mac), info.fw_version);
     println!("listening {} s for heartbeats", args.listen);
     let listen_for = Duration::from_secs(args.listen);
     let heard = unless_stopped(&mut stop, nodes::listen(&mut link, listen_for))
@@ -184,7 +184,7 @@ pub async fn run(args: Args) -> Result<()> {
     let mut view: Option<FleetView> = None;
     let say = |said: Said| match said {
         Said::ScanNotStopped => {
-            println!("the bridge did not report its scan stopped; updating anyway")
+            println!("the device did not report its scan stopped; updating anyway")
         }
         Said::Fleet { nodes, image_bytes, .. } => {
             let lines = nodes.iter().map(|node| (*node, names[node].clone())).collect();
@@ -223,11 +223,11 @@ fn failed_text(failed: Failed) -> String {
                 1 => "1 node was updated before it".to_owned(),
                 n => format!("{n} nodes were updated before it"),
             };
-            format!("the bridge did not take the node image ({why}); {updated}")
+            format!("the device did not take the node image ({why}); {updated}")
         }
-        Failed::CacheLost => "the bridge lost the node image; nodes already confirmed keep the \
-                              new image, and running `wartui ota` again updates the rest from \
-                              the start"
+        Failed::CacheLost => "the device lost the node image; nodes already confirmed keep the \
+                              new image, and running `wartui update-nodes` again updates the \
+                              rest from the start"
             .to_owned(),
         Failed::Canceled => "canceled".to_owned(),
         Failed::Nodes { failed, total } => format!("{failed} of {total} nodes failed to update"),
@@ -277,8 +277,8 @@ fn open(args: &Args) -> Result<(LinkHandle, Link, Option<String>)> {
     Ok((link, over, bridge))
 }
 
-/// The link `crate::link_for` picks, given the `[bridge]` table `wartui.toml` holds, and the
-/// bridge to name on it: over USB `--bridge`, and over Bluetooth the bridge named or remembered
+/// The link `crate::link_for` picks, given the `[device]` table `wartui.toml` holds, and the
+/// device to name on it: over USB `--device`, and over Bluetooth the device named or remembered
 /// there ([`crate::reset::bluetooth_target`]).
 fn reach(args: &Args, remembered: &crate::config::Bridge) -> Result<(Link, Option<String>)> {
     let named = args.bridge.as_deref();
@@ -289,7 +289,7 @@ fn reach(args: &Args, remembered: &crate::config::Bridge) -> Result<(Link, Optio
             // Refused before the bridge is resolved, so a terminal without Bluetooth says so
             // first.
             super::refuse_absent_bluetooth()?;
-            let target = crate::reset::bluetooth_target(named, remembered, "ota")
+            let target = crate::reset::bluetooth_target(named, remembered, "update-nodes")
                 .map_err(anyhow::Error::msg)?;
             Some(target.to_string())
         }
@@ -400,8 +400,8 @@ impl CacheLine {
     fn text(&self) -> String {
         let kb = self.len.div_ceil(1024);
         match self.took {
-            Some(took) => format!("cache   {kb} KB to the bridge in {:.1} s", took.as_secs_f64()),
-            None => format!("cache   sending {kb} KB to the bridge"),
+            Some(took) => format!("cache   {kb} KB to the device in {:.1} s", took.as_secs_f64()),
+            None => format!("cache   sending {kb} KB to the device"),
         }
     }
 }
@@ -565,7 +565,7 @@ mod tests {
     /// A bridge's address, locally administered.
     const BRIDGE: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
 
-    /// `ota` as typed with `bridge` and `link`.
+    /// `update-nodes` as typed with `--device` and `--link`.
     fn args(bridge: Option<&str>, link: Option<Link>) -> Args {
         Args {
             bridge: bridge.map(str::to_owned),
@@ -591,8 +591,8 @@ mod tests {
             ..crate::config::Bridge::default()
         };
         let refused = reach(&args(None, None), &usb_only).unwrap_err().to_string();
-        assert!(refused.contains("`wartui ota`"), "{refused}");
-        assert!(refused.contains("--bridge XX:YY"), "{refused}");
+        assert!(refused.contains("`wartui update-nodes`"), "{refused}");
+        assert!(refused.contains("--device XX:YY"), "{refused}");
         let (over, bridge) = reach(&args(Some("44:C0"), None), &usb_only).unwrap();
         assert_eq!((over, bridge.as_deref()), (Link::Bluetooth, Some("44:C0")), "named");
         // Over USB the transport's own choice stands.
@@ -654,7 +654,7 @@ mod tests {
         let error = pick(&["N15"]).unwrap_err().to_string();
         assert!(error.contains("N1 to N14"), "{error}");
         let error = select_text(SelectError::NoneHeard, board, listened);
-        assert_eq!(error, "no node heartbeated; check they are powered and in range of the bridge");
+        assert_eq!(error, "no node heartbeated; check they are powered and in range of the device");
     }
 
     #[test]
@@ -693,7 +693,7 @@ mod tests {
     fn ota_cmd_counts_earlier_updates_when_a_later_upload_fails() {
         let failure = update::Failure::Silent;
         let error = failed_text(Failed::Upload { failure, done: 2 });
-        let expected = "the bridge did not take the node image (it stopped answering); 2 nodes \
+        let expected = "the device did not take the node image (it stopped answering); 2 nodes \
                         were updated before it";
         assert_eq!(error, expected);
         let error = failed_text(Failed::Upload { failure, done: 1 });
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn ota_cmd_words_each_failure_when_a_run_fails() {
         let error = failed_text(Failed::CacheLost);
-        assert!(error.starts_with("the bridge lost the node image;"), "{error}");
+        assert!(error.starts_with("the device lost the node image;"), "{error}");
         assert_eq!(failed_text(Failed::Canceled), "canceled");
         let error = failed_text(Failed::Nodes { failed: 1, total: 4 });
         assert_eq!(error, "1 of 4 nodes failed to update");

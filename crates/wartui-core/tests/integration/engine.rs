@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexSet;
 use wartui_bridge::sim::minor_behind;
-use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent};
+use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent, USB_TOOK_DEVICE};
 use wartui_core::ActionBatch;
 use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
@@ -39,7 +39,7 @@ use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
     GPS_RECEIVER_ANSWERED, GPS_WRITE_MAX, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase,
     NO_GPS_RECEIVER, PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats,
-    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, USB_TOOK_BRIDGE,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
@@ -1015,7 +1015,7 @@ fn engine_records_raw_frame_when_batch_duplicate() {
 
     assert!(
         second.records.iter().any(|r| matches!(r, Record::Raw(_))),
-        "a duplicate is still a record the bridge forwarded, kept under --record-raw"
+        "a duplicate is still a record the device forwarded, kept under --record-raw"
     );
 }
 
@@ -1239,7 +1239,7 @@ fn engine_counts_undecodable_when_record_type_unknown() {
     let batch = engine.handle(from_slot(slot_of(NODE), 0x7F, b"", 0), clock.at(1));
 
     assert_eq!(counters(&engine).undecodable, 1);
-    assert_eq!(counters(&engine).frames, before.frames + 1, "still a record the bridge forwarded");
+    assert_eq!(counters(&engine).frames, before.frames + 1, "still a record the device forwarded");
     assert_eq!(counters(&engine).heartbeats, before.heartbeats);
     assert!(batch.is_empty(), "nothing recorded and nothing sent");
     assert_eq!(engine.nodes().count(), 1, "the node is the one its heartbeat filed");
@@ -1748,7 +1748,7 @@ fn engine_records_bridge_when_connected() {
     let batch = engine.handle(connected(), clock.at(1));
 
     let Some(Record::Bridge(bridge)) = batch.records.first() else {
-        panic!("expected a bridge record, got {:?}", batch.records)
+        panic!("expected a device record, got {:?}", batch.records)
     };
     assert_eq!(bridge.mac, [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24]);
     assert_eq!(bridge.fw_version, "0.1.0");
@@ -2548,7 +2548,7 @@ fn engine_snapshot_shows_host_receiver_when_bridge_receiver_is_silent() {
     let clock = Clock::new();
     let (bridge, host) = (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached());
     let mut engine = engine(config_with_receivers(&bridge, &host), &clock);
-    assert!(!shows_bridge_gps(&engine, clock.at(1)), "no bridge yet");
+    assert!(!shows_bridge_gps(&engine, clock.at(1)), "no wartui device yet");
     engine.handle(connected(), clock.at(1));
     // The host's search carries on while the bridge's receiver says nothing.
     assert!(!shows_bridge_gps(&engine, clock.at(2)));
@@ -2598,10 +2598,10 @@ fn engine_snapshot_shows_no_receiver_when_chain_has_no_host_receiver_and_no_brid
     let position = chain(vec![Tier::receiver(Gps::bridged(DEFAULT_MAX_AGE))]);
     let mut engine = engine(EngineConfig { position, ..Default::default() }, &clock);
     let gps = |engine: &FleetEngine| engine.snapshot(clock.at(2), StoreStats::default()).gps;
-    assert_eq!(gps(&engine), None, "no bridge yet");
+    assert_eq!(gps(&engine), None, "no wartui device yet");
     engine.handle(connected(), clock.at(1));
     engine.handle(disconnected("unplugged"), clock.at(1));
-    assert_eq!(gps(&engine), None, "the bridge has gone");
+    assert_eq!(gps(&engine), None, "the device has gone");
 }
 
 /// An engine whose chain holds the bridge's receiver only, as under `--sim`, connected.
@@ -2638,7 +2638,7 @@ fn engine_snapshot_shows_no_receiver_when_bridge_reports_none_and_chain_has_no_h
     let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
     let gps = snapshot.gps.expect("a receiver");
     assert_eq!(gps.status, GpsStatus::NoReceiver);
-    assert!(gps.via_bridge, "the bridge's receiver, as `g` names it");
+    assert!(gps.via_bridge, "the device's receiver, as `g` names it");
 }
 
 /// A chain as `wartui_app::position::Sources::chain` builds a phone's: the bridge's receiver,
@@ -2676,7 +2676,7 @@ fn engine_snapshot_shows_no_receiver_when_bridge_lacks_gps_and_a_feed_is_in_the_
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     let mut engine = phone_engine(&Gps::bridged(DEFAULT_MAX_AGE), &feed, &clock);
     let gps = |engine: &FleetEngine| engine.snapshot(clock.at(2), StoreStats::default()).gps;
-    assert_eq!(gps(&engine), None, "not connecting while the bridge has yet to say");
+    assert_eq!(gps(&engine), None, "not connecting while the device has yet to say");
     engine.handle(no_gps_receiver(), clock.at(1));
     assert_eq!(gps(&engine), None, "the phone places the rows, so no receiver is no line");
 }
@@ -2688,7 +2688,7 @@ fn engine_snapshot_shows_bridge_receiver_when_it_talks_and_a_feed_is_in_the_chai
     let engine = phone_engine(&bridge, &FixFeed::new(DEFAULT_MAX_AGE), &clock);
     bridge.feed(GGA, clock.at(1).unix_ms);
     let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
-    assert!(snapshot.gps.expect("the bridge's receiver").via_bridge);
+    assert!(snapshot.gps.expect("the device's receiver").via_bridge);
 }
 
 #[test]
@@ -2713,7 +2713,7 @@ fn engine_snapshot_shows_bridge_receiver_when_it_rejects_lines_and_a_feed_is_in_
     bridge.feed(GGA_BAD_CHECKSUM, clock.at(1).unix_ms);
     assert!(!bridge.is_talking(clock.at(2).unix_ms));
     let snapshot = engine.snapshot(clock.at(2), StoreStats::default());
-    let gps = snapshot.gps.expect("the bridge's receiver");
+    let gps = snapshot.gps.expect("the device's receiver");
     assert!(gps.via_bridge);
     assert_eq!(gps.counters.rejected, 1);
 }
@@ -2781,7 +2781,7 @@ fn engine_records_gps_setting_when_bridge_is_connected() {
     let clock = Clock::new();
     let position = chain(vec![Tier::receiver(Gps::bridged(DEFAULT_MAX_AGE))]);
     let mut engine = engine(EngineConfig { position, ..Default::default() }, &clock);
-    assert!(!engine.capture_settings().gps, "no bridge yet");
+    assert!(!engine.capture_settings().gps, "no wartui device yet");
     engine.handle(connected(), clock.at(2));
     assert!(engine.capture_settings().gps);
     engine.handle(disconnected("unplugged"), clock.at(3));
@@ -3239,7 +3239,7 @@ fn engine_keeps_disconnect_cause_until_link_returns_when_usb_takes_bridge() {
 
     engine.handle(
         Event::Link(LinkEvent::Disconnected {
-            reason: USB_TOOK_BRIDGE.to_owned(),
+            reason: USB_TOOK_DEVICE.to_owned(),
             cause: DisconnectCause::UsbTookBridge,
         }),
         clock.at(2),
@@ -3982,7 +3982,7 @@ fn engine_restarts_scan_when_link_reconnects_to_stopped_bridge() {
     let mut engine = scanning_capture(&clock);
     engine.handle(disconnected("unplugged"), clock.at(3));
     let batch = engine.handle(connected(), clock.at(4));
-    assert!(scans(&batch).is_empty(), "nothing before the bridge says");
+    assert!(scans(&batch).is_empty(), "nothing before the device says");
 
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(5));
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
@@ -4003,7 +4003,7 @@ fn engine_resends_stop_when_link_reconnects_while_stopping() {
 
 #[test]
 fn engine_starts_nothing_when_auto_start_is_off() {
-    // `status`, `sniff`, `pool` and `ota` look at a fleet without starting it.
+    // `status`, `sniff`, `pool` and `update-nodes` look at a fleet without starting it.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
     engine.handle(connected(), clock.at(0));
@@ -4553,7 +4553,7 @@ fn engine_keeps_held_epoch_when_heartbeat_replayed() {
 
     let replayed = engine.handle(beat_at(NODE, 2, 9, caps, 2_000_000), clock.at_ms(2));
 
-    assert!(!stored_live(&replayed), "read behind the bridge");
+    assert!(!stored_live(&replayed), "read behind the device");
     assert_eq!(engine.nodes().next().expect("the node").held_epoch, Some(5));
 }
 
@@ -4657,7 +4657,7 @@ fn engine_keeps_backlog_when_frame_stamp_precedes_the_one_before_it() {
         clock.at_ms(10),
     );
 
-    assert!(!stored_live(&beat), "read behind the bridge");
+    assert!(!stored_live(&beat), "read behind the device");
 }
 
 #[test]
@@ -4674,7 +4674,7 @@ fn engine_keeps_backlog_when_frames_share_a_stamp() {
         clock.at_ms(10),
     );
 
-    assert!(!stored_live(&beat), "read behind the bridge");
+    assert!(!stored_live(&beat), "read behind the device");
 }
 
 #[test]
@@ -4689,7 +4689,7 @@ fn engine_measures_lag_when_bridge_clock_wraps() {
     let beat = engine
         .handle(beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 2_000_000), clock.at_ms(1));
 
-    assert!(!stored_live(&beat), "read behind the bridge");
+    assert!(!stored_live(&beat), "read behind the device");
     let row = host_status(&engine.handle(Event::HostSample(HostSample::default()), clock.at(2)));
     assert_eq!(row.lag_peak_us, 3_000_000 - 1_000, "three seconds ahead, less 1 ms waited");
 }
@@ -5108,7 +5108,7 @@ fn engine_reports_awaiting_fix_in_snapshot_when_waiting_from_start() {
     let clock = Clock::new();
     let waiting = EngineConfig { auto_start: true, wait_for_fix: true, ..EngineConfig::default() };
     let engine = FleetEngine::new(waiting.clone(), clock.at(0));
-    assert!(awaiting_fix(&engine, &clock), "before any bridge connects");
+    assert!(awaiting_fix(&engine, &clock), "before any device connects");
 
     let looking = FleetEngine::new(EngineConfig { auto_start: false, ..waiting }, clock.at(0));
     assert!(!awaiting_fix(&looking, &clock), "an engine that starts nothing waits for nothing");
@@ -5199,7 +5199,7 @@ fn engine_reports_no_wardrive_esp_when_no_status_has_arrived() {
 
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
 
-    assert_eq!(snapshot.wardrive_esp, None, "off is the bridge's to say");
+    assert_eq!(snapshot.wardrive_esp, None, "off is the device's to say");
 }
 
 #[test]
@@ -5211,7 +5211,7 @@ fn engine_names_power_cycle_outcome_when_bridge_answers() {
     let a5 = Slot::new(0, 4).expect("A5");
     let cases = [
         (b1, PowerOutcome::Done, "N4 power-cycled"),
-        (b1, PowerOutcome::NoCarrier, "this bridge has no carrier board, so it cannot switch"),
+        (b1, PowerOutcome::NoCarrier, "this device has no carrier board, so it cannot switch"),
         (a5, PowerOutcome::NotDriven, "A5 is not a slot on this carrier-6"),
         (b1, PowerOutcome::Failed, "N4 was not power-cycled: the carrier's I/O expander did not"),
     ];
@@ -5318,7 +5318,7 @@ fn engine_reports_no_sd_log_when_no_status_has_arrived() {
 
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
 
-    assert_eq!(snapshot.sd_log, None, "the setting is the bridge's to say");
+    assert_eq!(snapshot.sd_log, None, "the setting is the device's to say");
 }
 
 #[test]
@@ -5357,7 +5357,7 @@ fn engine_reports_sd_speed_when_status_arrives() {
     let mut engine = FleetEngine::new(EngineConfig::default(), clock.at(0));
     engine.handle(connected(), clock.at(0));
     let shown = |engine: &FleetEngine| engine.snapshot(clock.at(1), StoreStats::default()).sd_speed;
-    assert_eq!(shown(&engine), None, "the setting is the bridge's to say");
+    assert_eq!(shown(&engine), None, "the setting is the device's to say");
 
     let card = SdStatus { speed: SdSpeed::Mhz20, ..SdStatus::card(SdState::NoCard, 0, None) };
     engine.handle(sd_status(Some(card)), clock.at(1));
@@ -5433,7 +5433,7 @@ fn engine_sends_set_pool_then_status_poll_when_operator_sets_pool() {
     assert_eq!(
         engine.snapshot(clock.at(3), StoreStats::default()).pool,
         Some(ChannelPool::default()),
-        "the pool is the bridge's until its `Status` says otherwise"
+        "the pool is the device's until its `Status` says otherwise"
     );
 }
 
@@ -5470,7 +5470,7 @@ fn engine_sends_set_planner_then_status_poll_when_operator_sets_planner() {
     assert_eq!(
         engine.snapshot(clock.at(3), StoreStats::default()).planner,
         Some(PlanSettings::DEFAULT),
-        "the planner is the bridge's until its `Status` says otherwise"
+        "the planner is the device's until its `Status` says otherwise"
     );
 }
 
@@ -6105,7 +6105,7 @@ fn engine_drops_bridge_info_when_bridge_turns_incompatible() {
     assert!(snapshot.bridge.is_none(), "the dead life's announcement is gone");
     assert!(!snapshot.link_up);
     assert_eq!(snapshot.link_error, None, "no generic link fault");
-    let core = snapshot.incompatible.expect("the bridge reached");
+    let core = snapshot.incompatible.expect("the device reached");
     assert_eq!(core.standing, Standing::Apart { older: wartui_proto::link::End::Host });
     assert!(!engine.bridge_connected());
 }

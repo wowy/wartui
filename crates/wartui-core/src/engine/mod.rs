@@ -344,7 +344,7 @@ impl FleetEngine {
                         mac = %mac::full(&core.mac),
                         version = %core.version,
                         standing = ?core.standing,
-                        "the bridge shares only the frozen core with this host"
+                        "the device shares only the frozen core with this host"
                     );
                 }
                 self.incompatible = Some(core);
@@ -380,7 +380,7 @@ impl FleetEngine {
         // reports, so one issued now is dropped.
         if self.incompatible.is_some() {
             for cmd in batch.urgent.drain(..).chain(batch.bulk.drain(..)) {
-                tracing::debug!(?cmd, "dropped a command toward a bridge this host cannot read");
+                tracing::debug!(?cmd, "dropped a command toward a device this host cannot read");
             }
         }
         batch
@@ -658,9 +658,10 @@ impl FleetEngine {
                 self.aid.forget_receiver();
             }
             // `Ready` arrives as `LinkEvent::Connected`. An update status answers
-            // `flash-bridge`, and a cache status and a send's outcome `ota`, which `run` never is.
-            // GPS bytes are the runtime's, which feeds them to the position chain before the
-            // engine would see them. The SD log's files answer `wartui sd files`, outside a run.
+            // `update-device`, and a cache status and a send's outcome `update-nodes`, which `run`
+            // never is. GPS bytes are the runtime's, which feeds them to the position chain before
+            // the engine would see them. The SD log's files answer `wartui sd files`, outside a
+            // run.
             BridgeToHost::Ready { .. }
             | BridgeToHost::Delivered { .. }
             | BridgeToHost::Undelivered { .. }

@@ -233,8 +233,8 @@ impl fmt::Display for Failure {
             ),
             Self::UnknownState(byte) => write!(f, "the node answered with unknown state {byte}"),
             Self::Canceled => f.write_str("canceled"),
-            Self::LinkClosed => f.write_str("the link to the bridge closed"),
-            Self::CacheLost => f.write_str("the bridge lost the node image"),
+            Self::LinkClosed => f.write_str("the link to the device closed"),
+            Self::CacheLost => f.write_str("the device lost the node image"),
         }
     }
 }

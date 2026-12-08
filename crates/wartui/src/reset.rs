@@ -1,4 +1,4 @@
-//! `wartui reset` — reboot the bridge without reaching for `espflash`.
+//! `wartui reset` — reboot the device without reaching for `espflash`.
 //!
 //! A bridge that has stopped answering may still be reading: from the host, one with
 //! no way to answer is indistinguishable from a dead board, and a single `Reset` frame
@@ -62,16 +62,16 @@ const POLL: Duration = Duration::from_millis(500);
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// The bridge, as a device path, the board's address, or the end of it (`00:08`). Detected
+    /// The device, as a serial port's path, its address, or the end of it (`00:08`). Detected
     /// if omitted.
-    #[arg(long, value_name = "PATH|MAC")]
+    #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
     #[command(flatten)]
     link_flag: crate::config::LinkFlag,
 
-    /// Read the remembered bridge from this file instead of the default `wartui.toml`. A file
-    /// that does not load is no bridge remembered. Never written; see
+    /// Read the remembered device from this file instead of the default `wartui.toml`. A file
+    /// that does not load is no device remembered. Never written; see
     /// `crates/wartui/README.md` § "Config file".
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -124,7 +124,7 @@ const BLUETOOTH_RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The bridge `wartui {command}` reaches over Bluetooth: the one named, else the one remembered
 /// with its Bluetooth address. Never one a scan finds unnamed: a `Reset` or an update sent to the
-/// wrong bridge reaches another fleet's. `flash-bridge` resolves its bridge here too.
+/// wrong device reaches another fleet's. `update-device` resolves its device here too.
 pub(crate) fn bluetooth_target(
     named: Option<&str>,
     remembered: &crate::config::Bridge,
@@ -136,8 +136,8 @@ pub(crate) fn bluetooth_target(
     match (remembered.mac, &remembered.bluetooth_address) {
         (Some(mac), Some(_)) => Ok(BridgeSpec::Mac(mac)),
         _ => Err(format!(
-            "over Bluetooth, `wartui {command}` reaches only a bridge it is told or remembers \
-             over Bluetooth, never one a scan finds: name it with --bridge XX:YY"
+            "over Bluetooth, `wartui {command}` reaches only a device it is told or remembers \
+             over Bluetooth, never one a scan finds: name it with --device XX:YY"
         )),
     }
 }
@@ -160,7 +160,7 @@ async fn over_bluetooth(named: Option<&str>, remembered: &crate::config::Bridge)
         Err(NotReady::Incompatible(core)) => core.uptime_ms,
         Err(why) => bail!("{}", crate::status::not_ready_text(why)),
         Ok(None) => bail!(
-            "{}\nOver USB, `wartui reset` reaches a bridge that answers nothing.",
+            "{}\nOver USB, `wartui reset` reaches a device that answers nothing.",
             super::no_bridge_notice(Some(&board), Link::Bluetooth).await
         ),
     };
@@ -290,7 +290,7 @@ fn report(back: &Back) {
             println!("{}", super::last_reset_line(info));
         }
         Back::Core(core) => {
-            println!("back up: {}, bridge firmware {}", mac::full(&core.mac), core.version);
+            println!("back up: {}, device firmware {}", mac::full(&core.mac), core.version);
             println!("uptime     {}ms, so it did reboot", core.uptime_ms);
             if !core.compatible() {
                 let text =
@@ -305,9 +305,10 @@ fn report(back: &Back) {
 fn unreachable_notice(board: &str, waited: Duration) -> String {
     let seconds = waited.as_secs();
     [
-        format!("the bridge {board} did not come back within {seconds}s."),
-        "A reset frame reaches the bridge through its receive path, so this means that".to_owned(),
-        "path is not running either — the firmware is hung, or this is not a bridge.".to_owned(),
+        format!("the device {board} did not come back within {seconds}s."),
+        "A reset frame reaches the device through its receive path, so this means that".to_owned(),
+        "path is not running either — the firmware is hung, or this is not a wartui device."
+            .to_owned(),
         "Power-cycle it, which needs no firmware at all.".to_owned(),
         "`wartui ports` lists what is attached; `--log-file` records what the transport tried."
             .to_owned(),
@@ -545,7 +546,7 @@ mod tests {
         let usb_only = remembered("02:00:5E:10:44:C0", "AAAAAAAAAA");
         let refused = bluetooth_target(None, &usb_only, "reset").unwrap_err();
         assert!(refused.contains("`wartui reset`"), "{refused}");
-        assert!(refused.contains("--bridge XX:YY"), "{refused}");
+        assert!(refused.contains("--device XX:YY"), "{refused}");
         assert!(bluetooth_target(None, &Bridge::default(), "reset").is_err());
     }
 }

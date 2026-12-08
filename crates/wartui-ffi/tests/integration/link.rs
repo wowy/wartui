@@ -16,7 +16,7 @@ async fn link_refuses_a_path_when_asked_for_a_bluetooth_bridge() {
     let radio = Loopback::radio();
     let opened = Link::bluetooth(radio, Settings::unsaved(), Some("/dev/ttyACM0".to_owned()));
     let Err(LinkError::NotABridgeName { given }) = opened else {
-        panic!("a path is no bridge's name: {opened:?}");
+        panic!("a path is no wartui device's name: {opened:?}");
     };
     assert_eq!(given, "/dev/ttyACM0");
 }
@@ -92,7 +92,7 @@ async fn link_drops_the_announcement_when_bridge_goes_while_idle() {
         false
     })
     .await;
-    assert!(!shown.unwrap_or(false), "a bridge gone while idle is not handed on");
+    assert!(!shown.unwrap_or(false), "a device gone while idle is not handed on");
     second.stop().await.expect("stopped");
     link.close().await.expect("closed");
 }
@@ -102,14 +102,14 @@ async fn link_refuses_another_bridge_when_settings_remember_one() {
     let (radio, driver) = Loopback::steered();
     let other = if driver.tail() == "00:01" { "00:02" } else { "00:01" };
     let remembered = format!("02:00:00:00:{other}");
-    let text = format!("[bridge]\nmac = \"{remembered}\"\n");
+    let text = format!("[device]\nmac = \"{remembered}\"\n");
     let settings = Settings::open(Memory::holding(&text), None).expect("the settings load");
     let link = Link::bluetooth(radio, Arc::clone(&settings), None).expect("opened");
 
     // The loopback's bridge is the only one heard, and not the one remembered. An unpinned link
     // takes it once a scan has listened its 2 s, so the wait outlasts that.
     let waited = tokio::time::timeout(WAIT, link.ready(4_000, None)).await.expect("in time");
-    assert!(waited.is_err(), "another bridge announced: {waited:?}");
+    assert!(waited.is_err(), "another device announced: {waited:?}");
     let saved = settings.saved().bridge_mac.expect("still remembered");
     assert!(saved.eq_ignore_ascii_case(&remembered), "{saved}");
     link.close().await.expect("closed");
@@ -163,7 +163,7 @@ async fn link_ready_refuses_when_link_is_in_use() {
 async fn link_ready_gives_the_link_back_idle_when_the_phone_stops_awaiting() {
     let link = Link::bluetooth(Loopback::deaf(), Settings::unsaved(), None).expect("opened");
     let waited = tokio::time::timeout(Duration::from_millis(200), link.ready(60_000, None)).await;
-    assert!(waited.is_err(), "no bridge answers: {waited:?}");
+    assert!(waited.is_err(), "no wartui device answers: {waited:?}");
 
     // Idle again well before the minute the wait was given.
     let closed = tokio::time::timeout(Duration::from_secs(1), async {

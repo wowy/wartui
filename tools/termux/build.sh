@@ -10,8 +10,8 @@
 #   adb push target/aarch64-linux-android/release/wartui /sdcard/Download/
 #   cp ~/storage/downloads/wartui $PREFIX/bin/ && chmod +x $PREFIX/bin/wartui
 #
-# Install `tools/termux/wartui-usb` beside it the same way: it hands wartui the bridge's USB
-# device (`crates/wartui/README.md` § "Android, in Termux").
+# Install `tools/termux/wartui-usb` beside it the same way: it hands wartui the wartui device's
+# CH343, a USB device (`crates/wartui/README.md` § "Android, in Termux").
 #
 # `tools/android/ndk.sh` finds the NDK and runs the build, as it does for the AAR.
 # `WARTUI_RELEASE_TAG`, when set, reaches the build as it is.

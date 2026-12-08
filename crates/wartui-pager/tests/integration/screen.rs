@@ -311,7 +311,7 @@ fn screen_shows_host_temperature_and_battery_in_header_when_fleet_is_up() {
     assert!(shown.contains(&("56 °C", screen::palette::TEXT)), "{shown:?}");
     let tail = &view.bridge.as_ref().expect("a bridge").mac_tail;
     for (text, _) in &shown {
-        assert!(!text.contains(tail.as_str()), "{text} names the bridge");
+        assert!(!text.contains(tail.as_str()), "{text} names the device");
         // The session's elapsed time, `HH:MM:SS`, is not in the header.
         let elapsed = text.len() == 8 && text.chars().all(|c| c.is_ascii_digit() || c == ':');
         assert!(!elapsed, "{text} is a timer");
@@ -343,7 +343,7 @@ fn screen_leaves_out_bridge_address_in_header_when_link_is_up_down_or_waiting() 
     let waiting = View { bridge: None, ..down.clone() };
     let tail = up.bridge.as_ref().expect("a bridge").mac_tail.clone();
     for (view, expected) in
-        [(&up, "usb"), (&down, "usb down"), (&waiting, "usb, waiting for bridge")]
+        [(&up, "usb"), (&down, "usb down"), (&waiting, "usb, waiting for device")]
     {
         let line = wording::header_link(view);
         assert_eq!(line, expected);
@@ -454,9 +454,9 @@ fn screen_shows_latest_reason_when_connecting() {
     let frame = screen::draw(&ui, None, &fonts());
     assert!(texts(&frame).contains(&wording::CONNECTING), "{:?}", texts(&frame));
     assert!(texts(&frame).contains(&"B cancel"), "{:?}", texts(&frame));
-    ui.say("no bridge found".to_owned(), None);
+    ui.say("no device found".to_owned(), None);
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    assert!(shown.contains("no bridge found"), "{shown}");
+    assert!(shown.contains("no device found"), "{shown}");
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn screen_shows_question_when_power_cycle_confirm_is_up() {
 
 #[test]
 fn screen_keeps_confirm_hint_when_notice_is_shown() {
-    // A bridge's answer can set a notice while the confirm is open.
+    // A device's answer can set a notice while the confirm is open.
     let view = longest_view();
     let slot = Slot::from_u8(13).expect("a slot");
     let mut ui = UiState::at(Screen::PowerCycle { index: 13, slot, label: "N14".to_owned() });

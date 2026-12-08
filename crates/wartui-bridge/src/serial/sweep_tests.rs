@@ -198,7 +198,7 @@ async fn serial_sweep_waits_for_settled_board_when_it_is_unplugged() {
     let opened = fake.opened();
 
     fake.unplug(path);
-    let gone = format!("the bridge {} is no longer attached", mac::full(&settled));
+    let gone = format!("the device {} is no longer attached", mac::full(&settled));
     disconnected_until(&mut handle, |reason| reason == gone).await;
     assert_eq!(fake.opened(), opened, "nothing more was opened");
 }
@@ -251,7 +251,7 @@ async fn serial_link_reports_listing_failure_when_ports_cannot_be_listed() {
 
 #[tokio::test]
 async fn serial_link_words_refusal_as_forbidden_when_open_is_denied() {
-    // "No bridge found" is the wrong thing to say about a board that was found and refused.
+    // "No wartui device found" is the wrong thing to say about a board that was found and refused.
     let fake = FakePorts::default();
     fake.attach(ch343(ACM0, SERIAL_A), Behavior::Refused(ErrorKind::PermissionDenied));
     let mut handle = start(SerialTransport::new(fake.ports()));

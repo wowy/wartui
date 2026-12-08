@@ -149,7 +149,7 @@ pub struct SimConfig {
     /// `needs update`, and the bridge never assigns it.
     pub outdated_node: Option<u8>,
     /// The firmware version every node but [`Self::outdated_node`] heartbeats.
-    /// [`NODE_VERSION`] by default; `wartui ota --sim` sets an older one, so the fleet has
+    /// [`NODE_VERSION`] by default; `wartui update-nodes --sim` sets an older one, so the fleet has
     /// something to update to.
     pub fleet_version: Version,
     /// The index of one node that never acknowledges this share of the update chunks sent to it,

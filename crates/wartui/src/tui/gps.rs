@@ -71,7 +71,7 @@ fn fix_lines(receiver: Option<&ReceiverView>) -> Vec<Line<'static>> {
                 .zip(sky.accuracy_m)
                 .map(|(hdop, accuracy)| format!("±{accuracy:.1} m (hdop {hdop})")),
             match &r.port {
-                ReceiverPort::Bridge => Some("bridge".to_owned()),
+                ReceiverPort::Bridge => Some("device".to_owned()),
                 ReceiverPort::Host { port, baud } => Some(format!("{port} @ {baud}")),
                 ReceiverPort::Unsettled => None,
             },
@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn gps_modal_names_bridge_as_port_when_receiver_is_the_bridges() {
         let screen = modal(&with_bridge_sky(8));
-        assert!(screen.contains("port      bridge"), "{screen}");
+        assert!(screen.contains("port      device"), "{screen}");
         assert!(!screen.contains("/dev/"), "{screen}");
     }
 

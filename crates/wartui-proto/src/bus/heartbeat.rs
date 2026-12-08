@@ -35,7 +35,7 @@ pub enum Board {
     Esp32c6,
     /// An ESP32-P4 bridge: byte 3. No node runs on one; its update receiver names it. The P4
     /// fills a link update's `Begin` with its receiver's board, so the receiver's board check
-    /// passes every image: `wartui flash-bridge` checks the image is the P4's before sending it.
+    /// passes every image: `wartui update-device` checks the image is the P4's before sending it.
     Esp32p4,
     /// A byte this build does not name.
     Unknown(u8),

@@ -16,12 +16,12 @@ use crate::text::gb;
 pub(super) const ENGINE_BUSY: &str = "the engine is not accepting commands";
 
 /// The notice when a power-cycle is asked for with the link down. The transport holds commands
-/// while it reconnects, so one sent now would cut the node whenever the bridge comes back.
-const NOT_CONNECTED: &str = "the bridge is not connected, so it cannot switch node power";
+/// while it reconnects, so one sent now would cut the node whenever the device comes back.
+const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
 /// The notice when a confirmed format finds the link down, for the same reason: a format sent
-/// now would erase the card whenever the bridge comes back.
-const SD_NOT_CONNECTED: &str = "the bridge is not connected, so it cannot format its SD card";
+/// now would erase the card whenever the device comes back.
+const SD_NOT_CONNECTED: &str = "the device is not connected, so it cannot format its SD card";
 
 /// View state that outlives a frame: cursor, scroll offset, notice, settings modal,
 /// GPS modal, the capture's controls and upload.
@@ -85,8 +85,8 @@ impl Ui {
         Self { upload_target: target, ..self }
     }
 
-    /// The link this run reaches its bridge over. The simulator stands in for a bridge on USB, and
-    /// reports USB as the bridge's host.
+    /// The link this run reaches its device over. The simulator stands in for a device on USB, and
+    /// reports USB as the device's host.
     pub(super) fn link(&self) -> config::Link {
         self.controls.settings().link().unwrap_or_default()
     }
@@ -127,7 +127,7 @@ impl Ui {
     }
 
     /// Open or close the GPS modal, which shows the receiver's sky. Every key that opens or closes
-    /// it comes through here, so the session asks the bridge's receiver for its sky lists only
+    /// it comes through here, so the session asks the device's receiver for its sky lists only
     /// while the modal shows them ([`Controls::show_sky`]).
     fn show_gps(&mut self, open: bool) {
         self.gps_open = open;
@@ -208,7 +208,7 @@ impl Ui {
     fn ask_power_cycle(&mut self, snapshot: &Snapshot) {
         let view = View::of(snapshot, self.link());
         let Some(row) = view.nodes.get(self.selected) else { return };
-        // A bridge with no carrier is refused here, so it is never sent a request it can only
+        // A device with no carrier is refused here, so it is never sent a request it can only
         // refuse.
         let why = match row.power_cycle {
             PowerCycle::NotConnected => NOT_CONNECTED.to_owned(),
@@ -303,7 +303,7 @@ impl Ui {
         ])
     }
 
-    /// Open the confirm to format the bridge's SD card, over the settings modal.
+    /// Open the confirm to format the device's SD card, over the settings modal.
     fn ask_format_sd(&mut self, sd: &SdShown) {
         let SdShown::Card { card_mb, .. } = *sd else { return };
         self.notice = None;
@@ -348,7 +348,7 @@ impl Ui {
         ])
     }
 
-    /// Show the bridge's answer to a format, once.
+    /// Show the device's answer to a format, once.
     pub(super) fn poll_sd(&mut self, snapshot: &Snapshot) {
         let Some(answer) = snapshot.sd_answer else { return };
         if self.sd_shown == Some(answer.id) {
@@ -358,7 +358,7 @@ impl Ui {
         self.say(sd_formatted_text(answer.outcome), snapshot);
     }
 
-    /// Show the bridge's answer to a power-cycle, once, worded on the board it arrived on.
+    /// Show the device's answer to a power-cycle, once, worded on the board it arrived on.
     pub(super) fn poll_power(&mut self, snapshot: &Snapshot) {
         let Some(answer) = snapshot.power_answer else { return };
         if self.power_shown == Some(answer.id) {

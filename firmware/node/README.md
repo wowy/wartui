@@ -1,7 +1,7 @@
 # wartui node firmware
 
 A wardriving node. It listens on one channel at a time and reports every access point it hasn't
-reported lately. It takes its share of the channel pool from the P4 bridge, which plans the fleet,
+reported lately. It takes its share of the channel pool from the device's P4, which plans the fleet,
 and reports everything to `wartui` on a laptop behind it.
 
 It replaces the vendor firmware at
@@ -10,7 +10,7 @@ porting it. The web interface, SD card, display, buttons, fuel gauge, GPS, geofe
 dock mode don't come across. A node in this fleet has no use for any of them.
 
 It shares no wire format with the vendor firmware either. It sends no Wi-Fi of its own: it is a node
-on the P4 bridge's SPI bus, and that bus carries everything it says and hears.
+on the P4's SPI bus, and that bus carries everything it says and hears.
 [`docs/node-bus.md`](../../docs/node-bus.md) has the pins, and
 [`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-proto/src/bus/mod.rs) the framing. Each
 transfer carries records, one message each:
@@ -80,8 +80,8 @@ an assignment included. It heartbeats every 5 seconds from wherever it is.
 
 **An unassigned node waits rather than sweeping.** It services the bus and heartbeats every second
 until told what to scan, whether it has just booted or has been stopped. It **collects nothing
-until then**. A scanning bridge answers the first heartbeat, so the wait lasts a single beat. That
-is the intended trade, and explains where the first second of a capture went. A bridge whose scan
+until then**. A scanning device answers the first heartbeat, so the wait lasts a single beat. That
+is the intended trade, and explains where the first second of a capture went. A device whose scan
 is stopped sends nothing, and the node idles until the scan starts.
 
 **The node given the Bluetooth scan sweeps nothing.** It is dealt no channels and runs one scan
@@ -94,7 +94,7 @@ listens to. So does a stop, which also drops the assignment.
 `crates/wartui-proto/src/dedup.rs` has the reasoning.
 
 **It says what it is, and what it holds, in every heartbeat.** One byte is the epoch of the
-assignment adopted, or 0 for none. That is how the bridge and the host tell adoption from a bus
+assignment adopted, or 0 for none. That is how the P4 and the host tell adoption from a bus
 ack without asking the node's own console. The five-byte prefix is the firmware version, the
 board and a flags byte, shown by the host as:
 
@@ -104,10 +104,10 @@ board and a flags byte, shown by the host as:
 
 That is the firmware version, then `5g` for the C5's radio. The board byte is 1 for an ESP32-C5.
 Flag bit 1 marks an image on trial, shown as `;trial`.
-Bluetooth isn't a capability. Every node can scan it, and the bridge's `ASSIGN_FLAG_BLE` decides
+Bluetooth isn't a capability. Every node can scan it, and the P4's `ASSIGN_FLAG_BLE` decides
 whether one does, off at every boot.
 
-The bridge deals no channels to a node until it has heard this. Every heartbeat carries it, not only
+The P4 deals no channels to a node until it has heard this. Every heartbeat carries it, not only
 the first, because one sent once is lost to a dropped beat.
 
 ## Building and flashing
@@ -116,8 +116,8 @@ the first, because one sent once is lost to a dropped beat.
 cargo run --release
 ```
 
-To flash every attached ESP32-C5 at once, and never the bridge, run `wartui flash-fleet` from the
-host. [`crates/wartui/README.md`](../../crates/wartui/README.md) § "Flashing the fleet" has how it
+To flash every attached ESP32-C5 at once, and never the device, run `wartui flash-nodes` from the
+host. [`crates/wartui/README.md`](../../crates/wartui/README.md) § "Flashing the nodes" has how it
 picks boards.
 
 Each `esp-*` dependency that takes a chip feature names the C5, the only chip. The C5 is dual
@@ -126,14 +126,14 @@ band and gets `BandMode::Auto`. It is RISC-V and builds on stable.
 Diagnostics go out over USB serial-JTAG. The cargo runner is
 `espflash flash --monitor --partition-table partitions.csv --erase-parts otadata` with no `--chip`,
 so espflash detects the part. Run it from this directory, since the table's path is relative. Unlike
-the bridge's runner, which has no monitor, this one keeps it, because nothing but diagnostics goes
+the P4's runner, which has no monitor, this one keeps it, because nothing but diagnostics goes
 down that pipe.
 
 The runner loads espflash's flasher stub, which `--erase-parts` needs. Some C5 boards hang on the
-stub until they are unplugged. Flash one of those with `wartui flash-fleet`, which builds this
+stub until they are unplugged. Flash one of those with `wartui flash-nodes`, which builds this
 directory and loads no stub, then watch it with `espflash monitor --no-stub`.
 
-Every node can scan Bluetooth. It does so only if the bridge sets the flag, and a node that does
+Every node can scan Bluetooth. It does so only if the P4 sets the flag, and a node that does
 scans nothing else.
 
 ## Versioning
@@ -141,9 +141,9 @@ scans nothing else.
 `version` in `Cargo.toml` is bumped on every firmware change. Before 1.0, a minor bump may change
 the wire and a patch bump may not. `wartui_proto::bus::NODE_VERSION` mirrors it, and a test in
 `crates/wartui-proto/tests/integration/version.rs` fails when the two differ. The host drives a
-node on its own major and minor at any patch, and so does the bridge's planner. The host shows a
+node on its own major and minor at any patch, and so does the P4's planner. The host shows a
 node on an older major or minor as `needs update`, and one on a newer as `host behind`, and the
-bridge assigns neither.
+P4 assigns neither.
 
 The heartbeat's prefix and the MAC after it, and the update records, are part of the bus's frozen
 core ([`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-proto/src/bus/mod.rs)
@@ -166,13 +166,13 @@ The app descriptor carries the version and a project name for the board: `wartui
 
 There is no factory slot. Two app slots of 1920 KiB each leave no room for a third on 4 MB, and the
 app is about 880 KB. With `otadata` erased, the bootloader boots `ota_0`, which is where a USB flash
-puts the app. Both USB paths erase `otadata`: `wartui flash-fleet` after writing each node, and the
+puts the app. Both USB paths erase `otadata`: `wartui flash-nodes` after writing each node, and the
 cargo runner with `--erase-parts otadata`. So an earlier over-the-air update cannot leave the
 bootloader pointing at the other slot. `trial` counts an updated image's unconfirmed boots. The
 firmware finds it by its subtype, `undefined`, because espflash 4.7 fails on a numeric data subtype
 it has no name for.
 
-The cargo runner, `wartui flash-fleet` and the release images all use this table. An update over
+The cargo runner, `wartui flash-nodes` and the release images all use this table. An update over
 the bus writes only an app slot, so a node keeps the table of its last wired flash, and every later
 image keeps to it ([`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-proto/src/bus/mod.rs)
 `//!`, the frozen core).
@@ -180,9 +180,9 @@ image keeps to it ([`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-pr
 ## Over-the-air updates
 
 `wartui_proto::ota::Receiver` decides what to write and checks the hash. `wartui_firmware::ota`
-(`firmware/common/src/ota.rs`, shared with the P4 bridge's C6) gives it the flash: the app slot
+(`firmware/common/src/ota.rs`, shared with the device's C6) gives it the flash: the app slot
 that is not booted, found in the partition table at boot. `src/ota.rs` hands it the bus's update
-records. `wartui ota` is the
+records. `wartui update-nodes` is the
 host's side (`crates/wartui/README.md` § "Updating over the air"). The update records are frozen
 ([`crates/wartui-proto/src/bus/mod.rs`](../../crates/wartui-proto/src/bus/mod.rs) `//!`), so any
 later wartui can update this build.
@@ -232,8 +232,8 @@ so a hung image rolls back too: each power cycle counts a boot. A power cut mid-
 the sector armed and over the count, so the next boot rolls back again.
 
 **Confirmation.** The first record from the P4 the node decodes confirms the image: assign,
-stop, update confirm, or any update record. A confirmed image is one that has heard the bridge
-over the bus, which is the whole test. A bridge whose scan is stopped sends an idle node nothing,
+stop, update confirm, or any update record. A confirmed image is one that has heard the P4
+over the bus, which is the whole test. A device whose scan is stopped sends an idle node nothing,
 so there the update's own confirm, or the scan starting, is what confirms it. An update record
 confirms before the receiver sees it, because an update taken on trial would write over the only
 slot known to work.
@@ -260,18 +260,18 @@ reading of the driver.
 
 ## Bluetooth is a whole node's job
 
-**At most one node scans, and the bridge decides which.** Bit 0 of the assignment's flags byte
+**At most one node scans, and the P4 decides which.** Bit 0 of the assignment's flags byte
 carries it, clear at every boot on every build. Bluetooth scanning is always compiled in; the flag
 decides whether it runs. The assignment that sets it carries **no channels**, by design. An empty
 mask with the flag means "Bluetooth is all of it". An empty mask without the flag is the one thing
-the bridge never sends, and this firmware treats it as never having been told anything.
+the P4 never sends, and this firmware treats it as never having been told anything.
 
 The two radios share one 2.4 GHz antenna, and a Bluetooth controller left free takes it whenever
 the node is otherwise idle ([`docs/phase-0-findings.md`](../../docs/phase-0-findings.md),
 [`docs/phase-2-findings.md`](../../docs/phase-2-findings.md)). A node with no sweep has nothing to
 hand the antenna back to, so the conflict is arranged away rather than scheduled around. That costs
 one node's Wi-Fi coverage. Whether a node scans it is the operator's choice of scan, and which
-node is the bridge's pick, never a property of the binary on the board.
+node is the P4's pick, never a property of the binary on the board.
 
 Scans run back to back: the controller off, the new advertisers reported, and straight into the next
 scan, with no deadline of its own. A `node::ASSIGNED_BEAT_MS` timer runs alongside, independent of
@@ -374,7 +374,7 @@ would fill with copies of the loudest network and drop the ones not yet seen.
 
 ## Dependency versions
 
-Same set as the bridge's radio, pinned by the same thing. See
+Same set as the device's C6, pinned by the same thing. See
 [`firmware/p4-radio/README.md`](../p4-radio/README.md#dependency-versions).
 
 `esp-println` is the one thing outside that set, and brings in nothing of it. It depends on

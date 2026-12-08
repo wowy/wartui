@@ -179,16 +179,16 @@ pub(super) fn busy() -> Snapshot {
         link_up: true,
         link_error: None,
         link_cause: None,
-        // What a bridge with none stored reports.
+        // What a device with none stored reports.
         pool: Some(ChannelPool::All),
-        // What a bridge with none stored reports.
+        // What a device with none stored reports.
         planner: Some(PlanSettings::DEFAULT),
         scan: Some(ScanMode::Wifi),
         ble_slot: None,
         wardrive_esp: Some(false),
-        // What a bridge with none stored reports.
+        // What a device with none stored reports.
         sd_log: Some(true),
-        // What a bridge with none stored reports.
+        // What a device with none stored reports.
         sd_speed: Some(SdSpeed::Mhz8),
         unreachable: ChannelSet::empty(),
         nodes: vec![
@@ -256,7 +256,7 @@ pub(super) fn busy() -> Snapshot {
                 },
                 ..SdStatus::card(SdState::Ready, 60_350, Some(55_000))
             }),
-            // What a bridge on USB with no Bluetooth host reports.
+            // What a device on USB with no Bluetooth host reports.
             bluetooth: BluetoothStatus { owner: HostOwner::Usb, ..BluetoothStatus::default() },
             health: Default::default(),
         }),
@@ -281,7 +281,7 @@ pub(super) fn busy() -> Snapshot {
     }
 }
 
-/// [`busy`] behind a bridge on `board`.
+/// [`busy`] behind a device on `board`.
 pub(super) fn on_board(board: NodeBoard) -> Snapshot {
     let mut snapshot = busy();
     if let Some(bridge) = snapshot.bridge.as_mut() {
@@ -303,12 +303,12 @@ pub(super) fn fleet_of(n: u8) -> Snapshot {
     }
 }
 
-/// No bridge, no nodes, no position.
+/// No device, no nodes, no position.
 pub(super) fn empty() -> Snapshot {
     Snapshot {
         bridge: None,
         link_up: false,
-        link_error: Some("no bridge found".to_owned()),
+        link_error: Some("no device found".to_owned()),
         nodes: Vec::new(),
         alive: 0,
         assignable: 0,
@@ -399,7 +399,7 @@ pub(super) fn with_pinned_gps(status: GpsStatus, counters: GpsCounters) -> Snaps
     snapshot
 }
 
-/// [`with_sky`], read from the bridge's receiver rather than a host port.
+/// [`with_sky`], read from the device's receiver rather than a host port.
 pub(super) fn with_bridge_sky(in_view: u16) -> Snapshot {
     let mut snapshot = with_sky(in_view);
     if let Some(gps) = snapshot.gps.as_mut() {
@@ -409,7 +409,7 @@ pub(super) fn with_bridge_sky(in_view: u16) -> Snapshot {
     snapshot
 }
 
-/// A run holding its scan for a GPS fix: a receiver searching the sky, the bridge stopped.
+/// A run holding its scan for a GPS fix: a receiver searching the sky, the device stopped.
 pub(super) fn awaiting_fix() -> Snapshot {
     let mut snapshot = with_gps(
         GpsStatus::Searching,
