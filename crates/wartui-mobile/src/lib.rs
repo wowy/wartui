@@ -46,8 +46,13 @@ mod scan_budget;
 pub mod settings;
 pub mod wording;
 
+#[cfg(feature = "testing")]
+pub use app::Seams;
 pub use app::{App, Deps, Dirs, Rejected};
-pub use captures::{CapturesIntent, CapturesModel};
+pub use captures::{
+    Allowed, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
+    SiteProgress, SiteSummary, UploadWhich,
+};
 pub use device::{
     BridgeCard, ConnectModel, DeviceIntent, DeviceModel, NearbyBridge, NodeCard, Problem,
     ReceiverCard, Remedy, SkyRow,

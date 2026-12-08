@@ -1,22 +1,33 @@
-//! What the integration tests share: the simulated fleet, an app over it, and the waits on its
-//! models.
+//! What the integration tests share: the simulated fleet, an app over it, captures to list, and
+//! the waits on its models.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
-use wartui_app::settings::Settings;
+use wartui_app::settings::{ApiKeys, Config, Settings};
 use wartui_app::upload::Endpoints;
+use wartui_app::upload::testing::{EPOCH_MS, sighting};
+use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::feed::FixFeed;
+use wartui_core::record::Record;
+use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered};
 
 /// The longest any wait below may take, on the paused clock, before the test fails rather than
 /// hangs.
 pub const WAIT: Duration = Duration::from_secs(120);
+
+/// An upload site no test reaches.
+pub const NOWHERE: &str = "http://127.0.0.1:9";
+
+/// WiGLE's answer when it queues an upload.
+pub const WIGLE_QUEUED: &str =
+    r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#;
 
 /// A simulated fleet of `nodes`, fast-forwarded so a few seconds cover whole sweeps.
 pub fn fleet(nodes: u8) -> LinkHandle {
@@ -35,11 +46,67 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         health: None,
         dirs: Dirs { captures: dir.join("captures"), temp: dir.join("temp") },
         build: HostBuild::default(),
-        endpoints: Endpoints {
-            wdgwars: "http://127.0.0.1:9".to_owned(),
-            wigle: "http://127.0.0.1:9".to_owned(),
-        },
+        endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },
     }
+}
+
+/// What an app is given: captures in `dir`, no Bluetooth, the saved `keys`, and uploads sent to
+/// `endpoints`.
+pub fn deps_with(dir: &Path, keys: ApiKeys, endpoints: Endpoints) -> Deps {
+    let config = Config { api_keys: keys, ..Config::default() };
+    Deps {
+        settings: Settings::new(None, config, BridgeMemory::default()),
+        endpoints,
+        ..deps(dir, None)
+    }
+}
+
+/// Two positioned Wi-Fi sightings.
+pub fn two_rows() -> Vec<Record> {
+    vec![
+        sighting([2, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
+        sighting([2, 0, 0, 0, 0, 2], EPOCH_MS + 1_000, Some(37.1)),
+    ]
+}
+
+/// A capture a killed process left, named for the evening `stamp` in `dir`: a copy of a `.db` and
+/// its `-wal`, taken while a `Store` held the original open, so its rows are in the `-wal`.
+pub fn left_open(dir: &Path, stamp: &str) -> PathBuf {
+    let scratch = tempfile::tempdir().expect("temp dir");
+    let original = scratch.path().join("original.db");
+    let mut config = StoreConfig::new(&original);
+    config.batch_interval = Duration::from_millis(10);
+    // Nothing copies the WAL back while the store runs.
+    config.checkpoint = Checkpoint::Inline;
+    config.wal_autocheckpoint_pages = Some(1_000_000);
+    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
+    assert_eq!(store.submit(two_rows()), 0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sightings_in(&original) != Some(2) {
+        assert!(std::time::Instant::now() < deadline, "the rows never committed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::create_dir_all(dir).expect("creating the captures directory");
+    let db = dir.join(format!("wartui-{stamp}.db"));
+    std::fs::copy(&original, &db).expect("copying the database");
+    std::fs::copy(scratch.path().join("original.db-wal"), wal_of(&db)).expect("copying the WAL");
+    store.close();
+    assert!(std::fs::metadata(wal_of(&db)).expect("the WAL").len() > 0, "the WAL is empty");
+    db
+}
+
+/// The sightings the capture at `db` holds, or `None` when it cannot be read.
+pub fn sightings_in(db: &Path) -> Option<i64> {
+    let conn = open_readonly(db).ok()?;
+    conn.query_row("SELECT COUNT(*) FROM observation", [], |row| row.get(0)).ok()
+}
+
+/// The WAL beside `db`.
+pub fn wal_of(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
 }
 
 /// Wait for a model of `app` that `seen` holds for, and return it.

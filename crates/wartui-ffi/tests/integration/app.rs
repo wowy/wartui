@@ -109,6 +109,30 @@ async fn app_scans_and_stops_when_driven_by_intents() {
 }
 
 #[tokio::test]
+async fn app_lists_a_capture_when_a_simulated_scan_has_stopped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), None).await;
+
+    app.send(start(false)).expect("the app takes it");
+    until_model(&app, |model| model.stage == Stage::Scanning && model.scan.wifi_sightings > 0)
+        .await;
+    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+    let summary = until_model(&app, |model| model.stage == Stage::Summary).await.value;
+    let file = summary.scan.summary.expect("the summary is shown").file;
+    let model = until_model(&app, |model| {
+        model.captures.rows.len() == 1 && !model.captures.rows[0].running
+    })
+    .await
+    .value;
+
+    let card = &model.captures.rows[0];
+    assert_eq!(card.capture, file);
+    assert!(card.test_data, "{card:?}");
+    assert_eq!(card.can.upload.as_ref().map(|line| line.text.as_str()), Some("test data"));
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = LocationFeed::new();

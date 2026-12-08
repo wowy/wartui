@@ -20,11 +20,33 @@
 //! `Session::stop`. Neither closes it; [`Effect::Close`] and [`App::shutdown`] do.
 //!
 //! **A capture is named for the phone's local second.** `Start` carries the phone's offset from
-//! UTC, since `capture::dated_path` takes a local naive time and this crate reads no time zone.
-//! The directory is created first, as `Store::create` makes no parents.
+//! UTC, the phone's word for which second it is, since `capture::dated_path` takes a local naive
+//! time. The directory is created first, as `Store::create` makes no parents.
 //!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
+//!
+//! **The Captures tab runs one job at a time**: an export, a delete, a share or an upload. Each
+//! runs on tokio's blocking pool and reports on the task's job channel, so the task keeps taking
+//! intents. A job under way holds the slot, and an intent that would start another is refused
+//! with a notice saying what runs. A job that ended stays until it is dismissed or another starts.
+//! A delete runs inside the task, after its confirm: it is brief, and it orders against the
+//! intents after it.
+//!
+//! **A capture's name is never joined into a path.** An intent names a capture by its file name,
+//! which is matched against the rows last read, and the path is that row's. A name that matches no
+//! row is ignored. An intent on every capture is refused until a read has listed them, so it never
+//! takes an empty list for an empty directory.
+//!
+//! **The Captures cards are built when what they show changes**: the rows, the capture running or
+//! the sites with keys. The model is built after everything the task hears, every snapshot
+//! included, and a card's dates are local-time conversions.
+//!
+//! **Leftover upload directories go at start**, before the first intent is taken:
+//! `upload::remove_leftovers` is safe only before this process's first upload, and the temporary
+//! directory is the app's alone. The sweep takes this process's own pid as dead, so it assumes one
+//! `App` per process over that directory: a second would delete a live upload's parts. The phone
+//! app builds the core once, for the life of the process.
 //!
 //! **The radio is wrapped once in the scan budget** (`scan_budget`), and the transport and the
 //! survey both take the wrapped one, so every scan start counts against one budget.
@@ -50,7 +72,9 @@
 //! the window is open or a scan start would be held, publishing only on change.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -59,15 +83,17 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
-use wartui_app::capture;
+use wartui_app::capture::{self, CaptureRow, ExportDone, Exports};
+use wartui_app::export::ExportError;
 use wartui_app::ops::{NotReady, ReadyNotice, ReadyWaited};
 use wartui_app::position::Sources;
 use wartui_app::session::{
     Controls, HostBuild, Panicked, Refusal as SessionRefusal, Refused, Session, SessionConfig,
     SessionEnd,
 };
-use wartui_app::settings::{Link, Settings};
-use wartui_app::upload::Endpoints;
+use wartui_app::settings::{ApiKeys, Link, Settings};
+use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
+use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble;
@@ -78,11 +104,15 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
-use wartui_core::store::StoreConfig;
+use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::ubx;
 use wartui_proto::bus::Slot;
 use wartui_proto::link::BRIDGE_VERSION;
 
+use crate::captures::{
+    self, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
+    UploadWhich,
+};
 use crate::device::{self, Cause, ConnectModel, DeviceIntent};
 use crate::flow::{self, At, Effect, Event, Refusal};
 use crate::intent::Intent;
@@ -91,12 +121,33 @@ use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Want
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::wording;
+use crate::wording::captures as words;
 
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
 
 /// How long a survey listens for the devices nearby.
 const SURVEY_FOR: Duration = Duration::from_secs(4);
+
+/// One `.db`, its WAL folded in.
+const MIME_DATABASE: &str = "application/vnd.sqlite3";
+/// A `.db` and its `-wal`, together.
+const MIME_DATABASE_AND_WAL: &str = "application/octet-stream";
+/// An export's gzipped CSV parts.
+const MIME_EXPORT: &str = "application/gzip";
+
+/// What runs on the blocking thread before an upload's prepare.
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
+/// A test's seams into [`App`]. No shipped build sets them.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub struct Seams {
+    /// What `Simulate { nodes }` opens, or the simulator a shipped app opens when `None`.
+    pub simulator: Option<Simulator>,
+    /// Runs on the blocking thread before each upload's prepare, so a test can hold one.
+    pub before_prepare: Option<Hook>,
+}
 
 /// What the app is given by the phone.
 pub struct Deps {
@@ -162,7 +213,7 @@ impl App {
     /// Start the app's task. Call it inside a tokio runtime.
     #[must_use]
     pub fn start(deps: Deps) -> Self {
-        Self::starting(deps, link::simulator())
+        Self::starting(deps, link::simulator(), None)
     }
 
     /// [`Self::start`], with `Simulate { nodes }` opening what `simulator` returns rather than a
@@ -176,15 +227,26 @@ impl App {
         + Sync
         + 'static,
     ) -> Self {
-        Self::starting(deps, Arc::new(simulator))
+        Self::start_with_seams(
+            deps,
+            Seams { simulator: Some(Arc::new(simulator)), ..Seams::default() },
+        )
     }
 
-    fn starting(deps: Deps, simulator: Simulator) -> Self {
-        let core = Core::new(deps, simulator);
+    /// [`Self::start`], through a test's [`Seams`].
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn start_with_seams(deps: Deps, seams: Seams) -> Self {
+        let Seams { simulator, before_prepare } = seams;
+        Self::starting(deps, simulator.unwrap_or_else(link::simulator), before_prepare)
+    }
+
+    fn starting(deps: Deps, simulator: Simulator, before_prepare: Option<Hook>) -> Self {
+        let (core, done) = Core::new(deps, simulator, before_prepare);
         let first = core.model();
         let (publish, models) = watch::channel(Numbered { seq: 1, value: first.clone() });
         let (inbox, received) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run(core, received, publish, first));
+        let task = tokio::spawn(run(core, received, done, publish, first));
         Self { inbox, models, shut: AtomicBool::new(false), task: Mutex::new(Some(task)) }
     }
 
@@ -247,11 +309,14 @@ impl App {
 async fn run(
     mut core: Core,
     mut inbox: mpsc::UnboundedReceiver<Message>,
+    mut done: mpsc::UnboundedReceiver<Done>,
     publish: watch::Sender<Numbered<AppModel>>,
     first: AppModel,
 ) {
     let mut last = first;
     let mut seq = 1;
+    core.remove_leftovers().await;
+    core.refresh();
     core.launch().await;
     publish_changed(&publish, &mut seq, &mut last, core.model());
     loop {
@@ -262,6 +327,8 @@ async fn run(
                 Some(Message::Shutdown) | None => break,
             },
             heard = heard(&mut core.held, core.over) => core.heard(heard).await,
+            // The core holds a sender, so the channel never closes.
+            Some(job) = done.recv() => core.done(job),
             () = expiry(core.notice_until) => {
                 core.notice = None;
                 core.notice_until = None;
@@ -272,7 +339,7 @@ async fn run(
         }
         publish_changed(&publish, &mut seq, &mut last, core.model());
     }
-    core.shut_down().await;
+    core.shut_down(&mut done).await;
     publish_changed(&publish, &mut seq, &mut last, core.model());
     tracing::info!("the app shut down");
 }
@@ -356,6 +423,48 @@ async fn heard(held: &mut Held, over: Option<LinkOver>) -> Heard {
     }
 }
 
+/// What a Captures job reports, on the task's job channel.
+enum Done {
+    /// A read of the captures directory ended. Only the read numbered `seq`, the latest, counts.
+    Rows { seq: u64, rows: Result<io::Result<Vec<CaptureRow>>, Unwound> },
+    /// An export ended.
+    Exported { capture: String, result: Result<Result<ExportDone, ExportError>, Unwound> },
+    /// An upload's job reported.
+    Upload(batch::Report),
+    /// A share's files are ready, or not.
+    Shared { capture: String, to: ShareTo, result: Result<Result<Shared, TextLine>, Unwound> },
+}
+
+/// A job panicked before it reported.
+struct Unwound;
+
+/// The files a share carries.
+struct Shared {
+    paths: Vec<PathBuf>,
+    mime: &'static str,
+    /// The WAL could not be folded in, so the `-wal` goes with the `.db`.
+    unfolded: bool,
+}
+
+/// The Captures tab's job, as the task holds it.
+enum Job {
+    /// An export or a share under way, or a job ended, as it reads.
+    Shown(JobModel),
+    /// A delete waiting for its answer, and what it takes.
+    Deleting { ticket: u64, line: TextLine, captures: Vec<PathBuf>, exports: Exports },
+    /// An upload: the batch's stage.
+    Upload,
+}
+
+/// What a delete would take, before it is asked.
+struct DeletePlan {
+    captures: Vec<PathBuf>,
+    exports: Exports,
+    /// The files it removes: none, and it is refused.
+    files: usize,
+    line: String,
+}
+
 /// The task's state.
 struct Core {
     /// The phone's radio, held to the scan budget.
@@ -393,12 +502,50 @@ struct Core {
     summary: Option<SummaryModel>,
     notice: Option<TextLine>,
     notice_until: Option<Instant>,
+    /// Where an upload's parts are built.
+    temp: PathBuf,
+    /// The version an export's and an upload's CSV names: the build's, else this crate's.
+    version: String,
+    /// The upload under way, or how the last ended.
+    batch: Batch,
+    /// Where each Captures job reports.
+    jobs: mpsc::UnboundedSender<Done>,
+    /// Runs before each upload's prepare: a test's seam, `None` in a shipped app.
+    before_prepare: Option<Hook>,
+    /// The captures last read, newest first.
+    rows: Vec<CaptureRow>,
+    /// A read of the captures directory has ended.
+    loaded: bool,
+    /// Why the last read failed.
+    rows_error: Option<TextLine>,
+    /// The number of the latest read asked for.
+    rows_seq: u64,
+    /// The sites with keys, as last read from the saved settings.
+    involved: Vec<UploadSite>,
+    /// A card per row, rebuilt by [`Self::rebuild_cards`] when the rows, the capture running or
+    /// `involved` change. Anything that saves the keys, such as the Settings tab's apply, calls
+    /// [`Self::note_keys`] so the cards follow.
+    cards: Vec<CaptureCard>,
+    /// The Captures tab's job.
+    job: Option<Job>,
+    /// How many captures the upload's request named.
+    upload_captures: u32,
+    /// The last delete or share ticket given.
+    ticket: u64,
 }
 
 impl Core {
-    fn new(deps: Deps, simulator: Simulator) -> Self {
+    fn new(
+        deps: Deps,
+        simulator: Simulator,
+        before_prepare: Option<Hook>,
+    ) -> (Self, mpsc::UnboundedReceiver<Done>) {
+        let (jobs, done) = mpsc::unbounded_channel();
+        let version =
+            deps.build.host_version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        let involved = upload::involved(&deps.settings.saved().api_keys);
         let scans = deps.radio.map(|radio| Arc::new(Budgeted::new(radio)));
-        Self {
+        let core = Self {
             radio: scans.clone().map(|scans| scans as Arc<dyn Radio>),
             scans,
             settings: deps.settings,
@@ -421,7 +568,22 @@ impl Core {
             summary: None,
             notice: None,
             notice_until: None,
-        }
+            temp: deps.dirs.temp,
+            version,
+            batch: Batch::new(deps.endpoints),
+            jobs,
+            before_prepare,
+            rows: Vec::new(),
+            loaded: false,
+            rows_error: None,
+            rows_seq: 0,
+            involved,
+            cards: Vec::new(),
+            job: None,
+            upload_captures: 0,
+            ticket: 0,
+        };
+        (core, done)
     }
 
     /// The model as of now.
@@ -446,8 +608,54 @@ impl Core {
             ),
             scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref()),
             map: Default::default(),
-            captures: Default::default(),
+            captures: self.captures_model(),
             settings: Default::default(),
+        }
+    }
+
+    /// The Captures tab's model: the cards as last built, and the job.
+    fn captures_model(&self) -> CapturesModel {
+        CapturesModel {
+            loaded: self.loaded,
+            rows: self.cards.clone(),
+            error: self.rows_error.clone(),
+            job: self.job_model(),
+        }
+    }
+
+    /// Build a card per row, for the capture running and the sites with keys now.
+    fn rebuild_cards(&mut self) {
+        let running = self.running();
+        self.cards = self
+            .rows
+            .iter()
+            .map(|row| captures::card(row, Some(row.path.as_path()) == running, &self.involved))
+            .collect();
+    }
+
+    /// Take `keys` as the saved ones, rebuilding the cards when the sites with keys changed.
+    fn note_keys(&mut self, keys: &ApiKeys) {
+        let involved = upload::involved(keys);
+        if involved != self.involved {
+            self.involved = involved;
+            self.rebuild_cards();
+        }
+    }
+
+    /// Read the saved keys again: [`Self::note_keys`] on the settings saved now.
+    fn reread_keys(&mut self) {
+        let keys = self.settings.saved().api_keys;
+        self.note_keys(&keys);
+    }
+
+    /// The job's model. An upload canceled reads as none.
+    fn job_model(&self) -> Option<JobModel> {
+        match self.job.as_ref()? {
+            Job::Shown(job) => Some(job.clone()),
+            Job::Deleting { ticket, line, .. } => {
+                Some(JobModel::DeleteConfirm { ticket: *ticket, line: line.clone() })
+            }
+            Job::Upload => captures::upload_job(self.batch.stage(), self.upload_captures),
         }
     }
 
@@ -522,6 +730,10 @@ impl Core {
     /// Take `intent`. A Start the Scan tab locks is refused here, saying why.
     async fn intent(&mut self, intent: Intent) {
         tracing::debug!(?intent, "intent");
+        if let Intent::Captures(intent) = intent {
+            self.captures_intent(intent).await;
+            return;
+        }
         if let Intent::Scan(ScanIntent::Start { .. }) = intent
             && matches!(self.at, At::Idle | At::Summary)
             && let Some(why) = scan::can_start(self.at.stage(), self.view.as_ref())
@@ -718,10 +930,21 @@ impl Core {
             }
         };
         self.feed(Event::Stopped { link_back, ended }).await;
+        self.refresh();
     }
 
-    /// Step the flow on `event`, and run each effect, stepping again on what each came to.
+    /// Step the flow on `event`, and run each effect, stepping again on what each came to. The
+    /// cards are rebuilt when the capture running changed.
     async fn feed(&mut self, event: Event) {
+        let was_running = self.running().map(Path::to_path_buf);
+        self.step(event).await;
+        if self.running() != was_running.as_deref() {
+            self.rebuild_cards();
+        }
+    }
+
+    /// [`Self::feed`]'s steps.
+    async fn step(&mut self, event: Event) {
         let mut events = VecDeque::from([event]);
         while let Some(event) = events.pop_front() {
             let before = self.at;
@@ -1039,6 +1262,7 @@ impl Core {
                 session.controls().show_sky(self.sky);
                 let snapshots = session.snapshots();
                 self.held = Held::Capturing { session, snapshots };
+                self.refresh();
                 Event::Started { waits_for_fix }
             }
             Err(Refused { reason, link }) => {
@@ -1089,9 +1313,533 @@ impl Core {
         self.health.clone().map(|read| Box::new(move || read()) as HealthReader)
     }
 
-    /// Stop any capture, committing its last batch, and close the link.
-    async fn shut_down(&mut self) {
+    /// Stop any capture, committing its last batch, and close the link. A prepare still living is
+    /// canceled, and waited for up to `upload::CANCEL_WAIT` so it deletes what it built; a send
+    /// under way is not waited for.
+    async fn shut_down(&mut self, done: &mut mpsc::UnboundedReceiver<Done>) {
+        let prepare_lives = self.batch.cancel_prepare();
         self.close().await;
+        let was_running = self.running().is_some();
         self.at = At::NoBridge;
+        if was_running {
+            self.rebuild_cards();
+        }
+        if !prepare_lives {
+            return;
+        }
+        let batch = &mut self.batch;
+        let waited = tokio::time::timeout(upload::CANCEL_WAIT, async {
+            while batch.prepare_lives() {
+                let Some(job) = done.recv().await else { break };
+                if let Done::Upload(report) = job {
+                    // The cancel dropped any prepare waiting, so none is released.
+                    let (_, _released) = batch.on_report(report);
+                }
+            }
+        })
+        .await;
+        if waited.is_err() {
+            tracing::warn!("the canceled upload's prepare did not end in time");
+        }
     }
+}
+
+/// The Captures tab.
+impl Core {
+    /// Take one of the Captures tab's intents.
+    async fn captures_intent(&mut self, intent: CapturesIntent) {
+        match intent {
+            CapturesIntent::Refresh => {
+                self.reread_keys();
+                self.refresh();
+            }
+            CapturesIntent::Export { capture } => self.export(&capture),
+            CapturesIntent::Delete { what } => self.delete(what),
+            CapturesIntent::ConfirmDelete { ticket } => self.confirm_delete(ticket).await,
+            CapturesIntent::CancelDelete => {
+                if matches!(self.job, Some(Job::Deleting { .. })) {
+                    self.job = None;
+                }
+            }
+            CapturesIntent::PrepareUpload { which } => self.prepare_upload(which),
+            CapturesIntent::ConfirmUpload { ticket } => match self.batch.confirm(ticket) {
+                Ok(job) => self.spawn_send(job),
+                Err(batch::Stale) => tracing::debug!(ticket, "a stale upload ticket"),
+            },
+            CapturesIntent::CancelUpload => self.batch.cancel(),
+            CapturesIntent::StopUpload => self.batch.stop(),
+            CapturesIntent::PrepareShare { capture, what, to } => self.share(&capture, what, to),
+            CapturesIntent::DismissJob => {
+                if self.busy().is_none() {
+                    self.job = None;
+                }
+            }
+        }
+    }
+
+    /// Take a job's report.
+    fn done(&mut self, done: Done) {
+        match done {
+            Done::Rows { seq, rows } => {
+                if seq != self.rows_seq {
+                    return;
+                }
+                self.loaded = true;
+                match rows {
+                    Ok(Ok(rows)) => {
+                        self.rows = rows;
+                        self.rows_error = None;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, dir = %self.captures.display(), "reading the captures");
+                        self.rows.clear();
+                        self.rows_error = Some(TextLine::new(words::unread(&error), Tone::Fault));
+                    }
+                    Err(Unwound) => {
+                        tracing::error!(dir = %self.captures.display(), "reading the captures panicked");
+                        self.rows.clear();
+                        self.rows_error = Some(TextLine::new(words::READ_STOPPED, Tone::Fault));
+                    }
+                }
+                let keys = self.settings.saved().api_keys;
+                self.involved = upload::involved(&keys);
+                self.rebuild_cards();
+            }
+            Done::Exported { capture, result } => {
+                let job = match result {
+                    Ok(Ok(done)) => {
+                        tracing::info!(capture, files = done.files.len(), "exported");
+                        let files = done.files.iter().map(|file| captures::name_of(file)).collect();
+                        JobModel::Exported { capture, files, line: words::exported(&done) }
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(capture, %error, "the export failed");
+                        let line = TextLine::new(words::export_failed(&error), Tone::Fault);
+                        JobModel::Failed { line }
+                    }
+                    Err(Unwound) => {
+                        tracing::error!(capture, "the export panicked");
+                        JobModel::Failed { line: TextLine::new(words::EXPORT_STOPPED, Tone::Fault) }
+                    }
+                };
+                self.job = Some(Job::Shown(job));
+                self.refresh();
+            }
+            Done::Upload(report) => {
+                let (reported, released) = self.batch.on_report(report);
+                if let Some(job) = released {
+                    self.spawn_prepare(job);
+                }
+                if let Reported::Finished { failed, unsent } = reported {
+                    tracing::info!(failed = failed.len(), unsent = unsent.len(), "upload ended");
+                    self.refresh();
+                }
+            }
+            Done::Shared { capture, to, result } => {
+                let job = match result {
+                    Ok(Ok(Shared { paths, mime, unfolded })) => {
+                        tracing::info!(capture, files = paths.len(), mime, "share ready");
+                        if unfolded {
+                            self.say(TextLine::new(words::NOT_FOLDED, Tone::Warning));
+                        }
+                        let paths = paths.into_iter().map(absolute).collect();
+                        let ticket = self.next_ticket();
+                        JobModel::ShareReady { ticket, to, paths, mime: mime.to_owned() }
+                    }
+                    Ok(Err(line)) => {
+                        tracing::warn!(capture, line = line.text, "the share failed");
+                        JobModel::Failed { line }
+                    }
+                    Err(Unwound) => {
+                        tracing::error!(capture, "the share panicked");
+                        JobModel::Failed { line: TextLine::new(words::SHARE_STOPPED, Tone::Fault) }
+                    }
+                };
+                self.job = Some(Job::Shown(job));
+                self.refresh();
+            }
+        }
+    }
+
+    /// Remove the upload directories a killed upload left, before any upload starts.
+    async fn remove_leftovers(&self) {
+        let temp = self.temp.clone();
+        match tokio::task::spawn_blocking(move || upload::remove_leftovers(&temp)).await {
+            Ok(leftovers) => {
+                for (path, error) in &leftovers.failures {
+                    tracing::warn!(path = %path.display(), %error, "removing a leftover upload");
+                }
+                tracing::info!(
+                    removed = leftovers.removed,
+                    skipped = leftovers.skipped,
+                    "leftover uploads"
+                );
+            }
+            Err(error) => tracing::error!(%error, "removing leftover uploads"),
+        }
+    }
+
+    /// Read the captures again, on the blocking pool. Only the latest read's rows are kept.
+    fn refresh(&mut self) {
+        self.rows_seq += 1;
+        let seq = self.rows_seq;
+        let dir = self.captures.clone();
+        let jobs = self.jobs.clone();
+        tokio::task::spawn_blocking(move || {
+            let rows = catch_unwind(AssertUnwindSafe(|| capture::rows(&dir)));
+            let _ = jobs.send(Done::Rows { seq, rows: rows.map_err(|_| Unwound) });
+        });
+    }
+
+    /// Why an intent on every capture is refused now: the first read has not ended, or the last
+    /// failed.
+    fn list_unread(&self) -> Option<&'static str> {
+        if !self.loaded {
+            Some(words::STILL_READING)
+        } else if self.rows_error.is_some() {
+            Some(words::NOT_READ)
+        } else {
+            None
+        }
+    }
+
+    /// The capture running, while one runs.
+    fn running(&self) -> Option<&Path> {
+        match self.at {
+            At::WaitingForFix | At::Scanning | At::Stopping(_) => self.capture.as_deref(),
+            At::NoBridge | At::Connecting | At::Idle | At::Summary => None,
+        }
+    }
+
+    /// What `row` allows now.
+    fn allowed(&self, row: &CaptureRow) -> captures::Allowed {
+        captures::allowed(row, self.running() == Some(row.path.as_path()))
+    }
+
+    /// The row last read named `name`, or `None`, logged, when no row is.
+    fn row(&self, name: &str) -> Option<CaptureRow> {
+        let row = self.rows.iter().find(|row| row.path.file_name().is_some_and(|own| own == name));
+        if row.is_none() {
+            tracing::debug!(name, "no capture by that name");
+        }
+        row.cloned()
+    }
+
+    /// What holds the slot, as its busy notice, or `None` when nothing under way does.
+    fn busy(&self) -> Option<&'static str> {
+        if self.batch.under_way() {
+            return Some(words::UPLOAD_RUNNING);
+        }
+        match self.job.as_ref()? {
+            Job::Shown(JobModel::Exporting { .. }) => Some(words::EXPORT_RUNNING),
+            Job::Shown(JobModel::SharePreparing { .. }) => Some(words::SHARE_PREPARING),
+            Job::Deleting { .. } => Some(words::DELETE_WAITING),
+            Job::Shown(_) | Job::Upload => None,
+        }
+    }
+
+    /// Why a delete is refused now: an upload is under way, or a canceled prepare still reads its
+    /// captures.
+    fn delete_refused(&self) -> Option<&'static str> {
+        if self.batch.under_way() {
+            Some(words::UPLOAD_RUNNING)
+        } else if self.batch.prepare_lives() {
+            Some(words::UPLOAD_STOPPING)
+        } else {
+            None
+        }
+    }
+
+    /// Tell the operator why an intent was refused.
+    fn refuse(&mut self, why: &str) {
+        self.say(TextLine::new(why, Tone::Warning));
+    }
+
+    /// A fresh delete or share ticket.
+    fn next_ticket(&mut self) -> u64 {
+        self.ticket += 1;
+        self.ticket
+    }
+
+    /// Export the capture `name`, on the blocking pool.
+    fn export(&mut self, name: &str) {
+        let Some(row) = self.row(name) else { return };
+        if let Some(busy) = self.busy() {
+            self.refuse(busy);
+            return;
+        }
+        if let Some(why) = self.allowed(&row).export {
+            self.refuse(&why.text);
+            return;
+        }
+        self.job = Some(Job::Shown(JobModel::Exporting { capture: name.to_owned() }));
+        let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
+        let excluded = saved.excluded_ssids;
+        let version = self.version.clone();
+        let (jobs, capture) = (self.jobs.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let result =
+                catch_unwind(AssertUnwindSafe(|| capture::export(&row.path, &excluded, &version)));
+            let _ = jobs.send(Done::Exported { capture, result: result.map_err(|_| Unwound) });
+        });
+    }
+
+    /// Ask to delete `what`: resolve it from the rows last read, and show its confirm.
+    fn delete(&mut self, what: DeleteWhat) {
+        let row = match &what {
+            DeleteWhat::Capture(name) | DeleteWhat::ExportsOf(name) => {
+                let Some(row) = self.row(name) else { return };
+                Some(row)
+            }
+            DeleteWhat::AllExports | DeleteWhat::Everything => {
+                if let Some(why) = self.list_unread() {
+                    self.refuse(why);
+                    return;
+                }
+                None
+            }
+        };
+        if let Some(why) = self.delete_refused().or_else(|| self.busy()) {
+            self.refuse(why);
+            return;
+        }
+        let plan = match (what, row) {
+            (DeleteWhat::Capture(_), Some(row)) => {
+                if let Some(why) = self.allowed(&row).delete {
+                    self.refuse(&why.text);
+                    return;
+                }
+                let files = 1 + row.exports.len();
+                let line = words::delete_capture(row.exports.len());
+                DeletePlan {
+                    captures: vec![row.path],
+                    exports: Exports::These(row.exports),
+                    files,
+                    line,
+                }
+            }
+            (DeleteWhat::ExportsOf(_), Some(row)) => {
+                if let Some(why) = self.allowed(&row).delete_export {
+                    self.refuse(&why.text);
+                    return;
+                }
+                let files = row.exports.len();
+                let line = words::delete_exports_of(files);
+                DeletePlan {
+                    captures: Vec::new(),
+                    exports: Exports::These(row.exports),
+                    files,
+                    line,
+                }
+            }
+            (DeleteWhat::AllExports, _) => {
+                let files = self.rows.iter().map(|row| row.exports.len()).sum();
+                let line = words::delete_all_exports(files);
+                DeletePlan { captures: Vec::new(), exports: Exports::All, files, line }
+            }
+            (DeleteWhat::Everything, _) => {
+                let running = self.running();
+                let captures: Vec<PathBuf> = self
+                    .rows
+                    .iter()
+                    .filter(|row| Some(row.path.as_path()) != running)
+                    .map(|row| row.path.clone())
+                    .collect();
+                let exports: usize = self.rows.iter().map(|row| row.exports.len()).sum();
+                let line = words::delete_everything(captures.len(), exports, running.is_some());
+                DeletePlan {
+                    files: captures.len() + exports,
+                    captures,
+                    exports: Exports::All,
+                    line,
+                }
+            }
+            // A named delete has its row, found above.
+            (DeleteWhat::Capture(_) | DeleteWhat::ExportsOf(_), None) => return,
+        };
+        if plan.files == 0 {
+            self.refuse(words::NOTHING_TO_DELETE);
+            return;
+        }
+        let DeletePlan { captures, exports, line, .. } = plan;
+        let ticket = self.next_ticket();
+        let line = TextLine::new(line, Tone::Warning);
+        self.job = Some(Job::Deleting { ticket, line, captures, exports });
+        self.reread_keys();
+    }
+
+    /// The operator's yes to the delete confirm showing `ticket`: delete, and say what went. A
+    /// ticket that is not the confirm's deletes nothing.
+    async fn confirm_delete(&mut self, ticket: u64) {
+        if let Some(why) = self.delete_refused() {
+            self.refuse(why);
+            return;
+        }
+        if !matches!(self.job, Some(Job::Deleting { ticket: shown, .. }) if shown == ticket) {
+            tracing::debug!(ticket, "a stale delete ticket");
+            return;
+        }
+        let Some(Job::Deleting { captures, exports, .. }) = self.job.take() else { return };
+        let dir = self.captures.clone();
+        let deleted =
+            tokio::task::spawn_blocking(move || capture::delete(&dir, &captures, &exports)).await;
+        let job = match deleted {
+            Ok(deleted) => {
+                for (path, error) in &deleted.failures {
+                    tracing::warn!(path = %path.display(), %error, "deleting");
+                }
+                let tone = if deleted.failures.is_empty() { Tone::Ok } else { Tone::Warning };
+                JobModel::Deleted { line: TextLine::new(words::deleted(&deleted), tone) }
+            }
+            Err(error) => {
+                tracing::error!(%error, "the delete panicked");
+                JobModel::Failed { line: TextLine::new(words::DELETE_STOPPED, Tone::Fault) }
+            }
+        };
+        self.job = Some(Job::Shown(job));
+        self.refresh();
+    }
+
+    /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now. A card's upload
+    /// lock is not checked: the batch refuses the same captures and words why.
+    fn prepare_upload(&mut self, which: UploadWhich) {
+        let (captures, all_new) = match which {
+            UploadWhich::One(name) => {
+                let Some(row) = self.row(&name) else { return };
+                (vec![row.path], false)
+            }
+            UploadWhich::AllNew => {
+                if let Some(why) = self.list_unread() {
+                    self.refuse(why);
+                    return;
+                }
+                // Test data goes too, so the confirm notes it.
+                (self.rows.iter().map(|row| row.path.clone()).collect(), true)
+            }
+        };
+        if let Some(busy) = self.busy() {
+            self.refuse(busy);
+            return;
+        }
+        if let Err(error) = std::fs::create_dir_all(&self.temp) {
+            let line = TextLine::new(wording::creating(&self.temp, &error), Tone::Fault);
+            self.job = Some(Job::Shown(JobModel::Failed { line }));
+            return;
+        }
+        let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
+        self.upload_captures = u32::try_from(captures.len()).unwrap_or(u32::MAX);
+        let request = batch::Request {
+            captures,
+            keys: saved.api_keys,
+            excluded_ssids: saved.excluded_ssids,
+            all_new,
+            parts_dir: self.temp.clone(),
+            version: self.version.clone(),
+        };
+        self.job = Some(Job::Upload);
+        if let Some(job) = self.batch.start(request) {
+            self.spawn_prepare(job);
+        }
+    }
+
+    /// Run an upload's prepare on the blocking pool, reporting on the job channel.
+    fn spawn_prepare(&self, job: PrepareJob) {
+        let (jobs, before) = (self.jobs.clone(), self.before_prepare.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Some(before) = before {
+                before();
+            }
+            job.run(|report| {
+                let _ = jobs.send(Done::Upload(report));
+            });
+        });
+    }
+
+    /// Run an upload's send on the blocking pool, reporting on the job channel.
+    fn spawn_send(&self, job: SendJob) {
+        let jobs = self.jobs.clone();
+        tokio::task::spawn_blocking(move || {
+            job.run(|report| {
+                let _ = jobs.send(Done::Upload(report));
+            });
+        });
+    }
+
+    /// Ready the capture `name`'s `what` for `to`, on the blocking pool.
+    fn share(&mut self, name: &str, what: ShareWhat, to: ShareTo) {
+        let Some(row) = self.row(name) else { return };
+        if let Some(busy) = self.busy() {
+            self.refuse(busy);
+            return;
+        }
+        let can = self.allowed(&row);
+        let locked = match what {
+            ShareWhat::Database => can.share_database,
+            ShareWhat::Export => can.share_export,
+        };
+        if let Some(why) = locked {
+            self.refuse(&why.text);
+            return;
+        }
+        self.job = Some(Job::Shown(JobModel::SharePreparing { capture: name.to_owned() }));
+        let saved = self.settings.saved();
+        self.note_keys(&saved.api_keys);
+        let excluded = saved.excluded_ssids;
+        let version = self.version.clone();
+        let (jobs, capture) = (self.jobs.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| shared(&row, what, &excluded, &version)));
+            let _ = jobs.send(Done::Shared { capture, to, result: result.map_err(|_| Unwound) });
+        });
+    }
+}
+
+/// The files a share of `row`'s `what` carries. A database's WAL is folded in first, and goes
+/// beside it when it cannot be; with no WAL, the `.db` goes alone. An export is made first when
+/// there is none.
+fn shared(
+    row: &CaptureRow,
+    what: ShareWhat,
+    excluded: &[String],
+    version: &str,
+) -> Result<Shared, TextLine> {
+    match what {
+        ShareWhat::Database => match store::fold_wal(&row.path) {
+            Ok(()) => {
+                Ok(Shared { paths: vec![row.path.clone()], mime: MIME_DATABASE, unfolded: false })
+            }
+            Err(error) => {
+                tracing::warn!(db = %row.path.display(), %error, "folding the WAL in");
+                let wal = wal_of(&row.path);
+                if wal.exists() {
+                    let paths = vec![row.path.clone(), wal];
+                    Ok(Shared { paths, mime: MIME_DATABASE_AND_WAL, unfolded: true })
+                } else {
+                    let paths = vec![row.path.clone()];
+                    Ok(Shared { paths, mime: MIME_DATABASE, unfolded: false })
+                }
+            }
+        },
+        ShareWhat::Export if !row.exports.is_empty() => {
+            Ok(Shared { paths: row.exports.clone(), mime: MIME_EXPORT, unfolded: false })
+        }
+        ShareWhat::Export => match capture::export(&row.path, excluded, version) {
+            Ok(done) => Ok(Shared { paths: done.files, mime: MIME_EXPORT, unfolded: false }),
+            Err(error) => Err(TextLine::new(words::export_failed(&error), Tone::Fault)),
+        },
+    }
+}
+
+/// The WAL beside the capture `db`.
+fn wal_of(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
+}
+
+/// `path` made absolute, as the phone's file provider takes it.
+fn absolute(path: PathBuf) -> String {
+    std::path::absolute(&path).unwrap_or(path).to_string_lossy().into_owned()
 }

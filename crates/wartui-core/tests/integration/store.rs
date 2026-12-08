@@ -21,7 +21,7 @@ use wartui_core::record::{
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, SCHEMA_VERSION, Store, StoreConfig, StoreError,
-    UploadSite, capture_link, is_simulated, last_upload, open_readonly, open_readwrite,
+    UploadSite, capture_link, fold_wal, is_simulated, last_upload, open_readonly, open_readwrite,
     record_upload, set_upload_result,
 };
 use wartui_proto::bus::{BUS_VERSION, DieTemp, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd};
@@ -3120,4 +3120,100 @@ fn store_reads_earlier_upload_for_site_when_its_latest_failed() {
     assert_eq!(last_upload(&rw, UploadSite::Wigle).expect("reading"), None);
     let (csv, _) = export_with(&rw, &after_uploads(UploadSite::Wigle));
     assert_eq!(macs(&csv).len(), 3, "{csv}");
+}
+
+/// Sightings `fold_wal`'s fixture writes.
+const LEFT_OPEN_ROWS: i64 = 20;
+
+/// The sightings in the capture at `path`, read with no version check.
+fn sightings_in(path: &std::path::Path) -> rusqlite::Result<i64> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.query_row("SELECT COUNT(*) FROM observation", [], |r| r.get(0))
+}
+
+/// A capture a killed process left: a copy of a `.db` and its `-wal`, taken while a `Store` held
+/// the original open, in `dir`. Every row is in the `-wal`.
+fn left_open(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    let original = dir.path().join("original.db");
+    let mut config = StoreConfig::new(&original);
+    config.batch_interval = Duration::from_millis(10);
+    // Nothing copies the WAL back while the store runs.
+    config.checkpoint = Checkpoint::Inline;
+    config.wal_autocheckpoint_pages = Some(1_000_000);
+    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
+    let rows: Vec<Record> = (0..LEFT_OPEN_ROWS as u8)
+        .map(|m| observation(SLOT, [0x02, 0, 0, 4, 0, m], -60, EPOCH_MS, fixed(37.0, -122.0)))
+        .collect();
+    assert_eq!(store.submit(rows), 0);
+    wait_for("the rows to commit", || sightings_in(&original).is_ok_and(|n| n == LEFT_OPEN_ROWS));
+
+    let copy = dir.path().join("copy.db");
+    std::fs::copy(&original, &copy).expect("copying the database");
+    std::fs::copy(dir.path().join("original.db-wal"), dir.path().join("copy.db-wal"))
+        .expect("copying the WAL");
+    store.close();
+    let wal = std::fs::metadata(dir.path().join("copy.db-wal")).expect("the copied WAL").len();
+    assert!(wal > 0, "the copied WAL is empty");
+    // The `.db` alone holds none of the rows.
+    let alone = dir.path().join("alone.db");
+    std::fs::copy(&copy, &alone).expect("copying the database alone");
+    assert!(sightings_in(&alone).unwrap_or(0) < LEFT_OPEN_ROWS, "the rows are in the file already");
+    copy
+}
+
+/// Move the WAL beside `db` away, if one is left, so only the `.db` is read.
+fn without_wal(db: &std::path::Path) {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = std::path::PathBuf::from(wal);
+    if wal.exists() {
+        std::fs::rename(&wal, db.with_extension("moved-wal")).expect("moving the WAL away");
+    }
+}
+
+#[test]
+fn store_folds_wal_into_database_when_capture_was_left_open() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let copy = left_open(&dir);
+
+    fold_wal(&copy).expect("folding the WAL");
+
+    without_wal(&copy);
+    assert_eq!(sightings_in(&copy).expect("reading the copy"), LEFT_OPEN_ROWS);
+}
+
+#[test]
+fn store_folds_wal_into_database_when_capture_has_another_schema_version() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let copy = left_open(&dir);
+    // Held open through the fold, so its close copies nothing back itself.
+    let other = Connection::open(&copy).expect("opening the copy");
+    other.pragma_update(None, "user_version", 99).expect("stamping");
+
+    fold_wal(&copy).expect("folding the WAL");
+    drop(other);
+
+    without_wal(&copy);
+    assert_eq!(sightings_in(&copy).expect("reading the copy"), LEFT_OPEN_ROWS);
+    let version: i32 = Connection::open(&copy)
+        .and_then(|conn| conn.pragma_query_value(None, "user_version", |row| row.get(0)))
+        .expect("reading the version");
+    assert_eq!(version, 99);
+}
+
+#[test]
+fn store_refuses_to_fold_when_file_is_not_a_database() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let wal = dir.path().join("wartui.db-wal");
+    std::fs::write(&path, vec![b'x'; 4096]).expect("writing the file");
+    std::fs::write(&wal, vec![b'y'; 4096]).expect("writing its WAL");
+
+    let folded = fold_wal(&path);
+
+    assert!(matches!(folded, Err(StoreError::Sqlite(_))), "{folded:?}");
+    assert_eq!(std::fs::read(&path).expect("rereading"), vec![b'x'; 4096]);
+    // Left for the caller, who shares it beside the file.
+    assert_eq!(std::fs::read(&wal).expect("rereading the WAL"), vec![b'y'; 4096]);
 }
