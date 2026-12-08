@@ -9,6 +9,47 @@ plugins {
 
 val jvm = libs.versions.jvm.get()
 
+/**
+ * The workspace's release, `[workspace.package] version` in the root `Cargo.toml`, so one bump
+ * moves every app (AGENTS.md § "Releasing"). A pre-release suffix is left off: it names a tag,
+ * not another release of the app.
+ */
+val release: Triple<Int, Int, Int> =
+    providers
+        .fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml"))
+        .asText
+        .get()
+        .lineSequence()
+        .map { it.trim() }
+        .dropWhile { it != "[workspace.package]" }
+        .drop(1)
+        .takeWhile { !it.startsWith("[") }
+        .firstNotNullOfOrNull { Regex("""^version\s*=\s*"(\d+)\.(\d+)\.(\d+)""").find(it) }
+        ?.destructured
+        ?.let { (major, minor, patch) -> Triple(major.toInt(), minor.toInt(), patch.toInt()) }
+        ?: error("the root Cargo.toml names no [workspace.package] version")
+
+/** The commit built, or `unknown` outside a checkout or without git. */
+val gitCommit: String =
+    try {
+        val git =
+            providers.exec {
+                workingDir = rootProject.layout.projectDirectory.asFile
+                commandLine("git", "rev-parse", "--short", "HEAD")
+                isIgnoreExitValue = true
+            }
+        if (git.result.get().exitValue == 0) {
+            git.standardOutput.asText
+                .get()
+                .trim()
+        } else {
+            "unknown"
+        }
+    } catch (failed: GradleException) {
+        // No git to run.
+        "unknown"
+    }
+
 android {
     namespace = "racing.deadbear.wartui"
     compileSdk =
@@ -26,13 +67,16 @@ android {
             libs.versions.compileSdk
                 .get()
                 .toInt()
-        versionCode = 1
-        versionName = "1"
+        val (major, minor, patch) = release
+        versionCode = major * 10000 + minor * 100 + patch
+        versionName = "$major.$minor.$patch"
+        buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
         compose = true
-        // `MainActivity` shows the kit's gallery in a debug build only.
+        // The build's version and commit, and the Device tab's simulator in a debug build only.
         buildConfig = true
     }
 
@@ -103,6 +147,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation(project(":wartui-core"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
@@ -114,7 +159,21 @@ dependencies {
     implementation(libs.navigation.compose)
     // What a preview renders through.
     debugImplementation(libs.compose.ui.tooling)
+    // The activity Compose's test host launches, merged into a debug build's manifest.
+    debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(libs.jupiter.api)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.mockito.core)
+    testImplementation(libs.mockito.junit.jupiter)
+    testImplementation(libs.mockito.kotlin)
     testRuntimeOnly(libs.jupiter.engine)
+
+    // The emulator test is JUnit 5, as `:wartui-core`'s is, and drives Compose through the
+    // `android-junit` plugin's extension rather than Compose's JUnit 4 rule.
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.jupiter.api)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.android.test.compose)
+    androidTestImplementation(libs.espresso.core)
 }

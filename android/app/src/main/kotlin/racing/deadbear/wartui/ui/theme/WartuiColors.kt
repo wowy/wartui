@@ -23,6 +23,8 @@ data class WartuiColors(
     val onFill: Color,
     /** Rules, and rows that are locked. */
     val dim: Color,
+    /** Secondary detail: a gray, apart from the phosphor's green. */
+    val hint: Color,
     val ok: Color,
     val notice: Color,
     val warning: Color,
@@ -36,6 +38,7 @@ data class WartuiColors(
     fun tone(tone: Tone): Color =
         when (tone) {
             Tone.Text -> text
+            Tone.Hint -> hint
             Tone.Ok -> ok
             Tone.Notice -> notice
             Tone.Warning -> warning
@@ -53,9 +56,9 @@ data class WartuiColors(
 
     companion object {
         /**
-         * The severities are the terminal's green, cyan, yellow and red, at the values the Pager
-         * draws them with (`crates/wartui-pager/src/screen.rs`), so one state reads alike on
-         * every front end.
+         * The hint's gray and the severities, the terminal's green, cyan, yellow and red, are at
+         * the values the Pager draws them with (`crates/wartui-pager/src/screen.rs`), so one state
+         * reads alike on every front end.
          *
          * Heat follows inferno's upper range: its lightness rises step by step, so the order
          * reads without hue, to a color-blind eye too, and its dimmest step still shows over a
@@ -71,6 +74,7 @@ data class WartuiColors(
                 text = Color(0xFFCFF5C9),
                 onFill = Color(0xFF060C06),
                 dim = Color(0xFF4A6B46),
+                hint = Color(0xFF9A9A9A),
                 ok = Color(0xFF2ECC40),
                 notice = Color(0xFF39CCCC),
                 warning = Color(0xFFFFDC00),
