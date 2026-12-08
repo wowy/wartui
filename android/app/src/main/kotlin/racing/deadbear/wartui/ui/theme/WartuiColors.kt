@@ -58,8 +58,8 @@ data class WartuiColors(
         /**
          * The hint's gray and the severities, the terminal's green, cyan, yellow and red, are at
          * the values the Pager draws them with (`crates/wartui-pager/src/screen.rs`), so one state
-         * reads alike on every front end. The cyan is the exception: a darker teal than the
-         * Pager's `0x39CCCC`, still 6:1 against the ground and under `onFill`.
+         * reads alike on every front end. The cyan is a darker teal than the terminal's, still 6:1
+         * against the ground and under `onFill`.
          *
          * Heat follows inferno's upper range: its lightness rises step by step, so the order
          * reads without hue, to a color-blind eye too, and its dimmest step still shows over a

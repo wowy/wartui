@@ -59,7 +59,7 @@ pub mod palette {
     /// Nothing to do.
     pub const OK: Color = Color::rgb(0x2E, 0xCC, 0x40);
     /// Worth knowing, needing nothing.
-    pub const NOTICE: Color = Color::rgb(0x39, 0xCC, 0xCC);
+    pub const NOTICE: Color = Color::rgb(0x22, 0x9E, 0x9E);
     /// A warning, and the fault lines, as the terminal colors them.
     pub const WARNING: Color = Color::rgb(0xFF, 0xDC, 0x00);
     /// Something to fix.
