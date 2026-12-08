@@ -14,8 +14,9 @@
     <!-- The app will hold captures and API keys, which no backup carries off the phone. -->
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/Theme.Wartui">
 
         <activity
             android:name=".MainActivity"

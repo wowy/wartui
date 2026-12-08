@@ -1,4 +1,8 @@
 # ktlint reads every `.editorconfig` from a Kotlin file up to the first that says `root`, so one
-# above this checkout would change its rules. This one stops the search and sets nothing: the
-# Kotlin is formatted on ktlint's defaults.
+# above this checkout would change its rules. This one stops the search, and sets one thing: a
+# composable keeps Compose's PascalCase name. The Kotlin is otherwise formatted on ktlint's
+# defaults. EditorConfig reads a setting only under a section, hence the one below.
 root = true
+
+[*.{kt,kts}]
+ktlint_function_naming_ignore_when_annotated_with = Composable

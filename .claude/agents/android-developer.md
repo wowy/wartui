@@ -43,8 +43,9 @@ says to.
 
 ## Kotlin
 
-- ktlint formats the code, on its defaults: `./gradlew ktlintFormat`. Add no `.editorconfig`
-  setting and no `@Suppress("ktlint:…")` unless the plan says to.
+- ktlint formats the code, on its defaults: `./gradlew ktlintFormat`. `android/.editorconfig`
+  sets one rule, which lets a `@Composable` keep its PascalCase name. Add no other
+  `.editorconfig` setting and no `@Suppress("ktlint:…")` unless the plan says to.
 - Prefer `val`, read-only collections and immutable data classes.
 - No `!!` in main code. Put absence in the type and handle it.
 - Model a closed set as a `sealed interface` or an `enum`, and match it with an exhaustive `when`

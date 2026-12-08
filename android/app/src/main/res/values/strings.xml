@@ -1,4 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">wartui</string>
+    <string name="app_name">Wartui</string>
+
+    <!-- The wordmarks, set in the marker. -->
+    <string name="wordmark_wartui">Wartui</string>
+    <string name="wordmark_dead_bear_racing">Dead Bear Racing</string>
+
+    <!-- A switch's state, drawn as a terminal draws a toggle. The two are one width. -->
+    <string name="switch_on">"[on ]"</string>
+    <string name="switch_off">"[off]"</string>
+
+    <!-- A stepper's arrows, and what a screen reader calls them. -->
+    <string name="stepper_down">&lt;</string>
+    <string name="stepper_up">&gt;</string>
+    <string name="stepper_down_description">Decrease %1$s</string>
+    <string name="stepper_up_description">Increase %1$s</string>
+
+    <!-- A node slot with no node in it. -->
+    <string name="node_empty">empty</string>
+
+    <!-- One bar of the channel chart, for a screen reader: its label and its height. -->
+    <string name="channel_bar_description">%1$s: %2$d%%</string>
+
+    <!-- The heat legend's steps, dimmest first. -->
+    <string name="heat_zero">zero</string>
+    <string name="heat_few">few</string>
+    <string name="heat_several">several</string>
+    <string name="heat_many">many</string>
+    <string name="heat_dense">dense</string>
+
+    <!-- A confirmation's answers. -->
+    <string name="confirm_yes">yes</string>
+    <string name="confirm_no">no</string>
+
+    <!-- The tabs. -->
+    <string name="tab_device">Device</string>
+    <string name="tab_scan">Scan</string>
+    <string name="tab_map">Map</string>
+    <string name="tab_captures">Captures</string>
+    <string name="tab_settings">Settings</string>
 </resources>

@@ -82,6 +82,12 @@ See the Pager's screens without a Pager, a PNG each, drawn from the test fixture
 cargo run -p wartui-pager --example render -- OUT_DIR
 ```
 
+See the phone app's Compose previews without a device, a PNG each, through the `android` CLI:
+
+```sh
+tools/android/previews.sh OUT_DIR
+```
+
 Build the Pager's payload, `dist/wartui-pager-payload-<version>.tar.gz`
 (`crates/wartui-pager/README.md` § "Installing"):
 
@@ -939,6 +945,8 @@ edit stops; follow the pointer before changing the rule.
   included. Name a board by its last two octets (`96:C4`), the form `--device` takes, and shorten
   a quoted line to them (`…:6A:4C on Esp32S3`). Where a whole address is needed, as in a test, use
   a locally administered one (`02:00:5E:10:44:C0`). Broadcast is fine.
+- **The phone app is Wartui, capitalized**: its launcher label and its wordmark. The command,
+  the crates, the package names and the binary stay `wartui`.
 - **Words and names an operator meets call the board a device**: "the device", "a wartui
   device" ("no wartui device is advertising"), never "bridge". That covers commands
   (`update-device`), flags (`--device`), `wartui.toml` (`[device]`) and release assets. The board
@@ -968,9 +976,10 @@ edit stops; follow the pointer before changing the rule.
   attribution, not a changelog.
 - Rustfmt is configured with `max_width = 100` and `use_small_heuristics = "Max"`.
 - ktlint formats the Kotlin on its defaults: `./gradlew ktlintFormat` in `android/`, which also
-  reaches the binding's smoke test. `android/.editorconfig` and
-  `crates/wartui-ffi/smoke/.editorconfig` set no rule. They only stop ktlint reading one from
-  above the checkout.
+  reaches the binding's smoke test. Both `.editorconfig` files stop ktlint reading one from
+  above the checkout. `crates/wartui-ffi/smoke/.editorconfig` sets no rule;
+  `android/.editorconfig` sets one, under a `[*.{kt,kts}]` section: a `@Composable` keeps its
+  PascalCase name (`ktlint_function_naming_ignore_when_annotated_with = Composable`).
 - Tests follow the Rust convention: unit tests live in a `#[cfg(test)]` module beside the code
   they test, and tests that exercise a crate through its public API live under
   `crates/*/tests/`. Most of the suite is the latter; `nmea`, `position` and `export` carry unit
