@@ -471,7 +471,8 @@ by `discover` (NMEA on its own thread, standing down while the bridge's receiver
 sentences) → static `--lat`/`--lon` (test only: it marks the capture as test data, which is never
 uploaded) → nothing. `wartui run` has no phone tier.
 A `FixFeed` tier takes typed fixes from a phone's location services and stores `platform`,
-and refuses a fix whose reported accuracy is missing or worse than 50 m.
+and refuses a fix whose reported accuracy is missing or worse than 100 m: that keeps cell-tower
+fixes out and takes Wi-Fi-assisted ones, since a sighting left unplaced is lost to the game.
 `runtime::drive` calls `PositionChain::stand_down`, which applies each tier's stand-down rule.
 Which tier answered is stored per row.
 

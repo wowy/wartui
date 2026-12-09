@@ -27,8 +27,9 @@
 //! **A mock position is refused**, as test data: it is what `--lat`/`--lon` is to the terminal,
 //! and a row it placed would be uploaded as a real sighting.
 //!
-//! **A coarse fix is refused here, not at export** ([`MAX_ACCURACY_M`]). Held by a tier, it would
-//! shadow a good fix in a tier below; refused, the row takes the next tier's position or is stored
+//! **A coarse fix is refused here, not at export** ([`MAX_ACCURACY_M`]). A cell-tower fix is
+//! coarse; a Wi-Fi-assisted one is not, and is taken. Held by a tier, a coarse fix would shadow a
+//! good fix in a tier below; refused, the row takes the next tier's position or is stored
 //! unpositioned.
 //!
 //! **`wanted` is advice.** The chain clears it while a tier above is placing the rows, so the
@@ -55,13 +56,15 @@ pub const DEFAULT_FEED_GAP: Duration = Duration::from_secs(3);
 
 /// The worst horizontal accuracy, in meters, a fix may report and still be taken.
 ///
-/// The ceiling keeps network-derived fixes out. A position worked out from nearby Wi-Fi networks
-/// is circular for a capture that places Wi-Fi networks, and a cell-tower fix is hundreds of
-/// meters wide. Satellite fixes report well under it, even between buildings, while Wi-Fi-derived
-/// ones commonly report more. The figure a platform reports is a radius it is about 68% sure of,
-/// not a bound, which argues for the tighter limit. It is a judgment to revisit against real
-/// phones, not a measurement.
-pub const MAX_ACCURACY_M: f64 = 50.0;
+/// The ceiling keeps cell-tower fixes out, at hundreds of meters to kilometers, and an
+/// approximate-only grant's, at about 2 km. It takes Wi-Fi-assisted fixes, which commonly report
+/// 10–60 m, on purpose: a capture feeds a game (the WDGWars leaderboard, WiGLE), where a sighting
+/// placed by such a fix scores and one left unplaced is lost. Some positions are then worked out
+/// from the networks being mapped, and that is accepted. A bridge's receiver ranks above the phone
+/// in the chain, so a satellite fix still wins where there is one. The figure a platform reports
+/// is a radius it is about 68% sure of, not a bound. The limit is a judgment to revisit against
+/// real phones, not a measurement.
+pub const MAX_ACCURACY_M: f64 = 100.0;
 
 /// One fix from a platform's location services.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -419,7 +422,7 @@ mod tests {
     #[test]
     fn fix_feed_rejects_fix_when_its_accuracy_is_worse_than_the_limit() {
         let feed = FixFeed::new(MAX_AGE);
-        let coarse = LocationFix { accuracy_m: Some(50.1), ..fix_at(10_000) };
+        let coarse = LocationFix { accuracy_m: Some(MAX_ACCURACY_M + 0.1), ..fix_at(10_000) };
         assert_eq!(feed.push(coarse, 10_000), Pushed::Coarse);
         assert_eq!(feed.latest(), None);
         assert_eq!(feed.view().refused, 1);
@@ -430,7 +433,7 @@ mod tests {
         let feed = FixFeed::new(MAX_AGE);
         let edge = LocationFix { accuracy_m: Some(MAX_ACCURACY_M), ..fix_at(10_000) };
         assert_eq!(feed.push(edge, 10_000), Pushed::Taken);
-        assert_eq!(feed.latest().and_then(|fix| fix.accuracy), Some(50.0));
+        assert_eq!(feed.latest().and_then(|fix| fix.accuracy), Some(MAX_ACCURACY_M));
     }
 
     #[test]
