@@ -106,8 +106,9 @@ private fun Header(state: ShellUiState) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Wordmark(Mark.Wartui)
-        StatusLine(state.link)
-        state.notice?.let { StatusLine(it) }
+        // Both lines carry failures the operator needs to read whole, so they wrap.
+        StatusLine(state.link, maxLines = Int.MAX_VALUE)
+        state.notice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
 }
 

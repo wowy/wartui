@@ -22,6 +22,7 @@ fun CoreTone.toKit(): KitTone =
 fun StatusLine(
     line: TextLine,
     modifier: Modifier = Modifier,
+    maxLines: Int = 1,
 ) {
-    StatusLine(text = line.text, tone = line.tone.toKit(), modifier = modifier)
+    StatusLine(text = line.text, tone = line.tone.toKit(), modifier = modifier, maxLines = maxLines)
 }
