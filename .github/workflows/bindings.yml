@@ -177,7 +177,7 @@ jobs:
           if-no-files-found: error
 
   package-android:
-    name: Android AAR and app, the AAR's test on an API 31 emulator
+    name: Android AAR and app, their tests on an API 31 emulator
     if: >-
       github.event_name != 'pull_request' || (
         github.event.pull_request.state == 'open' &&
@@ -285,7 +285,8 @@ jobs:
       - name: Run the tests on the emulator
         id: emulator-tests
         working-directory: android
-        run: ./gradlew :wartui-core:connectedAndroidTest
+        # `--continue` runs the app's suite after a failure in the AAR's, so each reports a count.
+        run: ./gradlew --continue :wartui-core:connectedAndroidTest :app:connectedDebugAndroidTest
 
       # As for the unit tests above.
       - name: Report the AAR's test count
@@ -294,6 +295,16 @@ jobs:
         with:
           report_paths: android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
           check_name: AAR on the emulator
+          annotate_only: true
+          require_tests: true
+
+      # The app's own: a simulated scan started and stopped by touch.
+      - name: Report the app's emulator test count
+        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          check_name: App on the emulator
           annotate_only: true
           require_tests: true
 

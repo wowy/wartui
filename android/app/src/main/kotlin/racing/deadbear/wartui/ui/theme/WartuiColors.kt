@@ -23,6 +23,8 @@ data class WartuiColors(
     val onFill: Color,
     /** Rules, and rows that are locked. */
     val dim: Color,
+    /** Secondary detail: a gray, apart from the phosphor's green. */
+    val hint: Color,
     val ok: Color,
     val notice: Color,
     val warning: Color,
@@ -36,6 +38,7 @@ data class WartuiColors(
     fun tone(tone: Tone): Color =
         when (tone) {
             Tone.Text -> text
+            Tone.Hint -> hint
             Tone.Ok -> ok
             Tone.Notice -> notice
             Tone.Warning -> warning
@@ -53,9 +56,10 @@ data class WartuiColors(
 
     companion object {
         /**
-         * The severities are the terminal's green, cyan, yellow and red, at the values the Pager
-         * draws them with (`crates/wartui-pager/src/screen.rs`), so one state reads alike on
-         * every front end.
+         * The hint's gray and the severities, a light phosphor green, teal, yellow and red, are at
+         * the values the Pager draws them with (`crates/wartui-pager/src/screen.rs`), so one state
+         * reads alike on every front end. Ordinary text is the terminal's green, which ok's
+         * lighter green stands apart from; the Pager draws its text white.
          *
          * Heat follows inferno's upper range: its lightness rises step by step, so the order
          * reads without hue, to a color-blind eye too, and its dimmest step still shows over a
@@ -68,11 +72,12 @@ data class WartuiColors(
             WartuiColors(
                 ground = Color(0xFF060C06),
                 raised = Color(0xFF0D1A0C),
-                text = Color(0xFFCFF5C9),
+                text = Color(0xFF2ECC40),
                 onFill = Color(0xFF060C06),
                 dim = Color(0xFF4A6B46),
-                ok = Color(0xFF2ECC40),
-                notice = Color(0xFF39CCCC),
+                hint = Color(0xFF9A9A9A),
+                ok = Color(0xFFA4F09C),
+                notice = Color(0xFF229E9E),
                 warning = Color(0xFFFFDC00),
                 fault = Color(0xFFFF4136),
                 heatZero = Color(0xFF6A176E),

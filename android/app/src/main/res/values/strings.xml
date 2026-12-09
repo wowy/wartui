@@ -39,4 +39,29 @@
     <string name="tab_map">Map</string>
     <string name="tab_captures">Captures</string>
     <string name="tab_settings">Settings</string>
+
+    <!-- The Device tab's simulator, in a debug build only. -->
+    <string name="device_simulate">SIMULATE</string>
+    <string name="device_disconnect">DISCONNECT</string>
+
+    <!-- The Scan tab. -->
+    <string name="scan_open_device">OPEN DEVICE</string>
+    <string name="scan_start_wifi">START WIFI</string>
+    <string name="scan_start_wifi_bt">START WIFI + BT</string>
+    <string name="scan_start_without_fix">START WITHOUT A FIX</string>
+    <string name="scan_stop">STOP</string>
+    <string name="scan_done">DONE</string>
+    <string name="scan_fix_wait">waiting for a GPS fix before the scan starts</string>
+    <string name="scan_fix_waited">waited %1$s</string>
+    <string name="scan_stopping">stopping: writing the last batch</string>
+    <string name="scan_stop_confirm">Stop the capture? The last batch is written and the capture file closed.</string>
+    <!-- A unique count is an estimate, so it reads "about": ~1,204. -->
+    <string name="scan_count">~%1$,d</string>
+    <string name="scan_count_wifi">unique APs</string>
+    <string name="scan_count_bluetooth">unique BLE</string>
+    <!-- The faults and notes past the first, behind a toggle. -->
+    <string name="scan_more">+%1$d</string>
+    <string name="scan_summary_file">file</string>
+    <string name="scan_summary_written">rows written</string>
+    <string name="scan_summary_dropped">rows dropped</string>
 </resources>

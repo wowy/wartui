@@ -23,8 +23,7 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
  * Every kit component on one page, with fixed sample data: what a reviewer reads to judge the
- * look, and what a debug build shows until the app's screens arrive. The sample text is sample
- * data, not the app's wording.
+ * look. The sample text is sample data, not the app's wording.
  */
 @Composable
 fun Gallery(modifier: Modifier = Modifier) {

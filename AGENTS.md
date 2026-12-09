@@ -53,6 +53,7 @@ tools/termux/build.sh                                      # wartui for a phone'
 
 cd android && ./gradlew :wartui-core:connectedAndroidTest   # on a running emulator: the AAR's test
 cd android && ./gradlew :app:testDebugUnitTest              # the app's JVM tests
+cd android && ./gradlew :app:connectedDebugAndroidTest      # on a running emulator: the app's test
 cd android && ./gradlew ktlintCheck                         # the Kotlin's format; ktlintFormat fixes it
 cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
@@ -356,8 +357,13 @@ the bottom one and a crate of its own.
   the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 - **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
-  its emulator test. `:app` is the phone app, `racing.deadbear.wartui`: a placeholder activity and
-  package `gatt`, whose `GattDriver` is Android's Bluetooth as the library's `RadioDriver`. It is
+  its emulator test. `:app` is the phone app, `racing.deadbear.wartui`. Package `appcore` is its
+  one boundary to the binding: `AppCore`, the seam its ViewModels hold, over `CoreHandle`, the
+  binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
+  `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
+  `ui/scan` the Scan tab, and the other four tabs are placeholders, the Device tab's with a debug
+  build's simulator; its emulator test (`AppScanTest`) runs a simulated scan by touch. Package
+  `gatt`'s `GattDriver` is Android's Bluetooth as the library's `RadioDriver`. It is
   written to the binding's names (`gatt/Model.kt`) and meets Android only through
   `gatt/Stack.kt`, so its tests run the adapter contract against a scripted phone
   (`GattDriverTest`, `Fakes.kt`). The phases of #511 bring the rest of the app.
