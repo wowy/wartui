@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.shell
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -137,8 +138,12 @@ private fun ScanRoute(
 @Composable
 private fun DeviceRoute(device: DeviceViewModel) {
     val state by device.uiState.collectAsStateWithLifecycle()
-    DisposableEffect(device) { onDispose { device.hidden() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { device.hidden() }
+    // A rotation stops the activity and disposes this route, but the tab stays on screen, so the
+    // sky stays open through one.
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    DisposableEffect(device) { onDispose { if (leaving()) device.hidden() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (leaving()) device.hidden() }
     DeviceScreen(
         state = state,
         actions =

@@ -56,7 +56,8 @@ class DeviceViewModel(
             )
 
     init {
-        // A pick or a confirmation outlives no node and no line it names.
+        // A pick or a confirmation outlives no node and no line it names, and a power-cycle
+        // confirmation closes when the model locks its node.
         viewModelScope.launch {
             core.models.collect { model -> local.update { it.forgetGone(model.device) } }
         }
@@ -120,6 +121,7 @@ class DeviceViewModel(
     }
 
     fun confirmDisconnect() {
+        if (local.value.asked != Asked.Disconnect) return
         local.update { it.copy(asked = null) }
         send(DeviceIntent.Disconnect)
     }
@@ -142,7 +144,11 @@ class DeviceViewModel(
     fun confirmPowerCycle() {
         val asked = local.value.asked as? Asked.PowerCycle ?: return
         local.update { it.copy(asked = null) }
-        send(DeviceIntent.PowerCycle(asked.slot))
+        // The node may have gone or locked since the ask, before the model's update reached it.
+        val node =
+            core.models.value.device.nodes
+                .firstOrNull { it.slot == asked.slot }
+        if (node != null && node.powerCycleLock == null) send(DeviceIntent.PowerCycle(asked.slot))
     }
 
     /** Answer no to the confirmation that is up. */
@@ -211,9 +217,10 @@ private sealed interface Asked {
 
 private fun Local.forgetGone(device: DeviceModel): Local {
     val present = { slot: UByte -> device.nodes.any { it.slot == slot } }
+    val unlocked = { slot: UByte -> device.nodes.any { it.slot == slot && it.powerCycleLock == null } }
     val asked =
         when (asked) {
-            is Asked.PowerCycle -> asked.takeIf { present(it.slot) }
+            is Asked.PowerCycle -> asked.takeIf { unlocked(it.slot) }
             Asked.Disconnect -> asked.takeIf { device.disconnectConfirm != null }
             null -> null
         }
@@ -229,18 +236,21 @@ private fun deviceUiState(
     val connect = device.connect
     return when (model.stage) {
         Stage.NO_BRIDGE -> {
+            val locked = connect.searching || connect.retryInS != null
             DeviceUiState.Finding(
                 nearby = connect.nearby,
                 searched = connect.searched,
                 searching = connect.searching,
                 retryInS = connect.retryInS,
-                problem = connect.problem?.shown(connect.retryInS),
+                locked = locked,
+                problem = connect.problem?.shown(connect.retryInS, locked),
                 showSimulate = debug,
             )
         }
 
         Stage.CONNECTING -> {
-            DeviceUiState.Connecting(connect.progress, connect.problem?.shown(connect.retryInS))
+            val problem = connect.problem?.shown(connect.retryInS, locked = connect.retryInS != null)
+            DeviceUiState.Connecting(connect.progress, problem)
         }
 
         Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY -> {
@@ -265,7 +275,10 @@ private fun deviceUiState(
     }
 }
 
-private fun Problem.shown(retryInS: UInt?) = ProblemShown(line, detail, remedyButtons(remedy), retryInS)
+private fun Problem.shown(
+    retryInS: UInt?,
+    locked: Boolean,
+) = ProblemShown(line, detail, remedyButtons(remedy), retryInS, locked)
 
 /** A tile per slot, each node at its place on the board; with no slots, a tile per node. */
 private fun tiles(device: DeviceModel): List<NodeCard?> {

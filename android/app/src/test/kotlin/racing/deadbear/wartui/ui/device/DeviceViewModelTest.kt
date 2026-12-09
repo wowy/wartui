@@ -188,6 +188,32 @@ class DeviceViewModelTest {
         }
 
     @Test
+    fun `device view model locks device rows and remedies when a search runs or a retry counts down`() =
+        runTest(dispatcher) {
+            val nearby = listOf(NearbyBridge("wartui 44:C0", "44:C0", remembered = false))
+            val idle = connectModel(nearby = nearby, problem = problem(Remedy.GRANT_BLUETOOTH))
+            val device = viewModel(finding(deviceModel(connect = idle)))
+
+            val open = device.findingState()
+            assertFalse(open.locked)
+            assertTrue(open.problem?.enables(RemedyButton.Allow) == true)
+
+            models.value = finding(deviceModel(connect = idle.copy(problem = problem(Remedy.TURN_BLUETOOTH_ON), searching = true)))
+            advanceUntilIdle()
+            val searching = device.findingState()
+            assertTrue(searching.locked)
+            assertFalse(searching.problem?.enables(RemedyButton.TurnOn) ?: true)
+
+            models.value = finding(deviceModel(connect = idle.copy(problem = problem(Remedy.POWER_CYCLE_BRIDGE), retryInS = 22u)))
+            advanceUntilIdle()
+            val counting = device.findingState()
+            assertTrue(counting.locked)
+            assertFalse(counting.problem?.enables(RemedyButton.TryAgain) ?: true)
+            // BLUETOOTH SETTINGS only opens a system screen, so it stays open.
+            assertTrue(counting.problem?.enables(RemedyButton.BluetoothSettings) == true)
+        }
+
+    @Test
     fun `device view model opens bluetooth settings when remedy asks`() =
         runTest(dispatcher) {
             val connect = connectModel(problem = problem(Remedy.FORGET_IN_SYSTEM_SETTINGS, bridge = "44:C0"))
@@ -275,6 +301,20 @@ class DeviceViewModelTest {
         }
 
     @Test
+    fun `device view model sends one disconnect when confirm is tapped twice`() =
+        runTest(dispatcher) {
+            val line = TextLine("stop the capture and disconnect?", Tone.WARNING)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), disconnectConfirm = line), Stage.SCANNING))
+
+            device.disconnect()
+            device.confirmDisconnect()
+            device.confirmDisconnect()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.Disconnect))
+        }
+
+    @Test
     fun `device view model draws one tile per slot when device has ten`() =
         runTest(dispatcher) {
             val nodes = listOf(nodeCard(slot = 0u), nodeCard(slot = 8u, tile = 6u))
@@ -330,6 +370,35 @@ class DeviceViewModelTest {
             advanceUntilIdle()
 
             sent(DeviceIntent.PowerCycle(3u))
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model drops power cycle confirmation when node becomes locked`() =
+        runTest(dispatcher) {
+            val unlocked = connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = listOf(nodeCard(3u))))
+            val lock = TextLine("capture running", Tone.HINT)
+            val locked = connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = listOf(nodeCard(3u, powerCycleLock = lock))))
+            val device = viewModel(unlocked)
+            device.pickTile(3u)
+            device.powerCycle()
+            advanceUntilIdle()
+            assertEquals(Confirming.PowerCycle("N4"), device.connectedState().confirming)
+
+            models.value = locked
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            models.value = unlocked
+            advanceUntilIdle()
+            device.powerCycle()
+            advanceUntilIdle()
+            models.value = locked
+            // YES lands before the ViewModel collects the lock, so the tap reads the lock itself.
+            device.confirmPowerCycle()
+            advanceUntilIdle()
+
+            verify(core, never()).send(WartuiIntent.Device(DeviceIntent.PowerCycle(3u)))
             assertNull(device.connectedState().confirming)
         }
 

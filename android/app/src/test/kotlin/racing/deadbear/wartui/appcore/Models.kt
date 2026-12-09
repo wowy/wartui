@@ -99,9 +99,10 @@ fun connectModel(
     nearby: List<NearbyBridge> = emptyList(),
     problem: Problem? = null,
     retryInS: UInt? = null,
+    searching: Boolean = false,
 ): ConnectModel =
     ConnectModel(
-        searching = false,
+        searching = searching,
         searched = nearby.isNotEmpty(),
         nearby = nearby,
         progress = emptyList(),
@@ -146,6 +147,7 @@ fun nodeCard(
     slot: UByte,
     tile: UByte = slot,
     sightings: ULong = 0UL,
+    powerCycleLock: TextLine? = null,
 ): NodeCard =
     NodeCard(
         slot = slot,
@@ -159,7 +161,7 @@ fun nodeCard(
         batchesLost = 0UL,
         temperature = null,
         supply = null,
-        powerCycleLock = null,
+        powerCycleLock = powerCycleLock,
     )
 
 /** The device's receiver with a fix. */

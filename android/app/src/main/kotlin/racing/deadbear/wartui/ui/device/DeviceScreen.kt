@@ -18,11 +18,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
@@ -104,7 +106,7 @@ private fun Finding(
         if (!state.searched) {
             StatusLine(stringResource(R.string.device_unsearched), KitTone.Hint, maxLines = Int.MAX_VALUE)
         }
-        state.nearby.forEach { NearbyRow(it, actions.onPick) }
+        state.nearby.forEach { NearbyRow(it, state.locked, actions.onPick) }
     }
     val find =
         when {
@@ -112,28 +114,49 @@ private fun Finding(
             state.retryInS != null -> stringResource(R.string.device_find_in, state.retryInS.toInt())
             else -> stringResource(R.string.device_find)
         }
-    BlockButton(text = find, onClick = actions.onFind, enabled = !state.searching && state.retryInS == null)
+    BlockButton(text = find, onClick = actions.onFind, enabled = !state.locked)
     if (state.showSimulate) {
         BlockButton(text = stringResource(R.string.device_simulate), onClick = actions.onSimulate)
     }
 }
 
+/** A device to connect to. While [locked], it is drawn dim, as the kit draws a locked control. */
 @Composable
 private fun NearbyRow(
     nearby: NearbyBridge,
+    locked: Boolean,
     onPick: (String) -> Unit,
 ) {
+    val colors = WartuiTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(role = Role.Button) { onPick(nearby.key) },
+                .clickable(enabled = !locked, role = Role.Button) { onPick(nearby.key) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusLine(nearby.name, KitTone.Text, Modifier.weight(1f))
-        if (nearby.remembered) StatusLine(stringResource(R.string.device_remembered), KitTone.Hint)
+        RowText(nearby.name, if (locked) colors.dim else colors.text, Modifier.weight(1f))
+        if (nearby.remembered) {
+            RowText(stringResource(R.string.device_remembered), if (locked) colors.dim else colors.hint)
+        }
     }
+}
+
+@Composable
+private fun RowText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        style = WartuiTheme.type.body,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -160,7 +183,9 @@ private fun ProblemBox(
                 StatusLine(problem.line, maxLines = Int.MAX_VALUE)
                 problem.detail.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             }
-            problem.buttons.forEach { button -> RemedyButtonOf(button, problem.retryInS, onRemedy) }
+            problem.buttons.forEach { button ->
+                RemedyButtonOf(button, problem.retryInS, problem.enables(button), onRemedy)
+            }
         }
     }
 }
@@ -169,6 +194,7 @@ private fun ProblemBox(
 private fun RemedyButtonOf(
     button: RemedyButton,
     retryInS: UInt?,
+    enabled: Boolean,
     onRemedy: (RemedyButton) -> Unit,
 ) {
     val text =
@@ -190,7 +216,6 @@ private fun RemedyButtonOf(
                 stringResource(R.string.device_bluetooth_settings)
             }
         }
-    val enabled = button != RemedyButton.TryAgain || retryInS == null
     BlockButton(text = text, onClick = { onRemedy(button) }, enabled = enabled)
 }
 
@@ -447,6 +472,7 @@ private val SampleFinding =
         searched = false,
         searching = false,
         retryInS = null,
+        locked = false,
         problem = null,
         showSimulate = true,
     )
@@ -527,6 +553,7 @@ private fun problem(
     detail = lines.drop(1).map { line(it, CoreTone.HINT) },
     buttons = remedyButtons(remedy),
     retryInS = retryInS,
+    locked = retryInS != null,
 )
 
 @Composable
@@ -549,7 +576,7 @@ private fun DevicePickerPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceSearchingPreview() {
-    DevicePreview(SampleFinding.copy(searching = true))
+    DevicePreview(SampleFinding.copy(searching = true, locked = true))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -560,6 +587,7 @@ private fun DeviceRetryCountdownPreview() {
             nearby = SampleNearby,
             searched = true,
             retryInS = 22u,
+            locked = true,
             problem = problem(Remedy.RETRY, "no wartui device is advertising", retryInS = 22u),
         ),
     )
