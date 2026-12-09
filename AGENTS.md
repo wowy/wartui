@@ -362,11 +362,13 @@ the bottom one and a crate of its own.
   binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
   `ui/scan` the Scan tab, and the other four tabs are placeholders, the Device tab's with a debug
-  build's simulator; its emulator test (`AppScanTest`) runs a simulated scan by touch. Package
-  `gatt`'s `GattDriver` is Android's Bluetooth as the library's `RadioDriver`. It is
-  written to the binding's names (`gatt/Model.kt`) and meets Android only through
-  `gatt/Stack.kt`, so its tests run the adapter contract against a scripted phone
-  (`GattDriverTest`, `Fakes.kt`). The phases of #511 bring the rest of the app.
+  build's simulator and Connect button; its emulator test (`AppScanTest`) runs a simulated scan by
+  touch. Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
+  It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
+  scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
+  gate a ViewModel asks, its rules over a platform interface the project owns, and the system's
+  own screens. The phases of #511 bring the rest of the app.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it

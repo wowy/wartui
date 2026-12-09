@@ -1,0 +1,113 @@
+package racing.deadbear.wartui.platform.permissions
+
+import android.Manifest
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.mockito.Mock
+import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+
+@ExtendWith(MockitoExtension::class)
+class PermissionGateTest {
+    @Mock private lateinit var platform: PermissionPlatform
+
+    @Mock private lateinit var asked: AskedStore
+
+    /** The system permissions the operator has granted. */
+    private val granted = HashSet<String>()
+
+    private val bluetooth = listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+
+    private fun grantsFromSet() {
+        whenever(platform.granted(any())).thenAnswer { it.getArgument<String>(0) in granted }
+    }
+
+    @Test
+    fun `permission gate asks for bluetooth when not granted`() =
+        runTest {
+            grantsFromSet()
+            // The operator allows both in the system's request.
+            whenever { platform.request(bluetooth) }.thenAnswer {
+                granted.addAll(bluetooth)
+                true
+            }
+            val gate = PlatformPermissionGate(platform, asked)
+
+            val grant = gate.request(AppPermission.Bluetooth)
+
+            assertEquals(Grant.Granted, grant)
+            assertEquals(Grant.Granted, gate.state.value.bluetooth)
+            verify(asked).markAsked(AppPermission.Bluetooth)
+        }
+
+    @Test
+    fun `permission gate keeps not asked when the system dialog was dismissed`() =
+        runTest {
+            grantsFromSet()
+            // The operator backs out of the system's request, which answers nothing.
+            whenever { platform.request(bluetooth) }.thenReturn(false)
+            val gate = PlatformPermissionGate(platform, asked)
+
+            val grant = gate.request(AppPermission.Bluetooth)
+
+            assertEquals(Grant.NotAsked, grant)
+            verify(asked, never()).markAsked(any())
+        }
+
+    @Test
+    fun `permission gate reports location denied when only coarse is granted`() {
+        grantsFromSet()
+        // The operator picked approximate in the system's request.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.Denied, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reports not asked when nothing was asked yet`() {
+        whenever(platform.apiLevel).thenReturn(36)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked), gate.state.value)
+    }
+
+    @Test
+    fun `permission gate reports denied for good when asked before and system shows no rationale`() {
+        // Android reads this the same as never asked: not granted, and no rationale.
+        whenever(asked.asked(any())).thenAnswer { it.getArgument<AppPermission>(0) == AppPermission.Bluetooth }
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.DeniedForGood, gate.state.value.bluetooth)
+    }
+
+    @Test
+    fun `permission gate reads notifications as granted when api is below 33`() {
+        whenever(platform.apiLevel).thenReturn(32)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.Granted, gate.state.value.notifications)
+    }
+
+    @Test
+    fun `permission gate reads grants again when refreshed`() {
+        grantsFromSet()
+        val gate = PlatformPermissionGate(platform, asked)
+        assertEquals(Grant.NotAsked, gate.state.value.bluetooth)
+
+        // The operator allows Nearby devices in system settings.
+        granted.addAll(bluetooth)
+        gate.refresh()
+
+        assertEquals(Grant.Granted, gate.state.value.bluetooth)
+    }
+}

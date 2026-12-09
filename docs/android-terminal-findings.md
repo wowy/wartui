@@ -190,6 +190,30 @@ try.
 
 An app has no call to remove a bond, so the operator's trip to Settings stays.
 
+## A phone that forgot the bridge
+
+A bench on 2026-12-08, with the Wartui app on the same phone and 9D:6C. The operator removed the
+bridge in Android's Bluetooth settings while the app ran. The bridge advertises its link from a
+random static address, and `dumpsys bluetooth_manager` showed what followed:
+
+| What Android did | Address type it connected to |
+| --- | --- |
+| Every connection before the removal | `random` |
+| `Remove bond … Device removed` | (its record of the device deleted) |
+| Every connection after it | `public`, which nothing answers |
+
+- **No connection formed, so no pairing prompt appeared**, and the library retried without end.
+  A device built from the address alone, as the stack built it, takes a public address once
+  Android holds no record.
+- **Android kept the device's type, LE, after the removal**, but not its address type. The stack
+  counted a device with a known type as reachable without a scan, so it never scanned again.
+- **A fresh process that scanned first connected to `random`**, Android showed its pairing
+  request, and the phone bonded.
+
+The stack now connects with the device a scan heard advertising the link's id, which carries the
+advertisement's address type, and counts a peer as known only when it is bonded or a scan in
+this process heard it.
+
 ## Every GATT status seen
 
 | Status | Where | Meaning here |

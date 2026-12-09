@@ -1,6 +1,5 @@
 package racing.deadbear.wartui.gatt
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -21,11 +20,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import racing.deadbear.wartui.core.LinkUuids
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioErrorKind
+import racing.deadbear.wartui.platform.permissions.BLUETOOTH_PERMISSIONS
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
 
 private const val TAG = "wartui-gatt"
 
@@ -38,16 +38,31 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
  *
  * Every call needs a permission the operator grants. [unusable] reads them, and the driver asks
  * it before each request.
+ *
+ * [linkId] is the 16-bit UUID of the service data a bridge advertises (`LinkUuids.id`), which
+ * tells a bridge's advertisement from any other.
  */
 @SuppressLint("MissingPermission")
 class AndroidStack(
     private val context: Context,
+    private val linkId: Int,
 ) : Stack {
     private val manager: BluetoothManager? = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? = manager?.adapter
 
     @Volatile
     private var scan: ScanCallback? = null
+
+    /**
+     * The bridges a scan in this process heard, by address, as the scan handed them over.
+     *
+     * A bridge advertises from a random address, which is reachable only with the address type
+     * its advertisement gave. Android's own record of the device keeps that type, but removing
+     * the bond in Settings deletes the record, and a device built from the address alone then
+     * connects to a public address nothing answers. Only bridges are kept, so the map is bounded
+     * by the bridges nearby rather than every device a scan hears.
+     */
+    private val heard = ConcurrentHashMap<String, BluetoothDevice>()
 
     /** The links made here and not yet closed, by address, for what Android says of a device. */
     private val links = ConcurrentHashMap.newKeySet<AndroidLink>()
@@ -99,7 +114,7 @@ class AndroidStack(
 
     override fun unusable(): RadioError? {
         val adapter = adapter ?: return RadioError(RadioErrorKind.NO_ADAPTER, "this phone has no Bluetooth")
-        if (PERMISSIONS.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+        if (BLUETOOTH_PERMISSIONS.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
             return RadioError(
                 RadioErrorKind.UNAUTHORIZED,
                 "Android does not let wartui use Bluetooth: allow Nearby devices for it in Settings",
@@ -110,13 +125,11 @@ class AndroidStack(
     }
 
     private fun device(peer: String): BluetoothDevice? =
-        if (BluetoothAdapter.checkBluetoothAddress(peer)) adapter?.getRemoteDevice(peer) else null
+        heard[peer] ?: if (BluetoothAdapter.checkBluetoothAddress(peer)) adapter?.getRemoteDevice(peer) else null
 
-    override fun knows(peer: String): Boolean {
-        val device = device(peer) ?: return false
-        // A bond, or an address type Android has cached from hearing it: either connects unheard.
-        return device.bondState == BluetoothDevice.BOND_BONDED || device.type != BluetoothDevice.DEVICE_TYPE_UNKNOWN
-    }
+    // Not the device's type: Android keeps it after the bond is removed, but not the address
+    // type, so a connect by address alone goes to the wrong one.
+    override fun knows(peer: String): Boolean = heard.containsKey(peer) || bonded(peer)
 
     override fun listed(): List<Listed> {
         val bonded = adapter?.bondedDevices.orEmpty()
@@ -165,6 +178,7 @@ class AndroidStack(
         val record = result.scanRecord
         val data = HashMap<Int, ByteArray>()
         record?.serviceData?.forEach { (uuid, bytes) -> shortUuid(uuid.uuid)?.let { data[it] = bytes } }
+        if (linkId in data) heard[result.device.address] = result.device
         return Advert(result.device.address, record?.deviceName, data)
     }
 
@@ -329,47 +343,6 @@ class AndroidStack(
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
             if (characteristic.uuid == up) events.notified(value.copyOf())
-        }
-    }
-
-    companion object {
-        /** What the operator grants as "Nearby devices". */
-        val PERMISSIONS = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-    }
-}
-
-/** A [Serial] on one thread of its own, for the life of the app. A task that throws is logged. */
-class ThreadSerial(
-    name: String,
-) : Serial {
-    private val executor =
-        Executors.newSingleThreadScheduledExecutor { task ->
-            Thread(task, name).apply { isDaemon = true }
-        }
-
-    override fun run(task: () -> Unit) = submit { executor.execute(guarded(task)) }
-
-    override fun later(
-        ms: Long,
-        task: () -> Unit,
-    ) = submit {
-        executor.schedule(guarded(task), ms, TimeUnit.MILLISECONDS)
-    }
-
-    private fun guarded(task: () -> Unit) =
-        Runnable {
-            try {
-                task()
-            } catch (e: RuntimeException) {
-                Log.e(TAG, "a radio task failed", e)
-            }
-        }
-
-    private fun submit(submit: () -> Unit) {
-        try {
-            submit()
-        } catch (e: RejectedExecutionException) {
-            Log.w(TAG, "a radio task came after the thread ended", e)
         }
     }
 }

@@ -1,5 +1,11 @@
 package racing.deadbear.wartui.gatt
 
+import racing.deadbear.wartui.core.Completion
+import racing.deadbear.wartui.core.Heard
+import racing.deadbear.wartui.core.LinkUuids
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioInterface
+
 /** The UUIDs a test's driver is made for. The id is the 16-bit UUID of a test's service data. */
 val UUIDS =
     LinkUuids(
@@ -140,7 +146,7 @@ class FakeStack : Stack {
 }
 
 /** What a driver reported, in order, as text a test compares. */
-class RecordingSink : RadioSink {
+class RecordingSink : RadioInterface {
     val reports = ArrayList<String>()
 
     override fun completed(

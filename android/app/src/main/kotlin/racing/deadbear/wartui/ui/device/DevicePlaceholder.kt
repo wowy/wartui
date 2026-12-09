@@ -15,11 +15,14 @@ import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.TitledBox
 
 /**
- * The Device tab until its screen arrives. A debug build adds the simulator's two buttons; a
- * release build shows neither, since a simulated capture is test data.
+ * The Device tab until its screen arrives. A debug build adds three buttons: one that connects
+ * to a real device, the remembered one or the only one nearby, for a bench before the tab's
+ * picker exists, and the simulator's two. A release build shows none: the tab's screen brings its
+ * own connect, and a simulated capture is test data.
  */
 @Composable
 fun DevicePlaceholder(
+    onConnect: () -> Unit,
     onSimulate: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -30,6 +33,7 @@ fun DevicePlaceholder(
     ) {
         TitledBox(title = stringResource(R.string.tab_device), modifier = Modifier.fillMaxWidth()) {}
         if (BuildConfig.DEBUG) {
+            BlockButton(text = stringResource(R.string.device_connect), onClick = onConnect)
             BlockButton(text = stringResource(R.string.device_simulate), onClick = onSimulate)
             BlockButton(text = stringResource(R.string.device_disconnect), onClick = onDisconnect)
         }

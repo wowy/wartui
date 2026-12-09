@@ -68,7 +68,11 @@ fun Shell(
             modifier = Modifier.padding(padding),
         ) {
             composable(Tab.Device.name) {
-                DevicePlaceholder(onSimulate = device::simulate, onDisconnect = device::disconnect)
+                DevicePlaceholder(
+                    onConnect = device::connect,
+                    onSimulate = device::simulate,
+                    onDisconnect = device::disconnect,
+                )
             }
             composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
             composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
@@ -102,8 +106,9 @@ private fun Header(state: ShellUiState) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Wordmark(Mark.Wartui)
-        StatusLine(state.link)
-        state.notice?.let { StatusLine(it) }
+        // Both lines carry failures the operator needs to read whole, so they wrap.
+        StatusLine(state.link, maxLines = Int.MAX_VALUE)
+        state.notice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
 }
 
