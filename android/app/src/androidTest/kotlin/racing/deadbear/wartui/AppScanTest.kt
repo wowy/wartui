@@ -1,5 +1,6 @@
 package racing.deadbear.wartui
 
+import android.Manifest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import de.mannodermaus.junit5.compose.ComposeContext
 import de.mannodermaus.junit5.compose.createAndroidComposeExtension
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import racing.deadbear.wartui.ui.scan.ScanTags
@@ -34,6 +36,21 @@ class AppScanTest {
     val compose = createAndroidComposeExtension<MainActivity>()
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    companion object {
+        /**
+         * Simulate asks for location, and the system's dialog would stand over the app. Granted
+         * before the activity starts, the gate reads it granted and nothing asks.
+         */
+        @JvmStatic
+        @BeforeAll
+        fun grantLocation() {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val name = instrumentation.targetContext.packageName
+            instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.ACCESS_FINE_LOCATION)
+            instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
 
     @Test
     fun `app scans on the simulator when start is tapped`() =

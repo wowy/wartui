@@ -189,7 +189,9 @@ On Android, `GattDriver` keeps to these (the repository's
 `android/app/src/main/kotlin/racing/deadbear/wartui/gatt/GattDriver.kt`). It implements this
 binding's `RadioDriver` and reports to `Radio` through `RadioInterface`, and `WartuiApplication`
 passes that `Radio` to `WartuiApp.start`. `GattDriverTest` beside it holds each point above as a
-test against a scripted `BluetoothGatt`.
+test against a scripted `BluetoothGatt`. The fix's points are `AndroidLocationSource`'s and
+`LocationPump`'s (`platform/location/` beside it): the fix's time from its age, sea-level
+altitude from API 34 only, and the platform's mock flag passed on.
 
 Android names a peer that forgot the phone in neither the link's status nor the request's. It
 says so in a broadcast beside them, which is why the driver waits half a second on a bonded

@@ -15,20 +15,36 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.core.LinkModel
+import racing.deadbear.wartui.core.LinkOver
+import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.Wants
+import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.ui.kit.Tab
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
 class ShellViewModelTest {
     @Mock private lateinit var core: AppCore
 
+    @Mock private lateinit var gate: PermissionGate
+
+    private val dispatcher = StandardTestDispatcher()
+
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(StandardTestDispatcher())
+        Dispatchers.setMain(dispatcher)
     }
 
     @AfterEach
@@ -38,15 +54,49 @@ class ShellViewModelTest {
 
     @Test
     fun `shell shows notice when model carries one`() =
-        runTest {
+        runTest(dispatcher) {
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
             val notice = TextLine("capture saved", Tone.OK)
 
             models.value = appModel(notice = notice)
             advanceUntilIdle()
 
             assertEquals(notice, shell.uiState.value.notice)
+        }
+
+    @Test
+    fun `shell view model asks for location when map tab opens`() =
+        runTest(dispatcher) {
+            whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.Granted)))
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+
+            shell.opened(Tab.Map)
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `shell view model asks nothing when model reaches idle at launch`() =
+        runTest(dispatcher) {
+            // A remembered device connects at launch with nobody having tapped anything, and its
+            // watch wants location from Idle on.
+            val models = MutableStateFlow(appModel())
+            whenever(core.models).thenReturn(models)
+            ShellViewModel(core, LocationPrompter(gate))
+            advanceUntilIdle()
+
+            models.value =
+                appModel(
+                    stage = Stage.IDLE,
+                    link = LinkModel(kind = LinkOver.BLUETOOTH, up = true, line = TextLine("device connected", Tone.OK)),
+                ).copy(wants = Wants(location = true, keepAlive = false))
+            advanceUntilIdle()
+
+            verifyNoInteractions(gate)
         }
 }

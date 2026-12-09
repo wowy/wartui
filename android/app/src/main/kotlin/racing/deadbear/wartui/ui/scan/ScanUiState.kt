@@ -1,6 +1,7 @@
 package racing.deadbear.wartui.ui.scan
 
 import androidx.compose.runtime.Immutable
+import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.ui.kit.ChannelBar
 
@@ -15,20 +16,25 @@ sealed interface ScanUiState {
         val headline: TextLine,
     ) : ScanUiState
 
-    /** A device watched, no capture running. [startLock] says why Start is locked, when it is. */
+    /**
+     * A device watched, no capture running. [startLock] says why Start is locked, when it is, and
+     * [remedy] what the operator can do about a lost location feed.
+     */
     data class Idle(
         val headline: TextLine,
         val position: TextLine,
         val startLock: TextLine?,
+        val remedy: LocationRemedy?,
     ) : ScanUiState
 
     /**
      * A capture holding its scan for a fix. [line] and [waitedS] are absent while the capture has
-     * no view to word them from.
+     * no view to word them from. [remedy] is as [Idle]'s.
      */
     data class FixWait(
         val line: TextLine?,
         val waitedS: ULong?,
+        val remedy: LocationRemedy?,
         val confirmingStop: Boolean,
     ) : ScanUiState
 

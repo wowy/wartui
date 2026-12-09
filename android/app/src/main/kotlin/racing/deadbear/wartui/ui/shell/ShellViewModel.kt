@@ -7,9 +7,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.ui.kit.Tab
 
 /** What the shell draws on every tab: the link's line, and the notice while the core holds one. */
@@ -19,9 +21,13 @@ data class ShellUiState(
     val notice: TextLine?,
 )
 
-/** The shell's header, from the app core's model. The core sets and clears the notice. */
+/**
+ * The shell's header, from the app core's model, and the tab the operator opens. The core sets
+ * and clears the notice.
+ */
 class ShellViewModel(
     core: AppCore,
+    private val prompter: LocationPrompter,
 ) : ViewModel() {
     /** The tab the app opens on, decided once: Device with no device up, else Scan. */
     val startTab: Tab = if (core.models.value.link.up) Tab.Scan else Tab.Device
@@ -30,6 +36,14 @@ class ShellViewModel(
         core.models
             .map(::shellUiState)
             .stateIn(viewModelScope, SharingStarted.Eagerly, shellUiState(core.models.value))
+
+    /** The operator opened [tab]. The map places the phone on it, so opening it asks for location. */
+    fun opened(tab: Tab) {
+        when (tab) {
+            Tab.Map -> viewModelScope.launch { prompter.onAction() }
+            Tab.Device, Tab.Scan, Tab.Captures, Tab.Settings -> Unit
+        }
+    }
 }
 
 private fun shellUiState(model: AppModel) = ShellUiState(link = model.link.line, notice = model.notice)

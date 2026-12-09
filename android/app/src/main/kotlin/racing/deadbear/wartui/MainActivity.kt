@@ -6,36 +6,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.core.SettingsException
 import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.store.SettingsGateState
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.scan.ScanViewModel
+import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
+import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
 import racing.deadbear.wartui.ui.shell.Shell
 import racing.deadbear.wartui.ui.shell.ShellViewModel
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
- * The app's one activity: the shell and its tabs, over the app core the process holds. It lends
- * the permission gate and the system's screens its result launchers while it lives.
+ * The app's one activity: the shell and its tabs over the app core the process holds, or, when
+ * the settings could not be opened and no core runs, the screen that says why. It lends the
+ * permission gate and the system's screens its result launchers while it lives.
  */
 class MainActivity : ComponentActivity() {
     private val app: WartuiApplication
         get() = application as WartuiApplication
 
-    private val core: AppCore
-        get() = app.core
-
     private val permissions: PermissionGate
         get() = app.permissions
-
-    private val shell: ShellViewModel by viewModels { factory { ShellViewModel(core) } }
-    private val scan: ScanViewModel by viewModels { factory { ScanViewModel(core) } }
-    private val device: DeviceViewModel by viewModels { factory { DeviceViewModel(core, permissions) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The app is dark whatever the system's mode, so its bars keep light icons.
@@ -50,7 +47,15 @@ class MainActivity : ComponentActivity() {
         app.androidScreens.attach(this)
         setContent {
             WartuiTheme {
-                Shell(shell = shell, scan = scan, device = device)
+                val settings by app.settings.state.collectAsStateWithLifecycle()
+                when (val state = settings) {
+                    // The application opens the settings before any activity starts.
+                    SettingsGateState.Opening -> Unit
+
+                    is SettingsGateState.Open -> Tabs(state.core)
+
+                    is SettingsGateState.Refused -> Refused(state.error)
+                }
             }
         }
     }
@@ -66,7 +71,25 @@ class MainActivity : ComponentActivity() {
         app.androidScreens.detach(this)
         super.onDestroy()
     }
-}
 
-private inline fun <reified T : ViewModel> factory(crossinline build: () -> T): ViewModelProvider.Factory =
-    viewModelFactory { initializer { build() } }
+    @Composable
+    private fun Tabs(core: AppCore) {
+        val shell = viewModel { ShellViewModel(core, app.prompter) }
+        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter) }
+        val device = viewModel { DeviceViewModel(core, permissions, app.prompter) }
+        Shell(shell = shell, scan = scan, device = device)
+    }
+
+    @Composable
+    private fun Refused(error: SettingsException) {
+        val refused = viewModel { SettingsRefusedViewModel(app.settings) }
+        val confirming by refused.confirming.collectAsStateWithLifecycle()
+        SettingsRefusedScreen(
+            error = error,
+            confirmingReset = confirming,
+            onReset = refused::reset,
+            onConfirmReset = refused::confirmReset,
+            onCancelReset = refused::cancelReset,
+        )
+    }
+}

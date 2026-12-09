@@ -368,7 +368,16 @@ the bottom one and a crate of its own.
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
   gate a ViewModel asks, its rules over a platform interface the project owns, and the system's
-  own screens. The phases of #511 bring the rest of the app.
+  own screens. Its `LocationPrompter` asks for location only on an operator's action that needs
+  it (Connect, Simulate, Start, Start without a fix, opening the Map tab, and the Scan tab's
+  remedy), never at launch and never on a model change: a remembered device connects at launch
+  and wants location with nobody having acted. The other adapters the core starts with each
+  sit behind an interface the project owns, so their rules run in JVM tests:
+  `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
+  GPS where a phone has none, with no Google Play services library), `platform/store`
+  (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
+  starts no core over settings that do not open) and `platform/health` (the battery, into
+  `HealthFeed`). The phases of #511 bring the rest of the app.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it

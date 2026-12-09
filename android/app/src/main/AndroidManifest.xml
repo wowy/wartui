@@ -3,7 +3,8 @@
 
     <!--
         The bridge over Bluetooth, through the `gatt` package. A scan here is for the bridge alone
-        and never for the phone's position, which the capture takes from the bridge's own receiver.
+        and never for the phone's position, which comes from the location permissions below and
+        the bridge's own receiver.
     -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
@@ -11,7 +12,15 @@
     <!-- The link to the bridge the scan found. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- The app will hold captures and API keys, which no backup carries off the phone. -->
+    <!--
+        The phone's location, which places a capture's rows where the bridge has no receiver.
+        Asked for together; only the fine one feeds the capture. The app runs no location in the
+        background.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- The app holds captures and API keys, which no backup carries off the phone. -->
     <application
         android:name=".WartuiApplication"
         android:allowBackup="false"
@@ -27,5 +36,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            The captures directory, for a share to read one capture through the URI it grants.
+            Not exported: nothing reaches it without that grant.
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

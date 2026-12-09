@@ -1,10 +1,12 @@
 package racing.deadbear.wartui
 
 import android.app.Application
+import android.os.SystemClock
 import android.system.Os
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.BindingAppCore
 import racing.deadbear.wartui.appcore.BindingCoreHandle
@@ -12,7 +14,12 @@ import racing.deadbear.wartui.appcore.LogcatLog
 import racing.deadbear.wartui.appcore.LogcatSink
 import racing.deadbear.wartui.appcore.ModelRepository
 import racing.deadbear.wartui.core.AppConfig
+import racing.deadbear.wartui.core.FeedLoss
+import racing.deadbear.wartui.core.Health
+import racing.deadbear.wartui.core.HealthFeed
 import racing.deadbear.wartui.core.HostBuild
+import racing.deadbear.wartui.core.LocationFeed
+import racing.deadbear.wartui.core.LocationFix
 import racing.deadbear.wartui.core.LogLevel
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.Settings
@@ -22,29 +29,45 @@ import racing.deadbear.wartui.core.logTo
 import racing.deadbear.wartui.gatt.AndroidStack
 import racing.deadbear.wartui.gatt.CoroutineSerial
 import racing.deadbear.wartui.gatt.GattDriver
+import racing.deadbear.wartui.platform.health.AndroidBatterySource
+import racing.deadbear.wartui.platform.health.HealthPump
+import racing.deadbear.wartui.platform.health.HealthReader
+import racing.deadbear.wartui.platform.health.HealthSink
+import racing.deadbear.wartui.platform.location.AndroidLocationSource
+import racing.deadbear.wartui.platform.location.LocationPump
+import racing.deadbear.wartui.platform.location.LocationSink
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
 import racing.deadbear.wartui.platform.permissions.PreferencesAskedStore
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.store.Boot
+import racing.deadbear.wartui.platform.store.FileSettingsStore
+import racing.deadbear.wartui.platform.store.KeystoreSecretStore
+import racing.deadbear.wartui.platform.store.SettingsGate
 import java.io.File
 
 /**
  * The app's object graph, built by hand once per process.
  *
  * The app core lives as long as the process: an activity that is destroyed does not shut it
- * down, so a capture outlives a rotation. It starts with the phone's Bluetooth as its radio, a
- * `Radio` over [GattDriver], whose queue runs in the process's scope. No location feed or
- * settings store is passed yet; the phases of #511 that bring them pass them here.
+ * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
+ * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
+ * process's scope, and over the phone's location and health, which the pumps feed once it runs.
  */
 class WartuiApplication : Application() {
-    /** The app core, for every ViewModel. */
-    lateinit var core: AppCore
+    /** The settings, and the app core once they open, for the activity. */
+    lateinit var settings: SettingsGate<Settings>
         private set
 
     /** The runtime permissions, for every ViewModel that asks. */
     lateinit var permissions: PermissionGate
+        private set
+
+    /** The location request an operator's action makes, for every ViewModel with such an action. */
+    lateinit var prompter: LocationPrompter
         private set
 
     /** The system's own screens, for every ViewModel that opens one. */
@@ -66,6 +89,57 @@ class WartuiApplication : Application() {
         Os.setenv("SQLITE_TMPDIR", cacheDir.absolutePath, true)
         logTo(LogcatSink(), LogLevel.INFO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        androidPermissions = AndroidPermissionPlatform(this, Dispatchers.Main)
+        val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this))
+        permissions = gate
+        prompter = LocationPrompter(gate)
+        androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
+        screens = androidScreens
+
+        // The app's private storage, where SQLite's WAL behaves; a share exposes this directory
+        // alone (`res/xml/file_paths.xml`).
+        val captures = File(filesDir, "captures").apply { mkdirs() }
+        val location = LocationFeed()
+        val health = HealthFeed()
+        val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS)
+        val store = FileSettingsStore(File(filesDir, SETTINGS_FILE))
+        settings =
+            SettingsGate(
+                file = File(filesDir, SETTINGS_FILE),
+                secrets = secrets,
+                boot =
+                    object : Boot<Settings> {
+                        override fun settings(): Settings = Settings.open(store, secrets)
+
+                        override fun core(settings: Settings): AppCore = startCore(scope, captures, settings, location, health)
+                    },
+                io = Dispatchers.IO,
+            )
+        settings.open()
+
+        scope.launch {
+            val core = settings.opened()
+            LocationPump(
+                source = AndroidLocationSource(this@WartuiApplication, Dispatchers.IO),
+                sink = location.asSink(),
+                permissions = gate.state,
+                models = core.models,
+                wallNow = System::currentTimeMillis,
+                elapsedNow = SystemClock::elapsedRealtimeNanos,
+                scope = scope,
+            )
+            HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
+        }
+    }
+
+    private fun startCore(
+        scope: CoroutineScope,
+        captures: File,
+        settings: Settings,
+        location: LocationFeed,
+        health: HealthFeed,
+    ): AppCore {
         val uuids = linkUuids()
         val driver =
             GattDriver(
@@ -78,23 +152,37 @@ class WartuiApplication : Application() {
         val app =
             WartuiApp.start(
                 AppConfig(
-                    capturesDir = File(filesDir, "captures").absolutePath,
+                    capturesDir = captures.absolutePath,
                     tempDir = cacheDir.absolutePath,
                     build = HostBuild(BuildConfig.VERSION_NAME, BuildConfig.GIT_COMMIT, null),
                 ),
                 radio = radio,
-                settings = Settings.unsaved(),
-                location = null,
-                health = null,
+                settings = settings,
+                location = location,
+                health = health,
             )
         val handle = BindingCoreHandle(app)
         val repository = ModelRepository(handle, scope, Dispatchers.Default)
-        core = BindingAppCore(handle, repository, LogcatLog())
+        return BindingAppCore(handle, repository, LogcatLog())
+    }
 
-        androidPermissions = AndroidPermissionPlatform(this, Dispatchers.Main)
-        val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this))
-        permissions = gate
-        androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
-        screens = androidScreens
+    private companion object {
+        const val SETTINGS_FILE = "wartui.toml"
+        const val KEY_ALIAS = "wartui-api-keys"
     }
 }
+
+private fun LocationFeed.asSink() =
+    object : LocationSink {
+        override fun push(fix: LocationFix) {
+            // What the feed made of it shows in its state, which the view words.
+            this@asSink.push(fix)
+        }
+
+        override fun lost(why: FeedLoss) = this@asSink.lost(why)
+    }
+
+private fun HealthFeed.asSink() =
+    object : HealthSink {
+        override fun set(health: Health) = this@asSink.set(health)
+    }

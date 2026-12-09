@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider exposes: the captures directory in the app's private storage, alone. -->
+<paths>
+    <files-path
+        name="captures"
+        path="captures/" />
+</paths>
