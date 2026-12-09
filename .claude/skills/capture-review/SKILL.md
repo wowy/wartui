@@ -54,8 +54,10 @@ It prints a comparison in place of the survey, so survey each capture for its ow
 Its `route` section says whether the tracks are one route. Recall is a drive's share of the
 networks either drive heard. On 5 GHz a network is heard almost only by the node holding its
 channel, so a channel's recall follows the board that held it as much as the plan. Read `same
-board` (the channels one board held on both drives, which is the plan's own effect) and `boards`
-(each board's recall on the channels it held) before crediting either plan with a difference.
+board` (the channels one board held alone on both drives, which is the plan's own effect) and
+`boards` (what each board's own slot caught on the channels it held) before crediting either plan
+with a difference. A WARN in its `compare` section, such as a planner changed mid-drive or a
+different carrier, means the drives were not dealt alike.
 
 Then look at what the capture produced for the user, which the survey does not open:
 
