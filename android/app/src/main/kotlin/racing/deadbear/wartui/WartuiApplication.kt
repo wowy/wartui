@@ -39,14 +39,23 @@ import racing.deadbear.wartui.platform.location.LocationSink
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
 import racing.deadbear.wartui.platform.permissions.PreferencesAskedStore
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.prefs.DefaultPhonePrefs
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.store.Boot
 import racing.deadbear.wartui.platform.store.FileSettingsStore
 import racing.deadbear.wartui.platform.store.KeystoreSecretStore
 import racing.deadbear.wartui.platform.store.SettingsGate
+import racing.deadbear.wartui.service.AndroidBuzz
+import racing.deadbear.wartui.service.AndroidServiceStarter
+import racing.deadbear.wartui.service.CaptureNotifications
+import racing.deadbear.wartui.service.CaptureNotifier
+import racing.deadbear.wartui.service.CaptureServiceController
+import racing.deadbear.wartui.service.LinkBuzzer
 import java.io.File
 
 /**
@@ -56,6 +65,7 @@ import java.io.File
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, and over the phone's location and health, which the pumps feed once it runs.
+ * Once it runs, the capture service follows its model, and the link-drop buzz watches it.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -68,6 +78,18 @@ class WartuiApplication : Application() {
 
     /** The location request an operator's action makes, for every ViewModel with such an action. */
     lateinit var prompter: LocationPrompter
+        private set
+
+    /** The notification request a capture's start makes. */
+    lateinit var notifications: NotificationPrompter
+        private set
+
+    /** The phone's own preferences. */
+    lateinit var phonePrefs: PhonePrefs
+        private set
+
+    /** The capture's notification, for the service that shows it. */
+    lateinit var notices: CaptureNotifications
         private set
 
     /** The system's own screens, for every ViewModel that opens one. */
@@ -94,6 +116,9 @@ class WartuiApplication : Application() {
         val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this))
         permissions = gate
         prompter = LocationPrompter(gate)
+        notifications = NotificationPrompter(gate)
+        phonePrefs = DefaultPhonePrefs()
+        notices = CaptureNotifications(this, Dispatchers.Main)
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
         screens = androidScreens
 
@@ -132,6 +157,14 @@ class WartuiApplication : Application() {
                 scope = scope,
             )
             HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
+            CaptureServiceController(
+                models = core.models,
+                permissions = gate.state,
+                starter = AndroidServiceStarter(this@WartuiApplication, LogcatLog()),
+                notifier = CaptureNotifier(core.models, notices),
+                scope = scope,
+            )
+            LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
         }
     }
 

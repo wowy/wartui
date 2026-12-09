@@ -1,5 +1,6 @@
 package racing.deadbear.wartui
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -7,14 +8,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.SettingsException
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.store.SettingsGateState
+import racing.deadbear.wartui.service.NotificationTap
+import racing.deadbear.wartui.service.notificationTap
 import racing.deadbear.wartui.ui.device.DeviceViewModel
+import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
 import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
@@ -26,6 +32,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The app's one activity: the shell and its tabs over the app core the process holds, or, when
  * the settings could not be opened and no core runs, the screen that says why. It lends the
  * permission gate and the system's screens its result launchers while it lives.
+ *
+ * The capture's notification opens it with an action, read into [taps] until the tabs act on it.
+ * It is single-top, so a tap while it is up arrives in [onNewIntent] rather than a second copy.
  */
 class MainActivity : ComponentActivity() {
     private val app: WartuiApplication
@@ -33,6 +42,8 @@ class MainActivity : ComponentActivity() {
 
     private val permissions: PermissionGate
         get() = app.permissions
+
+    private val taps = MutableStateFlow<NotificationTap?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The app is dark whatever the system's mode, so its bars keep light icons.
@@ -45,6 +56,8 @@ class MainActivity : ComponentActivity() {
         // so a grant denied once reads as denied for good until it reads again.
         permissions.refresh()
         app.androidScreens.attach(this)
+        // A recreated activity's intent is the tap already acted on.
+        if (savedInstanceState == null) read(intent)
         setContent {
             WartuiTheme {
                 val settings by app.settings.state.collectAsStateWithLifecycle()
@@ -58,6 +71,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        read(intent)
+    }
+
+    /** The notification's tap [intent] carries. Recents relaunches with the first intent, already acted on. */
+    private fun read(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        notificationTap(intent.action)?.let { taps.value = it }
     }
 
     override fun onResume() {
@@ -75,8 +100,26 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
-        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter) }
+        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
+        val tap by taps.collectAsStateWithLifecycle()
+        LaunchedEffect(tap) {
+            when (tap) {
+                NotificationTap.Scan -> {
+                    shell.show(Tab.Scan)
+                }
+
+                NotificationTap.Stop -> {
+                    shell.show(Tab.Scan)
+                    scan.stop()
+                }
+
+                null -> {
+                    return@LaunchedEffect
+                }
+            }
+            taps.value = null
+        }
         Shell(shell = shell, scan = scan, device = device)
     }
 

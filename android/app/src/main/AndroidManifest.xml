@@ -20,6 +20,21 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+    <!--
+        The capture's foreground service, which keeps a capture alive with the screen off. Its
+        types follow the grants above: location while precise location is held, connectedDevice
+        while Bluetooth is.
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- The capture's notification in the shade. Without it the service still runs. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The service's partial wake lock, held while a capture runs. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The buzz when the link to the device drops during a capture, and when it returns. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- The app holds captures and API keys, which no backup carries off the phone. -->
     <application
         android:name=".WartuiApplication"
@@ -28,14 +43,25 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.Wartui">
 
+        <!-- Single-top, so the notification's tap reaches the activity already up. -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            Keeps the process alive through a capture, started by the app alone. It holds no
+            capture state: the app core lives in the process.
+        -->
+        <service
+            android:name=".service.CaptureService"
+            android:exported="false"
+            android:foregroundServiceType="location|connectedDevice" />
 
         <!--
             The captures directory, for a share to read one capture through the URI it grants.

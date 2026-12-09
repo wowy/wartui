@@ -101,6 +101,15 @@
     <string name="scan_grant_location">GRANT LOCATION</string>
     <string name="scan_turn_on_location">TURN ON LOCATION</string>
     <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
+    <!-- No grant lets the capture's service run, so the scan stops with the screen. -->
+    <string name="scan_foreground_only">screen off stops this scan: grant location to keep it</string>
+
+    <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
+    <string name="capture_channel">Capture</string>
+    <string name="capture_starting">capture starting</string>
+    <!-- The unique AP count, about as the Scan tab's, and the position line: ~1,204 APs · pos phone, 4 m. -->
+    <string name="capture_text">~%1$,d APs · %2$s</string>
+    <string name="capture_stop">Stop</string>
 
     <!-- Settings that cannot be opened, in place of the tabs. -->
     <string name="settings_refused_title">The settings could not be opened</string>

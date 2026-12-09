@@ -378,7 +378,12 @@ the bottom one and a crate of its own.
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
   starts no core over settings that do not open) and `platform/health` (the battery, into
-  `HealthFeed`). The phases of #511 bring the rest of the app.
+  `HealthFeed`). `platform/prefs` holds the phone's own preferences, which Rust never stores.
+  Package `service` keeps a capture alive with the screen off: a foreground service that follows
+  `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
+  and a partial wake lock, and the buzz when the link to the device drops during a capture. The
+  service holds no capture state, and its rules run in JVM tests behind interfaces the project
+  owns. The phases of #511 bring the rest of the app.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it
