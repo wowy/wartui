@@ -56,6 +56,8 @@ pub enum Pushed {
 pub enum FeedLoss {
     /// The user refused location permission.
     Denied,
+    /// The user allowed only approximate location, whose fixes are all too coarse to keep.
+    Approximate,
     /// Location services are turned off.
     Disabled,
     /// No provider can place the device.

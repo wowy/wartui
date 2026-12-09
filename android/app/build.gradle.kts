@@ -157,6 +157,8 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.navigation.compose)
+    // The FileProvider a share reads a capture through.
+    implementation(libs.androidx.core)
     // What a preview renders through.
     debugImplementation(libs.compose.ui.tooling)
     // The activity Compose's test host launches, merged into a debug build's manifest.

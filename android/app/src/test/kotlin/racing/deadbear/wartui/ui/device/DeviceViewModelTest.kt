@@ -14,6 +14,10 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.DeviceIntent
@@ -57,4 +61,29 @@ class DeviceViewModelTest {
                 verify(core).send(WartuiIntent.Device(DeviceIntent.Connect(bridge = null)))
             }
         }
+
+    @Test
+    fun `device view model asks no location when connect is tapped`() =
+        runTest(dispatcher) {
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            val device = DeviceViewModel(core, gate)
+
+            device.connect()
+            advanceUntilIdle()
+
+            // Location waits for Start or the Map tab: connecting needs no position.
+            verifyBlocking(gate) { request(AppPermission.Bluetooth) }
+            verify(core).send(WartuiIntent.Device(DeviceIntent.Connect(bridge = null)))
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `device view model asks no location when simulate is tapped`() {
+        val device = DeviceViewModel(core, gate)
+
+        device.simulate()
+
+        verify(core).send(WartuiIntent.Device(DeviceIntent.Simulate(14u)))
+        verifyNoInteractions(gate)
+    }
 }

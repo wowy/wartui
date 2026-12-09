@@ -175,6 +175,7 @@ pub fn link_fault(fault: &LinkFault) -> String {
 pub const fn feed_loss(loss: FeedLoss) -> &'static str {
     match loss {
         FeedLoss::Denied => "location permission refused",
+        FeedLoss::Approximate => "precise location needed",
         FeedLoss::Disabled => "the phone's location is off",
         FeedLoss::Unavailable => "the phone cannot place itself",
     }

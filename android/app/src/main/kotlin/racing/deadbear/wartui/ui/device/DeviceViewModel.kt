@@ -11,7 +11,8 @@ import racing.deadbear.wartui.platform.permissions.PermissionGate
 
 /**
  * The Device tab's taps, until its screen arrives: a real device's link and the simulator, for a
- * debug build.
+ * debug build. Connect asks for Bluetooth only. Neither Connect nor Simulate asks for location:
+ * that waits for Start or the Map tab (see `LocationPrompter`).
  */
 class DeviceViewModel(
     private val core: AppCore,

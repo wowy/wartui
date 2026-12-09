@@ -65,4 +65,26 @@
     <string name="scan_summary_file">file</string>
     <string name="scan_summary_written">rows written</string>
     <string name="scan_summary_dropped">rows dropped</string>
+    <!-- The way back to the phone's location: the permission again, or location's settings. -->
+    <string name="scan_grant_location">GRANT LOCATION</string>
+    <string name="scan_turn_on_location">TURN ON LOCATION</string>
+    <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
+
+    <!-- Settings that cannot be opened, in place of the tabs. -->
+    <string name="settings_refused_title">The settings could not be opened</string>
+    <string name="settings_refused_why">Wartui does not run on defaults in their place: a capture would record the networks you excluded.</string>
+    <string name="settings_refused_read">They could not be read: %1$s</string>
+    <string name="settings_refused_malformed">They are not valid settings: %1$s</string>
+    <string name="settings_refused_invalid">They break a rule: %1$s</string>
+    <string name="settings_refused_place">file</string>
+    <string name="settings_reset">RESET SETTINGS</string>
+    <string name="settings_reset_confirm">Reset the settings? The file is kept beside as wartui.toml.bad, the stored API keys are cleared, and Wartui starts on defaults.</string>
+    <!-- The rules settings can break, in the file's own keys. -->
+    <string name="settings_rule_gps_rate">gps.device-rate-hz = %1$d is outside the receiver\'s rates</string>
+    <string name="settings_rule_forgotten_mac">device.mac is set while device.remember = false, which forgets it</string>
+    <string name="settings_rule_forgotten_serial">device.serial is set while device.remember = false, which forgets it</string>
+    <string name="settings_rule_forgotten_bluetooth_address">device.bluetooth-address is set while device.remember = false, which forgets it</string>
+    <string name="settings_rule_empty_ssid">excluded-ssids: an entry is empty</string>
+    <string name="settings_rule_long_ssid">excluded-ssids: \"%1$s\" is longer than an SSID holds</string>
+    <string name="settings_rule_listed_ssid">excluded-ssids: \"%1$s\" is listed twice</string>
 </resources>

@@ -79,6 +79,8 @@ pub struct SummaryModel {
 pub enum LocationRemedy {
     /// Ask for the location permission again: it was refused.
     Grant,
+    /// Ask for precise location: only approximate was allowed.
+    Precise,
     /// Open the settings that turn location on: it is off.
     TurnOn,
 }
@@ -185,6 +187,7 @@ pub fn can_start(stage: Stage, view: Option<&View>) -> Option<TextLine> {
 const fn remedy(loss: FeedLoss) -> Option<LocationRemedy> {
     match loss {
         FeedLoss::Denied => Some(LocationRemedy::Grant),
+        FeedLoss::Approximate => Some(LocationRemedy::Precise),
         FeedLoss::Disabled => Some(LocationRemedy::TurnOn),
         FeedLoss::Unavailable => None,
     }
@@ -298,6 +301,16 @@ mod tests {
         let view = View::of(&snapshot, Link::Bluetooth);
         let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.location_remedy, Some(LocationRemedy::TurnOn));
+    }
+
+    #[test]
+    fn scan_model_asks_for_precise_location_when_feed_reports_approximate() {
+        let mut snapshot = snapshot();
+        snapshot.platform = Some(feed(Some(FeedLoss::Approximate)));
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        assert_eq!(shown.location_remedy, Some(LocationRemedy::Precise));
+        assert_eq!(shown.position.text, "pos none: precise location needed");
     }
 
     #[test]

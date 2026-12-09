@@ -634,6 +634,8 @@ pub struct SummaryModel {
 pub enum LocationRemedy {
     /// Ask for the location permission again: it was refused.
     Grant,
+    /// Ask for precise location: only approximate was allowed.
+    Precise,
     /// Open the settings that turn location on: it is off.
     TurnOn,
 }

@@ -15,6 +15,12 @@ data class PermissionState(
     val bluetooth: Grant,
     val location: Grant,
     val notifications: Grant,
+    /**
+     * Location held approximate: coarse granted without fine. [location] still reads
+     * [Grant.Denied] or [Grant.DeniedForGood], and this tells that refusal from one of location
+     * itself, since the remedy differs: the operator granted location, only not precise.
+     */
+    val approximate: Boolean = false,
 )
 
 /**

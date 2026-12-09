@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.scan
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -16,31 +17,49 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.FixWaitModel
+import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SystemScreens
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
 class ScanViewModelTest {
     @Mock private lateinit var core: AppCore
 
+    @Mock private lateinit var gate: PermissionGate
+
+    @Mock private lateinit var screens: SystemScreens
+
+    private val dispatcher = StandardTestDispatcher()
+
     private val idle = appModel(stage = Stage.IDLE, scan = scanModel().copy(canStart = null))
+
+    private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
     @BeforeEach
     fun setUp() {
-        Dispatchers.setMain(StandardTestDispatcher())
+        Dispatchers.setMain(dispatcher)
     }
 
     @AfterEach
@@ -50,12 +69,19 @@ class ScanViewModelTest {
 
     private fun viewModel(model: AppModel): ScanViewModel {
         whenever(core.models).thenReturn(MutableStateFlow(model))
-        return ScanViewModel(core, utcOffsetS = { OFFSET_S })
+        whenever(gate.state).thenReturn(permissions)
+        return ScanViewModel(core, gate, screens, LocationPrompter(gate), utcOffsetS = { OFFSET_S })
+    }
+
+    private fun locationReads(grant: Grant) {
+        permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted)
     }
 
     @Test
     fun `scan view model sends start with bluetooth when wifi bt is tapped`() =
-        runTest {
+        runTest(dispatcher) {
+            locationReads(Grant.Granted)
+
             viewModel(idle).startWifiBt()
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
@@ -63,37 +89,173 @@ class ScanViewModelTest {
 
     @Test
     fun `scan view model sends start without bluetooth when wifi is tapped`() =
-        runTest {
+        runTest(dispatcher) {
+            locationReads(Grant.Granted)
+
             viewModel(idle).startWifi()
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = OFFSET_S)))
         }
 
     @Test
-    fun `scan view model locks start when model says why`() =
-        runTest {
-            val why = TextLine("no node is ready", Tone.WARNING)
-            val scan = scanModel().copy(canStart = why)
-            val model = viewModel(appModel(stage = Stage.IDLE, scan = scan))
+    fun `scan view model asks for location when start is tapped`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+
+            viewModel(idle).startWifi()
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Idle(scan.headline, scan.position, startLock = why), model.uiState.value)
+            verifyBlocking(gate) { request(AppPermission.Location) }
         }
 
     @Test
-    fun `scan view model shows fix wait when model awaits fix`() =
-        runTest {
+    fun `scan view model sends start without waiting for location answer`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            // The operator leaves the system's dialog up.
+            whenever { gate.request(AppPermission.Location) }.doSuspendableAnswer { awaitCancellation() }
+            val model = viewModel(idle)
+
+            model.startWifiBt()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
+            verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model asks for location when remedy is grant`() =
+        runTest(dispatcher) {
+            locationReads(Grant.Denied)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.GRANT)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            // The prompter asks only while never asked; the remedy asks again after a refusal.
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model opens app settings when location is denied for good`() =
+        runTest(dispatcher) {
+            locationReads(Grant.DeniedForGood)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.GRANT)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verify(screens).appSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `scan view model asks for precise location when remedy is precise`() =
+        runTest(dispatcher) {
+            // Approximate held: the location request is Android's own offer to change to precise.
+            locationReads(Grant.Denied)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model opens app settings when precise was refused for good`() =
+        runTest(dispatcher) {
+            locationReads(Grant.DeniedForGood)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verify(screens).appSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `scan view model opens location settings when remedy is turn on`() =
+        runTest(dispatcher) {
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.TURN_ON)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verify(screens).locationSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `scan view model offers grant while waiting for a fix when location was never asked`() =
+        runTest(dispatcher) {
+            // The operator dismissed the dialog Start showed: the feed reports nothing, so the
+            // model offers no remedy.
+            locationReads(Grant.NotAsked)
             val line = TextLine("no fix from the phone yet", Tone.WARNING)
             val scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL))
             val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.FixWait(line, 12UL, confirmingStop = false), model.uiState.value)
+            assertEquals(ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model asks for location when grant is tapped while waiting for a fix`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val scan = scanModel().copy(fixWait = FixWaitModel(TextLine("no fix from the phone yet", Tone.WARNING), 12UL))
+
+            viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model offers no remedy when idle and location was never asked`() =
+        runTest(dispatcher) {
+            // A remembered device reaches idle at launch, with nobody having acted.
+            locationReads(Grant.NotAsked)
+            val model = viewModel(idle)
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model locks start when model says why`() =
+        runTest(dispatcher) {
+            val why = TextLine("no node is ready", Tone.WARNING)
+            val scan = scanModel().copy(canStart = why)
+            val model = viewModel(appModel(stage = Stage.IDLE, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model shows fix wait when model awaits fix`() =
+        runTest(dispatcher) {
+            val line = TextLine("no fix from the phone yet", Tone.WARNING)
+            val scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL))
+            val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false), model.uiState.value)
         }
 
     @Test
     fun `scan view model sends stop only when confirmed`() =
-        runTest {
+        runTest(dispatcher) {
             val model = viewModel(appModel(stage = Stage.SCANNING))
 
             model.stop()
@@ -109,7 +271,7 @@ class ScanViewModelTest {
 
     @Test
     fun `scan view model shows summary when stage is summary`() =
-        runTest {
+        runTest(dispatcher) {
             val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL)
             val scan = scanModel().copy(summary = summary)
             val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))

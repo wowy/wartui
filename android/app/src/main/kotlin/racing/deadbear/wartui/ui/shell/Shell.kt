@@ -47,7 +47,10 @@ fun Shell(
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
     val selected = entry?.destination?.route?.let { route -> Tab.entries.firstOrNull { it.name == route } } ?: start
-    val open = { tab: Tab -> navController.open(tab, start) }
+    val open = { tab: Tab ->
+        navController.open(tab, start)
+        shell.opened(tab)
+    }
     val colors = WartuiTheme.colors
     Scaffold(
         modifier = modifier,
@@ -123,6 +126,7 @@ private fun ScanRoute(
         onStartWifi = scan::startWifi,
         onStartWifiBt = scan::startWifiBt,
         onStartWithoutFix = scan::startWithoutFix,
+        onRemedy = scan::remedy,
         onStop = scan::stop,
         onConfirmStop = scan::confirmStop,
         onCancelStop = scan::cancelStop,

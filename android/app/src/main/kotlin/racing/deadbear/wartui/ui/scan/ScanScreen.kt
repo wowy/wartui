@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BigCount
@@ -60,6 +61,7 @@ fun ScanScreen(
     onStartWifi: () -> Unit,
     onStartWifiBt: () -> Unit,
     onStartWithoutFix: () -> Unit,
+    onRemedy: () -> Unit,
     onStop: () -> Unit,
     onConfirmStop: () -> Unit,
     onCancelStop: () -> Unit,
@@ -84,6 +86,7 @@ fun ScanScreen(
             is ScanUiState.Idle -> {
                 StatusLine(state.headline)
                 StatusLine(state.position)
+                state.remedy?.let { Remedy(it, onRemedy) }
                 state.startLock?.let { StatusLine(it) }
                 val unlocked = state.startLock == null
                 BlockButton(text = stringResource(R.string.scan_start_wifi), onClick = onStartWifi, enabled = unlocked)
@@ -104,6 +107,7 @@ fun ScanScreen(
                 )
                 state.line?.let { StatusLine(it) }
                 state.waitedS?.let { StatusLine(stringResource(R.string.scan_fix_waited, clock(it)), KitTone.Hint) }
+                state.remedy?.let { Remedy(it, onRemedy) }
                 BlockButton(
                     text = stringResource(R.string.scan_start_without_fix),
                     onClick = onStartWithoutFix,
@@ -184,6 +188,21 @@ private fun Told(
         }
     }
     if (open) more.forEach { StatusLine(it) }
+}
+
+/** The way back to the phone's location after it was refused or switched off. */
+@Composable
+private fun Remedy(
+    remedy: LocationRemedy,
+    onRemedy: () -> Unit,
+) {
+    val text =
+        when (remedy) {
+            LocationRemedy.GRANT -> R.string.scan_grant_location
+            LocationRemedy.PRECISE -> R.string.scan_allow_precise_location
+            LocationRemedy.TURN_ON -> R.string.scan_turn_on_location
+        }
+    BlockButton(text = stringResource(text), onClick = onRemedy)
 }
 
 @Composable
@@ -267,6 +286,7 @@ private fun ScanPreview(state: ScanUiState) {
             onStartWifi = {},
             onStartWifiBt = {},
             onStartWithoutFix = {},
+            onRemedy = {},
             onStop = {},
             onConfirmStop = {},
             onCancelStop = {},
@@ -290,6 +310,33 @@ private fun ScanIdlePreview() {
             headline = line("idle - 13 of 14 nodes ready"),
             position = line("pos phone, 4 m", CoreTone.OK),
             startLock = null,
+            remedy = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanIdleRemedyPreview() {
+    ScanPreview(
+        ScanUiState.Idle(
+            headline = line("idle - 13 of 14 nodes ready"),
+            position = line("pos none: location permission refused", CoreTone.WARNING),
+            startLock = null,
+            remedy = LocationRemedy.GRANT,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanIdlePreciseRemedyPreview() {
+    ScanPreview(
+        ScanUiState.Idle(
+            headline = line("idle - 13 of 14 nodes ready"),
+            position = line("pos none: precise location needed", CoreTone.WARNING),
+            startLock = null,
+            remedy = LocationRemedy.PRECISE,
         ),
     )
 }
@@ -302,6 +349,7 @@ private fun ScanIdleLockedPreview() {
             headline = line("idle - 0 of 14 nodes ready", CoreTone.WARNING),
             position = line("pos none", CoreTone.WARNING),
             startLock = line("no node is ready", CoreTone.WARNING),
+            remedy = null,
         ),
     )
 }
@@ -313,6 +361,20 @@ private fun ScanFixWaitPreview() {
         ScanUiState.FixWait(
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
+            remedy = null,
+            confirmingStop = false,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitRemedyPreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix: the phone's location is off", CoreTone.WARNING),
+            waitedS = 42UL,
+            remedy = LocationRemedy.TURN_ON,
             confirmingStop = false,
         ),
     )

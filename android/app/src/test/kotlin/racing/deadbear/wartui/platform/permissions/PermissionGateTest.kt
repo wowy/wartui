@@ -3,6 +3,8 @@ package racing.deadbear.wartui.platform.permissions
 import android.Manifest
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
@@ -68,6 +70,59 @@ class PermissionGateTest {
         val gate = PlatformPermissionGate(platform, asked)
 
         assertEquals(Grant.Denied, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reports location denied for good when precise was refused for good over approximate`() {
+        grantsFromSet()
+        // Approximate held and precise refused twice: Android shows no dialog and no rationale.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        whenever(asked.asked(any())).thenAnswer { it.getArgument<AppPermission>(0) == AppPermission.Location }
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.DeniedForGood, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reports location denied when the system still offers precise over approximate`() {
+        grantsFromSet()
+        // Precise refused once: the system explains before it asks again.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        whenever(platform.showsRationale(any())).thenAnswer { it.getArgument<String>(0) == Manifest.permission.ACCESS_FINE_LOCATION }
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.Denied, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reads approximate when only coarse is granted`() {
+        grantsFromSet()
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertTrue(gate.state.value.approximate)
+    }
+
+    @Test
+    fun `permission gate reads not approximate when fine is granted`() {
+        grantsFromSet()
+        granted.addAll(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertFalse(gate.state.value.approximate)
+    }
+
+    @Test
+    fun `permission gate reads not approximate when no location is granted`() {
+        grantsFromSet()
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertFalse(gate.state.value.approximate)
     }
 
     @Test
