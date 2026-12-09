@@ -57,7 +57,7 @@ pub mod palette {
     /// A cell's label.
     pub const ON_CELL: Color = Color::BLACK;
     /// Nothing to do.
-    pub const OK: Color = Color::rgb(0x2E, 0xCC, 0x40);
+    pub const OK: Color = Color::rgb(0xA4, 0xF0, 0x9C);
     /// Worth knowing, needing nothing.
     pub const NOTICE: Color = Color::rgb(0x22, 0x9E, 0x9E);
     /// A warning, and the fault lines, as the terminal colors them.

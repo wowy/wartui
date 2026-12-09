@@ -56,10 +56,10 @@ data class WartuiColors(
 
     companion object {
         /**
-         * The hint's gray and the notice, warning and fault colors, a teal, yellow and red, are at
+         * The hint's gray and the severities, a light phosphor green, teal, yellow and red, are at
          * the values the Pager draws them with (`crates/wartui-pager/src/screen.rs`), so one state
-         * reads alike on every front end. Ordinary text is the terminal's green, and ok a lighter
-         * phosphor green that stands apart from it; the Pager draws its text white.
+         * reads alike on every front end. Ordinary text is the terminal's green, which ok's
+         * lighter green stands apart from; the Pager draws its text white.
          *
          * Heat follows inferno's upper range: its lightness rises step by step, so the order
          * reads without hue, to a color-blind eye too, and its dimmest step still shows over a
