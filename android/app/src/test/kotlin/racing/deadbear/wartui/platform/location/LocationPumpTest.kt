@@ -14,6 +14,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
@@ -21,6 +22,7 @@ import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.FeedLoss
+import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.Wants
 import racing.deadbear.wartui.platform.permissions.AskedStore
 import racing.deadbear.wartui.platform.permissions.Grant
@@ -85,6 +87,7 @@ class LocationPumpTest {
             pump(permissions(Grant.DeniedForGood), MutableStateFlow(wanting))
 
             verify(sink).lost(FeedLoss.DENIED)
+            verify(sink, never()).lost(FeedLoss.APPROXIMATE)
             verifyNoInteractions(source)
         }
 
@@ -108,20 +111,39 @@ class LocationPumpTest {
         }
 
     @Test
-    fun `location pump reports denied when only approximate is granted`(
+    fun `location pump reports approximate when only approximate is granted`(
         @Mock platform: PermissionPlatform,
         @Mock asked: AskedStore,
     ) = runTest {
         // The operator picked approximate in the system's dialog: every fix would be refused as
-        // coarse, so the gate reads it denied and the pump says so.
+        // coarse, so the gate reads it denied, and the pump says precise is what is missing.
         whenever(platform.granted(any())).thenAnswer { it.getArgument<String>(0) == Manifest.permission.ACCESS_COARSE_LOCATION }
         val gate = PlatformPermissionGate(platform, asked)
 
         pump(gate.state, MutableStateFlow(wanting))
 
-        verify(sink).lost(FeedLoss.DENIED)
+        verify(sink).lost(FeedLoss.APPROXIMATE)
+        verify(sink, never()).lost(FeedLoss.DENIED)
         verifyNoInteractions(source)
     }
+
+    @Test
+    fun `location pump reports each loss once when approximate is revoked`() =
+        runTest {
+            val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Denied, Grant.Granted, approximate = true))
+            val models = MutableStateFlow(wanting)
+            pump(permissions, models)
+
+            // The operator takes location away in system settings, and the core's models move on.
+            permissions.value = PermissionState(Grant.Granted, Grant.Denied, Grant.Granted)
+            runCurrent()
+            models.value = wanting.copy(stage = Stage.IDLE)
+            runCurrent()
+
+            verify(sink, times(1)).lost(FeedLoss.APPROXIMATE)
+            verify(sink, times(1)).lost(FeedLoss.DENIED)
+            verifyNoInteractions(source)
+        }
 
     @Test
     fun `location pump reports disabled when provider is switched off`() =

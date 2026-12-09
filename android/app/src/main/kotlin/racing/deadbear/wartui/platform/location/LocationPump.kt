@@ -21,7 +21,8 @@ import racing.deadbear.wartui.platform.permissions.PermissionState
  * provider is off whenever no stage needs it. It never asks for the permission: that waits for
  * an operator's action (`LocationPrompter`). While the gate reads not asked it reports nothing,
  * since the operator has refused nothing yet. An approximate-only grant reads denied at the gate,
- * and is reported so: its fixes would all be refused as coarse.
+ * since its fixes would all be refused as coarse, and is reported as its own loss: the operator
+ * granted location, only not precise.
  *
  * Each loss is reported once as the pump moves into it, not on every model: the feed holds it
  * until the next fix.
@@ -38,12 +39,13 @@ class LocationPump(
     /** The pump's loop. It ends only when its scope is cancelled. */
     val job: Job =
         scope.launch {
-            combine(models, permissions) { model, state -> plan(model.wants.location, state.location) }
+            combine(models, permissions) { model, state -> plan(model.wants.location, state) }
                 .distinctUntilChanged()
                 .collectLatest { plan ->
                     when (plan) {
                         Plan.Rest -> Unit
                         Plan.Refused -> sink.lost(FeedLoss.DENIED)
+                        Plan.Approximate -> sink.lost(FeedLoss.APPROXIMATE)
                         Plan.Run -> run()
                     }
                 }
@@ -75,8 +77,11 @@ private enum class Plan {
     /** Nothing wanted, or nothing refused yet: the provider stays off and nothing is said. */
     Rest,
 
-    /** Wanted, and the operator refused precise location. */
+    /** Wanted, and the operator refused location. */
     Refused,
+
+    /** Wanted, and the operator granted approximate location but not precise. */
+    Approximate,
 
     /** Wanted, and granted. */
     Run,
@@ -84,14 +89,14 @@ private enum class Plan {
 
 private fun plan(
     wanted: Boolean,
-    grant: Grant,
+    state: PermissionState,
 ): Plan =
     if (!wanted) {
         Plan.Rest
     } else {
-        when (grant) {
+        when (state.location) {
             Grant.Granted -> Plan.Run
             Grant.NotAsked -> Plan.Rest
-            Grant.Denied, Grant.DeniedForGood -> Plan.Refused
+            Grant.Denied, Grant.DeniedForGood -> if (state.approximate) Plan.Approximate else Plan.Refused
         }
     }

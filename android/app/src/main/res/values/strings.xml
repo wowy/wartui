@@ -68,6 +68,7 @@
     <!-- The way back to the phone's location: the permission again, or location's settings. -->
     <string name="scan_grant_location">GRANT LOCATION</string>
     <string name="scan_turn_on_location">TURN ON LOCATION</string>
+    <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
 
     <!-- Settings that cannot be opened, in place of the tabs. -->
     <string name="settings_refused_title">The settings could not be opened</string>

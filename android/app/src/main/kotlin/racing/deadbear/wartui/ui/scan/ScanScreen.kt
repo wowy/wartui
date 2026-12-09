@@ -199,6 +199,7 @@ private fun Remedy(
     val text =
         when (remedy) {
             LocationRemedy.GRANT -> R.string.scan_grant_location
+            LocationRemedy.PRECISE -> R.string.scan_allow_precise_location
             LocationRemedy.TURN_ON -> R.string.scan_turn_on_location
         }
     BlockButton(text = stringResource(text), onClick = onRemedy)
@@ -323,6 +324,19 @@ private fun ScanIdleRemedyPreview() {
             position = line("pos none: location permission refused", CoreTone.WARNING),
             startLock = null,
             remedy = LocationRemedy.GRANT,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanIdlePreciseRemedyPreview() {
+    ScanPreview(
+        ScanUiState.Idle(
+            headline = line("idle - 13 of 14 nodes ready"),
+            position = line("pos none: precise location needed", CoreTone.WARNING),
+            startLock = null,
+            remedy = LocationRemedy.PRECISE,
         ),
     )
 }

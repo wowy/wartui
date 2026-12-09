@@ -153,6 +153,34 @@ class ScanViewModelTest {
         }
 
     @Test
+    fun `scan view model asks for precise location when remedy is precise`() =
+        runTest(dispatcher) {
+            // Approximate held: the location request is Android's own offer to change to precise.
+            locationReads(Grant.Denied)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model opens app settings when precise was refused for good`() =
+        runTest(dispatcher) {
+            locationReads(Grant.DeniedForGood)
+            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+
+            viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verify(screens).appSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
     fun `scan view model opens location settings when remedy is turn on`() =
         runTest(dispatcher) {
             val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.TURN_ON)

@@ -28,6 +28,8 @@ internal val BLUETOOTH_PERMISSIONS = listOf(Manifest.permission.BLUETOOTH_SCAN, 
  * and Android still offers precise. Location held approximate reads [Grant.DeniedForGood] once
  * precise was refused for good: the system shows no dialog for it, and only the app's settings
  * grant it. Android tells that apart by precise's rationale alone, since approximate is granted.
+ * The state marks that partial grant as [PermissionState.approximate], so the app can ask for
+ * precise rather than for location.
  */
 class PlatformPermissionGate(
     private val platform: PermissionPlatform,
@@ -63,6 +65,9 @@ class PlatformPermissionGate(
             bluetooth = grant(AppPermission.Bluetooth),
             location = grant(AppPermission.Location),
             notifications = grant(AppPermission.Notifications),
+            approximate =
+                platform.granted(Manifest.permission.ACCESS_COARSE_LOCATION) &&
+                    !platform.granted(Manifest.permission.ACCESS_FINE_LOCATION),
         )
 
     private fun grant(permission: AppPermission): Grant =

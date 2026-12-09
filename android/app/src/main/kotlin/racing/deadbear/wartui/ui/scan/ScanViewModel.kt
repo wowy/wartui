@@ -76,10 +76,14 @@ class ScanViewModel(
         askForLocation()
     }
 
-    /** The remedy the tab shows for a lost location feed: the permission again, or location's settings. */
+    /**
+     * The remedy the tab shows for a lost location feed: the permission again, or location's
+     * settings. Precise is the same request: with approximate held, Android's own dialog offers
+     * the change to precise.
+     */
     fun remedy() {
         when (uiState.value.shownRemedy()) {
-            LocationRemedy.GRANT -> {
+            LocationRemedy.GRANT, LocationRemedy.PRECISE -> {
                 // Refused for good, the system shows no dialog: only the app's settings grant it.
                 if (gate.state.value.location == Grant.DeniedForGood) {
                     screens.appSettings()

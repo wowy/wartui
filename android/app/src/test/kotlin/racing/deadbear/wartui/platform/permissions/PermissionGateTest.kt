@@ -3,6 +3,8 @@ package racing.deadbear.wartui.platform.permissions
 import android.Manifest
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
@@ -92,6 +94,35 @@ class PermissionGateTest {
         val gate = PlatformPermissionGate(platform, asked)
 
         assertEquals(Grant.Denied, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reads approximate when only coarse is granted`() {
+        grantsFromSet()
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertTrue(gate.state.value.approximate)
+    }
+
+    @Test
+    fun `permission gate reads not approximate when fine is granted`() {
+        grantsFromSet()
+        granted.addAll(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertFalse(gate.state.value.approximate)
+    }
+
+    @Test
+    fun `permission gate reads not approximate when no location is granted`() {
+        grantsFromSet()
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertFalse(gate.state.value.approximate)
     }
 
     @Test
