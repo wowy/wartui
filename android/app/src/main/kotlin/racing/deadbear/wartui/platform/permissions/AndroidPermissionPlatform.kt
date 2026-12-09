@@ -27,15 +27,16 @@ class AndroidPermissionPlatform(
 
     /** Read and written on [main] alone, as are [pending]. */
     private var launcher: ActivityResultLauncher<Array<String>>? = null
-    private var pending: CompletableDeferred<Unit>? = null
+    private var pending: CompletableDeferred<Boolean>? = null
 
     override val apiLevel: Int get() = Build.VERSION.SDK_INT
 
     fun attach(activity: ComponentActivity) {
         this.activity = activity
         launcher =
-            activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-                pending?.complete(Unit)
+            activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
+                // A dismissed or cancelled dialog delivers no answers.
+                pending?.complete(answers.isNotEmpty())
             }
     }
 
@@ -53,7 +54,7 @@ class AndroidPermissionPlatform(
     override suspend fun request(names: List<String>): Boolean =
         withContext(main) {
             val launcher = launcher ?: return@withContext false
-            val answer = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Boolean>()
             pending = answer
             try {
                 launcher.launch(names.toTypedArray())
@@ -61,6 +62,5 @@ class AndroidPermissionPlatform(
             } finally {
                 if (pending === answer) pending = null
             }
-            true
         }
 }

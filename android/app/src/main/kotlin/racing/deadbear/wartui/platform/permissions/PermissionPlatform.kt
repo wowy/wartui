@@ -14,7 +14,8 @@ interface PermissionPlatform {
 
     /**
      * Show the system's request for [names] and wait for the operator's answer. True when the
-     * request ran, false when no activity was attached to show it.
+     * system answered. False when the dialog was dismissed or cancelled, which answers nothing,
+     * or when no activity was attached to show it.
      */
     suspend fun request(names: List<String>): Boolean
 }

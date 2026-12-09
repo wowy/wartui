@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppLog
 
@@ -26,7 +27,18 @@ class CoroutineSerial(
     init {
         scope.launch(dispatcher) {
             try {
-                for (task in tasks) runGuarded(task)
+                for (task in tasks) {
+                    try {
+                        task()
+                    } catch (e: CancellationException) {
+                        // A task is plain code, not a coroutine, so its CancellationException is
+                        // a failure like any other. Only the drain's own cancellation ends it.
+                        ensureActive()
+                        failed(e)
+                    } catch (e: Exception) {
+                        failed(e)
+                    }
+                }
             } finally {
                 // A task posted after the scope ends fails to send, and is logged, rather than
                 // waiting in a queue nothing drains.
@@ -35,9 +47,7 @@ class CoroutineSerial(
         }
     }
 
-    override fun run(task: () -> Unit) {
-        if (tasks.trySend(task).isFailure) log.warn("a radio task came after the radio's queue ended")
-    }
+    override fun run(task: () -> Unit) = post(task)
 
     override fun later(
         ms: Long,
@@ -45,17 +55,15 @@ class CoroutineSerial(
     ) {
         scope.launch(dispatcher) {
             delay(ms)
-            tasks.send(task)
+            post(task)
         }
     }
 
-    private fun runGuarded(task: () -> Unit) {
-        try {
-            task()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            log.warn("a radio task failed: ${e.stackTraceToString()}")
-        }
+    private fun post(task: () -> Unit) {
+        if (tasks.trySend(task).isFailure) log.warn("a radio task came after the radio's queue ended")
+    }
+
+    private fun failed(e: Exception) {
+        log.warn("a radio task failed: ${e.stackTraceToString()}")
     }
 }

@@ -20,8 +20,12 @@ internal val BLUETOOTH_PERMISSIONS = listOf(Manifest.permission.BLUETOOTH_SCAN, 
  *
  * Android does not tell a permission never asked from one refused for good: neither is granted,
  * and neither has a rationale to show. So the gate notes in [asked] each permission it has asked
- * for. It still shows the system's request whenever a permission is not granted, since Android
- * returns at once when it will not show its dialog, so a stale note never stops a real ask.
+ * for, once the system has answered: a dialog dismissed without an answer leaves it not asked. It
+ * still shows the system's request whenever a permission is not granted, since Android returns at
+ * once when it will not show its dialog, so a stale note never stops a real ask.
+ *
+ * A permission granted in part reads [Grant.Denied]: the operator picked approximate location,
+ * and Android still offers precise.
  */
 class PlatformPermissionGate(
     private val platform: PermissionPlatform,
@@ -63,6 +67,7 @@ class PlatformPermissionGate(
         when {
             permission == AppPermission.Notifications && platform.apiLevel < Build.VERSION_CODES.TIRAMISU -> Grant.Granted
             needs(permission).all(platform::granted) -> Grant.Granted
+            asks(permission).any(platform::granted) -> Grant.Denied
             asks(permission).any(platform::showsRationale) -> Grant.Denied
             asked.asked(permission) -> Grant.DeniedForGood
             else -> Grant.NotAsked

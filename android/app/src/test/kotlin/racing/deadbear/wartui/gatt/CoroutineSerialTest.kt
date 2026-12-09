@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.gatt
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +99,20 @@ class CoroutineSerialTest {
 
             assertTrue(ran)
             // The throw is a bug, so it is reported for the bench to find.
+            verify(log).warn(any())
+        }
+
+    @Test
+    fun `coroutine serial runs next task when one throws cancellation`() =
+        runTest {
+            val serial = CoroutineSerial(backgroundScope, StandardTestDispatcher(testScheduler), log)
+            var ran = false
+
+            serial.run { throw CancellationException("not the drain's") }
+            serial.run { ran = true }
+            runCurrent()
+
+            assertTrue(ran)
             verify(log).warn(any())
         }
 

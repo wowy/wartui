@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -43,6 +44,31 @@ class PermissionGateTest {
             assertEquals(Grant.Granted, gate.state.value.bluetooth)
             verify(asked).markAsked(AppPermission.Bluetooth)
         }
+
+    @Test
+    fun `permission gate keeps not asked when the system dialog was dismissed`() =
+        runTest {
+            grantsFromSet()
+            // The operator backs out of the system's request, which answers nothing.
+            whenever { platform.request(bluetooth) }.thenReturn(false)
+            val gate = PlatformPermissionGate(platform, asked)
+
+            val grant = gate.request(AppPermission.Bluetooth)
+
+            assertEquals(Grant.NotAsked, grant)
+            verify(asked, never()).markAsked(any())
+        }
+
+    @Test
+    fun `permission gate reports location denied when only coarse is granted`() {
+        grantsFromSet()
+        // The operator picked approximate in the system's request.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.Denied, gate.state.value.location)
+    }
 
     @Test
     fun `permission gate reports not asked when nothing was asked yet`() {
