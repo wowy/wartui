@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioErrorKind
 
 /** The adapter contract of `crates/wartui-ffi/README.md`, against a scripted Android. */
 class GattDriverTest {
@@ -27,7 +29,7 @@ class GattDriverTest {
     fun `gatt driver does nothing before returning when called`() {
         driver.connect(1u, PEER)
 
-        // The call only queued its work: Android is asked on the driver's thread.
+        // The call only queued its work: Android is asked on the driver's queue.
         assertTrue(stack.links.isEmpty())
         assertTrue(sink.reports.isEmpty())
     }
@@ -416,7 +418,7 @@ class GattDriverTest {
         val old = connected()
         sink.reports.clear()
 
-        // Android's callback and the library's call race to the driver's thread.
+        // Android's callback and the library's call race to the driver's queue.
         old.events.disconnected(19)
         driver.connect(2u, PEER)
         serial.drain()

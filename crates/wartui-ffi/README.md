@@ -186,9 +186,10 @@ the app is built against.
 `src/lib.rs` has the threading rules, and each module's `//!` the rules it keeps.
 
 On Android, `GattDriver` keeps to these (the repository's
-`android/app/src/main/kotlin/racing/deadbear/wartui/gatt/GattDriver.kt`). It is written to this
-binding's names, so the phone app takes it onto the library by changing its imports.
-`GattDriverTest` beside it holds each point above as a test against a scripted `BluetoothGatt`.
+`android/app/src/main/kotlin/racing/deadbear/wartui/gatt/GattDriver.kt`). It implements this
+binding's `RadioDriver` and reports to `Radio` through `RadioInterface`, and `WartuiApplication`
+passes that `Radio` to `WartuiApp.start`. `GattDriverTest` beside it holds each point above as a
+test against a scripted `BluetoothGatt`.
 
 Android names a peer that forgot the phone in neither the link's status nor the request's. It
 says so in a broadcast beside them, which is why the driver waits half a second on a bonded

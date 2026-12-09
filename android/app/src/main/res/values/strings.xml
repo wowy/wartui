@@ -40,7 +40,8 @@
     <string name="tab_captures">Captures</string>
     <string name="tab_settings">Settings</string>
 
-    <!-- The Device tab's simulator, in a debug build only. -->
+    <!-- The Device tab's link to a real device, and its simulator, in a debug build only. -->
+    <string name="device_connect">CONNECT</string>
     <string name="device_simulate">SIMULATE</string>
     <string name="device_disconnect">DISCONNECT</string>
 

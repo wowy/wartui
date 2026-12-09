@@ -68,7 +68,11 @@ fun Shell(
             modifier = Modifier.padding(padding),
         ) {
             composable(Tab.Device.name) {
-                DevicePlaceholder(onSimulate = device::simulate, onDisconnect = device::disconnect)
+                DevicePlaceholder(
+                    onConnect = device::connect,
+                    onSimulate = device::simulate,
+                    onDisconnect = device::disconnect,
+                )
             }
             composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
             composable(Tab.Map.name) { Placeholder(R.string.tab_map) }

@@ -29,17 +29,13 @@ not make — stop and report back rather than improvising a different design.
 - Rules stay in Rust. `wartui-app` decides what a view shows, as plain data. Kotlin draws what the
   binding gives it and words it; it does not derive it again.
 
-## Two exceptions in the `gatt` package
+## One exception in the `gatt` package
 
-`app`'s `gatt` package departs from the rules below in two ways, on purpose:
+`app`'s `gatt` package departs from the rules below in one way, on purpose: its tests use the
+hand-written `Fakes.kt`, not Mockito. It is the scripted phone the adapter contract runs against,
+and a mock cannot play a GATT conversation in order.
 
-- `GattDriver` runs its work on a `java.util.concurrent` executor behind `Serial`, not on
-  coroutines, until #527 replaces it.
-- Its tests use the hand-written `Fakes.kt`, not Mockito: it is the scripted phone the adapter
-  contract runs against.
-
-Copy neither as a pattern, and do not convert either to coroutines or Mockito unless the plan
-says to.
+Do not copy it as a pattern, and do not convert it to Mockito unless the plan says to.
 
 ## Kotlin
 

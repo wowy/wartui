@@ -1,5 +1,8 @@
 package racing.deadbear.wartui.gatt
 
+import racing.deadbear.wartui.core.LinkUuids
+import racing.deadbear.wartui.core.RadioError
+
 /** An advertisement. [serviceData] is keyed by 16-bit UUID. */
 class Advert(
     val peer: String,
@@ -17,7 +20,7 @@ data class Listed(
  * What [GattDriver] asks of Android's Bluetooth, so a test can stand in for it.
  *
  * Android answers on threads of its own. An implementation may call [LinkEvents] and a scan's
- * listener from any thread: the driver moves each onto its own.
+ * listener from any thread: the driver moves each onto its [Serial].
  */
 interface Stack {
     /** Why Bluetooth cannot be used now, or nothing when it can. */
@@ -113,11 +116,14 @@ interface LinkEvents {
     fun keyMissing()
 }
 
-/** One thread that every call and every callback of a driver runs on, in order. */
+/**
+ * The queue every call and every callback of a driver runs on. Tasks run one at a time, each
+ * caller's in the order it posted them, so a driver's state needs no lock.
+ */
 interface Serial {
     fun run(task: () -> Unit)
 
-    /** Run [task] on the same thread, [ms] from now. */
+    /** Run [task] on the same queue, [ms] from now. */
     fun later(
         ms: Long,
         task: () -> Unit,

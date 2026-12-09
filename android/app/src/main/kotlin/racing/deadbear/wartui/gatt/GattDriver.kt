@@ -1,9 +1,17 @@
 package racing.deadbear.wartui.gatt
 
+import racing.deadbear.wartui.core.Completion
+import racing.deadbear.wartui.core.Heard
+import racing.deadbear.wartui.core.LinkUuids
+import racing.deadbear.wartui.core.RadioDriver
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioErrorKind
+import racing.deadbear.wartui.core.RadioInterface
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Android's Bluetooth as the link's radio: the `RadioDriver` the library asks of a phone.
+ * Android's Bluetooth as the link's radio: the binding's [RadioDriver], which the app starts the
+ * core with.
  *
  * It keeps to `crates/wartui-ffi/README.md` § "What a phone's adapter keeps to":
  *
@@ -13,9 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
  * - **It reports for the current link only.** A peer has at most one link here. One closed or
  *   replaced leaves the table at once, and what Android still says of it reaches nothing but its
  *   own shutdown. A drop is reported, and then the link is gone, before a later `connect` to the
- *   same peer is looked at, since both run on the one thread.
+ *   same peer is looked at, since [serial] runs one task at a time, in order.
  * - **Calls arrive on any thread**, and so do Android's callbacks. All of them run on [serial],
- *   in order. `mtu` and `isConnected` answer at once from what that thread last noted.
+ *   one at a time and in order. `mtu` and `isConnected` answer at once from what [serial]'s
+ *   tasks last noted.
  * - **A larger MTU is asked for before `connect` is answered**, so the first `mtu` the library
  *   reads is the one the link will keep.
  *
@@ -26,7 +35,7 @@ import java.util.concurrent.ConcurrentHashMap
  * that can arrive after it. So the end of a bonded peer's link waits [BOND_WORD_WITHIN_MS] for
  * that word before it is reported, and is reported at once when the word comes or the library
  * closes or replaces the link. Requests made in the wait fail with the end's error, and so does
- * one that arrives after it: the library's next request races the drop to this thread, and a
+ * one that arrives after it: the library's next request races the drop to [serial], and a
  * bare "no link" would hide why.
  *
  * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
@@ -37,13 +46,12 @@ import java.util.concurrent.ConcurrentHashMap
  * It decides nothing else: no retry and no other timeout. The link driver in `wartui-bridge`
  * times each call, and closes or abandons what it gives up on.
  *
- * Give the sink with [attach] before the first call. In an app that loads the library the sink
- * is the `Radio` made over this driver.
+ * Give the sink with [attach] before the first call. In the app the sink is the binding's `Radio`
+ * made over this driver, which [RadioInterface] lets a test stand in for.
  *
- * Two departures from `.claude/agents/android-developer.md` are deliberate. The package runs its
- * work on a `java.util.concurrent` executor behind [Serial], not on coroutines; #527 replaces it.
- * Its tests run against the hand-written fakes in `Fakes.kt`, not Mockito: they are the scripted
- * phone the adapter contract above is tested against.
+ * One departure from `.claude/agents/android-developer.md` is deliberate: its tests run against
+ * the hand-written fakes in `Fakes.kt`, not Mockito. They are the scripted phone the adapter
+ * contract above is tested against, and a mock cannot play a GATT conversation in order.
  */
 class GattDriver(
     private val stack: Stack,
@@ -51,7 +59,7 @@ class GattDriver(
     private val uuids: LinkUuids,
 ) : RadioDriver {
     @Volatile
-    private var sink: RadioSink? = null
+    private var sink: RadioInterface? = null
 
     /** Each peer's current link. Read and written on [serial] alone. */
     private val links = HashMap<String, Held>()
@@ -71,7 +79,7 @@ class GattDriver(
      */
     private var starting: ULong? = null
 
-    fun attach(sink: RadioSink) {
+    fun attach(sink: RadioInterface) {
         this.sink = sink
     }
 

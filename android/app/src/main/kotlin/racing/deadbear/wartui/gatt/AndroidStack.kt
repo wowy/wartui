@@ -1,6 +1,5 @@
 package racing.deadbear.wartui.gatt
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -21,11 +20,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import racing.deadbear.wartui.core.LinkUuids
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioErrorKind
+import racing.deadbear.wartui.platform.permissions.BLUETOOTH_PERMISSIONS
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
 
 private const val TAG = "wartui-gatt"
 
@@ -99,7 +99,7 @@ class AndroidStack(
 
     override fun unusable(): RadioError? {
         val adapter = adapter ?: return RadioError(RadioErrorKind.NO_ADAPTER, "this phone has no Bluetooth")
-        if (PERMISSIONS.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+        if (BLUETOOTH_PERMISSIONS.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
             return RadioError(
                 RadioErrorKind.UNAUTHORIZED,
                 "Android does not let wartui use Bluetooth: allow Nearby devices for it in Settings",
@@ -329,47 +329,6 @@ class AndroidStack(
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
             if (characteristic.uuid == up) events.notified(value.copyOf())
-        }
-    }
-
-    companion object {
-        /** What the operator grants as "Nearby devices". */
-        val PERMISSIONS = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-    }
-}
-
-/** A [Serial] on one thread of its own, for the life of the app. A task that throws is logged. */
-class ThreadSerial(
-    name: String,
-) : Serial {
-    private val executor =
-        Executors.newSingleThreadScheduledExecutor { task ->
-            Thread(task, name).apply { isDaemon = true }
-        }
-
-    override fun run(task: () -> Unit) = submit { executor.execute(guarded(task)) }
-
-    override fun later(
-        ms: Long,
-        task: () -> Unit,
-    ) = submit {
-        executor.schedule(guarded(task), ms, TimeUnit.MILLISECONDS)
-    }
-
-    private fun guarded(task: () -> Unit) =
-        Runnable {
-            try {
-                task()
-            } catch (e: RuntimeException) {
-                Log.e(TAG, "a radio task failed", e)
-            }
-        }
-
-    private fun submit(submit: () -> Unit) {
-        try {
-            submit()
-        } catch (e: RejectedExecutionException) {
-            Log.w(TAG, "a radio task came after the thread ended", e)
         }
     }
 }

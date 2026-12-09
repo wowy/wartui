@@ -1,5 +1,8 @@
 package racing.deadbear.wartui.gatt
 
+import racing.deadbear.wartui.core.RadioError
+import racing.deadbear.wartui.core.RadioErrorKind
+
 /**
  * Android's GATT status numbers, as the link driver's kinds of failure.
  *
