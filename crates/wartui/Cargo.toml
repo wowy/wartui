@@ -45,7 +45,7 @@ flate2 = "1.1.10"
 # `tests/integration/unsafe_sites.rs` parses the tree's sources and reads its manifests.
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
-syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "printing"] }
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing"] }
 tokio = { version = "1.53.1", features = ["test-util"] }
 toml = "1"
 wartui-app = { path = "../wartui-app", features = ["testing"] }

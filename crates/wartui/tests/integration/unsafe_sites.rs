@@ -154,7 +154,7 @@ fn visit_item(item: &Item, prefix: &str, out: &mut FileScan) -> usize {
                 })
                 .sum();
             let name = match &imp.trait_ {
-                Some((_, path, _)) => format!("impl {} for {ty}", last_segment(path)),
+                Some((path, _)) => format!("impl {} for {ty}", last_segment(path)),
                 None => format!("impl {ty}"),
             };
             record(out, join(prefix, &name), &imp.attrs, tokens, nested)
