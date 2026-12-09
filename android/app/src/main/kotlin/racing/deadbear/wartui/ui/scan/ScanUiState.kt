@@ -29,15 +29,15 @@ sealed interface ScanUiState {
 
     /**
      * A capture holding its scan for a fix. [line] and [waitedS] are absent while the capture has
-     * no view to word them from. [remedy] is as [Idle]'s. [foregroundOnly] says no grant lets the
-     * capture's service run, or Android refused it, so the scan stops with the screen.
+     * no view to word them from. [remedy] is as [Idle]'s. [foregroundOnly] says why the scan stops
+     * with the screen, and is null while the capture's service can run.
      */
     data class FixWait(
         val line: TextLine?,
         val waitedS: ULong?,
         val remedy: LocationRemedy?,
         val confirmingStop: Boolean,
-        val foregroundOnly: Boolean,
+        val foregroundOnly: ForegroundOnly?,
     ) : ScanUiState
 
     /**
@@ -54,7 +54,7 @@ sealed interface ScanUiState {
         val first: TextLine?,
         val more: List<TextLine>,
         val confirmingStop: Boolean,
-        val foregroundOnly: Boolean,
+        val foregroundOnly: ForegroundOnly?,
     ) : ScanUiState
 
     /** The capture committing its last batch. */
@@ -66,4 +66,13 @@ sealed interface ScanUiState {
         val written: ULong?,
         val dropped: ULong?,
     ) : ScanUiState
+}
+
+/** Why a capture runs only in the foreground: the Scan tab words each case differently. */
+enum class ForegroundOnly {
+    /** No grant permits a service type: the operator can grant location to fix it. */
+    Ungranted,
+
+    /** Android refused the service for every type the grants permit: no grant fixes it. */
+    Refused,
 }

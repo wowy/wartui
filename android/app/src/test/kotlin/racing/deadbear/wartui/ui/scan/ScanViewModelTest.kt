@@ -235,7 +235,7 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = false),
+                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
                 model.uiState.value,
             )
         }
@@ -285,7 +285,7 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false, foregroundOnly = false),
+                ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false, foregroundOnly = null),
                 model.uiState.value,
             )
         }
@@ -329,7 +329,7 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(true, (model.uiState.value as? ScanUiState.FixWait)?.foregroundOnly)
+            assertEquals(ForegroundOnly.Ungranted, (model.uiState.value as? ScanUiState.FixWait)?.foregroundOnly)
         }
 
     @Test
@@ -340,7 +340,19 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.SCANNING))
             advanceUntilIdle()
 
-            assertEquals(true, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
+            assertEquals(ForegroundOnly.Refused, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model says not granted before refused when both hold`() =
+        runTest(dispatcher) {
+            // Granting location is the remedy the operator has, so it is the one the tab names.
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
+            serviceRefused.value = true
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(ForegroundOnly.Ungranted, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
         }
 
     @Test

@@ -114,14 +114,14 @@ fun ScanScreen(
                     onClick = onStartWithoutFix,
                     modifier = Modifier.testTag(ScanTags.START_WITHOUT_FIX),
                 )
-                if (state.foregroundOnly) ForegroundOnly()
+                state.foregroundOnly?.let { ForegroundOnly(it) }
                 StopButton(onStop)
                 if (state.confirmingStop) StopConfirm(onConfirmStop, onCancelStop)
             }
 
             is ScanUiState.Scanning -> {
                 Scanning(state)
-                if (state.foregroundOnly) ForegroundOnly()
+                state.foregroundOnly?.let { ForegroundOnly(it) }
                 StopButton(onStop)
                 if (state.confirmingStop) StopConfirm(onConfirmStop, onCancelStop)
             }
@@ -210,9 +210,14 @@ private fun Remedy(
 
 /** The scan runs only while the app is in the foreground: the capture's service is not permitted or was refused. */
 @Composable
-private fun ForegroundOnly() {
+private fun ForegroundOnly(why: ForegroundOnly) {
+    val text =
+        when (why) {
+            ForegroundOnly.Ungranted -> R.string.scan_foreground_only
+            ForegroundOnly.Refused -> R.string.scan_foreground_refused
+        }
     StatusLine(
-        text = stringResource(R.string.scan_foreground_only),
+        text = stringResource(text),
         tone = KitTone.Warning,
         modifier = Modifier.testTag(ScanTags.FOREGROUND_ONLY),
         maxLines = Int.MAX_VALUE,
@@ -290,7 +295,7 @@ private val SampleScanning =
         first = line("N4 stale", CoreTone.FAULT),
         more = listOf(line("device a minor apart", CoreTone.HINT), line("receiver cold start", CoreTone.HINT)),
         confirmingStop = false,
-        foregroundOnly = false,
+        foregroundOnly = null,
     )
 
 @Composable
@@ -378,7 +383,7 @@ private fun ScanFixWaitPreview() {
             waitedS = 42UL,
             remedy = null,
             confirmingStop = false,
-            foregroundOnly = false,
+            foregroundOnly = null,
         ),
     )
 }
@@ -392,7 +397,21 @@ private fun ScanFixWaitForegroundOnlyPreview() {
             waitedS = 42UL,
             remedy = LocationRemedy.GRANT,
             confirmingStop = false,
-            foregroundOnly = true,
+            foregroundOnly = ForegroundOnly.Ungranted,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitRefusedPreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix from the phone yet", CoreTone.WARNING),
+            waitedS = 42UL,
+            remedy = null,
+            confirmingStop = false,
+            foregroundOnly = ForegroundOnly.Refused,
         ),
     )
 }
@@ -406,7 +425,7 @@ private fun ScanFixWaitRemedyPreview() {
             waitedS = 42UL,
             remedy = LocationRemedy.TURN_ON,
             confirmingStop = false,
-            foregroundOnly = false,
+            foregroundOnly = null,
         ),
     )
 }

@@ -160,8 +160,13 @@ private fun scanUiState(
     confirmingStop: Boolean,
 ): ScanUiState {
     val scan = model.scan
-    // No grant lets the capture's service run, or Android refused it every type it asked for.
-    val foregroundOnly = serviceTypes(permissions).isEmpty() || serviceRefused
+    // Ungranted wins when both hold: it is the one the operator can act on.
+    val foregroundOnly =
+        when {
+            serviceTypes(permissions).isEmpty() -> ForegroundOnly.Ungranted
+            serviceRefused -> ForegroundOnly.Refused
+            else -> null
+        }
     return when (model.stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> {
             ScanUiState.NoBridge(scan.headline)
