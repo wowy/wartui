@@ -44,6 +44,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Before the activity starts, as a result launcher must be registered.
         app.androidPermissions.attach(this)
+        // The gate's first read, in Application.onCreate, had no activity to ask for rationale,
+        // so a grant denied once reads as denied for good until it reads again.
+        permissions.refresh()
         app.androidScreens.attach(this)
         setContent {
             WartuiTheme {

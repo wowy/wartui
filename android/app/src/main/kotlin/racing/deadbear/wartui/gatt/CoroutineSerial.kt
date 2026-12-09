@@ -14,8 +14,9 @@ import racing.deadbear.wartui.appcore.AppLog
  *
  * One drain is what keeps the tasks one at a time and in each caller's order, whichever of
  * [dispatcher]'s threads it resumes on. [run] never suspends or blocks, since the binding calls
- * the driver on its own threads and on JNA's. A task that throws is logged and the next one
- * runs: an uncaught throw would end the drain, and every task after it would wait forever.
+ * the driver on its own threads and on JNA's. A task's exception is logged and the next task
+ * runs: an uncaught one would end the drain, and every task after it would wait forever. An
+ * [Error] is not caught: it is a bug, and ends the drain and the app.
  */
 class CoroutineSerial(
     private val scope: CoroutineScope,

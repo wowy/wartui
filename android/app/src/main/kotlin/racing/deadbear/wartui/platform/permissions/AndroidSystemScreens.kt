@@ -1,7 +1,7 @@
 package racing.deadbear.wartui.platform.permissions
 
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -32,13 +32,13 @@ class AndroidSystemScreens(
 
     /** Read and written on [main] alone, as are [pending]. */
     private var launcher: ActivityResultLauncher<Intent>? = null
-    private var pending: CompletableDeferred<Unit>? = null
+    private var pending: CompletableDeferred<Boolean>? = null
 
     fun attach(activity: ComponentActivity) {
         this.activity = activity
         launcher =
-            activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                pending?.complete(Unit)
+            activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                pending?.complete(result.resultCode == Activity.RESULT_OK)
             }
     }
 
@@ -66,11 +66,15 @@ class AndroidSystemScreens(
         }
     }
 
+    /**
+     * Answers with the prompt's result, not the adapter's state: the adapter may still be turning
+     * on when the prompt returns, and would read an accepted prompt as refused.
+     */
     override suspend fun enableBluetooth(): Boolean =
         withContext(main) {
             if (gate.state.value.bluetooth != Grant.Granted) return@withContext false
             val launcher = launcher ?: return@withContext false
-            val answer = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Boolean>()
             pending = answer
             try {
                 launcher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
@@ -78,7 +82,6 @@ class AndroidSystemScreens(
             } finally {
                 if (pending === answer) pending = null
             }
-            context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
         }
 
     private companion object {

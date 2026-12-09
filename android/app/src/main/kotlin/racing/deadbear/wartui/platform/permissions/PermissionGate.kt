@@ -39,6 +39,6 @@ interface SystemScreens {
 
     fun locationSettings()
 
-    /** The system's enable-Bluetooth prompt; whether Bluetooth is on afterward. */
+    /** The system's enable-Bluetooth prompt; whether the operator allowed Bluetooth on. */
     suspend fun enableBluetooth(): Boolean
 }
