@@ -361,9 +361,10 @@ the bottom one and a crate of its own.
   one boundary to the binding: `AppCore`, the seam its ViewModels hold, over `CoreHandle`, the
   binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
-  `ui/scan` the Scan tab, and the other four tabs are placeholders, the Device tab's with a debug
-  build's simulator and Connect button; its emulator test (`AppScanTest`) runs a simulated scan by
-  touch. Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
+  its nodes and its receiver, and a debug build's simulator), and the other three tabs are
+  placeholders; the app's emulator test (`AppScanTest`) runs a simulated scan by touch. Package
+  `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
   `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission

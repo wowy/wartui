@@ -2,29 +2,57 @@ package racing.deadbear.wartui.ui.device
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.bridgeCard
+import racing.deadbear.wartui.appcore.connectModel
+import racing.deadbear.wartui.appcore.deviceModel
+import racing.deadbear.wartui.appcore.nodeCard
+import racing.deadbear.wartui.appcore.problem
+import racing.deadbear.wartui.appcore.receiverCard
+import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.DeviceIntent
+import racing.deadbear.wartui.core.DeviceModel
+import racing.deadbear.wartui.core.LinkModel
+import racing.deadbear.wartui.core.LinkOver
+import racing.deadbear.wartui.core.NearbyBridge
+import racing.deadbear.wartui.core.Remedy
+import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SystemScreens
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -33,7 +61,13 @@ class DeviceViewModelTest {
 
     @Mock private lateinit var gate: PermissionGate
 
+    @Mock private lateinit var screens: SystemScreens
+
     private val dispatcher = StandardTestDispatcher()
+
+    private val models = MutableStateFlow(appModel())
+
+    private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked))
 
     @BeforeEach
     fun setUp() {
@@ -45,45 +79,363 @@ class DeviceViewModelTest {
         Dispatchers.resetMain()
     }
 
-    @Test
-    fun `device view model asks for bluetooth before it sends connect`() =
-        runTest(dispatcher) {
-            // A refusal still connects: the core reports it, typed, from the radio stack.
-            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Denied)
-            val device = DeviceViewModel(core, gate)
+    private fun TestScope.viewModel(
+        model: AppModel = appModel(),
+        debug: Boolean = true,
+    ): DeviceViewModel {
+        models.value = model
+        whenever(core.models).thenReturn(models)
+        return DeviceViewModel(core, gate, screens, debug).also { advanceUntilIdle() }
+    }
 
-            device.connect()
+    /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
+    private fun bluetoothReads(grant: Grant) {
+        whenever(gate.state).thenReturn(permissions)
+        permissions.value = PermissionState(grant, Grant.NotAsked, Grant.NotAsked)
+    }
+
+    private fun connected(
+        device: DeviceModel,
+        stage: Stage = Stage.IDLE,
+    ) = appModel(stage = stage, link = LinkModel(LinkOver.BLUETOOTH, up = true, line = TextLine("BT 44:C0 up", Tone.OK)), device = device)
+
+    private fun finding(device: DeviceModel) = appModel(stage = Stage.NO_BRIDGE, device = device)
+
+    private fun sent(intent: DeviceIntent) = verify(core).send(WartuiIntent.Device(intent))
+
+    private fun DeviceViewModel.connectedState() = assertInstanceOf(DeviceUiState.Connected::class.java, uiState.value)
+
+    private fun DeviceViewModel.findingState() = assertInstanceOf(DeviceUiState.Finding::class.java, uiState.value)
+
+    @Test
+    fun `device view model sends find devices when tapped`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Granted)
+            val device = viewModel()
+
+            device.find()
             advanceUntilIdle()
 
-            // The order is the behavior: the system's request comes before the link is tried.
+            sent(DeviceIntent.FindBridges)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model asks for bluetooth before finding when never asked`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+
+            // The order is the behavior: the system's request comes before the survey.
             inOrder(gate, core) {
                 verifyBlocking(gate) { request(AppPermission.Bluetooth) }
-                verify(core).send(WartuiIntent.Device(DeviceIntent.Connect(bridge = null)))
+                verify(core).send(WartuiIntent.Device(DeviceIntent.FindBridges))
             }
         }
 
     @Test
-    fun `device view model asks no location when connect is tapped`() =
+    fun `device view model sends find devices when permission is refused`() =
         runTest(dispatcher) {
-            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
-            val device = DeviceViewModel(core, gate)
+            // A refusal comes back as the model's problem, which offers ALLOW BLUETOOTH.
+            bluetoothReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Denied)
+            val device = viewModel()
 
-            device.connect()
+            device.find()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model sends nothing when app starts`() =
+        runTest(dispatcher) {
+            // The core connects a remembered device itself.
+            val remembered = NearbyBridge("wartui 44:C0", "44:C0", remembered = true)
+            viewModel(finding(deviceModel(connect = connectModel(nearby = listOf(remembered)))))
+
+            verify(core, never()).send(any())
+            verifyNoInteractions(gate, screens)
+        }
+
+    @Test
+    fun `device view model sends connect when device is picked`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Granted)
+            val device = viewModel()
+
+            device.pick("44:C0")
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model locks retry when model counts down`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.RETRY), retryInS = 22u)
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            val state = device.findingState()
+
+            assertEquals(22u, state.retryInS)
+            assertEquals(listOf(RemedyButton.TryAgain), state.problem?.buttons)
+            assertEquals(22u, state.problem?.retryInS)
+        }
+
+    @Test
+    fun `device view model opens bluetooth settings when remedy asks`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.FORGET_IN_SYSTEM_SETTINGS, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            assertEquals(listOf(RemedyButton.BluetoothSettings), device.findingState().problem?.buttons)
+            device.remedy(RemedyButton.BluetoothSettings)
+            advanceUntilIdle()
+
+            verify(screens).bluetoothSettings()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model retries connect when problem names a device`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Granted)
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model tries again when bluetooth is switched on`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Granted)
+            whenever { screens.enableBluetooth() }.thenReturn(true)
+            val connect = connectModel(problem = problem(Remedy.TURN_BLUETOOTH_ON))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.TurnOn)
+            advanceUntilIdle()
+
+            // The problem named no device, so the retry is a survey.
+            sent(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model locks open pairing when model gives a lock`() =
+        runTest(dispatcher) {
+            val lock = TextLine("link down", Tone.HINT)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingLock = lock))))
+
+            assertEquals(lock, device.connectedState().card?.pairingLock)
+        }
+
+    @Test
+    fun `device view model hides sky when tab is left`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), receiver = receiverCard())))
+
+            device.showSky(true)
+            advanceUntilIdle()
+            assertTrue(device.connectedState().skyOpen)
+            device.hidden()
+            // A second leave finds the sky closed and sends nothing more.
+            device.hidden()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.ShowSky(true))
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.ShowSky(false)))
+            assertFalse(device.connectedState().skyOpen)
+        }
+
+    @Test
+    fun `device view model confirms disconnect when model asks`() =
+        runTest(dispatcher) {
+            val line = TextLine("stop the capture and disconnect?", Tone.WARNING)
+            val model = connected(deviceModel(bridge = bridgeCard(), disconnectConfirm = line), Stage.SCANNING)
+            val device = viewModel(model)
+
+            device.disconnect()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+            assertEquals(Confirming.Disconnect(line), device.connectedState().confirming)
+            device.confirmDisconnect()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Disconnect)
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model draws one tile per slot when device has ten`() =
+        runTest(dispatcher) {
+            val nodes = listOf(nodeCard(slot = 0u), nodeCard(slot = 8u, tile = 6u))
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), slots = 10u, nodes = nodes)))
+
+            val tiles = device.connectedState().tiles
+
+            assertEquals(10, tiles.size)
+            assertEquals(nodes[0], tiles[0])
+            assertEquals(nodes[1], tiles[6])
+            assertEquals(8, tiles.count { it == null })
+        }
+
+    @Test
+    fun `device view model shows picked node when tile is tapped`() =
+        runTest(dispatcher) {
+            val nodes = listOf(nodeCard(slot = 0u), nodeCard(slot = 3u))
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = nodes)))
+
+            device.pickTile(3u)
+            advanceUntilIdle()
+
+            assertEquals(nodes[1], device.connectedState().picked)
+        }
+
+    @Test
+    fun `device view model keeps pick when models update`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = listOf(nodeCard(3u)))))
+            device.pickTile(3u)
+            advanceUntilIdle()
+
+            val later = nodeCard(3u, sightings = 312UL)
+            models.value = connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = listOf(later)))
+            advanceUntilIdle()
+
+            // The pick is the slot, so the card shown is the latest model's.
+            assertEquals(later, device.connectedState().picked)
+        }
+
+    @Test
+    fun `device view model sends power cycle only when confirmed`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), slots = 14u, nodes = listOf(nodeCard(3u)))))
+            device.pickTile(3u)
+            advanceUntilIdle()
+
+            device.powerCycle()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+            assertEquals(Confirming.PowerCycle("N4"), device.connectedState().confirming)
+            device.confirmPowerCycle()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.PowerCycle(3u))
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model shows no receiver card when model has none`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(), receiver = null)))
+
+            assertNull(device.connectedState().receiver)
+        }
+
+    @Test
+    fun `device view model hides simulate when build is release`() =
+        runTest(dispatcher) {
+            val device = viewModel(debug = false)
+
+            assertFalse(device.findingState().showSimulate)
+        }
+
+    @Test
+    fun `device view model asks no location when a device is picked`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            val device = viewModel()
+
+            device.pick("44:C0")
             advanceUntilIdle()
 
             // Location waits for Start or the Map tab: connecting needs no position.
-            verifyBlocking(gate) { request(AppPermission.Bluetooth) }
-            verify(core).send(WartuiIntent.Device(DeviceIntent.Connect(bridge = null)))
+            sent(DeviceIntent.Connect("44:C0"))
             verifyBlocking(gate, never()) { request(AppPermission.Location) }
         }
 
     @Test
-    fun `device view model asks no location when simulate is tapped`() {
-        val device = DeviceViewModel(core, gate)
+    fun `device view model asks no location when find is tapped`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            val device = viewModel()
 
-        device.simulate()
+            device.find()
+            advanceUntilIdle()
 
-        verify(core).send(WartuiIntent.Device(DeviceIntent.Simulate(14u)))
-        verifyNoInteractions(gate)
+            sent(DeviceIntent.FindBridges)
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `device view model asks no location when simulate is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel()
+
+            device.simulate()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Simulate(14u))
+            verifyNoInteractions(gate)
+        }
+
+    @Test
+    fun `device view model offers no connect when a device is linked and its link is down`() =
+        runTest(dispatcher) {
+            // The core refuses a Connect while a device is linked, even as its link retries.
+            val down = TextLine("link down: the device disconnected", Tone.FAULT)
+            val model =
+                appModel(
+                    stage = Stage.IDLE,
+                    link = LinkModel(LinkOver.BLUETOOTH, up = false, line = down),
+                    device = deviceModel(bridge = bridgeCard()),
+                )
+            val device = viewModel(model)
+
+            device.connectedState()
+        }
+
+    @Test
+    fun `remedy buttons give an entry when asked for any remedy`() {
+        val expected =
+            mapOf(
+                Remedy.TURN_BLUETOOTH_ON to listOf(RemedyButton.TurnOn),
+                Remedy.GRANT_BLUETOOTH to listOf(RemedyButton.Allow),
+                Remedy.RETRY to listOf(RemedyButton.TryAgain),
+                Remedy.ACCEPT_PAIRING to emptyList(),
+                Remedy.POWER_CYCLE_BRIDGE to listOf(RemedyButton.TryAgain, RemedyButton.BluetoothSettings),
+                Remedy.FORGET_IN_SYSTEM_SETTINGS to listOf(RemedyButton.BluetoothSettings),
+                Remedy.UPDATE_BRIDGE to emptyList(),
+                Remedy.UPDATE_APP to emptyList(),
+                Remedy.WAIT to emptyList(),
+            )
+
+        // Every remedy has a row here, so a new one fails this test until the tab draws it.
+        Remedy.entries.forEach { remedy -> assertEquals(expected[remedy], remedyButtons(remedy), remedy.name) }
+    }
+
+    @Test
+    fun `strings name no bridge or chip when read`() {
+        // Gradle runs a module's unit tests from the module's directory. The list is the one
+        // `crates/wartui-mobile/src/wording.rs`'s test refuses.
+        val strings = File("src/main/res/values/strings.xml").readText()
+        val jargon =
+            listOf("bridge", "ch343", "carrier", "host behind", "off bus", "store dropped")
+                .filter { strings.contains(it, ignoreCase = true) } +
+                // A `:` or `_` joins a word, so an address's octet is never read as the chip.
+                listOfNotNull("C5".takeIf { strings.split(Regex("[^\\p{L}\\p{N}:_]+")).contains("C5") })
+
+        assertEquals(emptyList<String>(), jargon)
     }
 }
