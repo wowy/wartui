@@ -13,6 +13,10 @@ by its bus name (`A7`) with no carrier. The board in a slot prints by its last t
 flag's SQL queries the raw rows, so it stays on bus names (`A1`).
 
 Usage: python3 -I survey.py CAPTURE.db [--log wartui.log] [--node N7]
+       python3 -I survey.py A.db --compare B.db
+
+With --compare it surveys neither capture: it compares two drives over one route, channel by
+channel and board by board, to tell a plan's effect from the board that held a channel.
 """
 
 import argparse
@@ -99,6 +103,11 @@ def channel_group(channel):
     return 1 if channel in BUSY_FIVE_GHZ else 2
 
 
+def parse_settings(value):
+    """A `capture.settings.*` value (`key=value;key=value`) as a dict."""
+    return dict(p.split("=", 1) for p in (value or "").split(";") if "=" in p)
+
+
 def is_fault(cause):
     return cause is not None and cause not in NOT_FAULTS
 
@@ -135,10 +144,11 @@ LATEST_BOARD = {}  # bus name -> the MAC of the slot's latest board, for a slot 
 BOARDS = defaultdict(list)  # bus name -> the MAC of every board the slot held, oldest first
 
 
-def label(slot):
+def label(slot, board=None):
     """A bus name as the carrier's silk names it. Mirrors `NodeBoard::label`, so a slot the board
-    does not drive stays as stored, as does every slot with no carrier or an unknown board."""
-    per_bus = BOARD_PER_BUS.get(BOARD)
+    does not drive stays as stored, as does every slot with no carrier or an unknown board.
+    `board` is a capture's `node_board`, the surveyed capture's when left out."""
+    per_bus = BOARD_PER_BUS.get(BOARD if board is None else board)
     if per_bus is None or not re.fullmatch("[AB][1-7]", str(slot)):
         return slot
     bus, index = "AB".index(slot[0]), int(slot[1]) - 1
@@ -219,6 +229,25 @@ def spread(values, unit=""):
         f"min {min(values)}{unit}  p50 {pctile(values, 50)}{unit}  "
         f"p95 {pctile(values, 95)}{unit}  max {max(values)}{unit}"
     )
+
+
+def settings_rows(kv):
+    """The stamped `capture.settings.N` rows of a capture's kv, as (key, value), in key order."""
+    return sorted(
+        (k, v) for k, v in kv.items() if k.startswith("capture.settings.") and k.endswith(
+            tuple("0123456789")
+        )
+    )
+
+
+def final_settings(kv):
+    """The settings in force at a capture's end: the initial row overlaid with the last stamped
+    one, as `provenance` reads them."""
+    rows = settings_rows(kv)
+    final = parse_settings(kv.get("capture.settings.initial"))
+    if rows:
+        final.update(parse_settings(rows[-1][1]))
+    return final
 
 
 def section(title):
@@ -310,21 +339,16 @@ def provenance(db, ctx):
         if not k.startswith("capture.settings."):
             print(f"  kv        {k} = {kv[k]}")
 
-    settings = sorted(
-        (k, v) for k, v in kv.items() if k.startswith("capture.settings.") and k.endswith(
-            tuple("0123456789")
-        )
-    )
+    settings = settings_rows(kv)
     initial = kv.get("capture.settings.initial")
     if initial:
-        s = dict(p.split("=", 1) for p in initial.split(";") if "=" in p)
-        ctx["settings"] = s
+        ctx["settings"] = parse_settings(initial)
         print(f"  settings  {initial}")
     prev = initial
     for k, v in settings:
         if v != prev:
-            before = dict(p.split("=", 1) for p in (prev or "").split(";") if "=" in p)
-            after = dict(p.split("=", 1) for p in v.split(";") if "=" in p)
+            before = parse_settings(prev)
+            after = parse_settings(v)
             changed = {
                 key: (before.get(key), after.get(key))
                 for key in after
@@ -335,7 +359,7 @@ def provenance(db, ctx):
                 print(f"  change    {rel(at)}  {changed}")
                 ctx.setdefault("settings_changes", []).append((at, changed))
             prev = v
-        ctx["settings_final"] = dict(p.split("=", 1) for p in v.split(";") if "=" in p)
+        ctx["settings_final"] = parse_settings(v)
     # Settings-driven thresholds (gps_max_age_ms) read ctx["settings"]: the initial row overlaid
     # with every later change, so a value changed mid-run is judged by what was in force at the
     # end. The changes are listed above. Fixed engine timings come from the module constants.
@@ -1465,6 +1489,42 @@ def meters_between(lat0, lon0, lat1, lon1):
     return 2 * 6_371_000 * math.asin(min(1, math.sqrt(h)))
 
 
+def fixes_of(db):
+    """Every distinct fix the sightings carry, as (pos_at, lat, lon), oldest first."""
+    return db.q("SELECT pos_at, lat, lon FROM observation WHERE pos_at IS NOT NULL AND lat IS NOT "
+                "NULL GROUP BY pos_at ORDER BY pos_at")
+
+
+def track(fixes):
+    """Walk `fixes` as (meters, speeds, jumps): the ~distance driven, the speed in m/s between
+    each pair of fixes, and each jump faster than 250 km/h as (pos_at, meters, seconds)."""
+    jumps = []
+    speeds = []
+    for (t0, a0, o0), (t1, a1, o1) in zip(fixes, fixes[1:]):
+        dt = (t1 - t0) / 1000
+        if dt <= 0:
+            continue
+        d = meters_between(a0, o0, a1, o1)
+        speeds.append(d / dt)
+        if d / dt > 70 and d > 200:
+            jumps.append((t1, d, dt))
+    # Distance is summed between fixes at least MOVED_M apart, so the scatter of a parked
+    # receiver adds nothing. Only sightings carry positions, so a stretch with none adds its
+    # straight line, and a jump adds nothing.
+    meters = 0.0
+    anchor = fixes[0] if fixes else None
+    for t1, a1, o1 in fixes[1:]:
+        t0, a0, o0 = anchor
+        d = meters_between(a0, o0, a1, o1)
+        if d < MOVED_M:
+            continue
+        dt = (t1 - t0) / 1000
+        if not (dt > 0 and d / dt > 70 and d > 200):
+            meters += d
+        anchor = (t1, a1, o1)
+    return meters, speeds, jumps
+
+
 def gps(db, ctx):
     section("positions")
     total = db.one("SELECT COUNT(*) FROM observation") or 0
@@ -1492,32 +1552,8 @@ def gps(db, ctx):
     if acc:
         print(f"  accuracy m  p50 {pctile(acc, 50):.1f}  p95 {pctile(acc, 95):.1f}  "
               f"max {max(acc):.1f}")
-    fixes = db.q("SELECT pos_at, lat, lon FROM observation WHERE pos_at IS NOT NULL AND lat IS NOT "
-                 "NULL GROUP BY pos_at ORDER BY pos_at")
-    jumps = []
-    speeds = []
-    for (t0, a0, o0), (t1, a1, o1) in zip(fixes, fixes[1:]):
-        dt = (t1 - t0) / 1000
-        if dt <= 0:
-            continue
-        d = meters_between(a0, o0, a1, o1)
-        speeds.append(d / dt)
-        if d / dt > 70 and d > 200:
-            jumps.append((t1, d, dt))
-    # Distance is summed between fixes at least MOVED_M apart, so the scatter of a parked
-    # receiver adds nothing. Only sightings carry positions, so a stretch with none adds its
-    # straight line, and a jump adds nothing.
-    meters = 0.0
-    anchor = fixes[0] if fixes else None
-    for t1, a1, o1 in fixes[1:]:
-        t0, a0, o0 = anchor
-        d = meters_between(a0, o0, a1, o1)
-        if d < MOVED_M:
-            continue
-        dt = (t1 - t0) / 1000
-        if not (dt > 0 and d / dt > 70 and d > 200):
-            meters += d
-        anchor = (t1, a1, o1)
+    fixes = fixes_of(db)
+    meters, speeds, jumps = track(fixes)
     if meters:
         ctx["km"] = meters / 1000
         print(f"  ~distance km  {meters / 1000:.1f}  (between fixes {MOVED_M} m apart or more, "
@@ -1751,18 +1787,370 @@ def log(path, ctx):
             print(f"    {rel(e[0])}  {e[1]}  {e[2]}: {e[3][:140]}")
 
 
+# ---------------------------------------------------------------------------- compare
+
+# The grid the route comparison lays both tracks on, in meters.
+GRID_M = 100
+
+# Below this share of either track's cells in the other's, two drives are not one route.
+ROUTE_OVERLAP = 0.80
+
+# Two drives of one route whose distances differ by more than this are not the same drive.
+ROUTE_DISTANCE = 0.10
+
+# A holder that held its channel for less than this share of the channel's time leaves the
+# channel `mixed`: the yield is not one board's.
+MIXED_SHARE = 0.10
+
+# A board whose recall on the 5 GHz channels it held falls below this, over at least WEAK_UNION
+# networks, is flagged weak. A channel whose recall moves by SWING or more over at least
+# WEAK_UNION networks, with another board holding it, is flagged too.
+WEAK_RECALL = 0.70
+WEAK_UNION = 50
+SWING = 0.30
+
+ZERO_BSSID = b"\x00" * 6
+
+
+class Capture:
+    """What --compare reads from one capture, without printing: the capture row, the settings
+    in force at its end, the board in each slot, the track, the networks and the channel
+    holders."""
+
+    def __init__(self, path, name):
+        self.path, self.name = path, name
+        db = Db(path)
+        cols = ("started_at", "ended_at", "bridge_mac", "node_board")
+        row = dict(zip(cols, db.q(f"SELECT {', '.join(cols)} FROM capture")[0]))
+        self.start, self.end = row["started_at"], row["ended_at"]
+        self.bridge, self.board = row["bridge_mac"], row["node_board"]
+        kv = dict(db.q("SELECT k, v FROM kv"))
+        self.commit = kv.get("capture.host_commit", "?")
+        settings = final_settings(kv)
+        self.pool = settings.get("pool", "none")
+        self.planner = settings.get("planner", "none")
+        self.sparse = settings.get("sparse_nodes", "none")
+        # A slot's latest board, as load_boards reads it.
+        self.boards = {slot: mac for slot, mac, _ in
+                       db.q("SELECT slot, mac, MAX(rowid) FROM node GROUP BY slot")}
+        self.fixes = fixes_of(db)
+        self.meters, self.speeds, _ = track(self.fixes)
+        # Seconds between consecutive fixes under 1 m/s, over gaps of 5 s or less.
+        self.stopped = 0.0
+        for (t0, a0, o0), (t1, a1, o1) in zip(self.fixes, self.fixes[1:]):
+            dt = (t1 - t0) / 1000
+            if 0 < dt <= 5 and meters_between(a0, o0, a1, o1) / dt < 1.0:
+                self.stopped += dt
+        # bssid -> Counter(channel -> rows), over the networks the yield section counts.
+        self.rows = defaultdict(Counter)
+        for bssid, channel, n in db.q(f"SELECT bssid, channel, COUNT(*) FROM observation "
+                                      f"WHERE {GROUPED_SQL} GROUP BY 1, 2"):
+            if bssid != ZERO_BSSID:
+                self.rows[bssid][channel] += n
+        self.holders = self._holders(db)
+
+    def _holders(self, db):
+        """channel -> (slot, share size, mixed): the slot whose shares held the channel longest,
+        the size of the share that gave it most of that time, and whether another slot held it
+        for MIXED_SHARE or more of the channel's time. Time is counted as radio_time counts it."""
+        rows = db.q("SELECT rx_at, slot, epoch, channels, ble FROM assignment ORDER BY id")
+        end = self.end or db.one("SELECT MAX(rx_at) FROM observation")
+        held = defaultdict(Counter)  # channel -> slot -> ms
+        sizes = defaultdict(Counter)  # (channel, slot) -> share size -> ms
+        for k, (at, slot, epoch, bits, is_ble) in enumerate(rows):
+            chans = [c for i, c in enumerate(SCAN_CHANNELS) if bits >> i & 1]
+            if epoch == 0 or is_ble or not chans or end is None:
+                continue
+            until = next((r[0] for r in rows[k + 1:] if r[1] == slot), end)
+            span = max(0, until - at)
+            for c in chans:
+                held[c][slot] += span
+                sizes[(c, slot)][len(chans)] += span
+        out = {}
+        for c, slots in held.items():
+            (slot, ms), = slots.most_common(1)
+            total = sum(slots.values())
+            if not total:
+                continue
+            size = sizes[(c, slot)].most_common(1)[0][0]
+            out[c] = (slot, size, total - ms >= MIXED_SHARE * total)
+        return out
+
+    def label(self, slot):
+        return label(slot, self.board)
+
+    def holder(self, channel):
+        """The holder of `channel` as (slot, board MAC, share size, mixed), or None."""
+        h = self.holders.get(channel)
+        if h is None:
+            return None
+        slot, size, mixed = h
+        return slot, self.boards.get(slot), size, mixed
+
+    def holder_text(self, channel):
+        h = self.holder(channel)
+        if h is None:
+            return "-"
+        slot, mac, size, mixed = h
+        return f"{self.label(slot)} {short(mac)} 1/{size}{'*' if mixed else ''}"
+
+
+def network_channels(a, b):
+    """bssid -> channel over both captures: the channel most of its rows name, the lowest on a
+    tie, so each network of the union sits on one channel."""
+    out = {}
+    for bssid in a.rows.keys() | b.rows.keys():
+        counts = a.rows.get(bssid, Counter()) + b.rows.get(bssid, Counter())
+        out[bssid] = min(counts, key=lambda c: (-counts[c], c))
+    return out
+
+
+def recall(found, union):
+    return f"{found}/{union} {pct(found, union)}" if union else "-"
+
+
+def compare_header(a, b):
+    section("compare")
+    for c in (a, b):
+        span = f"{dur(c.end - c.start)}" if c.end else "still running"
+        print(f"  {c.name}  {c.path}")
+        print(f"     started {utc(c.start)}  {span}  planner {c.planner}  sparse nodes "
+              f"{c.sparse}  pool {c.pool}")
+        print(f"     bridge {short(c.bridge)}  board {c.board}  host {c.commit}")
+    if a.pool != b.pool:
+        flag("WARN", "compare", f"the pools differ ({a.pool} against {b.pool}): the drives were "
+             "not dealt the same channels", "SELECT k, v FROM kv WHERE k LIKE 'capture.settings%'")
+    print("  board per slot:")
+    moved = []
+    for slot in sorted(a.boards.keys() | b.boards.keys()):
+        ma, mb = a.boards.get(slot), b.boards.get(slot)
+        mark = "" if ma == mb else "  differs"
+        if ma != mb:
+            moved.append(a.label(slot))
+        print(f"    {a.label(slot):<4} {a.name} {short(ma)}  {b.name} {short(mb)}{mark}")
+    if moved:
+        flag("INFO", "compare", f"{len(moved)} slot(s) held another board on the other drive "
+             f"({', '.join(moved)}): compare boards, not slots", "SELECT slot, mac FROM node")
+
+
+def cells(c, lat0):
+    """Each GRID_M cell a track crossed -> the time it first did."""
+    out = {}
+    scale = math.cos(math.radians(lat0))
+    for t, lat, lon in c.fixes:
+        key = (int(lat * 111_320 // GRID_M), int(lon * 111_320 * scale // GRID_M))
+        out.setdefault(key, t)
+    return out
+
+
+def spearman(xs, ys):
+    """The rank correlation of two equal-length lists of distinct values, or None under three."""
+    n = len(xs)
+    if n < 3:
+        return None
+    rx = {v: i for i, v in enumerate(sorted(xs))}
+    ry = {v: i for i, v in enumerate(sorted(ys))}
+    d2 = sum((rx[x] - ry[y]) ** 2 for x, y in zip(xs, ys))
+    return 1 - 6 * d2 / (n * (n * n - 1))
+
+
+def compare_route(a, b):
+    section("route")
+    for c in (a, b):
+        speed = (f"p50 {pctile(c.speeds, 50) * 3.6:.0f}  p95 {pctile(c.speeds, 95) * 3.6:.0f}"
+                 if c.speeds else "n/a")
+        print(f"  {c.name}  ~km {c.meters / 1000:.1f}  speed km/h {speed}  stopped "
+              f"{c.stopped:.0f} s  fixes {len(c.fixes)}")
+    if not a.fixes or not b.fixes:
+        print("  no fixes on one drive: the route cannot be compared")
+        flag("WARN", "route", "a capture has no fixes, so the drives cannot be shown to share a "
+             "route", "SELECT COUNT(*) FROM observation WHERE lat IS NOT NULL")
+        return
+    lat0 = (a.fixes[0][1] + b.fixes[0][1]) / 2
+    ca, cb = cells(a, lat0), cells(b, lat0)
+    shared = [k for k in ca if k in cb]
+    in_b, in_a = len(shared) / len(ca), len(shared) / len(cb)
+    # Over the shared cells, the order each drive first reached them: 1 is the same direction.
+    rho = spearman([ca[k] for k in shared], [cb[k] for k in shared])
+    rho_text = "n/a" if rho is None else f"{rho:.2f}"
+    print(f"  {GRID_M} m cells  {a.name} {len(ca)}  {b.name} {len(cb)}  shared {len(shared)} "
+          f"({in_b:.0%} of {a.name}, {in_a:.0%} of {b.name})  visit order correlation "
+          f"{rho_text} (1 is the same direction)")
+    gap = abs(a.meters - b.meters) / max(a.meters, b.meters) if max(a.meters, b.meters) else 0
+    why = []
+    if min(in_a, in_b) < ROUTE_OVERLAP:
+        why.append(f"under {ROUTE_OVERLAP:.0%} of a track is shared")
+    if gap > ROUTE_DISTANCE:
+        why.append(f"the distances differ by {gap:.0%}")
+    if rho is not None and rho < 0.5:
+        why.append(f"the visit order correlates at {rho:.2f}, so the route was driven another way")
+    if why:
+        flag("WARN", "route", "the drives are not one route (" + "; ".join(why) + "): their "
+             "yields differ by place as well as by plan")
+    else:
+        print("  one route: compare the yields below")
+
+
+def compare_networks(a, b, chan):
+    section("networks")
+    for c in (a, b):
+        n = len(c.rows)
+        km = c.meters / 1000
+        per_km = f"  {n / km:.1f} per km" if km else ""
+        print(f"  {c.name}  {n}{per_km}")
+    both = a.rows.keys() & b.rows.keys()
+    print(f"  both {len(both)}  only {a.name} {len(a.rows.keys() - b.rows.keys())}  "
+          f"only {b.name} {len(b.rows.keys() - a.rows.keys())}")
+    print("  recall is a drive's share of the networks either drive heard")
+    print(f"  {'group':<12} {'union':>6}  {a.name + ' found':>18}  {b.name + ' found':>18}")
+    for g, title in enumerate(GROUPS):
+        union = [s for s, c in chan.items() if channel_group(c) == g]
+        fa = sum(1 for s in union if s in a.rows)
+        fb = sum(1 for s in union if s in b.rows)
+        print(f"  {title:<12} {len(union):>6}  {recall(fa, len(union)):>18}  "
+              f"{recall(fb, len(union)):>18}")
+
+
+def per_channel(a, b, chan):
+    """channel -> (union, found by a, found by b), for every channel with a network."""
+    out = defaultdict(lambda: [0, 0, 0])
+    for bssid, c in chan.items():
+        row = out[c]
+        row[0] += 1
+        row[1] += bssid in a.rows
+        row[2] += bssid in b.rows
+    return out
+
+
+def same_board(a, b, channel):
+    ha, hb = a.holder(channel), b.holder(channel)
+    return ha is not None and hb is not None and ha[1] is not None and ha[1] == hb[1]
+
+
+def compare_channels(a, b, counts):
+    section("channels")
+    print("  holder: the node whose shares held the channel longest, its board and share size "
+          f"(* another node held it {MIXED_SHARE:.0%}+ of the time); = the same board on both")
+    print(f"  {'ch':>4} {'group':<11} {a.name + ' holder':<18} {b.name + ' holder':<18} "
+          f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}")
+    order = sorted(counts, key=lambda c: (channel_group(c), -counts[c][0], c))
+    for c in order:
+        union, fa, fb = counts[c]
+        same = "=" if same_board(a, b, c) else " "
+        print(f"  {c:>4} {GROUPS[channel_group(c)]:<11} {a.holder_text(c):<18} "
+              f"{b.holder_text(c):<18} {union:>5}  {recall(fa, union):>14}  "
+              f"{recall(fb, union):>14} {same}")
+        ha, hb = a.holder(c), b.holder(c)
+        if (union >= WEAK_UNION and abs(fa - fb) >= SWING * union and ha and hb
+                and not same_board(a, b, c)):
+            flag("INFO", "channel",
+                 f"channel {c}: recall {pct(fa, union)} on {a.name} ({a.holder_text(c)}) against "
+                 f"{pct(fb, union)} on {b.name} ({b.holder_text(c)}), over {union} networks, "
+                 "with another board holding it: the board, not the plan, may explain this",
+                 f"SELECT slot, COUNT(DISTINCT bssid) FROM observation WHERE channel={c} "
+                 "GROUP BY 1")
+
+
+def compare_same_board(a, b, counts):
+    section("same board")
+    same = [c for c in sorted(counts) if same_board(a, b, c)]
+    if not same:
+        print("  no channel had the same holder board on both drives")
+        return
+    print("  channels one board held on both drives: the plan's own effect, the board held "
+          "constant")
+    totals = [0, 0, 0]
+    for c in same:
+        union, fa, fb = counts[c]
+        for i, v in enumerate((union, fa, fb)):
+            totals[i] += v
+        ha, hb = a.holder(c), b.holder(c)
+        print(f"  {c:>4}  {a.label(ha[0]):<4} {short(ha[1])}  {a.name} 1/{ha[2]}  {b.name} "
+              f"1/{hb[2]}  union {union:>5}  {a.name} {recall(fa, union):>14}  {b.name} "
+              f"{recall(fb, union):>14}")
+    union, fa, fb = totals
+    print(f"  total  union {union}  {a.name} {recall(fa, union)}  {b.name} {recall(fb, union)}")
+
+
+def compare_boards(a, b, counts):
+    section("boards")
+    print("  a board's recall over the channels it held, by band, per drive")
+    # In slot order, A's boards first, then any board only B held.
+    boards = []
+    for c in (a, b):
+        for slot in sorted(c.boards, key=lambda s: ("AB".find(s[0]), s)):
+            mac = c.boards[slot]
+            if mac is not None and mac not in boards:
+                boards.append(mac)
+    for mac in boards:
+        parts = []
+        for c in (a, b):
+            slot = next((s for s, m in c.boards.items() if m == mac), None)
+            if slot is None:
+                parts.append(f"{c.name} -")
+                continue
+            held = sorted(ch for ch, h in c.holders.items() if h[0] == slot)
+            bands = []
+            for title, five in (("2.4", False), ("5", True)):
+                mine = [ch for ch in held if (ch > 14) == five and ch in counts]
+                union = sum(counts[ch][0] for ch in mine)
+                found = sum(counts[ch][1 if c is a else 2] for ch in mine)
+                if mine:
+                    bands.append(f"{title} GHz {recall(found, union)} "
+                                 f"({' '.join(map(str, mine))})")
+                if five and union >= WEAK_UNION and found < WEAK_RECALL * union:
+                    flag("INFO", "board",
+                         f"board {short(mac)} ({c.label(slot)} on {c.name}) caught "
+                         f"{pct(found, union)} of the {union} networks on the 5 GHz channels it "
+                         f"held ({' '.join(map(str, mine))}): a weak 5 GHz receiver, or its "
+                         "place in the enclosure",
+                         f"SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE "
+                         f"slot='{slot}' AND channel > 14 GROUP BY 1")
+            parts.append(f"{c.name} {c.label(slot)}  " + ("  ".join(bands) or "held nothing"))
+        print(f"  {short(mac)}  " + "   ".join(parts))
+
+
+def compare(path_a, path_b):
+    """Print the comparison of two drives, then the FLAGS."""
+    a, b = Capture(path_a, "A"), Capture(path_b, "B")
+    print(f"compare of {path_a} (A) and {path_b} (B) (read-only)")
+    compare_header(a, b)
+    compare_route(a, b)
+    chan = network_channels(a, b)
+    compare_networks(a, b, chan)
+    counts = per_channel(a, b, chan)
+    compare_channels(a, b, counts)
+    compare_same_board(a, b, counts)
+    compare_boards(a, b, counts)
+    print_flags()
+
+
+def check_version(path):
+    found = Db(path).one("PRAGMA user_version")
+    if found != SCHEMA_VERSION:
+        sys.exit(f"{path} is schema version {found}, and this survey reads {SCHEMA_VERSION} "
+                 "only: survey it with the wartui build that wrote it")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("db")
     ap.add_argument("--log", help="the --log-file from the same run")
     ap.add_argument("--node", help="limit per-node detail to one node, by slot label, bus name "
                                    "or the last two octets of a board its slot held")
+    ap.add_argument("--compare", metavar="OTHER_DB",
+                    help="compare this capture (A) with another drive of the same route (B), "
+                         "channel by channel and board by board, in place of the survey")
     args = ap.parse_args()
+    if args.compare:
+        if args.log or args.node:
+            ap.error("--compare takes no --log or --node: survey each capture for those")
+        check_version(args.db)
+        check_version(args.compare)
+        compare(args.db, args.compare)
+        return
+    check_version(args.db)
     db = Db(args.db)
-    found = db.one("PRAGMA user_version")
-    if found != SCHEMA_VERSION:
-        sys.exit(f"{args.db} is schema version {found}, and this survey reads {SCHEMA_VERSION} "
-                 "only: survey it with the wartui build that wrote it")
     ctx = {"only": args.node.upper() if args.node else None}
     print(f"survey of {args.db} (read-only)")
     print(f"tables: {', '.join(sorted(db.tables))}")
@@ -1787,6 +2175,10 @@ def main():
     if args.log:
         log(args.log, ctx)
 
+    print_flags()
+
+
+def print_flags():
     section("FLAGS")
     order = {"ERROR": 0, "WARN": 1, "INFO": 2}
     for sev, area, text, sql in sorted(FLAGS, key=lambda f: order[f[0]]):

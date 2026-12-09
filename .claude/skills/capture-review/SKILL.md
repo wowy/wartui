@@ -43,6 +43,20 @@ The survey is a starting point, not the review. Its thresholds are blunt: read e
 just the flags, and look for what it does not check (a node whose numbers are unlike its
 siblings', a figure that moves at the same minute as another).
 
+**Comparing two drives.** When the user asks how two captures differ, as in a planner A/B or a
+firmware change driven over one route, run:
+
+```sh
+python3 -I .claude/skills/capture-review/scripts/survey.py A.db --compare B.db
+```
+
+It prints a comparison in place of the survey, so survey each capture for its own health first.
+Its `route` section says whether the tracks are one route. Recall is a drive's share of the
+networks either drive heard. On 5 GHz a network is heard almost only by the node holding its
+channel, so a channel's recall follows the board that held it as much as the plan. Read `same
+board` (the channels one board held on both drives, which is the plan's own effect) and `boards`
+(each board's recall on the channels it held) before crediting either plan with a difference.
+
 Then look at what the capture produced for the user, which the survey does not open:
 
 - **The export.** Run `wartui export --db <db> -o <scratch dir>/export.csv`, which writes
