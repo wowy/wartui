@@ -116,7 +116,9 @@ class WartuiApplication : Application() {
                     },
                 io = Dispatchers.IO,
             )
-        settings.open()
+        // Off the main thread: the settings file's read and the keys' decryption come before the
+        // first frame otherwise. The activity draws nothing until the gate opens or refuses.
+        scope.launch { settings.open() }
 
         scope.launch {
             val core = settings.opened()

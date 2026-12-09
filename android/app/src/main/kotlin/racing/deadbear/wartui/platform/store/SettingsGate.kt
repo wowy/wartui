@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.SettingsException
@@ -49,6 +51,10 @@ interface Boot<S : Any> {
  *
  * A reset is the operator's way out: it moves [file] aside as `wartui.toml.bad`, where they can
  * still read what they had, clears the stored keys, and opens on defaults.
+ *
+ * Opening and resetting take turns, each reading the state again once it holds its turn. Each
+ * start is a core with a radio of its own, so a reset confirmed twice, or one racing the first
+ * open, must start one.
  */
 class SettingsGate<S : Any>(
     private val file: File,
@@ -59,8 +65,35 @@ class SettingsGate<S : Any>(
     private val mutableState = MutableStateFlow<SettingsGateState>(SettingsGateState.Opening)
     val state: StateFlow<SettingsGateState> = mutableState.asStateFlow()
 
-    /** Open the settings, and start the app core when they open. */
-    fun open() {
+    /** Held by an open or a reset while it works. */
+    private val turn = Mutex()
+
+    /** Open the settings, and start the app core when they open. Does nothing once tried. */
+    suspend fun open() =
+        turn.withLock {
+            if (state.value != SettingsGateState.Opening) return@withLock
+            withContext(io) { start() }
+        }
+
+    /** Set the refused settings aside and start on defaults. Does nothing unless they were refused. */
+    suspend fun reset() =
+        turn.withLock {
+            if (state.value !is SettingsGateState.Refused) return@withLock
+            withContext(io) {
+                if (file.exists()) {
+                    val aside = File(file.parentFile, "${file.name}.bad")
+                    Files.move(file.toPath(), aside.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                secrets.clear()
+                start()
+            }
+        }
+
+    /**
+     * Sets the state where the core starts, not after the caller resumes: a caller cancelled
+     * meanwhile would otherwise drop a running core and leave the settings reading refused.
+     */
+    private fun start() {
         val settings =
             try {
                 boot.settings()
@@ -70,18 +103,6 @@ class SettingsGate<S : Any>(
             }
         mutableState.value = SettingsGateState.Open(boot.core(settings))
     }
-
-    /** Set the refused settings aside and start on defaults. Does nothing once they are open. */
-    suspend fun reset() =
-        withContext(io) {
-            if (state.value !is SettingsGateState.Refused) return@withContext
-            if (file.exists()) {
-                val aside = File(file.parentFile, "${file.name}.bad")
-                Files.move(file.toPath(), aside.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            secrets.clear()
-            open()
-        }
 
     /** The app core, once the settings have opened. */
     suspend fun opened(): AppCore = state.mapNotNull { (it as? SettingsGateState.Open)?.core }.first()

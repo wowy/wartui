@@ -71,6 +71,30 @@ class PermissionGateTest {
     }
 
     @Test
+    fun `permission gate reports location denied for good when precise was refused for good over approximate`() {
+        grantsFromSet()
+        // Approximate held and precise refused twice: Android shows no dialog and no rationale.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        whenever(asked.asked(any())).thenAnswer { it.getArgument<AppPermission>(0) == AppPermission.Location }
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.DeniedForGood, gate.state.value.location)
+    }
+
+    @Test
+    fun `permission gate reports location denied when the system still offers precise over approximate`() {
+        grantsFromSet()
+        // Precise refused once: the system explains before it asks again.
+        granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        whenever(platform.showsRationale(any())).thenAnswer { it.getArgument<String>(0) == Manifest.permission.ACCESS_FINE_LOCATION }
+
+        val gate = PlatformPermissionGate(platform, asked)
+
+        assertEquals(Grant.Denied, gate.state.value.location)
+    }
+
+    @Test
     fun `permission gate reports not asked when nothing was asked yet`() {
         whenever(platform.apiLevel).thenReturn(36)
 

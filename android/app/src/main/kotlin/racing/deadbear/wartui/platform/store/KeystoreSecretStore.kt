@@ -25,6 +25,12 @@ import javax.crypto.spec.GCMParameterSpec
  * Keystore was cleared, fails to load rather than reading as no keys, so the settings refuse to
  * open and the operator's reset clears both.
  *
+ * The Keystore also fails with unchecked exceptions, `ProviderException` and
+ * `IllegalStateException` among them. Each is a [StoreFailure] too: [load] runs as the settings
+ * open at launch, and one escaping would crash the app on every launch rather than reach the
+ * reset. Its detail names the operation and the exception's class alone, as its message is
+ * unvetted.
+ *
  * The file is the IV's length, the IV, then the ciphertext with its tag.
  */
 class KeystoreSecretStore(
@@ -55,6 +61,8 @@ class KeystoreSecretStore(
         } catch (e: BufferUnderflowException) {
             // A truncated file: its IV runs past its end.
             throw failure("opening the stored API keys", e)
+        } catch (e: RuntimeException) {
+            throw unchecked("opening the stored API keys", e)
         }
     }
 
@@ -75,6 +83,8 @@ class KeystoreSecretStore(
                 throw failure("sealing the API keys", e)
             } catch (e: IOException) {
                 throw failure("opening the Keystore", e)
+            } catch (e: RuntimeException) {
+                throw unchecked("sealing the API keys", e)
             }
         try {
             writeAtomically(file, sealed)
@@ -92,6 +102,8 @@ class KeystoreSecretStore(
             throw failure("deleting the API keys' key", e)
         } catch (e: IOException) {
             throw failure("deleting the API keys' key", e)
+        } catch (e: RuntimeException) {
+            throw unchecked("deleting the API keys' key", e)
         }
     }
 
@@ -116,6 +128,11 @@ class KeystoreSecretStore(
         doing: String,
         e: Exception,
     ) = StoreFailure.Failed(listOfNotNull(doing, e::class.simpleName, e.message).joinToString(": "))
+
+    private fun unchecked(
+        doing: String,
+        e: RuntimeException,
+    ) = StoreFailure.Failed(listOfNotNull(doing, e::class.simpleName).joinToString(": "))
 
     private companion object {
         const val PROVIDER = "AndroidKeyStore"

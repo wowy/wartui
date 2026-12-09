@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,9 @@ class SettingsRefusedViewModel(
 ) : ViewModel() {
     private val mutableConfirming = MutableStateFlow(false)
 
+    /** The reset under way, so a second confirm before the gate moves on starts none. */
+    private var resetting: Job? = null
+
     /** Whether the reset's confirmation is up. */
     val confirming: StateFlow<Boolean> = mutableConfirming.asStateFlow()
 
@@ -26,7 +30,8 @@ class SettingsRefusedViewModel(
 
     fun confirmReset() {
         mutableConfirming.value = false
-        viewModelScope.launch { gate.reset() }
+        if (resetting?.isActive == true) return
+        resetting = viewModelScope.launch { gate.reset() }
     }
 
     fun cancelReset() {

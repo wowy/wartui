@@ -1,5 +1,7 @@
 package racing.deadbear.wartui.platform.store
 
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -60,6 +62,24 @@ class SettingsGateTest {
 
             assertFalse(file.exists())
             assertEquals("[device\n", File(dir, "wartui.toml.bad").readText())
+            verify(secrets).clear()
+            assertSame(core, (gate.state.value as? SettingsGateState.Open)?.core)
+        }
+
+    @Test
+    fun `settings gate starts one core when reset is confirmed twice`() =
+        runTest {
+            whenever(boot.settings()).thenThrow(malformed).thenReturn("defaults")
+            whenever(boot.core("defaults")).thenReturn(core)
+            val gate = SettingsGate(file, secrets, boot, StandardTestDispatcher(testScheduler))
+            gate.open()
+
+            // Two quick confirms: each core is a radio of its own.
+            val first = launch { gate.reset() }
+            val second = launch { gate.reset() }
+            joinAll(first, second)
+
+            verify(boot).core("defaults")
             verify(secrets).clear()
             assertSame(core, (gate.state.value as? SettingsGateState.Open)?.core)
         }

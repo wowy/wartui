@@ -18,6 +18,7 @@ import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.ui.kit.ChannelBar
 import java.time.Instant
@@ -27,12 +28,18 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
 /**
  * The Scan tab's state, from the app core's model, and its taps, as intents.
  *
- * It adds no rule: what is shown, locked or worded is the model's. The one state of its own is
- * whether the stop confirmation is up, which the core has no part in until the operator answers.
+ * What is shown, locked or worded is the model's. The one state of its own is whether the stop
+ * confirmation is up, which the core has no part in until the operator answers.
  *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
  * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. The
  * remedy is the way back after a refusal, so it asks whatever the gate read before.
+ *
+ * The one rule of its own is the fix wait's remedy while location was never asked. The operator
+ * may dismiss the dialog Start showed, which answers nothing: the location feed then reports
+ * nothing, so the model offers no remedy, and the wait would leave no way to ask. Starting was the
+ * operator's act, so the wait offers the grant. Idle offers none: a remembered device reaches it
+ * at launch, with nobody having acted.
  *
  * [utcOffsetS] reads the phone's offset from UTC at the tap, which names the capture for its local
  * second; it is injected so the ViewModel needs no clock or `Context` of its own.
@@ -53,8 +60,12 @@ class ScanViewModel(
     private val confirmingStop = MutableStateFlow(false)
 
     val uiState: StateFlow<ScanUiState> =
-        combine(core.models, confirmingStop, ::scanUiState)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, scanUiState(core.models.value, confirmingStop.value))
+        combine(core.models, gate.state, confirmingStop, ::scanUiState)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                scanUiState(core.models.value, gate.state.value, confirmingStop.value),
+            )
 
     fun startWifi() = start(bluetooth = false)
 
@@ -65,9 +76,9 @@ class ScanViewModel(
         askForLocation()
     }
 
-    /** What the model offers for a lost location feed: the permission again, or location's settings. */
+    /** The remedy the tab shows for a lost location feed: the permission again, or location's settings. */
     fun remedy() {
-        when (core.models.value.scan.locationRemedy) {
+        when (uiState.value.shownRemedy()) {
             LocationRemedy.GRANT -> {
                 // Refused for good, the system shows no dialog: only the app's settings grant it.
                 if (gate.state.value.location == Grant.DeniedForGood) {
@@ -113,8 +124,16 @@ class ScanViewModel(
     }
 }
 
+private fun ScanUiState.shownRemedy(): LocationRemedy? =
+    when (this) {
+        is ScanUiState.Idle -> remedy
+        is ScanUiState.FixWait -> remedy
+        is ScanUiState.NoBridge, is ScanUiState.Scanning, ScanUiState.Stopping, is ScanUiState.Summary -> null
+    }
+
 private fun scanUiState(
     model: AppModel,
+    permissions: PermissionState,
     confirmingStop: Boolean,
 ): ScanUiState {
     val scan = model.scan
@@ -128,7 +147,8 @@ private fun scanUiState(
         }
 
         Stage.WAITING_FOR_FIX -> {
-            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, scan.locationRemedy, confirmingStop)
+            val remedy = scan.locationRemedy ?: LocationRemedy.GRANT.takeIf { permissions.location == Grant.NotAsked }
+            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, confirmingStop)
         }
 
         Stage.SCANNING -> {

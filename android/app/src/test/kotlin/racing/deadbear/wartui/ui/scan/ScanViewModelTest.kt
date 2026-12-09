@@ -55,6 +55,8 @@ class ScanViewModelTest {
 
     private val idle = appModel(stage = Stage.IDLE, scan = scanModel().copy(canStart = null))
 
+    private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
+
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -67,11 +69,12 @@ class ScanViewModelTest {
 
     private fun viewModel(model: AppModel): ScanViewModel {
         whenever(core.models).thenReturn(MutableStateFlow(model))
+        whenever(gate.state).thenReturn(permissions)
         return ScanViewModel(core, gate, screens, LocationPrompter(gate), utcOffsetS = { OFFSET_S })
     }
 
     private fun locationReads(grant: Grant) {
-        whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, grant, Grant.Granted)))
+        permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted)
     }
 
     @Test
@@ -158,7 +161,46 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             verify(screens).locationSettings()
-            verifyNoInteractions(gate)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `scan view model offers grant while waiting for a fix when location was never asked`() =
+        runTest(dispatcher) {
+            // The operator dismissed the dialog Start showed: the feed reports nothing, so the
+            // model offers no remedy.
+            locationReads(Grant.NotAsked)
+            val line = TextLine("no fix from the phone yet", Tone.WARNING)
+            val scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL))
+            val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model asks for location when grant is tapped while waiting for a fix`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val scan = scanModel().copy(fixWait = FixWaitModel(TextLine("no fix from the phone yet", Tone.WARNING), 12UL))
+
+            viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan)).remedy()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model offers no remedy when idle and location was never asked`() =
+        runTest(dispatcher) {
+            // A remembered device reaches idle at launch, with nobody having acted.
+            locationReads(Grant.NotAsked)
+            val model = viewModel(idle)
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null), model.uiState.value)
         }
 
     @Test

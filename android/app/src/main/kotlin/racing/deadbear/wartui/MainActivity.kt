@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             WartuiTheme {
                 val settings by app.settings.state.collectAsStateWithLifecycle()
                 when (val state = settings) {
-                    // The application opens the settings before any activity starts.
+                    // The application opens the settings off the main thread, from its start.
                     SettingsGateState.Opening -> Unit
 
                     is SettingsGateState.Open -> Tabs(state.core)

@@ -25,7 +25,9 @@ internal val BLUETOOTH_PERMISSIONS = listOf(Manifest.permission.BLUETOOTH_SCAN, 
  * once when it will not show its dialog, so a stale note never stops a real ask.
  *
  * A permission granted in part reads [Grant.Denied]: the operator picked approximate location,
- * and Android still offers precise.
+ * and Android still offers precise. Location held approximate reads [Grant.DeniedForGood] once
+ * precise was refused for good: the system shows no dialog for it, and only the app's settings
+ * grant it. Android tells that apart by precise's rationale alone, since approximate is granted.
  */
 class PlatformPermissionGate(
     private val platform: PermissionPlatform,
@@ -67,10 +69,19 @@ class PlatformPermissionGate(
         when {
             permission == AppPermission.Notifications && platform.apiLevel < Build.VERSION_CODES.TIRAMISU -> Grant.Granted
             needs(permission).all(platform::granted) -> Grant.Granted
+            permission == AppPermission.Location && platform.granted(Manifest.permission.ACCESS_COARSE_LOCATION) -> preciseRefused()
             asks(permission).any(platform::granted) -> Grant.Denied
             asks(permission).any(platform::showsRationale) -> Grant.Denied
             asked.asked(permission) -> Grant.DeniedForGood
             else -> Grant.NotAsked
+        }
+
+    /** Location held approximate: whether the system would still offer precise. */
+    private fun preciseRefused(): Grant =
+        when {
+            platform.showsRationale(Manifest.permission.ACCESS_FINE_LOCATION) -> Grant.Denied
+            asked.asked(AppPermission.Location) -> Grant.DeniedForGood
+            else -> Grant.Denied
         }
 
     /** The system permissions a request for [permission] shows. */
