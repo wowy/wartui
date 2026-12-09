@@ -369,10 +369,10 @@ the bottom one and a crate of its own.
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
   gate a ViewModel asks, its rules over a platform interface the project owns, and the system's
   own screens. Its `LocationPrompter` asks for location only on an operator's action that needs
-  it (Connect, Simulate, Start, Start without a fix, opening the Map tab, and the Scan tab's
-  remedy), never at launch and never on a model change: a remembered device connects at launch
-  and wants location with nobody having acted. The other adapters the core starts with each
-  sit behind an interface the project owns, so their rules run in JVM tests:
+  it (Start, Start without a fix, opening the Map tab, and the Scan tab's remedy), never at
+  launch and never on a model change: a remembered device connects at launch and wants location
+  with nobody having acted. Connect asks for Bluetooth only. The other adapters the core starts
+  with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which

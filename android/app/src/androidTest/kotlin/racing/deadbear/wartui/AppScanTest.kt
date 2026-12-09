@@ -40,7 +40,7 @@ class AppScanTest {
 
     companion object {
         /**
-         * Simulate asks for location, and the system's dialog would stand over the app. Granted
+         * Start asks for location, and the system's dialog would stand over the app. Granted
          * before the activity starts, the gate reads it granted and nothing asks.
          */
         @JvmStatic

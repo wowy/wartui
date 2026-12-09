@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter) }
-        val device = viewModel { DeviceViewModel(core, permissions, app.prompter) }
+        val device = viewModel { DeviceViewModel(core, permissions) }
         Shell(shell = shell, scan = scan, device = device)
     }
 
