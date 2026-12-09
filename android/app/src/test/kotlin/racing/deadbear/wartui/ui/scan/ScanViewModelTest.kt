@@ -59,6 +59,8 @@ class ScanViewModelTest {
 
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
+    private val serviceRefused = MutableStateFlow(false)
+
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -74,7 +76,15 @@ class ScanViewModelTest {
     private fun viewModel(models: MutableStateFlow<AppModel>): ScanViewModel {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
-        return ScanViewModel(core, gate, screens, LocationPrompter(gate), NotificationPrompter(gate), utcOffsetS = { OFFSET_S })
+        return ScanViewModel(
+            core,
+            gate,
+            screens,
+            LocationPrompter(gate),
+            NotificationPrompter(gate),
+            serviceRefused,
+            utcOffsetS = { OFFSET_S },
+        )
     }
 
     private fun locationReads(grant: Grant) {
@@ -320,6 +330,17 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(true, (model.uiState.value as? ScanUiState.FixWait)?.foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model says foreground only when the service is refused`() =
+        runTest(dispatcher) {
+            // Every grant is held, and Android refused the service all the same.
+            serviceRefused.value = true
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(true, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
         }
 
     @Test

@@ -208,7 +208,7 @@ private fun Remedy(
     BlockButton(text = stringResource(text), onClick = onRemedy)
 }
 
-/** The scan runs only while the app is in the foreground: no grant lets the capture's service run. */
+/** The scan runs only while the app is in the foreground: the capture's service is not permitted or was refused. */
 @Composable
 private fun ForegroundOnly() {
     StatusLine(

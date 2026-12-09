@@ -30,7 +30,7 @@ sealed interface ScanUiState {
     /**
      * A capture holding its scan for a fix. [line] and [waitedS] are absent while the capture has
      * no view to word them from. [remedy] is as [Idle]'s. [foregroundOnly] says no grant lets the
-     * capture's service run, so the scan stops with the screen.
+     * capture's service run, or Android refused it, so the scan stops with the screen.
      */
     data class FixWait(
         val line: TextLine?,

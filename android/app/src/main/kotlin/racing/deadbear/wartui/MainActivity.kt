@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
-        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications) }
+        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
         val tap by taps.collectAsStateWithLifecycle()
         LaunchedEffect(tap) {

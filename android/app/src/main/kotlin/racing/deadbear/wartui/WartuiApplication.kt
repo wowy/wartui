@@ -92,6 +92,10 @@ class WartuiApplication : Application() {
     lateinit var notices: CaptureNotifications
         private set
 
+    /** What starts the capture's service, which also hears when the service is refused. */
+    lateinit var serviceStarter: AndroidServiceStarter
+        private set
+
     /** The system's own screens, for every ViewModel that opens one. */
     lateinit var screens: SystemScreens
         private set
@@ -119,6 +123,7 @@ class WartuiApplication : Application() {
         notifications = NotificationPrompter(gate)
         phonePrefs = DefaultPhonePrefs()
         notices = CaptureNotifications(this, Dispatchers.Main)
+        serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
         screens = androidScreens
 
@@ -160,7 +165,7 @@ class WartuiApplication : Application() {
             CaptureServiceController(
                 models = core.models,
                 permissions = gate.state,
-                starter = AndroidServiceStarter(this@WartuiApplication, LogcatLog()),
+                starter = serviceStarter,
                 notifier = CaptureNotifier(core.models, notices),
                 scope = scope,
             )

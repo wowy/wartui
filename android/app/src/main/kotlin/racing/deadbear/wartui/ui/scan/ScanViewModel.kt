@@ -45,6 +45,9 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * operator's act, so the wait offers the grant. Idle offers none: a remembered device reaches it
  * at launch, with nobody having acted.
  *
+ * The tab says the scan runs only in the foreground when no grant lets the capture's service run,
+ * or when [serviceRefused] says Android refused it.
+ *
  * [utcOffsetS] reads the phone's offset from UTC at the tap, which names the capture for its local
  * second; it is injected so the ViewModel needs no clock or `Context` of its own.
  */
@@ -54,6 +57,7 @@ class ScanViewModel(
     private val screens: SystemScreens,
     private val prompter: LocationPrompter,
     private val notifications: NotificationPrompter,
+    serviceRefused: StateFlow<Boolean>,
     private val utcOffsetS: () -> Int = {
         ZoneId
             .systemDefault()
@@ -65,11 +69,11 @@ class ScanViewModel(
     private val confirmingStop = MutableStateFlow(false)
 
     val uiState: StateFlow<ScanUiState> =
-        combine(core.models, gate.state, confirmingStop, ::scanUiState)
+        combine(core.models, gate.state, serviceRefused, confirmingStop, ::scanUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                scanUiState(core.models.value, gate.state.value, confirmingStop.value),
+                scanUiState(core.models.value, gate.state.value, serviceRefused.value, confirmingStop.value),
             )
 
     fun startWifi() = start(bluetooth = false)
@@ -152,10 +156,12 @@ private fun ScanUiState.shownRemedy(): LocationRemedy? =
 private fun scanUiState(
     model: AppModel,
     permissions: PermissionState,
+    serviceRefused: Boolean,
     confirmingStop: Boolean,
 ): ScanUiState {
     val scan = model.scan
-    val foregroundOnly = serviceTypes(permissions).isEmpty()
+    // No grant lets the capture's service run, or Android refused it every type it asked for.
+    val foregroundOnly = serviceTypes(permissions).isEmpty() || serviceRefused
     return when (model.stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> {
             ScanUiState.NoBridge(scan.headline)

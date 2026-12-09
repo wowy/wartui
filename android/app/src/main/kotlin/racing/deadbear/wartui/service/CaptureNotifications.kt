@@ -66,6 +66,11 @@ class CaptureNotifications(
         return builder.build()
     }
 
+    /** Forget the latest notice, so the next service starts with the plain notification. */
+    fun clear() {
+        latest = null
+    }
+
     override suspend fun post(notice: CaptureNotice) {
         latest = notice
         withContext(main) {

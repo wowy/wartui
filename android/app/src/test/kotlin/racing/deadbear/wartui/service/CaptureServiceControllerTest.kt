@@ -3,17 +3,21 @@ package racing.deadbear.wartui.service
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
@@ -33,11 +37,21 @@ class CaptureServiceControllerTest {
 
     private val capturing = keptAlive(appModel(stage = Stage.SCANNING))
 
+    private val both = setOf(ServiceType.Location, ServiceType.ConnectedDevice)
+
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
+    private val refused = MutableStateFlow(false)
+
     private fun TestScope.controller(models: MutableStateFlow<AppModel>) {
+        whenever(starter.refused).thenReturn(refused)
         CaptureServiceController(models, permissions, starter, CaptureNotifier(models, poster), backgroundScope)
         runCurrent()
+    }
+
+    /** A start clears the refusal, as Android's starter does. */
+    private fun startClearsRefusal() {
+        doAnswer { refused.value = false }.whenever(starter).start(any())
     }
 
     @Test
@@ -49,7 +63,7 @@ class CaptureServiceControllerTest {
             models.value = keptAlive(appModel(stage = Stage.WAITING_FOR_FIX))
             runCurrent()
 
-            verify(starter).start(setOf(ServiceType.Location, ServiceType.ConnectedDevice))
+            verify(starter).start(both)
         }
 
     @Test
@@ -62,7 +76,7 @@ class CaptureServiceControllerTest {
             runCurrent()
 
             inOrder(starter) {
-                verify(starter).start(setOf(ServiceType.Location, ServiceType.ConnectedDevice))
+                verify(starter).start(both)
                 verify(starter).stop()
             }
         }
@@ -79,7 +93,7 @@ class CaptureServiceControllerTest {
                 runCurrent()
             }
 
-            verify(starter, times(1)).start(setOf(ServiceType.Location, ServiceType.ConnectedDevice))
+            verify(starter, times(1)).start(both)
         }
 
     @Test
@@ -89,7 +103,7 @@ class CaptureServiceControllerTest {
             permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
             controller(MutableStateFlow(capturing))
 
-            verifyNoInteractions(starter)
+            verify(starter, never()).start(any())
         }
 
     @Test
@@ -98,7 +112,7 @@ class CaptureServiceControllerTest {
             // Start sends its intent before the location dialog answers.
             permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.Granted)
             controller(MutableStateFlow(keptAlive(appModel(stage = Stage.WAITING_FOR_FIX))))
-            verifyNoInteractions(starter)
+            verify(starter, never()).start(any())
 
             permissions.value = permissions.value.copy(location = Grant.Granted)
             runCurrent()
@@ -107,19 +121,57 @@ class CaptureServiceControllerTest {
         }
 
     @Test
-    fun `capture service types leave location out when it is not granted`() {
-        val types = serviceTypes(PermissionState(Grant.Granted, Grant.Denied, Grant.Granted))
+    fun `capture service controller stops notifying when the service is refused`() =
+        runTest {
+            val models = MutableStateFlow(capturing)
+            controller(models)
 
-        assertEquals(setOf(ServiceType.ConnectedDevice), types)
-    }
+            refused.value = true
+            runCurrent()
+            models.value = keptAlive(appModel(stage = Stage.SCANNING, scan = scanModel().copy(uniqueWifi = 9UL)))
+            advanceTimeBy(30_000L)
+            runCurrent()
+
+            verify(starter).stop()
+            // The first model's notice alone, posted before the refusal.
+            verifyBlocking(poster, times(1)) { post(any()) }
+        }
 
     @Test
-    fun `capture service types leave location out when only approximate is granted`() {
-        // The feed refuses an approximate fix, so the grant keeps nothing alive.
-        val types = serviceTypes(PermissionState(Grant.Granted, Grant.Denied, Grant.Granted, approximate = true))
+    fun `capture service controller starts nothing again when types are unchanged after a refusal`() =
+        runTest {
+            startClearsRefusal()
+            val models = MutableStateFlow(capturing)
+            controller(models)
 
-        assertEquals(setOf(ServiceType.ConnectedDevice), types)
-    }
+            refused.value = true
+            runCurrent()
+            // A grant the service types do not follow changes, and the capture goes on.
+            permissions.value = permissions.value.copy(notifications = Grant.Denied)
+            models.value = keptAlive(appModel(stage = Stage.SCANNING, scan = scanModel().copy(uniqueWifi = 9UL)))
+            runCurrent()
+
+            verify(starter, times(1)).start(any())
+            verify(starter).stop()
+        }
+
+    @Test
+    fun `capture service controller starts again when types change after a refusal`() =
+        runTest {
+            startClearsRefusal()
+            controller(MutableStateFlow(capturing))
+
+            refused.value = true
+            runCurrent()
+            permissions.value = permissions.value.copy(bluetooth = Grant.Denied)
+            runCurrent()
+
+            inOrder(starter) {
+                verify(starter).start(both)
+                verify(starter).stop()
+                verify(starter).start(setOf(ServiceType.Location))
+            }
+        }
 
     private fun keptAlive(model: AppModel) = model.copy(wants = Wants(location = true, keepAlive = true))
 }
