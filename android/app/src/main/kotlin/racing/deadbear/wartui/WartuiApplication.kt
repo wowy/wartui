@@ -66,7 +66,13 @@ class WartuiApplication : Application() {
         Os.setenv("SQLITE_TMPDIR", cacheDir.absolutePath, true)
         logTo(LogcatSink(), LogLevel.INFO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val driver = GattDriver(AndroidStack(this), CoroutineSerial(scope, Dispatchers.Default, LogcatLog()), linkUuids())
+        val uuids = linkUuids()
+        val driver =
+            GattDriver(
+                AndroidStack(this, uuids.id.toInt()),
+                CoroutineSerial(scope, Dispatchers.Default, LogcatLog()),
+                uuids,
+            )
         val radio = Radio(driver)
         driver.attach(radio)
         val app =
