@@ -56,10 +56,10 @@ data class WartuiColors(
 
     companion object {
         /**
-         * The hint's gray and the severities, the terminal's green, cyan, yellow and red, are at
+         * The hint's gray and the notice, warning and fault colors, a teal, yellow and red, are at
          * the values the Pager draws them with (`crates/wartui-pager/src/screen.rs`), so one state
-         * reads alike on every front end. The cyan is a darker teal than the terminal's, still 6:1
-         * against the ground and under `onFill`.
+         * reads alike on every front end. Ordinary text is the terminal's green, and ok a lighter
+         * phosphor green that stands apart from it; the Pager draws its text white.
          *
          * Heat follows inferno's upper range: its lightness rises step by step, so the order
          * reads without hue, to a color-blind eye too, and its dimmest step still shows over a
@@ -72,11 +72,11 @@ data class WartuiColors(
             WartuiColors(
                 ground = Color(0xFF060C06),
                 raised = Color(0xFF0D1A0C),
-                text = Color(0xFFA4F09C),
+                text = Color(0xFF2ECC40),
                 onFill = Color(0xFF060C06),
                 dim = Color(0xFF4A6B46),
                 hint = Color(0xFF9A9A9A),
-                ok = Color(0xFF2ECC40),
+                ok = Color(0xFFA4F09C),
                 notice = Color(0xFF229E9E),
                 warning = Color(0xFFFFDC00),
                 fault = Color(0xFFFF4136),
