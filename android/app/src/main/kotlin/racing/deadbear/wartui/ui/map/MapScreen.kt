@@ -56,7 +56,8 @@ object MapTags {
 class MapActions(
     val onFollow: () -> Unit,
     val onDrag: () -> Unit,
-    val onLiveView: () -> Unit,
+    /** Return from a picked capture to the default. */
+    val onShowDefault: () -> Unit,
     val onScan: () -> Unit,
     /** The map has loaded a basemap's style. */
     val onStyleLoaded: (Basemap) -> Unit,
@@ -66,8 +67,9 @@ class MapActions(
 
 /**
  * The Map tab, drawn from [state]: the capture's title and count over the map, the line that says
- * why there is no trail, the legend, and FOLLOW, with LIVE VIEW beside it while a picked capture is
- * shown. The map is always drawn, with "here" on it.
+ * why there is no trail, the legend, and FOLLOW. While a picked capture is shown, a button beside
+ * FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE when no
+ * scan runs. The map is always drawn, with "here" on it.
  */
 @Composable
 fun MapScreen(
@@ -107,7 +109,11 @@ fun MapScreen(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.pinned) {
-                BlockButton(text = stringResource(R.string.map_live_view), onClick = actions.onLiveView, modifier = Modifier.weight(1f))
+                BlockButton(
+                    text = stringResource(if (state.defaultLive) R.string.map_live_view else R.string.map_latest_capture),
+                    onClick = actions.onShowDefault,
+                    modifier = Modifier.weight(1f),
+                )
             }
             BlockButton(
                 text = stringResource(R.string.map_follow),
@@ -246,7 +252,7 @@ private fun MapScreenPreview() {
                     trail = TrailState.Saved,
                     pinned = true,
                 ),
-            actions = MapActions(onFollow = {}, onDrag = {}, onLiveView = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
+            actions = MapActions(onFollow = {}, onDrag = {}, onShowDefault = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
             modifier = Modifier.weight(1f),
         )
     }

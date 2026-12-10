@@ -73,8 +73,8 @@ class MapViewModel(
     /** The tab is left, or the app goes to the background. */
     fun hidden() = core.send(WartuiIntent.Map(MapIntent.Visible(false)))
 
-    /** The operator tapped LIVE VIEW: return from a picked capture to the default. */
-    fun liveView() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
+    /** The operator tapped LIVE VIEW or LATEST CAPTURE: return from a picked capture to the default. */
+    fun showDefault() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
 
     /** The operator tapped FOLLOW: the camera goes to "here" and stays on it. */
     fun follow() = fold.update { it.copy(following = true, followedTo = null).settled() }
@@ -200,4 +200,5 @@ private fun Fold.ui(): MapUiState =
         legend = shown?.legend.orEmpty(),
         trail = shown?.state ?: TrailState.Loading,
         pinned = shown?.pinned ?: false,
+        defaultLive = model.defaultLive,
     )

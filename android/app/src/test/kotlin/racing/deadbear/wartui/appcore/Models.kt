@@ -287,12 +287,14 @@ fun mapModel(
     here: Here? = null,
     totalAps: ULong = 0UL,
     pinned: Boolean = false,
+    defaultLive: Boolean = false,
 ): MapModel =
     MapModel(
         epoch = epoch,
         capture = null,
         title = title,
         pinned = pinned,
+        defaultLive = defaultLive,
         here = here,
         totalAps = totalAps,
         legend = Heat.entries.map { HeatStep(it, it.name) },

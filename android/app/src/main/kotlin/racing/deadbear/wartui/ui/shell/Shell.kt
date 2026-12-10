@@ -329,7 +329,7 @@ private fun MapRoute(
             MapActions(
                 onFollow = map::follow,
                 onDrag = map::dragged,
-                onLiveView = map::liveView,
+                onShowDefault = map::showDefault,
                 onScan = onScan,
                 onStyleLoaded = map::styleLoaded,
                 onCameraRest = map::cameraRested,

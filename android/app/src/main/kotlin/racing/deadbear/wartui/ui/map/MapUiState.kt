@@ -12,7 +12,8 @@ import racing.deadbear.wartui.core.TrailState
  *
  * [title], [totalAps], [legend], [trail] and [pinned] come only from a model whose epoch is the
  * trail's, since the model and the trail arrive on separate streams: a model that moves first
- * must not title the previous capture's trail. [here] is the phone's, whatever the epoch.
+ * must not title the previous capture's trail. [here] and [defaultLive] are the latest model's,
+ * whatever the epoch.
  */
 @Immutable
 data class MapUiState(
@@ -35,8 +36,13 @@ data class MapUiState(
     val totalAps: ULong? = null,
     val legend: List<HeatStep> = emptyList(),
     val trail: TrailState = TrailState.Loading,
-    /** A capture picked on the Captures tab is shown, so LIVE VIEW returns to the default. */
+    /** A capture picked on the Captures tab is shown, so a button returns to the default. */
     val pinned: Boolean = false,
+    /**
+     * The default capture is the running one, so the button that returns to it reads LIVE VIEW
+     * rather than LATEST CAPTURE. It is the core's word for it, never derived from the stage.
+     */
+    val defaultLive: Boolean = false,
 ) {
     /** No capture exists, so the map offers the Scan tab. */
     val offersScan: Boolean

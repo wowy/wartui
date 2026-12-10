@@ -289,9 +289,33 @@ class MapViewModelTest {
         runTest(dispatcher) {
             val map = viewModel()
 
-            map.liveView()
+            map.showDefault()
 
             verify(core).send(WartuiIntent.Map(MapIntent.Show(capture = null)))
+        }
+
+    @Test
+    fun `map view model says live view when the default capture is running`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 2u))
+            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = true))
+            val map = viewModel()
+            advanceUntilIdle()
+
+            assertTrue(map.uiState.value.defaultLive)
+        }
+
+    @Test
+    fun `map view model says latest capture when no scan runs`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 2u))
+            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = true))
+            val map = viewModel()
+
+            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = false))
+            advanceUntilIdle()
+
+            assertFalse(map.uiState.value.defaultLive)
         }
 
     @Test
