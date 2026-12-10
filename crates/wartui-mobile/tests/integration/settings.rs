@@ -1,9 +1,10 @@
 //! The Settings tab driven through the app's intents: a row applied idle and capturing, the phone's
-//! rows saved with no device, a key and the excluded list saved at once, the SD card's format, and the form across the
-//! device arriving and going.
+//! rows saved with no device, a key and the excluded list saved at once and quietly, the SD card's
+//! format, and the form across the device arriving and going.
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::watch;
 use wartui_app::settings::form::Row;
@@ -13,10 +14,13 @@ use wartui_mobile::{
     App, AppModel, DeviceIntent, Intent, KeyName, RowCard, ScanIntent, SettingsIntent, Stage,
 };
 
-use crate::common::{Kept, deps, deps_kept, fleet, relayed, until};
+use crate::common::{Kept, announced_on, deps, deps_kept, fleet, relayed, until};
 
 /// A WDGWars key, never to be printed.
 const KEY: &str = "abc123def456";
+
+/// Past the 10 s a list sent is held, so the model shows the engine's reports.
+const HOLD_PAST: Duration = Duration::from_secs(11);
 
 /// [`KEY`] as the model shows it.
 const MASKED: &str = "abc••••••456";
@@ -58,7 +62,7 @@ fn value(model: &AppModel, row: Row) -> String {
 }
 
 fn notice(model: &AppModel) -> &str {
-    model.notice.as_ref().map_or("", |notice| notice.text.as_str())
+    model.notice.as_ref().map_or("", |notice| notice.line.text.as_str())
 }
 
 /// `app` idle over the simulated fleet of three, its pool row open.
@@ -144,7 +148,7 @@ async fn app_saves_phone_rows_when_no_bridge_is_connected() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_saves_key_to_secret_store_when_set() {
+async fn app_saves_key_to_secret_store_quietly_when_set() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -153,7 +157,7 @@ async fn app_saves_key_to_secret_store_when_set() {
 
     let saved = until(&app, |model| model.settings.keys.wdgwars.is_some()).await.value;
     assert_eq!(saved.settings.keys.wdgwars.as_deref(), Some(MASKED));
-    assert_eq!(notice(&saved), "WDGWars key saved");
+    assert_eq!(saved.notice, None, "the masked key is the confirmation");
     assert!(!saved.settings.dirty, "nothing staged");
     assert!(keychain.text().unwrap_or_default().contains(KEY), "the keychain holds it");
     assert!(!file.text().unwrap_or_default().contains(KEY), "the file does not");
@@ -163,7 +167,7 @@ async fn app_saves_key_to_secret_store_when_set() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_clears_key_when_set_empty() {
+async fn app_clears_key_quietly_when_set_empty() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(&keychain_with_key()));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -172,7 +176,7 @@ async fn app_clears_key_when_set_empty() {
     app.send(set_key(KeyName::Wdgwars, "")).expect("the app takes it");
 
     let cleared = until(&app, |model| model.settings.keys.wdgwars.is_none()).await.value;
-    assert_eq!(notice(&cleared), "WDGWars key cleared");
+    assert_eq!(cleared.notice, None);
     assert!(!keychain.text().unwrap_or_default().contains(KEY), "the keychain lets it go");
     app.shutdown().await;
 }
@@ -308,7 +312,7 @@ async fn app_drops_format_confirm_when_bridge_is_lost() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_saves_excluded_ssids_at_once_when_no_bridge_is_connected() {
+async fn app_saves_excluded_ssids_quietly_when_no_bridge_is_connected() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -316,16 +320,15 @@ async fn app_saves_excluded_ssids_at_once_when_no_bridge_is_connected() {
     app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
         .expect("the app takes it");
 
-    let saved = until(&app, |model| model.notice.is_some()).await.value;
-    assert_eq!(notice(&saved), "excluded ssids saved");
-    assert_eq!(saved.settings.excluded, ["HomeNet"]);
+    let saved = until(&app, |model| model.settings.excluded == ["HomeNet"]).await.value;
+    assert_eq!(saved.notice, None, "the list shown is the confirmation");
     assert!(!saved.settings.dirty, "the list is never staged");
     assert_eq!(excluded_in(&file), ["HomeNet"]);
     app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_saves_excluded_ssids_at_once_when_one_is_removed() {
+async fn app_saves_excluded_ssids_quietly_when_one_is_removed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let listed = "excluded-ssids = [\"HomeNet\", \"Cafe\"]\n";
     let (file, keychain) = (Kept::holding(listed), Kept::holding(""));
@@ -334,16 +337,30 @@ async fn app_saves_excluded_ssids_at_once_when_one_is_removed() {
     let remove = SettingsIntent::RemoveExcluded("HomeNet".to_owned());
     app.send(settings(remove)).expect("the app takes it");
 
-    let saved = until(&app, |model| model.notice.is_some()).await.value;
-    assert_eq!(notice(&saved), "excluded ssids saved");
-    assert_eq!(saved.settings.excluded, ["Cafe"]);
+    let saved = until(&app, |model| model.settings.excluded == ["Cafe"]).await.value;
+    assert_eq!(saved.notice, None);
     assert!(!saved.settings.dirty);
     assert_eq!(excluded_in(&file), ["Cafe"]);
     app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_saves_excluded_ssids_in_engine_and_file_at_once_when_idle() {
+async fn app_warns_and_keeps_excluded_ssids_when_save_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let listed = "excluded-ssids = [\"HomeNet\"]\n";
+    let (file, keychain) = (Kept::refusing(listed), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
+
+    app.send(settings(SettingsIntent::AddExcluded("Cafe".to_owned()))).expect("the app takes it");
+
+    let refused = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(notice(&refused), "excluded ssids not saved");
+    assert_eq!(refused.settings.excluded, ["HomeNet"], "as it was");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_saves_excluded_ssids_in_engine_and_file_quietly_when_idle() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -352,11 +369,41 @@ async fn app_saves_excluded_ssids_in_engine_and_file_at_once_when_idle() {
     app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
         .expect("the app takes it");
 
-    let sent = "excluded ssids saved";
-    let saved = until(&app, |model| notice(model) == sent).await.value;
-    assert_eq!(saved.settings.excluded, ["HomeNet"]);
+    let saved = until(&app, |model| model.settings.excluded == ["HomeNet"]).await.value;
+    assert_eq!(saved.notice, None, "the list shown is the confirmation");
     assert!(!saved.settings.dirty, "the list is never staged");
     assert_eq!(excluded_in(&file), ["HomeNet"]);
+    // The engine's reports show it once the hold has passed.
+    tokio::time::sleep(HOLD_PAST).await;
+    assert_eq!(app.model().value.settings.excluded, ["HomeNet"], "the engine holds it");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_puts_excluded_ssids_in_engine_when_added_while_connecting() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let (go, held) = watch::channel(false);
+    let app = App::start_with_simulator(deps_kept(dir.path(), &file, &keychain), move |nodes| {
+        Ok(announced_on(nodes, held.clone()))
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Connecting).await;
+
+    app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
+        .expect("the app takes it");
+    let saved = until(&app, |model| model.settings.excluded == ["HomeNet"]).await.value;
+    assert_eq!(saved.stage, Stage::Connecting, "taken before the device announced itself");
+    assert_eq!(saved.notice, None);
+    assert_eq!(excluded_in(&file), ["HomeNet"]);
+
+    go.send_replace(true);
+
+    // The watch's engine starts from the saved list, and the device's rows seed from its view.
+    let arrived = until(&app, |model| model.stage == Stage::Idle && open(model, Row::Pool)).await;
+    assert_eq!(arrived.value.settings.excluded, ["HomeNet"], "the engine holds it");
+    tokio::time::sleep(HOLD_PAST).await;
+    assert_eq!(app.model().value.settings.excluded, ["HomeNet"], "and keeps it");
     app.shutdown().await;
 }
 

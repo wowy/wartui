@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.ui.kit.Tab
@@ -26,14 +27,15 @@ import racing.deadbear.wartui.ui.kit.Tab
 @Immutable
 data class ShellUiState(
     val link: TextLine,
-    val notice: TextLine?,
+    val notice: Notice?,
     val settingsDirty: Boolean,
 )
 
 /**
  * The shell's header, from the app core's model, and the tab the operator opens. The core sets
  * and clears the notice. The core has no intent to dismiss one, so a dismissal is the phone's
- * own: it hides that notice until the core's notice clears or changes.
+ * own: it hides that notice until the core's notice clears or changes. A dismissal names the
+ * notice by its id, not its words, so the same words said again show again.
  *
  * A tab opened from outside the shell, as the capture's notification opens Scan, waits in
  * [requested] until the shell has shown it.
@@ -45,21 +47,20 @@ class ShellViewModel(
     /** The tab the app opens on, decided once: Device with no device up, else Scan. */
     val startTab: Tab = if (core.models.value.link.up) Tab.Scan else Tab.Device
 
-    /** The notice the operator dismissed, while the core still holds it. */
-    private val dismissed = MutableStateFlow<TextLine?>(null)
+    /** The id of the notice the operator dismissed, while the core still holds it. */
+    private val dismissed = MutableStateFlow<ULong?>(null)
 
     val uiState: StateFlow<ShellUiState> =
         combine(core.models, dismissed, ::shellUiState)
             .stateIn(viewModelScope, SharingStarted.Eagerly, shellUiState(core.models.value, null))
 
     init {
-        // Forgotten once the core's notice clears or changes, so the next notice shows, and the
-        // same text again after a clear.
+        // Forgotten once the core's notice clears or changes, so the next notice shows.
         viewModelScope.launch {
             core.models
-                .map { it.notice }
+                .map { it.notice?.id }
                 .distinctUntilChanged()
-                .collect { notice -> dismissed.update { gone -> gone.takeIf { it == notice } } }
+                .collect { id -> dismissed.update { gone -> gone.takeIf { it == id } } }
         }
     }
 
@@ -91,15 +92,15 @@ class ShellViewModel(
 
     /** The operator dismissed the notice shown. */
     fun dismissNotice() {
-        dismissed.value = uiState.value.notice
+        dismissed.value = uiState.value.notice?.id
     }
 }
 
 private fun shellUiState(
     model: AppModel,
-    dismissed: TextLine?,
+    dismissed: ULong?,
 ) = ShellUiState(
     link = model.link.line,
-    notice = model.notice.takeIf { it != dismissed },
+    notice = model.notice?.takeIf { it.id != dismissed },
     settingsDirty = model.settings.dirty,
 )

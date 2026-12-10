@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.Mark
@@ -67,34 +68,34 @@ private val UpDismiss = 32.dp
  * not everyone can swipe. It takes no focus, and touches outside its card reach what lies below.
  *
  * It keeps drawing the last notice while it slides away, so its text does not blank on the way
- * out, and a newer notice replaces the text in place.
+ * out, and a newer notice replaces the text in place. A notice is new by its id, not its words:
+ * the same words said again bring back a card the operator swiped away.
  */
 @Composable
 internal fun NoticeBanner(
-    notice: TextLine?,
+    notice: Notice?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val held = remember { mutableStateOf(notice) }
     SideEffect { if (notice != null) held.value = notice }
-    val line = notice ?: held.value
-    val shown = notice != null
+    val last = notice ?: held.value
     AnimatedVisibility(
-        visible = shown,
+        visible = notice != null,
         modifier = modifier,
         enter = slideInVertically { -it } + fadeIn(),
         exit = slideOutVertically { -it } + fadeOut(),
     ) {
-        line?.let { NoticeCard(it, shown, onDismiss) }
+        last?.let { NoticeCard(it, onDismiss) }
     }
 }
 
 @Composable
 private fun NoticeCard(
-    line: TextLine,
-    shown: Boolean,
+    notice: Notice,
     onDismiss: () -> Unit,
 ) {
+    val line = notice.line
     val colors = WartuiTheme.colors
     val scope = rememberCoroutineScope()
     val x = remember { Animatable(0f) }
@@ -103,12 +104,11 @@ private fun NoticeCard(
     val side = with(LocalDensity.current) { SideDismiss.toPx() }
     val up = with(LocalDensity.current) { UpDismiss.toPx() }
     val dismiss = stringResource(R.string.notice_dismiss)
-    // A notice that comes back while the last one slides away finds the card where it was left.
-    LaunchedEffect(shown) {
-        if (shown) {
-            x.snapTo(0f)
-            y.snapTo(0f)
-        }
+    // A new notice puts back a card swiped away, even one that comes while the last slides out,
+    // or before the banner ever drew the dismissal.
+    LaunchedEffect(notice.id) {
+        x.snapTo(0f)
+        y.snapTo(0f)
     }
     Box(
         modifier =
@@ -156,7 +156,7 @@ private fun NoticeCard(
 // wording.
 
 @Composable
-private fun BannerOverTab(notice: TextLine) {
+private fun BannerOverTab(line: TextLine) {
     WartuiTheme {
         Box(modifier = Modifier.fillMaxSize().background(WartuiTheme.colors.ground)) {
             Column(
@@ -168,7 +168,7 @@ private fun BannerOverTab(notice: TextLine) {
                 Placeholder(R.string.tab_scan)
             }
             NoticeBanner(
-                notice = notice,
+                notice = Notice(id = 1UL, line = line),
                 onDismiss = {},
                 modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp),
             )

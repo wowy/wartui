@@ -27,6 +27,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
+import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -63,7 +64,7 @@ class ShellViewModelTest {
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
             val shell = ShellViewModel(core, LocationPrompter(gate))
-            val notice = TextLine("capture saved", Tone.OK)
+            val notice = Notice(1UL, TextLine("capture saved", Tone.OK))
 
             models.value = appModel(notice = notice)
             advanceUntilIdle()
@@ -74,8 +75,7 @@ class ShellViewModelTest {
     @Test
     fun `shell hides notice when dismissed`() =
         runTest(dispatcher) {
-            val notice = TextLine("capture saved", Tone.OK)
-            val models = MutableStateFlow(appModel(notice = notice))
+            val models = MutableStateFlow(appModel(notice = Notice(1UL, TextLine("capture saved", Tone.OK))))
             whenever(core.models).thenReturn(models)
             val shell = ShellViewModel(core, LocationPrompter(gate))
             advanceUntilIdle()
@@ -89,13 +89,13 @@ class ShellViewModelTest {
     @Test
     fun `shell shows next notice when another follows a dismissed one`() =
         runTest(dispatcher) {
-            val models = MutableStateFlow(appModel(notice = TextLine("capture saved", Tone.OK)))
+            val models = MutableStateFlow(appModel(notice = Notice(1UL, TextLine("capture saved", Tone.OK))))
             whenever(core.models).thenReturn(models)
             val shell = ShellViewModel(core, LocationPrompter(gate))
             advanceUntilIdle()
             shell.dismissNotice()
             advanceUntilIdle()
-            val next = TextLine("fan 70% sent to the device", Tone.OK)
+            val next = Notice(2UL, TextLine("fan 70% sent to the device", Tone.OK))
 
             models.value = appModel(notice = next)
             advanceUntilIdle()
@@ -104,10 +104,29 @@ class ShellViewModelTest {
         }
 
     @Test
+    fun `shell shows notice again when same words come with a new id`() =
+        runTest(dispatcher) {
+            val line = TextLine("WDGWars key not saved", Tone.WARNING)
+            val models = MutableStateFlow(appModel(notice = Notice(1UL, line)))
+            whenever(core.models).thenReturn(models)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+            advanceUntilIdle()
+            shell.dismissNotice()
+            advanceUntilIdle()
+            val again = Notice(2UL, line)
+
+            // No clear between: the core says the same words again, numbered anew.
+            models.value = appModel(notice = again)
+            advanceUntilIdle()
+
+            assertEquals(again, shell.uiState.value.notice)
+        }
+
+    @Test
     fun `shell shows notice again when it returns after clearing`() =
         runTest(dispatcher) {
-            val notice = TextLine("capture saved", Tone.OK)
-            val models = MutableStateFlow(appModel(notice = notice))
+            val line = TextLine("capture saved", Tone.OK)
+            val models = MutableStateFlow(appModel(notice = Notice(1UL, line)))
             whenever(core.models).thenReturn(models)
             val shell = ShellViewModel(core, LocationPrompter(gate))
             advanceUntilIdle()
@@ -115,11 +134,12 @@ class ShellViewModelTest {
             advanceUntilIdle()
             models.value = appModel()
             advanceUntilIdle()
+            val again = Notice(2UL, line)
 
-            models.value = appModel(notice = notice)
+            models.value = appModel(notice = again)
             advanceUntilIdle()
 
-            assertEquals(notice, shell.uiState.value.notice)
+            assertEquals(again, shell.uiState.value.notice)
         }
 
     @Test

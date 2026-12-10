@@ -1,5 +1,5 @@
 //! The Settings tab's wording: each row's value and lock, an SSID's refusal, an apply's notice, a
-//! key's and the excluded list's save, and the SD card's format.
+//! key's and the excluded list's failed save, and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
 //! and the format keeps the terminal's, so an operator who knows one reads the other. The rows'
@@ -146,17 +146,14 @@ pub fn saved(saved: bool) -> TextLine {
     }
 }
 
-/// The notice once an edit of the excluded list is made: `live` when a running engine took it,
-/// and whether it was `saved`. The list stays on the phone, where the engine drops its sightings;
-/// the device never hears of it, so no notice says it was sent.
+/// The notice when an edit of the excluded list was not saved: `live` when a running engine took
+/// it all the same. The list stays on the phone, where the engine drops its sightings; the device
+/// never hears of it, so no notice says it was sent. A save that lands says nothing.
 #[must_use]
-pub fn excluded_saved(live: bool, saved: bool) -> TextLine {
-    let text = match (live, saved) {
-        (_, true) => "excluded ssids saved",
-        (true, false) => "excluded ssids in use for now; not saved",
-        (false, false) => "excluded ssids not saved",
-    };
-    TextLine::new(text, if saved { Tone::Ok } else { Tone::Warning })
+pub fn excluded_not_saved(live: bool) -> TextLine {
+    let text =
+        if live { "excluded ssids in use for now; not saved" } else { "excluded ssids not saved" };
+    TextLine::new(text, Tone::Warning)
 }
 
 /// An API key as the phone's field labels name it.
@@ -169,15 +166,10 @@ pub const fn key_label(key: KeyName) -> &'static str {
     }
 }
 
-/// The notice once `key` is saved, `cleared` when it was saved empty, or was `saved: false`.
+/// The notice when `key` was not saved. A save that lands says nothing: the page shows the key.
 #[must_use]
-pub fn key_saved(key: KeyName, cleared: bool, saved: bool) -> TextLine {
-    let label = key_label(key);
-    match (saved, cleared) {
-        (true, true) => TextLine::new(format!("{label} cleared"), Tone::Ok),
-        (true, false) => TextLine::new(format!("{label} saved"), Tone::Ok),
-        (false, _) => TextLine::new(format!("{label} not saved"), Tone::Warning),
-    }
+pub fn key_not_saved(key: KeyName) -> TextLine {
+    TextLine::new(format!("{} not saved", key_label(key)), Tone::Warning)
 }
 
 /// The notice when the device arriving or going dropped a staged device row (`rows`) or closed
@@ -220,27 +212,13 @@ mod tests {
     use wartui_app::settings::SaveError;
 
     #[test]
-    fn key_saved_names_key_when_saved() {
+    fn key_not_saved_names_key_when_save_fails() {
         for (key, said) in [
-            (KeyName::Wdgwars, "WDGWars key saved"),
-            (KeyName::WigleName, "WiGLE name saved"),
-            (KeyName::WigleToken, "WiGLE token saved"),
+            (KeyName::Wdgwars, "WDGWars key not saved"),
+            (KeyName::WigleName, "WiGLE name not saved"),
+            (KeyName::WigleToken, "WiGLE token not saved"),
         ] {
-            assert_eq!(key_saved(key, false, true), TextLine::new(said, Tone::Ok));
-        }
-    }
-
-    #[test]
-    fn key_saved_says_cleared_when_key_is_saved_empty() {
-        let line = key_saved(KeyName::Wdgwars, true, true);
-        assert_eq!(line, TextLine::new("WDGWars key cleared", Tone::Ok));
-    }
-
-    #[test]
-    fn key_saved_warns_not_saved_when_save_fails() {
-        for cleared in [false, true] {
-            let line = key_saved(KeyName::WigleToken, cleared, false);
-            assert_eq!(line, TextLine::new("WiGLE token not saved", Tone::Warning));
+            assert_eq!(key_not_saved(key), TextLine::new(said, Tone::Warning));
         }
     }
 
@@ -266,16 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn excluded_saved_says_saved_and_never_device_when_list_changes() {
-        let ok = |text| TextLine::new(text, Tone::Ok);
+    fn excluded_not_saved_never_names_device_when_save_fails() {
         let warning = |text| TextLine::new(text, Tone::Warning);
-        assert_eq!(excluded_saved(true, true), ok("excluded ssids saved"));
-        assert_eq!(excluded_saved(false, true), ok("excluded ssids saved"));
-        assert_eq!(
-            excluded_saved(true, false),
-            warning("excluded ssids in use for now; not saved")
-        );
-        assert_eq!(excluded_saved(false, false), warning("excluded ssids not saved"));
+        assert_eq!(excluded_not_saved(true), warning("excluded ssids in use for now; not saved"));
+        assert_eq!(excluded_not_saved(false), warning("excluded ssids not saved"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Problem
 import racing.deadbear.wartui.core.ReceiverCard
@@ -39,7 +40,7 @@ import racing.deadbear.wartui.core.Wants
 fun appModel(
     stage: Stage = Stage.NO_BRIDGE,
     link: LinkModel = LinkModel(kind = null, up = false, line = TextLine("no device", Tone.HINT)),
-    notice: TextLine? = null,
+    notice: Notice? = null,
     scan: ScanModel = scanModel(),
     device: DeviceModel = deviceModel(),
     settings: SettingsModel = settingsModel(),

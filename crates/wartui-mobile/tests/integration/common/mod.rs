@@ -295,6 +295,46 @@ pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
     handle
 }
 
+/// A simulated fleet of `nodes` that starts once `go` holds `true`. Until then the link is open
+/// and silent, as a device that has yet to announce itself, so the app waits in `Connecting`, and
+/// what the app sends is dropped.
+pub fn announced_on(nodes: u8, mut go: watch::Receiver<bool>) -> LinkHandle {
+    let (handle, mut plumbing) = link_pair();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                released = go.wait_for(|go| *go) => match released {
+                    Ok(_) => break,
+                    Err(_) => return,
+                },
+                command = plumbing.commands.recv() => {
+                    if command.is_none() {
+                        return;
+                    }
+                    plumbing.commands.done(1);
+                }
+            }
+        }
+        let mut sim = fleet(nodes);
+        loop {
+            tokio::select! {
+                event = sim.recv() => {
+                    let Some(event) = event else { break };
+                    if plumbing.events.send(event).await.is_err() {
+                        break;
+                    }
+                }
+                command = plumbing.commands.recv() => {
+                    let Some(command) = command else { break };
+                    plumbing.commands.done(1);
+                    let _ = sim.send_bulk(command);
+                }
+            }
+        }
+    });
+    handle
+}
+
 /// Degrees of latitude in one meter.
 pub const DEG_PER_M: f64 = 1.0 / (6_371_000.0 * std::f64::consts::PI / 180.0);
 

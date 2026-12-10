@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,11 +54,13 @@ data class KeysActions(
  * once. CLEAR asks first, while [clearConfirm] names the key: a cleared key is gone from the phone
  * and has to be typed again.
  *
- * A key's text lives only in its field, and leaves it for the app core on SET. The field is held
- * in a plain `remember`, never `rememberSaveable`, so no key reaches the saved-state Bundle that
- * Android writes when it stops the app. The fields are password fields with no suggestions, and
- * while the page shows, the window takes no screenshot and no recents thumbnail and offers
- * nothing to autofill: the masked keys are on screen.
+ * A key's text lives only in its field, and leaves it for the app core on SET. The field keeps
+ * its text after SET until the key's mask changes, so a key that failed to save is still there to
+ * set again. The field and the mask at SET are held in a plain `remember`, never
+ * `rememberSaveable`, so no key reaches the saved-state Bundle that Android writes when it stops
+ * the app. The fields are password fields with no suggestions, and while the page shows, the
+ * window takes no screenshot and no recents thumbnail and offers nothing to autofill: the masked
+ * keys are on screen.
  */
 @Composable
 fun ApiKeysPage(
@@ -93,6 +96,14 @@ private fun KeyBox(
     actions: KeysActions,
 ) {
     var text by remember { mutableStateOf("") }
+    var sent by remember { mutableStateOf<SetSent?>(null) }
+    LaunchedEffect(masked, sent) {
+        val set = sent ?: return@LaunchedEffect
+        if (keyLanded(set.before, masked)) {
+            text = ""
+            sent = null
+        }
+    }
     Column(modifier = Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -123,8 +134,8 @@ private fun KeyBox(
             BlockButton(
                 text = stringResource(R.string.keys_set),
                 onClick = {
+                    sent = SetSent(before = masked)
                     actions.onSet(name, text)
-                    text = ""
                 },
                 modifier = Modifier.weight(1f),
                 enabled = text.isNotBlank(),
@@ -138,6 +149,20 @@ private fun KeyBox(
         }
     }
 }
+
+/** A SET the page sent, against the key's mask as it stood then. */
+private data class SetSent(
+    val before: String?,
+)
+
+/**
+ * Whether a SET landed: the key's mask moved from [before] to [after]. A failed save leaves the
+ * mask as it was. So does a save of the text already saved, which changes nothing to see.
+ */
+internal fun keyLanded(
+    before: String?,
+    after: String?,
+): Boolean = after != before
 
 /**
  * Keeps the window out of screenshots, screen recordings and the recents thumbnail, and out of

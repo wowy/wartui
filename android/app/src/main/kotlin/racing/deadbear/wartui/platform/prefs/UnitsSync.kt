@@ -15,8 +15,9 @@ import racing.deadbear.wartui.core.WartuiIntent
  *
  * It runs in the app's scope rather than the Settings tab's ViewModel, which does not exist until
  * the tab first opens: the Scan tab and the notification word lengths and temperatures from the
- * start. Nothing is sent until the saved preferences have been read, so the core never words a
- * capture in the defaults and then in the operator's units.
+ * start. Nothing is sent until the preferences have been read, so the core words a capture in
+ * the operator's units from the start. A read that fails sends the defaults, then the operator's
+ * units once a retry reads them.
  */
 class UnitsSync(
     prefs: PhonePrefs,

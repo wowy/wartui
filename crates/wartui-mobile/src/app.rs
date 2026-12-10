@@ -20,7 +20,8 @@
 //! model its reader has not seen before it returns `None`, so a phone sees the app stop.
 //!
 //! **The notice clears itself** 8 s after it was set, on tokio's clock, so a phone sends nothing to
-//! dismiss it and a test with a paused clock reads it.
+//! dismiss it and a test with a paused clock reads it. Each notice said takes the next number, so a
+//! phone that hid one still shows the same words said again within those 8 s.
 //!
 //! **The watch and the capture hand the link to each other**, through `Watch::stop` and
 //! `Session::stop`. Neither closes it; [`Effect::Close`] and [`App::shutdown`] do.
@@ -131,7 +132,7 @@ use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
-use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
+use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
@@ -569,8 +570,10 @@ struct Core {
     capture: Option<PathBuf>,
     /// The last capture stopped, for `Summary`.
     summary: Option<SummaryModel>,
-    notice: Option<TextLine>,
+    notice: Option<Notice>,
     notice_until: Option<Instant>,
+    /// The last notice's number, 0 before the first.
+    notices: u64,
     /// Where an upload's parts are built.
     temp: PathBuf,
     /// The version an export's and an upload's CSV names: the build's, else this crate's.
@@ -664,6 +667,7 @@ impl Core {
             summary: None,
             notice: None,
             notice_until: None,
+            notices: 0,
             temp: deps.dirs.temp,
             version,
             batch: Batch::new(deps.endpoints),
@@ -854,9 +858,11 @@ impl Core {
         device::problem(cause, self.connecting_to.clone(), self.over)
     }
 
-    /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed.
+    /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed. It takes
+    /// the next number (the module's `//!`).
     fn say(&mut self, line: TextLine) {
-        self.notice = Some(line);
+        self.notices += 1;
+        self.notice = Some(Notice { id: self.notices, line });
         self.notice_until = Some(Instant::now() + NOTICE_FOR);
     }
 
@@ -1528,9 +1534,10 @@ impl Core {
         match intent {
             SettingsIntent::Step { row, delta } => self.tab.step(row, delta, device),
             SettingsIntent::SetKey { key, text } => {
-                if let Some(line) = self.tab.save_key(&self.settings, key, &text) {
-                    // The Captures cards follow the keys.
-                    self.reread_keys();
+                let failed = self.tab.save_key(&self.settings, key, &text);
+                // The Captures cards follow the keys.
+                self.reread_keys();
+                if let Some(line) = failed {
                     self.say(line);
                 }
             }

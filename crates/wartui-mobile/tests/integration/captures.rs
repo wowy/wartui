@@ -64,7 +64,9 @@ async fn job(app: &App, is: impl Fn(&JobModel) -> bool) -> JobModel {
 
 /// Wait for the notice `text`.
 async fn told(app: &App, text: &str) -> AppModel {
-    until(app, |model| model.notice.as_ref().is_some_and(|notice| notice.text == text)).await.value
+    until(app, |model| model.notice.as_ref().is_some_and(|notice| notice.line.text == text))
+        .await
+        .value
 }
 
 /// The upload confirm, once a prepare of `which` reaches it: its ticket.
@@ -161,7 +163,7 @@ async fn app_refuses_intents_on_every_capture_when_captures_could_not_be_read() 
         send(&app, intent);
         let model = told(&app, "the captures could not be read").await;
         assert_eq!(model.captures.job, None);
-        assert_eq!(model.notice.map(|notice| notice.tone), Some(Tone::Warning));
+        assert_eq!(model.notice.map(|notice| notice.line.tone), Some(Tone::Warning));
         // Cleared, so the next intent's notice is its own.
         until(&app, |model| model.notice.is_none()).await;
     }
@@ -503,7 +505,7 @@ async fn app_shares_database_and_wal_when_checkpoint_fails() {
     assert_eq!(to, ShareTo::Share);
     assert_eq!(paths, [absolute(&db), absolute(&wal_of(&db))]);
     assert_eq!(mime, "application/octet-stream");
-    let notice = app.model().value.notice;
+    let notice = app.model().value.notice.map(|notice| notice.line);
     let folded = TextLine::new("the capture could not be folded into one file", Tone::Warning);
     assert_eq!(notice, Some(folded));
     app.shutdown().await;

@@ -46,10 +46,10 @@ use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
     FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
-    LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem, ReceiverCard,
-    Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo,
-    ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, Temperature, TextLine, Tone,
-    TrailDelta, TrailState, Units, UploadWhich, Wants,
+    LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Notice, Numbered, Problem,
+    ReceiverCard, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent, SettingsModel,
+    ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, Temperature,
+    TextLine, Tone, TrailDelta, TrailState, Units, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -273,7 +273,7 @@ pub struct AppModel {
     /// The link, for a header line.
     pub link: LinkModel,
     /// The latest thing the operator should be told once. It clears itself.
-    pub notice: Option<TextLine>,
+    pub notice: Option<Notice>,
     /// The Device tab.
     pub device: DeviceModel,
     /// The Scan tab.
@@ -335,6 +335,16 @@ pub enum LinkOver {
     Usb,
     /// The simulator, whose captures are test data.
     Simulated,
+}
+
+/// Something the operator is told once. Each one said is numbered anew, so a phone that hid a
+/// notice shows the same words said again.
+#[uniffi::remote(Record)]
+pub struct Notice {
+    /// Its number: one more than the last notice's. The first is 1.
+    pub id: u64,
+    /// What it says.
+    pub line: TextLine,
 }
 
 /// A line of text and how it reads.
