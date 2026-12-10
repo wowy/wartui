@@ -2,7 +2,6 @@ package racing.deadbear.wartui
 
 import android.Manifest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
@@ -17,9 +16,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import racing.deadbear.wartui.ui.map.MapTags
 import java.io.File
-
-/** The longest any wait takes: the settings open and the core starts first. */
-private const val DEADLINE_MS = 60_000L
 
 /**
  * The Map tab on ART, over the shipped binding. Each test turns streets off first, so no tile is
@@ -79,5 +75,3 @@ class MapTabTest {
         onNodeWithText(tab).performClick()
     }
 }
-
-private fun ComposeContext.exists(matcher: SemanticsMatcher): Boolean = onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
