@@ -83,11 +83,12 @@ fun Shell(
         shell.opened(tab)
     }
     // A tap on the tab already shown goes to its root: `open` restores the tab's stack as saved,
-    // a page above the root included.
+    // a page above the root included. On the Map tab it also puts the camera back.
     val select = { tab: Tab ->
         if (tab == selected) {
             navController.popBackStack(tab.name, inclusive = false)
             shell.opened(tab)
+            if (tab == Tab.Map) map.reset()
         } else {
             open(tab)
         }
@@ -328,7 +329,7 @@ private fun MapRoute(
             MapActions(
                 onFollow = map::follow,
                 onDrag = map::dragged,
-                onLatest = map::latest,
+                onLiveView = map::liveView,
                 onScan = onScan,
                 onStyleLoaded = map::styleLoaded,
                 onCameraRest = map::cameraRested,

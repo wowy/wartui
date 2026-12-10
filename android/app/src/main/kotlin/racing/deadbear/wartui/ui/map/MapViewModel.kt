@@ -73,11 +73,17 @@ class MapViewModel(
     /** The tab is left, or the app goes to the background. */
     fun hidden() = core.send(WartuiIntent.Map(MapIntent.Visible(false)))
 
-    /** Return from a picked capture to the default. */
-    fun latest() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
+    /** The operator tapped LIVE VIEW: return from a picked capture to the default. */
+    fun liveView() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
 
     /** The operator tapped FOLLOW: the camera goes to "here" and stays on it. */
     fun follow() = fold.update { it.copy(following = true, followedTo = null).settled() }
+
+    /**
+     * The operator tapped the Map tab while it is shown: the camera goes back to where the tab puts
+     * it for the trail shown, as a new move even if it is the last one again.
+     */
+    fun reset() = fold.update { it.reset() }
 
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }
@@ -146,6 +152,27 @@ private fun Fold.settled(): Fold {
     }
     return next
 }
+
+/**
+ * A saved trail is fitted again, as its epoch's first decision fits it. Anything else follows
+ * "here", at street zoom whatever the operator zoomed to; with no "here" yet, the next one moves
+ * the camera.
+ */
+private fun Fold.reset(): Fold =
+    when (shown?.state) {
+        TrailState.Saved -> {
+            copy(following = false, fitPending = true).settled()
+        }
+
+        TrailState.Live, is TrailState.Empty, TrailState.Loading, null -> {
+            val here = model.here?.let { LatLon(it.lat, it.lon) }
+            if (here == null) {
+                copy(following = true, followedTo = null)
+            } else {
+                copy(following = true, followedTo = here).moved(CameraTarget.Point(here, zoom = STREET_ZOOM))
+            }
+        }
+    }
 
 private fun Fold.moved(to: CameraTarget) = copy(camera = CameraMove(id = (camera?.id ?: 0L) + 1, to = to))
 

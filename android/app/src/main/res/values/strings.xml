@@ -174,7 +174,7 @@
 
     <!-- The Map tab. The count is an estimate, worded as the Scan tab's: ~1,204 unique APs. -->
     <string name="map_count">~%1$,d unique APs</string>
-    <string name="map_latest">LATEST</string>
+    <string name="map_live_view">LIVE VIEW</string>
     <string name="map_follow">FOLLOW</string>
     <!-- One line over the map while it has no trail to draw, and why. -->
     <string name="map_loading">reading the capture</string>

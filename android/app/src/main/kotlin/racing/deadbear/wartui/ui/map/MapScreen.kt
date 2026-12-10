@@ -56,7 +56,7 @@ object MapTags {
 class MapActions(
     val onFollow: () -> Unit,
     val onDrag: () -> Unit,
-    val onLatest: () -> Unit,
+    val onLiveView: () -> Unit,
     val onScan: () -> Unit,
     /** The map has loaded a basemap's style. */
     val onStyleLoaded: (Basemap) -> Unit,
@@ -66,7 +66,7 @@ class MapActions(
 
 /**
  * The Map tab, drawn from [state]: the capture's title and count over the map, the line that says
- * why there is no trail, the legend, and FOLLOW, with LATEST beside it while a picked capture is
+ * why there is no trail, the legend, and FOLLOW, with LIVE VIEW beside it while a picked capture is
  * shown. The map is always drawn, with "here" on it.
  */
 @Composable
@@ -107,7 +107,7 @@ fun MapScreen(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.pinned) {
-                BlockButton(text = stringResource(R.string.map_latest), onClick = actions.onLatest, modifier = Modifier.weight(1f))
+                BlockButton(text = stringResource(R.string.map_live_view), onClick = actions.onLiveView, modifier = Modifier.weight(1f))
             }
             BlockButton(
                 text = stringResource(R.string.map_follow),
@@ -246,7 +246,7 @@ private fun MapScreenPreview() {
                     trail = TrailState.Saved,
                     pinned = true,
                 ),
-            actions = MapActions(onFollow = {}, onDrag = {}, onLatest = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
+            actions = MapActions(onFollow = {}, onDrag = {}, onLiveView = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
             modifier = Modifier.weight(1f),
         )
     }

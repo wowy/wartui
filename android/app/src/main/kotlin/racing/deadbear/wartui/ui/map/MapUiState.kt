@@ -35,7 +35,7 @@ data class MapUiState(
     val totalAps: ULong? = null,
     val legend: List<HeatStep> = emptyList(),
     val trail: TrailState = TrailState.Loading,
-    /** A capture picked on the Captures tab is shown, so LATEST returns to the default. */
+    /** A capture picked on the Captures tab is shown, so LIVE VIEW returns to the default. */
     val pinned: Boolean = false,
 ) {
     /** No capture exists, so the map offers the Scan tab. */

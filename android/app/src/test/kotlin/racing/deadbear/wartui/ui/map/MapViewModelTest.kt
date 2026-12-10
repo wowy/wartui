@@ -205,11 +205,91 @@ class MapViewModelTest {
         }
 
     @Test
-    fun `map view model sends show latest when latest is tapped`() =
+    fun `map view model fits the saved trail again when the map is reset`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u, closed = listOf(trailSegment(1u, 10.0 to 20.0, 10.01 to 20.02))))
+            show(mapModel(epoch = 1u, state = TrailState.Saved, title = null, here = Here(10.5, 20.5, 5.0)))
+            val map = viewModel()
+            val fit = map.uiState.value.camera
+            map.follow()
+            advanceUntilIdle()
+
+            map.reset()
+            advanceUntilIdle()
+
+            val state = map.uiState.value
+            assertEquals(CameraTarget.Bounds(LatLon(10.0, 20.0), LatLon(10.01, 20.02)), state.camera?.to)
+            assertTrue((state.camera?.id ?: 0L) > (fit?.id ?: 0L), "the fit is a new move")
+            assertFalse(state.following)
+        }
+
+    @Test
+    fun `map view model moves to here at street zoom when the map is reset`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+            map.dragged()
+
+            map.reset()
+            advanceUntilIdle()
+            val reset = map.uiState.value.camera
+            // A new model with the phone where it was.
+            show(mapModel(epoch = 1u, state = TrailState.Live, totalAps = 7UL, here = Here(10.0, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertEquals(CameraTarget.Point(LatLon(10.0, 20.0), zoom = STREET_ZOOM), reset?.to)
+            assertTrue(map.uiState.value.following)
+            assertEquals(reset, map.uiState.value.camera)
+        }
+
+    @Test
+    fun `map view model follows again when the map is reset`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live))
+            val map = viewModel()
+            map.dragged()
+
+            map.reset()
+            advanceUntilIdle()
+            val reset = map.uiState.value
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertTrue(reset.following)
+            assertNull(reset.camera)
+            assertEquals(
+                CameraTarget.Point(LatLon(10.0, 20.0)),
+                map.uiState.value.camera
+                    ?.to,
+            )
+        }
+
+    @Test
+    fun `map view model publishes a new camera move when reset twice`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+
+            map.reset()
+            advanceUntilIdle()
+            val first = map.uiState.value.camera
+            map.reset()
+            advanceUntilIdle()
+
+            val second = map.uiState.value.camera
+            assertEquals(first?.to, second?.to)
+            assertTrue((second?.id ?: 0L) > (first?.id ?: 0L), "a second reset is a new move")
+        }
+
+    @Test
+    fun `map view model sends show latest when live view is tapped`() =
         runTest(dispatcher) {
             val map = viewModel()
 
-            map.latest()
+            map.liveView()
 
             verify(core).send(WartuiIntent.Map(MapIntent.Show(capture = null)))
         }

@@ -44,10 +44,12 @@ data class DrawnSegment(
     val heat: Heat,
 )
 
-/** Where the camera goes: a point at the zoom it holds, or bounds to fit. */
+/** Where the camera goes: a point, or bounds to fit. */
 sealed interface CameraTarget {
+    /** A point at [zoom], or at the zoom the camera holds when it is null. */
     data class Point(
         val at: LatLon,
+        val zoom: Double? = null,
     ) : CameraTarget
 
     data class Bounds(
@@ -76,6 +78,12 @@ data class CameraView(
 
 /** The most a fit zooms in: a short trail is shown at street scale, not down to the curb. */
 const val FIT_ZOOM_MAX = 16.0
+
+/** The zoom a point is shown at from the world view, and on a reset of the map. */
+const val STREET_ZOOM = 15.0
+
+/** Below this zoom the camera is still at the world view, so a point is shown at [STREET_ZOOM]. */
+const val STREET_ZOOM_MIN = 10.0
 
 /** The zoom a fit of bounds takes, given the zoom that would fill the view with them. */
 fun fitZoom(zoom: Double): Double = minOf(zoom, FIT_ZOOM_MAX)

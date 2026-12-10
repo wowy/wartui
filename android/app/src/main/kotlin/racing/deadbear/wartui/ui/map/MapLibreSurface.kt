@@ -54,8 +54,9 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  * camera still waits: until then the map rests at the world view it opens at, which is no view the
  * operator chose.
  *
- * A point is shown at street scale from that world view, and the operator's zoom stands after.
- * A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the screen down to the curb.
+ * A point is shown at street scale from that world view, and the operator's zoom stands after,
+ * unless the move names a zoom. A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the
+ * screen down to the curb.
  */
 class MapLibreSurface(
     context: Context,
@@ -347,9 +348,10 @@ class MapLibreSurface(
                 val at = LatLng(to.at.lat, to.at.lon)
                 // From the world view a map opens at with no view to restore, a point is shown at
                 // street scale; after that, and after a restore, the operator's zoom stands.
+                val zoom = to.zoom ?: STREET_ZOOM.takeIf { map.cameraPosition.zoom < STREET_ZOOM_MIN }
                 val update =
-                    if (map.cameraPosition.zoom < STREET_ZOOM_MIN) {
-                        CameraUpdateFactory.newLatLngZoom(at, STREET_ZOOM)
+                    if (zoom != null) {
+                        CameraUpdateFactory.newLatLngZoom(at, zoom)
                     } else {
                         CameraUpdateFactory.newLatLng(at)
                     }
@@ -384,8 +386,6 @@ class MapLibreSurface(
         const val LINE_ZOOM_HIGH = 18
         const val LINE_WIDTH_LOW = 4f
         const val LINE_WIDTH_HIGH = 12f
-        const val STREET_ZOOM_MIN = 10.0
-        const val STREET_ZOOM = 15.0
         const val EASE_MS = 500
         const val FIT_PADDING_DP = 48
     }
