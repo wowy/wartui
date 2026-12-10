@@ -35,6 +35,12 @@
     <!-- The buzz when the link to the device drops during a capture, and when it returns. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!--
+        The network, for the Map tab's street tiles from OpenFreeMap while "streets on the map" is
+        on, and for anything the app core fetches or sends. It is not a runtime permission.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- The app holds captures and API keys, which no backup carries off the phone. -->
     <application
         android:name=".WartuiApplication"

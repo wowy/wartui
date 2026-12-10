@@ -1,0 +1,286 @@
+package racing.deadbear.wartui.ui.map
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.EmptyWhy
+import racing.deadbear.wartui.core.Heat
+import racing.deadbear.wartui.core.HeatStep
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.TrailState
+import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.kit.BlockButton
+import racing.deadbear.wartui.ui.kit.HeatLegend
+import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.StatusLine
+import racing.deadbear.wartui.ui.theme.WartuiTheme
+import racing.deadbear.wartui.ui.kit.Tone as KitTone
+
+/** The tags the emulator test finds the Map tab's nodes by. */
+object MapTags {
+    /** Set once the grid style has loaded: the map's native library runs and a style draws. */
+    const val STYLE_GRID = "map-style-grid"
+
+    /** Set once the street style has loaded. */
+    const val STYLE_STREETS = "map-style-streets"
+}
+
+/** What the Map tab's taps do. */
+class MapActions(
+    val onFollow: () -> Unit,
+    val onDrag: () -> Unit,
+    /** Return from a picked capture to the default. */
+    val onShowDefault: () -> Unit,
+    val onScan: () -> Unit,
+    /** The map has loaded a basemap's style. */
+    val onStyleLoaded: (Basemap) -> Unit,
+    /** The camera came to rest, after a gesture or a move. */
+    val onCameraRest: (CameraView) -> Unit,
+)
+
+/**
+ * The Map tab, drawn from [state]: the capture's title and count over the map, the line that says
+ * why there is no trail, the legend, and FOLLOW. While a picked capture is shown, a button beside
+ * FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE when no
+ * scan runs. The map is always drawn, with "here" on it.
+ */
+@Composable
+fun MapScreen(
+    state: MapUiState,
+    actions: MapActions,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Header(state)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            TrailMap(
+                state = state,
+                onDrag = actions.onDrag,
+                onStyleLoaded = actions.onStyleLoaded,
+                onCameraRest = actions.onCameraRest,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Told(state, actions.onScan, Modifier.align(Alignment.TopStart).fillMaxWidth())
+            if (state.basemap == Basemap.Streets) {
+                Text(
+                    text = stringResource(R.string.map_attribution),
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .background(WartuiTheme.colors.ground)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    color = WartuiTheme.colors.hint,
+                    style = WartuiTheme.type.small,
+                )
+            }
+        }
+        if (state.legend.isNotEmpty()) {
+            HeatLegend(labels = state.legend.associate { it.heat.toKit() to it.label })
+        }
+        // The row takes its tallest button's height and each button fills it, so a label that
+        // wraps on a narrow screen or at a large font scale does not leave the two uneven.
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (state.pinned) {
+                BlockButton(
+                    text = stringResource(if (state.defaultLive) R.string.map_live_view else R.string.map_latest_capture),
+                    onClick = actions.onShowDefault,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+            BlockButton(
+                text = stringResource(R.string.map_follow),
+                onClick = actions.onFollow,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                enabled = !state.following,
+            )
+        }
+    }
+}
+
+/** The title on the left and the count on the right; on a narrow screen the count wraps under, never cut. */
+@Composable
+private fun Header(state: MapUiState) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        state.title?.let { StatusLine(it, Modifier.padding(end = 16.dp)) }
+        state.totalAps?.let {
+            Text(text = stringResource(R.string.map_count, it.toLong()), color = WartuiTheme.colors.text, style = WartuiTheme.type.body)
+        }
+    }
+}
+
+/** One line over the map while it has no trail to draw, and the way to the Scan tab with no capture. */
+@Composable
+private fun Told(
+    state: MapUiState,
+    onScan: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val line =
+        when (val trail = state.trail) {
+            TrailState.Live, TrailState.Saved -> {
+                return
+            }
+
+            TrailState.Loading -> {
+                R.string.map_loading to KitTone.Hint
+            }
+
+            is TrailState.Empty -> {
+                when (trail.v1) {
+                    EmptyWhy.NO_CAPTURE -> R.string.map_no_capture to KitTone.Text
+                    EmptyWhy.NO_POSITIONED_ROW -> R.string.map_no_positioned_row to KitTone.Warning
+                    EmptyWhy.UNREADABLE -> R.string.map_unreadable to KitTone.Fault
+                }
+            }
+        }
+    Column(
+        modifier = modifier.background(WartuiTheme.colors.raised).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StatusLine(text = stringResource(line.first), tone = line.second, maxLines = Int.MAX_VALUE)
+        if (state.offersScan) BlockButton(text = stringResource(R.string.map_scan), onClick = onScan)
+    }
+}
+
+/**
+ * The map itself, a [MapLibreSurface] made for this composition and destroyed with it, which
+ * [MapBinder] brings up to [state] after each composition. The surface reports each rest through
+ * [onCameraRest], so the next one opens where this one was left. A preview has no map, so it draws the
+ * ground.
+ */
+@Composable
+private fun TrailMap(
+    state: MapUiState,
+    onDrag: () -> Unit,
+    onStyleLoaded: (Basemap) -> Unit,
+    onCameraRest: (CameraView) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (LocalInspectionMode.current) {
+        Box(modifier = modifier.background(WartuiTheme.colors.ground))
+        return
+    }
+    val context = LocalContext.current
+    val colors = WartuiTheme.colors
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val drag by rememberUpdatedState(onDrag)
+    val styleLoaded by rememberUpdatedState(onStyleLoaded)
+    val cameraRest by rememberUpdatedState(onCameraRest)
+    var loaded by remember { mutableStateOf<Basemap?>(null) }
+    val surface =
+        remember {
+            MapLibreSurface(
+                context,
+                colors,
+                onStyleLoaded = {
+                    loaded = it
+                    styleLoaded(it)
+                },
+                onDrag = { drag() },
+                onCameraRest = { cameraRest(it) },
+            )
+        }
+    val binder = remember { MapBinder() }
+    DisposableEffect(surface) { onDispose { surface.release() } }
+    // Declared after the release, so it is removed first.
+    DisposableEffect(lifecycle, surface) {
+        lifecycle.addObserver(surface.lifecycle)
+        onDispose { lifecycle.removeObserver(surface.lifecycle) }
+    }
+    SideEffect { binder.bind(state, surface) }
+    val tag =
+        when (loaded) {
+            Basemap.Streets -> Modifier.testTag(MapTags.STYLE_STREETS)
+            Basemap.Grid -> Modifier.testTag(MapTags.STYLE_GRID)
+            null -> Modifier
+        }
+    Box(modifier = modifier.then(tag)) {
+        AndroidView(factory = { surface.view }, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenPreview() {
+    PinnedMapPreview()
+}
+
+/** LATEST CAPTURE wraps to two lines here; FOLLOW beside it takes the same height. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenNarrowPreview() {
+    PinnedMapPreview()
+}
+
+/** At a large font, CAPTURE alone is wider than its button, so the label shrinks rather than break it. */
+@Preview(widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun MapScreenNarrowLargeFontPreview() {
+    PinnedMapPreview()
+}
+
+@Composable
+private fun PinnedMapPreview() {
+    PreviewFrame {
+        MapScreen(
+            state =
+                MapUiState(
+                    epoch = 1u,
+                    title = TextLine("2026-12-06 09:14", Tone.TEXT),
+                    totalAps = 12_204UL,
+                    legend =
+                        listOf(
+                            HeatStep(Heat.ZERO, "0"),
+                            HeatStep(Heat.FEW, "1-9"),
+                            HeatStep(Heat.SEVERAL, "10-29"),
+                            HeatStep(Heat.MANY, "30-79"),
+                            HeatStep(Heat.DENSE, "80+"),
+                        ),
+                    trail = TrailState.Saved,
+                    pinned = true,
+                ),
+            actions = MapActions(onFollow = {}, onDrag = {}, onShowDefault = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}

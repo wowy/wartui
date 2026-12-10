@@ -49,7 +49,8 @@ fun phonePrefsStore(
  * A file that cannot be read gives the defaults: the phone's own preferences are worth no refusal
  * to start, unlike `wartui.toml`. The read is tried again, at a growing interval, because a read
  * error ends DataStore's flow, and [state] would hold the defaults for the process otherwise. A
- * unit stored under a name this build has no case for reads as the default too.
+ * unit or a map cache size stored under a name this build has no case for reads as the default
+ * too.
  *
  * A change that cannot be saved leaves the preference as it was. The log names no value or path.
  *
@@ -80,6 +81,8 @@ class DataStorePhonePrefs(
                 saved[STREETS_ON_MAP] = next.streetsOnMap
                 saved[DISTANCE] = next.units.distance.name
                 saved[TEMPERATURE] = next.units.temperature.name
+                saved[MAP_CACHE] = next.mapCache.name
+                saved[MAP_ERRORS_LOGGED] = next.mapErrorsLogged
             }
         } catch (error: IOException) {
             log.warn("phone preferences were not saved (${error::class.simpleName})")
@@ -98,6 +101,8 @@ class DataStorePhonePrefs(
         val STREETS_ON_MAP = booleanPreferencesKey("streets_on_map")
         val DISTANCE = stringPreferencesKey("distance")
         val TEMPERATURE = stringPreferencesKey("temperature")
+        val MAP_CACHE = stringPreferencesKey("map_cache")
+        val MAP_ERRORS_LOGGED = booleanPreferencesKey("map_errors_logged")
 
         fun toState(saved: Preferences): PhonePrefsState {
             val defaults = PhonePrefsState()
@@ -111,6 +116,8 @@ class DataStorePhonePrefs(
                         temperature =
                             Temperature.entries.firstOrNull { it.name == saved[TEMPERATURE] } ?: defaults.units.temperature,
                     ),
+                mapCache = MapCache.entries.firstOrNull { it.name == saved[MAP_CACHE] } ?: defaults.mapCache,
+                mapErrorsLogged = saved[MAP_ERRORS_LOGGED] ?: defaults.mapErrorsLogged,
             )
         }
     }

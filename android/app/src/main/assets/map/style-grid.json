@@ -1,0 +1,23 @@
+{
+  "version": 8,
+  "name": "wartui grid",
+  "sources": {
+    "grid": {
+      "type": "geojson",
+      "data": { "type": "FeatureCollection", "features": [] }
+    }
+  },
+  "layers": [
+    {
+      "id": "background",
+      "type": "background",
+      "paint": { "background-color": "#060C06" }
+    },
+    {
+      "id": "grid",
+      "type": "line",
+      "source": "grid",
+      "paint": { "line-color": "#4A6B46", "line-opacity": 0.35, "line-width": 1 }
+    }
+  ]
+}

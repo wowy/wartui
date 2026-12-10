@@ -680,8 +680,12 @@ pub struct MapModel {
     pub capture: Option<String>,
     /// `running`, or when the capture started: `2026-12-06 09:14`.
     pub title: Option<TextLine>,
-    /// A `Show` naming a capture picked it; false on the default.
+    /// A `Show` naming a capture picked it, and it is not the default capture now; false when the
+    /// capture shown is the default.
     pub pinned: bool,
+    /// The default capture, the one `MapIntent.Show` with `None` returns to, is the capture
+    /// running.
+    pub default_live: bool,
     /// The position now.
     pub here: Option<Here>,
     /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.

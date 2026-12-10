@@ -13,7 +13,24 @@ data class PhonePrefsState(
     val vibrateOnLinkDrop: Boolean = true,
     val streetsOnMap: Boolean = true,
     val units: Units = Units(Distance.METERS, Temperature.CELSIUS),
+    val mapCache: MapCache = MapCache.Mb100,
+    /** MapLibre's error lines in the phone's log, which can name the street tiles that failed. */
+    val mapErrorsLogged: Boolean = false,
 )
+
+/**
+ * The most street tiles the map keeps on the phone. An operator says "MB" and the label follows;
+ * each size is counted in MiB, as MapLibre's cache is.
+ */
+enum class MapCache(
+    val bytes: Long,
+) {
+    Mb50(50L * MIB),
+    Mb100(100L * MIB),
+    Mb200(200L * MIB),
+}
+
+private const val MIB = 1024L * 1024
 
 interface PhonePrefs {
     /**

@@ -9,14 +9,16 @@ interface AppLog {
     fun warn(message: String)
 }
 
-/** [AppLog] to Logcat. */
-class LogcatLog : AppLog {
+/** [AppLog] to Logcat, under [tag], so a reader can filter one part of the app. */
+class LogcatLog(
+    private val tag: String = TAG,
+) : AppLog {
     override fun info(message: String) {
-        Log.i(TAG, message)
+        Log.i(tag, message)
     }
 
     override fun warn(message: String) {
-        Log.w(TAG, message)
+        Log.w(tag, message)
     }
 
     private companion object {

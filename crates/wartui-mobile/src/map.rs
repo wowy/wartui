@@ -3,7 +3,8 @@
 //!
 //! **What it shows.** While a scan runs, that capture's trail, growing. With none running, the
 //! newest capture this build can read. A Captures row's Map action pins that capture until another
-//! is shown or a scan starts. A shown capture that leaves the directory returns the map to the
+//! is shown or a scan starts. The model calls the map pinned only while the capture shown is not the
+//! default, since a return to the default would change nothing. A shown capture that leaves the directory returns the map to the
 //! default; the app core checks when the map becomes visible, on a Captures refresh and after a
 //! delete.
 //!
@@ -74,8 +75,12 @@ pub struct MapModel {
     pub capture: Option<String>,
     /// `running`, or when the capture started: `2026-12-06 09:14`.
     pub title: Option<TextLine>,
-    /// A `Show` naming a capture picked it; false on the default.
+    /// A `Show` naming a capture picked it, and it is not the default capture now; false when the
+    /// capture shown is the default.
     pub pinned: bool,
+    /// The default capture, the one [`MapIntent::Show`] with `None` returns to, is the capture
+    /// running.
+    pub default_live: bool,
     /// The position now.
     pub here: Option<Here>,
     /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.
@@ -239,13 +244,18 @@ impl Trail {
 
 /// The Map tab's model.
 ///
-/// `shown` is the capture shown and `live` whether it is the one running; `read` is the follower's
-/// last word on this epoch, and `loaded` whether a read of the captures directory has ended.
+/// `shown` is the capture shown, `pinned` whether a pin holds it and it is not the default, and
+/// `live` whether it is the one running; `default_live` whether
+/// any capture runs; `read` is the follower's last word on this epoch, and `loaded` whether a read
+/// of the captures directory has ended.
+// Each is a separate fact the app core holds; a struct to hold them would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn model(
     epoch: u32,
     shown: Option<&Path>,
     pinned: bool,
     live: bool,
+    default_live: bool,
     read: Option<Outcome>,
     loaded: bool,
     here: Option<Here>,
@@ -278,6 +288,7 @@ pub(crate) fn model(
         capture: shown.map(file_name),
         title,
         pinned: pinned && shown.is_some(),
+        default_live,
         here,
         total_aps,
         legend: legend(&TrailRules::default()),
@@ -606,7 +617,7 @@ mod tests {
 
         let shown = default_capture(None, &rows, |_| true).expect("a capture");
         let read = Outcome::Read { total_aps: 42, positioned: true };
-        let model = model(2, Some(&shown), false, false, Some(read), true, None);
+        let model = model(2, Some(&shown), false, false, false, Some(read), true, None);
 
         assert_eq!(model.capture.as_deref(), Some("wartui-2026-12-06-09-14-00.db"));
         assert_eq!(model.title, Some(TextLine::new("2026-12-06 09:14", Tone::Text)));
@@ -636,7 +647,7 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(3, Some(&shown), true, false, Some(read), true, None);
+        let model = model(3, Some(&shown), true, false, false, Some(read), true, None);
 
         assert_eq!(model.state, TrailState::Empty(EmptyWhy::NoPositionedRow));
         assert!(model.pinned);
@@ -647,12 +658,12 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(4, Some(&shown), false, true, Some(read), true, None);
+        let model = model(4, Some(&shown), false, true, true, Some(read), true, None);
 
         assert_eq!(model.state, TrailState::Live);
         assert_eq!(model.title, Some(TextLine::new("running", Tone::Ok)));
         // Before its first read ends, it loads.
-        let loading = super::model(4, Some(&shown), false, true, None, true, None);
+        let loading = super::model(4, Some(&shown), false, true, true, None, true, None);
         assert_eq!(loading.state, TrailState::Loading);
     }
 

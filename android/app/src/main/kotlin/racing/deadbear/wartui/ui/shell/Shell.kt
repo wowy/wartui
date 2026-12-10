@@ -40,12 +40,17 @@ import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.kit.TabBar
 import racing.deadbear.wartui.ui.kit.Wordmark
+import racing.deadbear.wartui.ui.map.MapActions
+import racing.deadbear.wartui.ui.map.MapScreen
+import racing.deadbear.wartui.ui.map.MapViewModel
 import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
 import racing.deadbear.wartui.ui.settings.ExcludedPage
 import racing.deadbear.wartui.ui.settings.KeysActions
 import racing.deadbear.wartui.ui.settings.LicensesPage
+import racing.deadbear.wartui.ui.settings.MapPage
+import racing.deadbear.wartui.ui.settings.MapPageActions
 import racing.deadbear.wartui.ui.settings.SettingsActions
 import racing.deadbear.wartui.ui.settings.SettingsScreen
 import racing.deadbear.wartui.ui.settings.SettingsViewModel
@@ -62,6 +67,7 @@ fun Shell(
     shell: ShellViewModel,
     scan: ScanViewModel,
     device: DeviceViewModel,
+    map: MapViewModel,
     settings: SettingsViewModel,
     captures: CapturesViewModel,
     modifier: Modifier = Modifier,
@@ -77,11 +83,12 @@ fun Shell(
         shell.opened(tab)
     }
     // A tap on the tab already shown goes to its root: `open` restores the tab's stack as saved,
-    // a page above the root included.
+    // a page above the root included. On the Map tab it also puts the camera back.
     val select = { tab: Tab ->
         if (tab == selected) {
             navController.popBackStack(tab.name, inclusive = false)
             shell.opened(tab)
+            if (tab == Tab.Map) map.reset()
         } else {
             open(tab)
         }
@@ -109,7 +116,7 @@ fun Shell(
             ) {
                 composable(Tab.Device.name) { DeviceRoute(device) }
                 composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
-                composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
+                composable(Tab.Map.name) { MapRoute(map, onScan = { open(Tab.Scan) }) }
                 composable(Tab.Captures.name) {
                     CapturesRoute(
                         captures,
@@ -124,12 +131,14 @@ fun Shell(
                         settings,
                         pages =
                             SettingsPages(
+                                map = dropUnlessResumed { navController.navigate(SETTINGS_MAP) },
                                 keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
                                 excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
                                 licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
                             ),
                     )
                 }
+                composable(SETTINGS_MAP) { MapPageRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
                 composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
                 composable(SETTINGS_EXCLUDED) {
                     ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
@@ -160,6 +169,7 @@ fun Shell(
 
 /** The Settings tab's pages, each a route above the tab, which the tab bar shows as Settings. */
 private const val SETTINGS_PAGE = "settings/"
+private const val SETTINGS_MAP = "${SETTINGS_PAGE}map"
 private const val SETTINGS_KEYS = "${SETTINGS_PAGE}keys"
 private const val SETTINGS_EXCLUDED = "${SETTINGS_PAGE}excluded"
 private const val SETTINGS_LICENSES = "${SETTINGS_PAGE}licenses"
@@ -296,8 +306,40 @@ private fun CapturesRoute(
     )
 }
 
+/**
+ * The core reads the trail only while the map is on screen: it is told when the tab is shown or
+ * the app returns, and when the tab is left or the app goes to the background.
+ */
+@Composable
+private fun MapRoute(
+    map: MapViewModel,
+    onScan: () -> Unit,
+) {
+    val state by map.uiState.collectAsStateWithLifecycle()
+    // A rotation stops the activity and disposes this route, but the tab stays on screen.
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    // ON_START also comes as the route enters composition on a started screen.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { map.shown() }
+    DisposableEffect(map) { onDispose { if (leaving()) map.hidden() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (leaving()) map.hidden() }
+    MapScreen(
+        state = state,
+        actions =
+            MapActions(
+                onFollow = map::follow,
+                onDrag = map::dragged,
+                onShowDefault = map::showDefault,
+                onScan = onScan,
+                onStyleLoaded = map::styleLoaded,
+                onCameraRest = map::cameraRested,
+            ),
+    )
+}
+
 /** What opens each of the Settings tab's pages. */
 private class SettingsPages(
+    val map: () -> Unit,
     val keys: () -> Unit,
     val excluded: () -> Unit,
     val licenses: () -> Unit,
@@ -317,9 +359,9 @@ private fun SettingsRoute(
                 onToggle = settings::toggle,
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
-                onStreets = settings::setStreets,
                 onDistance = { settings.setUnits(it) },
                 onTemperature = { settings.setUnits(it) },
+                onOpenMap = pages.map,
                 onOpenKeys = pages.keys,
                 onOpenExcluded = pages.excluded,
                 onOpenLicenses = pages.licenses,
@@ -329,6 +371,28 @@ private fun SettingsRoute(
                 onApply = settings::apply,
                 onDiscard = settings::discard,
             ),
+    )
+}
+
+@Composable
+private fun MapPageRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    // The saved streets' size is read each time the page opens: a map shown since may have added to it.
+    LaunchedEffect(settings) { settings.openedMap() }
+    MapPage(
+        prefs = state.prefs,
+        page = state.map,
+        actions =
+            MapPageActions(
+                onStreets = settings::setStreets,
+                onCache = settings::setMapCache,
+                onClear = settings::clearMap,
+                onErrors = settings::setMapErrors,
+            ),
+        onBack = onBack,
     )
 }
 

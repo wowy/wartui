@@ -2,6 +2,7 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.flow.StateFlow
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
 /**
@@ -23,6 +24,12 @@ class BindingAppCore(
             Sent.ShutDown -> log.warn("rejected ${intent::class.simpleName}")
         }
     }
+
+    override suspend fun nextTrail(
+        epoch: UInt,
+        afterSeq: UInt,
+        rev: ULong,
+    ): TrailDelta? = handle.nextTrail(epoch, afterSeq, rev)
 
     override suspend fun shutdown() = handle.shutdown()
 }

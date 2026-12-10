@@ -57,9 +57,9 @@ data class SettingsActions(
     val onToggle: (SettingsRow) -> Unit,
     val onKeepScreenOn: (Boolean) -> Unit,
     val onVibrate: (Boolean) -> Unit,
-    val onStreets: (Boolean) -> Unit,
     val onDistance: (Distance) -> Unit,
     val onTemperature: (Temperature) -> Unit,
+    val onOpenMap: () -> Unit,
     val onOpenKeys: () -> Unit,
     val onOpenExcluded: () -> Unit,
     val onOpenLicenses: () -> Unit,
@@ -142,18 +142,8 @@ private fun PhoneBox(
             onToggle = actions.onVibrate,
             enabled = loaded,
         )
-        SwitchRow(
-            label = stringResource(R.string.settings_streets),
-            on = shown.streetsOnMap,
-            onToggle = actions.onStreets,
-            enabled = loaded,
-        )
-        Text(
-            text = stringResource(R.string.settings_streets_summary),
-            color = WartuiTheme.colors.hint,
-            style = WartuiTheme.type.small,
-        )
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
+        PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
         PageRow(stringResource(R.string.settings_excluded, state.excluded.size), actions.onOpenExcluded)
     }
@@ -448,6 +438,7 @@ internal val SampleSettings =
         sd = previewLine("SD 29.7 GB, 29.6 GB free"),
         canFormatSd = true,
         formatConfirm = null,
+        map = MapPageState(),
     )
 
 internal val NoSettingsActions =
@@ -456,9 +447,9 @@ internal val NoSettingsActions =
         onToggle = {},
         onKeepScreenOn = {},
         onVibrate = {},
-        onStreets = {},
         onDistance = {},
         onTemperature = {},
+        onOpenMap = {},
         onOpenKeys = {},
         onOpenExcluded = {},
         onOpenLicenses = {},

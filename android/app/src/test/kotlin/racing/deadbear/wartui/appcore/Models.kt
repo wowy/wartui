@@ -10,6 +10,9 @@ import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.Heat
+import racing.deadbear.wartui.core.HeatStep
+import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.JobModel
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
@@ -32,6 +35,9 @@ import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.TrailDelta
+import racing.deadbear.wartui.core.TrailPoint
+import racing.deadbear.wartui.core.TrailSegment
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.Units
 import racing.deadbear.wartui.core.Wants
@@ -48,6 +54,7 @@ fun appModel(
     device: DeviceModel = deviceModel(),
     settings: SettingsModel = settingsModel(),
     captures: CapturesModel = capturesModel(loaded = false),
+    map: MapModel = mapModel(epoch = 0u, state = TrailState.Loading),
 ): AppModel =
     AppModel(
         stage = stage,
@@ -56,17 +63,7 @@ fun appModel(
         notice = notice,
         device = device,
         scan = scan,
-        map =
-            MapModel(
-                epoch = 0u,
-                capture = null,
-                title = null,
-                pinned = false,
-                here = null,
-                totalAps = 0UL,
-                legend = emptyList(),
-                state = TrailState.Loading,
-            ),
+        map = map,
         captures = captures,
         settings = settings,
     )
@@ -281,3 +278,50 @@ fun numbered(
     seq: ULong,
     value: AppModel = appModel(),
 ): AppModelNumbered = AppModelNumbered(seq, value)
+
+/** The Map tab's model of trail [epoch], which a test changes where its case needs. */
+fun mapModel(
+    epoch: UInt = 1u,
+    state: TrailState = TrailState.Live,
+    title: TextLine? = TextLine("running", Tone.TEXT),
+    here: Here? = null,
+    totalAps: ULong = 0UL,
+    pinned: Boolean = false,
+    defaultLive: Boolean = false,
+): MapModel =
+    MapModel(
+        epoch = epoch,
+        capture = null,
+        title = title,
+        pinned = pinned,
+        defaultLive = defaultLive,
+        here = here,
+        totalAps = totalAps,
+        legend = Heat.entries.map { HeatStep(it, it.name) },
+        state = state,
+    )
+
+/** A segment numbered [seq] through [points], each a latitude and longitude pair. */
+fun trailSegment(
+    seq: UInt,
+    vararg points: Pair<Double, Double>,
+    heat: Heat = Heat.FEW,
+): TrailSegment =
+    TrailSegment(
+        seq = seq,
+        points = points.map { (lat, lon) -> TrailPoint(lat, lon) },
+        heardAps = 3u,
+        heat = heat,
+        startedMs = 0L,
+        endedMs = 0L,
+        joinsPrevious = seq > 1u,
+    )
+
+/** A trail delta for [epoch] at [rev]. */
+fun trailDelta(
+    epoch: UInt = 1u,
+    rev: ULong = 1UL,
+    reset: Boolean = true,
+    closed: List<TrailSegment> = emptyList(),
+    open: TrailSegment? = null,
+): TrailDelta = TrailDelta(epoch = epoch, rev = rev, reset = reset, closed = closed, open = open)

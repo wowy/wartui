@@ -1,6 +1,7 @@
 package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModelNumbered
+import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
 /**
@@ -17,6 +18,13 @@ interface CoreHandle {
 
     /** The first model numbered after [after], once there is one, or null once the core has shut down. */
     suspend fun nextModel(after: ULong): AppModelNumbered?
+
+    /** The trail's changes past what the caller holds, once there are some, or null once the core has shut down. */
+    suspend fun nextTrail(
+        epoch: UInt,
+        afterSeq: UInt,
+        rev: ULong,
+    ): TrailDelta?
 
     /** Hand the core an [intent]. It returns at once. */
     fun send(intent: WartuiIntent): Sent

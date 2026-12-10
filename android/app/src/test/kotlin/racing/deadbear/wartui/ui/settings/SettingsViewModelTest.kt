@@ -2,11 +2,13 @@ package racing.deadbear.wartui.ui.settings
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -21,6 +24,7 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -41,6 +45,8 @@ import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
@@ -50,6 +56,8 @@ class SettingsViewModelTest {
     @Mock private lateinit var core: AppCore
 
     @Mock private lateinit var prefs: PhonePrefs
+
+    @Mock private lateinit var tiles: TileCache
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -71,7 +79,7 @@ class SettingsViewModelTest {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return SettingsViewModel(core, prefs).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles).also { advanceUntilIdle() }
     }
 
     private fun sent(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
@@ -385,5 +393,62 @@ class SettingsViewModelTest {
             val settings = viewModel()
 
             assertNull(settings.uiState.value.prefs)
+        }
+
+    @Test
+    fun `settings view model reads the saved size when the map page opens`() =
+        runTest(dispatcher) {
+            whenever { tiles.bytes() }.thenReturn(13_002_342L)
+            val settings = viewModel()
+            assertNull(settings.uiState.value.map.saved)
+
+            settings.openedMap()
+            advanceUntilIdle()
+
+            assertEquals(MapPageState(saved = 13_002_342L), settings.uiState.value.map)
+        }
+
+    @Test
+    fun `settings view model clears tiles and reads the size again when clear is tapped`() =
+        runTest(dispatcher) {
+            whenever { tiles.clear() } doSuspendableAnswer { delay(1_000) }
+            whenever { tiles.bytes() }.thenReturn(24_576L)
+            val settings = viewModel()
+
+            settings.clearMap()
+            runCurrent()
+            assertTrue(settings.uiState.value.map.clearing)
+            // A second tap while the clear runs starts no second clear.
+            settings.clearMap()
+            advanceUntilIdle()
+
+            assertEquals(MapPageState(saved = 24_576L, clearing = false), settings.uiState.value.map)
+            verifyBlocking(tiles, times(1)) { clear() }
+        }
+
+    @Test
+    fun `settings view model saves the cache choice when one is picked`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setMapCache(MapCache.Mb200)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(mapCache = MapCache.Mb200), change.firstValue(PhonePrefsState()))
+        }
+
+    @Test
+    fun `settings view model saves map errors when the switch is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setMapErrors(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(mapErrorsLogged = true), change.firstValue(PhonePrefsState()))
         }
 }

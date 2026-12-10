@@ -623,8 +623,11 @@ struct MapShown {
     epoch: u32,
     /// The capture shown.
     shown: Option<PathBuf>,
-    /// A `Show` naming a capture picked it.
+    /// A `Show` naming a capture picked it. It holds when another capture becomes the default.
     pinned: bool,
+    /// The default capture, noted where what decides it changes: the rows read, the capture
+    /// running, a delete. The model reads it, since it is built too often to check the files.
+    default: Option<PathBuf>,
     /// The follower's last word on this epoch.
     read: Option<Outcome>,
     /// What the follower reads.
@@ -688,6 +691,7 @@ impl Core {
                 epoch: map::FIRST_EPOCH,
                 shown: None,
                 pinned: false,
+                default: None,
                 read: None,
                 follow,
             },
@@ -724,8 +728,9 @@ impl Core {
             map: map::model(
                 self.map.epoch,
                 self.map.shown.as_deref(),
-                self.map.pinned,
+                self.map_pinned(),
                 self.map_live(),
+                self.running().is_some(),
                 self.map.read,
                 self.loaded,
                 self.here(),
@@ -1089,6 +1094,7 @@ impl Core {
                 self.map.pinned = false;
                 self.pick_map();
             } else {
+                self.note_default();
                 // The live read does not say how the saved capture reads: it loads until the
                 // follower's last read does, which a hidden map holds until it is shown.
                 if self.map.shown.is_some() && self.map.shown == was_running {
@@ -1678,14 +1684,25 @@ impl Core {
         self.map.shown.is_some() && self.running() == self.map.shown.as_deref()
     }
 
-    /// Show the default capture, unless one is pinned.
+    /// Whether a `Show` naming a capture pinned the one shown, and it is not the default: shown
+    /// the default, a return to it would change nothing.
+    fn map_pinned(&self) -> bool {
+        self.map.pinned && self.map.shown != self.map.default
+    }
+
+    /// Note the default capture, and show it unless one is pinned.
     fn pick_map(&mut self) {
+        self.note_default();
         if self.map.pinned {
             self.send_follow();
             return;
         }
-        let shown = map::default_capture(self.running(), &self.rows, Path::exists);
-        self.set_map(shown, false);
+        self.set_map(self.map.default.clone(), false);
+    }
+
+    /// Note the default capture as of the capture running and the rows last read.
+    fn note_default(&mut self) {
+        self.map.default = map::default_capture(self.running(), &self.rows, Path::exists);
     }
 
     /// Show `shown`, moving the epoch when it is another capture.
@@ -2091,6 +2108,8 @@ impl Core {
         };
         self.job = Some(Job::Shown(job));
         self.check_map_shown();
+        // The rows predate the delete; the default skips what it took.
+        self.note_default();
         self.refresh();
     }
 

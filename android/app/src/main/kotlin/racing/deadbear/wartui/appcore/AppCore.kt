@@ -2,6 +2,7 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.flow.StateFlow
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
 /**
@@ -18,6 +19,16 @@ interface AppCore {
 
     /** Send the operator's [intent]. One the core rejects is logged, never thrown. */
     fun send(intent: WartuiIntent)
+
+    /**
+     * What changed in the Map tab's trail since what the caller holds: the last delta's [epoch] and
+     * [rev], and the last closed [afterSeq]. Null once the core has shut down.
+     */
+    suspend fun nextTrail(
+        epoch: UInt,
+        afterSeq: UInt,
+        rev: ULong,
+    ): TrailDelta?
 
     /** Stop any capture and shut the core down. */
     suspend fun shutdown()
