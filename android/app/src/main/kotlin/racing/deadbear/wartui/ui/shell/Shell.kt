@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.shell
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,9 +10,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -20,7 +24,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.ui.StatusLine
-import racing.deadbear.wartui.ui.device.DevicePlaceholder
+import racing.deadbear.wartui.ui.device.DeviceActions
+import racing.deadbear.wartui.ui.device.DeviceScreen
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
@@ -70,13 +75,7 @@ fun Shell(
             startDestination = start.name,
             modifier = Modifier.padding(padding),
         ) {
-            composable(Tab.Device.name) {
-                DevicePlaceholder(
-                    onConnect = device::connect,
-                    onSimulate = device::simulate,
-                    onDisconnect = device::disconnect,
-                )
-            }
+            composable(Tab.Device.name) { DeviceRoute(device) }
             composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
             composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
             composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
@@ -132,5 +131,36 @@ private fun ScanRoute(
         onCancelStop = scan::cancelStop,
         onDone = scan::done,
         onOpenDevice = onOpenDevice,
+    )
+}
+
+/** The sky is shown only while on screen: leaving the tab or the app closes it. */
+@Composable
+private fun DeviceRoute(device: DeviceViewModel) {
+    val state by device.uiState.collectAsStateWithLifecycle()
+    // A rotation stops the activity and disposes this route, but the tab stays on screen, so the
+    // sky stays open through one.
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    DisposableEffect(device) { onDispose { if (leaving()) device.hidden() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (leaving()) device.hidden() }
+    DeviceScreen(
+        state = state,
+        actions =
+            DeviceActions(
+                onFind = device::find,
+                onPick = device::pick,
+                onRemedy = device::remedy,
+                onSimulate = device::simulate,
+                onCancel = device::cancel,
+                onOpenPairing = device::openPairing,
+                onPickTile = device::pickTile,
+                onPowerCycle = device::powerCycle,
+                onConfirmPowerCycle = device::confirmPowerCycle,
+                onShowSky = device::showSky,
+                onDisconnect = device::disconnect,
+                onConfirmDisconnect = device::confirmDisconnect,
+                onCancelConfirm = device::cancelConfirm,
+            ),
     )
 }

@@ -7,9 +7,12 @@
 //! transport awaits `Radio::scan_slot` before it times each one. **The simulator** is a
 //! `SimTransport`, which stands in for USB in the view, as it does for the terminal and the Pager.
 //!
-//! **The wait runs in rounds of [`READY_ROUND`]**, so the app's loop hears an intent between
-//! them; a round dropped for one is safe, since the handle keeps what it reads. Each round is
-//! `ops::ready`, whose rules say which failures end it and which the transport retries.
+//! **The wait runs in rounds of at most [`READY_ROUND`]**, so the app's loop hears an intent
+//! between them; a round dropped for one is safe, since the handle keeps what it reads. Each round
+//! is `ops::ready_until_news`, whose rules say which failures end it and which the transport
+//! retries. It ends at the first retried failure or notice, so the screen shows each as it comes,
+//! not when a round runs out. A round dropped or ended early loses only its own wait's state, as
+//! one that runs out does: each round starts fresh.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -100,12 +103,13 @@ pub(crate) fn open(
     }
 }
 
-/// One round of the wait for the bridge over `link`, keeping each notice in `notices` as it comes.
+/// One round of the wait for the bridge over `link`, ended at the first news, keeping a notice in
+/// `notices`.
 pub(crate) async fn ready_round(
     link: &mut LinkHandle,
     over: LinkOver,
     notices: &mut Vec<ReadyNotice>,
 ) -> ReadyWaited {
     let said = &mut |notice| notices.push(notice);
-    ops::ready(link, self::link(over), READY_ROUND, ops::REPLY_TIMEOUT, said).await
+    ops::ready_until_news(link, self::link(over), READY_ROUND, ops::REPLY_TIMEOUT, said).await
 }

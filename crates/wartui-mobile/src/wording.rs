@@ -3,8 +3,8 @@
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
 //! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`, `FeedLoss`,
-//! `ShareShown`, `PowerCycle`, `SdShown` or `Constellation` fails to compile here until it is
-//! worded.
+//! `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or `DisconnectCause` fails to compile
+//! here until it is worded.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
@@ -18,6 +18,7 @@ use wartui_app::view::{
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
+use wartui_bridge::DisconnectCause;
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -40,7 +41,7 @@ pub mod settings;
 pub const NO_BRIDGE: &str = "no device";
 
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
-pub const LOOKING: &str = "looking for the device";
+pub const CONNECTING: &str = "connecting to the device";
 
 /// Why Start is locked before the bridge has announced itself.
 pub const NOT_ANSWERED: &str = "the device has not answered yet";
@@ -157,17 +158,43 @@ pub fn planning(planning: Planning) -> String {
 /// Why the link is down: what the transport names, or its own account when it names nothing.
 #[must_use]
 pub fn link_fault(fault: &LinkFault) -> String {
-    let named = match fault.kind {
-        LinkFaultKind::NotAdvertising => "device out of range",
-        LinkFaultKind::NotBonded => "device not paired",
-        LinkFaultKind::MaybeNotBonded => "device may not be paired",
-        LinkFaultKind::RadioOff => "Bluetooth is off",
-        LinkFaultKind::NotAuthorized => "Bluetooth permission refused",
-        LinkFaultKind::StaleBond => "pairing is stale; forget and pair again",
-        LinkFaultKind::SeveralAdvertising => "several devices nearby",
-        LinkFaultKind::Other => return fault.detail.clone(),
+    let cause = match fault.kind {
+        LinkFaultKind::NotAdvertising => DisconnectCause::NotAdvertising,
+        LinkFaultKind::NotBonded => DisconnectCause::NotBonded,
+        LinkFaultKind::MaybeNotBonded => DisconnectCause::MaybeNotBonded,
+        LinkFaultKind::RadioOff => DisconnectCause::RadioOff,
+        LinkFaultKind::NotAuthorized => DisconnectCause::NotAuthorized,
+        LinkFaultKind::StaleBond => DisconnectCause::StaleBond,
+        LinkFaultKind::SeveralAdvertising => DisconnectCause::SeveralAdvertising,
+        LinkFaultKind::Other => DisconnectCause::Other,
+    };
+    disconnect_cause(cause, &fault.detail)
+}
+
+/// Why the link went down, by its cause, so the connected screen's fault and the connect's link
+/// line say the same. Only [`DisconnectCause::Other`] gives the transport's `reason`: the rest is
+/// worded for a terminal.
+#[must_use]
+pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
+    let named = match cause {
+        DisconnectCause::RadioOff => "Bluetooth is off",
+        DisconnectCause::NotAuthorized => "Bluetooth permission refused",
+        DisconnectCause::NotAdvertising => "device out of range",
+        DisconnectCause::SeveralAdvertising => "several devices nearby",
+        DisconnectCause::NotBonded => "device not paired",
+        DisconnectCause::MaybeNotBonded => "device may not be paired",
+        DisconnectCause::StaleBond => FORGOT,
+        DisconnectCause::AwaitingPairing => ACCEPT_PAIRING,
+        DisconnectCause::AwaitingReady => "waiting for the device to answer",
+        DisconnectCause::UsbTookBridge => return usb_took(),
+        DisconnectCause::Other => reason,
     };
     named.to_owned()
+}
+
+/// Why the link is down while a USB host holds the device, and when it comes back.
+fn usb_took() -> String {
+    format!("{USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
 }
 
 /// Why the phone's location feed stopped.
@@ -254,9 +281,7 @@ pub fn note(note: &Note) -> String {
                 .collect();
             format!("buffer full {}", figures.join("  "))
         }
-        Note::UsbHoldsBridge => {
-            format!("link down: {USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
-        }
+        Note::UsbHoldsBridge => format!("link down: {}", usb_took()),
         Note::WaitingOnPairing { notice } | Note::WaitingOnReady { notice } => notice.clone(),
         Note::BridgeMinorApart { bridge, host, older: End::Bridge } => {
             format!("update the device: device firmware {bridge} is older than wartui {host}")
@@ -287,11 +312,14 @@ pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> Strin
     }
 }
 
-/// Why the wait for the bridge's `Ready` ended without it.
+/// Why the wait for the bridge's `Ready` ended without it: a drop by its cause
+/// ([`disconnect_cause`]).
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     match why {
-        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason.clone(),
+        NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
+            disconnect_cause(*cause, reason)
+        }
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
@@ -438,7 +466,7 @@ pub fn link_line(
 ) -> TextLine {
     let Some(over) = over else { return TextLine::new(NO_BRIDGE, Tone::Hint) };
     let Some(view) = view else {
-        return waiting.cloned().unwrap_or_else(|| TextLine::new(LOOKING, Tone::Hint));
+        return waiting.cloned().unwrap_or_else(|| TextLine::new(CONNECTING, Tone::Hint));
     };
     if view.link.up {
         let tail = view.bridge.as_ref().map(|bridge| format!(" {}", bridge.mac_tail));
@@ -551,6 +579,10 @@ pub const NONE_ADVERTISING_DETAIL: [&str; 2] =
 /// A problem's line: the phone's own pairing request waits on the operator.
 pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
 
+/// Where [`ACCEPT_PAIRING`]'s request may be: Android can post it as a notification, which is
+/// easy to miss, rather than a dialog.
+pub const PAIRING_MAY_NOTIFY: &str = "Android may show it as a notification: pull down to find it";
+
 /// A problem's line: the link is up and the device has not announced itself.
 pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
 
@@ -576,11 +608,12 @@ pub fn refused_detail() -> [String; 2] {
     ]
 }
 
-/// A problem's line: the device dropped the bond this phone holds.
-pub const FORGOT: &str = "the device forgot this phone";
+/// A problem's line, and the link line's, when the device dropped the bond this phone holds: the
+/// fix first.
+pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair again";
 
-/// What [`FORGOT`] asks of the operator.
-pub const FORGOT_DETAIL: &str = "forget it in Bluetooth settings, then pair again";
+/// Why [`FORGOT`] is the fix.
+pub const FORGOT_DETAIL: &str = "the device no longer has a pairing with this phone";
 
 /// A problem's line: the pairing request went unanswered.
 pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted in time";
@@ -604,10 +637,10 @@ pub const UPDATE_APP: &str = "update the app";
 pub const FLASH_THIS_BUILD: &str =
     "put this build's firmware on the device with wartui update-device";
 
-/// What a connect is doing: `looking for 96:C4`, or `looking for a device` with none named.
+/// What a connect is doing: `connecting to 96:C4`, or `connecting to a device` with none named.
 #[must_use]
-pub fn looking_for(key: Option<&str>) -> String {
-    key.map_or_else(|| "looking for a device".to_owned(), |key| format!("looking for {key}"))
+pub fn connecting_to(key: Option<&str>) -> String {
+    key.map_or_else(|| "connecting to a device".to_owned(), |key| format!("connecting to {key}"))
 }
 
 /// A device heard nearby, by its two advertised octets: `wartui 96:C4`.
@@ -989,6 +1022,60 @@ mod tests {
         assert_eq!(link_fault(&fault), "device out of range");
         let other = LinkFault { kind: LinkFaultKind::Other, detail: "the cable".to_owned() };
         assert_eq!(link_fault(&other), "the cable");
+    }
+
+    #[test]
+    fn wording_words_the_cause_not_the_terminal_text_when_a_wait_ends_on_a_named_cause() {
+        // The terminal's own text, which names its commands and the computer.
+        let reason =
+            "if this PC is not paired, pair once with `wartui bluetooth pair --device 9D:6C`";
+        let usb = format!(
+            "the USB host took the device; back {HOST_SILENCE_SECS} s after USB goes quiet"
+        );
+        let named = [
+            (DisconnectCause::RadioOff, "Bluetooth is off"),
+            (DisconnectCause::NotAuthorized, "Bluetooth permission refused"),
+            (DisconnectCause::NotAdvertising, "device out of range"),
+            (DisconnectCause::SeveralAdvertising, "several devices nearby"),
+            (DisconnectCause::NotBonded, "device not paired"),
+            (DisconnectCause::MaybeNotBonded, "device may not be paired"),
+            (
+                DisconnectCause::StaleBond,
+                "forget the device in Bluetooth settings, then pair again",
+            ),
+            (DisconnectCause::AwaitingPairing, "accept the pairing request on this phone"),
+            (DisconnectCause::AwaitingReady, "waiting for the device to answer"),
+            (DisconnectCause::UsbTookBridge, usb.as_str()),
+        ];
+        for (cause, words) in named {
+            for why in [
+                NotReady::Down { reason: reason.to_owned(), cause },
+                NotReady::Retried { reason: reason.to_owned(), cause },
+            ] {
+                let text = not_ready(&why);
+                assert_eq!(text, words, "{why:?}");
+                assert!(!text.contains("PC"), "{text}");
+                assert!(!text.contains("wartui bluetooth"), "{text}");
+                assert_eq!(jargon_in(&text), None, "{text}");
+            }
+        }
+        let other =
+            NotReady::Retried { reason: "timed out".to_owned(), cause: DisconnectCause::Other };
+        assert_eq!(not_ready(&other), "timed out", "the transport's text when it names nothing");
+    }
+
+    #[test]
+    fn wording_says_the_same_when_link_fault_and_wait_name_one_cause() {
+        let fault = LinkFault { kind: LinkFaultKind::StaleBond, detail: "stale".to_owned() };
+        assert_eq!(link_fault(&fault), FORGOT);
+        assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::StaleBond, "stale"));
+    }
+
+    #[test]
+    fn wording_names_the_device_when_a_connect_starts() {
+        assert_eq!(connecting_to(Some("96:C4")), "connecting to 96:C4");
+        assert_eq!(connecting_to(None), "connecting to a device");
+        assert_eq!(link_line(Some(LinkOver::Bluetooth), None, None).text, CONNECTING);
     }
 
     #[test]

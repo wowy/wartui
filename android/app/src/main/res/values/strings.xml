@@ -40,9 +40,41 @@
     <string name="tab_captures">Captures</string>
     <string name="tab_settings">Settings</string>
 
-    <!-- The Device tab's link to a real device, and its simulator, in a debug build only. -->
-    <string name="device_connect">CONNECT</string>
+    <!-- The Device tab: finding a device. SIMULATE shows in a debug build only. -->
+    <string name="device_nearby_title">devices nearby</string>
+    <string name="device_unsearched">tap FIND DEVICES to look for a wartui device</string>
+    <string name="device_find">FIND DEVICES</string>
+    <string name="device_searching">SEARCHING</string>
+    <string name="device_find_in">FIND DEVICES IN %1$d s</string>
+    <string name="device_remembered">remembered</string>
     <string name="device_simulate">SIMULATE</string>
+    <!-- The ready wait. -->
+    <string name="device_connecting_title">connecting</string>
+    <string name="device_cancel">CANCEL</string>
+    <!-- Why a connection failed, and what its remedy offers. -->
+    <string name="device_problem_title">not connected</string>
+    <string name="device_turn_on_bluetooth">TURN ON BLUETOOTH</string>
+    <string name="device_allow_bluetooth">ALLOW BLUETOOTH</string>
+    <string name="device_try_again">TRY AGAIN</string>
+    <string name="device_try_again_in">TRY AGAIN IN %1$d s</string>
+    <string name="device_bluetooth_settings">BLUETOOTH SETTINGS</string>
+    <!-- The connected device and its nodes. -->
+    <string name="device_bonds">bonds %1$d of %2$d</string>
+    <string name="device_open_pairing">OPEN PAIRING</string>
+    <string name="device_pairing_open">PAIRING OPEN %1$d s</string>
+    <string name="device_power_cycle">POWER-CYCLE %1$s</string>
+    <string name="device_power_cycle_confirm">Power-cycle %1$s? It goes off for a second, then boots again.</string>
+    <string name="device_sightings">sightings %1$,d</string>
+    <string name="device_batches_lost">batches lost %1$,d</string>
+    <!-- The device's GPS receiver, and one row per satellite: system, PRN, signal, and used. -->
+    <string name="device_receiver_title">GPS receiver</string>
+    <string name="device_show_sky">SHOW SATELLITES</string>
+    <string name="device_hide_sky">HIDE SATELLITES</string>
+    <string name="device_sky_row">%1$s %2$d  %3$s  %4$s</string>
+    <string name="device_sky_snr">%1$d dB-Hz</string>
+    <string name="device_sky_untracked">not tracked</string>
+    <string name="device_sky_used">used</string>
+    <string name="device_faults_title">faults and notes</string>
     <string name="device_disconnect">DISCONNECT</string>
 
     <!-- The Scan tab. -->

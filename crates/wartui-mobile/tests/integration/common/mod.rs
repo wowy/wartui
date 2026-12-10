@@ -1,17 +1,21 @@
-//! What the integration tests share: the simulated fleet, an app over it, captures to list, the
-//! stores a phone keeps its settings in, a trail along a line, and the waits on its models and
-//! its trail.
+//! What the integration tests share: the simulated fleet, an app over it, a radio that hears
+//! nothing, captures to list, the stores a phone keeps its settings in, a trail along a line, and
+//! the waits on its models and its trail.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
+use wartui_bridge::pipe::{Connected, Radio, RadioError, RadioTraits, Recalled, Sighting};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
@@ -52,6 +56,42 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         dirs: Dirs { captures: dir.join("captures"), temp: dir.join("temp") },
         build: HostBuild::default(),
         endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },
+    }
+}
+
+/// A phone's Bluetooth with no device in range: its scans hear nothing, and a connect never
+/// answers.
+#[derive(Debug)]
+pub struct Quiet;
+
+impl Radio for Quiet {
+    fn traits(&self) -> RadioTraits {
+        RadioTraits { pairs_on_connect: true, macos: false }
+    }
+
+    fn recall<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        // A scan that ends reads as the adapter stopping, so this one runs until stopped.
+        Box::pin(async { Ok(futures_util::stream::pending().boxed()) })
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
 

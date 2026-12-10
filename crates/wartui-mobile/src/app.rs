@@ -63,10 +63,11 @@
 //! a peer stays in this module.
 //!
 //! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
-//! sets it from its notices and its end, and a survey from what it heard or how it failed. A
-//! round that ends naming nothing sets it only when none is held, so a named cause is not lost to
-//! a round that ran out while the transport waited to retry. `FindBridges`, `Connect` and the
-//! device's announcement clear it.
+//! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
+//! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
+//! round that ran out while the transport waited to retry. A survey sets it from how it failed,
+//! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect` and
+//! the device's announcement clear it.
 //!
 //! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
 //! link` saved as `bluetooth`, the task sends itself `Connect` before it takes anything else. The
@@ -914,17 +915,14 @@ impl Core {
                     sightings.iter().map(|sighting| sighting.octets).collect();
                 self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
-                if !connect_one {
-                    return;
-                }
                 match self.connect.nearby.as_slice() {
                     [] => self.connect.problem = device::problem(Cause::NoneHeard, None, None),
-                    [one] => {
+                    [one] if connect_one => {
                         let connect = Some(one.key.clone());
                         self.feed(Event::Surveyed { connect }).await;
                     }
                     // The picker is filled, for the operator to pick.
-                    [_, _, ..] => {}
+                    [_, ..] => {}
                 }
             }
             Ok(Err(error)) => {
@@ -1263,8 +1261,8 @@ impl Core {
                 self.over = Some(over);
                 self.held = Held::Opening { link, notices: Vec::new() };
                 if over == LinkOver::Bluetooth {
-                    let looking = wording::looking_for(self.connecting_to.as_deref());
-                    self.connect.progress.push(TextLine::new(looking, Tone::Hint));
+                    let connecting = wording::connecting_to(self.connecting_to.as_deref());
+                    self.connect.progress.push(TextLine::new(connecting, Tone::Hint));
                 }
                 None
             }

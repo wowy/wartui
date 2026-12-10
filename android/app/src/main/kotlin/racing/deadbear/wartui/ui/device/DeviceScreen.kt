@@ -1,0 +1,764 @@
+package racing.deadbear.wartui.ui.device
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.BridgeCard
+import racing.deadbear.wartui.core.NearbyBridge
+import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.PairingShown
+import racing.deadbear.wartui.core.ReceiverCard
+import racing.deadbear.wartui.core.Remedy
+import racing.deadbear.wartui.core.SkyRow
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.kit.BlockButton
+import racing.deadbear.wartui.ui.kit.ConfirmSheet
+import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
+import racing.deadbear.wartui.ui.kit.EmptyNodeTile
+import racing.deadbear.wartui.ui.kit.NodeTile
+import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.StatusLine
+import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.theme.WartuiTheme
+import racing.deadbear.wartui.ui.toKit
+import racing.deadbear.wartui.core.Tone as CoreTone
+import racing.deadbear.wartui.ui.kit.Tone as KitTone
+
+/** Tiles to a row: a 14-slot device fills two. */
+private const val TILES_PER_ROW = 7
+
+/** What the Device tab's taps call, each the ViewModel's action of the same name. */
+data class DeviceActions(
+    val onFind: () -> Unit,
+    val onPick: (String) -> Unit,
+    val onRemedy: (RemedyButton) -> Unit,
+    val onSimulate: () -> Unit,
+    val onCancel: () -> Unit,
+    val onOpenPairing: () -> Unit,
+    val onPickTile: (UByte) -> Unit,
+    val onPowerCycle: () -> Unit,
+    val onConfirmPowerCycle: () -> Unit,
+    val onShowSky: (Boolean) -> Unit,
+    val onDisconnect: () -> Unit,
+    val onConfirmDisconnect: () -> Unit,
+    val onCancelConfirm: () -> Unit,
+)
+
+/**
+ * The Device tab, drawn from [state]. It holds no state: a confirmation is up while [state] says
+ * so.
+ */
+@Composable
+fun DeviceScreen(
+    state: DeviceUiState,
+    actions: DeviceActions,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when (state) {
+            is DeviceUiState.Finding -> Finding(state, actions)
+            is DeviceUiState.Connecting -> Connecting(state, actions)
+            is DeviceUiState.Connected -> Connected(state, actions)
+        }
+    }
+}
+
+@Composable
+private fun Finding(
+    state: DeviceUiState.Finding,
+    actions: DeviceActions,
+) {
+    state.problem?.let { ProblemBox(it, actions.onRemedy) }
+    TitledBox(title = stringResource(R.string.device_nearby_title), modifier = Modifier.fillMaxWidth()) {
+        if (!state.searched) {
+            StatusLine(stringResource(R.string.device_unsearched), KitTone.Hint, maxLines = Int.MAX_VALUE)
+        }
+        state.nearby.forEach { NearbyRow(it, state.locked, actions.onPick) }
+    }
+    val find =
+        when {
+            state.searching -> stringResource(R.string.device_searching)
+            state.retryInS != null -> stringResource(R.string.device_find_in, state.retryInS.toInt())
+            else -> stringResource(R.string.device_find)
+        }
+    BlockButton(text = find, onClick = actions.onFind, enabled = !state.locked)
+    if (state.showSimulate) {
+        BlockButton(text = stringResource(R.string.device_simulate), onClick = actions.onSimulate)
+    }
+}
+
+/** A device to connect to. While [locked], it is drawn dim, as the kit draws a locked control. */
+@Composable
+private fun NearbyRow(
+    nearby: NearbyBridge,
+    locked: Boolean,
+    onPick: (String) -> Unit,
+) {
+    val colors = WartuiTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(enabled = !locked, role = Role.Button) { onPick(nearby.key) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowText(nearby.name, if (locked) colors.dim else colors.text, Modifier.weight(1f))
+        if (nearby.remembered) {
+            RowText(stringResource(R.string.device_remembered), if (locked) colors.dim else colors.hint)
+        }
+    }
+}
+
+@Composable
+private fun RowText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        style = WartuiTheme.type.body,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun Connecting(
+    state: DeviceUiState.Connecting,
+    actions: DeviceActions,
+) {
+    state.problem?.let { ProblemBox(it, actions.onRemedy) }
+    TitledBox(title = stringResource(R.string.device_connecting_title), modifier = Modifier.fillMaxWidth()) {
+        state.progress.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    }
+    BlockButton(text = stringResource(R.string.device_cancel), onClick = actions.onCancel)
+}
+
+/** Why the connection failed, and the buttons its remedy gives. Nothing dismisses it. */
+@Composable
+private fun ProblemBox(
+    problem: ProblemShown,
+    onRemedy: (RemedyButton) -> Unit,
+) {
+    TitledBox(title = stringResource(R.string.device_problem_title), modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                StatusLine(problem.line, maxLines = Int.MAX_VALUE)
+                problem.detail.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+            }
+            problem.buttons.forEach { button ->
+                RemedyButtonOf(button, problem.retryInS, problem.enables(button), onRemedy)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemedyButtonOf(
+    button: RemedyButton,
+    retryInS: UInt?,
+    enabled: Boolean,
+    onRemedy: (RemedyButton) -> Unit,
+) {
+    val text =
+        when (button) {
+            RemedyButton.TurnOn -> {
+                stringResource(R.string.device_turn_on_bluetooth)
+            }
+
+            RemedyButton.Allow -> {
+                stringResource(R.string.device_allow_bluetooth)
+            }
+
+            RemedyButton.TryAgain -> {
+                retryInS?.let { stringResource(R.string.device_try_again_in, it.toInt()) }
+                    ?: stringResource(R.string.device_try_again)
+            }
+
+            RemedyButton.BluetoothSettings -> {
+                stringResource(R.string.device_bluetooth_settings)
+            }
+        }
+    BlockButton(text = text, onClick = { onRemedy(button) }, enabled = enabled)
+}
+
+@Composable
+private fun Connected(
+    state: DeviceUiState.Connected,
+    actions: DeviceActions,
+) {
+    state.card?.let { DeviceCard(it, actions.onOpenPairing) }
+    TitledBox(title = state.nodesLine.text, modifier = Modifier.fillMaxWidth()) {
+        NodeGrid(state.tiles, state.picked, actions.onPickTile)
+    }
+    state.picked?.let { NodeBox(it, actions.onPowerCycle) }
+    state.receiver?.let { ReceiverBox(it, state.skyOpen, actions.onShowSky) }
+    val told = state.faults + state.notes
+    if (told.isNotEmpty()) {
+        TitledBox(title = stringResource(R.string.device_faults_title), modifier = Modifier.fillMaxWidth()) {
+            told.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+        }
+    }
+    BlockButton(text = stringResource(R.string.device_disconnect), onClick = actions.onDisconnect)
+    state.confirming?.let { confirming ->
+        when (confirming) {
+            is Confirming.PowerCycle -> {
+                Confirm(
+                    line = stringResource(R.string.device_power_cycle_confirm, confirming.label),
+                    onYes = actions.onConfirmPowerCycle,
+                    onNo = actions.onCancelConfirm,
+                )
+            }
+
+            is Confirming.Disconnect -> {
+                Confirm(line = confirming.line.text, onYes = actions.onConfirmDisconnect, onNo = actions.onCancelConfirm)
+            }
+        }
+    }
+}
+
+/** The device: its link, firmware and health, its bonds, and the pairing window. */
+@Composable
+private fun DeviceCard(
+    card: BridgeCard,
+    onOpenPairing: () -> Unit,
+) {
+    TitledBox(title = card.name.text, modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                StatusLine(card.link, maxLines = Int.MAX_VALUE)
+                Lines(card.firmware, card.uptime)
+                Lines(card.temperature, card.fan)
+                card.sd?.let { StatusLine(it) }
+                StatusLine(
+                    stringResource(R.string.device_bonds, card.bonds.toInt(), card.bondsMax.toInt()),
+                    KitTone.Text,
+                )
+            }
+            // Until a phone or computer bonds, the window needs no opening: the lock line says so.
+            val pairing =
+                when (val shown = card.pairing) {
+                    PairingShown.Closed -> stringResource(R.string.device_open_pairing)
+                    is PairingShown.Open -> stringResource(R.string.device_pairing_open, shown.secs.toInt())
+                    PairingShown.UntilBonded -> null
+                }
+            pairing?.let {
+                BlockButton(
+                    text = it,
+                    onClick = onOpenPairing,
+                    enabled = card.pairing == PairingShown.Closed && card.pairingLock == null,
+                )
+            }
+            card.pairingLock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+        }
+    }
+}
+
+/**
+ * A tile per slot, seven to a row. Seven fit 360 dp only under 48 dp wide, so each tile's touch
+ * target is padded to 48 dp tall instead.
+ */
+@Composable
+private fun NodeGrid(
+    tiles: List<NodeCard?>,
+    picked: NodeCard?,
+    onPickTile: (UByte) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        tiles.chunked(TILES_PER_ROW).forEach { row ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                row.forEach { node -> Tile(node, node != null && node.slot == picked?.slot, onPickTile, Modifier.weight(1f)) }
+                repeat(TILES_PER_ROW - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tile(
+    node: NodeCard?,
+    picked: Boolean,
+    onPickTile: (UByte) -> Unit,
+    modifier: Modifier,
+) {
+    val touch =
+        if (node == null) {
+            Modifier
+        } else {
+            Modifier.clickable(role = Role.Button) { onPickTile(node.slot) }
+        }
+    val mark = if (picked) Modifier.border(2.dp, WartuiTheme.colors.text) else Modifier
+    Box(
+        modifier =
+            modifier
+                .heightIn(min = 48.dp)
+                .semantics { selected = picked }
+                .then(touch)
+                .then(mark),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (node == null) {
+            EmptyNodeTile(label = "")
+        } else {
+            NodeTile(label = node.label, tone = node.status.tone.toKit(), state = node.status.text)
+        }
+    }
+}
+
+/** The picked node, and its power-cycle. */
+@Composable
+private fun NodeBox(
+    node: NodeCard,
+    onPowerCycle: () -> Unit,
+) {
+    TitledBox(title = node.label, modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                StatusLine(node.status)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    StatusLine(node.tail, KitTone.Text)
+                    StatusLine(node.firmware)
+                    node.temperature?.let { StatusLine(it) }
+                }
+                StatusLine(node.share, maxLines = Int.MAX_VALUE)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    StatusLine(stringResource(R.string.device_sightings, node.sightings.toLong()), KitTone.Text)
+                    StatusLine(stringResource(R.string.device_batches_lost, node.batchesLost.toLong()), KitTone.Text)
+                }
+                node.supply?.let { StatusLine(it) }
+            }
+            BlockButton(
+                text = stringResource(R.string.device_power_cycle, node.label),
+                onClick = onPowerCycle,
+                enabled = node.powerCycleLock == null,
+            )
+            node.powerCycleLock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+        }
+    }
+}
+
+/** The device's GPS receiver, and its sky while open. */
+@Composable
+private fun ReceiverBox(
+    receiver: ReceiverCard,
+    skyOpen: Boolean,
+    onShowSky: (Boolean) -> Unit,
+) {
+    TitledBox(title = stringResource(R.string.device_receiver_title), modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                StatusLine(receiver.status)
+                receiver.solution.forEach { StatusLine(it) }
+            }
+            if (skyOpen && receiver.sky.isNotEmpty()) {
+                Column { receiver.sky.forEach { Satellite(it) } }
+            }
+            val text = if (skyOpen) R.string.device_hide_sky else R.string.device_show_sky
+            BlockButton(text = stringResource(text), onClick = { onShowSky(!skyOpen) })
+        }
+    }
+}
+
+@Composable
+private fun Satellite(row: SkyRow) {
+    val signal =
+        row.snr?.let { stringResource(R.string.device_sky_snr, it.toInt()) }
+            ?: stringResource(R.string.device_sky_untracked)
+    val used = if (row.used) stringResource(R.string.device_sky_used) else ""
+    val tone = if (row.snr == null) KitTone.Hint else KitTone.Text
+    StatusLine(stringResource(R.string.device_sky_row, row.system, row.prn.toInt(), signal, used), tone)
+}
+
+/** A confirmation. A preview has no window for a sheet, so it draws the sheet's body in place. */
+@Composable
+private fun Confirm(
+    line: String,
+    onYes: () -> Unit,
+    onNo: () -> Unit,
+) {
+    if (LocalInspectionMode.current) {
+        ConfirmSheetContent(
+            line = line,
+            yes = stringResource(R.string.confirm_yes),
+            no = stringResource(R.string.confirm_no),
+            destructive = false,
+            onYes = onYes,
+            onNo = onNo,
+        )
+    } else {
+        ConfirmSheet(line = line, onYes = onYes, onNo = onNo)
+    }
+}
+
+/** Lines that share a row while they fit. */
+@Composable
+private fun Lines(vararg lines: TextLine?) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        lines.forEach { line -> line?.let { StatusLine(it) } }
+    }
+}
+
+// Previews: one per screen, from sample states. The text is sample data, not the app's wording,
+// and the addresses are locally administered.
+
+private fun line(
+    text: String,
+    tone: CoreTone = CoreTone.TEXT,
+) = TextLine(text, tone)
+
+private val NoActions =
+    DeviceActions(
+        onFind = {},
+        onPick = {},
+        onRemedy = {},
+        onSimulate = {},
+        onCancel = {},
+        onOpenPairing = {},
+        onPickTile = {},
+        onPowerCycle = {},
+        onConfirmPowerCycle = {},
+        onShowSky = {},
+        onDisconnect = {},
+        onConfirmDisconnect = {},
+        onCancelConfirm = {},
+    )
+
+private val SampleNearby =
+    listOf(
+        NearbyBridge(name = "wartui 44:C0", key = "44:C0", remembered = true),
+        NearbyBridge(name = "wartui 10:5E", key = "10:5E", remembered = false),
+    )
+
+private val SampleFinding =
+    DeviceUiState.Finding(
+        nearby = emptyList(),
+        searched = false,
+        searching = false,
+        retryInS = null,
+        locked = false,
+        problem = null,
+        showSimulate = true,
+    )
+
+private val SampleCard =
+    BridgeCard(
+        name = line("device 44:C0"),
+        link = line("bluetooth, MTU 182", CoreTone.OK),
+        firmware = line("firmware 0.7.0"),
+        uptime = line("up 2 h 14 min"),
+        temperature = line("41 °C"),
+        fan = line("fan 40%, 3,200 rpm"),
+        sd = line("SD 29.7 GB, 29.6 GB free"),
+        bonds = 2u,
+        bondsMax = 4u,
+        pairing = PairingShown.Closed,
+        pairingLock = null,
+    )
+
+private fun sampleNode(
+    slot: Int,
+    status: TextLine = line("alive", CoreTone.OK),
+) = NodeCard(
+    slot = slot.toUByte(),
+    tile = slot.toUByte(),
+    label = "N${slot + 1}",
+    status = status,
+    tail = "57:84",
+    firmware = line("v0.1.0"),
+    share = line("channels 36,40,44"),
+    sightings = 312UL,
+    batchesLost = 0UL,
+    temperature = line("41 °C"),
+    supply = null,
+    powerCycleLock = null,
+)
+
+private val SampleNodes =
+    (0 until 13).map { slot -> if (slot == 3) sampleNode(slot, line("stale", CoreTone.WARNING)) else sampleNode(slot) }
+
+private val SampleReceiver =
+    ReceiverCard(
+        status = line("3D fix (DGPS)", CoreTone.OK),
+        solution = listOf(line("9 satellites used"), line("12:34:56 UTC"), line("altitude 41 m")),
+        sky =
+            listOf(
+                SkyRow(system = "GPS", prn = 5u, snr = 41u, used = true),
+                SkyRow(system = "GPS", prn = 12u, snr = 36u, used = true),
+                SkyRow(system = "Galileo", prn = 7u, snr = 29u, used = false),
+                SkyRow(system = "GLONASS", prn = 3u, snr = null, used = false),
+            ),
+    )
+
+private val SampleConnected =
+    DeviceUiState.Connected(
+        card = SampleCard,
+        nodesLine = line("12 ok, 1 stale", CoreTone.WARNING),
+        tiles = SampleNodes + List(1) { null },
+        picked = null,
+        receiver = null,
+        skyOpen = false,
+        faults = listOf(line("N4 restarted: brownout (x3)", CoreTone.FAULT)),
+        notes = emptyList(),
+        confirming = null,
+    )
+
+@Composable
+private fun DevicePreview(state: DeviceUiState) {
+    PreviewFrame { DeviceScreen(state = state, actions = NoActions) }
+}
+
+/** A problem as the Connecting screen shows it: every button its remedy gives. */
+private fun problem(
+    remedy: Remedy,
+    vararg lines: String,
+    retryInS: UInt? = null,
+    buttons: List<RemedyButton> = remedyButtons(remedy),
+) = ProblemShown(
+    line = line(lines.first(), CoreTone.FAULT),
+    detail = lines.drop(1).map { line(it, CoreTone.HINT) },
+    buttons = buttons,
+    retryInS = retryInS,
+    locked = retryInS != null,
+)
+
+/** A problem as the Finding screen shows it, naming the device [bridge] or none. */
+private fun findingProblem(
+    remedy: Remedy,
+    vararg lines: String,
+    bridge: String? = SAMPLE_KEY,
+    retryInS: UInt? = null,
+) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge))
+
+private const val SAMPLE_KEY = "44:C0"
+
+private val NoneAdvertising =
+    arrayOf(
+        "no wartui device is advertising",
+        "power it and come closer",
+        "another host or a WardriveESP phone may hold its one connection",
+    )
+
+@Composable
+private fun RemedyPreview(problem: ProblemShown) {
+    DevicePreview(SampleFinding.copy(nearby = SampleNearby, searched = true, problem = problem))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceNoDevicePreview() {
+    DevicePreview(SampleFinding)
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DevicePickerPreview() {
+    DevicePreview(SampleFinding.copy(nearby = SampleNearby, searched = true))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceSearchingPreview() {
+    DevicePreview(SampleFinding.copy(searching = true, locked = true))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceRetryCountdownPreview() {
+    DevicePreview(
+        SampleFinding.copy(
+            nearby = SampleNearby,
+            searched = true,
+            retryInS = 22u,
+            locked = true,
+            problem = findingProblem(Remedy.RETRY, *NoneAdvertising, retryInS = 22u),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectingPreview() {
+    DevicePreview(
+        DeviceUiState.Connecting(
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            problem = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceTurnBluetoothOnPreview() {
+    RemedyPreview(findingProblem(Remedy.TURN_BLUETOOTH_ON, "Bluetooth is off"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceGrantBluetoothPreview() {
+    RemedyPreview(findingProblem(Remedy.GRANT_BLUETOOTH, "wartui needs Bluetooth permission to reach the device"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceRetryPreview() {
+    RemedyPreview(findingProblem(Remedy.RETRY, "the link closed"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceNoneHeardPreview() {
+    // A search that heard nothing names no device: FIND DEVICES is its retry.
+    DevicePreview(SampleFinding.copy(searched = true, problem = findingProblem(Remedy.RETRY, *NoneAdvertising, bridge = null)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceAcceptPairingPreview() {
+    DevicePreview(
+        DeviceUiState.Connecting(
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            problem =
+                problem(
+                    Remedy.ACCEPT_PAIRING,
+                    "accept the pairing request on this phone",
+                    "Android may show it as a notification: pull down to find it",
+                ),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DevicePowerCycleBridgePreview() {
+    RemedyPreview(
+        findingProblem(
+            Remedy.POWER_CYCLE_BRIDGE,
+            "the device refused this phone",
+            "power-cycle the device and connect within 2 minutes, or open pairing from a paired host",
+            "if this phone was paired before, forget the device in Bluetooth settings first",
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceForgetInSystemSettingsPreview() {
+    RemedyPreview(
+        findingProblem(
+            Remedy.FORGET_IN_SYSTEM_SETTINGS,
+            "forget the device in Bluetooth settings, then pair again",
+            "the device no longer has a pairing with this phone",
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateBridgePreview() {
+    RemedyPreview(
+        findingProblem(Remedy.UPDATE_BRIDGE, "the device runs firmware 0.6.0, and this app 0.7.0", "update the device"),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateAppPreview() {
+    RemedyPreview(
+        findingProblem(Remedy.UPDATE_APP, "the device runs firmware 0.8.0, and this app 0.7.0", "update the app"),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceWaitPreview() {
+    DevicePreview(
+        DeviceUiState.Connecting(
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            problem = problem(Remedy.WAIT, "connected, but the device has not answered"),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectedPickedPreview() {
+    DevicePreview(SampleConnected.copy(picked = SampleNodes[3]))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectedReceiverPreview() {
+    DevicePreview(SampleConnected.copy(receiver = SampleReceiver, skyOpen = true))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectedLinkDownPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            card =
+                SampleCard.copy(
+                    link = line("link down: the device disconnected", CoreTone.FAULT),
+                    pairingLock = line("link down", CoreTone.HINT),
+                ),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DevicePairingOpenPreview() {
+    DevicePreview(SampleConnected.copy(card = SampleCard.copy(pairing = PairingShown.Open(112u))))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUntilBondedPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            card =
+                SampleCard.copy(
+                    bonds = 0u,
+                    pairing = PairingShown.UntilBonded,
+                    pairingLock = line("open until a host bonds", CoreTone.HINT),
+                ),
+        ),
+    )
+}

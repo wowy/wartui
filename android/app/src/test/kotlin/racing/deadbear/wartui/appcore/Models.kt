@@ -2,6 +2,7 @@ package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.AppModelNumbered
+import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.CapturesModel
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
@@ -9,7 +10,14 @@ import racing.deadbear.wartui.core.Distance
 import racing.deadbear.wartui.core.KeyState
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.NearbyBridge
+import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.PairingShown
+import racing.deadbear.wartui.core.Problem
+import racing.deadbear.wartui.core.ReceiverCard
+import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.ScanModel
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.Stage
@@ -29,32 +37,14 @@ fun appModel(
     link: LinkModel = LinkModel(kind = null, up = false, line = TextLine("no device", Tone.HINT)),
     notice: TextLine? = null,
     scan: ScanModel = scanModel(),
+    device: DeviceModel = deviceModel(),
 ): AppModel =
     AppModel(
         stage = stage,
         wants = Wants(location = false, keepAlive = false),
         link = link,
         notice = notice,
-        device =
-            DeviceModel(
-                connect =
-                    ConnectModel(
-                        searching = false,
-                        searched = false,
-                        nearby = emptyList(),
-                        progress = emptyList(),
-                        problem = null,
-                        retryInS = null,
-                    ),
-                bridge = null,
-                slots = 0u,
-                nodes = emptyList(),
-                nodesLine = TextLine("no nodes", Tone.HINT),
-                receiver = null,
-                faults = emptyList(),
-                notes = emptyList(),
-                disconnectConfirm = null,
-            ),
+        device = device,
         scan = scan,
         map =
             MapModel(
@@ -82,6 +72,100 @@ fun appModel(
                 units = Units(Distance.METERS, Temperature.CELSIUS),
             ),
     )
+
+/** The Device tab's model with no device, which a test changes where its case needs. */
+fun deviceModel(
+    connect: ConnectModel = connectModel(),
+    bridge: BridgeCard? = null,
+    slots: UByte = 0u,
+    nodes: List<NodeCard> = emptyList(),
+    receiver: ReceiverCard? = null,
+    disconnectConfirm: TextLine? = null,
+): DeviceModel =
+    DeviceModel(
+        connect = connect,
+        bridge = bridge,
+        slots = slots,
+        nodes = nodes,
+        nodesLine = TextLine("no nodes", Tone.HINT),
+        receiver = receiver,
+        faults = emptyList(),
+        notes = emptyList(),
+        disconnectConfirm = disconnectConfirm,
+    )
+
+/** Finding a device before any survey, which a test changes where its case needs. */
+fun connectModel(
+    nearby: List<NearbyBridge> = emptyList(),
+    problem: Problem? = null,
+    retryInS: UInt? = null,
+    searching: Boolean = false,
+): ConnectModel =
+    ConnectModel(
+        searching = searching,
+        searched = nearby.isNotEmpty(),
+        nearby = nearby,
+        progress = emptyList(),
+        problem = problem,
+        retryInS = retryInS,
+    )
+
+/** A problem with [remedy], connecting to [bridge] when it names one. */
+fun problem(
+    remedy: Remedy,
+    bridge: String? = null,
+): Problem =
+    Problem(
+        line = TextLine("the device refused this phone", Tone.FAULT),
+        detail = emptyList(),
+        remedy = remedy,
+        bridge = bridge,
+        over = bridge?.let { LinkOver.BLUETOOTH },
+    )
+
+/** A device's card, its link up and its pairing closed. */
+fun bridgeCard(
+    pairing: PairingShown = PairingShown.Closed,
+    pairingLock: TextLine? = null,
+): BridgeCard =
+    BridgeCard(
+        name = TextLine("device 44:C0", Tone.TEXT),
+        link = TextLine("bluetooth, MTU 182", Tone.OK),
+        firmware = TextLine("firmware 0.7.0", Tone.TEXT),
+        uptime = TextLine("up 2 h 14 min", Tone.TEXT),
+        temperature = null,
+        fan = null,
+        sd = null,
+        bonds = 1u,
+        bondsMax = 4u,
+        pairing = pairing,
+        pairingLock = pairingLock,
+    )
+
+/** An alive node in [slot], placed at the same [tile]. */
+fun nodeCard(
+    slot: UByte,
+    tile: UByte = slot,
+    sightings: ULong = 0UL,
+    powerCycleLock: TextLine? = null,
+): NodeCard =
+    NodeCard(
+        slot = slot,
+        tile = tile,
+        label = "N${tile.toInt() + 1}",
+        status = TextLine("alive", Tone.OK),
+        tail = "57:84",
+        firmware = TextLine("v0.1.0", Tone.TEXT),
+        share = TextLine("channels 36,40,44", Tone.TEXT),
+        sightings = sightings,
+        batchesLost = 0UL,
+        temperature = null,
+        supply = null,
+        powerCycleLock = powerCycleLock,
+    )
+
+/** The device's receiver with a fix. */
+fun receiverCard(): ReceiverCard = ReceiverCard(status = TextLine("3D fix", Tone.OK), solution = emptyList(), sky = emptyList())
 
 /** The Scan tab's model with no device, which a test changes where its case needs. */
 fun scanModel(): ScanModel =
