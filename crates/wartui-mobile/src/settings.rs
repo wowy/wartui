@@ -3,14 +3,37 @@
 //!
 //! **The rules are the shared form's** (`wartui_app::settings::form`), which the TUI and the Pager
 //! hold too. This module adds what a phone does that they do not: it types a key or an SSID, keeps
-//! its form for the app's life, and applies with no device connected.
+//! its form for the app's life, applies with no device connected, and saves a key and the
+//! excluded list at once.
 //!
 //! **Edits stay staged in the app core until Apply or Discard.** [`Tab`] holds the form and the
 //! form as last seeded; the tab is dirty while they differ. Comparing with the last seed, not with
 //! a fresh one, is what lets an unstaged form follow a value the device reports. Every new view
-//! seeds the form again, so the rows follow the device. What is staged on the phone's side, the
-//! keys, the excluded list, wait for gps and remember, carries over to the new seed. A staged
-//! device row holds the whole form as it is: it stepped from the value it shows.
+//! seeds the form again, so the rows follow the device. What is staged on the phone's side, wait
+//! for gps and remember, carries over to the new seed. A staged device row holds the whole form
+//! as it is: it stepped from the value it shows.
+//!
+//! **An API key is never staged: SET and CLEAR save it at once**, through
+//! `Settings::save_api_keys`, a step an operator cannot miss. Nothing running holds the keys, since
+//! an upload reads them from the saved settings, so the save needs no engine and is safe mid-capture.
+//! On a save the form and its seed, held or not, both take the saved keys, and every later seed
+//! comes from the saved settings. So the keys never make the tab dirty, and an Apply's edit carries
+//! the saved keys and writes nothing old back. A failed save changes nothing in the tab.
+//!
+//! **The excluded list is never staged either: ADD and REMOVE put it in force at once**, since the
+//! list's page shows no Apply. They go where Apply would: through the live `Controls`'
+//! `apply_excluded`, which puts the list in the phone's engine and saves it alone, or with no device through
+//! `Settings::save_excluded`. Between the two, nothing takes it, and the edit is refused with
+//! Apply's notice. REMOVE names the SSID, not its row, so a repeated removal matches nothing and
+//! does nothing. The form and its seed both take the new list, so it never makes the tab dirty,
+//! Apply carries it unchanged and Discard keeps it. A busy engine or, with no device, a failed
+//! save changes nothing; a list sent is in force whether or not it saved, so the tab takes it.
+//! While connecting no engine runs, so an edit is saved as with no device; the watch's engine
+//! starts from the saved list once the device announces itself, and its first view seeds the
+//! list.
+//!
+//! **A save that lands says nothing**, for a key and for the excluded list alike: the page shows
+//! the masked key or the list, which is the confirmation. A failed save and a refusal say so.
 //!
 //! **The device arriving or going seeds the form again whatever is staged.** The phone's side
 //! carries over as ever. A staged device row does not, since it stepped from a value the new form
@@ -24,19 +47,18 @@
 //! receiver talks, the rule the Device tab's receiver card follows. A rate staged as the row hides
 //! steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
 //!
-//! **Apply is up to two calls through the live `Controls`.** `Controls::apply` saves every row of
-//! the edit, the excluded list included, but sends the engine no list. So a changed list goes
-//! first, through `Controls::apply_excluded`, or the save would claim a list the engine never
-//! took. A busy engine at the list leaves everything staged; busy after it leaves the rows and keys
-//! staged with the list in force. With no device, Apply saves through `Settings::save` and seeds
-//! the form from the saved settings.
+//! **Apply is one call through the live `Controls`.** `Controls::apply` saves every row of the
+//! edit, the excluded list in force included, and sends the engine no list. A busy engine leaves
+//! everything staged. With no device, Apply saves through `Settings::save` and seeds the form from
+//! the saved settings.
 //!
 //! **A live Apply holds the form it applied until the device's reports show it.** The device
 //! reports a row a status or two after the engine sends it, so a fresh seed would show the old
 //! value, clean, and a step would start from it. The applied form is both the form and its seed
-//! until a fresh seed shows every row the Apply sent and its excluded list, the device arrives or
-//! goes, or [`HOLD_FOR`] passes. A step steps the held form. A list in force while the rows stay
-//! staged is held alone, the same way.
+//! until a fresh seed shows every row the Apply sent, the device arrives or goes, or [`HOLD_FOR`]
+//! passes. A step steps the held form. A list ADD or REMOVE sent holds the list the same way, on
+//! a deadline of its own: a list edit never extends an Apply's hold on its rows, so a row the
+//! device never confirms shows as applied for no longer than [`HOLD_FOR`].
 //!
 //! An Apply during the hold sends `Form::edit`, whose seeds are the reported values, so the rows
 //! applied go again. That is harmless: the device stores each setting it is sent, and takes a start
@@ -44,8 +66,11 @@
 //! `Form::edit` though the device holds the Apply's, so the Apply sends every row that differs from
 //! the held form too.
 //!
-//! **No key text crosses back to the phone or reaches a log.** The model says only each key's
-//! state, and [`SettingsIntent`]'s `Debug` names a key without its text.
+//! **No whole key crosses back to the phone, and no key text or excluded SSID reaches a log.** The
+//! model shows each key through `mask_key`, as the TUI does, so a screen share does not leak one.
+//! [`KeysShown`]'s `Debug` says only whether each is set, and [`SettingsIntent`]'s names a key
+//! without its text and prints no SSID: an excluded SSID is often the operator's home or office
+//! network.
 //!
 //! **Units are the phone's choice**, sent at start and on change. Nothing stores them here, and
 //! they change only how [`wording`] words a length, a speed or a temperature.
@@ -56,7 +81,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Settings, SettingsEdit};
+use wartui_app::settings::{ApiKeys, Settings, SettingsEdit, mask_key};
 use wartui_app::view::{SdShown, View};
 use wartui_core::engine::Snapshot;
 
@@ -72,13 +97,14 @@ pub struct SettingsModel {
     pub rows: Vec<RowCard>,
     /// The device's rows' title: `device 96:C4`. `None` with no device.
     pub bridge_title: Option<TextLine>,
-    /// Each API key's state. Never its text.
+    /// Each API key, masked. Never its whole text.
     pub keys: KeysShown,
-    /// The excluded SSIDs, as edited.
+    /// The excluded SSIDs in force.
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row, a key or a list edit.
+    /// Something is staged: a moved row. A key and the excluded list are saved at once, never
+    /// staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -140,29 +166,40 @@ pub enum KeyName {
     WigleToken,
 }
 
-/// An API key's state. `Changed` and `Cleared` are staged, not yet applied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum KeyState {
-    /// No key is saved, and none is staged.
-    #[default]
-    NotSet,
-    /// A key is saved, and nothing is staged.
-    Set,
-    /// A new key is staged.
-    Changed,
-    /// The key's removal is staged.
-    Cleared,
-}
-
-/// Each API key's state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Each saved API key as the page shows it, through `mask_key`: `abc••••••456`. `None` when the
+/// key is not set. `Debug` says only whether each is set (the module's `//!`).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct KeysShown {
     /// WDGWars' key.
-    pub wdgwars: KeyState,
+    pub wdgwars: Option<String>,
     /// WiGLE's API Name.
-    pub wigle_name: KeyState,
+    pub wigle_name: Option<String>,
     /// WiGLE's API Token.
-    pub wigle_token: KeyState,
+    pub wigle_token: Option<String>,
+}
+
+impl KeysShown {
+    /// `keys`, each masked.
+    fn of(keys: &ApiKeys) -> Self {
+        let shown = |key: &str| (!key.is_empty()).then(|| mask_key(key));
+        Self {
+            wdgwars: shown(&keys.wdgwars),
+            wigle_name: shown(&keys.wigle_name),
+            wigle_token: shown(&keys.wigle_token),
+        }
+    }
+}
+
+impl fmt::Debug for KeysShown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Even masked, a key shows up to six of its characters.
+        let shown = |key: &Option<String>| if key.is_some() { "set" } else { "unset" };
+        f.debug_struct("KeysShown")
+            .field("wdgwars", &format_args!("{}", shown(&self.wdgwars)))
+            .field("wigle_name", &format_args!("{}", shown(&self.wigle_name)))
+            .field("wigle_token", &format_args!("{}", shown(&self.wigle_token)))
+            .finish()
+    }
 }
 
 /// A confirm awaiting its yes.
@@ -199,17 +236,18 @@ pub enum Temperature {
     Fahrenheit,
 }
 
-/// What the Settings tab asks for. `Debug` never prints a key's text.
+/// What the Settings tab asks for. `Debug` never prints a key's text or an SSID.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsIntent {
     /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
     Step { row: Row, delta: i8 },
-    /// Stage `key` as `text`, trimmed. An empty text clears the key.
+    /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
-    /// Add an SSID to the excluded list.
+    /// Add an SSID to the excluded list, and put the list in force at once. Nothing staged moves.
     AddExcluded(String),
-    /// Remove the excluded SSID at that index.
-    RemoveExcluded(u32),
+    /// Remove this SSID, its first exact match, from the excluded list, and put the list in force
+    /// at once. With none matching it does nothing. Nothing staged moves.
+    RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
     /// Put what is staged in force, and save it.
@@ -234,8 +272,9 @@ impl fmt::Debug for SettingsIntent {
             Self::SetKey { key, text: _ } => {
                 f.debug_struct("SetKey").field("key", key).finish_non_exhaustive()
             }
-            Self::AddExcluded(ssid) => f.debug_tuple("AddExcluded").field(ssid).finish(),
-            Self::RemoveExcluded(index) => f.debug_tuple("RemoveExcluded").field(index).finish(),
+            // The SSID is often the operator's own network (the module's `//!`).
+            Self::AddExcluded(_) => f.write_str("AddExcluded(..)"),
+            Self::RemoveExcluded(_) => f.write_str("RemoveExcluded(..)"),
             Self::SetUnits(units) => f.debug_tuple("SetUnits").field(units).finish(),
             Self::Apply => f.write_str("Apply"),
             Self::Discard => f.write_str("Discard"),
@@ -357,29 +396,34 @@ fn rows_sent(edit: &SettingsEdit) -> Vec<Row> {
     .collect()
 }
 
-/// How long an Apply is held at most while the device's reports have yet to show it.
+/// How long an Apply's rows, or a list sent, are held at most while the device's reports have yet
+/// to show them.
 pub(crate) const HOLD_FOR: Duration = Duration::from_secs(10);
 
-/// What a live Apply put in force that the device's reports have yet to show (the module's `//!`).
-#[derive(Debug)]
+/// What a live Apply or list edit put in force that the device's reports have yet to show (the
+/// module's `//!`). Each part ends on its own.
+#[derive(Debug, Default)]
 struct Hold {
-    /// The whole form is held: an Apply was done. Otherwise the excluded list alone is.
-    form: bool,
-    /// The device's rows the Apply sent, which a report must show.
-    rows: Vec<Row>,
-    /// The excluded list went, which a report must show.
-    list: bool,
-    /// When the hold ends, whatever the reports show.
-    until: Instant,
+    /// An Apply's hold of the whole form: the device's rows it sent, which a report must show,
+    /// and when it ends whatever the reports show. `None` while no Apply is held.
+    form: Option<(Vec<Row>, Instant)>,
+    /// When the hold of the excluded list sent ends, whatever the reports show. `None` while no
+    /// list is held.
+    list_until: Option<Instant>,
 }
 
 impl Hold {
-    /// Whether the hold ends at `now`: `seed`, a fresh seed, shows what `held` applied, or the
-    /// deadline passed.
-    fn ends(&self, seed: &Form, held: &Form, now: Instant) -> bool {
-        now >= self.until
-            || (self.rows.iter().all(|&row| same(seed, held, row))
-                && (!self.list || seed.excluded() == held.excluded()))
+    /// End each part that `seed`, a fresh seed, shows as `held` has it, or whose deadline has
+    /// passed at `now`.
+    fn end(&mut self, seed: &Form, held: &Form, now: Instant) {
+        if let Some((rows, until)) = &self.form
+            && (now >= *until || rows.iter().all(|&row| same(seed, held, row)))
+        {
+            self.form = None;
+        }
+        if self.list_until.is_some_and(|until| now >= until || seed.excluded() == held.excluded()) {
+            self.list_until = None;
+        }
     }
 }
 
@@ -401,6 +445,25 @@ pub(crate) enum Applying {
     Staged(TextLine),
 }
 
+/// An edit to the excluded list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListEdit {
+    /// Add this SSID.
+    Add(String),
+    /// Remove the first exact match of this SSID.
+    Remove(String),
+}
+
+/// Where an edit to the excluded list goes.
+pub(crate) enum Put<'a> {
+    /// To the device through a watch's or a capture's controls, which save it too.
+    Live(&'a Controls),
+    /// Saved, with no device.
+    Offline(&'a Settings),
+    /// Nowhere, since nothing takes it now: say this.
+    Refused(TextLine),
+}
+
 /// The Settings tab's state, which the app core holds for the app's life.
 #[derive(Debug)]
 pub(crate) struct Tab {
@@ -414,8 +477,8 @@ pub(crate) struct Tab {
     sd_format: Option<Confirm>,
     /// The units the phone chose.
     units: Units,
-    /// What a live Apply put in force that the device's reports have yet to show.
-    hold: Option<Hold>,
+    /// What a live Apply or list edit put in force that the device's reports have yet to show.
+    hold: Hold,
 }
 
 impl Tab {
@@ -427,7 +490,7 @@ impl Tab {
             excluded_refusal: None,
             sd_format: None,
             units: Units::default(),
-            hold: None,
+            hold: Hold::default(),
         }
     }
 
@@ -462,9 +525,7 @@ impl Tab {
             self.unstage_rate();
         }
         let Some(device) = device else {
-            if self.hold.as_ref().is_some_and(|hold| hold.ends(&seed, &self.seeded, now)) {
-                self.hold = None;
-            }
+            self.hold.end(&seed, &self.seeded, now);
             let seed = self.held(seed);
             if !self.dirty() {
                 self.reseed(seed);
@@ -473,23 +534,28 @@ impl Tab {
             }
             return None;
         };
-        self.hold = None;
+        self.hold = Hold::default();
         let rows = self.device_staged();
         let format = self.sd_format.take().is_some();
         self.carry(seed);
         words::dropped(device, rows, format).map(|text| TextLine::new(text, Tone::Warning))
     }
 
-    /// `seed` as the hold has it: the form held, or `seed` with the list held.
-    fn held(&self, mut seed: Form) -> Form {
-        match &self.hold {
-            Some(hold) if hold.form => self.seeded.clone(),
-            Some(_) => {
-                set_excluded(&mut seed, self.seeded.excluded());
-                seed
-            }
-            None => seed,
+    /// `seed` as the hold has it: the form held or `seed`, with the list held or `seed`'s.
+    fn held(&self, seed: Form) -> Form {
+        let list = match self.hold.list_until {
+            Some(_) => self.seeded.excluded(),
+            None => seed.excluded(),
         }
+        .to_vec();
+        let mut held = match self.hold.form {
+            Some(_) => self.seeded.clone(),
+            None => seed,
+        };
+        if held.excluded() != list {
+            set_excluded(&mut held, &list);
+        }
+        held
     }
 
     /// Step a staged rate back to the seeded one.
@@ -505,16 +571,10 @@ impl Tab {
         }
     }
 
-    /// Take `seed`, with what is staged on the phone's side carried over: the keys, the excluded
-    /// list, wait for gps and remember.
+    /// Take `seed`, with what is staged on the phone's side carried over: wait for gps and
+    /// remember. The keys and the excluded list are the seed's, as `held` has them.
     fn carry(&mut self, seed: Form) {
         let mut next = seed.clone();
-        if self.form.api_keys() != self.seeded.api_keys() {
-            *next.api_keys_mut() = self.form.api_keys().clone();
-        }
-        if self.form.excluded() != self.seeded.excluded() {
-            set_excluded(&mut next, self.form.excluded());
-        }
         for (row, staged, was, now) in [
             (
                 Row::WaitForFix,
@@ -550,32 +610,89 @@ impl Tab {
         }
     }
 
-    /// Stage `key` as `text`, trimmed; an empty text clears it.
-    pub(crate) fn set_key(&mut self, key: KeyName, text: &str) {
-        let keys = self.form.api_keys_mut();
+    /// Save `key` as `text`, trimmed, through `settings`, at once; an empty text clears it (the
+    /// module's `//!`). On a save the form and its seed take the saved keys; a failed one changes
+    /// nothing. Returns the notice when the save failed; a save that lands, or a key saved as
+    /// `text` already, says nothing (the module's `//!`).
+    pub(crate) fn save_key(
+        &mut self,
+        settings: &Settings,
+        key: KeyName,
+        text: &str,
+    ) -> Option<TextLine> {
+        let saved = settings.saved().api_keys;
+        let mut keys = saved.clone();
+        let text = text.trim();
         let field = match key {
             KeyName::Wdgwars => &mut keys.wdgwars,
             KeyName::WigleName => &mut keys.wigle_name,
             KeyName::WigleToken => &mut keys.wigle_token,
         };
-        text.trim().clone_into(field);
-    }
-
-    /// Add `ssid` to the excluded list, or say why it is refused.
-    pub(crate) fn add_excluded(&mut self, ssid: String) {
-        self.excluded_refusal = self
-            .form
-            .add_excluded(ssid)
-            .err()
-            .map(|refusal| TextLine::new(words::refusal(refusal), Tone::Warning));
-    }
-
-    /// Remove the excluded SSID at `index`, if there is one.
-    pub(crate) fn remove_excluded(&mut self, index: u32) {
-        self.excluded_refusal = None;
-        if let Ok(index) = usize::try_from(index) {
-            self.form.remove_excluded(index);
+        text.clone_into(field);
+        if keys == saved {
+            return None;
         }
+        match settings.save_api_keys(&keys) {
+            Ok(_) => {
+                let keys = settings.saved().api_keys;
+                self.form.api_keys_mut().clone_from(&keys);
+                *self.seeded.api_keys_mut() = keys;
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, ?key, "API key not saved");
+                Some(words::key_not_saved(key))
+            }
+        }
+    }
+
+    /// Make `edit` to the excluded list and put the new list in force through `put`, at `now`
+    /// (the module's `//!`). On success the form and its seed both take it, and a list sent is
+    /// held. Returns the notice when nothing takes the list or it is not saved. A list put in
+    /// force and saved says nothing (the module's `//!`), and so does an edit refused, which says
+    /// why in `excluded_refusal`, or one that matches no SSID to remove.
+    pub(crate) fn edit_excluded(
+        &mut self,
+        edit: ListEdit,
+        put: Put<'_>,
+        now: Instant,
+    ) -> Option<TextLine> {
+        self.excluded_refusal = None;
+        let mut next = self.form.clone();
+        match edit {
+            ListEdit::Add(ssid) => {
+                if let Err(refusal) = next.add_excluded(ssid) {
+                    let line = TextLine::new(words::refusal(refusal), Tone::Warning);
+                    self.excluded_refusal = Some(line);
+                    return None;
+                }
+            }
+            ListEdit::Remove(ssid) => {
+                let index = next.excluded().iter().position(|listed| *listed == ssid)?;
+                next.remove_excluded(index);
+            }
+        }
+        let ssids = next.excluded();
+        let (sent, saved) = match put {
+            Put::Refused(line) => return Some(line),
+            Put::Offline(settings) => (false, settings.save_excluded(ssids)),
+            Put::Live(controls) => match controls.apply_excluded(ssids) {
+                Ok(saved) => (true, saved),
+                Err(_) => return Some(TextLine::new(wording::ENGINE_BUSY, Tone::Warning)),
+            },
+        };
+        // A list sent is in force whether or not it saved.
+        if sent || saved.is_ok() {
+            set_excluded(&mut self.form, ssids);
+            set_excluded(&mut self.seeded, ssids);
+        }
+        if sent {
+            // On a deadline of its own, leaving an Apply's as it is (the module's `//!`).
+            self.hold.list_until = Some(now + HOLD_FOR);
+        }
+        let error = saved.err()?;
+        tracing::warn!(%error, "excluded ssids not saved");
+        Some(words::excluded_not_saved(sent))
     }
 
     /// Set the units.
@@ -630,8 +747,8 @@ impl Tab {
         edit
     }
 
-    /// Put what is staged in force through `controls`, against `snapshot`, the list first, and
-    /// hold what went from `now` (the module's `//!`).
+    /// Put what is staged in force through `controls`, against `snapshot`, and hold what went
+    /// from `now` (the module's `//!`).
     pub(crate) fn apply_live(
         &mut self,
         controls: &Controls,
@@ -640,35 +757,16 @@ impl Tab {
     ) -> Applying {
         self.clear_refusal();
         let until = now + HOLD_FOR;
-        let list = (self.form.excluded() != self.seeded.excluded()).then(|| self.form.excluded());
-        if let Some(ssids) = list {
-            if controls.apply_excluded(ssids).is_err() {
-                return Applying::Staged(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
-            }
-            // In force: a retry of the rest does not send it again.
-            set_excluded(&mut self.seeded, ssids);
-            match &mut self.hold {
-                Some(hold) => {
-                    hold.list = true;
-                    hold.until = until;
-                }
-                None => {
-                    self.hold = Some(Hold { form: false, rows: Vec::new(), list: true, until });
-                }
-            }
-        }
         let edit = self.edit();
         match controls.apply(&edit, snapshot) {
             Ok(applied) => {
-                let list_held = self.hold.as_ref().is_some_and(|hold| hold.list);
                 self.seeded = self.form.clone();
-                let rows = rows_sent(&edit);
-                self.hold = Some(Hold { form: true, rows, list: list_held, until });
-                let excluded = list.is_some().then_some(edit.excluded_ssids.len());
-                Applying::Done(words::applied(&edit, &applied, excluded))
-            }
-            Err(_) if list.is_some() => {
-                Applying::Staged(TextLine::new(words::LIST_ONLY, Tone::Warning))
+                // A list held keeps its own deadline.
+                self.hold.form = Some((rows_sent(&edit), until));
+                if let Err(error) = &applied.saved {
+                    tracing::warn!(%error, "settings not saved");
+                }
+                Applying::Done(words::applied(&edit, &applied))
             }
             Err(_) => Applying::Staged(TextLine::new(wording::ENGINE_BUSY, Tone::Warning)),
         }
@@ -679,8 +777,11 @@ impl Tab {
     pub(crate) fn apply_offline(&mut self, settings: &Settings) -> Applying {
         self.clear_refusal();
         let saved = settings.save(&self.form.edit(), None);
+        if let Err(error) = &saved {
+            tracing::warn!(%error, "settings not saved");
+        }
         self.reseed(Form::offline(settings));
-        Applying::Done(words::saved(&saved))
+        Applying::Done(words::saved(saved.is_ok()))
     }
 
     /// Open the format confirm for a card of `card_mb`, under `ticket`.
@@ -724,16 +825,6 @@ pub(crate) fn can_format(device: Option<&View>, controls_live: bool) -> Option<u
             Some(card_mb)
         }
         SdShown::Card { .. } | SdShown::NoBridge | SdShown::Waiting | SdShown::NoSlot => None,
-    }
-}
-
-/// The state of a key `now`, against `seeded`.
-fn key_state(now: &str, seeded: &str) -> KeyState {
-    match (now == seeded, now.is_empty()) {
-        (true, true) => KeyState::NotSet,
-        (true, false) => KeyState::Set,
-        (false, true) => KeyState::Cleared,
-        (false, false) => KeyState::Changed,
     }
 }
 
@@ -787,18 +878,13 @@ pub(crate) fn model(
     controls_live: bool,
 ) -> SettingsModel {
     let device = device(stage, view);
-    let (form, seeded) = (&tab.form, &tab.seeded);
-    let (keys, was) = (form.api_keys(), seeded.api_keys());
+    let form = &tab.form;
     SettingsModel {
         rows: ROWS.into_iter().filter_map(|row| card(form, row, device)).collect(),
         bridge_title: device
             .and_then(|view| view.bridge.as_ref())
             .map(|bridge| TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text)),
-        keys: KeysShown {
-            wdgwars: key_state(&keys.wdgwars, &was.wdgwars),
-            wigle_name: key_state(&keys.wigle_name, &was.wigle_name),
-            wigle_token: key_state(&keys.wigle_token, &was.wigle_token),
-        },
+        keys: KeysShown::of(form.api_keys()),
         excluded: form.excluded().to_vec(),
         excluded_refusal: tab.excluded_refusal.clone(),
         dirty: tab.dirty(),
@@ -813,10 +899,12 @@ pub(crate) fn model(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use tokio::sync::mpsc;
-    use wartui_app::settings::{Link, parse};
+    use wartui_app::settings::{Link, SettingsStore, parse};
     use wartui_bridge::BridgeInfo;
     use wartui_bridge::remember::BridgeMemory;
     use wartui_core::engine::{BridgeStatus, Command, EngineConfig, FleetEngine, Now, StoreStats};
@@ -909,6 +997,52 @@ mod tests {
         tokio::time::Instant::now()
     }
 
+    /// A store held in memory, which counts its saves and refuses them while `refusing`.
+    #[derive(Debug, Default)]
+    struct Memory {
+        text: Mutex<String>,
+        saves: AtomicUsize,
+        refusing: AtomicBool,
+    }
+
+    impl SettingsStore for Memory {
+        fn load(&self) -> std::io::Result<Option<String>> {
+            Ok(Some(self.text()))
+        }
+
+        fn save(&self, text: &str, _secret: bool) -> std::io::Result<()> {
+            if self.refusing.load(Ordering::Relaxed) {
+                return Err(std::io::Error::other("the store is full"));
+            }
+            text.clone_into(&mut self.text.lock().expect("unpoisoned"));
+            self.saves.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn place(&self) -> String {
+            "wartui.toml".to_owned()
+        }
+    }
+
+    impl Memory {
+        fn text(&self) -> String {
+            self.text.lock().expect("unpoisoned").clone()
+        }
+    }
+
+    /// Settings loaded from `text`, kept in the store returned.
+    fn stored(text: &str) -> (Settings, Arc<Memory>) {
+        let store = Arc::new(Memory { text: Mutex::new(text.to_owned()), ..Memory::default() });
+        let saved = parse(text).expect("valid settings");
+        let dyn_store: Arc<dyn SettingsStore> = store.clone();
+        (Settings::new(Some(dyn_store), saved, BridgeMemory::default()), store)
+    }
+
+    /// `KEY` saved as the WDGWars key.
+    fn with_key() -> String {
+        format!("[api-keys]\nwdgwars = \"{KEY}\"\n")
+    }
+
     /// Settings held in memory, loaded from `text`.
     fn kept(text: &str) -> Settings {
         Settings::new(None, parse(text).expect("valid settings"), BridgeMemory::default())
@@ -987,41 +1121,206 @@ mod tests {
     }
 
     #[test]
-    fn settings_model_never_carries_key_text_when_keys_are_set() {
-        let settings = kept(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n"));
-        let mut tab = offline(&settings);
-        tab.set_key(KeyName::WigleToken, "staged789token");
+    fn settings_model_masks_each_key_and_prints_none_when_keys_are_set() {
+        let text = format!("[api-keys]\nwdgwars = \"{KEY}\"\nwigle-name = \"AIDexamplename\"\n");
+        let tab = offline(&kept(&text));
 
         let model = model(&tab, Stage::NoBridge, None, false);
 
-        let printed = format!("{model:?} {tab:?}");
-        assert!(!printed.contains(KEY), "{printed}");
-        assert!(!printed.contains("staged789token"), "{printed}");
         assert_eq!(
             model.keys,
             KeysShown {
-                wdgwars: KeyState::Set,
-                wigle_name: KeyState::NotSet,
-                wigle_token: KeyState::Changed,
+                wdgwars: Some("abc••••••456".to_owned()),
+                wigle_name: Some("AID••••••ame".to_owned()),
+                wigle_token: None,
             }
         );
+        let printed = format!("{model:?} {tab:?}");
+        for text in [KEY, "abc••••••456", "AIDexamplename", "AID••••••ame"]
+        {
+            assert!(!printed.contains(text), "{printed}");
+        }
+    }
+
+    /// Add `ssid` to `tab`'s list, saved through `settings` with no device.
+    fn add_offline(tab: &mut Tab, settings: &Settings, ssid: &str) -> Option<TextLine> {
+        tab.edit_excluded(ListEdit::Add(ssid.to_owned()), Put::Offline(settings), clock())
     }
 
     #[test]
-    fn settings_model_refuses_ssid_when_listed_twice() {
-        let mut tab = offline(&kept(""));
-        tab.add_excluded("HomeNet".to_owned());
-        tab.add_excluded("HomeNet".to_owned());
+    fn settings_model_refuses_ssid_and_saves_nothing_when_listed_twice() {
+        let (settings, store) = stored("");
+        let mut tab = offline(&settings);
+        assert_eq!(add_offline(&mut tab, &settings, "HomeNet"), None, "saved, so quiet");
+
+        assert_eq!(add_offline(&mut tab, &settings, "HomeNet"), None);
 
         let refused = model(&tab, Stage::NoBridge, None, false);
         assert_eq!(refused.excluded, ["HomeNet"]);
         let refusal = refused.excluded_refusal.map(|line| line.text);
         assert_eq!(refusal.as_deref(), Some("already listed"));
+        assert_eq!(store.saves.load(Ordering::Relaxed), 1, "the refusal saved nothing");
 
-        tab.remove_excluded(0);
+        let edit = ListEdit::Remove("HomeNet".to_owned());
+        assert_eq!(tab.edit_excluded(edit, Put::Offline(&settings), clock()), None);
         let removed = model(&tab, Stage::NoBridge, None, false);
         assert_eq!(removed.excluded_refusal, None, "a remove clears it");
         assert!(removed.excluded.is_empty());
+    }
+
+    #[test]
+    fn settings_tab_saves_list_quietly_when_ssid_is_added_with_no_device() {
+        let (settings, store) = stored("");
+        let mut tab = offline(&settings);
+
+        let said = add_offline(&mut tab, &settings, "HomeNet");
+
+        assert_eq!(said, None, "the list shown is the confirmation");
+        assert_eq!(settings.saved().excluded_ssids, ["HomeNet"]);
+        assert!(store.text().contains("HomeNet"), "{}", store.text());
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.excluded, ["HomeNet"]);
+        assert!(!model.dirty, "the list is never staged");
+    }
+
+    #[test]
+    fn settings_tab_saves_list_quietly_when_ssid_is_removed() {
+        let (settings, _store) = stored("excluded-ssids = [\"HomeNet\", \"Cafe\"]\n");
+        let mut tab = offline(&settings);
+
+        let said = tab.edit_excluded(remove("HomeNet"), Put::Offline(&settings), clock());
+
+        assert_eq!(said, None);
+        assert_eq!(settings.saved().excluded_ssids, ["Cafe"]);
+        assert_eq!(tab.form.excluded(), ["Cafe"]);
+        assert!(!tab.dirty());
+        // Only an exact match is removed.
+        let near = tab.edit_excluded(remove("cafe"), Put::Offline(&settings), clock());
+        assert_eq!(near, None);
+        assert_eq!(tab.form.excluded(), ["Cafe"]);
+    }
+
+    /// Remove `ssid` from the excluded list.
+    fn remove(ssid: &str) -> ListEdit {
+        ListEdit::Remove(ssid.to_owned())
+    }
+
+    #[test]
+    fn settings_tab_removes_only_that_ssid_when_removal_is_repeated() {
+        let (settings, store) = stored("excluded-ssids = [\"HomeNet\", \"Cafe\"]\n");
+        let mut tab = offline(&settings);
+
+        let first = tab.edit_excluded(remove("HomeNet"), Put::Offline(&settings), clock());
+        let second = tab.edit_excluded(remove("HomeNet"), Put::Offline(&settings), clock());
+
+        assert_eq!(first, None);
+        assert_eq!(second, None, "the second matches nothing and says nothing");
+        assert_eq!(tab.form.excluded(), ["Cafe"]);
+        assert_eq!(settings.saved().excluded_ssids, ["Cafe"]);
+        assert_eq!(store.saves.load(Ordering::Relaxed), 1, "the second saved nothing");
+    }
+
+    #[test]
+    fn settings_tab_keeps_list_and_says_not_saved_when_save_fails() {
+        let (settings, store) = stored("excluded-ssids = [\"HomeNet\"]\n");
+        store.refusing.store(true, Ordering::Relaxed);
+        let mut tab = offline(&settings);
+
+        let said = add_offline(&mut tab, &settings, "Cafe");
+
+        assert_eq!(said, Some(TextLine::new("excluded ssids not saved", Tone::Warning)));
+        assert_eq!(settings.saved().excluded_ssids, ["HomeNet"]);
+        assert_eq!(model(&tab, Stage::NoBridge, None, false).excluded, ["HomeNet"]);
+        assert!(!tab.dirty());
+    }
+
+    #[test]
+    fn settings_tab_sends_and_saves_list_quietly_when_ssid_is_added_while_watching() {
+        let (settings, _store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        let (commands, mut received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        let said = tab.edit_excluded(edit, Put::Live(&controls), clock());
+
+        assert_eq!(said, None, "the list shown is the confirmation");
+        let sent = received.try_recv().expect("a command");
+        let wanted: Vec<&[u8]> = vec![b"HomeNet"];
+        assert!(
+            matches!(&sent, Command::SetExcludedSsids { ssids } if ssids.iter().map(Vec::as_slice).eq(wanted.iter().copied())),
+            "{sent:?}"
+        );
+        assert_eq!(settings.saved().excluded_ssids, ["HomeNet"]);
+        assert_eq!(tab.seeded.excluded(), ["HomeNet"], "in force");
+        assert!(!tab.dirty());
+    }
+
+    #[test]
+    fn settings_tab_keeps_list_and_says_busy_when_engine_takes_nothing() {
+        let (settings, store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        let (commands, mut received) = mpsc::channel(1);
+        let controls = Controls::new(commands, settings.clone());
+        controls.command(Command::OpenPairing).expect("room for one");
+        let busy = TextLine::new(wording::ENGINE_BUSY, Tone::Warning);
+
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        let said = tab.edit_excluded(edit.clone(), Put::Live(&controls), clock());
+        assert_eq!(said, Some(busy.clone()));
+        // Nothing takes it between a watch and a capture either.
+        let said = tab.edit_excluded(edit, Put::Refused(busy.clone()), clock());
+        assert_eq!(said, Some(busy));
+
+        assert!(matches!(received.try_recv(), Ok(Command::OpenPairing)));
+        assert!(received.try_recv().is_err(), "nothing else was sent");
+        assert!(tab.form.excluded().is_empty() && tab.seeded.excluded().is_empty());
+        assert_eq!(store.saves.load(Ordering::Relaxed), 0, "nothing saved");
+        assert!(tab.hold.form.is_none() && tab.hold.list_until.is_none());
+    }
+
+    #[test]
+    fn settings_tab_keeps_device_row_staged_when_list_is_saved() {
+        let (settings, _store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Pool, 1, Some(&view));
+        let (commands, _received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        assert_eq!(tab.edit_excluded(edit, Put::Live(&controls), clock()), None);
+
+        assert!(tab.dirty(), "the pool stays staged");
+        assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
+        tab.step(Row::Pool, -1, Some(&view));
+        assert!(!tab.dirty(), "only the row made the tab dirty");
+        assert_eq!(tab.form.excluded(), ["HomeNet"]);
+    }
+
+    #[test]
+    fn settings_apply_sends_no_list_when_list_was_saved_before() {
+        let (settings, _store) = stored("");
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        let (commands, mut received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        assert_eq!(tab.edit_excluded(edit, Put::Live(&controls), clock()), None);
+        assert!(matches!(received.try_recv(), Ok(Command::SetExcludedSsids { .. })));
+        tab.step(Row::Pool, 1, Some(&view));
+
+        let applying = tab.apply_live(&controls, &snapshot, clock());
+
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+        let sent: Vec<Command> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+        assert!(!sent.is_empty(), "the pool went");
+        let lists = sent.iter().filter(|c| matches!(c, Command::SetExcludedSsids { .. })).count();
+        assert_eq!(lists, 0, "{sent:?}");
+        assert_eq!(settings.saved().excluded_ssids, ["HomeNet"]);
     }
 
     #[test]
@@ -1071,20 +1370,6 @@ mod tests {
         let note = esp.note.as_ref().map(|note| note.text.as_str());
         assert_eq!(note, Some(words::WARDRIVE_ESP_OPEN));
         assert!(esp.can_step_down && esp.can_step_up, "a switch flips either way");
-    }
-
-    #[test]
-    fn settings_model_shows_key_as_changed_when_staged() {
-        let mut tab = offline(&kept(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n")));
-
-        tab.set_key(KeyName::WigleName, "  AIDexamplename  ");
-        tab.set_key(KeyName::Wdgwars, "");
-
-        let model = model(&tab, Stage::NoBridge, None, false);
-        assert_eq!(model.keys.wigle_name, KeyState::Changed);
-        assert_eq!(model.keys.wdgwars, KeyState::Cleared);
-        assert!(model.dirty);
-        assert_eq!(tab.form.api_keys().wigle_name, "AIDexamplename", "trimmed");
     }
 
     #[test]
@@ -1148,20 +1433,14 @@ mod tests {
         assert!(!tab.dirty());
     }
 
-    /// An idle tab with a list edit and the pool moved, and controls over a channel of one.
-    fn staged_twice() -> (Tab, Snapshot, Controls, mpsc::Receiver<Command>) {
+    #[test]
+    fn settings_apply_stages_rows_when_engine_is_busy() {
         let snapshot = reporting();
         let view = view(&snapshot);
         let mut tab = idle(&view);
-        tab.add_excluded("HomeNet".to_owned());
         tab.step(Row::Pool, 1, Some(&view));
-        let (commands, received) = mpsc::channel(1);
-        (tab, snapshot, Controls::new(commands, kept("")), received)
-    }
-
-    #[test]
-    fn settings_apply_stages_everything_when_engine_is_busy_at_the_list() {
-        let (mut tab, snapshot, controls, mut received) = staged_twice();
+        let (commands, mut received) = mpsc::channel(1);
+        let controls = Controls::new(commands, kept(""));
         controls.command(Command::OpenPairing).expect("room for one");
 
         let applying = tab.apply_live(&controls, &snapshot, clock());
@@ -1171,23 +1450,7 @@ mod tests {
         assert!(matches!(received.try_recv(), Ok(Command::OpenPairing)));
         assert!(received.try_recv().is_err(), "nothing else was sent");
         assert!(tab.dirty());
-        assert_eq!(tab.form.excluded(), ["HomeNet"]);
-        assert!(tab.seeded.excluded().is_empty(), "the list is not in force");
         assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
-    }
-
-    #[test]
-    fn settings_apply_keeps_rows_staged_when_engine_is_busy_after_the_list() {
-        let (mut tab, snapshot, controls, mut received) = staged_twice();
-
-        let applying = tab.apply_live(&controls, &snapshot, clock());
-
-        assert_eq!(applying, Applying::Staged(TextLine::new(words::LIST_ONLY, Tone::Warning)));
-        assert!(matches!(received.try_recv(), Ok(Command::SetExcludedSsids { .. })));
-        assert!(received.try_recv().is_err(), "the pool found no room");
-        assert!(tab.dirty(), "the pool stays staged");
-        assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
-        assert_eq!(tab.seeded.excluded(), ["HomeNet"], "the list is in force");
     }
 
     /// An idle tab over [`reporting`] with the fan applied at 45%, and what the Apply sent, at
@@ -1271,12 +1534,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_model_keeps_applied_list_when_report_has_not_caught_up() {
-        let (mut tab, snapshot, controls, _received) = staged_twice();
-        let at = clock();
-        let applying = tab.apply_live(&controls, &snapshot, at);
-        assert_eq!(applying, Applying::Staged(TextLine::new(words::LIST_ONLY, Tone::Warning)));
+    fn settings_model_keeps_sent_list_when_report_has_not_caught_up() {
+        let snapshot = reporting();
         let (old, settings) = (view(&snapshot), kept(""));
+        let mut tab = idle(&old);
+        tab.step(Row::Pool, 1, Some(&old));
+        let (commands, _received) = mpsc::channel(8);
+        let controls = Controls::new(commands, kept(""));
+        let at = clock();
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        // Kept nowhere, so it says not saved; the list is in force all the same.
+        tab.edit_excluded(edit, Put::Live(&controls), at).expect("a notice");
 
         // The pool dropped, the list in force stays.
         tab.discard(Form::open(&old, &settings));
@@ -1291,6 +1559,27 @@ mod tests {
         // Released: the next report is followed.
         tab.follow(Form::open(&old, &settings), None, false, at + Duration::from_secs(3));
         assert!(model(&tab, Stage::Idle, Some(&old), true).excluded.is_empty());
+    }
+
+    #[test]
+    fn settings_model_ends_row_hold_at_its_deadline_when_list_was_sent_since() {
+        let (mut tab, _received, at) = fan_applied();
+        let (old, settings) = (fan_at(40), kept(""));
+        let (commands, _sent) = mpsc::channel(8);
+        let controls = Controls::new(commands, kept(""));
+        let edit = ListEdit::Add("HomeNet".to_owned());
+        let just_before = at + HOLD_FOR - Duration::from_secs(1);
+        tab.edit_excluded(edit, Put::Live(&controls), just_before).expect("a notice");
+
+        // Neither the fan nor the list reported yet: the row's hold ends at its own deadline.
+        tab.follow(Form::open(&old, &settings), None, false, at + HOLD_FOR);
+
+        let followed = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!(shown(&followed, Row::Fan).value.text, "40%", "the row's hold ended");
+        assert_eq!(followed.excluded, ["HomeNet"], "the list is held still");
+        assert!(!followed.dirty);
+        tab.follow(Form::open(&old, &settings), None, false, just_before + HOLD_FOR);
+        assert!(model(&tab, Stage::Idle, Some(&old), true).excluded.is_empty(), "then the list's");
     }
 
     #[test]
@@ -1336,6 +1625,143 @@ mod tests {
     }
 
     #[test]
+    fn settings_tab_saves_key_quietly_when_set() {
+        let (settings, store) = stored("");
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, &format!("  {KEY}\n"));
+
+        assert_eq!(said, None, "the masked key is the confirmation");
+        assert_eq!(settings.saved().api_keys.wdgwars, KEY, "trimmed");
+        assert!(store.text().contains(KEY), "{}", store.text());
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars.as_deref(), Some("abc••••••456"));
+        assert!(!model.dirty, "nothing staged");
+    }
+
+    #[test]
+    fn settings_tab_keeps_device_row_staged_when_key_is_saved() {
+        let (settings, _store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Pool, 1, Some(&view));
+
+        assert_eq!(tab.save_key(&settings, KeyName::WigleToken, "exampletoken789"), None);
+
+        assert!(tab.dirty());
+        assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu), "the row stays staged");
+        // Only the row makes the tab dirty.
+        tab.step(Row::Pool, -1, Some(&view));
+        assert!(!tab.dirty());
+        assert_eq!(settings.saved().api_keys.wigle_token, "exampletoken789");
+    }
+
+    #[test]
+    fn settings_tab_saves_key_empty_quietly_when_cleared() {
+        let (settings, _store) = stored(&with_key());
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, "");
+
+        assert_eq!(said, None);
+        assert_eq!(settings.saved().api_keys.wdgwars, "");
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars, None);
+        assert!(!model.dirty);
+    }
+
+    #[test]
+    fn settings_tab_keeps_saved_key_when_hold_ends_and_after_a_later_apply() {
+        let (settings, store) = stored("");
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Fan, 1, Some(&view));
+        let (commands, _received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+        let at = clock();
+        let applying = tab.apply_live(&controls, &snapshot, at);
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+
+        assert_eq!(tab.save_key(&settings, KeyName::WigleName, "AIDexamplename"), None);
+
+        let old = fan_at(40);
+        let name = Some("AID••••••ame".to_owned());
+        tab.follow(Form::open(&old, &settings), None, false, at + Duration::from_secs(1));
+        let held = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!((held.keys.wigle_name.clone(), held.dirty), (name.clone(), false), "held");
+        tab.follow(Form::open(&old, &settings), None, false, at + HOLD_FOR);
+        let ended = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!((ended.keys.wigle_name.clone(), ended.dirty), (name.clone(), false), "ended");
+
+        tab.step(Row::Pool, 1, Some(&old));
+        let applying = tab.apply_live(&controls, &snapshot, at + HOLD_FOR);
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+        assert_eq!(settings.saved().api_keys.wigle_name, "AIDexamplename");
+        assert!(store.text().contains("AIDexamplename"), "{}", store.text());
+        assert_eq!(model(&tab, Stage::Idle, Some(&old), true).keys.wigle_name, name);
+    }
+
+    #[test]
+    fn settings_tab_changes_nothing_when_key_save_fails() {
+        let (settings, store) = stored(&with_key());
+        store.refusing.store(true, Ordering::Relaxed);
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, "newkey000111");
+
+        assert_eq!(said, Some(TextLine::new("WDGWars key not saved", Tone::Warning)));
+        assert_eq!(settings.saved().api_keys.wdgwars, KEY);
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars.as_deref(), Some("abc••••••456"));
+        assert!(!model.dirty);
+    }
+
+    #[test]
+    fn settings_tab_says_nothing_when_key_is_set_to_its_saved_text() {
+        let (settings, store) = stored(&with_key());
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, &format!(" {KEY} "));
+
+        assert_eq!(said, None);
+        assert_eq!(store.saves.load(Ordering::Relaxed), 0, "nothing saved");
+    }
+
+    #[test]
+    fn settings_tab_names_no_place_when_saved_or_not() {
+        let (settings, store) = stored("");
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let (commands, _received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+        let done = |applying| match applying {
+            Applying::Done(line) => line,
+            Applying::Staged(line) => panic!("staged: {line:?}"),
+        };
+
+        let mut said = Vec::new();
+        for (refusing, key) in [(false, "newkey000111"), (true, "newkey000222")] {
+            store.refusing.store(refusing, Ordering::Relaxed);
+            let mut tab = offline(&settings);
+            tab.step(Row::WaitForFix, 1, None);
+            said.push(done(tab.apply_offline(&settings)));
+            said.extend(tab.save_key(&settings, KeyName::Wdgwars, key));
+            let mut tab = Tab::new(Form::open(&view, &settings));
+            tab.step(Row::Fan, 1, Some(&view));
+            said.push(done(tab.apply_live(&controls, &snapshot, clock())));
+        }
+
+        let place = store.place();
+        for line in &said {
+            assert!(!line.text.contains(&place), "{line:?}");
+        }
+        let tones: Vec<Tone> = said.iter().map(|line| line.tone).collect();
+        let (ok, warning) = (Tone::Ok, Tone::Warning);
+        assert_eq!(tones, [ok, ok, warning, warning, warning], "a key saved says nothing");
+    }
+
+    #[test]
     fn settings_intent_hides_key_text_when_debug_printed() {
         let intent = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: KEY.to_owned() };
 
@@ -1344,5 +1770,17 @@ mod tests {
         assert_eq!(printed, "SetKey { key: Wdgwars, .. }");
         let wrapped = format!("{:?}", crate::Intent::Settings(intent));
         assert!(!wrapped.contains(KEY), "{wrapped}");
+    }
+
+    #[test]
+    fn settings_intent_hides_ssid_when_debug_printed() {
+        let ssid = "HomeNet";
+        let added = SettingsIntent::AddExcluded(ssid.to_owned());
+        let removed = SettingsIntent::RemoveExcluded(ssid.to_owned());
+
+        assert_eq!(format!("{added:?}"), "AddExcluded(..)");
+        assert_eq!(format!("{removed:?}"), "RemoveExcluded(..)");
+        let wrapped = format!("{:?}", crate::Intent::Settings(added));
+        assert!(!wrapped.contains(ssid), "{wrapped}");
     }
 }

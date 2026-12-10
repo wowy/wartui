@@ -45,8 +45,8 @@ use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
-    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeyState, KeysShown, LinkModel,
-    LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem,
+    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
+    LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Notice, Numbered, Problem,
     ReceiverCard, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent, SettingsModel,
     ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, Temperature,
     TextLine, Tone, TrailDelta, TrailState, Units, UploadWhich, Wants,
@@ -273,7 +273,7 @@ pub struct AppModel {
     /// The link, for a header line.
     pub link: LinkModel,
     /// The latest thing the operator should be told once. It clears itself.
-    pub notice: Option<TextLine>,
+    pub notice: Option<Notice>,
     /// The Device tab.
     pub device: DeviceModel,
     /// The Scan tab.
@@ -335,6 +335,16 @@ pub enum LinkOver {
     Usb,
     /// The simulator, whose captures are test data.
     Simulated,
+}
+
+/// Something the operator is told once. Each one said is numbered anew, so a phone that hid a
+/// notice shows the same words said again.
+#[uniffi::remote(Record)]
+pub struct Notice {
+    /// Its number: one more than the last notice's. The first is 1.
+    pub id: u64,
+    /// What it says.
+    pub line: TextLine,
 }
 
 /// A line of text and how it reads.
@@ -986,13 +996,14 @@ pub struct SettingsModel {
     pub rows: Vec<RowCard>,
     /// The device's rows' title: `device 96:C4`. `None` with no device.
     pub bridge_title: Option<TextLine>,
-    /// Each API key's state. Never its text.
+    /// Each API key, masked. Never its whole text.
     pub keys: KeysShown,
-    /// The excluded SSIDs, as edited.
+    /// The excluded SSIDs in force.
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row, a key or a list edit.
+    /// Something is staged: a moved row. A key and the excluded list are saved at once, never
+    /// staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -1070,28 +1081,17 @@ pub enum KeyName {
     WigleToken,
 }
 
-/// An API key's state. `Changed` and `Cleared` are staged, not yet applied.
-#[uniffi::remote(Enum)]
-pub enum KeyState {
-    /// No key is saved, and none is staged.
-    NotSet,
-    /// A key is saved, and nothing is staged.
-    Set,
-    /// A new key is staged.
-    Changed,
-    /// The key's removal is staged.
-    Cleared,
-}
-
-/// Each API key's state.
+/// Each saved API key as the page shows it, masked: `abc••••••456`. `None` when the key is not
+/// set. Kotlin's generated `toString()` prints the masked text, so the app logs no `KeysShown`,
+/// and no `SettingsModel` or `AppModel` that holds one.
 #[uniffi::remote(Record)]
 pub struct KeysShown {
     /// WDGWars' key.
-    pub wdgwars: KeyState,
+    pub wdgwars: Option<String>,
     /// WiGLE's API Name.
-    pub wigle_name: KeyState,
+    pub wigle_name: Option<String>,
     /// WiGLE's API Token.
-    pub wigle_token: KeyState,
+    pub wigle_token: Option<String>,
 }
 
 /// A confirm awaiting its yes.
@@ -1132,12 +1132,13 @@ pub enum Temperature {
 pub enum SettingsIntent {
     /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
     Step { row: Row, delta: i8 },
-    /// Stage `key` as `text`, trimmed. An empty text clears the key.
+    /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
-    /// Add an SSID to the excluded list.
+    /// Add an SSID to the excluded list, and put the list in force at once. Nothing staged moves.
     AddExcluded(String),
-    /// Remove the excluded SSID at that index.
-    RemoveExcluded(u32),
+    /// Remove this SSID, its first exact match, from the excluded list, and put the list in force
+    /// at once. With none matching it does nothing. Nothing staged moves.
+    RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
     /// Put what is staged in force, and save it.

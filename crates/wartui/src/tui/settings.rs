@@ -546,8 +546,6 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         let lock = field.row().and_then(|row| modal.form.lock(row, view));
         text_row(label, lock.map_or("", lock_text), field)
     };
-    // What fits right of the border, the 18-wide label column and its two spaces.
-    let value_width = usize::from(WIDTH.min(frame.area().width)).saturating_sub(22);
     const CLEAR_TIP: &str = "ctrl-u clear · enter save · esc cancel";
     let (sd_value, sd_action) = sd_row(&view.settings.sd);
     let keys = modal.form.api_keys();
@@ -623,7 +621,7 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         (Some(Field::WdgwarsKey), text_row("wdgwars", &mask_key(&keys.wdgwars), Field::WdgwarsKey)),
         (
             Some(Field::WigleName),
-            text_row("wigle name", &fit_name(&keys.wigle_name, value_width), Field::WigleName),
+            text_row("wigle name", &mask_key(&keys.wigle_name), Field::WigleName),
         ),
         (
             Some(Field::WigleToken),
@@ -776,46 +774,10 @@ fn excluded_page_lines(
 /// What an empty API key row shows.
 const NOT_SET: &str = "(not set, type or paste)";
 
-/// The wigle name row's value: the whole name, or as much as fits in `width` and `…`.
-/// WiGLE's account page shows the name openly, so the row does too.
-fn fit_name(name: &str, width: usize) -> String {
-    if name.is_empty() {
-        return NOT_SET.to_owned();
-    }
-    if name.chars().count() <= width {
-        return name.to_owned();
-    }
-    let mut shown: String = name.chars().take(width.saturating_sub(1)).collect();
-    shown.push('…');
-    shown
-}
-
-/// A secret as the wdgwars and wigle token rows show it, so a screen share or a photo
-/// does not leak it.
-///
-/// | Length | Shown |
-/// |---|---|
-/// | 0 | [`NOT_SET`] |
-/// | 1–3 | the whole key |
-/// | 4–9 | `•` × (length − 3), then the last 3 |
-/// | 10+ | the first 1–3, `•` × 6, then the last 3 |
-///
-/// The last three show so the operator sees what they typed. On a long key the first
-/// few show too, so it reads as which key it is, while its middle and length stay
-/// hidden.
+/// A key as its row shows it: [`wartui_app::settings::mask_key`], or [`NOT_SET`] when it is
+/// empty.
 fn mask_key(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    let n = chars.len();
-    if n == 0 {
-        return NOT_SET.to_owned();
-    }
-    let tail = n.min(3);
-    let head = n.saturating_sub(9).min(3);
-    let dots = (n - head - tail).min(6);
-    let mut shown: String = chars[..head].iter().collect();
-    shown.push_str(&"•".repeat(dots));
-    shown.extend(&chars[n - tail..]);
-    shown
+    if key.is_empty() { NOT_SET.to_owned() } else { wartui_app::settings::mask_key(key) }
 }
 
 #[cfg(test)]
@@ -1952,22 +1914,6 @@ mod tests {
     }
 
     #[test]
-    fn mask_key_shows_tail_and_grows_head_when_key_lengthens() {
-        for (key, shown) in [
-            ("a", "a"),
-            ("abc", "abc"),
-            ("abcde", "••cde"),
-            ("abcdefghi", "••••••ghi"),
-            ("abcdefghij", "a••••••hij"),
-            ("abcdefghijk", "ab••••••ijk"),
-            ("abcdefghijkl", "abc••••••jkl"),
-            ("abcdefghijklmnopqrst", "abc••••••rst"),
-        ] {
-            assert_eq!(mask_key(key), shown, "{} characters", key.len());
-        }
-    }
-
-    #[test]
     fn draw_shows_masked_key_and_never_the_whole_key_when_modal_open() {
         let snapshot = busy();
         let saved = config::Config {
@@ -2013,11 +1959,12 @@ mod tests {
     }
 
     #[test]
-    fn draw_shows_wigle_name_in_full_and_token_masked_when_modal_open() {
+    fn draw_shows_wigle_name_and_token_masked_when_modal_open() {
         let keys = wigle_keys("AIDexamplename", "tokSECRETend");
         let rendered = modal_terminal(keys, Field::Pool).backend().to_string();
 
-        assert!(rendered.contains("wigle name          AIDexamplename"), "{rendered}");
+        assert!(rendered.contains("wigle name          AID••••••ame"), "{rendered}");
+        assert!(!rendered.contains("example"), "{rendered}");
         assert!(rendered.contains("wigle token         tok••••••end"), "{rendered}");
         assert!(!rendered.contains("SECRET"), "{rendered}");
     }
@@ -2027,29 +1974,6 @@ mod tests {
         let rendered = modal_rendered("", Field::Pool);
         assert!(rendered.contains("wigle name          (not set, type or paste)"), "{rendered}");
         assert!(rendered.contains("wigle token         (not set, type or paste)"), "{rendered}");
-    }
-
-    #[test]
-    fn draw_truncates_wigle_name_and_keeps_border_when_name_is_wider_than_its_column() {
-        // Shaped like a WiGLE API name: `AID` and 32 hex digits, made up.
-        let name = format!("AID{}", "0123456789abcdef".repeat(2));
-        let terminal = modal_terminal(wigle_keys(&name, ""), Field::WigleName);
-        let rendered = terminal.backend().to_string();
-
-        assert!(!rendered.contains(&name), "{rendered}");
-        // 46 columns inside the border, less the 20 of the label column.
-        assert!(rendered.contains(&format!("{}…", &name[..25])), "{rendered}");
-        let buffer = terminal.backend().buffer();
-        let row = (0..buffer.area.height)
-            .find(|&y| {
-                let line: String =
-                    (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect();
-                line.contains("wigle name")
-            })
-            .expect("the name row");
-        // The modal is 48 wide, centered in 120: columns 36 to 83.
-        assert_eq!(buffer[(36, row)].symbol(), "│", "{rendered}");
-        assert_eq!(buffer[(83, row)].symbol(), "│", "{rendered}");
     }
 
     #[test]

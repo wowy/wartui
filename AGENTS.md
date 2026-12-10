@@ -362,9 +362,10 @@ the bottom one and a crate of its own.
   binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
   `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
-  its nodes and its receiver, and a debug build's simulator), and the other three tabs are
-  placeholders; the app's emulator test (`AppScanTest`) runs a simulated scan by touch. Package
-  `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  its nodes and its receiver, and a debug build's simulator), `ui/settings` the Settings tab (the
+  phone's and the device's settings, the API keys, the excluded SSIDs and the licenses), and the
+  other two tabs are placeholders; the app's emulator test (`AppScanTest`) runs a simulated scan
+  by touch. Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
   `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
@@ -378,7 +379,8 @@ the bottom one and a crate of its own.
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
   starts no core over settings that do not open) and `platform/health` (the battery, into
-  `HealthFeed`). `platform/prefs` holds the phone's own preferences, which Rust never stores.
+  `HealthFeed`). `platform/prefs` keeps the phone's own preferences, which Rust never stores,
+  in DataStore, and sends the core the operator's units.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
   and a partial wake lock, and the buzz when the link to the device drops during a capture. The
@@ -643,11 +645,13 @@ is here rather than only in a `//!`.
   whose resets count its boots, so a hung P4 image or one no host hears rolls back after three.
   → `firmware/common/src/ota.rs` `//!`, `crates/wartui-proto/src/ota/trial.rs` (the sector's fixed
   layout), `firmware/node/README.md` § "Over-the-air updates", `firmware/p4-bridge/src/update.rs`
-- **No API key reaches a log, at any level.** An operator attaches a log to a bug report. Any `?`
-  field on a type that holds the keys, or a toml error's own `Display`, which quotes the offending
+- **No API key or excluded SSID reaches a log, at any level.** An operator attaches a log to a bug
+  report, and an excluded SSID is often their home or office network. Any `?` field on a type
+  that holds the keys or the list, or a toml error's own `Display`, which quotes the offending
   line, breaks this from a distance. → `crates/wartui-app/src/settings/mod.rs`, `ApiKeys`'
-  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-desktop/src/log.rs`,
-  `UREQ_PROTO`
+  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-mobile/src/settings.rs`,
+  `KeysShown`'s `Debug`, since a masked key still shows part of it, and `SettingsIntent`'s, which
+  prints neither a key nor an SSID; `crates/wartui-desktop/src/log.rs`, `UREQ_PROTO`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on four functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization

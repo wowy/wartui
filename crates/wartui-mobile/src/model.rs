@@ -29,7 +29,7 @@ pub struct AppModel {
     /// The link, for a header line.
     pub link: LinkModel,
     /// The latest thing the operator should be told once. It clears itself.
-    pub notice: Option<TextLine>,
+    pub notice: Option<Notice>,
     /// The Device tab.
     pub device: DeviceModel,
     /// The Scan tab.
@@ -86,6 +86,16 @@ pub enum LinkOver {
     Usb,
     /// The simulator, whose captures are test data.
     Simulated,
+}
+
+/// Something the operator is told once. Each one said is numbered anew, so a phone that hid a
+/// notice shows the same words said again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Its number: one more than the last notice's. The first is 1.
+    pub id: u64,
+    /// What it says.
+    pub line: TextLine,
 }
 
 /// A line of text and how it reads.

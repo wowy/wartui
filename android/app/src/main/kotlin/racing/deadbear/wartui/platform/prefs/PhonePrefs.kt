@@ -16,9 +16,14 @@ data class PhonePrefsState(
 )
 
 interface PhonePrefs {
-    /** Null until the saved values have been read. A reader that must not guess waits for them. */
+    /**
+     * Null until the first read, so a reader that must not guess waits for a value. A read that
+     * fails gives the defaults, and a later read that succeeds gives the saved values, so a
+     * reader can see the defaults before the saved values.
+     */
     val state: StateFlow<PhonePrefsState?>
 
+    /** Save [change]. A change that cannot be saved leaves [state] as it was, and does not throw. */
     suspend fun update(change: (PhonePrefsState) -> PhonePrefsState)
 }
 

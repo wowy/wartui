@@ -80,6 +80,25 @@ async fn app_clears_notice_when_eight_seconds_pass() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_numbers_notice_anew_when_same_words_are_said_again() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(deps(dir.path(), None));
+    app.send(start(false, 0)).expect("the app takes it");
+    let first = until(&app, |model| model.notice.is_some()).await.value.notice.expect("a notice");
+    assert_eq!(first.id, 1);
+
+    // Said again within 8 s, so a phone that hid the first shows this one.
+    app.send(start(false, 0)).expect("the app takes it");
+    let again = until(&app, |model| model.notice.as_ref().is_some_and(|notice| notice.id == 2))
+        .await
+        .value
+        .notice
+        .expect("a notice");
+    assert_eq!(again.line, first.line);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_names_capture_for_local_second_when_scan_starts() {
     let dir = tempfile::tempdir().expect("temp dir");
     let app = idle(dir.path(), 3, None).await;
@@ -289,7 +308,7 @@ async fn app_refuses_power_cycle_when_link_is_down() {
 
     app.send(Intent::Device(DeviceIntent::PowerCycle { slot })).expect("the app takes it");
     let told = until(&app, |model| model.notice.is_some()).await.value;
-    assert_eq!(told.notice.map(|line| line.text).as_deref(), Some("link down"));
+    assert_eq!(told.notice.map(|notice| notice.line.text).as_deref(), Some("link down"));
     assert_eq!(told.stage, Stage::Idle);
     app.shutdown().await;
 }

@@ -188,6 +188,41 @@ impl ApiKeys {
     pub fn any_set(&self) -> bool {
         !self.wdgwars.is_empty() || !self.wigle_name.is_empty() || !self.wigle_token.is_empty()
     }
+
+    /// The keys with each one trimmed, as they are saved.
+    #[must_use]
+    pub fn trimmed(&self) -> Self {
+        Self {
+            wdgwars: self.wdgwars.trim().to_owned(),
+            wigle_name: self.wigle_name.trim().to_owned(),
+            wigle_token: self.wigle_token.trim().to_owned(),
+        }
+    }
+}
+
+/// An API key as a settings screen shows it, so a screen share or a photo does not leak it. Every
+/// front end masks all three keys with it, the WiGLE name included.
+///
+/// | Length | Shown |
+/// |---|---|
+/// | 0 | empty: each front end words a key not set its own way |
+/// | 1–3 | the whole key |
+/// | 4–9 | `•` × (length − 3), then the last 3 |
+/// | 10+ | the first 1–3, `•` × 6, then the last 3 |
+///
+/// The last three show so the operator sees what they typed. On a long key the first few show
+/// too, so it reads as which key it is, while its middle and length stay hidden.
+#[must_use]
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let n = chars.len();
+    let tail = n.min(3);
+    let head = n.saturating_sub(9).min(3);
+    let dots = (n - head - tail).min(6);
+    let mut shown: String = chars[..head].iter().collect();
+    shown.push_str(&"•".repeat(dots));
+    shown.extend(&chars[n - tail..]);
+    shown
 }
 
 /// An API key, which TOML writes as a string.
@@ -661,7 +696,28 @@ pub fn load(store: &dyn SettingsStore) -> Result<Config, SettingsError> {
 mod tests {
     use serde::Deserialize;
 
-    use super::{Config, TomlError};
+    use super::{Config, TomlError, mask_key};
+
+    #[test]
+    fn mask_key_returns_empty_when_key_is_empty() {
+        assert_eq!(mask_key(""), "");
+    }
+
+    #[test]
+    fn mask_key_shows_tail_and_grows_head_when_key_lengthens() {
+        for (key, shown) in [
+            ("a", "a"),
+            ("abc", "abc"),
+            ("abcde", "••cde"),
+            ("abcdefghi", "••••••ghi"),
+            ("abcdefghij", "a••••••hij"),
+            ("abcdefghijk", "ab••••••ijk"),
+            ("abcdefghijkl", "abc••••••jkl"),
+            ("abcdefghijklmnopqrst", "abc••••••rst"),
+        ] {
+            assert_eq!(mask_key(key), shown, "{} characters", key.len());
+        }
+    }
 
     /// What [`TomlError`] says of `T` refusing `text`.
     fn refusal<T: for<'de> Deserialize<'de>>(text: &str) -> String {

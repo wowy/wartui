@@ -1,0 +1,389 @@
+package racing.deadbear.wartui.ui.settings
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.mockito.Mock
+import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
+import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.rowCard
+import racing.deadbear.wartui.appcore.settingsModel
+import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.Confirm
+import racing.deadbear.wartui.core.KeyName
+import racing.deadbear.wartui.core.KeysShown
+import racing.deadbear.wartui.core.RowKind
+import racing.deadbear.wartui.core.SettingsGroup
+import racing.deadbear.wartui.core.SettingsIntent
+import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MockitoExtension::class)
+class SettingsViewModelTest {
+    @Mock private lateinit var core: AppCore
+
+    @Mock private lateinit var prefs: PhonePrefs
+
+    private val dispatcher = StandardTestDispatcher()
+
+    private val models = MutableStateFlow(appModel())
+
+    private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
+    @BeforeEach
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun TestScope.viewModel(model: AppModel = appModel()): SettingsViewModel {
+        models.value = model
+        whenever(core.models).thenReturn(models)
+        whenever(prefs.state).thenReturn(saved)
+        return SettingsViewModel(core, prefs).also { advanceUntilIdle() }
+    }
+
+    private fun sent(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
+
+    private fun notSent(intent: SettingsIntent) = verify(core, never()).send(WartuiIntent.Settings(intent))
+
+    private fun excludedModel(vararg ssids: String) = appModel(settings = settingsModel(excluded = ssids.toList()))
+
+    private val fan = rowCard(SettingsRow.FAN)
+
+    /** One key saved, as the model masks it; the mask is invented. */
+    private val wdgwarsSaved = KeysShown(wdgwars = "abc••••••456", wigleName = null, wigleToken = null)
+
+    private val formatAsked = Confirm(ticket = 7UL, line = TextLine("everything on the 29.7 GB card is erased", Tone.WARNING))
+
+    @Test
+    fun `settings view model sends step when row is nudged`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(fan))))
+
+            settings.nudge(SettingsRow.FAN, 1)
+            settings.nudge(SettingsRow.FAN, -1)
+
+            sent(SettingsIntent.Step(SettingsRow.FAN, 1))
+            sent(SettingsIntent.Step(SettingsRow.FAN, -1))
+        }
+
+    @Test
+    fun `settings view model does not step when row is locked`() =
+        runTest(dispatcher) {
+            val locked = rowCard(SettingsRow.FAN, value = "", lock = TextLine("no device", Tone.HINT))
+            val bluetooth =
+                rowCard(SettingsRow.BLUETOOTH, kind = RowKind.Switch(false), value = "", lock = TextLine("no device", Tone.HINT))
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(locked, bluetooth))))
+
+            settings.nudge(SettingsRow.FAN, 1)
+            settings.toggle(SettingsRow.BLUETOOTH)
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model does not step when row cannot move that way`() =
+        runTest(dispatcher) {
+            val top = rowCard(SettingsRow.FAN, value = "100%", canStepUp = false)
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(top))))
+
+            settings.nudge(SettingsRow.FAN, 1)
+            settings.nudge(SettingsRow.FAN, -1)
+
+            notSent(SettingsIntent.Step(SettingsRow.FAN, 1))
+            sent(SettingsIntent.Step(SettingsRow.FAN, -1))
+        }
+
+    @Test
+    fun `settings view model groups rows by phone and bridge`() =
+        runTest(dispatcher) {
+            val wait = rowCard(SettingsRow.WAIT_FOR_FIX, SettingsGroup.PHONE, RowKind.Switch(true), "on")
+            val pool = rowCard(SettingsRow.POOL, value = "US")
+            val remember = rowCard(SettingsRow.REMEMBER_BRIDGE, SettingsGroup.PHONE, RowKind.Switch(true), "on")
+            val title = TextLine("device 44:C0", Tone.TEXT)
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wait, pool, remember, fan), bridgeTitle = title)))
+
+            val state = settings.uiState.value
+            assertEquals(listOf(wait, remember), state.phoneRows)
+            assertEquals(listOf(pool, fan), state.deviceRows)
+            assertEquals(title, state.deviceTitle)
+        }
+
+    @Test
+    fun `settings view model draws a switch when row kind is switch`() =
+        runTest(dispatcher) {
+            val bluetooth = rowCard(SettingsRow.BLUETOOTH, kind = RowKind.Switch(true), value = "on")
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(bluetooth))))
+
+            val kind =
+                assertInstanceOf(
+                    RowKind.Switch::class.java,
+                    settings.uiState.value.deviceRows
+                        .single()
+                        .kind,
+                )
+            assertEquals(true, kind.on)
+
+            // A switch flips on a step of 1, whichever way it stands.
+            settings.toggle(SettingsRow.BLUETOOTH)
+            sent(SettingsIntent.Step(SettingsRow.BLUETOOTH, 1))
+        }
+
+    @Test
+    fun `settings view model shows masked key when key is saved`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            models.value = appModel(settings = settingsModel(keys = wdgwarsSaved))
+            advanceUntilIdle()
+
+            assertEquals(wdgwarsSaved, settings.uiState.value.keys)
+        }
+
+    @Test
+    fun `settings view model sends set key when key is set`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setKey(KeyName.WDGWARS, "invented-wdgwars-key-0000")
+
+            sent(SettingsIntent.SetKey(KeyName.WDGWARS, "invented-wdgwars-key-0000"))
+            // The core saves a key the moment it hears of it: nothing waits for APPLY.
+            notSent(SettingsIntent.Apply)
+        }
+
+    @Test
+    fun `settings view model does not send when key text is blank`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            // The core reads empty text as a clear, which only CLEAR's yes may send.
+            settings.setKey(KeyName.WDGWARS, "")
+            settings.setKey(KeyName.WIGLE_TOKEN, "   ")
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model clears key only when clear is confirmed`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WDGWARS)
+            advanceUntilIdle()
+
+            assertEquals(KeyName.WDGWARS, settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
+
+            settings.confirmClear()
+            advanceUntilIdle()
+
+            sent(SettingsIntent.SetKey(KeyName.WDGWARS, ""))
+            assertNull(settings.uiState.value.clearConfirm)
+        }
+
+    @Test
+    fun `settings view model sends nothing when clear is cancelled`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WDGWARS)
+            settings.cancelClear()
+            advanceUntilIdle()
+            // A yes that lands after the no finds no confirmation up.
+            settings.confirmClear()
+
+            assertNull(settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model does not ask to clear when key is not set`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WIGLE_TOKEN)
+            advanceUntilIdle()
+            settings.confirmClear()
+
+            assertNull(settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model never shows key text when key is set`() =
+        runTest(dispatcher) {
+            val key = "invented-wigle-token-0000"
+            val settings = viewModel()
+
+            settings.setKey(KeyName.WIGLE_TOKEN, key)
+            models.value =
+                appModel(settings = settingsModel(keys = KeysShown(wdgwars = null, wigleName = null, wigleToken = "inv••••••000")))
+            advanceUntilIdle()
+
+            assertFalse(
+                settings.uiState.value
+                    .toString()
+                    .contains(key),
+            )
+        }
+
+    @Test
+    fun `settings view model hides format when model cannot format`() =
+        runTest(dispatcher) {
+            val sd = TextLine("SD 29.7 GB, 29.6 GB free", Tone.TEXT)
+            val settings = viewModel(appModel(settings = settingsModel(sd = sd, canFormatSd = true)))
+
+            models.value = appModel(settings = settingsModel(sd = sd, canFormatSd = false))
+            advanceUntilIdle()
+
+            assertFalse(settings.uiState.value.canFormatSd)
+            assertEquals(sd, settings.uiState.value.sd)
+        }
+
+    @Test
+    fun `settings view model shows confirmation when model asks to format`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(canFormatSd = true)))
+
+            settings.formatSd()
+            models.value = appModel(settings = settingsModel(sdFormat = formatAsked))
+            advanceUntilIdle()
+
+            sent(SettingsIntent.FormatSd)
+            assertEquals(formatAsked.line, settings.uiState.value.formatConfirm)
+        }
+
+    @Test
+    fun `settings view model cancels format when sheet is dismissed`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(sdFormat = formatAsked)))
+
+            settings.cancelFormat()
+
+            sent(SettingsIntent.CancelFormatSd)
+            notSent(SettingsIntent.ConfirmFormatSd(formatAsked.ticket))
+        }
+
+    @Test
+    fun `settings view model sends confirm with ticket when format is approved`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(sdFormat = formatAsked)))
+
+            settings.confirmFormat()
+
+            sent(SettingsIntent.ConfirmFormatSd(7UL))
+        }
+
+    @Test
+    fun `settings view model sends nothing when format is approved and no confirmation is up`() =
+        runTest(dispatcher) {
+            // The model closed the confirmation, as the device going does, before the yes landed.
+            val settings = viewModel()
+
+            settings.confirmFormat()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends apply and discard when tapped`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(dirty = true)))
+
+            settings.apply()
+            settings.discard()
+
+            sent(SettingsIntent.Apply)
+            sent(SettingsIntent.Discard)
+        }
+
+    @Test
+    fun `settings view model sends add when add is tapped`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Office"))
+
+            settings.addExcluded("Example Hotspot")
+
+            sent(SettingsIntent.AddExcluded("Example Hotspot"))
+        }
+
+    @Test
+    fun `settings view model sends removal with ssid when remove is tapped`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Office"))
+
+            settings.removeExcluded("Example Office")
+
+            sent(SettingsIntent.RemoveExcluded("Example Office"))
+        }
+
+    @Test
+    fun `settings view model sends each removal when remove is tapped twice`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Office", "Example Hotspot"))
+
+            // The core removes by name, so the second finds nothing to remove; a guard here would
+            // also block a retry after a removal the core refused as busy.
+            settings.removeExcluded("Example Office")
+            settings.removeExcluded("Example Office")
+
+            verify(core, times(2)).send(WartuiIntent.Settings(SettingsIntent.RemoveExcluded("Example Office")))
+        }
+
+    @Test
+    fun `settings view model saves keep screen on when switch is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setKeepScreenOn(false)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(keepScreenOn = false), change.firstValue(PhonePrefsState()))
+            // The phone's own preferences apply at once: nothing is staged in the core.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model shows no preferences when they are unread`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val settings = viewModel()
+
+            assertNull(settings.uiState.value.prefs)
+        }
+}

@@ -3,7 +3,9 @@ package racing.deadbear.wartui.ui.shell
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -13,11 +15,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -34,18 +38,27 @@ import racing.deadbear.wartui.ui.kit.TabBar
 import racing.deadbear.wartui.ui.kit.Wordmark
 import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanViewModel
+import racing.deadbear.wartui.ui.settings.ApiKeysPage
+import racing.deadbear.wartui.ui.settings.ExcludedPage
+import racing.deadbear.wartui.ui.settings.KeysActions
+import racing.deadbear.wartui.ui.settings.LicensesPage
+import racing.deadbear.wartui.ui.settings.SettingsActions
+import racing.deadbear.wartui.ui.settings.SettingsScreen
+import racing.deadbear.wartui.ui.settings.SettingsViewModel
+import racing.deadbear.wartui.ui.settings.rememberLicenses
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
- * The app's frame on every tab: the wordmark and the link's line on top, the core's notice under
- * them while it holds one, the tabs along the bottom, and the selected tab between. No tab draws
- * a notice of its own.
+ * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
+ * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
+ * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
  */
 @Composable
 fun Shell(
     shell: ShellViewModel,
     scan: ScanViewModel,
     device: DeviceViewModel,
+    settings: SettingsViewModel,
     modifier: Modifier = Modifier,
 ) {
     val header by shell.uiState.collectAsStateWithLifecycle()
@@ -53,45 +66,94 @@ fun Shell(
     val navController = rememberNavController()
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
-    val selected = entry?.destination?.route?.let { route -> Tab.entries.firstOrNull { it.name == route } } ?: start
+    val selected = entry?.destination?.route?.let(::tabOf) ?: start
     val open = { tab: Tab ->
         navController.open(tab, start)
         shell.opened(tab)
     }
-    val colors = WartuiTheme.colors
-    Scaffold(
-        modifier = modifier,
-        topBar = { Header(header) },
-        bottomBar = {
-            TabBar(
-                selected = selected,
-                onSelect = open,
-                modifier = Modifier.background(colors.raised).navigationBarsPadding(),
-            )
-        },
-        containerColor = colors.ground,
-        contentColor = colors.text,
-    ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = start.name,
-            modifier = Modifier.padding(padding),
-        ) {
-            composable(Tab.Device.name) { DeviceRoute(device) }
-            composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
-            composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
-            composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
-            composable(Tab.Settings.name) { Placeholder(R.string.tab_settings) }
-        }
-        // After the NavHost, which sets the graph a navigation needs.
-        LaunchedEffect(requested) {
-            requested?.let { tab ->
-                navController.open(tab, start)
-                shell.shown()
-            }
+    // A tap on the tab already shown goes to its root: `open` restores the tab's stack as saved,
+    // a page above the root included.
+    val select = { tab: Tab ->
+        if (tab == selected) {
+            navController.popBackStack(tab.name, inclusive = false)
+            shell.opened(tab)
+        } else {
+            open(tab)
         }
     }
+    val colors = WartuiTheme.colors
+    Box(modifier = modifier) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = { Header(header) },
+            bottomBar = {
+                TabBar(
+                    selected = selected,
+                    onSelect = select,
+                    modifier = Modifier.background(colors.raised).navigationBarsPadding(),
+                    marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
+                )
+            },
+            containerColor = colors.ground,
+            contentColor = colors.text,
+        ) { padding ->
+            NavHost(
+                navController = navController,
+                startDestination = start.name,
+                modifier = Modifier.padding(padding),
+            ) {
+                composable(Tab.Device.name) { DeviceRoute(device) }
+                composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
+                composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
+                composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
+                // A page's open and BACK act once, so a double tap never opens two or leaves the tab.
+                composable(Tab.Settings.name) {
+                    SettingsRoute(
+                        settings,
+                        pages =
+                            SettingsPages(
+                                keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
+                                excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
+                                licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
+                            ),
+                    )
+                }
+                composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
+                composable(SETTINGS_EXCLUDED) {
+                    ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
+                }
+                composable(SETTINGS_LICENSES) {
+                    LicensesPage(text = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
+                }
+            }
+            // After the NavHost, which sets the graph a navigation needs.
+            LaunchedEffect(requested) {
+                requested?.let { tab ->
+                    navController.open(tab, start)
+                    shell.shown()
+                }
+            }
+        }
+        NoticeBanner(
+            notice = header.notice,
+            onDismiss = shell::dismissNotice,
+            modifier =
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
 }
+
+/** The Settings tab's pages, each a route above the tab, which the tab bar shows as Settings. */
+private const val SETTINGS_PAGE = "settings/"
+private const val SETTINGS_KEYS = "${SETTINGS_PAGE}keys"
+private const val SETTINGS_EXCLUDED = "${SETTINGS_PAGE}excluded"
+private const val SETTINGS_LICENSES = "${SETTINGS_PAGE}licenses"
+
+/** The tab [route] belongs to. */
+private fun tabOf(route: String): Tab? = if (route.startsWith(SETTINGS_PAGE)) Tab.Settings else Tab.entries.firstOrNull { it.name == route }
 
 /** Each tab keeps its place: leaving one saves its state, and coming back restores it. */
 private fun NavHostController.open(
@@ -117,9 +179,8 @@ private fun Header(state: ShellUiState) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Wordmark(Mark.Wartui)
-        // Both lines carry failures the operator needs to read whole, so they wrap.
+        // The link's line carries failures the operator needs to read whole, so it wraps.
         StatusLine(state.link, maxLines = Int.MAX_VALUE)
-        state.notice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
 }
 
@@ -171,5 +232,78 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onConfirmDisconnect = device::confirmDisconnect,
                 onCancelConfirm = device::cancelConfirm,
             ),
+    )
+}
+
+/** What opens each of the Settings tab's pages. */
+private class SettingsPages(
+    val keys: () -> Unit,
+    val excluded: () -> Unit,
+    val licenses: () -> Unit,
+)
+
+@Composable
+private fun SettingsRoute(
+    settings: SettingsViewModel,
+    pages: SettingsPages,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    SettingsScreen(
+        state = state,
+        actions =
+            SettingsActions(
+                onNudge = settings::nudge,
+                onToggle = settings::toggle,
+                onKeepScreenOn = settings::setKeepScreenOn,
+                onVibrate = settings::setVibrate,
+                onStreets = settings::setStreets,
+                onDistance = { settings.setUnits(it) },
+                onTemperature = { settings.setUnits(it) },
+                onOpenKeys = pages.keys,
+                onOpenExcluded = pages.excluded,
+                onOpenLicenses = pages.licenses,
+                onFormatSd = settings::formatSd,
+                onConfirmFormat = settings::confirmFormat,
+                onCancelFormat = settings::cancelFormat,
+                onApply = settings::apply,
+                onDiscard = settings::discard,
+            ),
+    )
+}
+
+@Composable
+private fun KeysRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    // A confirmation left open goes with the page, so it never greets a later visit.
+    DisposableEffect(settings) { onDispose { settings.cancelClear() } }
+    ApiKeysPage(
+        keys = state.keys,
+        clearConfirm = state.clearConfirm,
+        actions =
+            KeysActions(
+                onSet = settings::setKey,
+                onAskClear = settings::askClear,
+                onConfirmClear = settings::confirmClear,
+                onCancelClear = settings::cancelClear,
+            ),
+        onBack = onBack,
+    )
+}
+
+@Composable
+private fun ExcludedRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    ExcludedPage(
+        excluded = state.excluded,
+        refusal = state.excludedRefusal,
+        onAdd = settings::addExcluded,
+        onRemove = settings::removeExcluded,
+        onBack = onBack,
     )
 }

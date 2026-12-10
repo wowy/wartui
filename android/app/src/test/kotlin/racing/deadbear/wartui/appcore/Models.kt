@@ -4,22 +4,27 @@ import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.AppModelNumbered
 import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.CapturesModel
+import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.Distance
-import racing.deadbear.wartui.core.KeyState
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Problem
 import racing.deadbear.wartui.core.ReceiverCard
 import racing.deadbear.wartui.core.Remedy
+import racing.deadbear.wartui.core.RowCard
+import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.ScanModel
+import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsModel
+import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TextLine
@@ -35,9 +40,10 @@ import racing.deadbear.wartui.core.Wants
 fun appModel(
     stage: Stage = Stage.NO_BRIDGE,
     link: LinkModel = LinkModel(kind = null, up = false, line = TextLine("no device", Tone.HINT)),
-    notice: TextLine? = null,
+    notice: Notice? = null,
     scan: ScanModel = scanModel(),
     device: DeviceModel = deviceModel(),
+    settings: SettingsModel = settingsModel(),
 ): AppModel =
     AppModel(
         stage = stage,
@@ -58,19 +64,53 @@ fun appModel(
                 state = TrailState.Loading,
             ),
         captures = CapturesModel(loaded = false, rows = emptyList(), error = null, job = null),
-        settings =
-            SettingsModel(
-                rows = emptyList(),
-                bridgeTitle = null,
-                keys = KeysShown(KeyState.NOT_SET, KeyState.NOT_SET, KeyState.NOT_SET),
-                excluded = emptyList(),
-                excludedRefusal = null,
-                dirty = false,
-                sd = null,
-                canFormatSd = false,
-                sdFormat = null,
-                units = Units(Distance.METERS, Temperature.CELSIUS),
-            ),
+        settings = settings,
+    )
+
+/** The Settings tab's model with nothing staged, which a test changes where its case needs. */
+fun settingsModel(
+    rows: List<RowCard> = emptyList(),
+    bridgeTitle: TextLine? = null,
+    keys: KeysShown = KeysShown(wdgwars = null, wigleName = null, wigleToken = null),
+    excluded: List<String> = emptyList(),
+    excludedRefusal: TextLine? = null,
+    dirty: Boolean = false,
+    sd: TextLine? = null,
+    canFormatSd: Boolean = false,
+    sdFormat: Confirm? = null,
+): SettingsModel =
+    SettingsModel(
+        rows = rows,
+        bridgeTitle = bridgeTitle,
+        keys = keys,
+        excluded = excluded,
+        excludedRefusal = excludedRefusal,
+        dirty = dirty,
+        sd = sd,
+        canFormatSd = canFormatSd,
+        sdFormat = sdFormat,
+        units = Units(Distance.METERS, Temperature.CELSIUS),
+    )
+
+/** A device's stepper [row], unlocked, able to move both ways. */
+fun rowCard(
+    row: SettingsRow,
+    group: SettingsGroup = SettingsGroup.BRIDGE,
+    kind: RowKind = RowKind.Stepper,
+    value: String = "40%",
+    lock: TextLine? = null,
+    canStepDown: Boolean = true,
+    canStepUp: Boolean = true,
+): RowCard =
+    RowCard(
+        row = row,
+        group = group,
+        kind = kind,
+        value = TextLine(value, Tone.TEXT),
+        lock = lock,
+        canStepDown = canStepDown,
+        canStepUp = canStepUp,
+        note = null,
     )
 
 /** The Device tab's model with no device, which a test changes where its case needs. */

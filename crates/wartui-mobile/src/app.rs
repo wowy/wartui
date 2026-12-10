@@ -20,7 +20,8 @@
 //! model its reader has not seen before it returns `None`, so a phone sees the app stop.
 //!
 //! **The notice clears itself** 8 s after it was set, on tokio's clock, so a phone sends nothing to
-//! dismiss it and a test with a paused clock reads it.
+//! dismiss it and a test with a paused clock reads it. Each notice said takes the next number, so a
+//! phone that hid one still shows the same words said again within those 8 s.
 //!
 //! **The watch and the capture hand the link to each other**, through `Watch::stop` and
 //! `Session::stop`. Neither closes it; [`Effect::Close`] and [`App::shutdown`] do.
@@ -131,10 +132,10 @@ use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
-use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
+use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
-use crate::settings::{self, Applying, SettingsIntent, Tab};
+use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
 use crate::wording;
 use crate::wording::captures as words;
 use crate::wording::settings as settings_words;
@@ -569,8 +570,10 @@ struct Core {
     capture: Option<PathBuf>,
     /// The last capture stopped, for `Summary`.
     summary: Option<SummaryModel>,
-    notice: Option<TextLine>,
+    notice: Option<Notice>,
     notice_until: Option<Instant>,
+    /// The last notice's number, 0 before the first.
+    notices: u64,
     /// Where an upload's parts are built.
     temp: PathBuf,
     /// The version an export's and an upload's CSV names: the build's, else this crate's.
@@ -592,8 +595,8 @@ struct Core {
     /// The sites with keys, as last read from the saved settings.
     involved: Vec<UploadSite>,
     /// A card per row, rebuilt by [`Self::rebuild_cards`] when the rows, the capture running or
-    /// `involved` change. Anything that saves the keys, such as the Settings tab's apply, calls
-    /// [`Self::note_keys`] so the cards follow.
+    /// `involved` change. Anything that saves the keys, such as the Settings tab's key save,
+    /// calls [`Self::note_keys`] so the cards follow.
     cards: Vec<CaptureCard>,
     /// The Captures tab's job.
     job: Option<Job>,
@@ -664,6 +667,7 @@ impl Core {
             summary: None,
             notice: None,
             notice_until: None,
+            notices: 0,
             temp: deps.dirs.temp,
             version,
             batch: Batch::new(deps.endpoints),
@@ -854,9 +858,11 @@ impl Core {
         device::problem(cause, self.connecting_to.clone(), self.over)
     }
 
-    /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed.
+    /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed. It takes
+    /// the next number (the module's `//!`).
     fn say(&mut self, line: TextLine) {
-        self.notice = Some(line);
+        self.notices += 1;
+        self.notice = Some(Notice { id: self.notices, line });
         self.notice_until = Some(Instant::now() + NOTICE_FOR);
     }
 
@@ -1527,9 +1533,16 @@ impl Core {
         let device = settings::device(self.at.stage(), self.view.as_ref());
         match intent {
             SettingsIntent::Step { row, delta } => self.tab.step(row, delta, device),
-            SettingsIntent::SetKey { key, text } => self.tab.set_key(key, &text),
-            SettingsIntent::AddExcluded(ssid) => self.tab.add_excluded(ssid),
-            SettingsIntent::RemoveExcluded(index) => self.tab.remove_excluded(index),
+            SettingsIntent::SetKey { key, text } => {
+                let failed = self.tab.save_key(&self.settings, key, &text);
+                // The Captures cards follow the keys.
+                self.reread_keys();
+                if let Some(line) = failed {
+                    self.say(line);
+                }
+            }
+            SettingsIntent::AddExcluded(ssid) => self.edit_excluded(ListEdit::Add(ssid)),
+            SettingsIntent::RemoveExcluded(ssid) => self.edit_excluded(ListEdit::Remove(ssid)),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
@@ -1583,12 +1596,29 @@ impl Core {
             }
         };
         match applying {
-            Applying::Done(line) => {
-                // A save may have changed the keys, which the Captures cards follow.
-                self.reread_keys();
-                self.say(line);
-            }
-            Applying::Staged(line) => self.say(line),
+            Applying::Done(line) | Applying::Staged(line) => self.say(line),
+        }
+    }
+
+    /// Make `edit` to the excluded list and put the list in force at once, where Apply would put
+    /// what is staged: through the watch's or the capture's controls, or saved with no device.
+    /// Between the two, nothing takes it and the list stays as it was.
+    fn edit_excluded(&mut self, edit: ListEdit) {
+        let controls = self.controls();
+        let put = match &controls {
+            Some(controls) => Put::Live(controls),
+            None => match self.at.stage() {
+                Stage::NoBridge | Stage::Connecting => Put::Offline(&self.settings),
+                Stage::Stopping => {
+                    Put::Refused(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
+                }
+                Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Summary => {
+                    Put::Refused(TextLine::new(wording::ENGINE_BUSY, Tone::Warning))
+                }
+            },
+        };
+        if let Some(line) = self.tab.edit_excluded(edit, put, Instant::now()) {
+            self.say(line);
         }
     }
 

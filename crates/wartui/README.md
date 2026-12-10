@@ -1325,9 +1325,8 @@ that is empty, over 32 bytes, or already listed, and says why. `Enter` in the li
 engine, writes `excluded-ssids` and the remembered device but none of the rows, and returns to the
 rows; edits to the rows stay pending. On a key row, letters type, so `h` `j` `k` `l` `q` neither
 move nor close; `↑` and `↓` leave it, and the footer shows the `ctrl-u` tip while the row holds
-text. `wigle name` shows in full, cut short with `…` when it is wider than the row. `wdgwars` and
-`wigle token` show their last three characters, up to six bullets before them, and from ten
-characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
+text. `wdgwars`, `wigle name` and `wigle token` show their last three characters, up to six
+bullets before them, and from ten characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
 but `channels`, `scan plan`, `sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and
 `speed` to `excluded-ssids`, `[device]`, `[gps]` and `[api-keys]`, whatever was there, and settings
 closes. `update rate` goes to the engine only when it moved, which sets the receiver at once;
