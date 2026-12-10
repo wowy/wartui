@@ -172,6 +172,8 @@ fun scanModel(): ScanModel =
     ScanModel(
         headline = TextLine("no device", Tone.HINT),
         position = TextLine("pos none", Tone.HINT),
+        noticePosition = "pos none",
+        scansBluetooth = false,
         elapsedS = null,
         uniqueWifi = 0UL,
         uniqueBluetooth = 0UL,

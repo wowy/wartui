@@ -59,9 +59,24 @@ class CaptureNotifications(
         if (notice == null) {
             builder.setContentTitle(context.getString(R.string.capture_starting))
         } else {
+            val text =
+                when (val bluetooth = notice.uniqueBluetooth) {
+                    null -> {
+                        context.getString(R.string.capture_text, notice.uniqueWifi.toLong(), notice.position)
+                    }
+
+                    else -> {
+                        context.getString(
+                            R.string.capture_text_bluetooth,
+                            notice.uniqueWifi.toLong(),
+                            bluetooth.toLong(),
+                            notice.position,
+                        )
+                    }
+                }
             builder
                 .setContentTitle(notice.title)
-                .setContentText(context.getString(R.string.capture_text, notice.uniqueWifi.toLong(), notice.position))
+                .setContentText(text)
         }
         return builder.build()
     }

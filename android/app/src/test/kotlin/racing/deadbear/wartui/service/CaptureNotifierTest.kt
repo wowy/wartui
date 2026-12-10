@@ -26,14 +26,20 @@ import racing.deadbear.wartui.core.Tone
 class CaptureNotifierTest {
     @Mock private lateinit var poster: NoticePoster
 
-    private fun scanning(uniqueWifi: ULong): AppModel =
+    private fun scanning(
+        uniqueWifi: ULong,
+        bluetooth: Boolean = true,
+    ): AppModel =
         appModel(
             stage = Stage.SCANNING,
             scan =
                 scanModel().copy(
-                    headline = TextLine("scan wifi +bt N3", Tone.OK),
-                    position = TextLine("pos phone, 4 m", Tone.OK),
+                    headline = TextLine(if (bluetooth) "scan wifi + bt" else "scan wifi", Tone.OK),
+                    position = TextLine("pos phone ±4 m", Tone.OK),
+                    noticePosition = "pos ±4 m",
+                    scansBluetooth = bluetooth,
                     uniqueWifi = uniqueWifi,
+                    uniqueBluetooth = 312UL,
                 ),
         )
 
@@ -41,7 +47,21 @@ class CaptureNotifierTest {
     fun `notification text carries count and position when scanning`() {
         val notice = captureNotice(scanning(1204UL))
 
-        assertEquals(CaptureNotice(title = "scan wifi +bt N3", uniqueWifi = 1204UL, position = "pos phone, 4 m"), notice)
+        assertEquals(
+            CaptureNotice(title = "scan wifi + bt", uniqueWifi = 1204UL, uniqueBluetooth = 312UL, position = "pos ±4 m"),
+            notice,
+        )
+    }
+
+    @Test
+    fun `notification leaves bluetooth count out when only wifi is scanned`() {
+        // The model carries a Bluetooth count either way; the plan decides whether it is shown.
+        val notice = captureNotice(scanning(1204UL, bluetooth = false))
+
+        assertEquals(
+            CaptureNotice(title = "scan wifi", uniqueWifi = 1204UL, uniqueBluetooth = null, position = "pos ±4 m"),
+            notice,
+        )
     }
 
     @Test

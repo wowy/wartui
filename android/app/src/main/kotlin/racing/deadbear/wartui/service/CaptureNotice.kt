@@ -9,12 +9,17 @@ import racing.deadbear.wartui.core.AppModel
 
 /**
  * What the capture's notification shows, taken from the Scan tab's model: its headline as the
- * title, and the unique AP count and the position line as the text. The poster words the text
- * from a string resource.
+ * title, and the unique counts and the position as the text. The poster words the text from a
+ * string resource.
+ *
+ * [uniqueBluetooth] is null when the capture scans Wi-Fi only, so the text leaves out a count
+ * that stays at zero. [position] is the model's wording for the notification, not the Scan tab's
+ * line.
  */
 data class CaptureNotice(
     val title: String,
     val uniqueWifi: ULong,
+    val uniqueBluetooth: ULong?,
     val position: String,
 )
 
@@ -22,7 +27,8 @@ fun captureNotice(model: AppModel): CaptureNotice =
     CaptureNotice(
         title = model.scan.headline.text,
         uniqueWifi = model.scan.uniqueWifi,
-        position = model.scan.position.text,
+        uniqueBluetooth = model.scan.uniqueBluetooth.takeIf { model.scan.scansBluetooth },
+        position = model.scan.noticePosition,
     )
 
 /** Shows a [CaptureNotice]: Android's notification, behind an interface so the throttle runs in a JVM test. */

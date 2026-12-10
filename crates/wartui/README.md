@@ -1376,7 +1376,7 @@ dozen scattered channels, too many for one line.
 highest slot that can scan, kept while that node stays, and none while only one node can scan.
 That node's block reads `bluetooth` where its channels would be, since it is dealt no channels, or
 `bluetooth…` until its heartbeat says it holds the scan, and its border turns blue. The header
-shows `scan wifi +bt N3`, or `scan wifi +bt waiting for a second node` while no node can take it.
+shows `scan wifi + bt`, or `scan wifi + bt waiting for a second node` while no node can take it.
 `wartui status` prints a `scan` line and a `bluetooth` line naming the node's slot, or `none`.
 
 **It costs a whole node because Wi-Fi and Bluetooth share one 2.4 GHz antenna.** A Bluetooth
@@ -1681,8 +1681,8 @@ change of share or Bluetooth role, empties it.
 | `scan —`               | The device has not reported its scan yet                                 |
 | `scan stopped`         | Every node idles; the run starts the scan once a receiver holds a fix    |
 | `scan wifi`            | Every node in the plan sniffs Wi-Fi                                      |
-| `scan wifi +bt N3`     | And the device gave N3 the Bluetooth scan                                |
-| `scan wifi +bt waiting for a second node` | Bluetooth is asked for, and fewer than two nodes can scan |
+| `scan wifi + bt`       | And a node holds the Bluetooth scan                                      |
+| `scan wifi + bt waiting for a second node` | Bluetooth is asked for, and fewer than two nodes can scan |
 | `waiting for nodes`    | No node has heartbeated yet this session                                 |
 | `N need update`        | Heard only from nodes on an older minor; `N newer firmware` for newer ones |
 | `all nodes silent`     | Nodes were seen, but none is heartbeating now                            |

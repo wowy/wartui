@@ -284,7 +284,7 @@ private fun line(
 
 private val SampleScanning =
     ScanUiState.Scanning(
-        headline = line("scan wifi +bt N3", CoreTone.OK),
+        headline = line("scan wifi + bt", CoreTone.OK),
         elapsedS = 3723UL,
         uniqueWifi = 1204UL,
         uniqueBluetooth = 312UL,
@@ -328,7 +328,7 @@ private fun ScanIdlePreview() {
     ScanPreview(
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
-            position = line("pos phone, 4 m", CoreTone.OK),
+            position = line("pos phone ±4 m", CoreTone.OK),
             startLock = null,
             remedy = null,
         ),

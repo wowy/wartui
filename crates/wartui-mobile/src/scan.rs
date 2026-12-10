@@ -7,7 +7,7 @@
 //! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
 //! and the app refuses a Start it locks.
 
-use wartui_app::view::{ChannelBar, Fault, NodeStatus, View};
+use wartui_app::view::{ChannelBar, Fault, NodeStatus, ScanShown, View};
 use wartui_core::feed::FeedLoss;
 
 use crate::flow::Stage;
@@ -18,10 +18,15 @@ use crate::wording;
 /// What the Scan tab shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanModel {
-    /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi +bt N3`.
+    /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi + bt`.
     pub headline: TextLine,
-    /// Where rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, `pos none`.
+    /// Where rows are placed: `pos phone ±4 m`, `pos device, 9 sats`, `pos none`.
     pub position: TextLine,
+    /// `position` as the capture's notification words it: `pos ±4 m`, `pos fix` for the phone's
+    /// fix, which the phone's own notification need not name, and else `position`'s text.
+    pub notice_position: String,
+    /// The capture's plan asks for Bluetooth, so the notification shows the Bluetooth count.
+    pub scans_bluetooth: bool,
     /// Seconds since the capture started, while one runs.
     pub elapsed_s: Option<u64>,
     /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
@@ -104,6 +109,9 @@ pub enum ScanIntent {
     DismissSummary,
 }
 
+/// The position line with no view yet.
+const NO_POSITION: &str = "pos none";
+
 /// The Scan tab at `stage`, from `view`, the watch's or the capture's latest, and `summary`, the
 /// last capture stopped, its lengths in `units`.
 #[must_use]
@@ -120,12 +128,16 @@ pub fn model(
     ScanModel {
         headline: headline(stage, view, ok, total),
         position: view.map_or_else(
-            || TextLine::new("pos none", Tone::Hint),
+            || TextLine::new(NO_POSITION, Tone::Hint),
             |view| {
                 let tone = if view.position.located { Tone::Ok } else { Tone::Warning };
                 TextLine::new(wording::position(view, units), tone)
             },
         ),
+        notice_position: view
+            .map_or_else(|| NO_POSITION.to_owned(), |view| wording::notice_position(view, units)),
+        scans_bluetooth: view
+            .is_some_and(|view| matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. })),
         elapsed_s,
         unique_wifi: totals.unique_wifi,
         unique_bluetooth: totals.unique_bluetooth,
@@ -244,10 +256,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use wartui_app::settings::Link;
+    use wartui_app::view::{
+        Augmentation, FixShown, PositionView, ReceiverPort, ReceiverStatus, ReceiverSummary,
+        ReceiverView,
+    };
     use wartui_bridge::BridgeInfo;
     use wartui_core::engine::{EngineConfig, FleetEngine, Now, PlatformView, Snapshot, StoreStats};
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
+    use wartui_core::position::PositionSource;
     use wartui_proto::bus::NodeBoard;
     use wartui_proto::link::{BRIDGE_VERSION, LoopPhase, Trial};
     use wartui_proto::reset::ResetCause;
@@ -311,6 +328,84 @@ mod tests {
         let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.location_remedy, Some(LocationRemedy::Precise));
         assert_eq!(shown.position.text, "pos none: precise location needed");
+    }
+
+    /// A view whose rows the phone's fix places, `accuracy_m` its reported accuracy.
+    fn placed_by_phone(accuracy_m: Option<f64>) -> View {
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        // Synthetic, mid-ocean.
+        view.position = PositionView {
+            located: true,
+            source: PositionSource::Platform,
+            lat: Some(10.0),
+            lon: Some(-40.0),
+            accuracy_m,
+            fix_at_ms: Some(view.now_ms),
+        };
+        view
+    }
+
+    #[test]
+    fn scan_model_marks_phone_accuracy_with_plus_minus_when_phone_places_rows() {
+        let view = placed_by_phone(Some(4.0));
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(shown.position.text, "pos phone ±4 m");
+        // The notification is the phone's own, so it does not name the phone.
+        assert_eq!(shown.notice_position, "pos ±4 m");
+
+        let view = placed_by_phone(None);
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(shown.position.text, "pos phone");
+        assert_eq!(shown.notice_position, "pos fix");
+    }
+
+    #[test]
+    fn scan_model_words_notice_position_as_position_when_phone_does_not_place_rows() {
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        view.position =
+            PositionView { source: PositionSource::Gps, ..placed_by_phone(None).position };
+        view.receiver = Some(ReceiverView {
+            summary: ReceiverSummary::Positioning { satellites: Some(9) },
+            status: ReceiverStatus::Reading {
+                fix: FixShown::ThreeD { augmented: Augmentation::None },
+                silent_secs: None,
+            },
+            port: ReceiverPort::Bridge,
+            sentences: 10,
+            rejected: 0,
+            sky: None,
+        });
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(shown.position.text, "pos device, 9 sats");
+        assert_eq!(shown.notice_position, shown.position.text);
+
+        let mut snapshot = snapshot();
+        snapshot.platform = Some(feed(Some(FeedLoss::Denied)));
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        assert_eq!(shown.notice_position, "pos none: location permission refused");
+
+        let shown = model(Stage::NoBridge, None, None, Units::default());
+        assert_eq!(shown.notice_position, "pos none");
+    }
+
+    #[test]
+    fn scan_model_scans_bluetooth_when_plan_asks_for_it() {
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        view.fleet.scan = ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert!(shown.scans_bluetooth);
+        assert_eq!(shown.headline.text, "scan wifi + bt");
+
+        view.fleet.scan = ScanShown::WifiBluetooth { node: None };
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert!(shown.scans_bluetooth, "asked for, though no node holds it yet");
+        assert_eq!(shown.headline.text, "scan wifi + bt waiting for a second node");
+
+        view.fleet.scan = ScanShown::Wifi;
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert!(!shown.scans_bluetooth);
+        assert!(!model(Stage::NoBridge, None, None, Units::default()).scans_bluetooth);
     }
 
     #[test]

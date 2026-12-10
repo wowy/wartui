@@ -249,7 +249,8 @@ class WartuiCoreTest {
                 assertEquals(Pushed.TAKEN, location.push(midOcean()))
                 until(app, "scanning, placed by the phone") {
                     it.stage == Stage.SCANNING &&
-                        it.scan.position.text == "pos phone, 5 m" &&
+                        it.scan.position.text == "pos phone ±5 m" &&
+                        it.scan.noticePosition == "pos ±5 m" &&
                         it.scan.wifiSightings > 0UL
                 }
                 app.send(WartuiIntent.Scan(ScanIntent.Stop))

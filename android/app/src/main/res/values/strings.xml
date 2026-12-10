@@ -108,8 +108,10 @@
     <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
     <string name="capture_channel">Capture</string>
     <string name="capture_starting">capture starting</string>
-    <!-- The unique AP count, about as the Scan tab's, and the position line: ~1,204 APs · pos phone, 4 m. -->
+    <!-- The unique AP count, about as the Scan tab's, and the position line: ~1,204 APs · pos ±4 m. -->
     <string name="capture_text">~%1$,d APs · %2$s</string>
+    <!-- The same with the unique Bluetooth count, when the capture scans Bluetooth: ~1,204 APs · ~312 BT · pos ±4 m. -->
+    <string name="capture_text_bluetooth">~%1$,d APs · ~%2$,d BT · %3$s</string>
     <string name="capture_stop">Stop</string>
 
     <!-- Settings that cannot be opened, in place of the tabs. -->

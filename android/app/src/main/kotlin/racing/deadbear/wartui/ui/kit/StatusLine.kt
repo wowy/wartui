@@ -33,7 +33,7 @@ fun StatusLine(
 @Composable
 private fun StatusLinePreview() {
     PreviewFrame {
-        StatusLine("scan wifi +bt", Tone.Text)
+        StatusLine("scan wifi + bt", Tone.Text)
         StatusLine("pos none", Tone.Hint)
         StatusLine("gps ok 9 sats", Tone.Ok)
         StatusLine("N7 rebooted x1", Tone.Notice)
