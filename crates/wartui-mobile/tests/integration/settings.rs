@@ -343,7 +343,7 @@ async fn app_saves_excluded_ssids_at_once_when_one_is_removed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_sends_and_saves_excluded_ssids_at_once_when_idle() {
+async fn app_saves_excluded_ssids_in_engine_and_file_at_once_when_idle() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -352,7 +352,7 @@ async fn app_sends_and_saves_excluded_ssids_at_once_when_idle() {
     app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
         .expect("the app takes it");
 
-    let sent = "excluded ssids sent to the device; saved";
+    let sent = "excluded ssids saved";
     let saved = until(&app, |model| notice(model) == sent).await.value;
     assert_eq!(saved.settings.excluded, ["HomeNet"]);
     assert!(!saved.settings.dirty, "the list is never staged");

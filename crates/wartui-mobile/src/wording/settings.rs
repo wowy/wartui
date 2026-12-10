@@ -146,14 +146,14 @@ pub fn saved(saved: bool) -> TextLine {
     }
 }
 
-/// The notice once an edit of the excluded list is in force: `sent` when it went to the device,
-/// and whether it was `saved`.
+/// The notice once an edit of the excluded list is made: `live` when a running engine took it,
+/// and whether it was `saved`. The list stays on the phone, where the engine drops its sightings;
+/// the device never hears of it, so no notice says it was sent.
 #[must_use]
-pub fn excluded_saved(sent: bool, saved: bool) -> TextLine {
-    let text = match (sent, saved) {
-        (true, true) => "excluded ssids sent to the device; saved",
-        (true, false) => "excluded ssids sent to the device; not saved",
-        (false, true) => "excluded ssids saved",
+pub fn excluded_saved(live: bool, saved: bool) -> TextLine {
+    let text = match (live, saved) {
+        (_, true) => "excluded ssids saved",
+        (true, false) => "excluded ssids in use for now; not saved",
         (false, false) => "excluded ssids not saved",
     };
     TextLine::new(text, if saved { Tone::Ok } else { Tone::Warning })
@@ -266,14 +266,14 @@ mod tests {
     }
 
     #[test]
-    fn excluded_saved_says_sent_and_saved_when_each_holds() {
+    fn excluded_saved_says_saved_and_never_device_when_list_changes() {
         let ok = |text| TextLine::new(text, Tone::Ok);
         let warning = |text| TextLine::new(text, Tone::Warning);
-        assert_eq!(excluded_saved(true, true), ok("excluded ssids sent to the device; saved"));
+        assert_eq!(excluded_saved(true, true), ok("excluded ssids saved"));
         assert_eq!(excluded_saved(false, true), ok("excluded ssids saved"));
         assert_eq!(
             excluded_saved(true, false),
-            warning("excluded ssids sent to the device; not saved")
+            warning("excluded ssids in use for now; not saved")
         );
         assert_eq!(excluded_saved(false, false), warning("excluded ssids not saved"));
     }

@@ -22,7 +22,7 @@
 //!
 //! **The excluded list is never staged either: ADD and REMOVE put it in force at once**, since the
 //! list's page shows no Apply. They go where Apply would: through the live `Controls`'
-//! `apply_excluded`, which sends the list and saves it alone, or with no device through
+//! `apply_excluded`, which puts the list in the phone's engine and saves it alone, or with no device through
 //! `Settings::save_excluded`. Between the two, nothing takes it, and the edit is refused with
 //! Apply's notice. REMOVE names the SSID, not its row, so a repeated removal matches nothing and
 //! does nothing. The form and its seed both take the new list, so it never makes the tab dirty,
@@ -676,7 +676,7 @@ impl Tab {
         Some(words::excluded_saved(sent, saved.is_ok()))
     }
 
-    /// Hold the excluded list until `until`, or until the device's reports show it.
+    /// Hold the excluded list until `until`, or until the engine's snapshots show it.
     fn hold_list(&mut self, until: Instant) {
         match &mut self.hold {
             Some(hold) => {
@@ -1238,7 +1238,7 @@ mod tests {
         let edit = ListEdit::Add("HomeNet".to_owned());
         let said = tab.edit_excluded(edit, Put::Live(&controls), clock());
 
-        let wanted = TextLine::new("excluded ssids sent to the device; saved", Tone::Ok);
+        let wanted = TextLine::new("excluded ssids saved", Tone::Ok);
         assert_eq!(said, Some(wanted));
         let sent = received.try_recv().expect("a command");
         let wanted: Vec<&[u8]> = vec![b"HomeNet"];
