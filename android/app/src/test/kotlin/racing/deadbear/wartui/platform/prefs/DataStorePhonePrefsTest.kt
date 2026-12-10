@@ -1,48 +1,69 @@
 package racing.deadbear.wartui.platform.prefs
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
+import org.mockito.Mock
+import org.mockito.junit.jupiter.MockitoExtension
+import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.Distance
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
 import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MockitoExtension::class)
 class DataStorePhonePrefsTest {
     @TempDir
     lateinit var dir: File
 
+    @Mock private lateinit var log: AppLog
+
     private val file get() = File(dir, "phone_prefs.preferences_pb")
 
-    /** Preferences over [file] in a scope of their own, which closes the store when cancelled. */
-    private fun TestScope.open(): Pair<DataStorePhonePrefs, Job> {
+    private val changed =
+        PhonePrefsState(
+            keepScreenOn = false,
+            vibrateOnLinkDrop = false,
+            streetsOnMap = false,
+            units = Units(Distance.FEET, Temperature.FAHRENHEIT),
+        )
+
+    /** A scope of the test's own, which closes a store on it when cancelled. */
+    private fun TestScope.storeScope(): Pair<CoroutineScope, Job> {
         val job = Job()
-        val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + job)
-        return DataStorePhonePrefs(PreferenceDataStoreFactory.create(scope = scope) { file }, scope) to job
+        return CoroutineScope(StandardTestDispatcher(testScheduler) + job) to job
+    }
+
+    /** Preferences over [file], built as the application builds them. */
+    private fun TestScope.open(): Pair<DataStorePhonePrefs, Job> {
+        val (scope, job) = storeScope()
+        return DataStorePhonePrefs(phonePrefsStore(scope) { file }, scope, log) to job
     }
 
     @Test
     fun `phone prefs keep values when reopened`() =
         runTest {
-            val changed =
-                PhonePrefsState(
-                    keepScreenOn = false,
-                    vibrateOnLinkDrop = false,
-                    streetsOnMap = false,
-                    units = Units(Distance.FEET, Temperature.FAHRENHEIT),
-                )
             val (first, firstJob) = open()
             first.update { changed }
             assertEquals(changed, first.state.filterNotNull().first { it == changed })
@@ -73,4 +94,83 @@ class DataStorePhonePrefsTest {
             assertNull(prefs.state.value)
             job.cancelAndJoin()
         }
+
+    @Test
+    fun `phone prefs read defaults when file is corrupt`() =
+        runTest {
+            file.writeBytes(CORRUPT)
+            val (prefs, job) = open()
+
+            assertEquals(PhonePrefsState(), prefs.state.filterNotNull().first())
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs keep a change when file was corrupt`() =
+        runTest {
+            file.writeBytes(CORRUPT)
+            val (prefs, job) = open()
+
+            // The corrupt file is replaced, so the save lands rather than failing on its bytes.
+            prefs.update { changed }
+
+            assertEquals(changed, prefs.state.filterNotNull().first { it == changed })
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs do not throw when save fails`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val prefs = DataStorePhonePrefs(FailingSaves(), scope, log)
+            runCurrent()
+
+            prefs.update { changed }
+            runCurrent()
+
+            assertEquals(PhonePrefsState(), prefs.state.value)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs pick up saved values after a read error`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val prefs = DataStorePhonePrefs(FailsFirstRead(phonePrefsStore(scope) { file }), scope, log)
+
+            assertEquals(PhonePrefsState(), prefs.state.filterNotNull().first())
+            prefs.update { changed }
+
+            // The read is tried again after a wait, on virtual time, and finds the save.
+            assertEquals(changed, prefs.state.filterNotNull().first { it == changed })
+            job.cancelAndJoin()
+        }
+
+    private companion object {
+        /** Bytes no preferences file holds: each starts a varint that never ends. */
+        val CORRUPT = ByteArray(16) { 0xFF.toByte() }
+    }
+}
+
+/** A store whose saves fail, as on a full disk. */
+private class FailingSaves : DataStore<Preferences> {
+    override val data: Flow<Preferences> = flowOf(emptyPreferences())
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException("disk full")
+}
+
+/** [store], whose first read fails. */
+private class FailsFirstRead(
+    private val store: DataStore<Preferences>,
+) : DataStore<Preferences> {
+    private var reads = 0
+
+    override val data: Flow<Preferences> =
+        flow {
+            reads += 1
+            if (reads == 1) throw IOException("read failed")
+            emitAll(store.data)
+        }
+
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = store.updateData(transform)
 }

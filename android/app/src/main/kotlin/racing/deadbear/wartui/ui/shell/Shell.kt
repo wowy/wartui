@@ -67,6 +67,16 @@ fun Shell(
         navController.open(tab, start)
         shell.opened(tab)
     }
+    // A tap on the tab already shown goes to its root: `open` restores the tab's stack as saved,
+    // a page above the root included.
+    val select = { tab: Tab ->
+        if (tab == selected) {
+            navController.popBackStack(tab.name, inclusive = false)
+            shell.opened(tab)
+        } else {
+            open(tab)
+        }
+    }
     val colors = WartuiTheme.colors
     Scaffold(
         modifier = modifier,
@@ -74,7 +84,7 @@ fun Shell(
         bottomBar = {
             TabBar(
                 selected = selected,
-                onSelect = open,
+                onSelect = select,
                 modifier = Modifier.background(colors.raised).navigationBarsPadding(),
                 marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
             )

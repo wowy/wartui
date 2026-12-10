@@ -136,19 +136,27 @@ class MainActivity : ComponentActivity() {
     /**
      * Keeps the screen on while a capture runs and the operator's switch is on, and lets it sleep
      * otherwise. The flag is the window's, so a recreated activity sets it again from here.
+     *
+     * The flag outlives the collection that set it, so a collection that stops clears it: the
+     * shell leaving composition or the activity stopping leaves no screen held on. Starting again
+     * sets it from the flow.
      */
     private suspend fun keepScreenOn(core: AppCore) {
         repeatOnLifecycle(Lifecycle.State.STARTED) {
             val keepAlive = core.models.map { it.wants.keepAlive }.distinctUntilChanged()
-            combine(keepAlive, app.phonePrefs.state, ::screenStaysOn)
-                .distinctUntilChanged()
-                .collect { on ->
-                    if (on) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            try {
+                combine(keepAlive, app.phonePrefs.state, ::screenStaysOn)
+                    .distinctUntilChanged()
+                    .collect { on ->
+                        if (on) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
                     }
-                }
+            } finally {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
     }
 

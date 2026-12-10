@@ -22,6 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -77,6 +78,8 @@ class SettingsViewModelTest {
     private fun sent(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
 
     private fun notSent(intent: SettingsIntent) = verify(core, never()).send(WartuiIntent.Settings(intent))
+
+    private fun excludedModel(vararg ssids: String) = appModel(settings = settingsModel(excluded = ssids.toList()))
 
     private val fan = rowCard(SettingsRow.FAN)
 
@@ -276,10 +279,50 @@ class SettingsViewModelTest {
             val settings = viewModel(appModel(settings = settingsModel(excluded = listOf("Example Home", "Example Office"))))
 
             settings.addExcluded("Example Hotspot")
-            settings.removeExcluded(1)
+            settings.removeExcluded(1, "Example Office")
 
             sent(SettingsIntent.AddExcluded("Example Hotspot"))
             sent(SettingsIntent.RemoveExcluded(1u))
+        }
+
+    @Test
+    fun `settings view model sends one removal when remove is tapped twice`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Office", "Example Hotspot"))
+
+            // The second tap lands before the model drops the first SSID: the core would remove
+            // the SSID that moved up into its place.
+            settings.removeExcluded(1, "Example Office")
+            settings.removeExcluded(1, "Example Office")
+
+            verify(core, times(1)).send(WartuiIntent.Settings(SettingsIntent.RemoveExcluded(1u)))
+        }
+
+    @Test
+    fun `settings view model sends removal again when list has changed`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Office"))
+            settings.removeExcluded(1, "Example Office")
+            models.value = excludedModel("Example Home")
+            advanceUntilIdle()
+            // Added back: the list matches the one the first removal was sent against.
+            models.value = excludedModel("Example Home", "Example Office")
+            advanceUntilIdle()
+
+            settings.removeExcluded(1, "Example Office")
+
+            verify(core, times(2)).send(WartuiIntent.Settings(SettingsIntent.RemoveExcluded(1u)))
+        }
+
+    @Test
+    fun `settings view model does not remove when ssid has moved`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home", "Example Hotspot"))
+
+            // A tap on the row drawn for "Example Office", which the model no longer holds there.
+            settings.removeExcluded(1, "Example Office")
+
+            verify(core, never()).send(any())
         }
 
     @Test

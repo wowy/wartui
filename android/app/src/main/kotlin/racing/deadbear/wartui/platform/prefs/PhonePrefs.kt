@@ -19,6 +19,7 @@ interface PhonePrefs {
     /** Null until the saved values have been read. A reader that must not guess waits for them. */
     val state: StateFlow<PhonePrefsState?>
 
+    /** Save [change]. A change that cannot be saved leaves [state] as it was, and does not throw. */
     suspend fun update(change: (PhonePrefsState) -> PhonePrefsState)
 }
 

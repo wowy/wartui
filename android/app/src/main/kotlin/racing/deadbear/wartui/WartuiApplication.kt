@@ -3,7 +3,6 @@ package racing.deadbear.wartui
 import android.app.Application
 import android.os.SystemClock
 import android.system.Os
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +48,7 @@ import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.UnitsSync
+import racing.deadbear.wartui.platform.prefs.phonePrefsStore
 import racing.deadbear.wartui.platform.store.Boot
 import racing.deadbear.wartui.platform.store.FileSettingsStore
 import racing.deadbear.wartui.platform.store.KeystoreSecretStore
@@ -129,8 +129,9 @@ class WartuiApplication : Application() {
         val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
         phonePrefs =
             DataStorePhonePrefs(
-                PreferenceDataStoreFactory.create(scope = prefsScope) { preferencesDataStoreFile(PHONE_PREFS) },
+                phonePrefsStore(prefsScope) { preferencesDataStoreFile(PHONE_PREFS) },
                 prefsScope,
+                LogcatLog(),
             )
         notices = CaptureNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
