@@ -20,7 +20,7 @@ use crate::wording;
 pub struct ScanModel {
     /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi + bt`.
     pub headline: TextLine,
-    /// Where rows are placed: `pos (phone) ±4 m`, `pos device, 9 sats`, `pos none`.
+    /// Where rows are placed: `pos (phone) ±4 m`, `pos (device), 9 sats`, `pos none`.
     pub position: TextLine,
     /// `position` as the capture's notification words it: `pos ±4 m`, `pos fix` for the phone's
     /// fix, which the phone's own notification need not name, and else `position`'s text.
@@ -376,7 +376,7 @@ mod tests {
             sky: None,
         });
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert_eq!(shown.position.text, "pos device, 9 sats");
+        assert_eq!(shown.position.text, "pos (device), 9 sats");
         assert_eq!(shown.notice_position, shown.position.text);
 
         let mut snapshot = snapshot();

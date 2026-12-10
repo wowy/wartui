@@ -389,7 +389,7 @@ fn speed(kmh: f64, units: Units) -> String {
     }
 }
 
-/// Where the rows are placed: `pos (phone) ±4 m`, `pos device, 9 sats`, or `pos none` and why the
+/// Where the rows are placed: `pos (phone) ±4 m`, `pos (device), 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
 pub fn position(view: &View, units: Units) -> String {
@@ -419,8 +419,8 @@ fn placed(view: &View, units: Units, names_phone: bool) -> String {
             }
             PositionSource::Gps => {
                 return match bridge_receiver(view) {
-                    Some((_, Some(n))) => format!("pos device, {n} sats"),
-                    Some((_, None)) => "pos device".to_owned(),
+                    Some((_, Some(n))) => format!("pos (device), {n} sats"),
+                    Some((_, None)) => "pos (device)".to_owned(),
                     None => "pos gps".to_owned(),
                 };
             }
