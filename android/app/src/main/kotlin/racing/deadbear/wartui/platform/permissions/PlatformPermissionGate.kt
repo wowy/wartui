@@ -1,7 +1,6 @@
 package racing.deadbear.wartui.platform.permissions
 
 import android.Manifest
-import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,7 +71,6 @@ class PlatformPermissionGate(
 
     private fun grant(permission: AppPermission): Grant =
         when {
-            permission == AppPermission.Notifications && platform.apiLevel < Build.VERSION_CODES.TIRAMISU -> Grant.Granted
             needs(permission).all(platform::granted) -> Grant.Granted
             permission == AppPermission.Location && platform.granted(Manifest.permission.ACCESS_COARSE_LOCATION) -> preciseRefused()
             asks(permission).any(platform::granted) -> Grant.Denied

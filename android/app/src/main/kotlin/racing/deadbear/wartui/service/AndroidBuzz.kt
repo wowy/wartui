@@ -1,8 +1,6 @@
 package racing.deadbear.wartui.service
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -31,17 +29,7 @@ class AndroidBuzz(
 
     private fun vibrate(effect: VibrationEffect) {
         if (!vibrator.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
-        } else {
-            alarm(effect)
-        }
-    }
-
-    // Android 12's way to vibrate as an alarm, which Android 13 replaces with the one above.
-    @Suppress("DEPRECATION")
-    private fun alarm(effect: VibrationEffect) {
-        vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+        vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
     }
 
     private companion object {

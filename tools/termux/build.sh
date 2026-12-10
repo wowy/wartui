@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the `wartui` binary for an Android phone, to run in a terminal there such as Termux:
-# `target/aarch64-linux-android/release/wartui`, linked for Android 12 (API 31) or later.
+# `target/aarch64-linux-android/release/wartui`, linked for Android 13 (API 33) or later.
 #
 #   tools/termux/build.sh
 #

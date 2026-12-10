@@ -262,8 +262,8 @@ desktop binary does not. The binary of the app's first cut, with no socket in it
 - **A link lost to range, or to a bridge reset.** Every link here ended at a close or at the
   bridge's own disconnect.
 - **A scan with the screen off.** Each search started with the screen on.
-- **A forgotten bond on Android 12 to 15.** Neither broadcast exists there. Such a phone reads
-  the link's end with no cause, as this one did before the fix. CI's emulator at API 31 has no
+- **A forgotten bond on Android 13 to 15.** Neither broadcast exists there. Such a phone reads
+  the link's end with no cause, as this one did before the fix. CI's emulator at API 33 has no
   bridge to forget it.
 - **Whether a missing key always fails with status 5.** The driver takes any failed encryption
   against a held bond as the bond forgotten, and one bridge on one phone showed one status.

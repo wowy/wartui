@@ -127,8 +127,6 @@ class PermissionGateTest {
 
     @Test
     fun `permission gate reports not asked when nothing was asked yet`() {
-        whenever(platform.apiLevel).thenReturn(36)
-
         val gate = PlatformPermissionGate(platform, asked)
 
         assertEquals(PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked), gate.state.value)
@@ -145,8 +143,9 @@ class PermissionGateTest {
     }
 
     @Test
-    fun `permission gate reads notifications as granted when api is below 33`() {
-        whenever(platform.apiLevel).thenReturn(32)
+    fun `permission gate reads notifications as granted when post notifications is granted`() {
+        grantsFromSet()
+        granted.add(Manifest.permission.POST_NOTIFICATIONS)
 
         val gate = PlatformPermissionGate(platform, asked)
 

@@ -62,8 +62,8 @@ cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
 A bare cargo command covers only `wartui`, the workspace's `default-members`. Pass `--workspace`
 or `-p` to reach the other crates.
 
-The Android check compiles bundled SQLite, so it needs the NDK's API 31 clang,
-`aarch64-linux-android31-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
+The Android check compiles bundled SQLite, so it needs the NDK's API 33 clang,
+`aarch64-linux-android33-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
 `AR_aarch64_linux_android`). The AAR's build and `tools/termux/build.sh` share
 `tools/android/ndk.sh`, which finds the NDK and sets all of that. The AAR's on-device test runs
 what `package/build.sh` placed (`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs

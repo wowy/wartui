@@ -201,7 +201,7 @@ class AndroidStack(
         val device = device(peer) ?: return null
         val link = AndroidLink(peer, uuids, events)
         // Not `autoConnect`: the link driver times the try and makes the next one itself. The
-        // call's replacement is newer than Android 12, the oldest this runs on.
+        // call's replacement is API 37's, newer than Android 13, the oldest this runs on.
         @Suppress("DEPRECATION")
         link.gatt = device.connectGatt(context, false, link, BluetoothDevice.TRANSPORT_LE) ?: return null
         links.add(link)
@@ -237,14 +237,7 @@ class AndroidStack(
                 } else {
                     BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
                 }
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                descriptor.value = value
-                @Suppress("DEPRECATION")
-                gatt.writeDescriptor(descriptor)
-            }
+            return gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
         }
 
         override fun write(
@@ -258,15 +251,7 @@ class AndroidStack(
                 } else {
                     BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                 }
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(characteristic, bytes, type) == BluetoothStatusCodes.SUCCESS
-            } else {
-                characteristic.writeType = type
-                @Suppress("DEPRECATION")
-                characteristic.value = bytes
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(characteristic)
-            }
+            return gatt.writeCharacteristic(characteristic, bytes, type) == BluetoothStatusCodes.SUCCESS
         }
 
         override fun disconnect() = gatt.disconnect()
@@ -325,24 +310,12 @@ class AndroidStack(
             events.written(status)
         }
 
-        // Android 13 and later hand the value over, and call only this one.
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
             if (characteristic.uuid == up) events.notified(value)
-        }
-
-        // Android 12 keeps the value in the characteristic, which the next notification overwrites.
-        @Deprecated("Android 13 and later call the three-argument form")
-        override fun onCharacteristicChanged(
-            gatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-        ) {
-            @Suppress("DEPRECATION")
-            val value = characteristic.value ?: return
-            if (characteristic.uuid == up) events.notified(value.copyOf())
         }
     }
 }
