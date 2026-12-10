@@ -8,7 +8,6 @@ import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.Distance
-import racing.deadbear.wartui.core.KeyState
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
@@ -71,7 +70,7 @@ fun appModel(
 fun settingsModel(
     rows: List<RowCard> = emptyList(),
     bridgeTitle: TextLine? = null,
-    keys: KeysShown = KeysShown(KeyState.NOT_SET, KeyState.NOT_SET, KeyState.NOT_SET),
+    keys: KeysShown = KeysShown(wdgwars = null, wigleName = null, wigleToken = null),
     excluded: List<String> = emptyList(),
     excludedRefusal: TextLine? = null,
     dirty: Boolean = false,

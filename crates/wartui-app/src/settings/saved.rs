@@ -23,12 +23,14 @@
 //! they moved, and never reach the store: the bridge stores every pool, planner, duty,
 //! wardrive esp and log setting it is sent, and an unmoved bluetooth row would restate the scan. A
 //! row left where the store put it keeps the store's spelling, a hand-written `true` included;
-//! only a moved row is rewritten. [`apply_excluded`] applies and saves only the excluded list, and
-//! [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`.
+//! only a moved row is rewritten. [`apply_excluded`] applies and saves only the excluded list,
+//! [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and [`Settings::save_api_keys`]
+//! saves only the `[api-keys]`. Nothing running holds the keys: an upload reads them from the saved
+//! copy, so they save alone, a capture running or none.
 //!
 //! **[`Settings::save`] saves the rows the host holds with no capture running**, by the code
-//! `apply` saves them with: a phone's settings screen is open between captures too, to type the
-//! API keys or forget the bridge.
+//! `apply` saves them with: a phone's settings screen is open between captures too, to forget the
+//! bridge or stop waiting for a fix.
 //!
 //! **[`Settings::follow`], behind `Controls::follow`, saves what changed without the operator.** The transport remembers a
 //! bridge it connects to and forgets one that goes quiet, so a snapshot whose bridge no longer
@@ -220,6 +222,21 @@ impl Settings {
         self.write(pending?)
     }
 
+    /// Save `keys`, each trimmed, over the settings as last saved. Nothing else changes.
+    ///
+    /// # Errors
+    /// Why nothing was saved.
+    pub fn save_api_keys(&self, keys: &ApiKeys) -> Result<String, SaveError> {
+        let _saving = self.saving();
+        let pending = {
+            let state = self.lock();
+            let mut written = state.saved.clone();
+            written.api_keys = keys.trimmed();
+            state.prepare(written)
+        };
+        self.write(pending?)
+    }
+
     /// Save the rows the host holds (`remember`, the fix wait, the receiver's rate, the API keys,
     /// the excluded list), with no engine to tell. The rows a bridge holds are not saved anywhere
     /// on the host and are ignored. `remember` switches the bridge memory as a running capture's
@@ -383,11 +400,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { bridge_rate_hz, wait_for_fix },
-            api_keys: ApiKeys {
-                wdgwars: edit.api_keys.wdgwars.trim().to_owned(),
-                wigle_name: edit.api_keys.wigle_name.trim().to_owned(),
-                wigle_token: edit.api_keys.wigle_token.trim().to_owned(),
-            },
+            api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
     }

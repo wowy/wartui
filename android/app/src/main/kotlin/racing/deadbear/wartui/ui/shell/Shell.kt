@@ -37,6 +37,7 @@ import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
 import racing.deadbear.wartui.ui.settings.ExcludedPage
+import racing.deadbear.wartui.ui.settings.KeysActions
 import racing.deadbear.wartui.ui.settings.LicensesPage
 import racing.deadbear.wartui.ui.settings.SettingsActions
 import racing.deadbear.wartui.ui.settings.SettingsScreen
@@ -263,7 +264,20 @@ private fun KeysRoute(
     onBack: () -> Unit,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
-    ApiKeysPage(keys = state.keys, onSet = settings::setKey, onClear = settings::clearKey, onBack = onBack)
+    // A confirmation left open goes with the page, so it never greets a later visit.
+    DisposableEffect(settings) { onDispose { settings.cancelClear() } }
+    ApiKeysPage(
+        keys = state.keys,
+        clearConfirm = state.clearConfirm,
+        actions =
+            KeysActions(
+                onSet = settings::setKey,
+                onAskClear = settings::askClear,
+                onConfirmClear = settings::confirmClear,
+                onCancelClear = settings::cancelClear,
+            ),
+        onBack = onBack,
+    )
 }
 
 @Composable

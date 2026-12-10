@@ -592,8 +592,8 @@ struct Core {
     /// The sites with keys, as last read from the saved settings.
     involved: Vec<UploadSite>,
     /// A card per row, rebuilt by [`Self::rebuild_cards`] when the rows, the capture running or
-    /// `involved` change. Anything that saves the keys, such as the Settings tab's apply, calls
-    /// [`Self::note_keys`] so the cards follow.
+    /// `involved` change. Anything that saves the keys, such as the Settings tab's key save,
+    /// calls [`Self::note_keys`] so the cards follow.
     cards: Vec<CaptureCard>,
     /// The Captures tab's job.
     job: Option<Job>,
@@ -1527,7 +1527,13 @@ impl Core {
         let device = settings::device(self.at.stage(), self.view.as_ref());
         match intent {
             SettingsIntent::Step { row, delta } => self.tab.step(row, delta, device),
-            SettingsIntent::SetKey { key, text } => self.tab.set_key(key, &text),
+            SettingsIntent::SetKey { key, text } => {
+                if let Some(line) = self.tab.save_key(&self.settings, key, &text) {
+                    // The Captures cards follow the keys.
+                    self.reread_keys();
+                    self.say(line);
+                }
+            }
             SettingsIntent::AddExcluded(ssid) => self.tab.add_excluded(ssid),
             SettingsIntent::RemoveExcluded(index) => self.tab.remove_excluded(index),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
@@ -1583,12 +1589,7 @@ impl Core {
             }
         };
         match applying {
-            Applying::Done(line) => {
-                // A save may have changed the keys, which the Captures cards follow.
-                self.reread_keys();
-                self.say(line);
-            }
-            Applying::Staged(line) => self.say(line),
+            Applying::Done(line) | Applying::Staged(line) => self.say(line),
         }
     }
 

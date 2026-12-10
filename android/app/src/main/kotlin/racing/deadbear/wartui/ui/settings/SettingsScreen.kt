@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.core.Distance
-import racing.deadbear.wartui.core.KeyState
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowCard
 import racing.deadbear.wartui.core.RowKind
@@ -109,7 +109,7 @@ fun SettingsScreen(
             AboutBox(actions.onOpenLicenses)
         }
         state.formatConfirm?.let { line ->
-            FormatConfirm(
+            DestructiveConfirm(
                 line = line.text,
                 onYes = actions.onConfirmFormat,
                 onNo = actions.onCancelFormat,
@@ -329,11 +329,12 @@ private fun AboutBox(onOpenLicenses: () -> Unit) {
 }
 
 /**
- * The format's yes and no. A preview has no window for a sheet, so it draws the sheet's body where
- * [modifier] places it, along the bottom.
+ * A destructive yes and no, the format's and a key's clear. A preview has no window for a sheet, so
+ * it draws the sheet's body where [modifier] places it, along the bottom, and above the keyboard
+ * the preview renderer draws over a page with a text field.
  */
 @Composable
-private fun FormatConfirm(
+internal fun DestructiveConfirm(
     line: String,
     onYes: () -> Unit,
     onNo: () -> Unit,
@@ -347,7 +348,7 @@ private fun FormatConfirm(
             destructive = true,
             onYes = onYes,
             onNo = onNo,
-            modifier = modifier,
+            modifier = modifier.imePadding(),
         )
     } else {
         ConfirmSheet(line = line, onYes = onYes, onNo = onNo, destructive = true)
@@ -439,7 +440,8 @@ internal val SampleSettings =
         deviceRows = SampleDeviceRows,
         deviceTitle = previewLine("device 44:C0"),
         prefs = PhonePrefsState(),
-        keys = KeysShown(KeyState.SET, KeyState.CHANGED, KeyState.NOT_SET),
+        keys = KeysShown(wdgwars = "abc••••••456", wigleName = null, wigleToken = null),
+        clearConfirm = null,
         excluded = listOf("Example Home", "Example Office", "Example Hotspot"),
         excludedRefusal = null,
         dirty = true,

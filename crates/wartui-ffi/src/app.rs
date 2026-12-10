@@ -45,11 +45,11 @@ use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
-    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeyState, KeysShown, LinkModel,
-    LinkOver, LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem,
-    ReceiverCard, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent, SettingsModel,
-    ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, Temperature,
-    TextLine, Tone, TrailDelta, TrailState, Units, UploadWhich, Wants,
+    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
+    LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, Numbered, Problem, ReceiverCard,
+    Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent, SettingsModel, ShareTo,
+    ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel, Temperature, TextLine, Tone,
+    TrailDelta, TrailState, Units, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -986,13 +986,13 @@ pub struct SettingsModel {
     pub rows: Vec<RowCard>,
     /// The device's rows' title: `device 96:C4`. `None` with no device.
     pub bridge_title: Option<TextLine>,
-    /// Each API key's state. Never its text.
+    /// Each API key, masked. Never its whole text.
     pub keys: KeysShown,
     /// The excluded SSIDs, as edited.
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row, a key or a list edit.
+    /// Something is staged: a moved row or a list edit. A key is saved at once, never staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -1070,28 +1070,17 @@ pub enum KeyName {
     WigleToken,
 }
 
-/// An API key's state. `Changed` and `Cleared` are staged, not yet applied.
-#[uniffi::remote(Enum)]
-pub enum KeyState {
-    /// No key is saved, and none is staged.
-    NotSet,
-    /// A key is saved, and nothing is staged.
-    Set,
-    /// A new key is staged.
-    Changed,
-    /// The key's removal is staged.
-    Cleared,
-}
-
-/// Each API key's state.
+/// Each saved API key as the page shows it, masked: `abc••••••456`. `None` when the key is not
+/// set. Kotlin's generated `toString()` prints the masked text, so the app logs no `KeysShown`,
+/// and no `SettingsModel` or `AppModel` that holds one.
 #[uniffi::remote(Record)]
 pub struct KeysShown {
     /// WDGWars' key.
-    pub wdgwars: KeyState,
+    pub wdgwars: Option<String>,
     /// WiGLE's API Name.
-    pub wigle_name: KeyState,
+    pub wigle_name: Option<String>,
     /// WiGLE's API Token.
-    pub wigle_token: KeyState,
+    pub wigle_token: Option<String>,
 }
 
 /// A confirm awaiting its yes.
@@ -1132,7 +1121,7 @@ pub enum Temperature {
 pub enum SettingsIntent {
     /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
     Step { row: Row, delta: i8 },
-    /// Stage `key` as `text`, trimmed. An empty text clears the key.
+    /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
     /// Add an SSID to the excluded list.
     AddExcluded(String),

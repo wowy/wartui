@@ -1,5 +1,5 @@
-//! The Settings tab's wording: each row's value and lock, an SSID's refusal, an apply's notice and
-//! the SD card's format.
+//! The Settings tab's wording: each row's value and lock, an SSID's refusal, an apply's notice, a
+//! key's save and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
 //! and the format keeps the terminal's, so an operator who knows one reads the other. The rows'
@@ -15,7 +15,7 @@ use wartui_proto::plan::{PlanSettings, Planner};
 
 use super::size;
 use crate::model::{TextLine, Tone};
-use crate::settings::Device;
+use crate::settings::{Device, KeyName};
 
 /// The wardrive esp row's note while it is on.
 pub const WARDRIVE_ESP_OPEN: &str = "open to any phone in range";
@@ -156,6 +156,29 @@ pub fn saved(saved: &Result<String, SaveError>) -> TextLine {
     }
 }
 
+/// An API key as the phone's field labels name it.
+#[must_use]
+pub const fn key_label(key: KeyName) -> &'static str {
+    match key {
+        KeyName::Wdgwars => "WDGWars key",
+        KeyName::WigleName => "WiGLE name",
+        KeyName::WigleToken => "WiGLE token",
+    }
+}
+
+/// The notice once `key` is saved, `cleared` when it was saved empty: where, or why not.
+#[must_use]
+pub fn key_saved(key: KeyName, cleared: bool, saved: &Result<String, SaveError>) -> TextLine {
+    let label = key_label(key);
+    match saved {
+        Ok(place) if cleared => {
+            TextLine::new(format!("{label} cleared, saved to {place}"), Tone::Ok)
+        }
+        Ok(place) => TextLine::new(format!("{label} saved to {place}"), Tone::Ok),
+        Err(error) => TextLine::new(format!("{label} not saved{}", unsaved(error)), Tone::Warning),
+    }
+}
+
 /// The notice suffix saying why nothing was saved.
 #[must_use]
 pub fn unsaved(error: &SaveError) -> String {
@@ -197,4 +220,40 @@ pub fn sd_answered(outcome: SdFormatOutcome) -> TextLine {
         SdFormatOutcome::Failed => Tone::Fault,
     };
     TextLine::new(sd_formatted_text(outcome), tone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_saved_names_key_and_place_when_saved() {
+        let saved = Ok("wartui.toml".to_owned());
+        for (key, said) in [
+            (KeyName::Wdgwars, "WDGWars key saved to wartui.toml"),
+            (KeyName::WigleName, "WiGLE name saved to wartui.toml"),
+            (KeyName::WigleToken, "WiGLE token saved to wartui.toml"),
+        ] {
+            assert_eq!(key_saved(key, false, &saved), TextLine::new(said, Tone::Ok));
+        }
+    }
+
+    #[test]
+    fn key_saved_says_cleared_when_key_is_saved_empty() {
+        let saved = Ok("wartui.toml".to_owned());
+        let line = key_saved(KeyName::Wdgwars, true, &saved);
+        assert_eq!(line, TextLine::new("WDGWars key cleared, saved to wartui.toml", Tone::Ok));
+    }
+
+    #[test]
+    fn key_saved_warns_why_when_save_fails() {
+        let nowhere = key_saved(KeyName::WigleToken, false, &Err(SaveError::Nowhere));
+        let said = "WiGLE token not saved; nowhere to save them";
+        assert_eq!(nowhere, TextLine::new(said, Tone::Warning));
+
+        let full = Err(SaveError::Store(std::io::Error::other("the keychain is locked")));
+        let refused = key_saved(KeyName::Wdgwars, true, &full);
+        let said = "WDGWars key not saved; could not save: the keychain is locked";
+        assert_eq!(refused, TextLine::new(said, Tone::Warning));
+    }
 }

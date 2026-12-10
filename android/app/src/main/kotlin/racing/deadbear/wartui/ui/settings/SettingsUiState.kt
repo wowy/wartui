@@ -1,6 +1,7 @@
 package racing.deadbear.wartui.ui.settings
 
 import androidx.compose.runtime.Immutable
+import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowCard
 import racing.deadbear.wartui.core.TextLine
@@ -10,8 +11,9 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * What the Settings tab and its pages draw. Every value, lock, note and line is the model's; the
  * phone's own preferences are [prefs].
  *
- * It carries no key's text and no format ticket. A key reads as its state alone, and the ticket
- * the operator's yes takes is the model's at the moment of the yes.
+ * It carries no key whole and no format ticket. A saved key reads masked, as the model gives it,
+ * and the ticket the operator's yes takes is the model's at the moment of the yes. The generated
+ * `toString()` prints the masked keys, so this value is never logged or put in a string.
  */
 @Immutable
 data class SettingsUiState(
@@ -23,7 +25,10 @@ data class SettingsUiState(
     val deviceTitle: TextLine?,
     /** The phone's own preferences, null until read: their rows take no tap until then. */
     val prefs: PhonePrefsState?,
+    /** Each key masked, or null where none is saved. */
     val keys: KeysShown,
+    /** The key CLEAR's confirmation asks about while it is up. */
+    val clearConfirm: KeyName?,
     val excluded: List<String>,
     val excludedRefusal: TextLine?,
     /** Something is staged, which APPLY or DISCARD settles. */
@@ -33,3 +38,11 @@ data class SettingsUiState(
     /** The format confirmation's line while it is up. */
     val formatConfirm: TextLine?,
 )
+
+/** [name]'s saved key, masked, or null when none is saved. */
+internal fun KeysShown.masked(name: KeyName): String? =
+    when (name) {
+        KeyName.WDGWARS -> wdgwars
+        KeyName.WIGLE_NAME -> wigleName
+        KeyName.WIGLE_TOKEN -> wigleToken
+    }

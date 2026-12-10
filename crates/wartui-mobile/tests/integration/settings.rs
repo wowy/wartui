@@ -1,6 +1,6 @@
 //! The Settings tab driven through the app's intents: a row applied idle and capturing, the phone's
-//! rows and keys saved with no device, the SD card's format, and the form across the device
-//! arriving and going.
+//! rows saved with no device, a key saved at once, the SD card's format, and the form across the
+//! device arriving and going.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,14 +10,25 @@ use wartui_app::settings::form::Row;
 use wartui_app::settings::parse;
 use wartui_mobile::wording::settings as words;
 use wartui_mobile::{
-    App, AppModel, DeviceIntent, Intent, KeyName, KeyState, RowCard, ScanIntent, SettingsIntent,
-    Stage,
+    App, AppModel, DeviceIntent, Intent, KeyName, RowCard, ScanIntent, SettingsIntent, Stage,
 };
 
 use crate::common::{Kept, deps, deps_kept, fleet, relayed, until};
 
 /// A WDGWars key, never to be printed.
 const KEY: &str = "abc123def456";
+
+/// [`KEY`] as the model shows it.
+const MASKED: &str = "abc••••••456";
+
+/// The keychain's text with [`KEY`] saved.
+fn keychain_with_key() -> String {
+    format!("[api-keys]\nwdgwars = \"{KEY}\"\n")
+}
+
+fn set_key(key: KeyName, text: &str) -> Intent {
+    settings(SettingsIntent::SetKey { key, text: text.to_owned() })
+}
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -133,22 +144,91 @@ async fn app_saves_phone_rows_when_no_bridge_is_connected() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_saves_key_to_secret_store_when_applied() {
+async fn app_saves_key_to_secret_store_when_set() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
 
-    let key = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: KEY.to_owned() };
-    app.send(settings(key)).expect("the app takes it");
-    let staged = until(&app, |model| model.settings.dirty).await.value;
-    assert_eq!(staged.settings.keys.wdgwars, KeyState::Changed);
-    app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
+    app.send(set_key(KeyName::Wdgwars, KEY)).expect("the app takes it");
 
-    let saved = until(&app, |model| model.settings.keys.wdgwars == KeyState::Set).await.value;
-    assert!(!saved.settings.dirty);
+    let saved = until(&app, |model| model.settings.keys.wdgwars.is_some()).await.value;
+    assert_eq!(saved.settings.keys.wdgwars.as_deref(), Some(MASKED));
+    assert_eq!(notice(&saved), "WDGWars key saved to wartui.toml");
+    assert!(!saved.settings.dirty, "nothing staged");
     assert!(keychain.text().unwrap_or_default().contains(KEY), "the keychain holds it");
     assert!(!file.text().unwrap_or_default().contains(KEY), "the file does not");
-    assert!(!format!("{saved:?}").contains(KEY), "the model never carries it");
+    let printed = format!("{saved:?}");
+    assert!(!printed.contains(KEY) && !printed.contains(MASKED), "{printed}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_clears_key_when_set_empty() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::holding(&keychain_with_key()));
+    let app = app_kept(dir.path(), &file, &keychain);
+    assert_eq!(app.model().value.settings.keys.wdgwars.as_deref(), Some(MASKED));
+
+    app.send(set_key(KeyName::Wdgwars, "")).expect("the app takes it");
+
+    let cleared = until(&app, |model| model.settings.keys.wdgwars.is_none()).await.value;
+    assert_eq!(notice(&cleared), "WDGWars key cleared, saved to wartui.toml");
+    assert!(!keychain.text().unwrap_or_default().contains(KEY), "the keychain lets it go");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_says_why_and_keeps_keys_when_key_save_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::refusing(&keychain_with_key()));
+    let app = app_kept(dir.path(), &file, &keychain);
+
+    app.send(set_key(KeyName::Wdgwars, "newkey000111")).expect("the app takes it");
+
+    let refused = until(&app, |model| model.notice.is_some()).await.value;
+    let why = "WDGWars key not saved; could not save: the keychain is locked";
+    assert_eq!(notice(&refused), why);
+    assert_eq!(refused.settings.keys.wdgwars.as_deref(), Some(MASKED), "as it was");
+    assert!(!refused.settings.dirty);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_says_nothing_when_key_is_set_to_its_saved_text() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::holding(&keychain_with_key()));
+    let app = app_kept(dir.path(), &file, &keychain);
+
+    app.send(set_key(KeyName::Wdgwars, KEY)).expect("the app takes it");
+    // Taken after the key, so the key's turn has passed once the list shows.
+    app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
+        .expect("the app takes it");
+
+    let model = until(&app, |model| model.settings.excluded == ["HomeNet"]).await.value;
+    assert_eq!(model.notice, None);
+    assert_eq!(model.settings.keys.wdgwars.as_deref(), Some(MASKED));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_keeps_device_row_staged_when_key_is_set() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
+    idle(&app).await;
+    let before = value(&app.model().value, Row::Pool);
+    app.send(step(Row::Pool, 1)).expect("the app takes it");
+
+    app.send(set_key(KeyName::WigleToken, "exampletoken789")).expect("the app takes it");
+
+    let saved = until(&app, |model| model.settings.keys.wigle_token.is_some()).await.value;
+    assert!(saved.settings.dirty, "the pool stays staged");
+    assert_ne!(value(&saved, Row::Pool), before);
+    // Only the row makes the tab dirty.
+    app.send(step(Row::Pool, -1)).expect("the app takes it");
+    let back = until(&app, |model| !model.settings.dirty).await.value;
+    assert_eq!(value(&back, Row::Pool), before);
+    assert!(back.settings.keys.wigle_token.is_some());
     app.shutdown().await;
 }
 
@@ -267,52 +347,53 @@ async fn app_keeps_excluded_ssids_when_applied_with_no_bridge() {
 #[tokio::test(start_paused = true)]
 async fn app_drops_staged_bridge_rows_when_bridge_is_lost() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
     idle(&app).await;
     app.send(step(Row::Pool, 1)).expect("the app takes it");
-    let key = SettingsIntent::SetKey { key: KeyName::WigleName, text: "AIDexamplename".to_owned() };
-    app.send(settings(key)).expect("the app takes it");
-    until(&app, |model| model.settings.dirty).await;
+    app.send(set_key(KeyName::WigleName, "AIDexamplename")).expect("the app takes it");
+    until(&app, |model| model.settings.dirty && model.settings.keys.wigle_name.is_some()).await;
 
     app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
 
+    let dropped = "staged device settings dropped: the device disconnected";
     let gone =
-        until(&app, |model| model.stage == Stage::NoBridge && model.notice.is_some()).await.value;
-    assert_eq!(notice(&gone), "staged device settings dropped: the device disconnected");
+        until(&app, |model| model.stage == Stage::NoBridge && notice(model) == dropped).await.value;
     let pool = card(&gone, Row::Pool).expect("the pool row");
     assert_eq!(pool.lock.as_ref().map(|lock| lock.text.as_str()), Some("no device"));
-    assert_eq!(gone.settings.keys.wigle_name, KeyState::Changed, "the phone's side stays");
-    assert!(gone.settings.dirty);
+    let name = gone.settings.keys.wigle_name.as_deref();
+    assert_eq!(name, Some("AID••••••ame"), "a saved key stays");
+    assert!(!gone.settings.dirty);
     app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_keeps_staged_key_when_bridge_connects() {
+async fn app_keeps_saved_key_when_bridge_connects() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
-    let key = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: KEY.to_owned() };
-    app.send(settings(key)).expect("the app takes it");
-    until(&app, |model| model.settings.keys.wdgwars == KeyState::Changed).await;
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
+    app.send(set_key(KeyName::Wdgwars, KEY)).expect("the app takes it");
+    until(&app, |model| model.settings.keys.wdgwars.is_some()).await;
 
     idle(&app).await;
 
     let model = app.model().value;
-    assert_eq!(model.settings.keys.wdgwars, KeyState::Changed);
-    assert!(model.settings.dirty);
+    assert_eq!(model.settings.keys.wdgwars.as_deref(), Some(MASKED));
+    assert!(!model.settings.dirty);
     assert!(open(&model, Row::Pool), "the device's rows follow it");
-    assert_eq!(model.notice, None, "no device row was staged");
+    assert!(!notice(&model).contains("dropped"), "no device row was staged");
     app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn app_discards_edits_when_asked() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
     idle(&app).await;
     let before = value(&app.model().value, Row::Pool);
     app.send(step(Row::Pool, 1)).expect("the app takes it");
-    let key = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: KEY.to_owned() };
-    app.send(settings(key)).expect("the app takes it");
+    app.send(set_key(KeyName::Wdgwars, KEY)).expect("the app takes it");
     app.send(settings(SettingsIntent::AddExcluded("HomeNet".to_owned())))
         .expect("the app takes it");
     until(&app, |model| model.settings.excluded == ["HomeNet"]).await;
@@ -321,7 +402,8 @@ async fn app_discards_edits_when_asked() {
 
     let discarded = until(&app, |model| !model.settings.dirty).await.value;
     assert_eq!(value(&discarded, Row::Pool), before);
-    assert_eq!(discarded.settings.keys.wdgwars, KeyState::NotSet);
+    let wdgwars = discarded.settings.keys.wdgwars.as_deref();
+    assert_eq!(wdgwars, Some(MASKED), "a saved key is not staged");
     assert!(discarded.settings.excluded.is_empty());
     app.shutdown().await;
 }

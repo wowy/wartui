@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -27,11 +28,14 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * taps, as intents.
  *
  * The staged edits live in the app core, so leaving the tab or the app loses none of them. This
- * ViewModel keeps only which list a removal was sent against. A tap the model would refuse, a step
- * on a locked row or past the end of its range, sends nothing.
+ * ViewModel keeps two things of its own: which key CLEAR's confirmation asks about, since the core
+ * saves a key the moment it hears of it and so holds no confirmation for one, and which list a
+ * removal was sent against. A tap the model would refuse, a step on a locked row or past the end
+ * of its range, CLEAR on a key not saved, sends nothing.
  *
- * A key's text passes through [setKey] to the core and is kept nowhere here. No intent is logged
- * or turned into a string: the binding's `SetKey` prints its text.
+ * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
+ * here. No intent, model or state is logged or turned into a string: the binding's `SetKey` prints
+ * its text, and the model's keys print masked.
  *
  * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
  * edits, not these.
@@ -40,12 +44,14 @@ class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
 ) : ViewModel() {
+    private val clearConfirm = MutableStateFlow<KeyName?>(null)
+
     val uiState: StateFlow<SettingsUiState> =
-        combine(core.models.map { it.settings }.distinctUntilChanged(), prefs.state, ::settingsUiState)
+        combine(core.models.map { it.settings }.distinctUntilChanged(), prefs.state, clearConfirm, ::settingsUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                settingsUiState(core.models.value.settings, prefs.state.value),
+                settingsUiState(core.models.value.settings, prefs.state.value, clearConfirm.value),
             )
 
     /** The excluded list a removal was sent against, until the model's list changes. */
@@ -83,14 +89,31 @@ class SettingsViewModel(
         if (card.lock == null) send(SettingsIntent.Step(row, 1))
     }
 
-    /** Stage [key] as [text]. Only APPLY saves it. */
+    /** Save [key] as [text]. Blank text sends nothing: the core reads empty text as a clear. */
     fun setKey(
         key: KeyName,
         text: String,
-    ) = send(SettingsIntent.SetKey(key, text))
+    ) {
+        if (text.isNotBlank()) send(SettingsIntent.SetKey(key, text))
+    }
 
-    /** Stage [key]'s removal. Only APPLY saves it. */
-    fun clearKey(key: KeyName) = send(SettingsIntent.SetKey(key, ""))
+    /** Ask to clear [key], while one is saved. Nothing is cleared until [confirmClear]. */
+    fun askClear(key: KeyName) {
+        val keys = core.models.value.settings.keys
+        if (keys.masked(key) != null) clearConfirm.value = key
+    }
+
+    /** The operator's yes: clear the key the confirmation asks about. */
+    fun confirmClear() {
+        val key = clearConfirm.value ?: return
+        send(SettingsIntent.SetKey(key, ""))
+        clearConfirm.value = null
+    }
+
+    /** No, or the sheet swiped away. */
+    fun cancelClear() {
+        clearConfirm.value = null
+    }
 
     fun addExcluded(text: String) = send(SettingsIntent.AddExcluded(text))
 
@@ -151,6 +174,7 @@ class SettingsViewModel(
 private fun settingsUiState(
     settings: SettingsModel,
     prefs: PhonePrefsState?,
+    clearConfirm: KeyName?,
 ): SettingsUiState {
     val (phone, device) =
         settings.rows.partition { card ->
@@ -165,6 +189,7 @@ private fun settingsUiState(
         deviceTitle = settings.bridgeTitle,
         prefs = prefs,
         keys = settings.keys,
+        clearConfirm = clearConfirm,
         excluded = settings.excluded,
         excludedRefusal = settings.excludedRefusal,
         dirty = settings.dirty,

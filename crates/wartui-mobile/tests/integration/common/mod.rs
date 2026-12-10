@@ -106,16 +106,23 @@ pub fn deps_with(dir: &Path, keys: ApiKeys, endpoints: Endpoints) -> Deps {
     }
 }
 
-/// A store held in memory: a phone's settings file, or its keychain.
+/// A store held in memory: a phone's settings file, or its keychain. A refusing one fails every
+/// save.
 #[derive(Debug, Default)]
 pub struct Kept {
     text: Mutex<Option<String>>,
+    refusing: bool,
 }
 
 impl Kept {
     /// A store holding `text`.
     pub fn holding(text: &str) -> Arc<Self> {
-        Arc::new(Self { text: Mutex::new(Some(text.to_owned())) })
+        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), refusing: false })
+    }
+
+    /// A store holding `text` that refuses every save.
+    pub fn refusing(text: &str) -> Arc<Self> {
+        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), refusing: true })
     }
 
     /// The text it holds.
@@ -123,8 +130,12 @@ impl Kept {
         self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn keep(&self, text: &str) {
+    fn keep(&self, text: &str) -> std::io::Result<()> {
+        if self.refusing {
+            return Err(std::io::Error::other("the keychain is locked"));
+        }
         *self.text.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+        Ok(())
     }
 }
 
@@ -134,8 +145,7 @@ impl SettingsStore for Kept {
     }
 
     fn save(&self, text: &str, _secret: bool) -> std::io::Result<()> {
-        self.keep(text);
-        Ok(())
+        self.keep(text)
     }
 
     fn place(&self) -> String {
@@ -149,8 +159,7 @@ impl SecretStore for Kept {
     }
 
     fn save(&self, text: &str) -> std::io::Result<()> {
-        self.keep(text);
-        Ok(())
+        self.keep(text)
     }
 }
 

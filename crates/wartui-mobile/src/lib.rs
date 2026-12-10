@@ -64,6 +64,6 @@ pub use map::{EmptyWhy, HeatStep, Here, MapIntent, MapModel, TrailDelta, TrailSt
 pub use model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
 pub use settings::{
-    Confirm, Distance, Group, KeyName, KeyState, KeysShown, RowCard, RowKind, SettingsIntent,
-    SettingsModel, Temperature, Units,
+    Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
+    Temperature, Units,
 };

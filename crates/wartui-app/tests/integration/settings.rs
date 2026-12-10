@@ -1143,3 +1143,63 @@ fn load_error_of(store: &dyn SettingsStore) -> String {
     }
     chain
 }
+
+/// Settings last loaded as [`full`], kept in `file` and `secrets` split, as a phone keeps them.
+fn split_full(file: &Arc<Fake>, secrets: &Arc<Secrets>) -> Settings {
+    let store: Arc<dyn SettingsStore> = Arc::new(split(file, secrets));
+    Settings::new(Some(store), full(), full().bridge.memory())
+}
+
+#[test]
+fn settings_save_api_keys_saves_keys_and_changes_nothing_else_when_a_key_changes() {
+    let (file, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+    let settings = split_full(&file, &secrets);
+    let keys = ApiKeys { wdgwars: "newkey000111".to_owned(), ..full().api_keys };
+
+    assert_eq!(settings.save_api_keys(&keys).unwrap(), "wartui.toml");
+
+    assert_eq!(settings.saved(), Config { api_keys: keys.clone(), ..full() });
+    let secret = parse(&secrets.text().expect("the keys saved")).unwrap();
+    assert_eq!(secret.api_keys, keys, "the keychain holds them");
+    assert_eq!(file.config(), Config { api_keys: ApiKeys::default(), ..full() }, "the rest");
+}
+
+#[test]
+fn settings_save_api_keys_saves_key_empty_when_it_is_cleared() {
+    let (file, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
+    let settings = split_full(&file, &secrets);
+    let keys = ApiKeys { wigle_token: String::new(), ..full().api_keys };
+
+    settings.save_api_keys(&keys).unwrap();
+
+    assert_eq!(settings.saved().api_keys.wigle_token, "");
+    let secret = parse(&secrets.text().expect("the keys saved")).unwrap();
+    assert_eq!(secret.api_keys.wigle_token, "");
+    assert_eq!(secret.api_keys.wdgwars, full().api_keys.wdgwars, "the others stay");
+}
+
+#[test]
+fn settings_save_api_keys_trims_each_key_when_saving() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let keys = ApiKeys {
+        wdgwars: "  abc123def456\n".to_owned(),
+        wigle_name: "\tAIDexamplename ".to_owned(),
+        wigle_token: " exampletoken789".to_owned(),
+    };
+
+    settings.save_api_keys(&keys).unwrap();
+
+    assert_eq!(store.config().api_keys, full().api_keys);
+    assert_eq!(settings.saved().api_keys, full().api_keys);
+}
+
+#[test]
+fn settings_save_api_keys_reports_nowhere_when_there_is_no_store() {
+    let settings = Settings::new(None, full(), full().bridge.memory());
+
+    let saved = settings.save_api_keys(&ApiKeys::default());
+
+    assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
+    assert_eq!(settings.saved(), full(), "nothing saved, nothing changed");
+}

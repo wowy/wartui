@@ -648,8 +648,9 @@ is here rather than only in a `//!`.
 - **No API key reaches a log, at any level.** An operator attaches a log to a bug report. Any `?`
   field on a type that holds the keys, or a toml error's own `Display`, which quotes the offending
   line, breaks this from a distance. → `crates/wartui-app/src/settings/mod.rs`, `ApiKeys`'
-  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-desktop/src/log.rs`,
-  `UREQ_PROTO`
+  `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-mobile/src/settings.rs`,
+  `KeysShown`'s `Debug`, since a masked key still shows part of it;
+  `crates/wartui-desktop/src/log.rs`, `UREQ_PROTO`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on four functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization

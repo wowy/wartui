@@ -170,17 +170,16 @@
     <string name="settings_format_sd">FORMAT SD CARD</string>
     <string name="settings_back">BACK</string>
 
-    <!-- The API keys page. The saved text is never shown: each key reads as its state. -->
+    <!-- The API keys page. A saved key shows masked, as the app core gives it, never whole. -->
     <string name="keys_wdgwars">WDGWars key</string>
     <string name="keys_wigle_name">WiGLE name</string>
     <string name="keys_wigle_token">WiGLE token</string>
-    <string name="key_set">set</string>
     <string name="key_not_set">not set</string>
-    <string name="key_changed">changed, not applied</string>
-    <string name="key_cleared">cleared, not applied</string>
     <string name="keys_set">SET</string>
     <string name="keys_clear">CLEAR</string>
-    <string name="keys_line">SET and CLEAR only stage a key: APPLY on the Settings tab saves it.</string>
+    <string name="keys_line">SET and CLEAR save at once.</string>
+    <!-- CLEAR's confirmation, filled with a key's label: "the WiGLE token is removed from this phone". -->
+    <string name="keys_clear_confirm">the %1$s is removed from this phone</string>
 
     <!-- The excluded SSIDs page. -->
     <string name="excluded_title">excluded ssids</string>

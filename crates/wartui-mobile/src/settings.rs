@@ -3,14 +3,21 @@
 //!
 //! **The rules are the shared form's** (`wartui_app::settings::form`), which the TUI and the Pager
 //! hold too. This module adds what a phone does that they do not: it types a key or an SSID, keeps
-//! its form for the app's life, and applies with no device connected.
+//! its form for the app's life, applies with no device connected, and saves a key at once.
 //!
 //! **Edits stay staged in the app core until Apply or Discard.** [`Tab`] holds the form and the
 //! form as last seeded; the tab is dirty while they differ. Comparing with the last seed, not with
 //! a fresh one, is what lets an unstaged form follow a value the device reports. Every new view
 //! seeds the form again, so the rows follow the device. What is staged on the phone's side, the
-//! keys, the excluded list, wait for gps and remember, carries over to the new seed. A staged
-//! device row holds the whole form as it is: it stepped from the value it shows.
+//! excluded list, wait for gps and remember, carries over to the new seed. A staged device row
+//! holds the whole form as it is: it stepped from the value it shows.
+//!
+//! **An API key is never staged: SET and CLEAR save it at once**, through
+//! `Settings::save_api_keys`, a step an operator cannot miss. Nothing running holds the keys, since
+//! an upload reads them from the saved settings, so the save needs no engine and is safe mid-capture.
+//! On a save the form and its seed, held or not, both take the saved keys, and every later seed
+//! comes from the saved settings. So the keys never make the tab dirty, and an Apply's edit carries
+//! the saved keys and writes nothing old back. A failed save changes nothing in the tab.
 //!
 //! **The device arriving or going seeds the form again whatever is staged.** The phone's side
 //! carries over as ever. A staged device row does not, since it stepped from a value the new form
@@ -27,8 +34,8 @@
 //! **Apply is up to two calls through the live `Controls`.** `Controls::apply` saves every row of
 //! the edit, the excluded list included, but sends the engine no list. So a changed list goes
 //! first, through `Controls::apply_excluded`, or the save would claim a list the engine never
-//! took. A busy engine at the list leaves everything staged; busy after it leaves the rows and keys
-//! staged with the list in force. With no device, Apply saves through `Settings::save` and seeds
+//! took. A busy engine at the list leaves everything staged; busy after it leaves the rows staged
+//! with the list in force. With no device, Apply saves through `Settings::save` and seeds
 //! the form from the saved settings.
 //!
 //! **A live Apply holds the form it applied until the device's reports show it.** The device
@@ -44,8 +51,9 @@
 //! `Form::edit` though the device holds the Apply's, so the Apply sends every row that differs from
 //! the held form too.
 //!
-//! **No key text crosses back to the phone or reaches a log.** The model says only each key's
-//! state, and [`SettingsIntent`]'s `Debug` names a key without its text.
+//! **No whole key crosses back to the phone, and no key text reaches a log.** The model shows each
+//! key through `mask_key`, as the TUI does, so a screen share does not leak one. [`KeysShown`]'s
+//! `Debug` says only whether each is set, and [`SettingsIntent`]'s names a key without its text.
 //!
 //! **Units are the phone's choice**, sent at start and on change. Nothing stores them here, and
 //! they change only how [`wording`] words a length, a speed or a temperature.
@@ -56,7 +64,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Settings, SettingsEdit};
+use wartui_app::settings::{ApiKeys, Settings, SettingsEdit, mask_key};
 use wartui_app::view::{SdShown, View};
 use wartui_core::engine::Snapshot;
 
@@ -72,13 +80,13 @@ pub struct SettingsModel {
     pub rows: Vec<RowCard>,
     /// The device's rows' title: `device 96:C4`. `None` with no device.
     pub bridge_title: Option<TextLine>,
-    /// Each API key's state. Never its text.
+    /// Each API key, masked. Never its whole text.
     pub keys: KeysShown,
     /// The excluded SSIDs, as edited.
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row, a key or a list edit.
+    /// Something is staged: a moved row or a list edit. A key is saved at once, never staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -140,29 +148,40 @@ pub enum KeyName {
     WigleToken,
 }
 
-/// An API key's state. `Changed` and `Cleared` are staged, not yet applied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum KeyState {
-    /// No key is saved, and none is staged.
-    #[default]
-    NotSet,
-    /// A key is saved, and nothing is staged.
-    Set,
-    /// A new key is staged.
-    Changed,
-    /// The key's removal is staged.
-    Cleared,
-}
-
-/// Each API key's state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Each saved API key as the page shows it, through `mask_key`: `abc••••••456`. `None` when the
+/// key is not set. `Debug` says only whether each is set (the module's `//!`).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct KeysShown {
     /// WDGWars' key.
-    pub wdgwars: KeyState,
+    pub wdgwars: Option<String>,
     /// WiGLE's API Name.
-    pub wigle_name: KeyState,
+    pub wigle_name: Option<String>,
     /// WiGLE's API Token.
-    pub wigle_token: KeyState,
+    pub wigle_token: Option<String>,
+}
+
+impl KeysShown {
+    /// `keys`, each masked.
+    fn of(keys: &ApiKeys) -> Self {
+        let shown = |key: &str| (!key.is_empty()).then(|| mask_key(key));
+        Self {
+            wdgwars: shown(&keys.wdgwars),
+            wigle_name: shown(&keys.wigle_name),
+            wigle_token: shown(&keys.wigle_token),
+        }
+    }
+}
+
+impl fmt::Debug for KeysShown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Even masked, a key shows up to six of its characters.
+        let shown = |key: &Option<String>| if key.is_some() { "set" } else { "unset" };
+        f.debug_struct("KeysShown")
+            .field("wdgwars", &format_args!("{}", shown(&self.wdgwars)))
+            .field("wigle_name", &format_args!("{}", shown(&self.wigle_name)))
+            .field("wigle_token", &format_args!("{}", shown(&self.wigle_token)))
+            .finish()
+    }
 }
 
 /// A confirm awaiting its yes.
@@ -204,7 +223,7 @@ pub enum Temperature {
 pub enum SettingsIntent {
     /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
     Step { row: Row, delta: i8 },
-    /// Stage `key` as `text`, trimmed. An empty text clears the key.
+    /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
     /// Add an SSID to the excluded list.
     AddExcluded(String),
@@ -505,13 +524,10 @@ impl Tab {
         }
     }
 
-    /// Take `seed`, with what is staged on the phone's side carried over: the keys, the excluded
-    /// list, wait for gps and remember.
+    /// Take `seed`, with what is staged on the phone's side carried over: the excluded list, wait
+    /// for gps and remember. The keys are the seed's, the saved ones.
     fn carry(&mut self, seed: Form) {
         let mut next = seed.clone();
-        if self.form.api_keys() != self.seeded.api_keys() {
-            *next.api_keys_mut() = self.form.api_keys().clone();
-        }
         if self.form.excluded() != self.seeded.excluded() {
             set_excluded(&mut next, self.form.excluded());
         }
@@ -550,15 +566,34 @@ impl Tab {
         }
     }
 
-    /// Stage `key` as `text`, trimmed; an empty text clears it.
-    pub(crate) fn set_key(&mut self, key: KeyName, text: &str) {
-        let keys = self.form.api_keys_mut();
+    /// Save `key` as `text`, trimmed, through `settings`, at once; an empty text clears it (the
+    /// module's `//!`). On a save the form and its seed take the saved keys; a failed one changes
+    /// nothing. Returns the notice, or `None` when the key is saved as `text` already.
+    pub(crate) fn save_key(
+        &mut self,
+        settings: &Settings,
+        key: KeyName,
+        text: &str,
+    ) -> Option<TextLine> {
+        let saved = settings.saved().api_keys;
+        let mut keys = saved.clone();
+        let text = text.trim();
         let field = match key {
             KeyName::Wdgwars => &mut keys.wdgwars,
             KeyName::WigleName => &mut keys.wigle_name,
             KeyName::WigleToken => &mut keys.wigle_token,
         };
-        text.trim().clone_into(field);
+        text.clone_into(field);
+        if keys == saved {
+            return None;
+        }
+        let result = settings.save_api_keys(&keys);
+        if result.is_ok() {
+            let keys = settings.saved().api_keys;
+            self.form.api_keys_mut().clone_from(&keys);
+            *self.seeded.api_keys_mut() = keys;
+        }
+        Some(words::key_saved(key, text.is_empty(), &result))
     }
 
     /// Add `ssid` to the excluded list, or say why it is refused.
@@ -727,16 +762,6 @@ pub(crate) fn can_format(device: Option<&View>, controls_live: bool) -> Option<u
     }
 }
 
-/// The state of a key `now`, against `seeded`.
-fn key_state(now: &str, seeded: &str) -> KeyState {
-    match (now == seeded, now.is_empty()) {
-        (true, true) => KeyState::NotSet,
-        (true, false) => KeyState::Set,
-        (false, true) => KeyState::Cleared,
-        (false, false) => KeyState::Changed,
-    }
-}
-
 /// The card for `row` of `form`, or `None` while it is hidden.
 fn card(form: &Form, row: Row, device: Option<&View>) -> Option<RowCard> {
     if hidden(row, device) {
@@ -787,18 +812,13 @@ pub(crate) fn model(
     controls_live: bool,
 ) -> SettingsModel {
     let device = device(stage, view);
-    let (form, seeded) = (&tab.form, &tab.seeded);
-    let (keys, was) = (form.api_keys(), seeded.api_keys());
+    let form = &tab.form;
     SettingsModel {
         rows: ROWS.into_iter().filter_map(|row| card(form, row, device)).collect(),
         bridge_title: device
             .and_then(|view| view.bridge.as_ref())
             .map(|bridge| TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text)),
-        keys: KeysShown {
-            wdgwars: key_state(&keys.wdgwars, &was.wdgwars),
-            wigle_name: key_state(&keys.wigle_name, &was.wigle_name),
-            wigle_token: key_state(&keys.wigle_token, &was.wigle_token),
-        },
+        keys: KeysShown::of(form.api_keys()),
         excluded: form.excluded().to_vec(),
         excluded_refusal: tab.excluded_refusal.clone(),
         dirty: tab.dirty(),
@@ -813,10 +833,12 @@ pub(crate) fn model(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use tokio::sync::mpsc;
-    use wartui_app::settings::{Link, parse};
+    use wartui_app::settings::{Link, SettingsStore, parse};
     use wartui_bridge::BridgeInfo;
     use wartui_bridge::remember::BridgeMemory;
     use wartui_core::engine::{BridgeStatus, Command, EngineConfig, FleetEngine, Now, StoreStats};
@@ -909,6 +931,52 @@ mod tests {
         tokio::time::Instant::now()
     }
 
+    /// A store held in memory, which counts its saves and refuses them while `refusing`.
+    #[derive(Debug, Default)]
+    struct Memory {
+        text: Mutex<String>,
+        saves: AtomicUsize,
+        refusing: AtomicBool,
+    }
+
+    impl SettingsStore for Memory {
+        fn load(&self) -> std::io::Result<Option<String>> {
+            Ok(Some(self.text()))
+        }
+
+        fn save(&self, text: &str, _secret: bool) -> std::io::Result<()> {
+            if self.refusing.load(Ordering::Relaxed) {
+                return Err(std::io::Error::other("the store is full"));
+            }
+            text.clone_into(&mut self.text.lock().expect("unpoisoned"));
+            self.saves.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn place(&self) -> String {
+            "wartui.toml".to_owned()
+        }
+    }
+
+    impl Memory {
+        fn text(&self) -> String {
+            self.text.lock().expect("unpoisoned").clone()
+        }
+    }
+
+    /// Settings loaded from `text`, kept in the store returned.
+    fn stored(text: &str) -> (Settings, Arc<Memory>) {
+        let store = Arc::new(Memory { text: Mutex::new(text.to_owned()), ..Memory::default() });
+        let saved = parse(text).expect("valid settings");
+        let dyn_store: Arc<dyn SettingsStore> = store.clone();
+        (Settings::new(Some(dyn_store), saved, BridgeMemory::default()), store)
+    }
+
+    /// `KEY` saved as the WDGWars key.
+    fn with_key() -> String {
+        format!("[api-keys]\nwdgwars = \"{KEY}\"\n")
+    }
+
     /// Settings held in memory, loaded from `text`.
     fn kept(text: &str) -> Settings {
         Settings::new(None, parse(text).expect("valid settings"), BridgeMemory::default())
@@ -987,24 +1055,25 @@ mod tests {
     }
 
     #[test]
-    fn settings_model_never_carries_key_text_when_keys_are_set() {
-        let settings = kept(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n"));
-        let mut tab = offline(&settings);
-        tab.set_key(KeyName::WigleToken, "staged789token");
+    fn settings_model_masks_each_key_and_prints_none_when_keys_are_set() {
+        let text = format!("[api-keys]\nwdgwars = \"{KEY}\"\nwigle-name = \"AIDexamplename\"\n");
+        let tab = offline(&kept(&text));
 
         let model = model(&tab, Stage::NoBridge, None, false);
 
-        let printed = format!("{model:?} {tab:?}");
-        assert!(!printed.contains(KEY), "{printed}");
-        assert!(!printed.contains("staged789token"), "{printed}");
         assert_eq!(
             model.keys,
             KeysShown {
-                wdgwars: KeyState::Set,
-                wigle_name: KeyState::NotSet,
-                wigle_token: KeyState::Changed,
+                wdgwars: Some("abc••••••456".to_owned()),
+                wigle_name: Some("AID••••••ame".to_owned()),
+                wigle_token: None,
             }
         );
+        let printed = format!("{model:?} {tab:?}");
+        for text in [KEY, "abc••••••456", "AIDexamplename", "AID••••••ame"]
+        {
+            assert!(!printed.contains(text), "{printed}");
+        }
     }
 
     #[test]
@@ -1071,20 +1140,6 @@ mod tests {
         let note = esp.note.as_ref().map(|note| note.text.as_str());
         assert_eq!(note, Some(words::WARDRIVE_ESP_OPEN));
         assert!(esp.can_step_down && esp.can_step_up, "a switch flips either way");
-    }
-
-    #[test]
-    fn settings_model_shows_key_as_changed_when_staged() {
-        let mut tab = offline(&kept(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n")));
-
-        tab.set_key(KeyName::WigleName, "  AIDexamplename  ");
-        tab.set_key(KeyName::Wdgwars, "");
-
-        let model = model(&tab, Stage::NoBridge, None, false);
-        assert_eq!(model.keys.wigle_name, KeyState::Changed);
-        assert_eq!(model.keys.wdgwars, KeyState::Cleared);
-        assert!(model.dirty);
-        assert_eq!(tab.form.api_keys().wigle_name, "AIDexamplename", "trimmed");
     }
 
     #[test]
@@ -1333,6 +1388,113 @@ mod tests {
 
         assert!(!tab.dirty());
         assert_eq!(tab.form.edit().gps_rate, None, "an Apply sends no rate");
+    }
+
+    #[test]
+    fn settings_tab_saves_key_at_once_when_set() {
+        let (settings, store) = stored("");
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, &format!("  {KEY}\n"));
+
+        let wanted = TextLine::new("WDGWars key saved to wartui.toml", Tone::Ok);
+        assert_eq!(said, Some(wanted));
+        assert_eq!(settings.saved().api_keys.wdgwars, KEY, "trimmed");
+        assert!(store.text().contains(KEY), "{}", store.text());
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars.as_deref(), Some("abc••••••456"));
+        assert!(!model.dirty, "nothing staged");
+    }
+
+    #[test]
+    fn settings_tab_keeps_device_row_staged_when_key_is_saved() {
+        let (settings, _store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Pool, 1, Some(&view));
+
+        tab.save_key(&settings, KeyName::WigleToken, "exampletoken789").expect("a notice");
+
+        assert!(tab.dirty());
+        assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu), "the row stays staged");
+        // Only the row makes the tab dirty.
+        tab.step(Row::Pool, -1, Some(&view));
+        assert!(!tab.dirty());
+        assert_eq!(settings.saved().api_keys.wigle_token, "exampletoken789");
+    }
+
+    #[test]
+    fn settings_tab_saves_key_empty_when_cleared() {
+        let (settings, _store) = stored(&with_key());
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, "");
+
+        let wanted = TextLine::new("WDGWars key cleared, saved to wartui.toml", Tone::Ok);
+        assert_eq!(said, Some(wanted));
+        assert_eq!(settings.saved().api_keys.wdgwars, "");
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars, None);
+        assert!(!model.dirty);
+    }
+
+    #[test]
+    fn settings_tab_keeps_saved_key_when_hold_ends_and_after_a_later_apply() {
+        let (settings, store) = stored("");
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Fan, 1, Some(&view));
+        let (commands, _received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone());
+        let at = clock();
+        let applying = tab.apply_live(&controls, &snapshot, at);
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+
+        tab.save_key(&settings, KeyName::WigleName, "AIDexamplename").expect("a notice");
+
+        let old = fan_at(40);
+        let name = Some("AID••••••ame".to_owned());
+        tab.follow(Form::open(&old, &settings), None, false, at + Duration::from_secs(1));
+        let held = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!((held.keys.wigle_name.clone(), held.dirty), (name.clone(), false), "held");
+        tab.follow(Form::open(&old, &settings), None, false, at + HOLD_FOR);
+        let ended = model(&tab, Stage::Idle, Some(&old), true);
+        assert_eq!((ended.keys.wigle_name.clone(), ended.dirty), (name.clone(), false), "ended");
+
+        tab.step(Row::Pool, 1, Some(&old));
+        let applying = tab.apply_live(&controls, &snapshot, at + HOLD_FOR);
+        assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
+        assert_eq!(settings.saved().api_keys.wigle_name, "AIDexamplename");
+        assert!(store.text().contains("AIDexamplename"), "{}", store.text());
+        assert_eq!(model(&tab, Stage::Idle, Some(&old), true).keys.wigle_name, name);
+    }
+
+    #[test]
+    fn settings_tab_changes_nothing_when_key_save_fails() {
+        let (settings, store) = stored(&with_key());
+        store.refusing.store(true, Ordering::Relaxed);
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, "newkey000111");
+
+        let why = "WDGWars key not saved; could not save: the store is full";
+        assert_eq!(said, Some(TextLine::new(why, Tone::Warning)));
+        assert_eq!(settings.saved().api_keys.wdgwars, KEY);
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(model.keys.wdgwars.as_deref(), Some("abc••••••456"));
+        assert!(!model.dirty);
+    }
+
+    #[test]
+    fn settings_tab_says_nothing_when_key_is_set_to_its_saved_text() {
+        let (settings, store) = stored(&with_key());
+        let mut tab = offline(&settings);
+
+        let said = tab.save_key(&settings, KeyName::Wdgwars, &format!(" {KEY} "));
+
+        assert_eq!(said, None);
+        assert_eq!(store.saves.load(Ordering::Relaxed), 0, "nothing saved");
     }
 
     #[test]

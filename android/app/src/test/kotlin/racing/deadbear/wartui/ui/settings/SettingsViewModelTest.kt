@@ -33,7 +33,6 @@ import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.KeyName
-import racing.deadbear.wartui.core.KeyState
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.SettingsGroup
@@ -82,6 +81,9 @@ class SettingsViewModelTest {
     private fun excludedModel(vararg ssids: String) = appModel(settings = settingsModel(excluded = ssids.toList()))
 
     private val fan = rowCard(SettingsRow.FAN)
+
+    /** One key saved, as the model masks it; the mask is invented. */
+    private val wdgwarsSaved = KeysShown(wdgwars = "abc••••••456", wigleName = null, wigleToken = null)
 
     private val formatAsked = Confirm(ticket = 7UL, line = TextLine("everything on the 29.7 GB card is erased", Tone.WARNING))
 
@@ -160,30 +162,84 @@ class SettingsViewModelTest {
         }
 
     @Test
-    fun `settings view model sends set key and no apply when key is set`() =
+    fun `settings view model shows masked key when key is saved`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            models.value = appModel(settings = settingsModel(keys = wdgwarsSaved))
+            advanceUntilIdle()
+
+            assertEquals(wdgwarsSaved, settings.uiState.value.keys)
+        }
+
+    @Test
+    fun `settings view model sends set key when key is set`() =
         runTest(dispatcher) {
             val settings = viewModel()
 
             settings.setKey(KeyName.WDGWARS, "invented-wdgwars-key-0000")
-            settings.clearKey(KeyName.WIGLE_TOKEN)
 
             sent(SettingsIntent.SetKey(KeyName.WDGWARS, "invented-wdgwars-key-0000"))
-            sent(SettingsIntent.SetKey(KeyName.WIGLE_TOKEN, ""))
-            // A key saves only with APPLY on the tab, with everything else staged.
+            // The core saves a key the moment it hears of it: nothing waits for APPLY.
             notSent(SettingsIntent.Apply)
         }
 
     @Test
-    fun `settings view model shows key as changed when model says staged`() =
+    fun `settings view model does not send when key text is blank`() =
         runTest(dispatcher) {
             val settings = viewModel()
 
-            models.value =
-                appModel(settings = settingsModel(keys = KeysShown(KeyState.CHANGED, KeyState.SET, KeyState.CLEARED), dirty = true))
+            // The core reads empty text as a clear, which only CLEAR's yes may send.
+            settings.setKey(KeyName.WDGWARS, "")
+            settings.setKey(KeyName.WIGLE_TOKEN, "   ")
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model clears key only when clear is confirmed`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WDGWARS)
             advanceUntilIdle()
 
-            assertEquals(KeysShown(KeyState.CHANGED, KeyState.SET, KeyState.CLEARED), settings.uiState.value.keys)
-            assertEquals(true, settings.uiState.value.dirty)
+            assertEquals(KeyName.WDGWARS, settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
+
+            settings.confirmClear()
+            advanceUntilIdle()
+
+            sent(SettingsIntent.SetKey(KeyName.WDGWARS, ""))
+            assertNull(settings.uiState.value.clearConfirm)
+        }
+
+    @Test
+    fun `settings view model sends nothing when clear is cancelled`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WDGWARS)
+            settings.cancelClear()
+            advanceUntilIdle()
+            // A yes that lands after the no finds no confirmation up.
+            settings.confirmClear()
+
+            assertNull(settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model does not ask to clear when key is not set`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(keys = wdgwarsSaved)))
+
+            settings.askClear(KeyName.WIGLE_TOKEN)
+            advanceUntilIdle()
+            settings.confirmClear()
+
+            assertNull(settings.uiState.value.clearConfirm)
+            verify(core, never()).send(any())
         }
 
     @Test
@@ -193,7 +249,8 @@ class SettingsViewModelTest {
             val settings = viewModel()
 
             settings.setKey(KeyName.WIGLE_TOKEN, key)
-            models.value = appModel(settings = settingsModel(keys = KeysShown(KeyState.NOT_SET, KeyState.NOT_SET, KeyState.CHANGED)))
+            models.value =
+                appModel(settings = settingsModel(keys = KeysShown(wdgwars = null, wigleName = null, wigleToken = "inv••••••000")))
             advanceUntilIdle()
 
             assertFalse(
