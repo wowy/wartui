@@ -36,6 +36,11 @@ import racing.deadbear.wartui.platform.files.SharedFiles
  * core has no word for: the row expanded, the reason shown, the share and bulk-delete choices
  * asked, and what the last save or share came to.
  *
+ * A job of one capture's draws in that capture's row, where the operator tapped, not over a list
+ * that may have scrolled it away. A `ShareReady` names no capture, so the capture is the one the
+ * last `PrepareShare` named, and a save's or share's result goes to the top line when that is
+ * unknown or gone.
+ *
  * **Nothing uploads without the operator's yes.** [confirmUpload] is the one place
  * `ConfirmUpload` is built, and the upload sheet's UPLOAD its one caller. It sends only while the
  * model still asks with the ticket the sheet showed, so a sheet restored after a rotation or a
@@ -128,8 +133,19 @@ class CapturesViewModel(
             local.update { it.copy(asking = asking.copy(shown = lock)) }
             return
         }
-        send(CapturesIntent.PrepareShare(asking.capture, what, asking.to))
+        prepareShare(asking.capture, what, asking.to)
         closeAsking()
+    }
+
+    /**
+     * The export's SHARE CSV or SAVE CSV: [capture]'s CSV straight [to] the share sheet or the
+     * picker, the choice made, unless its card locks `shareExport`.
+     */
+    fun shareExport(
+        capture: String,
+        to: ShareTo,
+    ) {
+        guarded(capture, Allowed::shareExport) { prepareShare(capture, ShareWhat.EXPORT, to) }
     }
 
     fun uploadAllNew() {
@@ -189,27 +205,39 @@ class CapturesViewModel(
 
     /** Hands [ready]'s files to the launcher, once per ticket, and puts the job away in the core. */
     private fun handOn(ready: JobModel.ShareReady) {
-        if (ready.ticket in local.value.launched) return
-        local.update { it.copy(launched = it.launched + ready.ticket) }
+        val last = local.value.lastLaunched
+        if (last != null && ready.ticket <= last) return
+        local.update { it.copy(lastLaunched = ready.ticket) }
         send(CapturesIntent.DismissJob)
+        val capture = local.value.sharing
         val shared = SharedFiles(ready.paths, ready.mime)
         viewModelScope.launch {
-            val told =
+            val handed =
                 when (ready.to) {
                     ShareTo.SHARE -> {
-                        if (files.share(shared)) null else JobLine.NotShared
+                        if (files.share(shared)) null else Handed.NotShared
                     }
 
                     ShareTo.SAVE -> {
                         when (val saved = files.save(shared)) {
-                            is SaveResult.Saved -> JobLine.Saved(saved.count)
+                            is SaveResult.Saved -> Handed.Saved(saved.count)
                             SaveResult.Canceled -> null
-                            SaveResult.Failed -> JobLine.NotSaved
+                            SaveResult.Failed -> Handed.NotSaved
                         }
                     }
                 }
-            told?.let { line -> local.update { it.copy(told = line) } }
+            handed?.let { result -> local.update { it.copy(told = Told(capture, result)) } }
         }
+    }
+
+    /** Sends the share, remembering [capture] for the `ShareReady` that names none. */
+    private fun prepareShare(
+        capture: String,
+        what: ShareWhat,
+        to: ShareTo,
+    ) {
+        local.update { it.copy(sharing = capture) }
+        send(CapturesIntent.PrepareShare(capture, what, to))
     }
 
     /**
@@ -254,19 +282,30 @@ private sealed interface Asking {
     data object BulkDelete : Asking
 }
 
+/** What a save or a share came to, and the [capture] it was asked from, if known. */
+private data class Told(
+    val capture: String?,
+    val handed: Handed,
+)
+
 /** A locked action's reason, under [capture]'s actions. */
 private data class LockShown(
     val capture: String,
     val line: TextLine,
 )
 
-/** What the ViewModel keeps of its own. [launched] is every `ShareReady` ticket already handed on. */
+/**
+ * What the ViewModel keeps of its own. [sharing] is the capture the last `PrepareShare` named.
+ * [lastLaunched] is the last `ShareReady` ticket handed on: tickets only increase, so one at or
+ * below it was handed on already.
+ */
 private data class Local(
     val expanded: String? = null,
     val lockShown: LockShown? = null,
     val asking: Asking? = null,
-    val told: JobLine? = null,
-    val launched: Set<ULong> = emptySet(),
+    val told: Told? = null,
+    val sharing: String? = null,
+    val lastLaunched: ULong? = null,
 ) {
     fun forgetting(names: Set<String>): Local {
         val share = asking as? Asking.ShareWhat
@@ -283,13 +322,9 @@ private fun capturesUiState(
     local: Local,
 ): CapturesUiState {
     if (!model.loaded) return CapturesUiState.Loading
-    val started = { capture: String ->
-        model.rows
-            .firstOrNull { it.capture == capture }
-            ?.started
-            ?.text ?: capture
-    }
-    val (jobLine, jobSheet) = job(model.job, started)
+    val listed = model.rows.map { it.capture }.toSet()
+    // The model's job wins over the phone's own line: it is the newer.
+    val placed = job(model.job, listed) ?: local.told?.let { placed(it, listed) } ?: Placed()
     val asked =
         when (val asking = local.asking) {
             null -> {
@@ -320,32 +355,59 @@ private fun capturesUiState(
                     card = card,
                     expanded = card.capture == local.expanded,
                     lock = local.lockShown?.takeIf { it.capture == card.capture }?.line,
+                    job = placed.row?.takeIf { it.capture == card.capture }?.job,
                 )
             },
-        jobLine = jobLine ?: local.told,
+        jobLine = placed.top,
         // The model's sheet wins: it is what the core waits on.
-        sheet = jobSheet ?: asked,
+        sheet = placed.sheet ?: asked,
     )
 }
 
-/** The line or the sheet [job] shows, the capture named by when it [started]. */
+/** Where a job draws: the top line, one capture's row, or a sheet. */
+private data class Placed(
+    val top: JobLine? = null,
+    val row: InRow? = null,
+    val sheet: CapturesSheet? = null,
+)
+
+private data class InRow(
+    val capture: String,
+    val job: RowJob,
+)
+
+/** [told] in its capture's row, or on the top line when that is unknown or not [listed]. */
+private fun placed(
+    told: Told,
+    listed: Set<String>,
+): Placed =
+    if (told.capture != null && told.capture in listed) {
+        Placed(row = InRow(told.capture, RowJob.Told(told.handed)))
+    } else {
+        Placed(top = JobLine.Told(told.handed))
+    }
+
+/** Where [job] draws, a capture's own in its row while the list shows it; null for no job. */
 private fun job(
     job: JobModel?,
-    started: (String) -> String,
-): Pair<JobLine?, CapturesSheet?> {
-    val line = { it: JobLine -> it to null }
-    val sheet = { it: CapturesSheet -> null to it }
+    listed: Set<String>,
+): Placed? {
+    val top = { it: JobLine -> Placed(top = it) }
+    val sheet = { it: CapturesSheet -> Placed(sheet = it) }
     val upload = { it: UploadStage -> sheet(CapturesSheet.Upload(it)) }
+    val row = { capture: String, it: RowJob, otherwise: JobLine ->
+        if (capture in listed) Placed(row = InRow(capture, it)) else top(otherwise)
+    }
     return when (job) {
-        null -> null to null
+        null -> null
 
-        is JobModel.Exporting -> line(JobLine.Exporting(started(job.capture)))
+        is JobModel.Exporting -> row(job.capture, RowJob.Exporting, JobLine.Exporting(job.capture))
 
-        is JobModel.Exported -> line(JobLine.Ended(job.line))
+        is JobModel.Exported -> row(job.capture, RowJob.Exported(job.line), JobLine.Ended(job.line))
 
         is JobModel.DeleteConfirm -> sheet(CapturesSheet.Delete(job.ticket, job.line))
 
-        is JobModel.Deleted -> line(JobLine.Ended(job.line))
+        is JobModel.Deleted -> top(JobLine.Ended(job.line))
 
         is JobModel.UploadPreparing -> upload(UploadStage.UploadPreparing(job.captures.toInt()))
 
@@ -357,11 +419,12 @@ private fun job(
 
         is JobModel.Uploaded -> upload(UploadStage.Uploaded(job.outcome))
 
-        is JobModel.SharePreparing -> line(JobLine.Preparing(started(job.capture)))
+        is JobModel.SharePreparing -> row(job.capture, RowJob.Preparing, JobLine.Preparing(job.capture))
 
-        // Handed on by the ViewModel and dismissed at once: it draws nothing.
-        is JobModel.ShareReady -> null to null
+        // Handed on by the ViewModel and dismissed at once: it draws nothing, and leaves the
+        // phone's own line in place.
+        is JobModel.ShareReady -> null
 
-        is JobModel.Failed -> line(JobLine.Ended(job.line))
+        is JobModel.Failed -> top(JobLine.Ended(job.line))
     }
 }

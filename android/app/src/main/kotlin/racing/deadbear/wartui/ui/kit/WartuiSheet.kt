@@ -33,6 +33,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  *
  * The caller shows it by composing it and hides it by not, so whether it is up is the caller's
  * state.
+ *
+ * @param modifier applies to the sheet's surface inside its own window, so a parent's alignment
+ *   does not belong there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

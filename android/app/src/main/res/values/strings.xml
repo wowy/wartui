@@ -144,7 +144,14 @@
     <string name="captures_save_what">Save the capture\'s database, or its WiGLE CSV?</string>
     <string name="captures_database">DATABASE</string>
     <string name="captures_wigle_csv">WIGLE CSV</string>
-    <!-- The job's line, filled with the capture's start: exporting 2026-12-06 09:14… -->
+    <!-- A capture's job, in its row. -->
+    <string name="captures_row_exporting">exporting…</string>
+    <string name="captures_row_preparing">preparing…</string>
+    <!-- An export that ended, over its counts, and the CSV's share and save. -->
+    <string name="captures_exported">exported to a compressed WiGLE CSV, ready to share</string>
+    <string name="captures_share_csv">SHARE CSV</string>
+    <string name="captures_save_csv">SAVE CSV</string>
+    <!-- The job's line over the list, for a capture the list does not show, filled with its file name. -->
     <string name="captures_exporting">exporting %1$s…</string>
     <string name="captures_preparing">preparing %1$s…</string>
     <!-- What a save or a share came to. A save names no folder, and a failure's reason goes to the log. -->

@@ -269,6 +269,7 @@ private fun CapturesRoute(
                 onUpload = captures::upload,
                 onExport = captures::export,
                 onShare = captures::askShare,
+                onShareExport = captures::shareExport,
                 onDelete = captures::delete,
                 onDeleteExport = captures::deleteExport,
                 onUploadAllNew = captures::uploadAllNew,

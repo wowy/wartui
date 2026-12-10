@@ -14,11 +14,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import racing.deadbear.wartui.appcore.AppLog
 import java.io.File
@@ -52,6 +56,7 @@ class AndroidFileLauncher(
     private var attached: ComponentActivity? = null
     private var launcher: ActivityResultLauncher<Intent>? = null
     private var pending: CompletableDeferred<ActivityResult>? = null
+    private val picking = Mutex()
 
     fun attach(activity: ComponentActivity) {
         attached = activity
@@ -130,20 +135,65 @@ class AndroidFileLauncher(
             } catch (e: ActivityNotFoundException) {
                 log.warn("the phone has no picker for ${picker.action}: ${e.message}")
                 return SaveResult.Failed
-            } ?: return SaveResult.Canceled
+            }
+        val to =
+            when (picked) {
+                is Pick.Picked -> {
+                    picked.uri
+                }
+
+                Pick.Canceled -> {
+                    return SaveResult.Canceled
+                }
+
+                Pick.Unavailable -> {
+                    log.warn("not saved: no activity to show the picker")
+                    return SaveResult.Failed
+                }
+            }
+        // What a failure discards. The one file's document may be one the operator chose to
+        // overwrite, so it joins only once open for writing, when its old content is gone anyway.
+        val created = mutableListOf<Uri>()
         return try {
             withContext(io) {
-                if (one != null) copy(one, picked) else copyInto(picked, sources, files.mime)
+                if (one != null) {
+                    copy(one, to) { created += to }
+                    SaveResult.Saved(1)
+                } else {
+                    copyInto(to, sources, files.mime, created)
+                }
             }
-            SaveResult.Saved(sources.size)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { discard(created) }
+            throw e
         } catch (e: IOException) {
             log.warn("not saved: ${e.message}")
+            discard(created)
             SaveResult.Failed
         } catch (e: SecurityException) {
             log.warn("not saved: ${e.message}")
+            discard(created)
             SaveResult.Failed
         }
     }
+
+    /** Deletes what a failed save made, so no partial copy is left for a whole one. */
+    private suspend fun discard(documents: List<Uri>) =
+        withContext(io) {
+            documents.forEach { document ->
+                try {
+                    if (!DocumentsContract.deleteDocument(context.contentResolver, document)) {
+                        log.warn("left a partial copy at $document: the provider deleted nothing")
+                    }
+                } catch (e: IOException) {
+                    log.warn("left a partial copy at $document: ${e.message}")
+                } catch (e: SecurityException) {
+                    log.warn("left a partial copy at $document: ${e.message}")
+                } catch (e: UnsupportedOperationException) {
+                    log.warn("left a partial copy at $document: ${e.message}")
+                }
+            }
+        }
 
     /** Each path's `content://` URI, or null for a path the provider does not expose. */
     private suspend fun uris(paths: List<String>): List<Uri>? =
@@ -157,45 +207,84 @@ class AndroidFileLauncher(
             }
         }
 
-    /** The picker's answer to [intent], once an activity is started to show it; null when cancelled. */
-    private suspend fun pick(intent: Intent): Uri? =
-        withContext(main) {
-            started.filterNotNull().first()
-            // Set with the activity that started, on this thread.
-            val launcher = launcher ?: return@withContext null
-            val answer = CompletableDeferred<ActivityResult>()
-            pending = answer
-            try {
-                launcher.launch(intent)
-                val result = answer.await()
-                result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
-            } finally {
-                if (pending === answer) pending = null
+    /**
+     * The picker's answer to [intent], once an activity is started to show it. [pending] holds one
+     * wait, so picks queue on [picking].
+     */
+    private suspend fun pick(intent: Intent): Pick =
+        picking.withLock {
+            withContext(main) {
+                started.filterNotNull().first()
+                // Set with the activity that started, on this thread.
+                val launcher = launcher ?: return@withContext Pick.Unavailable
+                val answer = CompletableDeferred<ActivityResult>()
+                pending = answer
+                try {
+                    launcher.launch(intent)
+                    val result = answer.await()
+                    val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
+                    if (uri != null) Pick.Picked(uri) else Pick.Canceled
+                } finally {
+                    if (pending === answer) pending = null
+                }
             }
         }
 
+    /**
+     * Writes [file] over [to], calling [opened] once [to] is open and truncated. Several providers
+     * keep a longer file's tail under mode `"w"`.
+     */
     private fun copy(
         file: File,
         to: Uri,
+        opened: () -> Unit = {},
     ) {
-        val out = context.contentResolver.openOutputStream(to, "w") ?: throw IOException("no stream to write ${file.name} to")
+        val out = context.contentResolver.openOutputStream(to, "wt") ?: throw IOException("no stream to write ${file.name} to")
+        opened()
         out.use { sink -> file.inputStream().use { it.copyTo(sink) } }
     }
 
-    /** Copies [files] into the folder [tree] names, each a new document. */
+    /**
+     * Copies [files] into the folder [tree] names, each a new document added to [created].
+     *
+     * It saves nothing when the folder already holds one of the names: a provider renames a clash
+     * per file (`x.db` to `x (1).db`), which would part a database from its WAL.
+     */
     private fun copyInto(
         tree: Uri,
         files: List<File>,
         mime: String,
-    ) {
-        val folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        created: MutableList<Uri>,
+    ): SaveResult {
+        val folderId = DocumentsContract.getTreeDocumentId(tree)
+        val held = names(DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId))
+        val clash = files.firstOrNull { it.name in held }
+        if (clash != null) {
+            log.warn("not saved: the folder already holds ${clash.name}")
+            return SaveResult.Failed
+        }
+        val folder = DocumentsContract.buildDocumentUriUsingTree(tree, folderId)
         files.forEach { file ->
             // A WAL is SQLite's own file, of no type a folder's app knows.
             val type = if (file.name.endsWith("-wal")) "application/octet-stream" else mime
             val document =
                 DocumentsContract.createDocument(context.contentResolver, folder, type, file.name)
                     ?: throw IOException("the folder took no ${file.name}")
+            created += document
             copy(file, document)
+        }
+        return SaveResult.Saved(files.size)
+    }
+
+    /** The display names of the documents [children] lists. */
+    private fun names(children: Uri): Set<String> {
+        val cursor =
+            context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?: throw IOException("the folder lists nothing")
+        return cursor.use { rows ->
+            buildSet {
+                while (rows.moveToNext()) rows.getString(0)?.let(::add)
+            }
         }
     }
 
@@ -203,5 +292,16 @@ class AndroidFileLauncher(
         val clip = ClipData.newRawUri(null, uris.first())
         uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
         return clip
+    }
+
+    /** What a picker came to. [Unavailable] is no activity to show it, which is a failure, not a cancel. */
+    private sealed interface Pick {
+        data class Picked(
+            val uri: Uri,
+        ) : Pick
+
+        data object Canceled : Pick
+
+        data object Unavailable : Pick
     }
 }

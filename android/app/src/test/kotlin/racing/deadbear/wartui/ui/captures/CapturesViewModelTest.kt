@@ -26,7 +26,6 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
-import org.mockito.kotlin.wheneverBlocking
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.allowed
 import racing.deadbear.wartui.appcore.appModel
@@ -172,6 +171,23 @@ class CapturesViewModelTest {
         }
 
     @Test
+    fun `captures view model clears shown reason when share is asked`() =
+        runTest(dispatcher) {
+            val locked = first.copy(running = true, can = allowed(delete = running))
+            val captures = viewModel(listed(listOf(locked, second)))
+
+            captures.delete(locked.capture)
+            advanceUntilIdle()
+            assertEquals(running, captures.loaded().rows[0].lock)
+
+            captures.askShare(second.capture, ShareTo.SHARE)
+            advanceUntilIdle()
+
+            assertEquals(listOf(null, null), captures.loaded().rows.map { it.lock })
+            assertInstanceOf(CapturesSheet.ShareWhat::class.java, captures.loaded().sheet)
+        }
+
+    @Test
     fun `captures view model sends confirm delete with ticket when delete is approved`() =
         runTest(dispatcher) {
             val captures = viewModel()
@@ -298,7 +314,7 @@ class CapturesViewModelTest {
     @Test
     fun `captures view model hands paths to launcher when share is ready`() =
         runTest(dispatcher) {
-            wheneverBlocking { files.share(any()) }.thenReturn(true)
+            whenever { files.share(any()) }.thenReturn(true)
             val captures = viewModel()
 
             publish(listed(job = shareReady(5UL)))
@@ -311,20 +327,21 @@ class CapturesViewModelTest {
     @Test
     fun `captures view model saves when share was asked for save`() =
         runTest(dispatcher) {
-            wheneverBlocking { files.save(any()) }.thenReturn(SaveResult.Saved(2))
+            whenever { files.save(any()) }.thenReturn(SaveResult.Saved(2))
             val captures = viewModel()
 
             publish(listed(job = shareReady(6UL, ShareTo.SAVE)))
 
             verifyBlocking(files) { save(SharedFiles(listOf("/data/captures/a.csv.gz", "/data/captures/a-2.csv.gz"), "application/gzip")) }
             verifyBlocking(files, never()) { share(any()) }
-            assertEquals(JobLine.Saved(2), captures.loaded().jobLine)
+            // No PrepareShare from this ViewModel named the capture, so the line goes over the list.
+            assertEquals(JobLine.Told(Handed.Saved(2)), captures.loaded().jobLine)
         }
 
     @Test
     fun `captures view model launches share once per ticket`() =
         runTest(dispatcher) {
-            wheneverBlocking { files.share(any()) }.thenReturn(true)
+            whenever { files.share(any()) }.thenReturn(true)
             val captures = viewModel()
 
             publish(listed(job = shareReady(7UL)))
@@ -375,5 +392,66 @@ class CapturesViewModelTest {
 
             sent(CapturesIntent.PrepareShare(locked.capture, ShareWhat.EXPORT, ShareTo.SAVE))
             assertNull(captures.loaded().sheet)
+        }
+
+    @Test
+    fun `captures view model draws exported job in the row of its capture`() =
+        runTest(dispatcher) {
+            val counts = TextLine("48,211 sightings 31,002 deduped in 1 file", Tone.OK)
+            val exported = JobModel.Exported(second.capture, listOf("/data/captures/b.csv.gz"), counts)
+            val captures = viewModel(listed(job = exported))
+
+            assertEquals(listOf(null, RowJob.Exported(counts)), captures.loaded().rows.map { it.job })
+            assertNull(captures.loaded().jobLine)
+        }
+
+    @Test
+    fun `captures view model draws exporting in the row of its capture`() =
+        runTest(dispatcher) {
+            val captures = viewModel(listed(job = JobModel.Exporting(first.capture)))
+
+            assertEquals(listOf(RowJob.Exporting, null), captures.loaded().rows.map { it.job })
+            assertNull(captures.loaded().jobLine)
+        }
+
+    @Test
+    fun `captures view model sends prepare share of export when share csv is tapped`() =
+        runTest(dispatcher) {
+            val counts = TextLine("48,211 sightings", Tone.OK)
+            val captures = viewModel(listed(job = JobModel.Exported(first.capture, listOf("/data/captures/a.csv.gz"), counts)))
+
+            captures.shareExport(first.capture, ShareTo.SHARE)
+
+            sent(CapturesIntent.PrepareShare(first.capture, ShareWhat.EXPORT, ShareTo.SHARE))
+        }
+
+    @Test
+    fun `captures view model sends nothing and shows reason when share csv is locked`() =
+        runTest(dispatcher) {
+            val unreadable = TextLine("unreadable", Tone.HINT)
+            val locked = first.copy(can = allowed(shareExport = unreadable))
+            val counts = TextLine("48,211 sightings", Tone.OK)
+            val captures = viewModel(listed(listOf(locked, second), JobModel.Exported(locked.capture, emptyList(), counts)))
+
+            captures.shareExport(locked.capture, ShareTo.SAVE)
+            advanceUntilIdle()
+
+            assertEquals(unreadable, captures.loaded().rows[0].lock)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `captures view model shows save result under capture it was asked for`() =
+        runTest(dispatcher) {
+            whenever { files.save(any()) }.thenReturn(SaveResult.Saved(1))
+            val captures = viewModel()
+
+            captures.askShare(second.capture, ShareTo.SAVE)
+            captures.share(ShareWhat.EXPORT)
+            publish(listed(job = shareReady(9UL, ShareTo.SAVE)))
+            publish(listed())
+
+            assertEquals(listOf(null, RowJob.Told(Handed.Saved(1))), captures.loaded().rows.map { it.job })
+            assertNull(captures.loaded().jobLine)
         }
 }

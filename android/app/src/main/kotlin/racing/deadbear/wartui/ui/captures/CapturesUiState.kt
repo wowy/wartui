@@ -9,7 +9,7 @@ import racing.deadbear.wartui.core.TextLine
 
 /**
  * What the Captures tab draws. Every line comes worded from the app core's model, but for the
- * phone's own words for a save or a share, which the core never sees.
+ * phone's own words for a save or a share, which the core never sees, and the export's heading.
  */
 @Immutable
 sealed interface CapturesUiState {
@@ -18,7 +18,8 @@ sealed interface CapturesUiState {
 
     /**
      * The directory read. [error] is why it could not be, in place of the list. [jobLine] is the
-     * job's line under the list's buttons, and [sheet] the sheet up, if any.
+     * line of a job that names no capture in the list, under the list's buttons, and [sheet] the
+     * sheet up, if any.
      */
     data class Loaded(
         val error: TextLine?,
@@ -28,25 +29,63 @@ sealed interface CapturesUiState {
     ) : CapturesUiState
 }
 
-/** One capture: its [card], whether its actions are open, and the [lock] reason a tap asked for. */
+/**
+ * One capture: its [card], whether its actions are open, the [lock] reason a tap asked for, and
+ * the [job] of its own, drawn in the row where the operator tapped.
+ */
 @Immutable
 data class CaptureRow(
     val card: CaptureCard,
     val expanded: Boolean,
     val lock: TextLine?,
+    val job: RowJob?,
 )
 
-/** The one line a job leaves on the list. */
+/** What a save or a share came to, in the phone's own words: the core never sees it. */
+@Immutable
+sealed interface Handed {
+    /** A save that copied [count] files. */
+    data class Saved(
+        val count: Int,
+    ) : Handed
+
+    /** A save that failed. Why is in the log. */
+    data object NotSaved : Handed
+
+    /** A share no app could take. */
+    data object NotShared : Handed
+}
+
+/** A job of one capture's, under its row's site lines. */
+@Immutable
+sealed interface RowJob {
+    data object Exporting : RowJob
+
+    /** A share or a save being readied. */
+    data object Preparing : RowJob
+
+    /** An export that ended, its counts as the model words them, and the CSV's share and save. */
+    data class Exported(
+        val line: TextLine,
+    ) : RowJob
+
+    /** What the save or share asked from this row came to. */
+    data class Told(
+        val handed: Handed,
+    ) : RowJob
+}
+
+/** The one line a job leaves over the list, when it names no capture the list shows. */
 @Immutable
 sealed interface JobLine {
-    /** An export under way, of the capture that [started] then. */
+    /** An export under way, of the capture by its file [name]. */
     data class Exporting(
-        val started: String,
+        val name: String,
     ) : JobLine
 
-    /** A share or a save being readied, of the capture that [started] then. */
+    /** A share or a save being readied, of the capture by its file [name]. */
     data class Preparing(
-        val started: String,
+        val name: String,
     ) : JobLine
 
     /** A job that ended, as the model words it. */
@@ -54,16 +93,10 @@ sealed interface JobLine {
         val line: TextLine,
     ) : JobLine
 
-    /** A save that copied [count] files. */
-    data class Saved(
-        val count: Int,
+    /** What a save or a share came to, its capture unknown or gone from the list. */
+    data class Told(
+        val handed: Handed,
     ) : JobLine
-
-    /** A save that failed. Why is in the log. */
-    data object NotSaved : JobLine
-
-    /** A share no app could take. */
-    data object NotShared : JobLine
 }
 
 /** The sheet up over the list. */

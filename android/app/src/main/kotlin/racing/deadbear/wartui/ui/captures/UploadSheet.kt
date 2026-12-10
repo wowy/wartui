@@ -33,13 +33,13 @@ data class UploadActions(
 /**
  * The upload, one sheet over the model's stages. UPLOAD is the only button that sends the yes,
  * with the ticket the confirm was drawn with. While it sends, the sheet cannot be put away: STOP
- * is the way to end it.
+ * is the way to end it. [placement] places the body in a preview alone, as [SheetFrame]'s does.
  */
 @Composable
 internal fun UploadSheet(
     stage: UploadStage,
     actions: UploadActions,
-    modifier: Modifier = Modifier,
+    placement: Modifier,
 ) {
     val onDismiss =
         when (stage) {
@@ -47,7 +47,7 @@ internal fun UploadSheet(
             is UploadStage.UploadRefused, is UploadStage.Uploaded -> actions.onClose
             is UploadStage.Uploading -> ({})
         }
-    SheetFrame(onDismiss = onDismiss, modifier = modifier, dismissable = stage !is UploadStage.Uploading) {
+    SheetFrame(onDismiss = onDismiss, placement = placement, dismissable = stage !is UploadStage.Uploading) {
         when (stage) {
             is UploadStage.UploadPreparing -> Preparing(stage, actions)
             is UploadStage.UploadConfirm -> Confirm(stage, actions)

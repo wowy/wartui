@@ -59,13 +59,23 @@ class AppCapturesTest {
 
             onNodeWithTag(CapturesTags.EXPORT).performScrollTo().performClick()
             waitUntil(DEADLINE_MS) { exists(row and hasText("+ csv", substring = true)) }
-            onNodeWithTag(CapturesTags.JOB_LINE).assertIsDisplayed()
+            waitUntil(DEADLINE_MS) { exists(hasTestTag(CapturesTags.EXPORTED)) }
+            onNodeWithTag(CapturesTags.EXPORTED).performScrollTo().assertIsDisplayed()
+
+            // A test click reaches a node off the screen too, so each sheet is checked on it
+            // before its button is tapped. CANCEL alone: DATABASE and WIGLE CSV leave the app.
+            onNodeWithTag(CapturesTags.SHARE).performScrollTo().performClick()
+            val shareSheet = hasTestTag(CapturesTags.SHARE_SHEET)
+            waitUntil(DEADLINE_MS) { exists(shareSheet) }
+            onNode(shareSheet).assertIsDisplayed()
+            onNode(hasText(context.getString(R.string.captures_cancel)) and hasAnyAncestor(shareSheet)).performClick()
+            waitUntil(DEADLINE_MS) { !exists(shareSheet) }
 
             onNodeWithTag(CapturesTags.DELETE).performScrollTo().performClick()
-            val yes =
-                hasText(context.getString(R.string.captures_delete)) and
-                    hasAnyAncestor(hasTestTag(CapturesTags.DELETE_SHEET))
+            val deleteSheet = hasTestTag(CapturesTags.DELETE_SHEET)
+            val yes = hasText(context.getString(R.string.captures_delete)) and hasAnyAncestor(deleteSheet)
             waitUntil(DEADLINE_MS) { exists(yes) }
+            onNode(deleteSheet).assertIsDisplayed()
             onNode(yes).performClick()
             waitUntil(DEADLINE_MS) { !exists(row) }
         }

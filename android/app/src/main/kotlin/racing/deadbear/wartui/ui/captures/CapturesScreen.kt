@@ -51,6 +51,9 @@ object CapturesTags {
     const val EMPTY = "captures_empty"
     const val JOB_LINE = "captures_job_line"
     const val EXPORT = "captures_export"
+    const val EXPORTED = "captures_exported"
+    const val SHARE = "captures_share"
+    const val SHARE_SHEET = "captures_share_sheet"
     const val DELETE = "captures_delete"
     const val DELETE_SHEET = "captures_delete_sheet"
 
@@ -65,6 +68,7 @@ data class CapturesActions(
     val onUpload: (String) -> Unit,
     val onExport: (String) -> Unit,
     val onShare: (String, ShareTo) -> Unit,
+    val onShareExport: (String, ShareTo) -> Unit,
     val onDelete: (String) -> Unit,
     val onDeleteExport: (String) -> Unit,
     val onUploadAllNew: () -> Unit,
@@ -81,8 +85,8 @@ data class CapturesActions(
 
 /**
  * The Captures tab, drawn from [state]: the list's buttons and the job's line over every capture,
- * newest first, one row expanded to its actions at a time. It holds no state: a sheet is up while
- * [state] says so.
+ * newest first, one row expanded to its actions at a time, and a capture's own job in its row. It
+ * holds no state: a sheet is up while [state] says so.
  */
 @Composable
 fun CapturesScreen(
@@ -166,33 +170,50 @@ private fun Loaded(
     }
 }
 
-/** The job's line, and CLOSE once it has ended. */
+/** The job's line over the list, and CLOSE once it has ended. */
 @Composable
 private fun JobLineRow(
     line: JobLine,
     onClose: () -> Unit,
 ) {
-    val (text, tone, closes) =
+    val worded =
         when (line) {
-            is JobLine.Exporting -> Told(stringResource(R.string.captures_exporting, line.started), KitTone.Hint, false)
-            is JobLine.Preparing -> Told(stringResource(R.string.captures_preparing, line.started), KitTone.Hint, false)
-            is JobLine.Ended -> Told(line.line.text, line.line.tone.toKit(), true)
-            is JobLine.Saved -> Told(pluralStringResource(R.plurals.captures_saved, line.count, line.count), KitTone.Ok, true)
-            JobLine.NotSaved -> Told(stringResource(R.string.captures_not_saved), KitTone.Fault, true)
-            JobLine.NotShared -> Told(stringResource(R.string.captures_not_shared), KitTone.Fault, true)
+            is JobLine.Exporting -> Worded(stringResource(R.string.captures_exporting, line.name), KitTone.Hint, false)
+            is JobLine.Preparing -> Worded(stringResource(R.string.captures_preparing, line.name), KitTone.Hint, false)
+            is JobLine.Ended -> Worded(line.line.text, line.line.tone.toKit(), true)
+            is JobLine.Told -> worded(line.handed)
         }
+    ClosingLine(worded, onClose, Modifier.testTag(CapturesTags.JOB_LINE))
+}
+
+/** A save's or a share's line, which CLOSE puts away. */
+@Composable
+private fun worded(handed: Handed): Worded =
+    when (handed) {
+        is Handed.Saved -> Worded(pluralStringResource(R.plurals.captures_saved, handed.count, handed.count), KitTone.Ok, true)
+        Handed.NotSaved -> Worded(stringResource(R.string.captures_not_saved), KitTone.Fault, true)
+        Handed.NotShared -> Worded(stringResource(R.string.captures_not_shared), KitTone.Fault, true)
+    }
+
+/** A line, and CLOSE beside it when [worded] says it closes. */
+@Composable
+private fun ClosingLine(
+    worded: Worded,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         StatusLine(
-            text = text,
-            tone = tone,
-            modifier = Modifier.weight(1f).testTag(CapturesTags.JOB_LINE),
+            text = worded.text,
+            tone = worded.tone,
+            modifier = modifier.weight(1f),
             maxLines = Int.MAX_VALUE,
         )
-        if (closes) {
+        if (worded.closes) {
             BlockButton(
                 text = stringResource(R.string.captures_close),
                 onClick = onClose,
@@ -202,7 +223,7 @@ private fun JobLineRow(
     }
 }
 
-private data class Told(
+private data class Worded(
     val text: String,
     val tone: KitTone,
     val closes: Boolean,
@@ -243,8 +264,50 @@ private fun CaptureRowView(
             SiteLine(stringResource(R.string.captures_wigle), card.wigle)
             Marks(card)
         }
+        row.job?.let { RowJobView(it, card, actions) }
         if (row.expanded) Actions(card, actions)
         row.lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    }
+}
+
+/** The capture's own job, under its site lines whether or not the row is expanded. */
+@Composable
+private fun RowJobView(
+    job: RowJob,
+    card: CaptureCard,
+    actions: CapturesActions,
+) {
+    when (job) {
+        RowJob.Exporting -> ClosingLine(Worded(stringResource(R.string.captures_row_exporting), KitTone.Hint, false), actions.onDismissJob)
+        RowJob.Preparing -> ClosingLine(Worded(stringResource(R.string.captures_row_preparing), KitTone.Hint, false), actions.onDismissJob)
+        is RowJob.Exported -> ExportedBlock(job.line, card, actions)
+        is RowJob.Told -> ClosingLine(worded(job.handed), actions.onDismissJob)
+    }
+}
+
+/**
+ * An export that ended: what it made, its counts, and the CSV's share and save, which go straight
+ * to the share sheet or the picker, the choice made.
+ */
+@Composable
+private fun ExportedBlock(
+    line: TextLine,
+    card: CaptureCard,
+    actions: CapturesActions,
+) {
+    val lock = card.can.shareExport
+    val capture = card.capture
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag(CapturesTags.EXPORTED),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StatusLine(stringResource(R.string.captures_exported), KitTone.Ok, maxLines = Int.MAX_VALUE)
+        StatusLine(line, maxLines = Int.MAX_VALUE)
+        TwoActions(
+            { Action(R.string.captures_share_csv, lock, it) { actions.onShareExport(capture, ShareTo.SHARE) } },
+            { Action(R.string.captures_save_csv, lock, it) { actions.onShareExport(capture, ShareTo.SAVE) } },
+        )
+        BlockButton(text = stringResource(R.string.captures_close), onClick = actions.onDismissJob)
     }
 }
 
@@ -291,7 +354,7 @@ private fun Actions(
         )
         TwoActions(
             { Action(R.string.captures_export, can.export, it.testTag(CapturesTags.EXPORT)) { actions.onExport(capture) } },
-            { Action(R.string.captures_share, null, it) { actions.onShare(capture, ShareTo.SHARE) } },
+            { Action(R.string.captures_share, null, it.testTag(CapturesTags.SHARE)) { actions.onShare(capture, ShareTo.SHARE) } },
         )
         TwoActions(
             { Action(R.string.captures_save_to, null, it) { actions.onShare(capture, ShareTo.SAVE) } },
@@ -334,27 +397,33 @@ private fun Action(
     )
 }
 
+/**
+ * The sheet [sheet] names. [placement] is where a preview draws its body in place; a real sheet
+ * opens in its own window and takes none of the screen's layout.
+ */
 @Composable
 private fun Sheet(
     sheet: CapturesSheet,
     actions: CapturesActions,
-    modifier: Modifier,
+    placement: Modifier,
 ) {
     when (sheet) {
         is CapturesSheet.Delete -> {
-            DeleteSheet(sheet, actions, modifier)
+            DeleteSheet(sheet, actions, placement)
         }
 
         is CapturesSheet.ShareWhat -> {
-            SheetFrame(onDismiss = actions.onCloseAsking, modifier = modifier) { ShareWhatBody(sheet, actions) }
+            SheetFrame(onDismiss = actions.onCloseAsking, placement = placement, tag = CapturesTags.SHARE_SHEET) {
+                ShareWhatBody(sheet, actions)
+            }
         }
 
         CapturesSheet.BulkDelete -> {
-            SheetFrame(onDismiss = actions.onCloseAsking, modifier = modifier) { BulkDeleteBody(actions) }
+            SheetFrame(onDismiss = actions.onCloseAsking, placement = placement) { BulkDeleteBody(actions) }
         }
 
         is CapturesSheet.Upload -> {
-            UploadSheet(sheet.stage, actions.upload, modifier)
+            UploadSheet(sheet.stage, actions.upload, placement)
         }
     }
 }
@@ -364,7 +433,7 @@ private fun Sheet(
 private fun DeleteSheet(
     sheet: CapturesSheet.Delete,
     actions: CapturesActions,
-    modifier: Modifier,
+    placement: Modifier,
 ) {
     val yes = stringResource(R.string.captures_delete)
     val no = stringResource(R.string.captures_cancel)
@@ -377,14 +446,14 @@ private fun DeleteSheet(
             destructive = true,
             onYes = onYes,
             onNo = actions.onCancelDelete,
-            modifier = modifier,
+            modifier = placement,
         )
     } else {
         ConfirmSheet(
             line = sheet.line.text,
             onYes = onYes,
             onNo = actions.onCancelDelete,
-            modifier = modifier.testTag(CapturesTags.DELETE_SHEET),
+            modifier = Modifier.testTag(CapturesTags.DELETE_SHEET),
             yes = yes,
             no = no,
             destructive = true,
@@ -438,20 +507,23 @@ private fun ColumnScope.BulkDeleteBody(actions: CapturesActions) {
 }
 
 /**
- * A sheet of this tab's, or in a preview, which has no window for one, its body where [modifier]
- * places it.
+ * A sheet of this tab's, tagged [tag] for the emulator test, or in a preview, which has no window
+ * for one, its body where [placement] puts it. The real sheet takes no [placement]: on the sheet's
+ * surface, inside its own window, a parent's alignment pushes it off the screen.
  */
 @Composable
 internal fun SheetFrame(
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
+    placement: Modifier,
+    tag: String? = null,
     dismissable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (LocalInspectionMode.current) {
-        WartuiSheetContent(modifier = modifier, content = content)
+        WartuiSheetContent(modifier = placement, content = content)
     } else {
-        WartuiSheet(onDismiss = onDismiss, modifier = modifier, dismissable = dismissable, content = content)
+        val tagged = if (tag != null) Modifier.testTag(tag) else Modifier
+        WartuiSheet(onDismiss = onDismiss, modifier = tagged, dismissable = dismissable, content = content)
     }
 }
 
@@ -549,8 +621,14 @@ private fun rows(
     vararg cards: CaptureCard,
     expanded: String? = null,
     lock: TextLine? = null,
+    job: Pair<String, RowJob>? = null,
 ) = cards.map { card ->
-    CaptureRow(card, expanded = card.capture == expanded, lock = lock?.takeIf { card.capture == expanded })
+    CaptureRow(
+        card,
+        expanded = card.capture == expanded,
+        lock = lock?.takeIf { card.capture == expanded },
+        job = job?.takeIf { it.first == card.capture }?.second,
+    )
 }
 
 internal val SampleList =
@@ -568,6 +646,7 @@ internal val NoCapturesActions =
         onUpload = {},
         onExport = {},
         onShare = { _, _ -> },
+        onShareExport = { _, _ -> },
         onDelete = {},
         onDeleteExport = {},
         onUploadAllNew = {},
@@ -594,10 +673,20 @@ internal fun CapturesPreview(state: CapturesUiState) {
     }
 }
 
-@Preview(widthDp = 360, heightDp = 800)
+@Preview(widthDp = 360, heightDp = 1000)
 @Composable
 private fun CapturesListPreview() {
-    CapturesPreview(SampleList.copy(jobLine = JobLine.Ended(previewLine("exported 48,211 rows, deduped in 2 files", CoreTone.OK))))
+    CapturesPreview(
+        SampleList.copy(
+            rows =
+                rows(
+                    RunningCard,
+                    SentCard,
+                    TestCard,
+                    job = SentCard.capture to RowJob.Exported(previewLine("48,211 sightings 31,002 deduped in 1 file")),
+                ),
+        ),
+    )
 }
 
 @Preview(widthDp = 360, heightDp = 1000)
@@ -605,8 +694,15 @@ private fun CapturesListPreview() {
 private fun CapturesExpandedLockedPreview() {
     CapturesPreview(
         SampleList.copy(
-            rows = rows(RunningCard, SentCard, TestCard, expanded = TestCard.capture, lock = TestCard.can.upload),
-            jobLine = JobLine.Saved(2),
+            rows =
+                rows(
+                    RunningCard,
+                    SentCard,
+                    TestCard,
+                    expanded = TestCard.capture,
+                    lock = TestCard.can.upload,
+                    job = TestCard.capture to RowJob.Told(Handed.Saved(1)),
+                ),
         ),
     )
 }
@@ -616,8 +712,14 @@ private fun CapturesExpandedLockedPreview() {
 private fun CapturesRunningPreview() {
     CapturesPreview(
         SampleList.copy(
-            rows = rows(RunningCard, SentCard, expanded = RunningCard.capture, lock = RunningCard.can.delete),
-            jobLine = JobLine.Exporting("2026-12-07 18:02"),
+            rows =
+                rows(
+                    RunningCard,
+                    SentCard,
+                    expanded = RunningCard.capture,
+                    lock = RunningCard.can.delete,
+                    job = RunningCard.capture to RowJob.Exporting,
+                ),
         ),
     )
 }
@@ -625,7 +727,9 @@ private fun CapturesRunningPreview() {
 @Preview(widthDp = 360, heightDp = 1000)
 @Composable
 private fun CapturesTestDataPreview() {
-    CapturesPreview(SampleList.copy(rows = rows(TestCard, expanded = TestCard.capture), jobLine = JobLine.NotShared))
+    CapturesPreview(
+        SampleList.copy(rows = rows(TestCard, expanded = TestCard.capture, job = TestCard.capture to RowJob.Told(Handed.NotShared))),
+    )
 }
 
 @Preview(widthDp = 360, heightDp = 1000)
@@ -634,7 +738,7 @@ private fun CapturesUnreadablePreview() {
     CapturesPreview(
         SampleList.copy(
             rows = rows(UnreadableCard, expanded = UnreadableCard.capture, lock = UnreadableCard.can.map),
-            jobLine = JobLine.NotSaved,
+            jobLine = JobLine.Told(Handed.NotSaved),
         ),
     )
 }
