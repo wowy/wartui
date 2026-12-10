@@ -5,6 +5,9 @@ package racing.deadbear.wartui.platform.map
  * operator's switch that keeps OpenFreeMap out also deletes them.
  */
 interface TileCache {
-    /** Delete every kept tile. One that cannot be deleted is logged, never thrown. */
+    /**
+     * Delete every kept tile. One that cannot be deleted, or a clear that does not answer in time,
+     * is logged, never thrown.
+     */
     suspend fun clear()
 }

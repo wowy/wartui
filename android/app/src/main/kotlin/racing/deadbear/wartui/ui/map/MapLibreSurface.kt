@@ -42,7 +42,9 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  *
  * Loading a style drops every source and layer added at run time, so the surface keeps what it
  * was last given and draws all of it again on each style it loads. Calls made before a style has
- * loaded are kept the same way, and a camera move made before the map is ready waits for it.
+ * loaded are kept the same way. A camera move waits until the map is ready and its view has a size:
+ * fitting bounds needs the view's size, and a surface made on a return to the tab is given the
+ * latest move before its first layout. Only the latest waiting move is applied.
  */
 class MapLibreSurface(
     context: Context,
@@ -68,6 +70,7 @@ class MapLibreSurface(
     private var open: DrawnSegment? = null
     private var here: Here? = null
     private var waitingCamera: CameraTarget? = null
+    private var awaitingLayout = false
 
     // The lifecycle steps forwarded to the view, so a release steps it down from where it is.
     private var started = false
@@ -106,6 +109,8 @@ class MapLibreSurface(
 
     /** The view leaves the layout: step it down and destroy it. */
     fun release() {
+        // A move still waiting for a layout is dropped with the view.
+        waitingCamera = null
         pause()
         stop()
         mapView.onDestroy()
@@ -144,8 +149,7 @@ class MapLibreSurface(
         )
         ready.addOnCameraIdleListener { drawGrid() }
         basemap?.let(::load)
-        waitingCamera?.let(::move)
-        waitingCamera = null
+        applyCamera()
     }
 
     override fun setBasemap(basemap: Basemap) {
@@ -169,7 +173,42 @@ class MapLibreSurface(
     }
 
     override fun moveCamera(to: CameraTarget) {
-        if (map == null) waitingCamera = to else move(to)
+        waitingCamera = to
+        applyCamera()
+    }
+
+    /** Applies the waiting move once the map is ready and laid out at a size. */
+    private fun applyCamera() {
+        val to = waitingCamera ?: return
+        if (map == null) return
+        if (mapView.width == 0 || mapView.height == 0) {
+            if (!awaitingLayout) {
+                awaitingLayout = true
+                mapView.addOnLayoutChangeListener(
+                    object : View.OnLayoutChangeListener {
+                        override fun onLayoutChange(
+                            view: View,
+                            left: Int,
+                            top: Int,
+                            right: Int,
+                            bottom: Int,
+                            oldLeft: Int,
+                            oldTop: Int,
+                            oldRight: Int,
+                            oldBottom: Int,
+                        ) {
+                            view.removeOnLayoutChangeListener(this)
+                            awaitingLayout = false
+                            // A layout at no size waits again for the next.
+                            applyCamera()
+                        }
+                    },
+                )
+            }
+            return
+        }
+        waitingCamera = null
+        move(to)
     }
 
     private fun source(id: String): GeoJsonSource? = style?.getSourceAs(id)

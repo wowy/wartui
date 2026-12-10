@@ -16,6 +16,7 @@ import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 
 /**
@@ -27,10 +28,15 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefs
  * `Loading` have both arrived: follow starts on for a live trail and off for a saved one, which is
  * fitted once its points are held. A capture that stops while shown keeps its epoch, so it keeps
  * its follow flag and its camera, and coming back to the tab fits nothing again.
+ *
+ * Each time the grid style loads it clears [tiles]: a street tile requested before the switch to
+ * the grid can land in the cache after [racing.deadbear.wartui.platform.map.StreetsCacheWatch]
+ * cleared it, and once the grid has loaded the streets' sources are gone with their requests.
  */
 class MapViewModel(
     private val core: AppCore,
     prefs: PhonePrefs,
+    private val tiles: TileCache,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
 
@@ -74,6 +80,14 @@ class MapViewModel(
 
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }
+
+    /** The map has loaded [basemap]'s style. */
+    fun styleLoaded(basemap: Basemap) {
+        when (basemap) {
+            Basemap.Grid -> viewModelScope.launch { tiles.clear() }
+            Basemap.Streets -> Unit
+        }
+    }
 }
 
 /** Everything the ViewModel holds, folded from the trail, the model and the operator's taps. */

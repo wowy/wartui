@@ -58,6 +58,8 @@ class MapActions(
     val onDrag: () -> Unit,
     val onLatest: () -> Unit,
     val onScan: () -> Unit,
+    /** The map has loaded a basemap's style. */
+    val onStyleLoaded: (Basemap) -> Unit,
 )
 
 /**
@@ -77,7 +79,7 @@ fun MapScreen(
     ) {
         Header(state)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            TrailMap(state = state, onDrag = actions.onDrag, modifier = Modifier.fillMaxSize())
+            TrailMap(state = state, onDrag = actions.onDrag, onStyleLoaded = actions.onStyleLoaded, modifier = Modifier.fillMaxSize())
             Told(state, actions.onScan, Modifier.align(Alignment.TopStart).fillMaxWidth())
             if (state.basemap == Basemap.Streets) {
                 Text(
@@ -167,6 +169,7 @@ private fun Told(
 private fun TrailMap(
     state: MapUiState,
     onDrag: () -> Unit,
+    onStyleLoaded: (Basemap) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (LocalInspectionMode.current) {
@@ -177,8 +180,20 @@ private fun TrailMap(
     val colors = WartuiTheme.colors
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val drag by rememberUpdatedState(onDrag)
+    val styleLoaded by rememberUpdatedState(onStyleLoaded)
     var loaded by remember { mutableStateOf<Basemap?>(null) }
-    val surface = remember { MapLibreSurface(context, colors, onStyleLoaded = { loaded = it }, onDrag = { drag() }) }
+    val surface =
+        remember {
+            MapLibreSurface(
+                context,
+                colors,
+                onStyleLoaded = {
+                    loaded = it
+                    styleLoaded(it)
+                },
+                onDrag = { drag() },
+            )
+        }
     val binder = remember { MapBinder() }
     DisposableEffect(surface) { onDispose { surface.release() } }
     // Declared after the release, so it is removed first.
@@ -219,7 +234,7 @@ private fun MapScreenPreview() {
                     trail = TrailState.Saved,
                     pinned = true,
                 ),
-            actions = MapActions(onFollow = {}, onDrag = {}, onLatest = {}, onScan = {}),
+            actions = MapActions(onFollow = {}, onDrag = {}, onLatest = {}, onScan = {}, onStyleLoaded = {}),
             modifier = Modifier.weight(1f),
         )
     }

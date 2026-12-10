@@ -19,6 +19,31 @@ class MapPartsTest {
     }
 
     @Test
+    fun `graticule draws meridians when the view crosses the antimeridian`() {
+        // The view's west edge, 170, lies east of its east edge, -170, as a map reports it there.
+        val lines = graticuleLines(southWest = LatLon(10.0, 170.0), northEast = LatLon(20.0, -170.0), zoom = 6.0)
+
+        val meridians = lines.filter { it.first().lon == it.last().lon }.map { it.first().lon }
+        val parallels = lines.filter { it.first().lat == it.last().lat }
+        assertTrue(meridians.isNotEmpty())
+        assertTrue(meridians.min() <= 170.0 && meridians.max() >= 190.0, "meridians cover the view: $meridians")
+        assertTrue(parallels.isNotEmpty())
+        assertTrue(parallels.all { it.first().lon <= 170.0 && it.last().lon >= 190.0 }, "parallels cross the view")
+    }
+
+    @Test
+    fun `graticule stays bounded when the view spans the world`() {
+        // A view zoomed out past one world reports more than 360 degrees across.
+        val lines = graticuleLines(southWest = LatLon(-85.0, -540.0), northEast = LatLon(85.0, 540.0), zoom = 0.0)
+
+        val meridians = lines.filter { it.first().lon == it.last().lon }.map { it.first().lon }
+        val step = gridStepDegrees(0.0)
+        assertTrue(meridians.isNotEmpty())
+        // One world, with a step of margin on each side.
+        assertTrue(meridians.max() - meridians.min() <= 360.0 + 2 * step, "meridians span ${meridians.max() - meridians.min()}")
+    }
+
+    @Test
     fun `heats give a color when asked for any heat`() {
         val colors = CoreHeat.entries.map { WartuiColors.Dark.heat(it.toKit()) }
 

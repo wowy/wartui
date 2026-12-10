@@ -14,7 +14,9 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefs
  * it off, and at each start while it is off, so a clear that failed is done at the next. Turning
  * streets on again starts from an empty cache.
  *
- * It runs in the app's scope, not the Map tab's, which may never open.
+ * It runs in the app's scope, not the Map tab's, which may never open. A map open on the streets
+ * when they turn off may still have tiles in flight, which land after this clear, so
+ * [racing.deadbear.wartui.ui.map.MapViewModel] clears again once the grid style has loaded.
  */
 class StreetsCacheWatch(
     prefs: PhonePrefs,

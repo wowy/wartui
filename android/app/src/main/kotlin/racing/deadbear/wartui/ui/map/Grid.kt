@@ -19,6 +19,8 @@ private const val MAX_LINES = 200
 
 private const val MAX_LAT = 85.0
 
+private const val FULL_TURN = 360.0
+
 /** The graticule's spacing at [zoom]: about six lines across a phone's screen, wider as the map zooms out. */
 fun gridStepDegrees(zoom: Double): Double {
     val wanted = SPAN_OVER_LINES / 2.0.pow(zoom)
@@ -30,16 +32,31 @@ internal fun graticule(
     southWest: LatLon,
     northEast: LatLon,
     zoom: Double,
-): String {
+): String = GeoJson.lines(graticuleLines(southWest, northEast, zoom))
+
+/**
+ * The graticule's lines, each a pair of ends. A view across the antimeridian comes with its west
+ * edge east of its east edge, so the east edge is unwrapped past 180: a map draws a longitude
+ * beyond ±180 on the next world, so one range draws continuously where two would meet at a seam.
+ * A view zoomed out past one world is held to 360 degrees, which bounds the lines it asks for.
+ */
+internal fun graticuleLines(
+    southWest: LatLon,
+    northEast: LatLon,
+    zoom: Double,
+): List<List<LatLon>> {
+    val viewWest = southWest.lon
+    val unwrapped = if (northEast.lon < viewWest) northEast.lon + FULL_TURN else northEast.lon
+    val viewEast = unwrapped.coerceAtMost(viewWest + FULL_TURN)
     var step = gridStepDegrees(zoom)
-    while ((northEast.lat - southWest.lat) / step + (northEast.lon - southWest.lon) / step > MAX_LINES && step < STEPS.last()) {
+    while ((northEast.lat - southWest.lat) / step + (viewEast - viewWest) / step > MAX_LINES && step < STEPS.last()) {
         step = STEPS.first { it > step }
     }
     // One step past the view on every side, so a small pan shows no edge before the next rest.
     val south = (floor(southWest.lat / step) * step - step).coerceAtLeast(-MAX_LAT)
     val north = (ceil(northEast.lat / step) * step + step).coerceAtMost(MAX_LAT)
-    val west = floor(southWest.lon / step) * step - step
-    val east = ceil(northEast.lon / step) * step + step
+    val west = floor(viewWest / step) * step - step
+    val east = ceil(viewEast / step) * step + step
     val meridians =
         generateSequence(west) { it + step }
             .takeWhile { it <= east }
@@ -49,5 +66,5 @@ internal fun graticule(
             .takeWhile { it <= north }
             .filter { it >= south }
             .map { lat -> listOf(LatLon(lat, west), LatLon(lat, east)) }
-    return GeoJson.lines((meridians + parallels).take(MAX_LINES * 2).toList())
+    return (meridians + parallels).take(MAX_LINES * 2).toList()
 }

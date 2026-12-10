@@ -325,6 +325,7 @@ private fun MapRoute(
                 onDrag = map::dragged,
                 onLatest = map::latest,
                 onScan = onScan,
+                onStyleLoaded = map::styleLoaded,
             ),
     )
 }

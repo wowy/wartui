@@ -22,6 +22,8 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
@@ -35,6 +37,7 @@ import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
@@ -44,6 +47,8 @@ class MapViewModelTest {
     @Mock private lateinit var core: AppCore
 
     @Mock private lateinit var prefs: PhonePrefs
+
+    @Mock private lateinit var tiles: TileCache
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -64,7 +69,7 @@ class MapViewModelTest {
     private fun TestScope.viewModel(): MapViewModel {
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return MapViewModel(core, prefs).also { advanceUntilIdle() }
+        return MapViewModel(core, prefs, tiles).also { advanceUntilIdle() }
     }
 
     /** The core answers the follower's first ask with [delta], then holds the next ask open. */
@@ -221,5 +226,27 @@ class MapViewModelTest {
             val map = viewModel()
 
             assertNull(map.uiState.value.basemap)
+        }
+
+    @Test
+    fun `map view model clears tiles when the grid style loads`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.styleLoaded(Basemap.Grid)
+            advanceUntilIdle()
+
+            verifyBlocking(tiles) { clear() }
+        }
+
+    @Test
+    fun `map view model leaves tiles when the street style loads`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.styleLoaded(Basemap.Streets)
+            advanceUntilIdle()
+
+            verifyNoInteractions(tiles)
         }
 }

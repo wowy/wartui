@@ -40,6 +40,7 @@ import racing.deadbear.wartui.platform.location.LocationPump
 import racing.deadbear.wartui.platform.location.LocationSink
 import racing.deadbear.wartui.platform.map.MapLibreTileCache
 import racing.deadbear.wartui.platform.map.StreetsCacheWatch
+import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
@@ -96,6 +97,10 @@ class WartuiApplication : Application() {
     lateinit var phonePrefs: PhonePrefs
         private set
 
+    /** The street tiles the map keeps, for the Map tab, which clears them once its grid loads. */
+    lateinit var tileCache: TileCache
+        private set
+
     /** The capture's notification, for the service that shows it. */
     lateinit var notices: CaptureNotifications
         private set
@@ -142,7 +147,8 @@ class WartuiApplication : Application() {
                 LogcatLog(),
             )
         // The street tiles kept on the phone go whenever streets are off, whether or not a core runs.
-        StreetsCacheWatch(phonePrefs, MapLibreTileCache(this, Dispatchers.Main, LogcatLog(MAP_LOG_TAG)), scope)
+        tileCache = MapLibreTileCache(this, Dispatchers.Main, Dispatchers.IO, LogcatLog(MAP_LOG_TAG))
+        StreetsCacheWatch(phonePrefs, tileCache, scope)
         notices = CaptureNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)

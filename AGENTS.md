@@ -390,7 +390,8 @@ the bottom one and a crate of its own.
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
   in DataStore, and sends the core the operator's units. `platform/map` keeps MapLibre's tile
   cache in step with them: the cache holds up to 100 MiB of the streets the map has shown, and
-  `StreetsCacheWatch` deletes it whenever "streets on the map" is off.
+  `StreetsCacheWatch` deletes it whenever "streets on the map" is off; the Map tab deletes it again
+  each time its grid style loads, after any street tile still in flight.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
   and a partial wake lock, and the buzz when the link to the device drops during a capture. The
