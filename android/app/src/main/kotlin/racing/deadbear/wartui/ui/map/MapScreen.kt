@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -107,18 +110,23 @@ fun MapScreen(
         if (state.legend.isNotEmpty()) {
             HeatLegend(labels = state.legend.associate { it.heat.toKit() to it.label })
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The row takes its tallest button's height and each button fills it, so a label that
+        // wraps on a narrow screen or at a large font scale does not leave the two uneven.
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (state.pinned) {
                 BlockButton(
                     text = stringResource(if (state.defaultLive) R.string.map_live_view else R.string.map_latest_capture),
                     onClick = actions.onShowDefault,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
             BlockButton(
                 text = stringResource(R.string.map_follow),
                 onClick = actions.onFollow,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 enabled = !state.following,
             )
         }
@@ -234,6 +242,18 @@ private fun TrailMap(
 @Preview(widthDp = 360, heightDp = 640)
 @Composable
 private fun MapScreenPreview() {
+    PinnedMapPreview()
+}
+
+/** LATEST CAPTURE wraps to two lines here; FOLLOW beside it takes the same height. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenNarrowPreview() {
+    PinnedMapPreview()
+}
+
+@Composable
+private fun PinnedMapPreview() {
     PreviewFrame {
         MapScreen(
             state =
