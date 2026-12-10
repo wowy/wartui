@@ -172,6 +172,19 @@
     <string name="captures_cancel">CANCEL</string>
     <string name="captures_close">CLOSE</string>
 
+    <!-- The Map tab. The count is an estimate, worded as the Scan tab's: ~1,204 unique APs. -->
+    <string name="map_count">~%1$,d unique APs</string>
+    <string name="map_latest">LATEST</string>
+    <string name="map_follow">FOLLOW</string>
+    <!-- One line over the map while it has no trail to draw, and why. -->
+    <string name="map_loading">reading the capture</string>
+    <string name="map_no_capture">No captures yet</string>
+    <string name="map_no_positioned_row">This capture has no positioned Wi-Fi networks</string>
+    <string name="map_unreadable">This capture can\'t be read</string>
+    <string name="map_scan">SCAN</string>
+    <!-- The street map's data, credited on the map as its terms ask. -->
+    <string name="map_attribution">© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors</string>
+
     <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
     <string name="capture_channel">Capture</string>
     <string name="capture_starting">capture starting</string>
@@ -218,7 +231,7 @@
     <string name="settings_keep_screen_on">keep screen on</string>
     <string name="settings_vibrate">vibrate on link drop</string>
     <string name="settings_streets">streets on the map</string>
-    <string name="settings_streets_summary">Street tiles load from OpenFreeMap, which sees roughly where the map is looking</string>
+    <string name="settings_streets_summary">Street tiles load from OpenFreeMap, which sees roughly where the map is looking. Turning this off also deletes the streets saved on this phone.</string>
     <string name="settings_units">units</string>
     <string name="units_meters">m</string>
     <string name="units_feet">ft</string>

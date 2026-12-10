@@ -38,6 +38,8 @@ import racing.deadbear.wartui.platform.health.HealthSink
 import racing.deadbear.wartui.platform.location.AndroidLocationSource
 import racing.deadbear.wartui.platform.location.LocationPump
 import racing.deadbear.wartui.platform.location.LocationSink
+import racing.deadbear.wartui.platform.map.MapLibreTileCache
+import racing.deadbear.wartui.platform.map.StreetsCacheWatch
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
@@ -60,6 +62,7 @@ import racing.deadbear.wartui.service.CaptureNotifications
 import racing.deadbear.wartui.service.CaptureNotifier
 import racing.deadbear.wartui.service.CaptureServiceController
 import racing.deadbear.wartui.service.LinkBuzzer
+import racing.deadbear.wartui.ui.map.MAP_LOG_TAG
 import java.io.File
 
 /**
@@ -70,7 +73,7 @@ import java.io.File
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, and over the phone's location and health, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, and the
- * operator's units are sent to it.
+ * operator's units are sent to it. The kept street tiles are deleted whenever streets are off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -138,6 +141,8 @@ class WartuiApplication : Application() {
                 prefsScope,
                 LogcatLog(),
             )
+        // The street tiles kept on the phone go whenever streets are off, whether or not a core runs.
+        StreetsCacheWatch(phonePrefs, MapLibreTileCache(this, Dispatchers.Main, LogcatLog(MAP_LOG_TAG)), scope)
         notices = CaptureNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)

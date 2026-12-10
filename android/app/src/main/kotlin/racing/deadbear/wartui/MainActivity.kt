@@ -28,6 +28,7 @@ import racing.deadbear.wartui.service.notificationTap
 import racing.deadbear.wartui.ui.captures.CapturesViewModel
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.kit.Tab
+import racing.deadbear.wartui.ui.map.MapViewModel
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
 import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
+        val map = viewModel { MapViewModel(core, app.phonePrefs) }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
@@ -134,7 +136,7 @@ class MainActivity : ComponentActivity() {
             }
             taps.value = null
         }
-        Shell(shell = shell, scan = scan, device = device, settings = settings, captures = captures)
+        Shell(shell = shell, scan = scan, device = device, map = map, settings = settings, captures = captures)
     }
 
     /**

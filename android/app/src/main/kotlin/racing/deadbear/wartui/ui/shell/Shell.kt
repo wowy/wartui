@@ -40,6 +40,9 @@ import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.kit.TabBar
 import racing.deadbear.wartui.ui.kit.Wordmark
+import racing.deadbear.wartui.ui.map.MapActions
+import racing.deadbear.wartui.ui.map.MapScreen
+import racing.deadbear.wartui.ui.map.MapViewModel
 import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
@@ -62,6 +65,7 @@ fun Shell(
     shell: ShellViewModel,
     scan: ScanViewModel,
     device: DeviceViewModel,
+    map: MapViewModel,
     settings: SettingsViewModel,
     captures: CapturesViewModel,
     modifier: Modifier = Modifier,
@@ -109,7 +113,7 @@ fun Shell(
             ) {
                 composable(Tab.Device.name) { DeviceRoute(device) }
                 composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
-                composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
+                composable(Tab.Map.name) { MapRoute(map, onScan = { open(Tab.Scan) }) }
                 composable(Tab.Captures.name) {
                     CapturesRoute(
                         captures,
@@ -292,6 +296,35 @@ private fun CapturesRoute(
                     ),
                 onDismissJob = captures::dismissJob,
                 onOpenScan = onOpenScan,
+            ),
+    )
+}
+
+/**
+ * The core reads the trail only while the map is on screen: it is told when the tab is shown or
+ * the app returns, and when the tab is left or the app goes to the background.
+ */
+@Composable
+private fun MapRoute(
+    map: MapViewModel,
+    onScan: () -> Unit,
+) {
+    val state by map.uiState.collectAsStateWithLifecycle()
+    // A rotation stops the activity and disposes this route, but the tab stays on screen.
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    // ON_START also comes as the route enters composition on a started screen.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { map.shown() }
+    DisposableEffect(map) { onDispose { if (leaving()) map.hidden() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (leaving()) map.hidden() }
+    MapScreen(
+        state = state,
+        actions =
+            MapActions(
+                onFollow = map::follow,
+                onDrag = map::dragged,
+                onLatest = map::latest,
+                onScan = onScan,
             ),
     )
 }

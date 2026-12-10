@@ -1,0 +1,387 @@
+package racing.deadbear.wartui.ui.map
+
+import android.content.Context
+import android.view.View
+import androidx.compose.ui.graphics.toArgb
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import okhttp3.Dispatcher
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.gestures.MoveGestureDetector
+import org.maplibre.android.log.Logger
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.module.http.HttpRequestUtil
+import org.maplibre.android.offline.OfflineManager
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import racing.deadbear.wartui.BuildConfig
+import racing.deadbear.wartui.appcore.AppLog
+import racing.deadbear.wartui.appcore.LogcatLog
+import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.ui.kit.Heat
+import racing.deadbear.wartui.ui.theme.WartuiColors
+
+/**
+ * [MapSurface] on MapLibre: the one class that draws the map, and with [MapLibreSetup] the only
+ * code in the tab that names MapLibre.
+ *
+ * Loading a style drops every source and layer added at run time, so the surface keeps what it
+ * was last given and draws all of it again on each style it loads. Calls made before a style has
+ * loaded are kept the same way, and a camera move made before the map is ready waits for it.
+ */
+class MapLibreSurface(
+    context: Context,
+    private val colors: WartuiColors,
+    private val onStyleLoaded: (Basemap) -> Unit,
+    private val onDrag: () -> Unit,
+) : MapSurface {
+    private val density = context.resources.displayMetrics.density
+
+    private val mapView: MapView
+
+    /** The view to place in the layout. */
+    val view: View
+        get() = mapView
+
+    private var map: MapLibreMap? = null
+    private var style: Style? = null
+    private var basemap: Basemap? = null
+
+    /** Counts style loads, so a load a later one replaced draws nothing. */
+    private var loads = 0
+    private var closed: List<DrawnSegment> = emptyList()
+    private var open: DrawnSegment? = null
+    private var here: Here? = null
+    private var waitingCamera: CameraTarget? = null
+
+    // The lifecycle steps forwarded to the view, so a release steps it down from where it is.
+    private var started = false
+    private var resumed = false
+
+    init {
+        MapLibreSetup.ensure(context)
+        val options =
+            MapLibreMapOptions
+                .createFromAttributes(context)
+                // A texture composes with Compose's layers as a surface view does not.
+                .textureMode(true)
+                // The tab draws the map data's attribution itself, as text that stays on screen.
+                .attributionEnabled(false)
+                .logoEnabled(false)
+                .compassEnabled(false)
+                .rotateGesturesEnabled(false)
+                .tiltGesturesEnabled(false)
+                .foregroundLoadColor(colors.ground.toArgb())
+        mapView = MapView(context, options)
+        mapView.onCreate(null)
+        mapView.getMapAsync(::ready)
+    }
+
+    /** Forwards the screen's lifecycle to the map's view, which needs every step. */
+    val lifecycle =
+        LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> start()
+                Lifecycle.Event.ON_RESUME -> resume()
+                Lifecycle.Event.ON_PAUSE -> pause()
+                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_CREATE, Lifecycle.Event.ON_DESTROY, Lifecycle.Event.ON_ANY -> Unit
+            }
+        }
+
+    /** The view leaves the layout: step it down and destroy it. */
+    fun release() {
+        pause()
+        stop()
+        mapView.onDestroy()
+    }
+
+    private fun start() {
+        if (!started) mapView.onStart()
+        started = true
+    }
+
+    private fun resume() {
+        if (!resumed) mapView.onResume()
+        resumed = true
+    }
+
+    private fun pause() {
+        if (resumed) mapView.onPause()
+        resumed = false
+    }
+
+    private fun stop() {
+        if (started) mapView.onStop()
+        started = false
+    }
+
+    private fun ready(ready: MapLibreMap) {
+        map = ready
+        ready.addOnMoveListener(
+            object : MapLibreMap.OnMoveListener {
+                override fun onMoveBegin(detector: MoveGestureDetector) = onDrag()
+
+                override fun onMove(detector: MoveGestureDetector) = Unit
+
+                override fun onMoveEnd(detector: MoveGestureDetector) = Unit
+            },
+        )
+        ready.addOnCameraIdleListener { drawGrid() }
+        basemap?.let(::load)
+        waitingCamera?.let(::move)
+        waitingCamera = null
+    }
+
+    override fun setBasemap(basemap: Basemap) {
+        this.basemap = basemap
+        if (map != null) load(basemap)
+    }
+
+    override fun setClosed(segments: List<DrawnSegment>) {
+        closed = segments
+        source(TRAIL)?.setGeoJson(GeoJson.trail(segments))
+    }
+
+    override fun setOpen(segment: DrawnSegment?) {
+        open = segment
+        source(OPEN)?.setGeoJson(GeoJson.trail(listOfNotNull(segment)))
+    }
+
+    override fun setHere(here: Here?) {
+        this.here = here
+        source(HERE)?.setGeoJson(GeoJson.here(here))
+    }
+
+    override fun moveCamera(to: CameraTarget) {
+        if (map == null) waitingCamera = to else move(to)
+    }
+
+    private fun source(id: String): GeoJsonSource? = style?.getSourceAs(id)
+
+    private fun load(basemap: Basemap) {
+        val map = map ?: return
+        val load = ++loads
+        // The outgoing style's sources go with it: nothing is drawn until the next has loaded.
+        style = null
+        map.setStyle(Style.Builder().fromUri(basemap.uri)) { loaded ->
+            if (load != loads) return@setStyle
+            addTrail(loaded)
+            style = loaded
+            setClosed(closed)
+            setOpen(open)
+            setHere(here)
+            drawGrid()
+            onStyleLoaded(basemap)
+        }
+    }
+
+    /** The trail's, the open segment's and "here"'s sources and layers, over the basemap's. */
+    private fun addTrail(style: Style) {
+        style.addSource(GeoJsonSource(TRAIL, GeoJson.EMPTY))
+        style.addSource(GeoJsonSource(OPEN, GeoJson.EMPTY))
+        style.addSource(GeoJsonSource(HERE, GeoJson.EMPTY))
+        val hereColor = colors.notice.toArgb()
+        style.addLayer(
+            FillLayer(HERE_RING, HERE)
+                .withFilter(Expression.eq(Expression.geometryType(), "Polygon"))
+                .withProperties(
+                    PropertyFactory.fillColor(hereColor),
+                    PropertyFactory.fillOpacity(RING_OPACITY),
+                    PropertyFactory.fillOutlineColor(hereColor),
+                ),
+        )
+        style.addLayer(line(TRAIL, TRAIL))
+        style.addLayer(line(OPEN, OPEN))
+        style.addLayer(
+            CircleLayer(HERE_DOT, HERE)
+                .withFilter(Expression.eq(Expression.geometryType(), "Point"))
+                .withProperties(
+                    PropertyFactory.circleRadius(DOT_RADIUS),
+                    PropertyFactory.circleColor(hereColor),
+                    PropertyFactory.circleStrokeColor(colors.ground.toArgb()),
+                    PropertyFactory.circleStrokeWidth(DOT_STROKE),
+                ),
+        )
+    }
+
+    /**
+     * A trail line, colored by its features' heat. It is wide enough to read at arm's length,
+     * and its round joins and caps let two segments meet cleanly.
+     */
+    private fun line(
+        id: String,
+        source: String,
+    ): LineLayer {
+        val stops = Heat.entries.map { Expression.stop(it.name, Expression.color(colors.heat(it).toArgb())) }
+        return LineLayer(id, source).withProperties(
+            PropertyFactory.lineColor(
+                Expression.match(Expression.get(GeoJson.HEAT), Expression.color(colors.heat(Heat.Zero).toArgb()), *stops.toTypedArray()),
+            ),
+            PropertyFactory.lineWidth(
+                Expression.interpolate(
+                    Expression.exponential(LINE_BASE),
+                    Expression.zoom(),
+                    Expression.stop(LINE_ZOOM_LOW, LINE_WIDTH_LOW),
+                    Expression.stop(LINE_ZOOM_HIGH, LINE_WIDTH_HIGH),
+                ),
+            ),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        )
+    }
+
+    /** The graticule for the view as it rests, on the grid style alone. */
+    private fun drawGrid() {
+        if (basemap != Basemap.Grid) return
+        val map = map ?: return
+        val grid = source(GRID) ?: return
+        val bounds = map.projection.visibleRegion.latLngBounds
+        grid.setGeoJson(
+            graticule(
+                southWest = LatLon(bounds.latitudeSouth, bounds.longitudeWest),
+                northEast = LatLon(bounds.latitudeNorth, bounds.longitudeEast),
+                zoom = map.cameraPosition.zoom,
+            ),
+        )
+    }
+
+    private fun move(to: CameraTarget) {
+        val map = map ?: return
+        when (to) {
+            is CameraTarget.Point -> {
+                val at = LatLng(to.at.lat, to.at.lon)
+                // From the world view the map opens at, a point is shown at street scale; after
+                // that the operator's zoom stands.
+                val update =
+                    if (map.cameraPosition.zoom < STREET_ZOOM_MIN) {
+                        CameraUpdateFactory.newLatLngZoom(at, STREET_ZOOM)
+                    } else {
+                        CameraUpdateFactory.newLatLng(at)
+                    }
+                map.easeCamera(update, EASE_MS)
+            }
+
+            is CameraTarget.Bounds -> {
+                val bounds = LatLngBounds.from(to.northEast.lat, to.northEast.lon, to.southWest.lat, to.southWest.lon)
+                map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, (FIT_PADDING_DP * density).toInt()))
+            }
+        }
+    }
+
+    private companion object {
+        const val TRAIL = "wartui-trail"
+        const val OPEN = "wartui-trail-open"
+        const val HERE = "wartui-here"
+        const val HERE_RING = "wartui-here-ring"
+        const val HERE_DOT = "wartui-here-dot"
+
+        /** The grid style's own source, which the graticule fills (`assets/map/style-grid.json`). */
+        const val GRID = "grid"
+
+        const val RING_OPACITY = 0.15f
+        const val DOT_RADIUS = 7f
+        const val DOT_STROKE = 2f
+        const val LINE_BASE = 1.5f
+        const val LINE_ZOOM_LOW = 10
+        const val LINE_ZOOM_HIGH = 18
+        const val LINE_WIDTH_LOW = 4f
+        const val LINE_WIDTH_HIGH = 12f
+        const val STREET_ZOOM_MIN = 10.0
+        const val STREET_ZOOM = 15.0
+        const val EASE_MS = 500
+        const val FIT_PADDING_DP = 48
+    }
+}
+
+private val Basemap.uri: String
+    get() =
+        when (this) {
+            Basemap.Streets -> "asset://map/style-dark.json"
+            Basemap.Grid -> "asset://map/style-grid.json"
+        }
+
+/** The ambient tile cache's cap: a home region and its usual routes at street zoom. */
+const val MAP_CACHE_BYTES = 100L * 1024 * 1024
+
+/** The Logcat tag map requests are logged under: `adb logcat -s wartui-map`. */
+const val MAP_LOG_TAG = "wartui-map"
+
+/**
+ * MapLibre's process-wide setup, done once before the first map view or style loads: the cache's
+ * size, which MapLibre reads before a style's first request, and the HTTP client every request
+ * goes through. Main thread only, as MapLibre's own setup is.
+ */
+internal object MapLibreSetup {
+    private var done = false
+
+    /** The most requests in flight to one host, as MapLibre's own client allows. */
+    private const val PER_HOST = 20
+
+    fun ensure(context: Context) {
+        if (done) return
+        done = true
+        val app = context.applicationContext
+        // MapLibre's own lines name a tile by its URL or its z/x/y, which say where the map looked,
+        // and a bug report's log must not show where the phone was. The `wartui-map` line stands
+        // in for them.
+        Logger.setVerbosity(Logger.NONE)
+        // Before the HTTP client, whose user agent reads it.
+        MapLibre.getInstance(app)
+        HttpRequestUtil.setLogEnabled(false)
+        HttpRequestUtil.setOkHttpClient(
+            OkHttpClient
+                .Builder()
+                .dispatcher(Dispatcher().apply { maxRequestsPerHost = PER_HOST })
+                .addInterceptor(MapRequestLog("Wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
+                .build(),
+        )
+        OfflineManager.getInstance(app).setMaximumAmbientCacheSize(MAP_CACHE_BYTES, null)
+    }
+}
+
+/**
+ * Names the app to the tile host, as OpenFreeMap asks, and logs one line for each request that
+ * reaches the network: a request served from MapLibre's cache never reaches OkHttp. The line names
+ * the kind and the host and never the path, whose `z/x/y` says where the map looked: a bug
+ * report's log must not show where the phone was.
+ */
+class MapRequestLog(
+    private val userAgent: String,
+    private val log: AppLog,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        log.info("map request: ${kindOf(request.url)} from ${request.url.host}")
+        return chain.proceed(request.newBuilder().header("User-Agent", userAgent).build())
+    }
+}
+
+/** What a request fetches, from its path's shape alone. */
+private fun kindOf(url: HttpUrl): String {
+    val segments = url.pathSegments
+    val last = segments.lastOrNull().orEmpty()
+    return when {
+        "fonts" in segments -> "glyphs"
+        "sprites" in segments -> "sprite"
+        TILE_SUFFIXES.any { last.endsWith(it) } -> "tile"
+        else -> "metadata"
+    }
+}
+
+private val TILE_SUFFIXES = listOf(".pbf", ".mvt", ".png", ".jpg", ".webp")

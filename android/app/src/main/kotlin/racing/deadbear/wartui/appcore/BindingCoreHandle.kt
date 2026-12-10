@@ -2,6 +2,7 @@ package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModelNumbered
 import racing.deadbear.wartui.core.Rejected
+import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -12,6 +13,12 @@ class BindingCoreHandle(
     override fun model(): AppModelNumbered = app.model()
 
     override suspend fun nextModel(after: ULong): AppModelNumbered? = app.nextModel(after)
+
+    override suspend fun nextTrail(
+        epoch: UInt,
+        afterSeq: UInt,
+        rev: ULong,
+    ): TrailDelta? = app.nextTrail(epoch, afterSeq, rev)
 
     override fun send(intent: WartuiIntent): Sent =
         try {

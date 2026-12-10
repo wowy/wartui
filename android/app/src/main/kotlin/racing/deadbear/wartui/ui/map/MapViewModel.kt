@@ -1,0 +1,156 @@
+package racing.deadbear.wartui.ui.map
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.TrailState
+import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
+
+/**
+ * The Map tab's state: the trail [TrailFollower] reads, the model's words for it, and where the
+ * camera goes. It is the activity's, not the tab's, so the trail outlives leaving the tab. It
+ * moves no camera: it publishes a [CameraMove], which [MapBinder] applies.
+ *
+ * Follow and fit are decided once per epoch, when its first delta and a model of that epoch past
+ * `Loading` have both arrived: follow starts on for a live trail and off for a saved one, which is
+ * fitted once its points are held. A capture that stops while shown keeps its epoch, so it keeps
+ * its follow flag and its camera, and coming back to the tab fits nothing again.
+ */
+class MapViewModel(
+    private val core: AppCore,
+    prefs: PhonePrefs,
+) : ViewModel() {
+    private val follower = TrailFollower(core)
+
+    private val fold = MutableStateFlow(Fold(model = core.models.value.map))
+
+    val uiState: StateFlow<MapUiState> =
+        fold
+            .map { it.ui() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, fold.value.ui())
+
+    init {
+        viewModelScope.launch { follower.run() }
+        viewModelScope.launch {
+            follower.trail.filterNotNull().collect { trail -> fold.update { it.copy(trail = trail).settled() } }
+        }
+        viewModelScope.launch {
+            core.models
+                .map { it.map }
+                .distinctUntilChanged()
+                .collect { model -> fold.update { it.copy(model = model).settled() } }
+        }
+        viewModelScope.launch {
+            prefs.state
+                .map { loaded -> loaded?.let { if (it.streetsOnMap) Basemap.Streets else Basemap.Grid } }
+                .distinctUntilChanged()
+                .collect { basemap -> fold.update { it.copy(basemap = basemap) } }
+        }
+    }
+
+    /** The tab is on screen: the core reads the trail only while it is. */
+    fun shown() = core.send(WartuiIntent.Map(MapIntent.Visible(true)))
+
+    /** The tab is left, or the app goes to the background. */
+    fun hidden() = core.send(WartuiIntent.Map(MapIntent.Visible(false)))
+
+    /** Return from a picked capture to the default. */
+    fun latest() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
+
+    /** The operator tapped FOLLOW: the camera goes to "here" and stays on it. */
+    fun follow() = fold.update { it.copy(following = true, followedTo = null).settled() }
+
+    /** The operator dragged the map, so it stops following. */
+    fun dragged() = fold.update { it.copy(following = false) }
+}
+
+/** Everything the ViewModel holds, folded from the trail, the model and the operator's taps. */
+private data class Fold(
+    val trail: Trail? = null,
+    val model: MapModel,
+    /** The latest model of the trail's epoch. */
+    val shown: MapModel? = null,
+    val basemap: Basemap? = null,
+    /** The epoch whose follow and fit are decided, 0 for none: epochs start at 1. */
+    val decided: UInt = 0u,
+    val fitPending: Boolean = false,
+    val following: Boolean = false,
+    /** Where the camera last went for "here", so an unmoved position moves nothing. */
+    val followedTo: LatLon? = null,
+    val camera: CameraMove? = null,
+)
+
+private fun Fold.settled(): Fold {
+    val trail = trail ?: return this
+    val shown = model.takeIf { it.epoch == trail.epoch } ?: shown?.takeIf { it.epoch == trail.epoch }
+    var next = copy(shown = shown)
+    if (shown != null && decided != trail.epoch) {
+        next =
+            when (shown.state) {
+                // A first read under way: a saved trail's points have not arrived.
+                TrailState.Loading -> {
+                    next
+                }
+
+                TrailState.Live, is TrailState.Empty -> {
+                    next.copy(
+                        decided = trail.epoch,
+                        following = true,
+                        followedTo = null,
+                        fitPending = false,
+                    )
+                }
+
+                TrailState.Saved -> {
+                    next.copy(decided = trail.epoch, following = false, fitPending = true)
+                }
+            }
+    }
+    if (next.fitPending) {
+        fit(trail)?.let { next = next.moved(it).copy(fitPending = false) }
+    }
+    val here = model.here?.let { LatLon(it.lat, it.lon) }
+    if (next.following && here != null && here != next.followedTo) {
+        next = next.moved(CameraTarget.Point(here)).copy(followedTo = here)
+    }
+    return next
+}
+
+private fun Fold.moved(to: CameraTarget) = copy(camera = CameraMove(id = (camera?.id ?: 0L) + 1, to = to))
+
+/** The bounds of every point the trail holds, or null while it holds none. */
+private fun fit(trail: Trail): CameraTarget? {
+    val points = (trail.closed + listOfNotNull(trail.open)).flatMap { it.points }
+    if (points.isEmpty()) return null
+    val southWest = LatLon(points.minOf { it.lat }, points.minOf { it.lon })
+    val northEast = LatLon(points.maxOf { it.lat }, points.maxOf { it.lon })
+    return if (southWest == northEast) CameraTarget.Point(southWest) else CameraTarget.Bounds(southWest, northEast)
+}
+
+private fun Fold.ui(): MapUiState =
+    MapUiState(
+        epoch = trail?.epoch ?: 0u,
+        closed = trail?.closed.orEmpty(),
+        open = trail?.open,
+        here = model.here,
+        following = following,
+        camera = camera,
+        basemap = basemap,
+        title = shown?.title,
+        totalAps = shown?.totalAps,
+        legend = shown?.legend.orEmpty(),
+        trail = shown?.state ?: TrailState.Loading,
+        pinned = shown?.pinned ?: false,
+    )

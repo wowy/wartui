@@ -1,0 +1,225 @@
+package racing.deadbear.wartui.ui.map
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.mockito.Mock
+import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.mapModel
+import racing.deadbear.wartui.appcore.trailDelta
+import racing.deadbear.wartui.appcore.trailSegment
+import racing.deadbear.wartui.core.EmptyWhy
+import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.TrailDelta
+import racing.deadbear.wartui.core.TrailState
+import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MockitoExtension::class)
+class MapViewModelTest {
+    @Mock private lateinit var core: AppCore
+
+    @Mock private lateinit var prefs: PhonePrefs
+
+    private val dispatcher = StandardTestDispatcher()
+
+    private val models = MutableStateFlow(appModel())
+
+    private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
+    @BeforeEach
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun TestScope.viewModel(): MapViewModel {
+        whenever(core.models).thenReturn(models)
+        whenever(prefs.state).thenReturn(saved)
+        return MapViewModel(core, prefs).also { advanceUntilIdle() }
+    }
+
+    /** The core answers the follower's first ask with [delta], then holds the next ask open. */
+    private suspend fun trailIs(delta: TrailDelta) {
+        whenever { core.nextTrail(0u, 0u, 0UL) }.thenReturn(delta)
+        whenever { core.nextTrail(delta.epoch, delta.closed.lastOrNull()?.seq ?: 0u, delta.rev) } doSuspendableAnswer
+            { awaitCancellation() }
+    }
+
+    private fun show(map: MapModel) {
+        models.value = appModel(map = map)
+    }
+
+    @Test
+    fun `map view model sends visible when tab is shown`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.shown()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.Visible(true)))
+        }
+
+    @Test
+    fun `map view model sends not visible when app goes to background`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.hidden()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.Visible(false)))
+        }
+
+    @Test
+    fun `map view model publishes a camera move to here when follow is on`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+            val first = map.uiState.value.camera
+
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.001, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertEquals(CameraTarget.Point(LatLon(10.0, 20.0)), first?.to)
+            val next = map.uiState.value.camera
+            assertEquals(CameraTarget.Point(LatLon(10.001, 20.0)), next?.to)
+            assertTrue((next?.id ?: 0L) > (first?.id ?: 0L), "a new move has a new id")
+        }
+
+    @Test
+    fun `map view model stops following when map is dragged`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+            val before = map.uiState.value.camera
+
+            map.dragged()
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.001, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertFalse(map.uiState.value.following)
+            assertEquals(before, map.uiState.value.camera)
+        }
+
+    @Test
+    fun `map view model publishes a fit once when saved capture loads`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u, closed = listOf(trailSegment(1u, 10.0 to 20.0, 10.01 to 20.02))))
+            show(mapModel(epoch = 1u, state = TrailState.Saved, title = null))
+            val map = viewModel()
+            val fit = map.uiState.value.camera
+
+            // The phone moves while the saved trail is shown.
+            show(mapModel(epoch = 1u, state = TrailState.Saved, title = null, here = Here(10.5, 20.5, 5.0)))
+            advanceUntilIdle()
+
+            assertEquals(CameraTarget.Bounds(LatLon(10.0, 20.0), LatLon(10.01, 20.02)), fit?.to)
+            assertEquals(fit, map.uiState.value.camera)
+            assertFalse(map.uiState.value.following)
+        }
+
+    @Test
+    fun `map view model keeps follow when watched capture stops`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u, closed = listOf(trailSegment(1u, 10.0 to 20.0, 10.01 to 20.02))))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.01, 20.02, 5.0)))
+            val map = viewModel()
+
+            // The scan stops: the same epoch, now saved.
+            show(mapModel(epoch = 1u, state = TrailState.Saved, here = Here(10.01, 20.02, 5.0)))
+            advanceUntilIdle()
+
+            assertTrue(map.uiState.value.following)
+            assertEquals(
+                CameraTarget.Point(LatLon(10.01, 20.02)),
+                map.uiState.value.camera
+                    ?.to,
+            )
+        }
+
+    @Test
+    fun `map view model ignores model when its epoch is not the trails`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            // The model has moved to the next capture before its trail has.
+            show(mapModel(epoch = 2u, state = TrailState.Live, totalAps = 50UL, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+
+            val state = map.uiState.value
+            assertNull(state.title)
+            assertNull(state.totalAps)
+            assertEquals(TrailState.Loading, state.trail)
+            assertFalse(state.following)
+            assertNull(state.camera)
+        }
+
+    @Test
+    fun `map view model sends show latest when latest is tapped`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.latest()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.Show(capture = null)))
+        }
+
+    @Test
+    fun `map view model shows scan button when no capture exists`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Empty(EmptyWhy.NO_CAPTURE), title = null))
+            val map = viewModel()
+
+            assertTrue(map.uiState.value.offersScan)
+        }
+
+    @Test
+    fun `map view model picks grid when streets are off`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(streetsOnMap = false)
+
+            val map = viewModel()
+
+            assertEquals(Basemap.Grid, map.uiState.value.basemap)
+        }
+
+    @Test
+    fun `map view model picks no basemap when preferences have not loaded`() =
+        runTest(dispatcher) {
+            saved.value = null
+
+            val map = viewModel()
+
+            assertNull(map.uiState.value.basemap)
+        }
+}

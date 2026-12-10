@@ -159,6 +159,9 @@ dependencies {
     implementation(libs.navigation.compose)
     // The phone's own preferences, kept between runs.
     implementation(libs.datastore.preferences)
+    // The Map tab's map, and the HTTP client it fetches street tiles through.
+    implementation(libs.maplibre)
+    implementation(libs.okhttp)
     // The FileProvider a share reads a capture through.
     implementation(libs.androidx.core)
     // What a preview renders through.
