@@ -29,6 +29,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.captures.CapturesActions
+import racing.deadbear.wartui.ui.captures.CapturesScreen
+import racing.deadbear.wartui.ui.captures.CapturesViewModel
+import racing.deadbear.wartui.ui.captures.UploadActions
 import racing.deadbear.wartui.ui.device.DeviceActions
 import racing.deadbear.wartui.ui.device.DeviceScreen
 import racing.deadbear.wartui.ui.device.DeviceViewModel
@@ -59,6 +63,7 @@ fun Shell(
     scan: ScanViewModel,
     device: DeviceViewModel,
     settings: SettingsViewModel,
+    captures: CapturesViewModel,
     modifier: Modifier = Modifier,
 ) {
     val header by shell.uiState.collectAsStateWithLifecycle()
@@ -105,7 +110,14 @@ fun Shell(
                 composable(Tab.Device.name) { DeviceRoute(device) }
                 composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
                 composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
-                composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
+                composable(Tab.Captures.name) {
+                    CapturesRoute(
+                        captures,
+                        onOpenMap = { open(Tab.Map) },
+                        onOpenScan = { open(Tab.Scan) },
+                        onOpenSettings = { open(Tab.Settings) },
+                    )
+                }
                 // A page's open and BACK act once, so a double tap never opens two or leaves the tab.
                 composable(Tab.Settings.name) {
                     SettingsRoute(
@@ -231,6 +243,55 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onDisconnect = device::disconnect,
                 onConfirmDisconnect = device::confirmDisconnect,
                 onCancelConfirm = device::cancelConfirm,
+            ),
+    )
+}
+
+/**
+ * Every way into the tab reads the captures again. MAP switches to the Map tab only once the
+ * intent went, and OPEN SETTINGS puts the refused upload away first, so it is not waiting on return.
+ */
+@Composable
+private fun CapturesRoute(
+    captures: CapturesViewModel,
+    onOpenMap: () -> Unit,
+    onOpenScan: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val state by captures.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(captures) { captures.opened() }
+    CapturesScreen(
+        state = state,
+        actions =
+            CapturesActions(
+                onToggle = captures::toggle,
+                onMap = { if (captures.map(it)) onOpenMap() },
+                onUpload = captures::upload,
+                onExport = captures::export,
+                onShare = captures::askShare,
+                onShareExport = captures::shareExport,
+                onDelete = captures::delete,
+                onDeleteExport = captures::deleteExport,
+                onUploadAllNew = captures::uploadAllNew,
+                onAskBulkDelete = captures::askBulkDelete,
+                onBulkDelete = captures::bulkDelete,
+                onShareWhat = captures::share,
+                onCloseAsking = captures::closeAsking,
+                onConfirmDelete = captures::confirmDelete,
+                onCancelDelete = captures::cancelDelete,
+                upload =
+                    UploadActions(
+                        onConfirm = captures::confirmUpload,
+                        onCancel = captures::cancelUpload,
+                        onStop = captures::stopUpload,
+                        onClose = captures::dismissJob,
+                        onOpenSettings = {
+                            captures.dismissJob()
+                            onOpenSettings()
+                        },
+                    ),
+                onDismissJob = captures::dismissJob,
+                onOpenScan = onOpenScan,
             ),
     )
 }

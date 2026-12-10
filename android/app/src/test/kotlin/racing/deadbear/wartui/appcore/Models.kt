@@ -1,13 +1,16 @@
 package racing.deadbear.wartui.appcore
 
+import racing.deadbear.wartui.core.Allowed
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.AppModelNumbered
 import racing.deadbear.wartui.core.BridgeCard
+import racing.deadbear.wartui.core.CaptureCard
 import racing.deadbear.wartui.core.CapturesModel
 import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.JobModel
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
@@ -44,6 +47,7 @@ fun appModel(
     scan: ScanModel = scanModel(),
     device: DeviceModel = deviceModel(),
     settings: SettingsModel = settingsModel(),
+    captures: CapturesModel = capturesModel(loaded = false),
 ): AppModel =
     AppModel(
         stage = stage,
@@ -63,9 +67,50 @@ fun appModel(
                 legend = emptyList(),
                 state = TrailState.Loading,
             ),
-        captures = CapturesModel(loaded = false, rows = emptyList(), error = null, job = null),
+        captures = captures,
         settings = settings,
     )
+
+/** The Captures tab's model, read, with no capture and no job, which a test changes where its case needs. */
+fun capturesModel(
+    loaded: Boolean = true,
+    rows: List<CaptureCard> = emptyList(),
+    error: TextLine? = null,
+    job: JobModel? = null,
+): CapturesModel = CapturesModel(loaded = loaded, rows = rows, error = error, job = job)
+
+/** A capture with every action open, never uploaded nor exported. */
+fun captureCard(
+    capture: String,
+    started: String = "2026-12-06 09:14",
+    running: Boolean = false,
+    testData: Boolean = false,
+    exports: List<String> = emptyList(),
+    can: Allowed = allowed(),
+): CaptureCard =
+    CaptureCard(
+        capture = capture,
+        started = TextLine(started, Tone.TEXT),
+        size = TextLine("41 MB", Tone.HINT),
+        running = running,
+        testData = testData,
+        unreadable = false,
+        wdgwars = TextLine("never", Tone.HINT),
+        wigle = TextLine("never", Tone.HINT),
+        exports = exports,
+        can = can,
+    )
+
+/** A card's actions, each open unless a test gives its lock. */
+fun allowed(
+    map: TextLine? = null,
+    upload: TextLine? = null,
+    export: TextLine? = null,
+    shareDatabase: TextLine? = null,
+    shareExport: TextLine? = null,
+    delete: TextLine? = null,
+    deleteExport: TextLine? = null,
+): Allowed = Allowed(map, upload, export, shareDatabase, shareExport, delete, deleteExport)
 
 /** The Settings tab's model with nothing staged, which a test changes where its case needs. */
 fun settingsModel(

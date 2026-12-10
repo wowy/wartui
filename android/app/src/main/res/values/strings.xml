@@ -29,6 +29,9 @@
     <string name="heat_many">many</string>
     <string name="heat_dense">dense</string>
 
+    <!-- What a screen reader says of a button that is drawn dim but still tells why on a tap. -->
+    <string name="button_locked">locked</string>
+
     <!-- A confirmation's answers. -->
     <string name="confirm_yes">yes</string>
     <string name="confirm_no">no</string>
@@ -110,6 +113,64 @@
     <!-- The scan stops with the screen: no grant lets the capture's service run, or Android refused it. -->
     <string name="scan_foreground_only">screen off stops this scan: grant location to keep it</string>
     <string name="scan_foreground_refused">screen off stops this scan: Android refused to keep it running</string>
+
+    <!-- The Captures tab: its frame, and the list with nothing in it. -->
+    <string name="captures_title">captures</string>
+    <string name="captures_empty">no captures yet</string>
+    <string name="captures_open_scan">OPEN SCAN</string>
+    <!-- The list's buttons, and DELETE…'s sheet. -->
+    <string name="captures_upload_all_new">UPLOAD ALL NEW</string>
+    <string name="captures_delete_menu">DELETE…</string>
+    <string name="captures_bulk_delete_line">Delete every export, or every capture and its export?</string>
+    <string name="captures_delete_all_exports">DELETE ALL EXPORTS</string>
+    <string name="captures_delete_everything">DELETE EVERYTHING</string>
+    <!-- A row: its size, with "+ csv" once exported, each site's last upload, and its mark. -->
+    <string name="captures_size_exported">%1$s + csv</string>
+    <string name="captures_wdgwars">WDGWars</string>
+    <string name="captures_wigle">WiGLE</string>
+    <string name="captures_running">running</string>
+    <string name="captures_test_data">test data</string>
+    <string name="captures_unreadable">unreadable</string>
+    <!-- An expanded row's actions. -->
+    <string name="captures_map">MAP</string>
+    <string name="captures_upload">UPLOAD</string>
+    <string name="captures_export">EXPORT</string>
+    <string name="captures_share">SHARE</string>
+    <string name="captures_save_to">SAVE TO</string>
+    <string name="captures_delete">DELETE</string>
+    <string name="captures_delete_export">DELETE EXPORT</string>
+    <!-- SHARE's and SAVE TO's sheet: which file. -->
+    <string name="captures_share_what">Share the capture\'s database, or its WiGLE CSV?</string>
+    <string name="captures_save_what">Save the capture\'s database, or its WiGLE CSV?</string>
+    <string name="captures_database">DATABASE</string>
+    <string name="captures_wigle_csv">WIGLE CSV</string>
+    <!-- A capture's job, in its row. -->
+    <string name="captures_row_exporting">exporting…</string>
+    <string name="captures_row_preparing">preparing…</string>
+    <!-- An export that ended, over its counts, and the CSV's share and save. -->
+    <string name="captures_exported">exported to a compressed WiGLE CSV, ready to share</string>
+    <string name="captures_share_csv">SHARE CSV</string>
+    <string name="captures_save_csv">SAVE CSV</string>
+    <!-- The job's line over the list, for a capture the list does not show, filled with its file name. -->
+    <string name="captures_exporting">exporting %1$s…</string>
+    <string name="captures_preparing">preparing %1$s…</string>
+    <!-- What a save or a share came to. A save names no folder, and a failure's reason goes to the log. -->
+    <plurals name="captures_saved">
+        <item quantity="one">saved %1$d file</item>
+        <item quantity="other">saved %1$d files</item>
+    </plurals>
+    <string name="captures_not_saved">not saved</string>
+    <string name="captures_not_shared">not shared</string>
+    <!-- The upload's sheet. -->
+    <plurals name="captures_upload_preparing">
+        <item quantity="one">preparing %1$d capture for upload…</item>
+        <item quantity="other">preparing %1$d captures for upload…</item>
+    </plurals>
+    <string name="captures_open_settings">OPEN SETTINGS</string>
+    <string name="captures_stop">STOP</string>
+    <!-- Every sheet's and line's way out. -->
+    <string name="captures_cancel">CANCEL</string>
+    <string name="captures_close">CLOSE</string>
 
     <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
     <string name="capture_channel">Capture</string>
