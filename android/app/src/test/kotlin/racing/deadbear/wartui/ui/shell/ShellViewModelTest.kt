@@ -72,6 +72,57 @@ class ShellViewModelTest {
         }
 
     @Test
+    fun `shell hides notice when dismissed`() =
+        runTest(dispatcher) {
+            val notice = TextLine("capture saved", Tone.OK)
+            val models = MutableStateFlow(appModel(notice = notice))
+            whenever(core.models).thenReturn(models)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+            advanceUntilIdle()
+
+            shell.dismissNotice()
+            advanceUntilIdle()
+
+            assertNull(shell.uiState.value.notice)
+        }
+
+    @Test
+    fun `shell shows next notice when another follows a dismissed one`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(notice = TextLine("capture saved", Tone.OK)))
+            whenever(core.models).thenReturn(models)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+            advanceUntilIdle()
+            shell.dismissNotice()
+            advanceUntilIdle()
+            val next = TextLine("fan 70% sent to the device", Tone.OK)
+
+            models.value = appModel(notice = next)
+            advanceUntilIdle()
+
+            assertEquals(next, shell.uiState.value.notice)
+        }
+
+    @Test
+    fun `shell shows notice again when it returns after clearing`() =
+        runTest(dispatcher) {
+            val notice = TextLine("capture saved", Tone.OK)
+            val models = MutableStateFlow(appModel(notice = notice))
+            whenever(core.models).thenReturn(models)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+            advanceUntilIdle()
+            shell.dismissNotice()
+            advanceUntilIdle()
+            models.value = appModel()
+            advanceUntilIdle()
+
+            models.value = appModel(notice = notice)
+            advanceUntilIdle()
+
+            assertEquals(notice, shell.uiState.value.notice)
+        }
+
+    @Test
     fun `shell marks settings when model is dirty`() =
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel())

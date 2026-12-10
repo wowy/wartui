@@ -43,6 +43,9 @@
     <string name="tab_marked">%1$s*</string>
     <string name="tab_marked_description">%1$s, changes not applied</string>
 
+    <!-- The accessibility action that dismisses the shell's notice, as a swipe does. -->
+    <string name="notice_dismiss">Dismiss</string>
+
     <!-- The Device tab: finding a device. SIMULATE shows in a debug build only. -->
     <string name="device_nearby_title">devices nearby</string>
     <string name="device_unsearched">tap FIND DEVICES to look for a wartui device</string>

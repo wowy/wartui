@@ -3,7 +3,9 @@ package racing.deadbear.wartui.ui.shell
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -13,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -46,9 +49,9 @@ import racing.deadbear.wartui.ui.settings.rememberLicenses
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
- * The app's frame on every tab: the wordmark and the link's line on top, the core's notice under
- * them while it holds one, the tabs along the bottom, and the selected tab between. No tab draws
- * a notice of its own.
+ * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
+ * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
+ * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
  */
 @Composable
 fun Shell(
@@ -79,56 +82,67 @@ fun Shell(
         }
     }
     val colors = WartuiTheme.colors
-    Scaffold(
-        modifier = modifier,
-        topBar = { Header(header) },
-        bottomBar = {
-            TabBar(
-                selected = selected,
-                onSelect = select,
-                modifier = Modifier.background(colors.raised).navigationBarsPadding(),
-                marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
-            )
-        },
-        containerColor = colors.ground,
-        contentColor = colors.text,
-    ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = start.name,
-            modifier = Modifier.padding(padding),
-        ) {
-            composable(Tab.Device.name) { DeviceRoute(device) }
-            composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
-            composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
-            composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
-            // A page's open and BACK act once, so a double tap never opens two or leaves the tab.
-            composable(Tab.Settings.name) {
-                SettingsRoute(
-                    settings,
-                    pages =
-                        SettingsPages(
-                            keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
-                            excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
-                            licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
-                        ),
+    Box(modifier = modifier) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = { Header(header) },
+            bottomBar = {
+                TabBar(
+                    selected = selected,
+                    onSelect = select,
+                    modifier = Modifier.background(colors.raised).navigationBarsPadding(),
+                    marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
                 )
+            },
+            containerColor = colors.ground,
+            contentColor = colors.text,
+        ) { padding ->
+            NavHost(
+                navController = navController,
+                startDestination = start.name,
+                modifier = Modifier.padding(padding),
+            ) {
+                composable(Tab.Device.name) { DeviceRoute(device) }
+                composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
+                composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
+                composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
+                // A page's open and BACK act once, so a double tap never opens two or leaves the tab.
+                composable(Tab.Settings.name) {
+                    SettingsRoute(
+                        settings,
+                        pages =
+                            SettingsPages(
+                                keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
+                                excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
+                                licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
+                            ),
+                    )
+                }
+                composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
+                composable(SETTINGS_EXCLUDED) {
+                    ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
+                }
+                composable(SETTINGS_LICENSES) {
+                    LicensesPage(text = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
+                }
             }
-            composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
-            composable(SETTINGS_EXCLUDED) {
-                ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
-            }
-            composable(SETTINGS_LICENSES) {
-                LicensesPage(text = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
+            // After the NavHost, which sets the graph a navigation needs.
+            LaunchedEffect(requested) {
+                requested?.let { tab ->
+                    navController.open(tab, start)
+                    shell.shown()
+                }
             }
         }
-        // After the NavHost, which sets the graph a navigation needs.
-        LaunchedEffect(requested) {
-            requested?.let { tab ->
-                navController.open(tab, start)
-                shell.shown()
-            }
-        }
+        NoticeBanner(
+            notice = header.notice,
+            onDismiss = shell::dismissNotice,
+            modifier =
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
     }
 }
 
@@ -165,9 +179,8 @@ private fun Header(state: ShellUiState) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Wordmark(Mark.Wartui)
-        // Both lines carry failures the operator needs to read whole, so they wrap.
+        // The link's line carries failures the operator needs to read whole, so it wraps.
         StatusLine(state.link, maxLines = Int.MAX_VALUE)
-        state.notice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
 }
 
