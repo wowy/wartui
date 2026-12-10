@@ -473,6 +473,36 @@ async fn app_builds_same_trail_live_and_saved_when_capture_stops() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn default_live_is_true_while_a_scan_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = scanning(dir.path(), &feed).await;
+
+    let model = until(&app, |model| model.map.state == TrailState::Live).await.value;
+
+    assert_eq!(model.stage, Stage::Scanning);
+    assert!(model.map.default_live);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_live_is_false_when_no_scan_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = scanning(dir.path(), &feed).await;
+    until(&app, |model| model.map.default_live).await;
+
+    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+    let summary = until(&app, |model| model.stage == Stage::Summary).await.value;
+    app.send(Intent::Scan(ScanIntent::DismissSummary)).expect("the app takes it");
+    let idle = until(&app, |model| model.stage == Stage::Idle).await.value;
+
+    assert!(!summary.map.default_live);
+    assert!(!idle.map.default_live);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_pauses_trail_reads_when_map_is_not_visible() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = trail_capture(&captures_dir(dir.path()), NEWER, 10, 0.0);

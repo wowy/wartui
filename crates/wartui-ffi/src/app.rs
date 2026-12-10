@@ -682,6 +682,9 @@ pub struct MapModel {
     pub title: Option<TextLine>,
     /// A `Show` naming a capture picked it; false on the default.
     pub pinned: bool,
+    /// The default capture, the one `MapIntent.Show` with `None` returns to, is the capture
+    /// running.
+    pub default_live: bool,
     /// The position now.
     pub here: Option<Here>,
     /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.

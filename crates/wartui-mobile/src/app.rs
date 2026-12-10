@@ -726,6 +726,7 @@ impl Core {
                 self.map.shown.as_deref(),
                 self.map.pinned,
                 self.map_live(),
+                self.running().is_some(),
                 self.map.read,
                 self.loaded,
                 self.here(),
