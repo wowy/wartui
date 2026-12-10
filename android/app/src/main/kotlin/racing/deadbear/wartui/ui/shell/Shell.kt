@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -48,6 +49,7 @@ fun Shell(
     modifier: Modifier = Modifier,
 ) {
     val header by shell.uiState.collectAsStateWithLifecycle()
+    val requested by shell.requested.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
@@ -80,6 +82,13 @@ fun Shell(
             composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
             composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
             composable(Tab.Settings.name) { Placeholder(R.string.tab_settings) }
+        }
+        // After the NavHost, which sets the graph a navigation needs.
+        LaunchedEffect(requested) {
+            requested?.let { tab ->
+                navController.open(tab, start)
+                shell.shown()
+            }
         }
     }
 }

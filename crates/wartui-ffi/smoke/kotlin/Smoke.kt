@@ -414,7 +414,9 @@ suspend fun app(dir: Path) {
         check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
         until(app, "scanning, placed by the phone") {
             it.stage == Stage.SCANNING &&
-                it.scan.position.text == "pos phone, 5 m" &&
+                it.scan.position.text == "pos (phone) ±5 m" &&
+                it.scan.noticePosition == "pos ±5 m" &&
+                it.scan.scansBluetooth &&
                 it.scan.wifiSightings > 0UL
         }
         app.send(WartuiIntent.Scan(ScanIntent.Stop))

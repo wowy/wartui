@@ -163,11 +163,13 @@ async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
     assert_eq!(feed.push(fix), Pushed::Taken);
     let placed = until_model(&app, |model| {
         model.stage == Stage::Scanning
-            && model.scan.position.text == "pos phone, 5 m"
+            && model.scan.position.text == "pos (phone) ±5 m"
+            && model.scan.notice_position == "pos ±5 m"
             && model.scan.wifi_sightings > 0
     })
     .await;
     assert_eq!(placed.value.scan.position.tone, Tone::Ok);
+    assert!(!placed.value.scan.scans_bluetooth, "the capture started without Bluetooth");
     app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
     let model = until_model(&app, |model| model.stage == Stage::Summary).await.value;
     app.shutdown().await;

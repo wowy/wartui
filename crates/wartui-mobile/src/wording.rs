@@ -127,16 +127,18 @@ pub fn status(status: NodeStatus) -> String {
     }
 }
 
-/// What the bridge's planner scans: `scan wifi`, `scan wifi +bt N7`.
+/// What the bridge's planner scans: `scan wifi`, `scan wifi + bt`.
 #[must_use]
 pub fn scan(scan: &ScanShown) -> String {
     match scan {
         ScanShown::Unknown => "scan —".to_owned(),
         ScanShown::Stopped => "scan stopped".to_owned(),
         ScanShown::Wifi => "scan wifi".to_owned(),
-        ScanShown::WifiBluetooth { node: Some(node) } => format!("scan wifi +bt {node}"),
+        ScanShown::WifiBluetooth { node: Some(_) } => "scan wifi + bt".to_owned(),
         // The bridge keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
-        ScanShown::WifiBluetooth { node: None } => "scan wifi +bt waiting for a second node".into(),
+        ScanShown::WifiBluetooth { node: None } => {
+            "scan wifi + bt waiting for a second node".into()
+        }
     }
 }
 
@@ -387,23 +389,38 @@ fn speed(kmh: f64, units: Units) -> String {
     }
 }
 
-/// Where the rows are placed: `pos phone, 4 m`, `pos device, 9 sats`, or `pos none` and why the
+/// Where the rows are placed: `pos (phone) ±4 m`, `pos (device), 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
 pub fn position(view: &View, units: Units) -> String {
+    placed(view, units, true)
+}
+
+/// [`position`] as the capture's notification words it. The notification is the phone's own, so
+/// the phone's fix does not name the phone: `pos ±4 m`, or `pos fix` with no accuracy.
+#[must_use]
+pub fn notice_position(view: &View, units: Units) -> String {
+    placed(view, units, false)
+}
+
+/// Where the rows are placed, the phone's fix named as the phone's when `names_phone`.
+fn placed(view: &View, units: Units, names_phone: bool) -> String {
     let at = &view.position;
     if at.located {
         match at.source {
             PositionSource::Platform => {
-                return at.accuracy_m.map_or_else(
-                    || "pos phone".to_owned(),
-                    |meters| format!("pos phone, {}", length(meters, units)),
-                );
+                let accuracy = at.accuracy_m.map(|meters| format!("±{}", length(meters, units)));
+                return match (accuracy, names_phone) {
+                    (Some(accuracy), true) => format!("pos (phone) {accuracy}"),
+                    (Some(accuracy), false) => format!("pos {accuracy}"),
+                    (None, true) => "pos (phone)".to_owned(),
+                    (None, false) => "pos fix".to_owned(),
+                };
             }
             PositionSource::Gps => {
                 return match bridge_receiver(view) {
-                    Some((_, Some(n))) => format!("pos device, {n} sats"),
-                    Some((_, None)) => "pos device".to_owned(),
+                    Some((_, Some(n))) => format!("pos (device), {n} sats"),
+                    Some((_, None)) => "pos (device)".to_owned(),
                     None => "pos gps".to_owned(),
                 };
             }

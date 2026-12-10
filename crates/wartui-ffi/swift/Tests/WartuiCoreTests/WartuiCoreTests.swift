@@ -230,7 +230,8 @@ func freshDirectory() throws -> URL {
         )
         #expect(location.push(fix: fix) == .taken)
         _ = try await until(app, "scanning, placed by the phone") {
-            $0.stage == .scanning && $0.scan.position.text == "pos phone, 5 m"
+            $0.stage == .scanning && $0.scan.position.text == "pos (phone) ±5 m"
+                && $0.scan.noticePosition == "pos ±5 m" && $0.scan.scansBluetooth
                 && $0.scan.wifiSightings > 0
         }
         try app.send(intent: .scan(.stop))

@@ -99,8 +99,8 @@ fn fan(fan: Option<FanShown>) -> Option<String> {
 /// | `scan —` | gray | the device has not reported yet |
 /// | `scan stopped` | yellow | every node idles; the run starts the scan when the device answers |
 /// | `scan wifi` | plain | every node sniffs Wi-Fi |
-/// | `scan wifi +bt N7` | plain | and the device gave N7 the Bluetooth scan |
-/// | `scan wifi +bt waiting for a second node` | yellow hint | Bluetooth asked for, no node picked |
+/// | `scan wifi + bt` | plain | and a node holds the Bluetooth scan |
+/// | `scan wifi + bt waiting for a second node` | yellow hint | Bluetooth asked for, no node picked |
 fn scan(scan: &ScanShown) -> Vec<Span<'static>> {
     match scan {
         ScanShown::Unknown => vec![Span::styled("scan —", Style::new().fg(Color::DarkGray))],
@@ -108,12 +108,10 @@ fn scan(scan: &ScanShown) -> Vec<Span<'static>> {
             vec![Span::styled("scan stopped", Style::new().fg(Color::Yellow))]
         }
         ScanShown::Wifi => vec![Span::raw("scan wifi")],
-        ScanShown::WifiBluetooth { node: Some(node) } => {
-            vec![Span::raw(format!("scan wifi +bt {node}"))]
-        }
+        ScanShown::WifiBluetooth { node: Some(_) } => vec![Span::raw("scan wifi + bt")],
         // The device keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
         ScanShown::WifiBluetooth { node: None } => vec![
-            Span::raw("scan wifi +bt "),
+            Span::raw("scan wifi + bt "),
             Span::styled(SECOND_NODE, Style::new().fg(Color::Yellow)),
         ],
     }
@@ -259,17 +257,18 @@ mod tests {
         assert_eq!(scan_shown(&snapshot), ("scan wifi".to_owned(), None));
         let screen = rendered(&snapshot);
         assert!(screen.contains("channels All  scan wifi  "), "{screen}");
-        assert!(!screen.contains("+bt"), "{screen}");
+        assert!(!screen.contains("+ bt"), "{screen}");
     }
 
     #[test]
-    fn header_shows_picked_node_by_slot_label_when_bridge_gives_one_bluetooth() {
+    fn header_shows_scan_wifi_and_bt_when_bridge_gives_a_node_bluetooth() {
         let mut snapshot = on_board(NodeBoard::Carrier14);
         snapshot.scan = Some(ScanMode::WifiBluetooth);
         snapshot.ble_slot = Slot::from_u8(6);
-        assert_eq!(scan_shown(&snapshot), ("scan wifi +bt N7".to_owned(), None));
-        assert!(rendered(&snapshot).contains("scan wifi +bt N7"), "{}", rendered(&snapshot));
-        assert!(!rendered(&snapshot).contains(SECOND_NODE), "{}", rendered(&snapshot));
+        assert_eq!(scan_shown(&snapshot), ("scan wifi + bt".to_owned(), None));
+        let screen = rendered(&snapshot);
+        assert!(screen.contains("scan wifi + bt"), "{screen}");
+        assert!(!screen.contains(SECOND_NODE), "{screen}");
     }
 
     #[test]
@@ -278,10 +277,10 @@ mod tests {
         let shown = scan_shown(&snapshot);
         assert_eq!(
             shown,
-            ("scan wifi +bt waiting for a second node".to_owned(), Some(Color::Yellow))
+            ("scan wifi + bt waiting for a second node".to_owned(), Some(Color::Yellow))
         );
         let screen = rendered(&snapshot);
-        assert!(screen.contains("scan wifi +bt waiting for a second node"), "{screen}");
+        assert!(screen.contains("scan wifi + bt waiting for a second node"), "{screen}");
     }
 
     #[test]

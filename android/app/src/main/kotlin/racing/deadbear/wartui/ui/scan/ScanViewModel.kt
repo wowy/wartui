@@ -17,9 +17,11 @@ import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.service.serviceTypes
 import racing.deadbear.wartui.ui.kit.ChannelBar
 import java.time.Instant
 import java.time.ZoneId
@@ -32,14 +34,19 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * confirmation is up, which the core has no part in until the operator answers.
  *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
- * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. The
- * remedy is the way back after a refusal, so it asks whatever the gate read before.
+ * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. Then
+ * they ask for notifications, after location's answer so one dialog shows at a time: the capture's
+ * notification shows only with it. The remedy is the way back after a refusal, so it asks for
+ * location whatever the gate read before, and never for notifications.
  *
  * The one rule of its own is the fix wait's remedy while location was never asked. The operator
  * may dismiss the dialog Start showed, which answers nothing: the location feed then reports
  * nothing, so the model offers no remedy, and the wait would leave no way to ask. Starting was the
  * operator's act, so the wait offers the grant. Idle offers none: a remembered device reaches it
  * at launch, with nobody having acted.
+ *
+ * The tab says the scan runs only in the foreground when no grant lets the capture's service run,
+ * or when [serviceRefused] says Android refused it.
  *
  * [utcOffsetS] reads the phone's offset from UTC at the tap, which names the capture for its local
  * second; it is injected so the ViewModel needs no clock or `Context` of its own.
@@ -49,6 +56,8 @@ class ScanViewModel(
     private val gate: PermissionGate,
     private val screens: SystemScreens,
     private val prompter: LocationPrompter,
+    private val notifications: NotificationPrompter,
+    serviceRefused: StateFlow<Boolean>,
     private val utcOffsetS: () -> Int = {
         ZoneId
             .systemDefault()
@@ -60,11 +69,11 @@ class ScanViewModel(
     private val confirmingStop = MutableStateFlow(false)
 
     val uiState: StateFlow<ScanUiState> =
-        combine(core.models, gate.state, confirmingStop, ::scanUiState)
+        combine(core.models, gate.state, serviceRefused, confirmingStop, ::scanUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                scanUiState(core.models.value, gate.state.value, confirmingStop.value),
+                scanUiState(core.models.value, gate.state.value, serviceRefused.value, confirmingStop.value),
             )
 
     fun startWifi() = start(bluetooth = false)
@@ -73,7 +82,7 @@ class ScanViewModel(
 
     fun startWithoutFix() {
         core.send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
-        askForLocation()
+        ask()
     }
 
     /**
@@ -102,9 +111,15 @@ class ScanViewModel(
         }
     }
 
-    /** Ask first: a stop ends the capture. */
+    /**
+     * Ask first: a stop ends the capture. The notification's Stop calls this too, and may arrive
+     * once no capture runs, when there is nothing to confirm.
+     */
     fun stop() {
-        confirmingStop.value = true
+        when (uiState.value) {
+            is ScanUiState.FixWait, is ScanUiState.Scanning -> confirmingStop.value = true
+            is ScanUiState.NoBridge, is ScanUiState.Idle, ScanUiState.Stopping, is ScanUiState.Summary -> Unit
+        }
     }
 
     fun confirmStop() {
@@ -120,11 +135,14 @@ class ScanViewModel(
 
     private fun start(bluetooth: Boolean) {
         core.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth, utcOffsetS())))
-        askForLocation()
+        ask()
     }
 
-    private fun askForLocation() {
-        viewModelScope.launch { prompter.onAction() }
+    private fun ask() {
+        viewModelScope.launch {
+            prompter.onAction()
+            notifications.onStart()
+        }
     }
 }
 
@@ -138,9 +156,17 @@ private fun ScanUiState.shownRemedy(): LocationRemedy? =
 private fun scanUiState(
     model: AppModel,
     permissions: PermissionState,
+    serviceRefused: Boolean,
     confirmingStop: Boolean,
 ): ScanUiState {
     val scan = model.scan
+    // Ungranted wins when both hold: it is the one the operator can act on.
+    val foregroundOnly =
+        when {
+            serviceTypes(permissions).isEmpty() -> ForegroundOnly.Ungranted
+            serviceRefused -> ForegroundOnly.Refused
+            else -> null
+        }
     return when (model.stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> {
             ScanUiState.NoBridge(scan.headline)
@@ -152,7 +178,7 @@ private fun scanUiState(
 
         Stage.WAITING_FOR_FIX -> {
             val remedy = scan.locationRemedy ?: LocationRemedy.GRANT.takeIf { permissions.location == Grant.NotAsked }
-            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, confirmingStop)
+            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, confirmingStop, foregroundOnly)
         }
 
         Stage.SCANNING -> {
@@ -167,6 +193,7 @@ private fun scanUiState(
                 first = told.firstOrNull(),
                 more = told.drop(1),
                 confirmingStop = confirmingStop,
+                foregroundOnly = foregroundOnly,
             )
         }
 

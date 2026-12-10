@@ -108,11 +108,12 @@ async fn app_starts_bluetooth_scan_when_start_asks_for_it() {
 
     app.send(start(true, 0)).expect("the app takes it");
     let model = until(&app, |model| {
-        model.stage == Stage::Scanning && model.scan.headline.text.starts_with("scan wifi +bt N")
+        model.stage == Stage::Scanning && model.scan.headline.text == "scan wifi + bt"
     })
     .await;
 
     assert!(model.value.wants.keep_alive);
+    assert!(model.value.scan.scans_bluetooth);
     until(&app, |model| model.scan.bluetooth_sightings > 0).await;
     app.shutdown().await;
 }

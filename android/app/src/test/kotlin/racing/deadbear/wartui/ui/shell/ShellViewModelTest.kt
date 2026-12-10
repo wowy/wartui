@@ -10,11 +10,13 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
@@ -98,5 +100,32 @@ class ShellViewModelTest {
             advanceUntilIdle()
 
             verifyNoInteractions(gate)
+        }
+
+    @Test
+    fun `shell view model asks no notifications when map tab opens`() =
+        runTest(dispatcher) {
+            whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+
+            shell.opened(Tab.Map)
+            advanceUntilIdle()
+
+            // The notification's grant is asked at Start alone.
+            verifyBlocking(gate, never()) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `shell view model shows scan tab when notification is tapped`() =
+        runTest(dispatcher) {
+            whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+
+            shell.show(Tab.Scan)
+            assertEquals(Tab.Scan, shell.requested.value)
+
+            shell.shown()
+            assertNull(shell.requested.value)
         }
 }

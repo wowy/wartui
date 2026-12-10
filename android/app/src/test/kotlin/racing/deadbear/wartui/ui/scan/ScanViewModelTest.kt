@@ -18,6 +18,7 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -38,6 +39,7 @@ import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
@@ -57,6 +59,8 @@ class ScanViewModelTest {
 
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
+    private val serviceRefused = MutableStateFlow(false)
+
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -67,10 +71,20 @@ class ScanViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(model: AppModel): ScanViewModel {
-        whenever(core.models).thenReturn(MutableStateFlow(model))
+    private fun viewModel(model: AppModel): ScanViewModel = viewModel(MutableStateFlow(model))
+
+    private fun viewModel(models: MutableStateFlow<AppModel>): ScanViewModel {
+        whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
-        return ScanViewModel(core, gate, screens, LocationPrompter(gate), utcOffsetS = { OFFSET_S })
+        return ScanViewModel(
+            core,
+            gate,
+            screens,
+            LocationPrompter(gate),
+            NotificationPrompter(gate),
+            serviceRefused,
+            utcOffsetS = { OFFSET_S },
+        )
     }
 
     private fun locationReads(grant: Grant) {
@@ -122,6 +136,23 @@ class ScanViewModelTest {
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
             verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model asks for notifications after location when start is tapped`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            whenever { gate.request(AppPermission.Notifications) }.thenReturn(Grant.Granted)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+
+            // One system dialog at a time: location's first, as it places the capture.
+            inOrder(gate) {
+                verifyBlocking(gate) { request(AppPermission.Location) }
+                verifyBlocking(gate) { request(AppPermission.Notifications) }
+            }
         }
 
     @Test
@@ -203,7 +234,10 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false), model.uiState.value)
+            assertEquals(
+                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
+                model.uiState.value,
+            )
         }
 
     @Test
@@ -250,7 +284,10 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false), model.uiState.value)
+            assertEquals(
+                ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false, foregroundOnly = null),
+                model.uiState.value,
+            )
         }
 
     @Test
@@ -267,6 +304,55 @@ class ScanViewModelTest {
             advanceUntilIdle()
             verify(core).send(WartuiIntent.Scan(ScanIntent.Stop))
             assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model shows no stop confirmation when no capture runs`() =
+        runTest(dispatcher) {
+            // The notification's Stop arrives after the capture has ended on its own.
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+
+            model.stop()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model says foreground only when no service type is permitted`() =
+        runTest(dispatcher) {
+            // A simulated scan asks no Bluetooth, and here location was refused.
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
+            val scan = scanModel().copy(fixWait = FixWaitModel(TextLine("no fix from the phone yet", Tone.WARNING), 12UL))
+            val model = viewModel(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ForegroundOnly.Ungranted, (model.uiState.value as? ScanUiState.FixWait)?.foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model says foreground only when the service is refused`() =
+        runTest(dispatcher) {
+            // Every grant is held, and Android refused the service all the same.
+            serviceRefused.value = true
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(ForegroundOnly.Refused, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model says not granted before refused when both hold`() =
+        runTest(dispatcher) {
+            // Granting location is the remedy the operator has, so it is the one the tab names.
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
+            serviceRefused.value = true
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(ForegroundOnly.Ungranted, (model.uiState.value as? ScanUiState.Scanning)?.foregroundOnly)
         }
 
     @Test

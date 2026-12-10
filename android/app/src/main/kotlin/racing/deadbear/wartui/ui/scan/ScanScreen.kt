@@ -49,6 +49,7 @@ object ScanTags {
     const val STOP = "scan_stop"
     const val SUMMARY_FILE = "scan_summary_file"
     const val DONE = "scan_done"
+    const val FOREGROUND_ONLY = "scan_foreground_only"
 }
 
 /**
@@ -113,12 +114,14 @@ fun ScanScreen(
                     onClick = onStartWithoutFix,
                     modifier = Modifier.testTag(ScanTags.START_WITHOUT_FIX),
                 )
+                state.foregroundOnly?.let { ForegroundOnly(it) }
                 StopButton(onStop)
                 if (state.confirmingStop) StopConfirm(onConfirmStop, onCancelStop)
             }
 
             is ScanUiState.Scanning -> {
                 Scanning(state)
+                state.foregroundOnly?.let { ForegroundOnly(it) }
                 StopButton(onStop)
                 if (state.confirmingStop) StopConfirm(onConfirmStop, onCancelStop)
             }
@@ -205,6 +208,22 @@ private fun Remedy(
     BlockButton(text = stringResource(text), onClick = onRemedy)
 }
 
+/** The scan runs only while the app is in the foreground: the capture's service is not permitted or was refused. */
+@Composable
+private fun ForegroundOnly(why: ForegroundOnly) {
+    val text =
+        when (why) {
+            ForegroundOnly.Ungranted -> R.string.scan_foreground_only
+            ForegroundOnly.Refused -> R.string.scan_foreground_refused
+        }
+    StatusLine(
+        text = stringResource(text),
+        tone = KitTone.Warning,
+        modifier = Modifier.testTag(ScanTags.FOREGROUND_ONLY),
+        maxLines = Int.MAX_VALUE,
+    )
+}
+
 @Composable
 private fun StopButton(onStop: () -> Unit) {
     BlockButton(
@@ -265,7 +284,7 @@ private fun line(
 
 private val SampleScanning =
     ScanUiState.Scanning(
-        headline = line("scan wifi +bt N3", CoreTone.OK),
+        headline = line("scan wifi + bt", CoreTone.OK),
         elapsedS = 3723UL,
         uniqueWifi = 1204UL,
         uniqueBluetooth = 312UL,
@@ -276,6 +295,7 @@ private val SampleScanning =
         first = line("N4 stale", CoreTone.FAULT),
         more = listOf(line("device a minor apart", CoreTone.HINT), line("receiver cold start", CoreTone.HINT)),
         confirmingStop = false,
+        foregroundOnly = null,
     )
 
 @Composable
@@ -308,7 +328,7 @@ private fun ScanIdlePreview() {
     ScanPreview(
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
-            position = line("pos phone, 4 m", CoreTone.OK),
+            position = line("pos (phone) ±4 m", CoreTone.OK),
             startLock = null,
             remedy = null,
         ),
@@ -363,6 +383,35 @@ private fun ScanFixWaitPreview() {
             waitedS = 42UL,
             remedy = null,
             confirmingStop = false,
+            foregroundOnly = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitForegroundOnlyPreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix from the phone yet", CoreTone.WARNING),
+            waitedS = 42UL,
+            remedy = LocationRemedy.GRANT,
+            confirmingStop = false,
+            foregroundOnly = ForegroundOnly.Ungranted,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitRefusedPreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix from the phone yet", CoreTone.WARNING),
+            waitedS = 42UL,
+            remedy = null,
+            confirmingStop = false,
+            foregroundOnly = ForegroundOnly.Refused,
         ),
     )
 }
@@ -376,6 +425,7 @@ private fun ScanFixWaitRemedyPreview() {
             waitedS = 42UL,
             remedy = LocationRemedy.TURN_ON,
             confirmingStop = false,
+            foregroundOnly = null,
         ),
     )
 }

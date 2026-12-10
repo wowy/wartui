@@ -212,16 +212,18 @@ pub fn battery(pct: u8) -> String {
     format!("{pct}%")
 }
 
-/// What the device's planner scans: `scan wifi`, `scan wifi +bt N7`.
+/// What the device's planner scans: `scan wifi`, `scan wifi + bt`.
 #[must_use]
 pub fn scan(scan: &ScanShown) -> String {
     match scan {
         ScanShown::Unknown => format!("scan {NONE}"),
         ScanShown::Stopped => "scan stopped".to_owned(),
         ScanShown::Wifi => "scan wifi".to_owned(),
-        ScanShown::WifiBluetooth { node: Some(node) } => format!("scan wifi +bt {node}"),
+        ScanShown::WifiBluetooth { node: Some(_) } => "scan wifi + bt".to_owned(),
         // The device keeps a lone node on Wi-Fi, so Bluetooth waits for a second to join.
-        ScanShown::WifiBluetooth { node: None } => "scan wifi +bt waiting for a second node".into(),
+        ScanShown::WifiBluetooth { node: None } => {
+            "scan wifi + bt waiting for a second node".into()
+        }
     }
 }
 
