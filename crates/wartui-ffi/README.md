@@ -235,7 +235,7 @@ else `ANDROID_NDK_LATEST_HOME`, else the newest in the SDK); iOS needs Xcode.
 
 | Minimum | |
 |---|---|
-| Android | API 31 (`minSdk`, and the NDK clang the library links with) |
+| Android | API 33 (`minSdk`, and the NDK clang the library links with) |
 | iOS | 26.0 (the package's platform, and `IPHONEOS_DEPLOYMENT_TARGET`) |
 | Swift | 6.4, in the Swift 6 language mode |
 

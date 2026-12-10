@@ -5,8 +5,6 @@ package racing.deadbear.wartui.platform.permissions
  * names. It names no Android type, so the gate's rules run in a JVM test.
  */
 interface PermissionPlatform {
-    val apiLevel: Int
-
     fun granted(name: String): Boolean
 
     /** Whether the system would explain [name] before asking again. False with no activity attached. */

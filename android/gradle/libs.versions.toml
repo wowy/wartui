@@ -5,7 +5,7 @@
 agp = "9.5.3"
 kotlin = "2.4.21"
 compileSdk = "37"
-minSdk = "31"
+minSdk = "33"
 jvm = "17"
 jna = "5.19.1"
 coroutines = "1.11.0"

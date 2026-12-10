@@ -2242,7 +2242,7 @@ You need:
   together, and on Android 17 F-Droid's Termux is refused as too old. Android warns that each is
   built for an older version: install anyway. Google Play's Termux is a different app, not the one
   this is tested with;
-- Android 12 or later;
+- Android 13 or later;
 - a USB-C cable from the phone to the device's DATA port. The phone powers what that port
   powers.
 

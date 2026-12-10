@@ -2,7 +2,6 @@ package racing.deadbear.wartui
 
 import android.Manifest
 import android.app.NotificationManager
-import android.os.Build
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -44,9 +43,9 @@ class AppScanTest {
 
     companion object {
         /**
-         * Start asks for location, then for notifications from Android 13 on, and the system's
-         * dialog would stand over the app. Granted before the activity starts, the gate reads them
-         * granted and nothing asks. Location granted also lets the capture's service run.
+         * Start asks for location, then for notifications, and the system's dialog would stand
+         * over the app. Granted before the activity starts, the gate reads them granted and nothing
+         * asks. Location granted also lets the capture's service run.
          */
         @JvmStatic
         @BeforeAll
@@ -55,9 +54,7 @@ class AppScanTest {
             val name = instrumentation.targetContext.packageName
             instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.ACCESS_FINE_LOCATION)
             instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.ACCESS_COARSE_LOCATION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.POST_NOTIFICATIONS)
-            }
+            instrumentation.uiAutomation.grantRuntimePermission(name, Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

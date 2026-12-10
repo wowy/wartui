@@ -2,7 +2,6 @@ package racing.deadbear.wartui.platform.permissions
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,8 +27,6 @@ class AndroidPermissionPlatform(
     /** Read and written on [main] alone, as are [pending]. */
     private var launcher: ActivityResultLauncher<Array<String>>? = null
     private var pending: CompletableDeferred<Boolean>? = null
-
-    override val apiLevel: Int get() = Build.VERSION.SDK_INT
 
     fun attach(activity: ComponentActivity) {
         this.activity = activity
