@@ -3,7 +3,8 @@
 //!
 //! **What it shows.** While a scan runs, that capture's trail, growing. With none running, the
 //! newest capture this build can read. A Captures row's Map action pins that capture until another
-//! is shown or a scan starts. A shown capture that leaves the directory returns the map to the
+//! is shown or a scan starts. The model calls the map pinned only while the capture shown is not the
+//! default, since a return to the default would change nothing. A shown capture that leaves the directory returns the map to the
 //! default; the app core checks when the map becomes visible, on a Captures refresh and after a
 //! delete.
 //!
@@ -74,7 +75,8 @@ pub struct MapModel {
     pub capture: Option<String>,
     /// `running`, or when the capture started: `2026-12-06 09:14`.
     pub title: Option<TextLine>,
-    /// A `Show` naming a capture picked it; false on the default.
+    /// A `Show` naming a capture picked it, and it is not the default capture now; false when the
+    /// capture shown is the default.
     pub pinned: bool,
     /// The default capture, the one [`MapIntent::Show`] with `None` returns to, is the capture
     /// running.
@@ -242,7 +244,8 @@ impl Trail {
 
 /// The Map tab's model.
 ///
-/// `shown` is the capture shown and `live` whether it is the one running; `default_live` whether
+/// `shown` is the capture shown, `pinned` whether a pin holds it and it is not the default, and
+/// `live` whether it is the one running; `default_live` whether
 /// any capture runs; `read` is the follower's last word on this epoch, and `loaded` whether a read
 /// of the captures directory has ended.
 // Each is a separate fact the app core holds; a struct to hold them would only rename them.

@@ -14,8 +14,8 @@ use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CapturesIntent, DeviceIntent, EmptyWhy, Here, Intent, MapIntent, ScanIntent,
-    Stage, TextLine, Tone, TrailState,
+    App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, EmptyWhy, Here, Intent, JobModel,
+    MapIntent, ScanIntent, Stage, TextLine, Tone, TrailState,
 };
 
 use crate::common::{Held, WAIT, deps, fleet, north, trail_capture, trail_of, until};
@@ -499,6 +499,92 @@ async fn default_live_is_false_when_no_scan_runs() {
 
     assert!(!summary.map.default_live);
     assert!(!idle.map.default_live);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_is_false_when_the_newest_capture_is_shown_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    trail_capture(&captures, NEWER, 10, 0.0);
+    trail_capture(&captures, OLDER, 7, 1_000.0);
+    let app = App::start(deps(dir.path(), None));
+    shown(&app, NEWER, TrailState::Loading).await;
+    show(&app, Some(OLDER));
+    until(&app, |model| model.map.pinned).await;
+
+    show(&app, Some(NEWER));
+    let model = shown(&app, NEWER, TrailState::Loading).await;
+
+    // The default already: the button back to it would change nothing.
+    assert!(!model.map.pinned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_is_true_when_an_older_capture_is_shown_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    trail_capture(&captures, NEWER, 10, 0.0);
+    trail_capture(&captures, OLDER, 7, 1_000.0);
+    let app = App::start(deps(dir.path(), None));
+    shown(&app, NEWER, TrailState::Loading).await;
+
+    show(&app, Some(OLDER));
+    let model = shown(&app, OLDER, TrailState::Loading).await;
+
+    assert!(model.map.pinned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_is_false_when_the_running_capture_is_shown_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    trail_capture(&captures_dir(dir.path()), OLDER, 7, 1_000.0);
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = scanning(dir.path(), &feed).await;
+    let live = until(&app, |model| model.map.state == TrailState::Live).await.value;
+    let running = live.map.capture.expect("the running capture");
+    until(&app, |model| model.captures.rows.iter().any(|row| row.capture == running)).await;
+    show(&app, Some(OLDER));
+    until(&app, |model| model.map.pinned).await;
+
+    send(&app, MapIntent::Show { capture: Some(running.clone()) });
+    let model = until(&app, |model| {
+        model.map.capture.as_deref() == Some(running.as_str())
+            && model.map.state == TrailState::Live
+    })
+    .await
+    .value;
+
+    assert!(!model.map.pinned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_turns_false_when_the_shown_capture_becomes_the_default() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    trail_capture(&captures, NEWER, 10, 0.0);
+    trail_capture(&captures, OLDER, 7, 1_000.0);
+    let app = App::start(deps(dir.path(), None));
+    shown(&app, NEWER, TrailState::Loading).await;
+    show(&app, Some(OLDER));
+    let pinned = until(&app, |model| model.map.pinned).await.value;
+
+    let delete = CapturesIntent::Delete { what: DeleteWhat::Capture(name(NEWER)) };
+    app.send(Intent::Captures(delete)).expect("the app takes it");
+    let confirm =
+        until(&app, |model| matches!(model.captures.job, Some(JobModel::DeleteConfirm { .. })))
+            .await
+            .value;
+    let Some(JobModel::DeleteConfirm { ticket, .. }) = confirm.captures.job else { unreachable!() };
+    app.send(Intent::Captures(CapturesIntent::ConfirmDelete { ticket })).expect("the app takes it");
+    let model = until(&app, |model| !model.map.pinned).await.value;
+
+    // The pin still holds the capture, which is the default now.
+    assert_eq!(model.map.capture, Some(name(OLDER)));
+    assert_eq!(model.map.epoch, pinned.map.epoch);
     app.shutdown().await;
 }
 
