@@ -331,6 +331,7 @@ private fun MapRoute(
                 onLatest = map::latest,
                 onScan = onScan,
                 onStyleLoaded = map::styleLoaded,
+                onCameraRest = map::cameraRested,
             ),
     )
 }

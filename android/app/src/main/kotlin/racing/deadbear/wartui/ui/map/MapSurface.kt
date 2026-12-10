@@ -21,6 +21,12 @@ interface MapSurface {
 
     fun moveCamera(to: CameraTarget)
 
+    /**
+     * Sets the camera to [view] at once, with no animation: the view the operator left, given to
+     * a surface made on a return to the tab before any [moveCamera] newer than it.
+     */
+    fun restore(view: CameraView)
+
     /** Loads [basemap]'s style. The trail and "here" are drawn again once it has loaded. */
     fun setBasemap(basemap: Basemap)
 }
@@ -58,6 +64,21 @@ data class CameraMove(
     val id: Long,
     val to: CameraTarget,
 )
+
+/**
+ * The camera as it rests: [MapSurface]'s owner reports each rest, so a surface made after the tab
+ * was left opens where the operator left it rather than at the world view.
+ */
+data class CameraView(
+    val center: LatLon,
+    val zoom: Double,
+)
+
+/** The most a fit zooms in: a short trail is shown at street scale, not down to the curb. */
+const val FIT_ZOOM_MAX = 16.0
+
+/** The zoom a fit of bounds takes, given the zoom that would fill the view with them. */
+fun fitZoom(zoom: Double): Double = minOf(zoom, FIT_ZOOM_MAX)
 
 /** What the map draws under the trail. */
 enum class Basemap {

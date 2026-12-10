@@ -21,8 +21,9 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefs
 
 /**
  * The Map tab's state: the trail [TrailFollower] reads, the model's words for it, and where the
- * camera goes. It is the activity's, not the tab's, so the trail outlives leaving the tab. It
- * moves no camera: it publishes a [CameraMove], which [MapBinder] applies.
+ * camera goes. It is the activity's, not the tab's, so the trail and the camera's last rest
+ * outlive leaving the tab. It moves no camera: it publishes a [CameraMove], which [MapBinder]
+ * applies.
  *
  * Follow and fit are decided once per epoch, when its first delta and a model of that epoch past
  * `Loading` have both arrived: follow starts on for a live trail and off for a saved one, which is
@@ -81,6 +82,9 @@ class MapViewModel(
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }
 
+    /** The camera came to rest at [view], after whichever move was published last. */
+    fun cameraRested(view: CameraView) = fold.update { it.copy(resting = Resting(view, afterMove = it.camera?.id ?: 0L)) }
+
     /** The map has loaded [basemap]'s style. */
     fun styleLoaded(basemap: Basemap) {
         when (basemap) {
@@ -104,6 +108,7 @@ private data class Fold(
     /** Where the camera last went for "here", so an unmoved position moves nothing. */
     val followedTo: LatLon? = null,
     val camera: CameraMove? = null,
+    val resting: Resting? = null,
 )
 
 private fun Fold.settled(): Fold {
@@ -161,6 +166,7 @@ private fun Fold.ui(): MapUiState =
         here = model.here,
         following = following,
         camera = camera,
+        resting = resting,
         basemap = basemap,
         title = shown?.title,
         totalAps = shown?.totalAps,

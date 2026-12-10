@@ -121,6 +121,22 @@ class MapViewModelTest {
         }
 
     @Test
+    fun `map view model keeps the rest with the latest move id when the camera rests`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+            val moved = map.uiState.value.camera
+            val view = CameraView(LatLon(10.002, 20.003), zoom = 17.5)
+
+            map.cameraRested(view)
+            advanceUntilIdle()
+
+            assertTrue((moved?.id ?: 0L) > 0L, "a move was published before the rest")
+            assertEquals(Resting(view, afterMove = moved?.id ?: 0L), map.uiState.value.resting)
+        }
+
+    @Test
     fun `map view model stops following when map is dragged`() =
         runTest(dispatcher) {
             trailIs(trailDelta(epoch = 1u))

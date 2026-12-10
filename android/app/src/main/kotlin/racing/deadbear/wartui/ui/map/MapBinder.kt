@@ -6,7 +6,8 @@ package racing.deadbear.wartui.ui.map
  *
  * Closed segments never change, so the pair (epoch, the closed list's size) names the list: a
  * reset to a trail of the same length moves the epoch. A surface it has not seen is fresh, and is
- * given the whole state, the latest camera move included.
+ * given the whole state: the camera's last rest, then the latest camera move if it is newer than
+ * the rest. A rest on a surface already seen came from that surface, so it calls nothing.
  */
 class MapBinder {
     private var surface: MapSurface? = null
@@ -23,6 +24,14 @@ class MapBinder {
         if (last == null || last.epoch != state.epoch || last.closed.size != state.closed.size) to.setClosed(state.closed)
         if (last == null || last.open != state.open) to.setOpen(state.open)
         if (last == null || last.here != state.here) to.setHere(state.here)
-        if (state.camera != null && state.camera.id != last?.camera?.id) to.moveCamera(state.camera.to)
+        if (last == null && state.resting != null) to.restore(state.resting.view)
+        val camera = state.camera ?: return
+        val moves =
+            if (last == null) {
+                camera.id > (state.resting?.afterMove ?: 0L)
+            } else {
+                camera.id != last.camera?.id
+            }
+        if (moves) to.moveCamera(camera.to)
     }
 }

@@ -25,6 +25,8 @@ data class MapUiState(
     val following: Boolean = false,
     /** The latest camera move, which a surface applies once. */
     val camera: CameraMove? = null,
+    /** Where the camera last came to rest, which a fresh surface opens at. */
+    val resting: Resting? = null,
     /** Null until the phone's preferences have loaded: no style is picked before then. */
     val basemap: Basemap? = null,
     /** `running`, or when the capture started. */
@@ -40,3 +42,14 @@ data class MapUiState(
     val offersScan: Boolean
         get() = trail == TrailState.Empty(EmptyWhy.NO_CAPTURE)
 }
+
+/**
+ * The camera's latest rest, and the id of the latest [CameraMove] published when it arrived, 0 for
+ * none. A fresh surface restores [view] and then applies only a move newer than [afterMove]: an
+ * older one is already part of the view, and applying it again would undo the operator's pan and
+ * zoom since.
+ */
+data class Resting(
+    val view: CameraView,
+    val afterMove: Long,
+)

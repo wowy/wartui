@@ -44,6 +44,17 @@ class MapPartsTest {
     }
 
     @Test
+    fun `fit zoom stops at sixteen when the trail is short`() {
+        // A few meters of trail would fill the view near zoom 20.
+        assertEquals(16.0, fitZoom(19.6))
+    }
+
+    @Test
+    fun `fit zoom keeps a wider fit when the trail is long`() {
+        assertEquals(12.5, fitZoom(12.5))
+    }
+
+    @Test
     fun `heats give a color when asked for any heat`() {
         val colors = CoreHeat.entries.map { WartuiColors.Dark.heat(it.toKit()) }
 

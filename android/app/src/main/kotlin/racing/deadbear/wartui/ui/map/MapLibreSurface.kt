@@ -11,6 +11,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -43,15 +44,25 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  *
  * Loading a style drops every source and layer added at run time, so the surface keeps what it
  * was last given and draws all of it again on each style it loads. Calls made before a style has
- * loaded are kept the same way. A camera move waits until the map is ready and its view has a size:
- * fitting bounds needs the view's size, and a surface made on a return to the tab is given the
- * latest move before its first layout. Only the latest waiting move is applied.
+ * loaded are kept the same way.
+ *
+ * The camera waits until the map is ready and its view has a size: fitting bounds needs the view's
+ * size, and a surface made on a return to the tab is given the operator's last view, and any newer
+ * move, before its first layout. A waiting restore and a waiting move are held apart, so neither
+ * drops the other, and the restore goes first: a point move keeps the zoom it restored. Of each,
+ * only the latest is applied. Each rest is reported through [onCameraRest], except while the
+ * camera still waits: until then the map rests at the world view it opens at, which is no view the
+ * operator chose.
+ *
+ * A point is shown at street scale from that world view, and the operator's zoom stands after.
+ * A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the screen down to the curb.
  */
 class MapLibreSurface(
     context: Context,
     private val colors: WartuiColors,
     private val onStyleLoaded: (Basemap) -> Unit,
     private val onDrag: () -> Unit,
+    private val onCameraRest: (CameraView) -> Unit,
 ) : MapSurface {
     private val density = context.resources.displayMetrics.density
 
@@ -70,7 +81,8 @@ class MapLibreSurface(
     private var closed: List<DrawnSegment> = emptyList()
     private var open: DrawnSegment? = null
     private var here: Here? = null
-    private var waitingCamera: CameraTarget? = null
+    private var waitingRestore: CameraView? = null
+    private var waitingMove: CameraTarget? = null
     private var awaitingLayout = false
 
     // The lifecycle steps forwarded to the view, so a release steps it down from where it is.
@@ -110,8 +122,9 @@ class MapLibreSurface(
 
     /** The view leaves the layout: step it down and destroy it. */
     fun release() {
-        // A move still waiting for a layout is dropped with the view.
-        waitingCamera = null
+        // A camera still waiting for a layout is dropped with the view.
+        waitingRestore = null
+        waitingMove = null
         pause()
         stop()
         mapView.onDestroy()
@@ -148,7 +161,10 @@ class MapLibreSurface(
                 override fun onMoveEnd(detector: MoveGestureDetector) = Unit
             },
         )
-        ready.addOnCameraIdleListener { drawGrid() }
+        ready.addOnCameraIdleListener {
+            drawGrid()
+            rested()
+        }
         basemap?.let(::load)
         applyCamera()
     }
@@ -174,14 +190,19 @@ class MapLibreSurface(
     }
 
     override fun moveCamera(to: CameraTarget) {
-        waitingCamera = to
+        waitingMove = to
         applyCamera()
     }
 
-    /** Applies the waiting move once the map is ready and laid out at a size. */
+    override fun restore(view: CameraView) {
+        waitingRestore = view
+        applyCamera()
+    }
+
+    /** Applies the waiting restore, then the waiting move, once the map is ready and laid out at a size. */
     private fun applyCamera() {
-        val to = waitingCamera ?: return
-        if (map == null) return
+        if (waitingRestore == null && waitingMove == null) return
+        val map = map ?: return
         if (mapView.width == 0 || mapView.height == 0) {
             if (!awaitingLayout) {
                 awaitingLayout = true
@@ -208,8 +229,24 @@ class MapLibreSurface(
             }
             return
         }
-        waitingCamera = null
-        move(to)
+        // Each is cleared as it is applied, so a rest the restore reports while the move still
+        // waits is held back.
+        waitingRestore?.let { view ->
+            waitingRestore = null
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(view.center.lat, view.center.lon), view.zoom))
+        }
+        waitingMove?.let { to ->
+            waitingMove = null
+            move(map, to)
+        }
+    }
+
+    /** Reports where the camera rests, unless a restore or a move still waits to be applied. */
+    private fun rested() {
+        if (waitingRestore != null || waitingMove != null) return
+        val position = map?.cameraPosition ?: return
+        val target = position.target ?: return
+        onCameraRest(CameraView(LatLon(target.latitude, target.longitude), position.zoom))
     }
 
     private fun source(id: String): GeoJsonSource? = style?.getSourceAs(id)
@@ -301,13 +338,15 @@ class MapLibreSurface(
         )
     }
 
-    private fun move(to: CameraTarget) {
-        val map = map ?: return
+    private fun move(
+        map: MapLibreMap,
+        to: CameraTarget,
+    ) {
         when (to) {
             is CameraTarget.Point -> {
                 val at = LatLng(to.at.lat, to.at.lon)
-                // From the world view the map opens at, a point is shown at street scale; after
-                // that the operator's zoom stands.
+                // From the world view a map opens at with no view to restore, a point is shown at
+                // street scale; after that, and after a restore, the operator's zoom stands.
                 val update =
                     if (map.cameraPosition.zoom < STREET_ZOOM_MIN) {
                         CameraUpdateFactory.newLatLngZoom(at, STREET_ZOOM)
@@ -319,7 +358,10 @@ class MapLibreSurface(
 
             is CameraTarget.Bounds -> {
                 val bounds = LatLngBounds.from(to.northEast.lat, to.northEast.lon, to.southWest.lat, to.southWest.lon)
-                map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, (FIT_PADDING_DP * density).toInt()))
+                val padding = (FIT_PADDING_DP * density).toInt()
+                // MapLibre gives no camera for bounds it cannot fit: the camera stays where it is.
+                val fit = map.getCameraForLatLngBounds(bounds, intArrayOf(padding, padding, padding, padding)) ?: return
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(fit).zoom(fitZoom(fit.zoom)).build()))
             }
         }
     }

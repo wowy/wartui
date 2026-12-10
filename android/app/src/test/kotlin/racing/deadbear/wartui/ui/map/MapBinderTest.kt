@@ -5,9 +5,12 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.ui.kit.Heat
 
@@ -89,6 +92,46 @@ class MapBinderTest {
         verify(fresh).setOpen(state.open)
         verify(fresh).setHere(state.here)
         verify(fresh).moveCamera(CameraTarget.Point(LatLon(10.0, 20.0)))
+    }
+
+    /** The operator zoomed in and panned after move 1, then left the tab. */
+    private val rest = Resting(CameraView(LatLon(10.002, 20.003), zoom = 17.5), afterMove = 1L)
+
+    @Test
+    fun `map binder restores the resting view when given a fresh surface`() {
+        MapBinder().bind(state.copy(resting = rest), fresh)
+
+        verify(fresh).restore(rest.view)
+    }
+
+    @Test
+    fun `map binder moves the camera after restoring when the move is newer than the rest`() {
+        // A new capture's fit, published after the rest.
+        val fit = CameraMove(2L, CameraTarget.Bounds(LatLon(10.0, 20.0), LatLon(10.01, 20.02)))
+
+        MapBinder().bind(state.copy(camera = fit, resting = rest), fresh)
+
+        val order = inOrder(fresh)
+        order.verify(fresh).restore(rest.view)
+        order.verify(fresh).moveCamera(fit.to)
+    }
+
+    @Test
+    fun `map binder skips a move older than the rest when given a fresh surface`() {
+        MapBinder().bind(state.copy(resting = rest), fresh)
+
+        verify(fresh, never()).moveCamera(any())
+    }
+
+    @Test
+    fun `map binder leaves a known surface alone when only the rest changed`() {
+        val binder = MapBinder()
+        binder.bind(state, surface)
+        clearInvocations(surface)
+
+        binder.bind(state.copy(resting = rest), surface)
+
+        verifyNoInteractions(surface)
     }
 
     @Test

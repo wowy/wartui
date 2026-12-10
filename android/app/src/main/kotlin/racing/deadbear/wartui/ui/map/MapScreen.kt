@@ -60,6 +60,8 @@ class MapActions(
     val onScan: () -> Unit,
     /** The map has loaded a basemap's style. */
     val onStyleLoaded: (Basemap) -> Unit,
+    /** The camera came to rest, after a gesture or a move. */
+    val onCameraRest: (CameraView) -> Unit,
 )
 
 /**
@@ -79,7 +81,13 @@ fun MapScreen(
     ) {
         Header(state)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            TrailMap(state = state, onDrag = actions.onDrag, onStyleLoaded = actions.onStyleLoaded, modifier = Modifier.fillMaxSize())
+            TrailMap(
+                state = state,
+                onDrag = actions.onDrag,
+                onStyleLoaded = actions.onStyleLoaded,
+                onCameraRest = actions.onCameraRest,
+                modifier = Modifier.fillMaxSize(),
+            )
             Told(state, actions.onScan, Modifier.align(Alignment.TopStart).fillMaxWidth())
             if (state.basemap == Basemap.Streets) {
                 Text(
@@ -162,7 +170,8 @@ private fun Told(
 
 /**
  * The map itself, a [MapLibreSurface] made for this composition and destroyed with it, which
- * [MapBinder] brings up to [state] after each composition. A preview has no map, so it draws the
+ * [MapBinder] brings up to [state] after each composition. The surface reports each rest through
+ * [onCameraRest], so the next one opens where this one was left. A preview has no map, so it draws the
  * ground.
  */
 @Composable
@@ -170,6 +179,7 @@ private fun TrailMap(
     state: MapUiState,
     onDrag: () -> Unit,
     onStyleLoaded: (Basemap) -> Unit,
+    onCameraRest: (CameraView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (LocalInspectionMode.current) {
@@ -181,6 +191,7 @@ private fun TrailMap(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val drag by rememberUpdatedState(onDrag)
     val styleLoaded by rememberUpdatedState(onStyleLoaded)
+    val cameraRest by rememberUpdatedState(onCameraRest)
     var loaded by remember { mutableStateOf<Basemap?>(null) }
     val surface =
         remember {
@@ -192,6 +203,7 @@ private fun TrailMap(
                     styleLoaded(it)
                 },
                 onDrag = { drag() },
+                onCameraRest = { cameraRest(it) },
             )
         }
     val binder = remember { MapBinder() }
@@ -234,7 +246,7 @@ private fun MapScreenPreview() {
                     trail = TrailState.Saved,
                     pinned = true,
                 ),
-            actions = MapActions(onFollow = {}, onDrag = {}, onLatest = {}, onScan = {}, onStyleLoaded = {}),
+            actions = MapActions(onFollow = {}, onDrag = {}, onLatest = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
             modifier = Modifier.weight(1f),
         )
     }
