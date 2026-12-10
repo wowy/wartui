@@ -252,6 +252,13 @@ private fun MapScreenNarrowPreview() {
     PinnedMapPreview()
 }
 
+/** At a large font, CAPTURE alone is wider than its button, so the label shrinks rather than break it. */
+@Preview(widthDp = 320, heightDp = 640, fontScale = 1.3f)
+@Composable
+private fun MapScreenNarrowLargeFontPreview() {
+    PinnedMapPreview()
+}
+
 @Composable
 private fun PinnedMapPreview() {
     PreviewFrame {
