@@ -30,7 +30,7 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefs
  * its follow flag and its camera, and coming back to the tab fits nothing again.
  *
  * Each time the grid style loads it clears [tiles]: a street tile requested before the switch to
- * the grid can land in the cache after [racing.deadbear.wartui.platform.map.StreetsCacheWatch]
+ * the grid can land in the cache after [racing.deadbear.wartui.platform.map.MapPrefsWatch]
  * cleared it, and once the grid has loaded the streets' sources are gone with their requests.
  */
 class MapViewModel(

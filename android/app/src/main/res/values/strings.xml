@@ -237,6 +237,7 @@
     <string name="units_feet">ft</string>
     <string name="units_celsius">C</string>
     <string name="units_fahrenheit">F</string>
+    <string name="settings_map">map</string>
     <string name="settings_api_keys">api keys</string>
     <string name="settings_excluded">excluded ssids (%1$d)</string>
     <!-- The mark on a row that opens a page. -->
@@ -257,6 +258,20 @@
     <string name="keys_line">SET and CLEAR save at once.</string>
     <!-- CLEAR's confirmation, filled with a key's label: "Are you sure you want to clear the WiGLE token?" -->
     <string name="keys_clear_confirm">Are you sure you want to clear the %1$s?</string>
+
+    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, and MapLibre's error lines. -->
+    <string name="map_title">map</string>
+    <string name="map_cache">saved streets</string>
+    <string name="map_cache_50">50 MB</string>
+    <string name="map_cache_100">100 MB</string>
+    <string name="map_cache_200">200 MB</string>
+    <string name="map_cache_summary">The streets the map has shown are kept on this phone, up to this size, so a drive through them draws with no signal.</string>
+    <!-- The saved streets' size, to a tenth of a megabyte: "12.4 MB saved". -->
+    <string name="map_saved">%1$.1f MB saved</string>
+    <string name="map_saved_none">0 MB saved</string>
+    <string name="map_clear">CLEAR</string>
+    <string name="map_errors">map errors in the log</string>
+    <string name="map_errors_summary">Adds MapLibre\'s error lines to the phone\'s log. They can name the street tiles that failed, which show roughly where the map was looking.</string>
 
     <!-- The excluded SSIDs page. -->
     <string name="excluded_title">excluded ssids</string>

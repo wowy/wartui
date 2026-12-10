@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
         val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache) }
-        val settings = viewModel { SettingsViewModel(core, app.phonePrefs) }
+        val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()

@@ -17,6 +17,10 @@ import kotlin.time.Duration.Companion.seconds
  * MapLibre's `FileSource` puts it unless the manifest asks for external storage, which this one
  * does not. With no file there no map has run, so there is nothing to clear and MapLibre is not set
  * up for it. Otherwise MapLibre is set up on [main], as it is for a map, and answers there.
+ *
+ * MapLibre packs the database after each clear, so the file shrinks with no call of the app's:
+ * its offline database runs `VACUUM`, or `incremental_vacuum` once the file is set for it, after
+ * deleting the tiles, unless `runPackDatabaseAutomatically(false)`, which the app never calls.
  */
 class MapLibreTileCache(
     private val context: Context,
@@ -25,7 +29,7 @@ class MapLibreTileCache(
     private val log: AppLog,
 ) : TileCache {
     override suspend fun clear() {
-        if (!withContext(io) { File(context.filesDir, DATABASE).exists() }) return
+        if (!withContext(io) { database().exists() }) return
         val answered =
             withContext(main) {
                 MapLibreSetup.ensure(context)
@@ -51,6 +55,16 @@ class MapLibreTileCache(
             }
         if (answered == null) log.warn("map tiles not cleared: timed out")
     }
+
+    // A missing file reads as 0 bytes.
+    override suspend fun bytes(): Long = withContext(io) { database().length() }
+
+    override suspend fun configure(
+        cacheBytes: Long,
+        errorsLogged: Boolean,
+    ) = withContext(main) { MapLibreSetup.configure(cacheBytes, errorsLogged) }
+
+    private fun database() = File(context.filesDir, DATABASE)
 
     private companion object {
         /** MapLibre's ambient cache, named by its native `FileSource`. */

@@ -33,6 +33,7 @@ import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.appcore.LogcatLog
 import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.ui.kit.Heat
 import racing.deadbear.wartui.ui.theme.WartuiColors
 
@@ -355,34 +356,37 @@ private val Basemap.uri: String
             Basemap.Grid -> "asset://map/style-grid.json"
         }
 
-/** The ambient tile cache's cap: a home region and its usual routes at street zoom. */
-const val MAP_CACHE_BYTES = 100L * 1024 * 1024
-
 /** The Logcat tag map requests are logged under: `adb logcat -s wartui-map`. */
 const val MAP_LOG_TAG = "wartui-map"
 
 /**
  * MapLibre's process-wide setup, done once before the first map view or style loads: the cache's
- * size, which MapLibre reads before a style's first request, and the HTTP client every request
- * goes through. Main thread only, as MapLibre's own setup is.
+ * size, which MapLibre reads before a style's first request, MapLibre's own log lines, and the
+ * HTTP client every request goes through. Main thread only, as MapLibre's own setup is.
+ *
+ * The operator's cache size and error lines arrive through [configure] at each start and each
+ * change, map or no map. They wait here until a map or a clear calls [ensure]: setting MapLibre up
+ * loads its native library, which a start that never opens the map does not pay for.
  */
 internal object MapLibreSetup {
-    private var done = false
+    /** The application, once MapLibre is set up. */
+    private var app: Context? = null
+
+    private var cacheBytes = MapCache.Mb100.bytes
+    private var errorsLogged = false
 
     /** The most requests in flight to one host, as MapLibre's own client allows. */
     private const val PER_HOST = 20
 
     fun ensure(context: Context) {
-        if (done) return
-        done = true
+        if (app != null) return
         val app = context.applicationContext
-        // MapLibre's own lines name a tile by its URL or its z/x/y, which say where the map looked,
-        // and a bug report's log must not show where the phone was. The `wartui-map` line stands
-        // in for them.
-        Logger.setVerbosity(Logger.NONE)
-        // Before the HTTP client, whose user agent reads it.
+        this.app = app
+        // Before MapLibre's first line, which stays out of the log unless the operator asked.
+        Logger.setVerbosity(verbosity())
+        // Before the HTTP settings, whose user agent reads it.
         MapLibre.getInstance(app)
-        HttpRequestUtil.setLogEnabled(false)
+        applyLog()
         HttpRequestUtil.setOkHttpClient(
             OkHttpClient
                 .Builder()
@@ -390,7 +394,38 @@ internal object MapLibreSetup {
                 .addInterceptor(MapRequestLog("Wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
                 .build(),
         )
-        OfflineManager.getInstance(app).setMaximumAmbientCacheSize(MAP_CACHE_BYTES, null)
+        applyCache(app)
+    }
+
+    /** Keep [cacheBytes] and [errorsLogged] for the setup, and apply them at once if it is done. */
+    fun configure(
+        cacheBytes: Long,
+        errorsLogged: Boolean,
+    ) {
+        this.cacheBytes = cacheBytes
+        this.errorsLogged = errorsLogged
+        val app = app ?: return
+        applyLog()
+        // A smaller cap evicts the oldest tiles at once.
+        applyCache(app)
+    }
+
+    /**
+     * MapLibre's lines reach the log only while the operator asks for its errors. Its error for a
+     * failed tile names the tile's z/x/y, which says where the map looked, and a bug report's log
+     * shows that only by the operator's choice; the `wartui-map` line names no tile. At
+     * [Logger.ERROR] MapLibre's HTTP failure lines, which it logs at warning level and below, stay
+     * out, so asking it to add a request's URL to them would add nothing.
+     */
+    private fun applyLog() {
+        Logger.setVerbosity(verbosity())
+        HttpRequestUtil.setLogEnabled(errorsLogged)
+    }
+
+    private fun verbosity(): Int = if (errorsLogged) Logger.ERROR else Logger.NONE
+
+    private fun applyCache(app: Context) {
+        OfflineManager.getInstance(app).setMaximumAmbientCacheSize(cacheBytes, null)
     }
 }
 

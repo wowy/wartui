@@ -2,7 +2,10 @@ package racing.deadbear.wartui.platform.prefs
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -19,6 +22,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
@@ -47,6 +51,8 @@ class DataStorePhonePrefsTest {
             vibrateOnLinkDrop = false,
             streetsOnMap = false,
             units = Units(Distance.FEET, Temperature.FAHRENHEIT),
+            mapCache = MapCache.Mb200,
+            mapErrorsLogged = true,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
@@ -74,6 +80,24 @@ class DataStorePhonePrefsTest {
 
             assertEquals(changed, second.state.filterNotNull().first())
             secondJob.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the default cache size when its saved name is unknown`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            // A name no build has a case for, beside a known value that still reads.
+            store.edit { saved ->
+                saved[stringPreferencesKey("map_cache")] = "Mb75"
+                saved[booleanPreferencesKey("map_errors_logged")] = true
+            }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(MapCache.Mb100, read.mapCache)
+            assertTrue(read.mapErrorsLogged)
+            job.cancelAndJoin()
         }
 
     @Test

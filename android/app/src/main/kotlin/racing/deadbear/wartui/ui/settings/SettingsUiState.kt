@@ -37,6 +37,16 @@ data class SettingsUiState(
     val canFormatSd: Boolean,
     /** The format confirmation's line while it is up. */
     val formatConfirm: TextLine?,
+    val map: MapPageState,
+)
+
+/** What the map page shows of the saved streets, which the phone alone keeps. */
+@Immutable
+data class MapPageState(
+    /** The saved streets' size in bytes, read when the page opens and after a clear; null until then. */
+    val saved: Long? = null,
+    /** A clear runs, so CLEAR takes no tap. */
+    val clearing: Boolean = false,
 )
 
 /** [name]'s saved key, masked, or null when none is saved. */

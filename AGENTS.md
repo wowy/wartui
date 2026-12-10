@@ -367,7 +367,7 @@ the bottom one and a crate of its own.
   `MapSurface`, whose one implementation, `MapLibreSurface`, is the only UI code that names
   MapLibre; its street tiles come from OpenFreeMap through an OkHttp client whose `wartui-map`
   log line names each request's kind and host, never its tile), `ui/settings` the Settings tab (the
-  phone's and the device's settings, the API keys, the excluded SSIDs and the licenses),
+  phone's and the device's settings, the map page, the API keys, the excluded SSIDs and the licenses),
   `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
   whose yes is the upload sheet's UPLOAD alone); the app's emulator tests run a simulated scan by
   touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never
@@ -389,9 +389,12 @@ the bottom one and a crate of its own.
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
   in DataStore, and sends the core the operator's units. `platform/map` keeps MapLibre's tile
-  cache in step with them: the cache holds up to 100 MiB of the streets the map has shown, and
-  `StreetsCacheWatch` deletes it whenever "streets on the map" is off; the Map tab deletes it again
-  each time its grid style loads, after any street tile still in flight.
+  cache in step with them: the cache holds the streets the map has shown, up to the operator's
+  choice of 50, 100 or 200 MB (100 by default), and `MapPrefsWatch` sets that size and MapLibre's
+  error lines, a switch off by default, and deletes the cache whenever "streets on the map" is
+  off; the Map tab deletes it again each time its grid style loads, after any street tile still
+  in flight. The Settings tab's map page holds those settings and a button that clears the cache.
+  None of them sets MapLibre up: they wait for a map or a clear to.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
   and a partial wake lock, and the buzz when the link to the device drops during a capture. The

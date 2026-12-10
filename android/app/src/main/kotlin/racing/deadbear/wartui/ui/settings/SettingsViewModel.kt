@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.Distance
@@ -20,6 +21,8 @@ import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
@@ -38,20 +41,24 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * its text, and the model's keys print masked.
  *
  * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
- * edits, not these.
+ * edits, not these. The saved streets are the phone's too: the map page reads their size from
+ * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
  */
 class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
+    private val tiles: TileCache,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
 
+    private val mapPage = MutableStateFlow(MapPageState())
+
     val uiState: StateFlow<SettingsUiState> =
-        combine(core.models.map { it.settings }.distinctUntilChanged(), prefs.state, clearConfirm, ::settingsUiState)
+        combine(core.models.map { it.settings }.distinctUntilChanged(), prefs.state, clearConfirm, mapPage, ::settingsUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                settingsUiState(core.models.value.settings, prefs.state.value, clearConfirm.value),
+                settingsUiState(core.models.value.settings, prefs.state.value, clearConfirm.value, mapPage.value),
             )
 
     /** Step [row] by [delta], while the model has it unlocked and able to move that way. */
@@ -137,6 +144,33 @@ class SettingsViewModel(
 
     fun setUnits(temperature: Temperature) = updatePrefs { it.copy(units = it.units.copy(temperature = temperature)) }
 
+    fun setMapCache(size: MapCache) = updatePrefs { it.copy(mapCache = size) }
+
+    fun setMapErrors(on: Boolean) = updatePrefs { it.copy(mapErrorsLogged = on) }
+
+    /** The map page opened: read the saved streets' size. */
+    fun openedMap() {
+        viewModelScope.launch {
+            val saved = tiles.bytes()
+            mapPage.update { it.copy(saved = saved) }
+        }
+    }
+
+    /** Delete the saved streets, then read their size again. A tap while a clear runs does nothing. */
+    fun clearMap() {
+        if (mapPage.value.clearing) return
+        mapPage.update { it.copy(clearing = true) }
+        viewModelScope.launch {
+            try {
+                tiles.clear()
+                val saved = tiles.bytes()
+                mapPage.update { it.copy(saved = saved) }
+            } finally {
+                mapPage.update { it.copy(clearing = false) }
+            }
+        }
+    }
+
     private fun updatePrefs(change: (PhonePrefsState) -> PhonePrefsState) {
         viewModelScope.launch { prefs.update(change) }
     }
@@ -152,6 +186,7 @@ private fun settingsUiState(
     settings: SettingsModel,
     prefs: PhonePrefsState?,
     clearConfirm: KeyName?,
+    map: MapPageState,
 ): SettingsUiState {
     val (phone, device) =
         settings.rows.partition { card ->
@@ -173,5 +208,6 @@ private fun settingsUiState(
         sd = settings.sd,
         canFormatSd = settings.canFormatSd,
         formatConfirm = settings.sdFormat?.line,
+        map = map,
     )
 }

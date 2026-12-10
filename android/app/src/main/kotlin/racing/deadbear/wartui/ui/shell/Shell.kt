@@ -49,6 +49,8 @@ import racing.deadbear.wartui.ui.settings.ApiKeysPage
 import racing.deadbear.wartui.ui.settings.ExcludedPage
 import racing.deadbear.wartui.ui.settings.KeysActions
 import racing.deadbear.wartui.ui.settings.LicensesPage
+import racing.deadbear.wartui.ui.settings.MapPage
+import racing.deadbear.wartui.ui.settings.MapPageActions
 import racing.deadbear.wartui.ui.settings.SettingsActions
 import racing.deadbear.wartui.ui.settings.SettingsScreen
 import racing.deadbear.wartui.ui.settings.SettingsViewModel
@@ -128,12 +130,14 @@ fun Shell(
                         settings,
                         pages =
                             SettingsPages(
+                                map = dropUnlessResumed { navController.navigate(SETTINGS_MAP) },
                                 keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
                                 excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
                                 licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
                             ),
                     )
                 }
+                composable(SETTINGS_MAP) { MapPageRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
                 composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
                 composable(SETTINGS_EXCLUDED) {
                     ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
@@ -164,6 +168,7 @@ fun Shell(
 
 /** The Settings tab's pages, each a route above the tab, which the tab bar shows as Settings. */
 private const val SETTINGS_PAGE = "settings/"
+private const val SETTINGS_MAP = "${SETTINGS_PAGE}map"
 private const val SETTINGS_KEYS = "${SETTINGS_PAGE}keys"
 private const val SETTINGS_EXCLUDED = "${SETTINGS_PAGE}excluded"
 private const val SETTINGS_LICENSES = "${SETTINGS_PAGE}licenses"
@@ -332,6 +337,7 @@ private fun MapRoute(
 
 /** What opens each of the Settings tab's pages. */
 private class SettingsPages(
+    val map: () -> Unit,
     val keys: () -> Unit,
     val excluded: () -> Unit,
     val licenses: () -> Unit,
@@ -351,9 +357,9 @@ private fun SettingsRoute(
                 onToggle = settings::toggle,
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
-                onStreets = settings::setStreets,
                 onDistance = { settings.setUnits(it) },
                 onTemperature = { settings.setUnits(it) },
+                onOpenMap = pages.map,
                 onOpenKeys = pages.keys,
                 onOpenExcluded = pages.excluded,
                 onOpenLicenses = pages.licenses,
@@ -363,6 +369,28 @@ private fun SettingsRoute(
                 onApply = settings::apply,
                 onDiscard = settings::discard,
             ),
+    )
+}
+
+@Composable
+private fun MapPageRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    // The saved streets' size is read each time the page opens: a map shown since may have added to it.
+    LaunchedEffect(settings) { settings.openedMap() }
+    MapPage(
+        prefs = state.prefs,
+        page = state.map,
+        actions =
+            MapPageActions(
+                onStreets = settings::setStreets,
+                onCache = settings::setMapCache,
+                onClear = settings::clearMap,
+                onErrors = settings::setMapErrors,
+            ),
+        onBack = onBack,
     )
 }
 
