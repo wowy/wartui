@@ -39,6 +39,9 @@
     <string name="tab_map">Map</string>
     <string name="tab_captures">Captures</string>
     <string name="tab_settings">Settings</string>
+    <!-- A tab with changes staged and not applied, and what a screen reader says of it. -->
+    <string name="tab_marked">%1$s*</string>
+    <string name="tab_marked_description">%1$s, changes not applied</string>
 
     <!-- The Device tab: finding a device. SIMULATE shows in a debug build only. -->
     <string name="device_nearby_title">devices nearby</string>
@@ -131,4 +134,67 @@
     <string name="settings_rule_empty_ssid">excluded-ssids: an entry is empty</string>
     <string name="settings_rule_long_ssid">excluded-ssids: \"%1$s\" is longer than an SSID holds</string>
     <string name="settings_rule_listed_ssid">excluded-ssids: \"%1$s\" is listed twice</string>
+
+    <!-- The Settings tab: the phone's section, and the device's while none names its own title. -->
+    <string name="settings_phone_title">phone</string>
+    <string name="settings_device_title">device</string>
+    <!-- The rows of the shared settings form, in the words the Pager labels them with. -->
+    <string name="settings_row_wait_for_fix">wait for gps</string>
+    <string name="settings_row_remember">remember device</string>
+    <string name="settings_row_pool">channels</string>
+    <string name="settings_row_planner">scan plan</string>
+    <string name="settings_row_sparse_nodes">sparse nodes</string>
+    <string name="settings_row_fan">fan</string>
+    <string name="settings_row_bluetooth">scan bt</string>
+    <string name="settings_row_wardrive_esp">wardrive esp</string>
+    <string name="settings_row_sd_log">sd debug log</string>
+    <string name="settings_row_sd_speed">sd speed</string>
+    <string name="settings_row_gps_rate">update rate</string>
+    <!-- The phone's own settings, which take effect at once. -->
+    <string name="settings_keep_screen_on">keep screen on</string>
+    <string name="settings_vibrate">vibrate on link drop</string>
+    <string name="settings_streets">streets on the map</string>
+    <string name="settings_streets_summary">Street tiles load from OpenFreeMap, which sees roughly where the map is looking</string>
+    <string name="settings_units">units</string>
+    <string name="units_meters">m</string>
+    <string name="units_feet">ft</string>
+    <string name="units_celsius">C</string>
+    <string name="units_fahrenheit">F</string>
+    <string name="settings_api_keys">api keys</string>
+    <string name="settings_excluded">excluded ssids (%1$d)</string>
+    <!-- The mark on a row that opens a page. -->
+    <string name="settings_open_page">&gt;</string>
+    <!-- The tab's buttons. -->
+    <string name="settings_apply">APPLY</string>
+    <string name="settings_discard">DISCARD</string>
+    <string name="settings_format_sd">FORMAT SD CARD</string>
+    <string name="settings_back">BACK</string>
+
+    <!-- The API keys page. The saved text is never shown: each key reads as its state. -->
+    <string name="keys_wdgwars">WDGWars key</string>
+    <string name="keys_wigle_name">WiGLE name</string>
+    <string name="keys_wigle_token">WiGLE token</string>
+    <string name="key_set">set</string>
+    <string name="key_not_set">not set</string>
+    <string name="key_changed">changed, not applied</string>
+    <string name="key_cleared">cleared, not applied</string>
+    <string name="keys_set">SET</string>
+    <string name="keys_clear">CLEAR</string>
+    <string name="keys_line">SET and CLEAR only stage a key: APPLY on the Settings tab saves it.</string>
+
+    <!-- The excluded SSIDs page. -->
+    <string name="excluded_title">excluded ssids</string>
+    <string name="excluded_hint">ssid</string>
+    <string name="excluded_add">ADD</string>
+    <string name="excluded_remove">REMOVE</string>
+    <string name="excluded_remove_description">Remove %1$s</string>
+    <string name="excluded_empty">no ssids excluded</string>
+    <string name="excluded_line">The list saves with APPLY on the Settings tab.</string>
+
+    <!-- About, and the open-source licenses. The version reads: Wartui 0.3.0 (1a2b3c4). -->
+    <string name="about_title">about</string>
+    <string name="about_version">Wartui %1$s (%2$s)</string>
+    <string name="about_ownership">The art assets, the Wartui name, the Dead Bear Racing name and the bear logo are the property of Dead Bear Racing LLC.</string>
+    <string name="about_licenses">OPEN-SOURCE LICENSES</string>
+    <string name="licenses_title">open-source licenses</string>
 </resources>

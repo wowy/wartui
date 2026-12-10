@@ -15,11 +15,16 @@ import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.ui.kit.Tab
 
-/** What the shell draws on every tab: the link's line, and the notice while the core holds one. */
+/**
+ * What the shell draws on every tab: the link's line, the notice while the core holds one, and
+ * the Settings tab's mark while it has edits staged ([settingsDirty]), which leaving the tab
+ * keeps.
+ */
 @Immutable
 data class ShellUiState(
     val link: TextLine,
     val notice: TextLine?,
+    val settingsDirty: Boolean,
 )
 
 /**
@@ -68,4 +73,5 @@ class ShellViewModel(
     }
 }
 
-private fun shellUiState(model: AppModel) = ShellUiState(link = model.link.line, notice = model.notice)
+private fun shellUiState(model: AppModel) =
+    ShellUiState(link = model.link.line, notice = model.notice, settingsDirty = model.settings.dirty)

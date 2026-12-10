@@ -157,6 +157,8 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.navigation.compose)
+    // The phone's own preferences, kept between runs.
+    implementation(libs.datastore.preferences)
     // The FileProvider a share reads a capture through.
     implementation(libs.androidx.core)
     // What a preview renders through.

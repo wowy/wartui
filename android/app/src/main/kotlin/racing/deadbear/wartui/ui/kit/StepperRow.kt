@@ -17,7 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -27,6 +27,10 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 /**
  * A setting stepped through its values: [label], then `<` [value] `>`. A row the device or a
  * running capture holds fixed is drawn dim, with [lockReason] beneath it, and takes no taps.
+ *
+ * An arrow whose side has no further value, [canDecrease] or [canIncrease] false, is drawn dim and
+ * takes no tap, so the operator sees the end of the range rather than a tap that does nothing. A
+ * [note] says what the value shown means, beneath the row.
  */
 @Composable
 fun StepperRow(
@@ -36,6 +40,9 @@ fun StepperRow(
     onIncrease: () -> Unit,
     modifier: Modifier = Modifier,
     lockReason: String? = null,
+    canDecrease: Boolean = true,
+    canIncrease: Boolean = true,
+    note: String? = null,
 ) {
     val colors = WartuiTheme.colors
     val unlocked = lockReason == null
@@ -49,8 +56,8 @@ fun StepperRow(
             Arrow(
                 text = stringResource(R.string.stepper_down),
                 description = stringResource(R.string.stepper_down_description, label),
-                ink = ink,
-                enabled = unlocked,
+                ink = if (canDecrease) ink else colors.dim,
+                enabled = unlocked && canDecrease,
                 onClick = onDecrease,
             )
             Text(
@@ -64,13 +71,16 @@ fun StepperRow(
             Arrow(
                 text = stringResource(R.string.stepper_up),
                 description = stringResource(R.string.stepper_up_description, label),
-                ink = ink,
-                enabled = unlocked,
+                ink = if (canIncrease) ink else colors.dim,
+                enabled = unlocked && canIncrease,
                 onClick = onIncrease,
             )
         }
         if (lockReason != null) {
             Text(text = lockReason, color = colors.dim, style = WartuiTheme.type.small)
+        }
+        if (note != null) {
+            Text(text = note, color = colors.hint, style = WartuiTheme.type.small)
         }
     }
 }
@@ -88,7 +98,10 @@ private fun Arrow(
             Modifier
                 .size(48.dp)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .clearAndSetSemantics { contentDescription = description },
+                .clearAndSetSemantics {
+                    contentDescription = description
+                    if (!enabled) disabled()
+                },
         contentAlignment = Alignment.Center,
     ) {
         Text(text = text, color = ink, style = WartuiTheme.type.title)
@@ -106,6 +119,14 @@ private fun StepperRowPreview() {
             onDecrease = {},
             onIncrease = {},
             lockReason = "set while the capture runs",
+        )
+        StepperRow(label = "fan", value = "100%", onDecrease = {}, onIncrease = {}, canIncrease = false)
+        StepperRow(
+            label = "wardrive esp",
+            value = "on",
+            onDecrease = {},
+            onIncrease = {},
+            note = "open to any phone in range",
         )
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -34,6 +35,13 @@ import racing.deadbear.wartui.ui.kit.TabBar
 import racing.deadbear.wartui.ui.kit.Wordmark
 import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanViewModel
+import racing.deadbear.wartui.ui.settings.ApiKeysPage
+import racing.deadbear.wartui.ui.settings.ExcludedPage
+import racing.deadbear.wartui.ui.settings.LicensesPage
+import racing.deadbear.wartui.ui.settings.SettingsActions
+import racing.deadbear.wartui.ui.settings.SettingsScreen
+import racing.deadbear.wartui.ui.settings.SettingsViewModel
+import racing.deadbear.wartui.ui.settings.rememberLicenses
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
@@ -46,6 +54,7 @@ fun Shell(
     shell: ShellViewModel,
     scan: ScanViewModel,
     device: DeviceViewModel,
+    settings: SettingsViewModel,
     modifier: Modifier = Modifier,
 ) {
     val header by shell.uiState.collectAsStateWithLifecycle()
@@ -53,7 +62,7 @@ fun Shell(
     val navController = rememberNavController()
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
-    val selected = entry?.destination?.route?.let { route -> Tab.entries.firstOrNull { it.name == route } } ?: start
+    val selected = entry?.destination?.route?.let(::tabOf) ?: start
     val open = { tab: Tab ->
         navController.open(tab, start)
         shell.opened(tab)
@@ -67,6 +76,7 @@ fun Shell(
                 selected = selected,
                 onSelect = open,
                 modifier = Modifier.background(colors.raised).navigationBarsPadding(),
+                marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
             )
         },
         containerColor = colors.ground,
@@ -81,7 +91,25 @@ fun Shell(
             composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
             composable(Tab.Map.name) { Placeholder(R.string.tab_map) }
             composable(Tab.Captures.name) { Placeholder(R.string.tab_captures) }
-            composable(Tab.Settings.name) { Placeholder(R.string.tab_settings) }
+            // A page's open and BACK act once, so a double tap never opens two or leaves the tab.
+            composable(Tab.Settings.name) {
+                SettingsRoute(
+                    settings,
+                    pages =
+                        SettingsPages(
+                            keys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
+                            excluded = dropUnlessResumed { navController.navigate(SETTINGS_EXCLUDED) },
+                            licenses = dropUnlessResumed { navController.navigate(SETTINGS_LICENSES) },
+                        ),
+                )
+            }
+            composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
+            composable(SETTINGS_EXCLUDED) {
+                ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
+            }
+            composable(SETTINGS_LICENSES) {
+                LicensesPage(text = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
+            }
         }
         // After the NavHost, which sets the graph a navigation needs.
         LaunchedEffect(requested) {
@@ -92,6 +120,15 @@ fun Shell(
         }
     }
 }
+
+/** The Settings tab's pages, each a route above the tab, which the tab bar shows as Settings. */
+private const val SETTINGS_PAGE = "settings/"
+private const val SETTINGS_KEYS = "${SETTINGS_PAGE}keys"
+private const val SETTINGS_EXCLUDED = "${SETTINGS_PAGE}excluded"
+private const val SETTINGS_LICENSES = "${SETTINGS_PAGE}licenses"
+
+/** The tab [route] belongs to. */
+private fun tabOf(route: String): Tab? = if (route.startsWith(SETTINGS_PAGE)) Tab.Settings else Tab.entries.firstOrNull { it.name == route }
 
 /** Each tab keeps its place: leaving one saves its state, and coming back restores it. */
 private fun NavHostController.open(
@@ -171,5 +208,65 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onConfirmDisconnect = device::confirmDisconnect,
                 onCancelConfirm = device::cancelConfirm,
             ),
+    )
+}
+
+/** What opens each of the Settings tab's pages. */
+private class SettingsPages(
+    val keys: () -> Unit,
+    val excluded: () -> Unit,
+    val licenses: () -> Unit,
+)
+
+@Composable
+private fun SettingsRoute(
+    settings: SettingsViewModel,
+    pages: SettingsPages,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    SettingsScreen(
+        state = state,
+        actions =
+            SettingsActions(
+                onNudge = settings::nudge,
+                onToggle = settings::toggle,
+                onKeepScreenOn = settings::setKeepScreenOn,
+                onVibrate = settings::setVibrate,
+                onStreets = settings::setStreets,
+                onDistance = { settings.setUnits(it) },
+                onTemperature = { settings.setUnits(it) },
+                onOpenKeys = pages.keys,
+                onOpenExcluded = pages.excluded,
+                onOpenLicenses = pages.licenses,
+                onFormatSd = settings::formatSd,
+                onConfirmFormat = settings::confirmFormat,
+                onCancelFormat = settings::cancelFormat,
+                onApply = settings::apply,
+                onDiscard = settings::discard,
+            ),
+    )
+}
+
+@Composable
+private fun KeysRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    ApiKeysPage(keys = state.keys, onSet = settings::setKey, onClear = settings::clearKey, onBack = onBack)
+}
+
+@Composable
+private fun ExcludedRoute(
+    settings: SettingsViewModel,
+    onBack: () -> Unit,
+) {
+    val state by settings.uiState.collectAsStateWithLifecycle()
+    ExcludedPage(
+        excluded = state.excluded,
+        refusal = state.excludedRefusal,
+        onAdd = settings::addExcluded,
+        onRemove = settings::removeExcluded,
+        onBack = onBack,
     )
 }

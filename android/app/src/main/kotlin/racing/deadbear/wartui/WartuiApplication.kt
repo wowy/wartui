@@ -3,6 +3,8 @@ package racing.deadbear.wartui
 import android.app.Application
 import android.os.SystemClock
 import android.system.Os
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,8 +46,9 @@ import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
 import racing.deadbear.wartui.platform.permissions.PreferencesAskedStore
 import racing.deadbear.wartui.platform.permissions.SystemScreens
-import racing.deadbear.wartui.platform.prefs.DefaultPhonePrefs
+import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.UnitsSync
 import racing.deadbear.wartui.platform.store.Boot
 import racing.deadbear.wartui.platform.store.FileSettingsStore
 import racing.deadbear.wartui.platform.store.KeystoreSecretStore
@@ -65,7 +68,8 @@ import java.io.File
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, and over the phone's location and health, which the pumps feed once it runs.
- * Once it runs, the capture service follows its model, and the link-drop buzz watches it.
+ * Once it runs, the capture service follows its model, the link-drop buzz watches it, and the
+ * operator's units are sent to it.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -121,7 +125,13 @@ class WartuiApplication : Application() {
         permissions = gate
         prompter = LocationPrompter(gate)
         notifications = NotificationPrompter(gate)
-        phonePrefs = DefaultPhonePrefs()
+        // The store's file is read and written on its scope, so that scope runs on the I/O pool.
+        val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
+        phonePrefs =
+            DataStorePhonePrefs(
+                PreferenceDataStoreFactory.create(scope = prefsScope) { preferencesDataStoreFile(PHONE_PREFS) },
+                prefsScope,
+            )
         notices = CaptureNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
@@ -170,6 +180,7 @@ class WartuiApplication : Application() {
                 scope = scope,
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
+            UnitsSync(phonePrefs, core, scope)
         }
     }
 
@@ -208,6 +219,7 @@ class WartuiApplication : Application() {
 
     private companion object {
         const val SETTINGS_FILE = "wartui.toml"
+        const val PHONE_PREFS = "phone_prefs"
         const val KEY_ALIAS = "wartui-api-keys"
     }
 }

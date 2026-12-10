@@ -3,6 +3,7 @@ package racing.deadbear.wartui
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -10,9 +11,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.SettingsException
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -24,8 +30,10 @@ import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
 import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
+import racing.deadbear.wartui.ui.settings.SettingsViewModel
 import racing.deadbear.wartui.ui.shell.Shell
 import racing.deadbear.wartui.ui.shell.ShellViewModel
+import racing.deadbear.wartui.ui.shell.screenStaysOn
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
@@ -102,6 +110,8 @@ class MainActivity : ComponentActivity() {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
+        val settings = viewModel { SettingsViewModel(core, app.phonePrefs) }
+        LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()
         LaunchedEffect(tap) {
             when (tap) {
@@ -120,7 +130,26 @@ class MainActivity : ComponentActivity() {
             }
             taps.value = null
         }
-        Shell(shell = shell, scan = scan, device = device)
+        Shell(shell = shell, scan = scan, device = device, settings = settings)
+    }
+
+    /**
+     * Keeps the screen on while a capture runs and the operator's switch is on, and lets it sleep
+     * otherwise. The flag is the window's, so a recreated activity sets it again from here.
+     */
+    private suspend fun keepScreenOn(core: AppCore) {
+        repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val keepAlive = core.models.map { it.wants.keepAlive }.distinctUntilChanged()
+            combine(keepAlive, app.phonePrefs.state, ::screenStaysOn)
+                .distinctUntilChanged()
+                .collect { on ->
+                    if (on) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+        }
     }
 
     @Composable

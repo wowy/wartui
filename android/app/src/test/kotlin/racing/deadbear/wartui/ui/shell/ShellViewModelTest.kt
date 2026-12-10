@@ -10,7 +10,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -22,6 +24,7 @@ import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.Stage
@@ -66,6 +69,20 @@ class ShellViewModelTest {
             advanceUntilIdle()
 
             assertEquals(notice, shell.uiState.value.notice)
+        }
+
+    @Test
+    fun `shell marks settings when model is dirty`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel())
+            whenever(core.models).thenReturn(models)
+            val shell = ShellViewModel(core, LocationPrompter(gate))
+            assertFalse(shell.uiState.value.settingsDirty)
+
+            models.value = appModel(settings = settingsModel(dirty = true))
+            advanceUntilIdle()
+
+            assertTrue(shell.uiState.value.settingsDirty)
         }
 
     @Test
