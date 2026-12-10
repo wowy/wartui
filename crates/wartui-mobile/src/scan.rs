@@ -20,7 +20,7 @@ use crate::wording;
 pub struct ScanModel {
     /// The one line on top: `idle - 13 of 14 nodes ready`, `scan wifi + bt`.
     pub headline: TextLine,
-    /// Where rows are placed: `pos phone ±4 m`, `pos device, 9 sats`, `pos none`.
+    /// Where rows are placed: `pos (phone) ±4 m`, `pos device, 9 sats`, `pos none`.
     pub position: TextLine,
     /// `position` as the capture's notification words it: `pos ±4 m`, `pos fix` for the phone's
     /// fix, which the phone's own notification need not name, and else `position`'s text.
@@ -349,13 +349,13 @@ mod tests {
     fn scan_model_marks_phone_accuracy_with_plus_minus_when_phone_places_rows() {
         let view = placed_by_phone(Some(4.0));
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert_eq!(shown.position.text, "pos phone ±4 m");
+        assert_eq!(shown.position.text, "pos (phone) ±4 m");
         // The notification is the phone's own, so it does not name the phone.
         assert_eq!(shown.notice_position, "pos ±4 m");
 
         let view = placed_by_phone(None);
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert_eq!(shown.position.text, "pos phone");
+        assert_eq!(shown.position.text, "pos (phone)");
         assert_eq!(shown.notice_position, "pos fix");
     }
 

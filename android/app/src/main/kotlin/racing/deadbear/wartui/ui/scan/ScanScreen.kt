@@ -328,7 +328,7 @@ private fun ScanIdlePreview() {
     ScanPreview(
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
-            position = line("pos phone ±4 m", CoreTone.OK),
+            position = line("pos (phone) ±4 m", CoreTone.OK),
             startLock = null,
             remedy = null,
         ),

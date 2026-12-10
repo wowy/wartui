@@ -163,7 +163,7 @@ async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
     assert_eq!(feed.push(fix), Pushed::Taken);
     let placed = until_model(&app, |model| {
         model.stage == Stage::Scanning
-            && model.scan.position.text == "pos phone ±5 m"
+            && model.scan.position.text == "pos (phone) ±5 m"
             && model.scan.notice_position == "pos ±5 m"
             && model.scan.wifi_sightings > 0
     })

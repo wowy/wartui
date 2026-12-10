@@ -35,7 +35,7 @@ class CaptureNotifierTest {
             scan =
                 scanModel().copy(
                     headline = TextLine(if (bluetooth) "scan wifi + bt" else "scan wifi", Tone.OK),
-                    position = TextLine("pos phone ±4 m", Tone.OK),
+                    position = TextLine("pos (phone) ±4 m", Tone.OK),
                     noticePosition = "pos ±4 m",
                     scansBluetooth = bluetooth,
                     uniqueWifi = uniqueWifi,

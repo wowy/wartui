@@ -389,7 +389,7 @@ fn speed(kmh: f64, units: Units) -> String {
     }
 }
 
-/// Where the rows are placed: `pos phone ±4 m`, `pos device, 9 sats`, or `pos none` and why the
+/// Where the rows are placed: `pos (phone) ±4 m`, `pos device, 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
 pub fn position(view: &View, units: Units) -> String {
@@ -411,9 +411,9 @@ fn placed(view: &View, units: Units, names_phone: bool) -> String {
             PositionSource::Platform => {
                 let accuracy = at.accuracy_m.map(|meters| format!("±{}", length(meters, units)));
                 return match (accuracy, names_phone) {
-                    (Some(accuracy), true) => format!("pos phone {accuracy}"),
+                    (Some(accuracy), true) => format!("pos (phone) {accuracy}"),
                     (Some(accuracy), false) => format!("pos {accuracy}"),
-                    (None, true) => "pos phone".to_owned(),
+                    (None, true) => "pos (phone)".to_owned(),
                     (None, false) => "pos fix".to_owned(),
                 };
             }
