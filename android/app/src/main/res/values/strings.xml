@@ -181,8 +181,8 @@
     <string name="keys_set">SET</string>
     <string name="keys_clear">CLEAR</string>
     <string name="keys_line">SET and CLEAR save at once.</string>
-    <!-- CLEAR's confirmation, filled with a key's label: "the WiGLE token is removed from this phone". -->
-    <string name="keys_clear_confirm">the %1$s is removed from this phone</string>
+    <!-- CLEAR's confirmation, filled with a key's label: "Are you sure you want to clear the WiGLE token?" -->
+    <string name="keys_clear_confirm">Are you sure you want to clear the %1$s?</string>
 
     <!-- The excluded SSIDs page. -->
     <string name="excluded_title">excluded ssids</string>
