@@ -25,6 +25,7 @@ import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.store.SettingsGateState
 import racing.deadbear.wartui.service.NotificationTap
 import racing.deadbear.wartui.service.notificationTap
+import racing.deadbear.wartui.ui.captures.CapturesViewModel
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.scan.ScanViewModel
@@ -39,7 +40,7 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 /**
  * The app's one activity: the shell and its tabs over the app core the process holds, or, when
  * the settings could not be opened and no core runs, the screen that says why. It lends the
- * permission gate and the system's screens its result launchers while it lives.
+ * permission gate, the system's screens and the file launcher its result launchers while it lives.
  *
  * The capture's notification opens it with an action, read into [taps] until the tabs act on it.
  * It is single-top, so a tap while it is up arrives in [onNewIntent] rather than a second copy.
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         // so a grant denied once reads as denied for good until it reads again.
         permissions.refresh()
         app.androidScreens.attach(this)
+        app.androidFiles.attach(this)
         // A recreated activity's intent is the tap already acted on.
         if (savedInstanceState == null) read(intent)
         setContent {
@@ -102,6 +104,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         app.androidPermissions.detach(this)
         app.androidScreens.detach(this)
+        app.androidFiles.detach(this)
         super.onDestroy()
     }
 
@@ -111,6 +114,7 @@ class MainActivity : ComponentActivity() {
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs) }
+        val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()
         LaunchedEffect(tap) {
@@ -130,7 +134,7 @@ class MainActivity : ComponentActivity() {
             }
             taps.value = null
         }
-        Shell(shell = shell, scan = scan, device = device, settings = settings)
+        Shell(shell = shell, scan = scan, device = device, settings = settings, captures = captures)
     }
 
     /**

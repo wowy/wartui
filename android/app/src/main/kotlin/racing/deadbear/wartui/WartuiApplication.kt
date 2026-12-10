@@ -30,6 +30,7 @@ import racing.deadbear.wartui.core.logTo
 import racing.deadbear.wartui.gatt.AndroidStack
 import racing.deadbear.wartui.gatt.CoroutineSerial
 import racing.deadbear.wartui.gatt.GattDriver
+import racing.deadbear.wartui.platform.files.AndroidFileLauncher
 import racing.deadbear.wartui.platform.health.AndroidBatterySource
 import racing.deadbear.wartui.platform.health.HealthPump
 import racing.deadbear.wartui.platform.health.HealthReader
@@ -112,6 +113,10 @@ class WartuiApplication : Application() {
     lateinit var androidScreens: AndroidSystemScreens
         private set
 
+    /** Share and Save to for the Captures tab, which needs the activity's result launcher. */
+    lateinit var androidFiles: AndroidFileLauncher
+        private set
+
     override fun onCreate() {
         super.onCreate()
         // Before anything touches the binding: `WartuiApp.start` refuses without it
@@ -137,6 +142,7 @@ class WartuiApplication : Application() {
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
         screens = androidScreens
+        androidFiles = AndroidFileLauncher(this, "$packageName.files", Dispatchers.Main, Dispatchers.IO, LogcatLog())
 
         // The app's private storage, where SQLite's WAL behaves; a share exposes this directory
         // alone (`res/xml/file_paths.xml`).

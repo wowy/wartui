@@ -363,9 +363,11 @@ the bottom one and a crate of its own.
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
   `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
   its nodes and its receiver, and a debug build's simulator), `ui/settings` the Settings tab (the
-  phone's and the device's settings, the API keys, the excluded SSIDs and the licenses), and the
-  other two tabs are placeholders; the app's emulator test (`AppScanTest`) runs a simulated scan
-  by touch. Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  phone's and the device's settings, the API keys, the excluded SSIDs and the licenses),
+  `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
+  whose yes is the upload sheet's UPLOAD alone), and the Map tab is a placeholder; the app's
+  emulator tests run a simulated scan by touch (`AppScanTest`), then list, export and delete its
+  capture (`AppCapturesTest`), never uploading. Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
   `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
@@ -379,7 +381,9 @@ the bottom one and a crate of its own.
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
   starts no core over settings that do not open) and `platform/health` (the battery, into
-  `HealthFeed`). `platform/prefs` keeps the phone's own preferences, which Rust never stores,
+  `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
+  `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
+  storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
   in DataStore, and sends the core the operator's units.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
