@@ -2,6 +2,7 @@
 //! paused clock.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -12,9 +13,11 @@ use wartui_app::view::PairingShown;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::store::open_readonly;
-use wartui_mobile::{App, AppModel, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage};
+use wartui_mobile::{
+    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage, wording,
+};
 
-use crate::common::{WAIT, captures, deps, fleet, relayed, until};
+use crate::common::{Quiet, WAIT, captures, deps, fleet, relayed, until};
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -308,5 +311,18 @@ async fn app_opens_pairing_when_asked_while_idle() {
         panic!("the window closed early");
     };
     assert!((first - 31..=first - 29).contains(&secs), "{first} then {secs}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_names_none_heard_when_find_devices_hears_no_device() {
+    // FIND DEVICES connects none, and the empty list alone would say nothing.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(Deps { radio: Some(Arc::new(Quiet)), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+    let model = until(&app, |model| model.device.connect.searched).await.value;
+    assert!(model.device.connect.nearby.is_empty());
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::NONE_ADVERTISING);
     app.shutdown().await;
 }

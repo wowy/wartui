@@ -85,12 +85,12 @@ class DeviceViewModelTest {
     ): DeviceViewModel {
         models.value = model
         whenever(core.models).thenReturn(models)
+        whenever(gate.state).thenReturn(permissions)
         return DeviceViewModel(core, gate, screens, debug).also { advanceUntilIdle() }
     }
 
     /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
     private fun bluetoothReads(grant: Grant) {
-        whenever(gate.state).thenReturn(permissions)
         permissions.value = PermissionState(grant, Grant.NotAsked, Grant.NotAsked)
     }
 
@@ -106,6 +106,10 @@ class DeviceViewModelTest {
     private fun DeviceViewModel.connectedState() = assertInstanceOf(DeviceUiState.Connected::class.java, uiState.value)
 
     private fun DeviceViewModel.findingState() = assertInstanceOf(DeviceUiState.Finding::class.java, uiState.value)
+
+    private fun DeviceViewModel.connectingState() = assertInstanceOf(DeviceUiState.Connecting::class.java, uiState.value)
+
+    private fun bluetoothGranted() = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
 
     @Test
     fun `device view model sends find devices when tapped`() =
@@ -159,7 +163,8 @@ class DeviceViewModelTest {
             viewModel(finding(deviceModel(connect = connectModel(nearby = listOf(remembered)))))
 
             verify(core, never()).send(any())
-            verifyNoInteractions(gate, screens)
+            verifyBlocking(gate, never()) { request(any()) }
+            verifyNoInteractions(screens)
         }
 
     @Test
@@ -177,7 +182,7 @@ class DeviceViewModelTest {
     @Test
     fun `device view model locks retry when model counts down`() =
         runTest(dispatcher) {
-            val connect = connectModel(problem = problem(Remedy.RETRY), retryInS = 22u)
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"), retryInS = 22u)
             val device = viewModel(finding(deviceModel(connect = connect)))
 
             val state = device.findingState()
@@ -204,7 +209,8 @@ class DeviceViewModelTest {
             assertTrue(searching.locked)
             assertFalse(searching.problem?.enables(RemedyButton.TurnOn) ?: true)
 
-            models.value = finding(deviceModel(connect = idle.copy(problem = problem(Remedy.POWER_CYCLE_BRIDGE), retryInS = 22u)))
+            models.value =
+                finding(deviceModel(connect = idle.copy(problem = problem(Remedy.POWER_CYCLE_BRIDGE, bridge = "44:C0"), retryInS = 22u)))
             advanceUntilIdle()
             val counting = device.findingState()
             assertTrue(counting.locked)
@@ -253,6 +259,142 @@ class DeviceViewModelTest {
 
             // The problem named no device, so the retry is a survey.
             sent(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model tries again when bluetooth is allowed in settings`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.DeniedForGood)
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            viewModel(finding(deviceModel(connect = connect)))
+
+            // The operator comes back from Android's settings, and resume reads the grant again.
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.Connect("44:C0")))
+            verify(core, times(1)).send(any())
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model searches again when bluetooth is allowed in settings and problem names no device`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH))
+            viewModel(finding(deviceModel(connect = connect)))
+
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.FindBridges))
+            verify(core, times(1)).send(any())
+        }
+
+    @Test
+    fun `device view model does not try again when grant changes with no permission problem`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            viewModel(finding(deviceModel(connect = connect)))
+
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model does not try again when bluetooth reads granted at start`() =
+        runTest(dispatcher) {
+            // Only a change is a grant: the tab may open on a problem the core has yet to clear.
+            bluetoothReads(Grant.Granted)
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            viewModel(finding(deviceModel(connect = connect)))
+
+            permissions.value = permissions.value.copy(location = Grant.Granted)
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends one retry when allow bluetooth is granted from the prompt`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            // The gate reads the grant again as the system answers, as the platform's gate does.
+            whenever { gate.request(AppPermission.Bluetooth) }.thenAnswer {
+                permissions.value = bluetoothGranted()
+                Grant.Granted
+            }
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.Connect("44:C0")))
+            verify(core, times(1)).send(any())
+        }
+
+    @Test
+    fun `device view model retries when allow is tapped and bluetooth reads granted`() =
+        runTest(dispatcher) {
+            // No change comes, so the tap retries itself.
+            bluetoothReads(Grant.Granted)
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.Connect("44:C0")))
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model opens app settings when allow is tapped and bluetooth is refused for good`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.DeniedForGood)
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+
+            verify(screens).appSettings()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model shows no try again on finding when problem names no device`() =
+        runTest(dispatcher) {
+            // FIND DEVICES is the survey a retry naming no device would send.
+            val none = connectModel(problem = problem(Remedy.RETRY))
+            val device = viewModel(finding(deviceModel(connect = none)))
+            assertEquals(emptyList<RemedyButton>(), device.findingState().problem?.buttons)
+
+            models.value = finding(deviceModel(connect = none.copy(problem = problem(Remedy.POWER_CYCLE_BRIDGE))))
+            advanceUntilIdle()
+            assertEquals(listOf(RemedyButton.BluetoothSettings), device.findingState().problem?.buttons)
+        }
+
+    @Test
+    fun `device view model shows try again on finding when problem names a device`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            assertEquals(listOf(RemedyButton.TryAgain), device.findingState().problem?.buttons)
+        }
+
+    @Test
+    fun `device view model shows try again on connecting when problem names no device`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.RETRY))
+            val device = viewModel(appModel(stage = Stage.CONNECTING, device = deviceModel(connect = connect)))
+
+            assertEquals(listOf(RemedyButton.TryAgain), device.connectingState().problem?.buttons)
         }
 
     @Test
@@ -456,7 +598,7 @@ class DeviceViewModelTest {
             advanceUntilIdle()
 
             sent(DeviceIntent.Simulate(14u))
-            verifyNoInteractions(gate)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test

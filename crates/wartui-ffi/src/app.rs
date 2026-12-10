@@ -410,7 +410,7 @@ pub struct ConnectModel {
     pub searched: bool,
     /// The devices the last survey heard, by key.
     pub nearby: Vec<NearbyBridge>,
-    /// The connect's steps, newest last: `looking for 96:C4`.
+    /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
     /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
     pub problem: Option<Problem>,

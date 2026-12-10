@@ -544,17 +544,36 @@ private fun DevicePreview(state: DeviceUiState) {
     PreviewFrame { DeviceScreen(state = state, actions = NoActions) }
 }
 
+/** A problem as the Connecting screen shows it: every button its remedy gives. */
 private fun problem(
     remedy: Remedy,
     vararg lines: String,
     retryInS: UInt? = null,
+    buttons: List<RemedyButton> = remedyButtons(remedy),
 ) = ProblemShown(
     line = line(lines.first(), CoreTone.FAULT),
     detail = lines.drop(1).map { line(it, CoreTone.HINT) },
-    buttons = remedyButtons(remedy),
+    buttons = buttons,
     retryInS = retryInS,
     locked = retryInS != null,
 )
+
+/** A problem as the Finding screen shows it, naming the device [bridge] or none. */
+private fun findingProblem(
+    remedy: Remedy,
+    vararg lines: String,
+    bridge: String? = SAMPLE_KEY,
+    retryInS: UInt? = null,
+) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge))
+
+private const val SAMPLE_KEY = "44:C0"
+
+private val NoneAdvertising =
+    arrayOf(
+        "no wartui device is advertising",
+        "power it and come closer",
+        "another host or a WardriveESP phone may hold its one connection",
+    )
 
 @Composable
 private fun RemedyPreview(problem: ProblemShown) {
@@ -588,7 +607,7 @@ private fun DeviceRetryCountdownPreview() {
             searched = true,
             retryInS = 22u,
             locked = true,
-            problem = problem(Remedy.RETRY, "no wartui device is advertising", retryInS = 22u),
+            problem = findingProblem(Remedy.RETRY, *NoneAdvertising, retryInS = 22u),
         ),
     )
 }
@@ -598,7 +617,7 @@ private fun DeviceRetryCountdownPreview() {
 private fun DeviceConnectingPreview() {
     DevicePreview(
         DeviceUiState.Connecting(
-            progress = listOf(line("looking for 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = null,
         ),
     )
@@ -607,19 +626,26 @@ private fun DeviceConnectingPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceTurnBluetoothOnPreview() {
-    RemedyPreview(problem(Remedy.TURN_BLUETOOTH_ON, "Bluetooth is off"))
+    RemedyPreview(findingProblem(Remedy.TURN_BLUETOOTH_ON, "Bluetooth is off"))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceGrantBluetoothPreview() {
-    RemedyPreview(problem(Remedy.GRANT_BLUETOOTH, "wartui needs Bluetooth permission to reach the device"))
+    RemedyPreview(findingProblem(Remedy.GRANT_BLUETOOTH, "wartui needs Bluetooth permission to reach the device"))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceRetryPreview() {
-    RemedyPreview(problem(Remedy.RETRY, "no wartui device is advertising"))
+    RemedyPreview(findingProblem(Remedy.RETRY, "the link closed"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceNoneHeardPreview() {
+    // A search that heard nothing names no device: FIND DEVICES is its retry.
+    DevicePreview(SampleFinding.copy(searched = true, problem = findingProblem(Remedy.RETRY, *NoneAdvertising, bridge = null)))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -627,8 +653,13 @@ private fun DeviceRetryPreview() {
 private fun DeviceAcceptPairingPreview() {
     DevicePreview(
         DeviceUiState.Connecting(
-            progress = listOf(line("looking for 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
-            problem = problem(Remedy.ACCEPT_PAIRING, "accept the pairing request on this phone"),
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            problem =
+                problem(
+                    Remedy.ACCEPT_PAIRING,
+                    "accept the pairing request on this phone",
+                    "Android may show it as a notification: pull down to find it",
+                ),
         ),
     )
 }
@@ -637,7 +668,7 @@ private fun DeviceAcceptPairingPreview() {
 @Composable
 private fun DevicePowerCycleBridgePreview() {
     RemedyPreview(
-        problem(
+        findingProblem(
             Remedy.POWER_CYCLE_BRIDGE,
             "the device refused this phone",
             "power-cycle the device and connect within 2 minutes, or open pairing from a paired host",
@@ -650,10 +681,10 @@ private fun DevicePowerCycleBridgePreview() {
 @Composable
 private fun DeviceForgetInSystemSettingsPreview() {
     RemedyPreview(
-        problem(
+        findingProblem(
             Remedy.FORGET_IN_SYSTEM_SETTINGS,
-            "the device forgot this phone",
-            "forget the device in Bluetooth settings, then connect again",
+            "forget the device in Bluetooth settings, then pair again",
+            "the device no longer has a pairing with this phone",
         ),
     )
 }
@@ -662,7 +693,7 @@ private fun DeviceForgetInSystemSettingsPreview() {
 @Composable
 private fun DeviceUpdateBridgePreview() {
     RemedyPreview(
-        problem(Remedy.UPDATE_BRIDGE, "the device runs firmware 0.6.0, and this app 0.7.0", "update the device"),
+        findingProblem(Remedy.UPDATE_BRIDGE, "the device runs firmware 0.6.0, and this app 0.7.0", "update the device"),
     )
 }
 
@@ -670,7 +701,7 @@ private fun DeviceUpdateBridgePreview() {
 @Composable
 private fun DeviceUpdateAppPreview() {
     RemedyPreview(
-        problem(Remedy.UPDATE_APP, "the device runs firmware 0.8.0, and this app 0.7.0", "update the app"),
+        findingProblem(Remedy.UPDATE_APP, "the device runs firmware 0.8.0, and this app 0.7.0", "update the app"),
     )
 }
 
@@ -679,7 +710,7 @@ private fun DeviceUpdateAppPreview() {
 private fun DeviceWaitPreview() {
     DevicePreview(
         DeviceUiState.Connecting(
-            progress = listOf(line("looking for 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = problem(Remedy.WAIT, "connected, but the device has not answered"),
         ),
     )

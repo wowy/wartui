@@ -60,11 +60,12 @@ object Statuses {
 
     /**
      * What the operator reads when the peer holds no bond for this phone. It carries the fix,
-     * as the words for Bluetooth being off or not allowed do: a command prints only these.
+     * as the words for Bluetooth being off or not allowed do: a command prints only these. The
+     * fix leads, since it is what the operator acts on.
      */
     const val FORGOTTEN =
-        "the device holds no bond for this phone: remove the device in Android's " +
-            "Bluetooth settings, then pair again inside the device's pairing window"
+        "remove the device in Android's Bluetooth settings, then pair again inside its " +
+            "pairing window: the device has no pairing with this phone"
 
     /**
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no

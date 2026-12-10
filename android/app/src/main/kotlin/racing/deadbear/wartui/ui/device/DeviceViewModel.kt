@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -37,6 +41,11 @@ import racing.deadbear.wartui.platform.permissions.SystemScreens
  * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
  * Nothing is sent at construction either: the core connects a remembered device itself.
  *
+ * Bluetooth turning granted while the problem asks for it retries, whether ALLOW BLUETOOTH's
+ * prompt granted it or the operator did in Android's settings, which the app learns only on
+ * return. That watch asks for nothing, so it keeps the rule above. It is ALLOW BLUETOOTH's only
+ * retry, so a grant sends one intent.
+ *
  * [debug] shows SIMULATE: a simulated capture is test data, so a release build offers none.
  */
 class DeviceViewModel(
@@ -60,6 +69,18 @@ class DeviceViewModel(
         // confirmation closes when the model locks its node.
         viewModelScope.launch {
             core.models.collect { model -> local.update { it.forgetGone(model.device) } }
+        }
+        // Only a change counts: the first value is the grant the tab opened with.
+        viewModelScope.launch {
+            gate.state
+                .map { it.bluetooth }
+                .distinctUntilChanged()
+                .drop(1)
+                .filter { it == Grant.Granted }
+                .collect {
+                    val problem = core.models.value.device.connect.problem
+                    if (problem?.remedy == Remedy.GRANT_BLUETOOTH) retry(problem.bridge)
+                }
         }
     }
 
@@ -88,13 +109,15 @@ class DeviceViewModel(
             }
 
             RemedyButton.Allow -> {
-                // Refused for good, the system shows no dialog: only the app's settings grant it.
-                if (gate.state.value.bluetooth == Grant.DeniedForGood) {
-                    screens.appSettings()
-                } else {
-                    viewModelScope.launch {
-                        if (gate.request(AppPermission.Bluetooth) == Grant.Granted) retry(bridge)
-                    }
+                when (gate.state.value.bluetooth) {
+                    // Granted already, no change comes for the watch in init to retry on.
+                    Grant.Granted -> viewModelScope.launch { retry(bridge) }
+
+                    // A grant turns the gate's state, and the watch in init retries.
+                    Grant.NotAsked, Grant.Denied -> viewModelScope.launch { gate.request(AppPermission.Bluetooth) }
+
+                    // Refused for good, the system shows no dialog: only the app's settings grant it.
+                    Grant.DeniedForGood -> screens.appSettings()
                 }
             }
 
@@ -187,6 +210,15 @@ class DeviceViewModel(
     }
 }
 
+/**
+ * The buttons a problem with [remedy] offers on the Finding screen, which names [bridge] or no
+ * device. With none named, TRY AGAIN is a survey, which FIND DEVICES beside it already is.
+ */
+internal fun findingButtons(
+    remedy: Remedy,
+    bridge: String?,
+): List<RemedyButton> = remedyButtons(remedy).filterNot { it == RemedyButton.TryAgain && bridge == null }
+
 /** The buttons [remedy] offers. A new remedy fails to compile here until the tab draws it. */
 fun remedyButtons(remedy: Remedy): List<RemedyButton> =
     when (remedy) {
@@ -243,7 +275,10 @@ private fun deviceUiState(
                 searching = connect.searching,
                 retryInS = connect.retryInS,
                 locked = locked,
-                problem = connect.problem?.shown(connect.retryInS, locked),
+                problem =
+                    connect.problem?.let { problem ->
+                        problem.shown(connect.retryInS, locked, findingButtons(problem.remedy, problem.bridge))
+                    },
                 showSimulate = debug,
             )
         }
@@ -278,7 +313,8 @@ private fun deviceUiState(
 private fun Problem.shown(
     retryInS: UInt?,
     locked: Boolean,
-) = ProblemShown(line, detail, remedyButtons(remedy), retryInS, locked)
+    buttons: List<RemedyButton> = remedyButtons(remedy),
+) = ProblemShown(line, detail, buttons, retryInS, locked)
 
 /** A tile per slot, each node at its place on the board; with no slots, a tile per node. */
 private fun tiles(device: DeviceModel): List<NodeCard?> {

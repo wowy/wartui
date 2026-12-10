@@ -67,7 +67,7 @@ pub struct ConnectModel {
     pub searched: bool,
     /// The devices the last survey heard, by key.
     pub nearby: Vec<NearbyBridge>,
-    /// The connect's steps, newest last: `looking for 96:C4`.
+    /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
     /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
     pub problem: Option<Problem>,
@@ -498,9 +498,7 @@ pub(crate) fn problem(
         },
         Cause::NoneHeard => none_advertising(),
         Cause::Silent | Cause::Through => not_answering(),
-        Cause::Pairing => {
-            (TextLine::new(wording::ACCEPT_PAIRING, Tone::Warning), vec![], Remedy::AcceptPairing)
-        }
+        Cause::Pairing => accept_pairing(),
     };
     Some(Problem { line, detail, remedy, bridge, over })
 }
@@ -521,9 +519,7 @@ fn disconnect(
         }
         DisconnectCause::NotAdvertising => none_advertising(),
         DisconnectCause::SeveralAdvertising => return None,
-        DisconnectCause::AwaitingPairing => {
-            (TextLine::new(wording::ACCEPT_PAIRING, Tone::Warning), vec![], Remedy::AcceptPairing)
-        }
+        DisconnectCause::AwaitingPairing => accept_pairing(),
         // A USB takeover comes only once the device has announced itself, never in the wait.
         DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(),
         DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => (
@@ -545,6 +541,12 @@ fn disconnect(
 fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
     let detail = wording::NONE_ADVERTISING_DETAIL.into_iter().map(hint).collect();
     (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
+}
+
+/// The phone's pairing request waits on the operator, maybe as a notification.
+fn accept_pairing() -> (TextLine, Vec<TextLine>, Remedy) {
+    let line = TextLine::new(wording::ACCEPT_PAIRING, Tone::Warning);
+    (line, vec![hint(wording::PAIRING_MAY_NOTIFY)], Remedy::AcceptPairing)
 }
 
 /// A link up and no announcement: a USB host may hold the device, so nothing to tap.
@@ -735,6 +737,17 @@ mod tests {
     }
 
     #[test]
+    fn device_model_says_the_request_may_be_a_notification_when_pairing_waits() {
+        let waiting = down("pairing", DisconnectCause::AwaitingPairing);
+        for cause in [Cause::Pairing, Cause::NotReady(&waiting)] {
+            let problem = problem(cause, None, Some(LinkOver::Bluetooth)).expect("a problem");
+            assert_eq!(problem.line.text, wording::ACCEPT_PAIRING, "{cause:?}");
+            assert_eq!(problem.remedy, Remedy::AcceptPairing, "{cause:?}");
+            assert_eq!(problem.detail, [hint(wording::PAIRING_MAY_NOTIFY)], "{cause:?}");
+        }
+    }
+
+    #[test]
     fn device_model_says_power_cycle_the_bridge_when_it_refuses_an_unbonded_phone() {
         for cause in [DisconnectCause::NotBonded, DisconnectCause::MaybeNotBonded] {
             let problem = ended(&NotReady::Retried { reason: "refused".to_owned(), cause });
@@ -855,7 +868,7 @@ mod tests {
     #[test]
     fn device_model_clears_problem_when_bridge_announces_itself() {
         let mut connect = ConnectModel {
-            progress: vec![TextLine::new(wording::looking_for(Some("96:C4")), Tone::Hint)],
+            progress: vec![TextLine::new(wording::connecting_to(Some("96:C4")), Tone::Hint)],
             problem: problem(Cause::Silent, None, None),
             ..ConnectModel::default()
         };

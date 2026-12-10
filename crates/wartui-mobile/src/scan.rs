@@ -207,7 +207,7 @@ fn elapsed(view: &View) -> u64 {
 fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine {
     match stage {
         Stage::NoBridge => TextLine::new(wording::NO_BRIDGE, Tone::Hint),
-        Stage::Connecting => TextLine::new(wording::LOOKING, Tone::Hint),
+        Stage::Connecting => TextLine::new(wording::CONNECTING, Tone::Hint),
         Stage::Idle | Stage::Summary => {
             let tone = if ok > 0 { Tone::Text } else { Tone::Warning };
             TextLine::new(wording::idle(ok, total), tone)
@@ -215,7 +215,7 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
         Stage::WaitingForFix => TextLine::new(wording::WAITING_FOR_FIX, Tone::Warning),
         Stage::Scanning => match view {
             Some(view) => TextLine::new(wording::scan(&view.fleet.scan), Tone::Ok),
-            None => TextLine::new(wording::LOOKING, Tone::Hint),
+            None => TextLine::new(wording::CONNECTING, Tone::Hint),
         },
         Stage::Stopping => TextLine::new(wording::SCAN_STOPPING, Tone::Hint),
     }

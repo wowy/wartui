@@ -11,6 +11,13 @@
 //! returns no notice. A wait that runs out names a failure that is retried, else the bridge's
 //! silence once the subscription went through, else the pairing wait once it was announced.
 //!
+//! **[`ready_until_news`] ends at the first news**: a retried failure, as [`NotReady::Retried`],
+//! or a notice, handed over and then `Ok(None)`. [`ready`] holds a retried failure until the wait
+//! runs out, and a caller that acts only when the wait returns would show it late; a phone shows
+//! each as it comes. Its caller runs it in rounds, each a fresh wait: what a round heard ends with
+//! it, so a retried failure is reported each time it comes, and the pairing window is the caller's
+//! to wait out.
+//!
 //! **A failure keeps its [`DisconnectCause`] beside the transport's text**
 //! ([`NotReady::Down`], [`NotReady::Retried`]), so a phone names the remedy by the cause rather
 //! than parsing words.
@@ -66,7 +73,7 @@ pub enum NotReady {
     Incompatible(BridgeCore),
 }
 
-/// What [`ready`] came to.
+/// What [`ready`] or [`ready_until_news`] came to.
 #[derive(Debug)]
 pub struct ReadyWaited {
     /// The announcement, `None` when the wait ran out with no failure to name, or why the link
@@ -87,6 +94,38 @@ pub async fn ready(
     usual: Duration,
     notice: &mut (dyn FnMut(ReadyNotice) + Send),
 ) -> ReadyWaited {
+    ready_with(link, over, (within, usual), notice, Ends::AtDeadline).await
+}
+
+/// [`ready`], ended at the first news (the module's `//!`): a retried failure, or a notice handed
+/// to `notice`.
+pub async fn ready_until_news(
+    link: &mut LinkHandle,
+    over: Link,
+    within: Duration,
+    usual: Duration,
+    notice: &mut (dyn FnMut(ReadyNotice) + Send),
+) -> ReadyWaited {
+    ready_with(link, over, (within, usual), notice, Ends::OnNews).await
+}
+
+/// When a wait ends, short of the announcement or a failure it does not retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// When it runs out.
+    AtDeadline,
+    /// At the first retried failure or notice.
+    OnNews,
+}
+
+/// [`ready`] and [`ready_until_news`], `ends` saying which.
+async fn ready_with(
+    link: &mut LinkHandle,
+    over: Link,
+    (within, usual): (Duration, Duration),
+    notice: &mut (dyn FnMut(ReadyNotice) + Send),
+    ends: Ends,
+) -> ReadyWaited {
     // Its `Ready` has gone by, and the transport sends one only as asked.
     if let Some(&core) = link.heard_incompatible() {
         return ReadyWaited { ready: Err(NotReady::Incompatible(core)), garbled: false };
@@ -101,7 +140,17 @@ pub async fn ready(
         };
         garbled |= matches!(event, Some(LinkEvent::Garbled(_)));
         match wait.take(event) {
+            Taken::Waiting if ends == Ends::OnNews => {
+                if let Some((reason, cause)) = wait.retried.take() {
+                    let ready = Err(NotReady::Retried { reason, cause });
+                    return ReadyWaited { ready, garbled };
+                }
+            }
             Taken::Waiting => {}
+            Taken::Notice(said) if ends == Ends::OnNews => {
+                notice(said);
+                return ReadyWaited { ready: Ok(None), garbled };
+            }
             Taken::Notice(said @ ReadyNotice::Pairing(_)) => {
                 notice(said);
                 until = pairing_deadline(until, tokio::time::Instant::now(), usual);
@@ -231,7 +280,9 @@ impl ReadyWait {
 mod tests {
     use std::time::Duration;
 
-    use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, link_pair};
+    use wartui_bridge::{
+        BridgeCore, DisconnectCause, LinkEvent, LinkHandle, LinkPlumbing, link_pair,
+    };
     use wartui_proto::bus::Version;
     use wartui_proto::link::{BRIDGE_VERSION, Standing, Trial};
 
@@ -439,6 +490,88 @@ mod tests {
         let waited = super::ready(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
         assert_eq!(waited.ready, Err(NotReady::Incompatible(other_major())));
         assert_eq!(start.elapsed(), Duration::ZERO, "the device is known already");
+    }
+
+    /// A link that has reported `events`, and the plumbing that keeps it open.
+    async fn reported(events: Vec<LinkEvent>) -> (LinkHandle, LinkPlumbing) {
+        let (link, plumbing) = link_pair();
+        for event in events {
+            plumbing.events.send(event).await.expect("the link reads");
+        }
+        (link, plumbing)
+    }
+
+    fn event(reason: &str, cause: DisconnectCause) -> LinkEvent {
+        LinkEvent::Disconnected { reason: reason.to_owned(), cause }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_until_news_ends_at_once_when_bluetooth_retries_a_failure() {
+        let (mut link, _plumbing) = reported(vec![event("off", DisconnectCause::RadioOff)]).await;
+        let start = tokio::time::Instant::now();
+        let within = Duration::from_secs(30);
+        let waited =
+            super::ready_until_news(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
+        assert_eq!(waited.ready, Err(retried("off", DisconnectCause::RadioOff)));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_until_news_ends_at_once_when_a_notice_comes() {
+        for (said, cause) in [
+            (ReadyNotice::Pairing("pairing".to_owned()), DisconnectCause::AwaitingPairing),
+            (ReadyNotice::Through("through".to_owned()), DisconnectCause::AwaitingReady),
+        ] {
+            let text = match &said {
+                ReadyNotice::Pairing(text) | ReadyNotice::Through(text) => text.clone(),
+            };
+            // A later failure waits for the next round.
+            let events = vec![event(&text, cause), event("off", DisconnectCause::RadioOff)];
+            let (mut link, _plumbing) = reported(events).await;
+            let mut notices = Vec::new();
+            let start = tokio::time::Instant::now();
+            let within = Duration::from_secs(30);
+            let notice = &mut |notice| notices.push(notice);
+            let waited =
+                super::ready_until_news(&mut link, Link::Bluetooth, within, USUAL, notice).await;
+            assert_eq!(waited.ready, Ok(None), "{cause:?}");
+            assert_eq!(notices, [said], "{cause:?}");
+            assert_eq!(start.elapsed(), Duration::ZERO, "{cause:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_until_news_ends_down_when_bridge_refuses() {
+        let (mut link, _plumbing) =
+            reported(vec![event("refused", DisconnectCause::NotBonded)]).await;
+        let within = Duration::from_secs(30);
+        let waited =
+            super::ready_until_news(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
+        let down =
+            NotReady::Down { reason: "refused".to_owned(), cause: DisconnectCause::NotBonded };
+        assert_eq!(waited.ready, Err(down));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_until_news_runs_out_naming_nothing_when_nothing_comes() {
+        let (mut link, _plumbing) = reported(vec![]).await;
+        let start = tokio::time::Instant::now();
+        let within = Duration::from_secs(5);
+        let waited =
+            super::ready_until_news(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
+        assert_eq!(waited.ready, Ok(None));
+        assert_eq!(start.elapsed(), within);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_wait_holds_retried_failure_until_deadline_when_bluetooth_retries() {
+        // `ready` keeps waiting where `ready_until_news` ends.
+        let (mut link, _plumbing) = reported(vec![event("off", DisconnectCause::RadioOff)]).await;
+        let start = tokio::time::Instant::now();
+        let within = Duration::from_secs(5);
+        let waited = super::ready(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
+        assert_eq!(waited.ready, Err(retried("off", DisconnectCause::RadioOff)));
+        assert_eq!(start.elapsed(), within);
     }
 
     #[tokio::test(start_paused = true)]
