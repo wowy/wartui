@@ -1195,6 +1195,19 @@ fn settings_save_api_keys_trims_each_key_when_saving() {
 }
 
 #[test]
+fn settings_save_excluded_saves_list_and_changes_nothing_else_when_it_changes() {
+    let store = Fake::empty();
+    let settings = kept(&store, full(), &full().bridge.memory());
+    let ssids = vec!["Cafe".to_owned()];
+
+    assert_eq!(settings.save_excluded(&ssids).unwrap(), "wartui.toml");
+
+    let wanted = Config { excluded_ssids: ssids, ..full() };
+    assert_eq!(settings.saved(), wanted);
+    assert_eq!(store.config(), wanted);
+}
+
+#[test]
 fn settings_save_api_keys_reports_nowhere_when_there_is_no_store() {
     let settings = Settings::new(None, full(), full().bridge.memory());
 

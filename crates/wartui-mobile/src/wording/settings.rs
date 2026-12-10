@@ -1,5 +1,5 @@
 //! The Settings tab's wording: each row's value and lock, an SSID's refusal, an apply's notice, a
-//! key's save and the SD card's format.
+//! key's and the excluded list's save, and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
 //! and the format keeps the terminal's, so an operator who knows one reads the other. The rows'
@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, SaveError, SettingsEdit, SsidRefusal};
+use wartui_app::settings::{Applied, SettingsEdit, SsidRefusal};
 use wartui_core::engine::sd_formatted_text;
 use wartui_proto::link::SdFormatOutcome;
 use wartui_proto::plan::{PlanSettings, Planner};
@@ -19,10 +19,6 @@ use crate::settings::{Device, KeyName};
 
 /// The wardrive esp row's note while it is on.
 pub const WARDRIVE_ESP_OPEN: &str = "open to any phone in range";
-
-/// The notice when the excluded list went in force and the engine took nothing after it.
-pub const LIST_ONLY: &str =
-    "excluded ssids applied; the rest stays staged until the device takes commands";
 
 /// The notice when the format's confirm was replaced or dropped before its yes.
 pub const FORMAT_STALE: &str = "SD card not formatted: that confirm has closed";
@@ -80,15 +76,11 @@ pub const fn refusal(refusal: SsidRefusal) -> &'static str {
     }
 }
 
-/// The notice once `edit` is in force: the excluded list's length when it went first
-/// (`excluded`), what went to the device, and where it was saved or why it was not.
+/// The notice once `edit` is in force: what went to the device, and whether it was saved.
 #[must_use]
-pub fn applied(edit: &SettingsEdit, applied: &Applied, excluded: Option<usize>) -> TextLine {
+pub fn applied(edit: &SettingsEdit, applied: &Applied) -> TextLine {
     let mut text = String::new();
     // Writing into a `String` cannot fail.
-    if let Some(n) = excluded {
-        let _ = write!(text, "excluded ssids: {n}; ");
-    }
     match edit.pool {
         Some(pool) => {
             let _ = write!(text, "channels {pool} sent to the device");
@@ -130,30 +122,41 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied, excluded: Option<usize>) 
         Some(false) => text.push_str("; device forgotten"),
         None => {}
     }
-    let tone = match &applied.saved {
-        Ok(place) => {
-            // The row lives only in the store, so it changes nothing unless the save lands.
-            if applied.wait_for_fix_moved {
-                text.push_str("; gps wait from the next scan");
-            }
-            let _ = write!(text, "; saved to {place}");
-            Tone::Ok
+    let tone = if applied.saved.is_ok() {
+        // The row lives only in the store, so it changes nothing unless the save lands.
+        if applied.wait_for_fix_moved {
+            text.push_str("; gps wait from the next scan");
         }
-        Err(error) => {
-            text.push_str(&unsaved(error));
-            Tone::Warning
-        }
+        text.push_str("; saved");
+        Tone::Ok
+    } else {
+        text.push_str("; not saved");
+        Tone::Warning
     };
     TextLine::new(text, tone)
 }
 
-/// The notice once the phone's rows are saved with no device: where, or why not.
+/// The notice once the phone's rows are saved with no device, or were `saved: false`.
 #[must_use]
-pub fn saved(saved: &Result<String, SaveError>) -> TextLine {
-    match saved {
-        Ok(place) => TextLine::new(format!("settings saved to {place}"), Tone::Ok),
-        Err(error) => TextLine::new(format!("settings not saved{}", unsaved(error)), Tone::Warning),
+pub fn saved(saved: bool) -> TextLine {
+    if saved {
+        TextLine::new("settings saved", Tone::Ok)
+    } else {
+        TextLine::new("settings not saved", Tone::Warning)
     }
+}
+
+/// The notice once an edit of the excluded list is in force: `sent` when it went to the device,
+/// and whether it was `saved`.
+#[must_use]
+pub fn excluded_saved(sent: bool, saved: bool) -> TextLine {
+    let text = match (sent, saved) {
+        (true, true) => "excluded ssids sent to the device; saved",
+        (true, false) => "excluded ssids sent to the device; not saved",
+        (false, true) => "excluded ssids saved",
+        (false, false) => "excluded ssids not saved",
+    };
+    TextLine::new(text, if saved { Tone::Ok } else { Tone::Warning })
 }
 
 /// An API key as the phone's field labels name it.
@@ -166,25 +169,14 @@ pub const fn key_label(key: KeyName) -> &'static str {
     }
 }
 
-/// The notice once `key` is saved, `cleared` when it was saved empty: where, or why not.
+/// The notice once `key` is saved, `cleared` when it was saved empty, or was `saved: false`.
 #[must_use]
-pub fn key_saved(key: KeyName, cleared: bool, saved: &Result<String, SaveError>) -> TextLine {
+pub fn key_saved(key: KeyName, cleared: bool, saved: bool) -> TextLine {
     let label = key_label(key);
-    match saved {
-        Ok(place) if cleared => {
-            TextLine::new(format!("{label} cleared, saved to {place}"), Tone::Ok)
-        }
-        Ok(place) => TextLine::new(format!("{label} saved to {place}"), Tone::Ok),
-        Err(error) => TextLine::new(format!("{label} not saved{}", unsaved(error)), Tone::Warning),
-    }
-}
-
-/// The notice suffix saying why nothing was saved.
-#[must_use]
-pub fn unsaved(error: &SaveError) -> String {
-    match error {
-        SaveError::Nowhere => "; nowhere to save them".to_owned(),
-        SaveError::Invalid(_) | SaveError::Store(_) => format!("; could not save: {error}"),
+    match (saved, cleared) {
+        (true, true) => TextLine::new(format!("{label} cleared"), Tone::Ok),
+        (true, false) => TextLine::new(format!("{label} saved"), Tone::Ok),
+        (false, _) => TextLine::new(format!("{label} not saved"), Tone::Warning),
     }
 }
 
@@ -225,35 +217,70 @@ pub fn sd_answered(outcome: SdFormatOutcome) -> TextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wartui_app::settings::SaveError;
 
     #[test]
-    fn key_saved_names_key_and_place_when_saved() {
-        let saved = Ok("wartui.toml".to_owned());
+    fn key_saved_names_key_when_saved() {
         for (key, said) in [
-            (KeyName::Wdgwars, "WDGWars key saved to wartui.toml"),
-            (KeyName::WigleName, "WiGLE name saved to wartui.toml"),
-            (KeyName::WigleToken, "WiGLE token saved to wartui.toml"),
+            (KeyName::Wdgwars, "WDGWars key saved"),
+            (KeyName::WigleName, "WiGLE name saved"),
+            (KeyName::WigleToken, "WiGLE token saved"),
         ] {
-            assert_eq!(key_saved(key, false, &saved), TextLine::new(said, Tone::Ok));
+            assert_eq!(key_saved(key, false, true), TextLine::new(said, Tone::Ok));
         }
     }
 
     #[test]
     fn key_saved_says_cleared_when_key_is_saved_empty() {
-        let saved = Ok("wartui.toml".to_owned());
-        let line = key_saved(KeyName::Wdgwars, true, &saved);
-        assert_eq!(line, TextLine::new("WDGWars key cleared, saved to wartui.toml", Tone::Ok));
+        let line = key_saved(KeyName::Wdgwars, true, true);
+        assert_eq!(line, TextLine::new("WDGWars key cleared", Tone::Ok));
     }
 
     #[test]
-    fn key_saved_warns_why_when_save_fails() {
-        let nowhere = key_saved(KeyName::WigleToken, false, &Err(SaveError::Nowhere));
-        let said = "WiGLE token not saved; nowhere to save them";
-        assert_eq!(nowhere, TextLine::new(said, Tone::Warning));
+    fn key_saved_warns_not_saved_when_save_fails() {
+        for cleared in [false, true] {
+            let line = key_saved(KeyName::WigleToken, cleared, false);
+            assert_eq!(line, TextLine::new("WiGLE token not saved", Tone::Warning));
+        }
+    }
 
-        let full = Err(SaveError::Store(std::io::Error::other("the keychain is locked")));
-        let refused = key_saved(KeyName::Wdgwars, true, &full);
-        let said = "WDGWars key not saved; could not save: the keychain is locked";
-        assert_eq!(refused, TextLine::new(said, Tone::Warning));
+    #[test]
+    fn applied_ends_saved_without_place_when_save_lands() {
+        let edit = SettingsEdit::default();
+        let applied = Applied {
+            remember: None,
+            wait_for_fix_moved: true,
+            saved: Ok("wartui.toml".to_owned()),
+        };
+        let said = "settings applied; gps wait from the next scan; saved";
+        assert_eq!(super::applied(&edit, &applied), TextLine::new(said, Tone::Ok));
+    }
+
+    #[test]
+    fn applied_warns_not_saved_when_save_fails() {
+        let edit = SettingsEdit::default();
+        let applied =
+            Applied { remember: None, wait_for_fix_moved: true, saved: Err(SaveError::Nowhere) };
+        let said = "settings applied; not saved";
+        assert_eq!(super::applied(&edit, &applied), TextLine::new(said, Tone::Warning));
+    }
+
+    #[test]
+    fn excluded_saved_says_sent_and_saved_when_each_holds() {
+        let ok = |text| TextLine::new(text, Tone::Ok);
+        let warning = |text| TextLine::new(text, Tone::Warning);
+        assert_eq!(excluded_saved(true, true), ok("excluded ssids sent to the device; saved"));
+        assert_eq!(excluded_saved(false, true), ok("excluded ssids saved"));
+        assert_eq!(
+            excluded_saved(true, false),
+            warning("excluded ssids sent to the device; not saved")
+        );
+        assert_eq!(excluded_saved(false, false), warning("excluded ssids not saved"));
+    }
+
+    #[test]
+    fn saved_says_whether_settings_saved() {
+        assert_eq!(saved(true), TextLine::new("settings saved", Tone::Ok));
+        assert_eq!(saved(false), TextLine::new("settings not saved", Tone::Warning));
     }
 }

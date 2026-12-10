@@ -24,8 +24,8 @@
 //! wardrive esp and log setting it is sent, and an unmoved bluetooth row would restate the scan. A
 //! row left where the store put it keeps the store's spelling, a hand-written `true` included;
 //! only a moved row is rewritten. [`apply_excluded`] applies and saves only the excluded list,
-//! [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and [`Settings::save_api_keys`]
-//! saves only the `[api-keys]`. Nothing running holds the keys: an upload reads them from the saved
+//! [`Settings::save_excluded`] saves it with no engine to tell, [`Settings::save_wait_for_fix`]
+//! saves only `[gps] wait-for-fix`, and [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an upload reads them from the saved
 //! copy, so they save alone, a capture running or none.
 //!
 //! **[`Settings::save`] saves the rows the host holds with no capture running**, by the code
@@ -232,6 +232,21 @@ impl Settings {
             let state = self.lock();
             let mut written = state.saved.clone();
             written.api_keys = keys.trimmed();
+            state.prepare(written)
+        };
+        self.write(pending?)
+    }
+
+    /// Save `ssids` as the excluded list, over the settings as last saved. Nothing else changes.
+    ///
+    /// # Errors
+    /// Why nothing was saved.
+    pub fn save_excluded(&self, ssids: &[String]) -> Result<String, SaveError> {
+        let _saving = self.saving();
+        let pending = {
+            let state = self.lock();
+            let mut written = state.saved.clone();
+            written.excluded_ssids = ssids.to_vec();
             state.prepare(written)
         };
         self.write(pending?)
@@ -506,12 +521,5 @@ pub(crate) fn apply_excluded(
     if commands.try_send(Command::SetExcludedSsids { ssids: bytes }).is_err() {
         return Err(Busy);
     }
-    let _saving = settings.saving();
-    let pending = {
-        let state = settings.lock();
-        let mut written = state.saved.clone();
-        written.excluded_ssids = ssids.to_vec();
-        state.prepare(written)
-    };
-    Ok(pending.and_then(|pending| settings.write(pending)))
+    Ok(settings.save_excluded(ssids))
 }

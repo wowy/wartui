@@ -39,19 +39,19 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.core.Tone as CoreTone
 
 /**
- * The excluded SSIDs page: the list as staged, each with REMOVE, and a field to add one. The app
- * core checks an SSID as it is added, and [refusal] says why it took none.
+ * The excluded SSIDs page: the saved list, each with REMOVE, and a field to add one. The app core
+ * saves the list at each ADD and REMOVE, checks an SSID as it is added, and [refusal] says why it
+ * took none.
  *
  * The field keeps its text after ADD until [excluded] holds the SSID, so a refused SSID stays
- * there to fix. [onRemove] takes the row's SSID with its index, so a tap on a row that has moved
- * removes nothing.
+ * there to fix. [onRemove] takes the row's SSID, which the core removes by name.
  */
 @Composable
 fun ExcludedPage(
     excluded: List<String>,
     refusal: TextLine?,
     onAdd: (String) -> Unit,
-    onRemove: (Int, String) -> Unit,
+    onRemove: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -68,7 +68,7 @@ fun ExcludedPage(
         if (excluded.isEmpty()) {
             Text(text = stringResource(R.string.excluded_empty), color = WartuiTheme.colors.hint, style = WartuiTheme.type.body)
         }
-        excluded.forEachIndexed { index, ssid -> SsidRow(ssid, onRemove = { onRemove(index, ssid) }) }
+        excluded.forEach { ssid -> SsidRow(ssid, onRemove = { onRemove(ssid) }) }
         Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             EntryField(
                 value = text,
@@ -156,7 +156,7 @@ private fun ExcludedRefusedPreview() {
             excluded = listOf("Example Home", "Example Office", "Example Hotspot"),
             refusal = previewLine("already listed", CoreTone.WARNING),
             onAdd = {},
-            onRemove = { _, _ -> },
+            onRemove = {},
             onBack = {},
         )
     }
@@ -166,6 +166,6 @@ private fun ExcludedRefusedPreview() {
 @Composable
 private fun ExcludedEmptyPreview() {
     PreviewFrame {
-        ExcludedPage(excluded = emptyList(), refusal = null, onAdd = {}, onRemove = { _, _ -> }, onBack = {})
+        ExcludedPage(excluded = emptyList(), refusal = null, onAdd = {}, onRemove = {}, onBack = {})
     }
 }

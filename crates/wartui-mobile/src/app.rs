@@ -134,7 +134,7 @@ use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
-use crate::settings::{self, Applying, SettingsIntent, Tab};
+use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
 use crate::wording;
 use crate::wording::captures as words;
 use crate::wording::settings as settings_words;
@@ -1534,8 +1534,8 @@ impl Core {
                     self.say(line);
                 }
             }
-            SettingsIntent::AddExcluded(ssid) => self.tab.add_excluded(ssid),
-            SettingsIntent::RemoveExcluded(index) => self.tab.remove_excluded(index),
+            SettingsIntent::AddExcluded(ssid) => self.edit_excluded(ListEdit::Add(ssid)),
+            SettingsIntent::RemoveExcluded(ssid) => self.edit_excluded(ListEdit::Remove(ssid)),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
@@ -1590,6 +1590,28 @@ impl Core {
         };
         match applying {
             Applying::Done(line) | Applying::Staged(line) => self.say(line),
+        }
+    }
+
+    /// Make `edit` to the excluded list and put the list in force at once, where Apply would put
+    /// what is staged: through the watch's or the capture's controls, or saved with no device.
+    /// Between the two, nothing takes it and the list stays as it was.
+    fn edit_excluded(&mut self, edit: ListEdit) {
+        let controls = self.controls();
+        let put = match &controls {
+            Some(controls) => Put::Live(controls),
+            None => match self.at.stage() {
+                Stage::NoBridge | Stage::Connecting => Put::Offline(&self.settings),
+                Stage::Stopping => {
+                    Put::Refused(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
+                }
+                Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Summary => {
+                    Put::Refused(TextLine::new(wording::ENGINE_BUSY, Tone::Warning))
+                }
+            },
+        };
+        if let Some(line) = self.tab.edit_excluded(edit, put, Instant::now()) {
+            self.say(line);
         }
     }
 

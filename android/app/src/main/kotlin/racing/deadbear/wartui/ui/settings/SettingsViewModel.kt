@@ -28,10 +28,10 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * taps, as intents.
  *
  * The staged edits live in the app core, so leaving the tab or the app loses none of them. This
- * ViewModel keeps two things of its own: which key CLEAR's confirmation asks about, since the core
- * saves a key the moment it hears of it and so holds no confirmation for one, and which list a
- * removal was sent against. A tap the model would refuse, a step on a locked row or past the end
- * of its range, CLEAR on a key not saved, sends nothing.
+ * ViewModel keeps one thing of its own: which key CLEAR's confirmation asks about, since the core
+ * saves a key the moment it hears of it and so holds no confirmation for one. A tap the model
+ * would refuse, a step on a locked row or past the end of its range, CLEAR on a key not saved,
+ * sends nothing.
  *
  * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
  * here. No intent, model or state is logged or turned into a string: the binding's `SetKey` prints
@@ -53,20 +53,6 @@ class SettingsViewModel(
                 SharingStarted.Eagerly,
                 settingsUiState(core.models.value.settings, prefs.state.value, clearConfirm.value),
             )
-
-    /** The excluded list a removal was sent against, until the model's list changes. */
-    private var removalSentOn: List<String>? = null
-
-    init {
-        // A change clears it even when the list comes back to the same SSIDs, as a removal and
-        // an add of that SSID leave it.
-        viewModelScope.launch {
-            core.models
-                .map { it.settings.excluded }
-                .distinctUntilChanged()
-                .collect { excluded -> if (excluded != removalSentOn) removalSentOn = null }
-        }
-    }
 
     /** Step [row] by [delta], while the model has it unlocked and able to move that way. */
     fun nudge(
@@ -118,19 +104,10 @@ class SettingsViewModel(
     fun addExcluded(text: String) = send(SettingsIntent.AddExcluded(text))
 
     /**
-     * Remove [ssid], the row at [index] as drawn. The core removes whatever sits at [index], so a
-     * row that has moved since it was drawn sends nothing, nor does a second removal before the
-     * list reflects the first.
+     * Remove [ssid]. Each tap sends: the core removes by name, so a second tap before the list
+     * reflects the first matches nothing, and a removal the core refuses can be tapped again.
      */
-    fun removeExcluded(
-        index: Int,
-        ssid: String,
-    ) {
-        val excluded = core.models.value.settings.excluded
-        if (excluded.getOrNull(index) != ssid || excluded == removalSentOn) return
-        removalSentOn = excluded
-        send(SettingsIntent.RemoveExcluded(index.toUInt()))
-    }
+    fun removeExcluded(ssid: String) = send(SettingsIntent.RemoveExcluded(ssid))
 
     fun apply() = send(SettingsIntent.Apply)
 

@@ -988,11 +988,12 @@ pub struct SettingsModel {
     pub bridge_title: Option<TextLine>,
     /// Each API key, masked. Never its whole text.
     pub keys: KeysShown,
-    /// The excluded SSIDs, as edited.
+    /// The excluded SSIDs in force.
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row or a list edit. A key is saved at once, never staged.
+    /// Something is staged: a moved row. A key and the excluded list are saved at once, never
+    /// staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -1123,10 +1124,11 @@ pub enum SettingsIntent {
     Step { row: Row, delta: i8 },
     /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
-    /// Add an SSID to the excluded list.
+    /// Add an SSID to the excluded list, and put the list in force at once. Nothing staged moves.
     AddExcluded(String),
-    /// Remove the excluded SSID at that index.
-    RemoveExcluded(u32),
+    /// Remove this SSID, its first exact match, from the excluded list, and put the list in force
+    /// at once. With none matching it does nothing. Nothing staged moves.
+    RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
     /// Put what is staged in force, and save it.
