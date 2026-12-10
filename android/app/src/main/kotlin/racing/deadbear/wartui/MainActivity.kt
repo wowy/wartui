@@ -155,7 +155,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             } finally {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                // A cancelled collection may finish off the main thread, and a window's flags
+                // change only on it.
+                runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
         }
     }
