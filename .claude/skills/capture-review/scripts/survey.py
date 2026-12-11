@@ -1998,8 +1998,11 @@ class Capture:
 
     def low(self, slot, channels):
         """`slot`'s share of the networks it heard on `channels` whose strongest sighting there
-        is at or below FLOOR_DBM, as (share or None, networks)."""
+        is at or below FLOOR_DBM, as (share or None, networks). None under FLOOR_MIN_NETWORKS,
+        as in the floor section: a handful of strong networks says nothing of the floor."""
         values = [v for c in channels for v in self.best.get((slot, c), {}).values()]
+        if len(values) < FLOOR_MIN_NETWORKS:
+            return None, len(values)
         return low_share(values), len(values)
 
     def low_text(self, channel):
@@ -2225,7 +2228,8 @@ def compare_channels(a, b, counts):
     print("  holder: the node whose shares held the channel longest, its board and share size "
           f"(* other nodes together held it {MIXED_SHARE:.0%}+ of the time); = the same board, "
           f"alone, on both; <={FLOOR_DBM}: the share of the holder's networks there whose "
-          f"strongest sighting is at or below {FLOOR_DBM} dBm, near 0% from a deaf receiver")
+          f"strongest sighting is at or below {FLOOR_DBM} dBm, - under {FLOOR_MIN_NETWORKS} "
+          f"networks, near 0% from a deaf receiver")
     low = f"<={FLOOR_DBM}"
     print(f"  {'ch':>4} {'group':<11} {a.name + ' holder':<18} {b.name + ' holder':<18} "
           f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}  "
@@ -2304,7 +2308,8 @@ def compare_boards(a, b, counts):
                     # a normal share leaves the cause open.
                     why = (f"a deaf receiver: {low:.1%} of the {heard} networks it heard there "
                            f"at or below {FLOOR_DBM} dBm"
-                           if low is not None and low < DEAF_SHARE else
+                           if low is not None and heard >= DEAF_MIN_NETWORKS
+                           and low < DEAF_SHARE else
                            "a weak 5 GHz receiver, or its place in the enclosure")
                     flag("INFO", "board",
                          f"board {short(mac)} ({c.label(slot)} on {c.name}) caught "
