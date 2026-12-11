@@ -16,7 +16,10 @@ name: Release
 # by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it. The host is built for x86_64
 # Linux, arm64 Linux (the Raspberry Pi 5 and CM5) and Apple Silicon macOS, one
 # `wartui-<target>.tar.gz` each. The Pager app ships as a payload,
-# `wartui-pager-payload-<tag>.tar.gz`; no code downloads it, so no constant must match its name.
+# `wartui-pager-payload-<tag>.tar.gz`, and the Android app as a debug APK,
+# `wartui-android-<tag>-debug.apk`, signed with the committed debug key
+# (`android/app/debug.keystore`), so it updates any other debug build in place; no code downloads
+# either, so no constant must match their names.
 #
 # `verify` runs first and stops a bad tag before anything builds: the tag, less any pre-release
 # suffix, must be `v` and the workspace version, and a node firmware changed since the previous
@@ -340,8 +343,36 @@ jobs:
           path: dist/wartui-pager-payload-*.tar.gz
           archive: false
 
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Built from this tree, never from a cached binding.
+      - uses: ./.github/actions/android-binding
+        with:
+          build: always
+
+      - name: Build
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
+
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "wartui-android-$TAG-debug.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: wartui-android-*-debug.apk
+          archive: false
+          if-no-files-found: error
+
   release:
-    needs: [verify, firmware, p4-bridge, p4-c6-loader, host, pager]
+    needs: [verify, firmware, p4-bridge, p4-c6-loader, host, pager, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -259,7 +259,9 @@ aligned to less. JNA 5.19.1's `libjnidispatch.so` is aligned too.
 The repository's `android/` is the Gradle project that builds the AAR (`:wartui-core`) and the
 phone app (`:app`), with its wrapper and dependency verification
 (`gradle/verification-metadata.xml`); `gradle/libs.versions.toml` pins every version it builds
-with. Its `./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
+with. `:app` depends on `:wartui-core` as a project (`implementation(project(":wartui-core"))`),
+so it builds from the same `generated/` and never from the AAR file. Its
+`./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
 in a running emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin runs
 on a device. `./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
 test's included, against ktlint's defaults, and `./gradlew ktlintFormat` fixes it. CI runs the
@@ -304,7 +306,8 @@ cargo install --locked --features cli cargo-about@0.9.3
 
 `licenses.sh` refuses any other release. CI installs the same one in three places, which change
 with it: the `licenses` job in `.github/workflows/wartui.yml`, the `package-ios` job in
-`.github/workflows/bindings.yml`, and `.github/actions/android-binding`. The `licenses` job runs on
+`.github/workflows/bindings.yml`, and `.github/actions/android-binding`, which every Android build
+in CI goes through, the release's APK included. The `licenses` job runs on
 every push and PR, so a dependency change fails it before the merge.
 
 `package/about.toml` lists the phones' targets, the accepted licenses in order of preference

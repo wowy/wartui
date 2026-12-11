@@ -16,6 +16,9 @@ Where the prose lives:
 - `crates/wartui/README.md` — the operator's manual: keys, node states, channels, GPS,
   troubleshooting. Read it before changing view or CLI behavior, and **keep it true
   when that behavior changes.**
+- `android/README.md` — the phone app's manual: its tabs, permissions, basemap, pairing, the
+  debug key, and how its captures leave the phone. **Keep it true when the app's behavior
+  changes.**
 - `firmware/*/README.md` — each firmware's own constraints, including the `esp-*` dependency
   set (`firmware/p4-radio/README.md`).
 - `docs/node-bus.md` — the SPI bus between the P4 bridge and its nodes: pins, pin behavior and the
@@ -52,6 +55,7 @@ crates/wartui-ffi/package/licenses.sh OUT                  # the Rust crates' li
 tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 ./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree, and the sccache cache
 
+cd android && ./gradlew :app:assembleDebug                  # the debug APK, signed with the committed key
 cd android && ./gradlew :wartui-core:connectedAndroidTest   # on a running emulator: the AAR's test
 cd android && ./gradlew :app:testDebugUnitTest              # the app's JVM tests
 cd android && ./gradlew :app:connectedDebugAndroidTest      # on a running emulator: the app's test
@@ -167,7 +171,9 @@ the app, the Gradle project or the binding's code does. On `main` both also run 
 library compiles. Each workflow's header lists its paths, and
 `gh workflow run <file> --ref <branch>` runs one by hand. The app's job takes the generated binding
 from a cache keyed on what it is built from, so an app-only change compiles no Rust
-(`.github/actions/android-binding`). The labeler's `bindings`, `android-app` and `ios-app` labels
+(`.github/actions/android-binding`). Each of its runs uploads the debug APK,
+`wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded, and the
+Compose previews (`wartui-app-previews`). The labeler's `bindings`, `android-app` and `ios-app` labels
 mark the same files, for the release notes. Each test job writes its suite's count to the run's
 summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
 cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local
@@ -175,8 +181,9 @@ command.
 
 ## Releasing
 
-A pushed `v*` tag runs `.github/workflows/release.yml`, which builds the firmware images and host
-binaries and creates the release.
+A pushed `v*` tag runs `.github/workflows/release.yml`, which builds the firmware images, the host
+binaries, the Pager payload and the Android app's debug APK (`wartui-android-<tag>-debug.apk`),
+and creates the release.
 
 1. The release PR bumps `[workspace.package] version` in the root `Cargo.toml`, and `cargo check`
    updates `Cargo.lock` to match. `wartui-proto` keeps a version of its own, not the workspace's:
@@ -409,7 +416,12 @@ the bottom one and a crate of its own.
   `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
   and a partial wake lock, and the buzz when the link to the device drops during a capture. The
   service holds no capture state, and its rules run in JVM tests behind interfaces the project
-  owns. The phases of #511 bring the rest of the app.
+  owns. The phases of #511 bring the rest of the app. `:app` signs every debug build with the
+  committed `app/debug.keystore`, Android's public debug credentials, so a debug APK from any
+  machine or from CI updates the last in place (`android/README.md`).
+- **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
+  font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
+  uses into its generated resources byte for byte, so `android/` keeps no copy.
 - **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
   a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
   UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it

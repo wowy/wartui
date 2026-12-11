@@ -80,6 +80,19 @@ android {
         buildConfig = true
     }
 
+    // One debug key for every machine and every CI run, so each debug APK updates the last in
+    // place and an install keeps the app's captures. It is committed and public on purpose: its
+    // password is Android's default and it signs debug builds only. A release-signed build (#539)
+    // uses another key.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.toVersion(jvm)
         targetCompatibility = JavaVersion.toVersion(jvm)

@@ -7,8 +7,9 @@ Wartui runs on Linux and macOS, with the goal being good performance on somethin
 a Raspberry Pi 5 using a microSD card (like the [HackberryPi5](https://github.com/ZitaoTech/HackberryPi5)).
 Using an NVMe drive is preferred, but not a requirement. If you're running into poor performance on a microSD card,
 please open an [issue](https://github.com/wowy/wartui/issues).
-It also runs on an Android phone in Termux, reaching the device over USB
-([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
+On an Android phone, the Wartui app runs the device over Bluetooth
+([§ "On an Android phone"](#on-an-android-phone)). wartui itself also runs on a phone in Termux,
+reaching the device over USB ([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
 
 On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the device. Plugged straight in,
 the Pi garbles the device's longer bursts, and a full batch of sightings from a dense area is one
@@ -99,6 +100,18 @@ assignment, dedup what they see, and heartbeat every 5 seconds once assigned.
 `wartui-pager` runs a capture on Hak5's WiFi Pineapple Pager, on its screen and buttons. Each
 release carries it as a payload, `wartui-pager-payload-vX.Y.Z.tar.gz`.
 [Its manual](crates/wartui-pager/README.md) says how to install and run it.
+
+### On an Android phone
+
+Wartui, the Android app, runs a capture from a phone with Android 13 or later, over the device's
+Bluetooth link. Each release carries it as `wartui-android-vX.Y.Z-debug.apk`: check it against
+`SHA256SUMS`, then install it with `adb install -r` or by opening it on the phone.
+[Its manual](android/README.md) covers the tabs, the permissions it asks for and why, and where
+captures go.
+
+The APK is signed with the repository's public debug key, so a newer release or any debug build
+updates it in place. A release-signed build will not, and uninstalling deletes the app's captures:
+share or save the ones to keep first.
 
 ## Keeping it up to date
 
@@ -303,6 +316,7 @@ protocol document, which is vendored with its license in
 | [`firmware/p4-bridge`](firmware/p4-bridge/README.md)     | The device's P4: the host link, the node buses, the C6 link and the fleet planner                                              |
 | [`firmware/p4-radio`](firmware/p4-radio/README.md)       | The board's ESP32-C6: its link to the P4, its updates and the Bluetooth host link                                              |
 | [`firmware/node`](firmware/node/README.md)               | The nodes: sniffs, reports, takes assignments                                                                                  |
+| [`android`](android/README.md)                           | Wartui, the Android app, and the AAR it builds against                                                                         |
 | `tools/beacons`                                          | Turns a monitor-mode capture into fixtures for the beacon parser                                                               |
 | `tools/render.py`                                        | Renders the running view as text, for a diff or an agent                                                                       |
 | [`assets/DeadBearRacing`](assets/DeadBearRacing/NOTICE.md) | The Dead Bear Racing brand: the bear logo and the wordmark font. Not MIT-licensed: see its notice                            |

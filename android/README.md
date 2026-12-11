@@ -1,0 +1,256 @@
+# Wartui for Android
+
+Wartui, package `racing.deadbear.wartui`, runs a wartui device from an Android phone over the
+device's Bluetooth link: it finds and pairs the device, runs a capture, draws its trail on a map,
+and exports, shares and uploads the captures. It needs Android 13 (API 33, `minSdk` in
+`gradle/libs.versions.toml`) or later. The [root `README.md`](../README.md) introduces the device.
+
+This directory is the Gradle project: `:app` is the phone app, and `:wartui-core` the AAR over the
+generated binding it builds against ([`crates/wartui-ffi/README.md`](../crates/wartui-ffi/README.md)).
+
+## Installing
+
+| Where | The APK |
+|---|---|
+| A release | `wartui-android-<tag>-debug.apk`, listed in the release's `SHA256SUMS` |
+| A pull request's "Android app" CI run | `wartui-android-<version>-<commit>-debug.apk`, among the run's artifacts |
+
+For a pull request, `<commit>` is the commit CI built, GitHub's merge of the branch into `main`,
+which the app's About box shows. From the run's page in a browser, the download is the APK itself.
+`gh run download` unpacks it as a zip into a directory, which does not install, so on the command
+line fetch it by its artifact id, which `gh api repos/wowy/wartui/actions/runs/<run>/artifacts`
+lists:
+
+```sh
+gh api repos/wowy/wartui/actions/artifacts/<id>/zip > wartui-android-<version>-<commit>-debug.apk
+```
+
+Check a release's APK against its sums, in the directory both were downloaded to:
+
+```sh
+shasum -a 256 --ignore-missing -c SHA256SUMS     # macOS; sha256sum on Linux takes the same flags
+```
+
+Then install it with `adb install -r <apk>`, or open it on the phone.
+
+Both are signed with the committed debug key (below), so each updates the other, and any local
+debug build, in place, captures and settings kept. A release-signed build (#539) uses another key
+and will not update them in place.
+
+### The debug key
+
+`app/debug.keystore` signs every debug build: each machine's, CI's and a release's. It is public
+on purpose. Its passwords are Android's defaults (`android`), and it signs debug builds only.
+Without it, each machine and each CI run would sign with a key of its own, and Android refuses an
+update signed with another key.
+
+### A debug build signed with another key
+
+A debug build signed with another key, such as one built with a machine's own
+`~/.android/debug.keystore`, does not update in place: `adb install -r` fails with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Uninstalling it deletes the app's files, captures included,
+so copy them off first, then back:
+
+```sh
+adb shell am force-stop racing.deadbear.wartui
+adb exec-out "run-as racing.deadbear.wartui tar c files/captures files/wartui.toml files/datastore 2>/dev/null" > wartui-files.tar
+tar tvf wartui-files.tar                       # check the captures are in it
+adb uninstall racing.deadbear.wartui
+adb install wartui-android-….apk
+adb shell monkey -p racing.deadbear.wartui 1    # launch once, so its files directory exists
+adb shell am force-stop racing.deadbear.wartui
+adb shell -T "run-as racing.deadbear.wartui tar x" < wartui-files.tar
+adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures are back
+```
+
+| It copies | What it is |
+|---|---|
+| `files/captures` | The captures and their exports |
+| `files/wartui.toml` | The settings: the remembered device, the excluded SSIDs and the rest |
+| `files/datastore` | The phone's own preferences: screen, vibration, units and the map's |
+
+- **Force-stop first**, so no capture's SQLite write-ahead log is mid-write when it is copied.
+- **A path the app has not written yet is skipped.** `adb exec-out` mixes the phone's error
+  output into the archive, so `2>/dev/null` sits inside the quotes, where it runs on the phone,
+  and `tar`'s warning about the missing path goes nowhere.
+- **The API keys are not copied.** `files/api-keys` is sealed by an Android Keystore key that the
+  uninstall deletes, so enter them again in Settings, under `api keys`.
+- **The map's saved streets are not copied.** `mbgl-offline.db` refills as the map is used.
+- **`run-as` needs a debuggable build at both ends**, so this restores into a debug build only.
+
+## Building
+
+1. From the repository's root, build the binding, which fills `wartui-core/generated/`:
+
+   ```sh
+   crates/wartui-ffi/package/build.sh android
+   ```
+
+   It needs Rust, a JDK, the Android SDK and the NDK
+   ([`crates/wartui-ffi/README.md` § "Packaging"](../crates/wartui-ffi/README.md#packaging)), and
+   cargo-about 0.9.3, which `package/licenses.sh` runs first to write the Rust crates' license
+   notices. It refuses any other release:
+
+   ```sh
+   cargo install --locked --features cli cargo-about@0.9.3
+   ```
+
+   The build fails on a crate whose license is not in `package/about.toml`'s accepted list. That
+   section's "License notices" says what to do. Build it again after any change to the Rust it
+   compiles.
+2. Build the app:
+
+   ```sh
+   cd android
+   ./gradlew :app:assembleDebug
+   ```
+
+   The APK lands in `app/build/outputs/apk/debug/`.
+
+`versionName` and `versionCode` come from `[workspace.package] version` in the root `Cargo.toml`,
+so one bump moves every front end. The About box in Settings shows the version and the commit
+built.
+
+### On an emulator
+
+Use an arm64 or x86_64 emulator on API 33 or later: the binding ships for those two ABIs. A debug
+build's Device tab offers SIMULATE, which runs a simulated 14-node device, so a scan runs with no
+device. A simulated capture is test data: no site takes it.
+
+## The tabs
+
+| Tab | What it shows and does |
+|---|---|
+| Device | With no device, the devices nearby, FIND DEVICES, and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. |
+| Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. It says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
+| Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. |
+| Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. |
+
+The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
+DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
+keys and the excluded SSIDs take effect at once.
+
+Settings that do not open, such as a `wartui.toml` that does not parse, show in place of the tabs,
+with RESET SETTINGS: Wartui does not run on defaults in their place, since a capture would record
+the networks the operator excluded.
+
+## Pairing a device
+
+1. On the Device tab, tap FIND DEVICES. Each device heard is listed as `wartui 96:C4`, its last two
+   octets, and the one the settings remember is marked `remembered`. Android limits how often an
+   app starts a scan, so FIND DEVICES counts down (`FIND DEVICES IN 12 s`) while another would be
+   refused.
+2. Tap the device. The `connecting` box lists the steps; CANCEL leaves.
+3. The first time, the device takes this phone only inside its pairing window: power-cycle it and
+   connect within 2 minutes, or open pairing from a phone or host already paired with it (OPEN
+   PAIRING on its Device tab).
+   Android then shows a pairing request, sometimes only as a notification. Accept it.
+4. Once the device answers, its card shows. With `remember device` on, Wartui connects to it at
+   each launch.
+
+When a connection fails, the `not connected` box says why:
+
+| It says | What to do |
+|---|---|
+| `Bluetooth is off` | TURN ON BLUETOOTH |
+| `wartui needs Bluetooth permission to reach the device` | ALLOW BLUETOOTH. Once refused for good, it opens the app's settings. |
+| `this phone has no Bluetooth` | Nothing: use a phone that has it. |
+| `no wartui device is advertising` | Power the device and come closer. Another host or a WardriveESP phone may hold its one connection. TRY AGAIN. |
+| `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
+| `the pairing request was not accepted in time` | TRY AGAIN, and accept the request. |
+| `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
+| `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open pairing from a paired host. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
+| `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
+| `the link closed` | TRY AGAIN |
+| `the device runs firmware …, and this app …` | Update the older end: the device with `wartui update-device` from a computer, or the app. |
+| Any other line, such as `the link ended: the link timed out (GATT status 8)` | Android's own account of the failure. TRY AGAIN. |
+
+## Permissions
+
+Wartui asks for a permission only when the operator does something that needs it, never at
+launch. A remembered device connects at launch with nobody having acted, so that asks for nothing.
+
+| Permission | Why | When it is asked |
+|---|---|---|
+| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
+| `POST_NOTIFICATIONS` | The capture's notification. The capture runs without it. | Start and Start without a fix, after location. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture running with the screen off. Its types follow the grants held: location while precise location is granted, connected device while Bluetooth is. With neither, the scan stops with the screen, and the Scan tab says so. | Never: granted at install. |
+| `WAKE_LOCK` | The service's partial wake lock while a capture runs. | Never: granted at install. |
+| `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
+| `INTERNET` | Street tiles and uploads. | Never: it is not a runtime permission. |
+
+An action asks only until the operator answers: a dismissed dialog answers nothing, so the next
+action asks again. After a refusal, the remedy buttons above are the way back.
+
+Wartui asks for no storage permission: SAVE TO goes through Android's own file picker.
+
+## Captures
+
+Each capture is a SQLite file named for the second it started, `wartui-2026-12-06-21-14-07.db`,
+in `files/captures`, the app's private storage. Its WiGLE export, gzipped CSV, sits beside it
+(`wartui-2026-12-06-21-14-07.csv.gz`). The app allows no backup (`allowBackup="false"`), so
+captures and API keys leave the phone only as the operator sends them:
+
+| Button | Where the capture goes |
+|---|---|
+| SHARE | Android's share sheet: the database or the WiGLE CSV |
+| SAVE TO | Android's file picker: the database or the WiGLE CSV, to a folder the operator picks |
+| UPLOAD, UPLOAD ALL NEW | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. Test data is never uploaded. |
+
+## The map's basemap
+
+The Map tab draws its trail over OpenFreeMap's street tiles while `streets on the map` is on, as
+it is by default, and over a plain grid, which fetches nothing, while it is off. Settings' `map`
+page holds the choices.
+
+- **What the tile host sees**: the phone's IP address and which tiles the map views, which says
+  roughly where the phone is.
+- **The saved streets**: the tiles the map has shown stay on the phone, up to `saved streets`,
+  50 MB, 100 MB (the default) or 200 MB, so a drive through them draws with no signal. CLEAR
+  deletes them, and so does turning streets off.
+- **The log**: each request reaching the network logs one line under the tag `wartui-map`,
+  `map request: tile from tiles.openfreemap.org`, naming its kind and host and never its tile.
+  `map errors in the log`, off by default, adds MapLibre's own error lines, which can name a tile.
+
+## Previews
+
+```sh
+tools/android/previews.sh OUT_DIR
+```
+
+It renders every Compose `@Preview` in `:app` to a PNG, with no device, through the `android` CLI.
+It needs that CLI on `PATH` and an Android SDK. CI's "Android app" run uploads them as the
+artifact `wartui-app-previews`.
+
+## Tests
+
+| Command, in `android/` | What it runs |
+|---|---|
+| `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, service and map rules, and the GATT driver against a scripted phone |
+| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), and the Keystore's key store (`KeystoreSecretStoreTest`). Nothing uploads. |
+| `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
+| `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |
+
+CI's `.github/workflows/android-app.yml` builds the app, runs its unit tests and its emulator test,
+and uploads the debug APK. `.github/workflows/bindings.yml` runs `:wartui-core`'s emulator test.
+
+## Updating dependencies
+
+Every version is named once, in `gradle/libs.versions.toml`. Gradle checks every artifact against
+`gradle/verification-metadata.xml`, and Dependabot's Gradle pull requests do not update that file,
+so each fails until it is regenerated on its branch and committed. With the binding built
+([§ "Building"](#building)):
+
+```sh
+./gradlew --write-verification-metadata sha256 \
+  :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest \
+  :wartui-core:assembleRelease :wartui-core:assembleDebugAndroidTest ktlintCheck
+```
+
+That resolves everything CI builds, the previews included. Run it over the committed file, never
+in place of it: Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform,
+so a Mac records only the macOS one, and the file also holds the Linux one CI needs.
+
+AGP, Kotlin and the Compose compiler plugin move together, by hand: Dependabot ignores them.
