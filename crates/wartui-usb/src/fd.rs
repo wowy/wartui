@@ -31,21 +31,21 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nusb::descriptors::TransferType;
 use nusb::descriptors::language_id::US_ENGLISH;
 use nusb::io::{EndpointRead, EndpointWrite};
-use nusb::transfer::{Bulk, ControlOut, ControlType, EndpointDirection, In, Out, Recipient};
-use nusb::{Device, Endpoint, Interface, MaybeFuture};
+use nusb::transfer::{Bulk, ControlOut, ControlType, In, Out, Recipient};
+use nusb::{Device, Interface, MaybeFuture};
 use wartui_bridge::TransportError;
 use wartui_bridge::pipe::{Abort, Ports, READ_TIMEOUT, SerialParts, SerialPipe};
 use wartui_bridge::ports::PortCandidate;
 use wartui_proto::link::HOST_BAUD;
 
+use crate::device::{self, settle};
 use crate::{
-    EndpointInfo, InterfaceInfo, Layout, LayoutError, SET_LINE_CODING, USB_DEVICE_MAJOR, candidate,
-    choose, device_major, line_coding, open_failure,
+    Layout, LayoutError, SET_LINE_CODING, USB_DEVICE_MAJOR, candidate, choose, device_major,
+    line_coding, open_failure,
 };
 
 /// The bytes one IN transfer asks for.
@@ -69,9 +69,6 @@ const CONTROL_WAIT: Duration = Duration::from_secs(1);
 /// The longest a closing writer waits for its submitted frames to go out, as a tty's close does,
 /// before it cancels them.
 const CLOSE_DRAIN: Duration = Duration::from_millis(500);
-
-/// The longest a closing handle waits for the OS to return the transfers it cancelled.
-const CANCEL_WITHIN: Duration = Duration::from_millis(500);
 
 /// Take ownership of descriptor `raw`, a usbfs node this process was handed open.
 ///
@@ -213,22 +210,7 @@ impl FdPorts {
         let device = Device::from_fd(fd).wait().map_err(FdError::Device)?;
         let layout = {
             let configuration = device.active_configuration().map_err(FdError::Configuration)?;
-            let interfaces: Vec<InterfaceInfo> = configuration
-                .interface_alt_settings()
-                .map(|interface| InterfaceInfo {
-                    number: interface.interface_number(),
-                    alternate: interface.alternate_setting(),
-                    class: interface.class(),
-                    endpoints: interface
-                        .endpoints()
-                        .map(|endpoint| EndpointInfo {
-                            address: endpoint.address(),
-                            bulk: endpoint.transfer_type() == TransferType::Bulk,
-                        })
-                        .collect(),
-                })
-                .collect();
-            choose(&interfaces)?
+            choose(&device::interfaces(&configuration))?
         };
         let descriptor = device.device_descriptor();
         let string = |index: Option<std::num::NonZeroU8>| {
@@ -370,7 +352,7 @@ impl Drop for Rx {
     fn drop(&mut self) {
         if let Some(reader) = self.0.take() {
             // What is still coming in is nobody's once the reader goes.
-            settle(reader.into_inner(), Duration::ZERO);
+            settle(&mut reader.into_inner(), Duration::ZERO);
         }
     }
 }
@@ -408,34 +390,7 @@ impl Drop for Tx {
     fn drop(&mut self) {
         if let Some(writer) = self.inner.take() {
             // Every write submitted what it took, so nothing is left in the writer's buffer.
-            settle(writer.into_inner(), CLOSE_DRAIN);
-        }
-    }
-}
-
-/// Wait up to `drain` for `endpoint`'s transfers to complete, then cancel the rest and wait up to
-/// [`CANCEL_WITHIN`] for the OS to return them, so that dropping it releases its interface.
-fn settle<D: EndpointDirection>(mut endpoint: Endpoint<Bulk, D>, drain: Duration) {
-    wait_out(&mut endpoint, drain);
-    if endpoint.pending() > 0 {
-        endpoint.cancel_all();
-        wait_out(&mut endpoint, CANCEL_WITHIN);
-    }
-    if endpoint.pending() > 0 {
-        tracing::debug!(
-            pending = endpoint.pending(),
-            "USB transfers not returned; the interface is released when they are"
-        );
-    }
-}
-
-/// Reap `endpoint`'s completed transfers for up to `within`, or until none is pending.
-fn wait_out<D: EndpointDirection>(endpoint: &mut Endpoint<Bulk, D>, within: Duration) {
-    let until = Instant::now() + within;
-    while endpoint.pending() > 0 {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || endpoint.wait_next_complete(left).is_none() {
-            return;
+            settle(&mut writer.into_inner(), CLOSE_DRAIN);
         }
     }
 }

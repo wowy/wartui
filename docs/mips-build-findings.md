@@ -53,3 +53,10 @@ builds `wartui` as a 15.1 MB static, stripped executable. That build has not run
 has serial ports of its own. The rustix cfg was not taken because it is global. It would also move
 crossterm, the TUI's terminal I/O, and tempfile onto rustix's experimental raw-syscall backend.
 The documented command now builds `wartui` unchanged. That build has not run on the device either.
+
+**Follow-up, 2026-12-11.** The 32-bit MIPS build includes `nusb`, and `--usb-fd` with it. The root
+`Cargo.toml` patches it to a fork of 0.2.9 whose one change casts `tv_nsec` to whatever type rustix
+gives it. The Pager's Bluetooth adapter needs it there
+([`pager-findings.md`](pager-findings.md) § "Bluetooth from the Pager — a central on usbfs,
+2026-12-11"), and that section's scratch central ran on the 24KEc with the same fix. `--usb-fd`
+has not run on the Pager.

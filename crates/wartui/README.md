@@ -2217,7 +2217,7 @@ The workspace adapts to the target on its own:
 | libdbus                   | `wartui-desktop` turns on `libdbus-sys`'s `vendored`        | The target has no libdbus to link, so it builds from source                                                                   |
 | 64-bit atomics            | `wartui-bridge` and `wartui-core` use `portable-atomic`     | 32-bit MIPS has no `AtomicU64` in std; portable-atomic's is lock-based there                                                  |
 | A plain static executable | `.cargo/config.toml` sets `-C relocation-model=static`      | Zig's static-pie fails to link on MIPS when stripped, and unstripped dies with SIGILL at the first thread start               |
-| `nusb`                    | `wartui-usb` leaves it out, so `--usb-fd` is unavailable    | nusb 0.2.9's usbfs timer does not compile against rustix's libc backend there, and the device has serial ports of its own     |
+| `nusb`                    | The root `Cargo.toml` patches it to a fork with a fix       | nusb 0.2.9's usbfs timer does not compile against rustix's libc backend there                                                 |
 
 A `RUSTFLAGS` in the environment replaces the config's flags rather than adding to them. Include
 `-C relocation-model=static` in it.

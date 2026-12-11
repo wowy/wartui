@@ -16,6 +16,12 @@ repository = "https://github.com/wowy/wartui"
 [workspace.dependencies]
 uniffi = { version = "0.33.0", default-features = false }
 
+# nusb 0.2.9 and one token: `tv_nsec: … as _` in its usbfs timer. On 32-bit MIPS rustix's libc
+# backend types that field `i32`, so the cast to `i64` does not compile there
+# (`docs/mips-build-findings.md`). Drop this when a nusb release has the fix.
+[patch.crates-io]
+nusb = { git = "https://github.com/wowy/nusb", rev = "cf505904192bdd3a84b653a0ec3ab6a0c38a1e22" }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 

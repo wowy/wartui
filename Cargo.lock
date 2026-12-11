@@ -304,6 +304,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-hci-transport"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ffb9819c69cf88877f5eebc8c5ade0ab50f2bf9475bbb3eb714d66c55b0cb64"
+dependencies = [
+ "embedded-io",
+ "embedded-io-async",
+]
+
+[[package]]
 name = "btleplug"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -913,6 +923,21 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedded-io"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
+
+[[package]]
+name = "embedded-io-async"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2564b9f813c544241430e147d8bc454815ef9ac998878d30cc3055449f7fd4c0"
+dependencies = [
+ "embedded-io",
+]
 
 [[package]]
 name = "equivalent"
@@ -1824,8 +1849,7 @@ dependencies = [
 [[package]]
 name = "nusb"
 version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1de8b6d15f559f50760dad6c1b56fde4041f99dc96a08e55c2b41f44c7417ad9"
+source = "git+https://github.com/wowy/nusb?rev=cf505904192bdd3a84b653a0ec3ab6a0c38a1e22#cf505904192bdd3a84b653a0ec3ab6a0c38a1e22"
 dependencies = [
  "core-foundation",
  "core-foundation-sys",
@@ -1837,6 +1861,7 @@ dependencies = [
  "once_cell",
  "rustix",
  "slab",
+ "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3636,9 +3661,13 @@ dependencies = [
 name = "wartui-usb"
 version = "0.3.0"
 dependencies = [
+ "bt-hci-transport",
+ "embedded-io",
+ "embedded-io-async",
  "nusb",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "wartui-bridge",
  "wartui-proto",
