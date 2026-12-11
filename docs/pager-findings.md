@@ -390,7 +390,8 @@ arrives. The bridge disconnects the Pager 3 s after the connection, as it drops 
 central: its status counted 0 pairings, 0 failed pairings and 4 unbonded kicks. `hciconfig`
 counted the ACL packets handed to the driver (`TX acl:2` on the fresh boot, with no errors) and
 none received in any LE run (`RX acl:0`). The link layer stayed up for the 3 s, so the radio
-connected. The MT7921U took the host's ACL packets over USB and never sent them.
+connected. The MT7921U took the host's ACL packets over USB and never sent them. § "Bluetooth
+from the Pager — the ACL endpoint" below finds why: btusb writes them to the wrong endpoint.
 
 **Neither test cleared it.** It failed the same with the MT7921U's own Wi-Fi, `wlan1mon`, down.
 It failed the same after a reboot, before anything had power-cycled the adapter. That rules out
@@ -416,3 +417,141 @@ The adapter's interface 0 has two bulk-out endpoints, `0x01` and `0x02`.
 
 The Pager was left as it was found: both uncommitted changes reverted, `blue5` on `hci0`,
 `pineapd`'s GPS on and `bluetoothd` stopped.
+
+## Bluetooth from the Pager — the ACL endpoint, 2026-12-10
+
+A second look at #467 on the same Pager, firmware 2.1.0, with 9D:6C on firmware 3.0.0 on its
+carrier-14's supply and no USB cable. The question was what could get a Bluetooth link working on
+the Pager's own hardware. The USB-A port is wanted for a GPS receiver, so an external Bluetooth
+dongle was ruled out.
+
+**btusb sends ACL data to the MT7921U's command endpoint.** Sent to the other bulk-out endpoint,
+the Pager's ACL reaches the bridge, and the bridge answers.
+
+| Check | Result |
+| --- | --- |
+| One ACL packet through btusb, during an `l2ping` | The URB completed: `TX bytes` rose by 63, 49 in all for 7 commands and 14 for the ACL packet. The controller answered it as an unknown command, opcode `0x0032` |
+| HCI loopback, ACL on `0x01`, btusb unbound | 3 of 3 writes timed out. Nothing echoed, no `Number of Completed Packets` |
+| HCI loopback, ACL on `0x02` | 3 of 3 echoed on `0x82`, each with a `Number of Completed Packets` |
+| LE connection to 9D:6C, ATT Exchange MTU Request on `0x02` | Completed in 50 ms. The bridge answered MTU 182 99 ms after the request |
+| The same on `0x01` | The write timed out, and the bridge dropped the silent central at 3 s |
+| blue5's own vendor commands | None. The capture's only vendor commands are btmtk's WMT setup and shutdown |
+
+### Someone hit this before
+
+A Pager payload author reported the same fault to linux-bluetooth on 2026-03-02, on the same chip,
+SoC, OpenWrt and kernel, with the same BT patch, build 20240219111427: "MT7921U: ACL data
+misrouted as HCI commands — firmware never processes bulk-OUT ACL"
+([ratatoskr](https://ratatoskr.run/linux-bluetooth/2026/03/9704593),
+[archive](https://github.com/linux-mailinglist-archives/linux-bluetooth.vger.kernel.org.0/commit/4ae0a3528775ee920ab44e839e3af33514f2b646)).
+In loopback his ACL bytes came back inside a Loopback Command event, read as opcode `0x2032`. A
+CSR8510 on the same host worked, and a newer patch (20251223) broke `HCI_Reset`. The thread had no
+replies. Payloads that use Bluetooth on the Pager carry an external CSR8510 or RTL8761B for this
+reason ([brainphreak/pineapple_pager_bluetooth_alsa_driver](https://github.com/brainphreak/pineapple_pager_bluetooth_alsa_driver)).
+
+### The endpoints
+
+The Pager's `/sys/kernel/debug/usb/devices` lists the Bluetooth interface's endpoints in this
+order:
+
+| Interface | Endpoints | Driver |
+| --- | --- | --- |
+| 0, `e0/01/01` | `0x81` interrupt in, **`0x01` bulk out**, `0x82` bulk in, **`0x02` bulk out**, `0x8f` interrupt in | btusb |
+| 1 | `0x83`/`0x03` isochronous, alternates 0–6 | btusb |
+| 2 | `0x8a`/`0x0a` interrupt (ISO) | none |
+| 3, vendor | Wi-Fi: `0x84`, `0x85` in, `0x04`–`0x09` out, `0x86` | mt7921u |
+
+An ALFA AWUS036AXML has the same layout
+([morrownr/USB-WiFi#222](https://github.com/morrownr/USB-WiFi/issues/222)). btusb takes the first
+bulk-out endpoint for ACL, which is `0x01`, and sends commands over the control endpoint.
+MediaTek's own `btmtkusb.c` takes `0x01` as its command pipe, `bulk_cmd_tx_ep`, and sends ACL to
+the next bulk-out, `0x02`
+([btmtkusb.c](https://github.com/NothingOSS/android_kernel_modules_nothing_mt6886/blob/HEAD/connectivity/bt/linux_v2/usb/btmtkusb.c)).
+Current mainline still picks the first bulk-out for MediaTek. Why x86 users of
+the same dongles have not reported it is not known. Bluetooth on them looks rarely used.
+
+### How it was run
+
+- **The byte count, with btusb bound.** blue5 was moved to an absent `hci1`, as in the spike
+  (`blue5.main.hci=1`, uncommitted), and `l2ping` ran against the bench Mac. btusb adds to
+  `stat.byte_tx` only when a URB completes without error. The 63 bytes are 7 commands, 49 bytes
+  in all, and the run's one ACL packet, 14 bytes. That packet was the kernel's L2CAP Information
+  Request on the new link, handle 50 with flags 0, so its header began `32 00`. **The controller
+  answered it with a Command Status for opcode `0x0032`, "Unknown HCI Command"**: it read the ACL
+  header as a command. That is the March report's misroute, whose `0x2032` was the same handle
+  with flags 2. `l2ping`'s `connect` waited until the Mac reset the link after 4 s, so its echo
+  was never sent. The spike counted two ACL packets on 2026-12-06, and which two was not
+  recorded.
+- **The probe, with btusb unbound.** A scratch program, not committed, drove interface 0 through
+  usbfs (`/dev/bus/usb/001/004`) with raw `USBDEVFS_CONTROL` and `USBDEVFS_BULK` ioctls. `nusb`
+  does not build for this target (`crates/wartui/README.md` § "Building for 32-bit MIPS"). It sent
+  commands as btusb does, class requests on the control endpoint. It read events on `0x81` and ACL
+  on `0x82`, and wrote ACL to the endpoint named. btusb was unbound from `1-1.2:1.0` and `1.1`
+  through sysfs, and bound again after. `HCI_Reset` answered at once: an unbind sends no WMT
+  `FUNC_CTRL` off, so the controller stayed set up.
+- **Loopback.** `Write Loopback Mode` gave an ACL handle. Three 8-byte packets on `0x02` came back
+  0.4–107 ms later on `0x82`, each with a `Number of Completed Packets`.
+- **The bridge.** `LE Create Connection` to the bridge's static random address completed in
+  710 ms. An ATT Exchange MTU Request of 185, sent at once on `0x02`, completed 50 ms later. The
+  C6 answered with 182, its `ble::ATT_MTU`, 99 ms after the request. A disconnect closed it.
+- **The two `0x01` results differ.** btusb's one ACL URB to `0x01` completed and was answered as
+  a command, but the probe's writes there timed out after 1 s each, with no answer. The probe ran
+  after btusb's write. Perhaps the command pipe stalls on a packet it cannot parse. That is
+  inferred, not tested. Either way nothing reaches the air.
+- **blue5.** A `btmon` capture across a restart of blue5 on `hci0` shows blue5's raw socket
+  taking the adapter down and up. The only vendor commands are btmtk's WMT: a patch query that
+  answers "already loaded", then `FUNC_CTRL` on, and `FUNC_CTRL` off on the way down. blue5
+  leaves no vendor state of its own.
+
+The Pager was left as found: the uci change reverted, btusb bound to both interfaces, blue5 on
+`hci0`, no `bluetoothd`, and the probe removed from `/tmp`.
+
+### What else the inventory found
+
+- **Hak5 loads btusb late on purpose.** `/etc/hotplug.d/usb/05-btusb-after-mt7921` loads it once
+  mt7921u has bound, since mt7921u's probe resets the shared device. `/etc/init.d/btusb` is the
+  fallback. btusb is a module (`vermagic 6.6.86 mod_unload MIPS32_R2 32BIT`), beside `btmtk` and
+  `btintel`. Bluetooth's core is built in.
+- **Hak5 publishes its kernel changes**, as a diff against OpenWrt's `target/linux` plus the DTS
+  ([hak5/wifipineapplepager-kernel](https://github.com/hak5/wifipineapplepager-kernel)). The diff
+  touches no Bluetooth driver. The DTS exports GPIO 6 as `mt7921-power`.
+- **blue5 only scans.** `blue5ctl`'s verbs are `status`, `scan`, `new`, `end` and `wigle`
+  ([pager-mcp](https://github.com/nemanjan00/pager-mcp)). Its init script stops `bluetoothd`
+  whenever it starts. Hak5's `remote_id_monitor` payload reads `btmon` and stays off the
+  controller.
+- **The Pager has a management AP, off.** `wireless.wlan0mgmt` is an AP on the 2.4 GHz `radio0`,
+  disabled, beside the client `wlan0cli` and `wlan0mon`. The open, WPA and enterprise APs are
+  off too.
+- **No python3**, and opkg needs a network. debugfs is mounted, with `usb` and `bluetooth` in it.
+
+### The ideas, ranked
+
+| # | Idea | Cost and upkeep | Risk | Where it stands |
+| --- | --- | --- | --- | --- |
+| 1 | **wartui owns the adapter through usbfs.** A central on TrouBLE (whose 0.8 has central SMP) over a `bt-hci` transport on usbfs, with ACL on `0x02`, behind `pipe::Radio` | Large: the transport, the GATT client and bonds, on `wartui-desktop` for the Pager. It skips BlueZ and btusb's data path. It still needs btusb to set the controller up first (patch, WMT `FUNC_CTRL` on), unless it does that over usbfs too, which is untried | btusb unbound for the capture and bound again after. blue5 is off Bluetooth meanwhile, as #467 planned | Proven down to ATT |
+| 2 | **A patched `btusb.ko`**: for MediaTek with two bulk-outs, ACL on the second. Built from OpenWrt 24.10.1 with Hak5's diff, and swapped in by the payload | A small patch, but an OpenWrt kernel build per Hak5 firmware. #467's BlueZ design then works unchanged, with its slow listing | A kernel module that doesn't match fails to load, or worse. A reboot restores the stock one | Not run. It needs a module build and approval to `insmod` |
+| 3 | **Fix it upstream and at Hak5.** A btusb patch in reply to the March thread, and a report to Hak5 with this section's evidence | An email and a post | None | Not sent: the user's call |
+| 4 | **Provision the bond over USB.** The bridge and host share an LTK once over USB, and the Pager encrypts with `LE Enable Encryption`, a command | Firmware and a host command. It would spare idea 1 its SMP | It changes how the bonded-only rule is met, not the rule | Design only |
+| 5 | **Wi-Fi instead.** The C6 joins the Pager's management AP and opens TCP | Large: Wi-Fi and TCP on the C6, beside BLE, plus credentials and a `tcp` transport | Coexistence costs the phones' link, and the bridge shows up in its own scan | Not needed now |
+| 6 | Connectionless BLE: commands in the Pager's advertising, the stream over a connection | Large on both sides | It gives up the bonded-only rule | Not needed now |
+| 7 | An external USB dongle or an ESP32 relay stick | ~$10 | Takes the USB-A port the GPS needs | Ruled out by the operator |
+| 8 | usbmon, a different BT patch, or a vendor-state reset | — | — | Not needed: the probe settled it |
+| 9 | ESP-NOW injected on a monitor interface | Fragile: pineapd hops channels, and monitor mode doesn't ACK | — | Listed only |
+
+### What this settles
+
+- **The MT7921U carries the Pager's Bluetooth data once it is sent to `0x02`,** in loopback and
+  in an ATT exchange with the bridge. The fault in the spike is btusb's choice of endpoint, and
+  `0x01` answers ACL as a command.
+- **Nothing found so far stands between the Pager's ACL and the air.** blue5 leaves no vendor
+  state, and the patch Hak5 ships carries ACL both ways. Pairing and the stream are untested,
+  below.
+
+### What this does not settle
+
+- **A pairing, a bond and the subscribed stream through usbfs.** The probe stopped at ATT.
+- **Throughput and power** of a link on `0x02`.
+- **A cold start through usbfs.** The probe found the controller already set up by btusb. From a
+  controller switched off, it would need WMT `FUNC_CTRL` on, untried.
+- **Whether the patched module loads**, and whether `0x02` behaves the same under btusb.
+- **Why other MT7921AU users have not reported it.**
