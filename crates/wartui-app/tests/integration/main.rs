@@ -10,5 +10,6 @@ mod session;
 mod settings;
 mod settings_form;
 mod upload_batch;
+mod upload_log;
 mod view;
 mod watch;

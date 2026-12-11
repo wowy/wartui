@@ -353,9 +353,10 @@ reported in plain words and exit non-zero. Redirects are not followed.
 
 #### WiGLE
 
-`upload` posts the file to WiGLE's v3 upload endpoint, `https://api.wigle.net/api/v3/upload`,
-signed in with HTTP Basic: the API Name as the user, the API Token as the password. WiGLE's answer
-names a transaction, and `upload` prints it:
+`upload` posts the file to WiGLE's upload endpoint, `https://api.wigle.net/api/v2/file/upload`,
+signed in with HTTP Basic: the API Name as the user, the API Token as the password. Uploads are not
+marked for commercial use: WiGLE's `donate` field is not sent. WiGLE's answer names a transaction,
+and `upload` prints it:
 
 ```text
 uploaded; WiGLE queued it as transaction 20261122-00017. Its import carries on; check https://wigle.net/uploads for the result.
@@ -363,7 +364,8 @@ uploaded; WiGLE queued it as transaction 20261122-00017. Its import carries on; 
 
 WiGLE's API names no states for an import, so `upload` does not follow it, and the capture records
 the transaction as `queued`. A warning in WiGLE's answer is printed as `WiGLE warns: …`. Sending
-the file has no time limit, and redirects are not followed.
+the file has no time limit, and redirects are not followed. With `--log-file`, a send either site
+did not queue is logged with the site, the status and the URL.
 
 | WiGLE answers      | What `upload` says                                                             |
 |--------------------|--------------------------------------------------------------------------------|

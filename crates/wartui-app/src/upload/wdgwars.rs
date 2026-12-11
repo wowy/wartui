@@ -221,7 +221,7 @@ impl Client {
     /// # Errors
     /// [`SiteError`] when the site did not queue it.
     pub fn submit(&self, path: &Path, filename: &str) -> Result<u64, SiteError> {
-        let url = format!("{}/api/v2/upload-csv", self.base);
+        let url = self.upload_url();
         let part = file_part(path, filename).map_err(|error| SiteError::Unsent {
             url: url.clone(),
             error: format!("reading {}: {error}", path.display()),
@@ -234,6 +234,11 @@ impl Client {
             .send(form)
             .map_err(|error| SiteError::Unsent { url, error: error.to_string() })?;
         parse_submit(&answer(response)?)
+    }
+
+    /// Where an upload is sent.
+    pub(super) fn upload_url(&self) -> String {
+        format!("{}/api/v2/upload-csv", self.base)
     }
 
     /// Ask where `job` stands. A redirect to the login page, or a refused key, is

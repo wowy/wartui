@@ -584,16 +584,16 @@ mod tests {
 
     #[test]
     fn upload_site_error_text_names_url_when_transport_fails() {
-        let url = "http://127.0.0.1:9/api/v3/upload".to_owned();
+        let url = "http://127.0.0.1:9/api/v2/file/upload".to_owned();
         let unsent = SiteError::Unsent { url: url.clone(), error: "refused".to_owned() };
         assert_eq!(
             site_error_text(G, &unsent),
-            "sending the upload to http://127.0.0.1:9/api/v3/upload: refused"
+            "sending the upload to http://127.0.0.1:9/api/v2/file/upload: refused"
         );
         let unreached = SiteError::Unreached { url, error: "timed out".to_owned() };
         assert_eq!(
             site_error_text(W, &unreached),
-            "reaching http://127.0.0.1:9/api/v3/upload: timed out"
+            "reaching http://127.0.0.1:9/api/v2/file/upload: timed out"
         );
     }
 
