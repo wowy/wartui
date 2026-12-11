@@ -388,8 +388,10 @@ the bottom one and a crate of its own.
   `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
   whose yes is the upload sheet's UPLOAD alone); the app's emulator tests run a simulated scan by
   touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never
-  uploading, load the Map tab's grid style (`MapTabTest`), and type in the Settings pages' fields
-  (`SettingsFieldsTest`). Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  uploading, load the Map tab's grid style (`MapTabTest`), type in the Settings pages' fields
+  (`SettingsFieldsTest`), and swipe, press back and tap outside the kit's bottom sheet, which
+  refuses all three while undismissable and takes them after (`WartuiSheetTest`).
+  Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
   `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
