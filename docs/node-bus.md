@@ -183,3 +183,4 @@ The P4 logs `A1 appeared` when the first good transfer arrives, then one line of
 slot every 5 s. On a carrier the line names the socket, `N1 appeared`. Run
 `wartui --log-file wartui.log run` to see them. Each node prints its own counters on its USB port
 every 10 s.
+<!-- CI probe D for #591. -->
