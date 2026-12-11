@@ -725,7 +725,10 @@ fn send(
     match credentials {
         Credentials::Wdgwars { key } => {
             let client = wdgwars::Client::new(&endpoints.wdgwars, key.clone());
-            let id = client.submit(part.path(), &filename).map_err(SendError::Site)?;
+            let id = client.submit(part.path(), &filename).map_err(|error| {
+                unsent(site, &client.upload_url(), &error);
+                SendError::Site(error)
+            })?;
             let job = id.to_string();
             let record = record_upload(conn, site, through, now, &job, rows)
                 .map_err(|error| SendError::Unrecorded { job, error: error.into() })?;
@@ -733,13 +736,40 @@ fn send(
         }
         Credentials::Wigle { name, token } => {
             let client = wigle::Client::new(&endpoints.wigle, name, token);
-            let queued = client.submit(part.path(), &filename).map_err(SendError::Site)?;
+            let queued = client.submit(part.path(), &filename).map_err(|error| {
+                unsent(site, &client.upload_url(), &error);
+                SendError::Site(error)
+            })?;
             let id = &queued.trans_id;
             let record = record_upload(conn, site, through, now, id, rows)
                 .map_err(|error| SendError::Unrecorded { job: id.clone(), error: error.into() })?;
             let unrecorded = set_upload_result(conn, record, "queued").err().map(StoreError::from);
             Ok(Sent::Wigle { queued, unrecorded })
         }
+    }
+}
+
+/// Log that `site` did not queue the part sent to `url`, and why. The capture records only what a
+/// site queued, so the log is where a refused send's status survives.
+fn unsent(site: UploadSite, url: &str, error: &SiteError) {
+    tracing::warn!(
+        site = site.name(),
+        url,
+        status = ?status(error),
+        error = %error,
+        detail = ?error,
+        "upload not queued"
+    );
+}
+
+/// The HTTP status `error` stands for, when it stands for one. [`SiteError::CredentialsRejected`]
+/// is `None`: WDGWars folds 401 and 403 into it, and the variant does not keep which.
+fn status(error: &SiteError) -> Option<u16> {
+    match error {
+        SiteError::Status { code, .. } => Some(*code),
+        SiteError::TooLarge => Some(413),
+        SiteError::TooManyUploads { .. } => Some(429),
+        _ => None,
     }
 }
 
@@ -973,8 +1003,8 @@ mod tests {
         Consent, Credentials, Endpoints, Job, Missing, Options, Outcome, PartOutcome, PartsDir,
         Prepare, Prepared, Progress, Refusal, SendError, SiteError, SiteRefusal, canceled_when_set,
         finish, interrupt_when_set, pid_alive, prepare, prepare_capped, prepare_site,
-        remove_leftovers, remove_leftovers_with, sent_name, upload_dir_pid, upload_on, wdgwars,
-        wigle,
+        remove_leftovers, remove_leftovers_with, sent_name, status, upload_dir_pid, upload_on,
+        wdgwars, wigle,
     };
     use crate::export::parts::Counted;
     use crate::settings::ApiKeys;
@@ -2119,5 +2149,21 @@ mod tests {
         let unfollowed = wdgwars::Unfollowed::TimedOut { secs: 30, last: None };
         assert!(!ended(followed(wdgwars::Waited::Unfollowed(unfollowed), false)).failed());
         assert!(!ended(PartOutcome::Wigle { queued: queued(), unrecorded: None }).failed());
+    }
+
+    #[test]
+    fn upload_status_names_http_status_when_error_stands_for_one() {
+        let said = Some("no".to_owned());
+        for (error, code) in [
+            (SiteError::Status { code: 404, said: said.clone() }, Some(404)),
+            (SiteError::TooLarge, Some(413)),
+            (SiteError::TooManyUploads { reason: said.clone() }, Some(429)),
+            // WDGWars' 401 and 403 both land here, so it names neither.
+            (SiteError::CredentialsRejected { reason: said }, None),
+            (SiteError::Unsent { url: NOWHERE.to_owned(), error: "refused".to_owned() }, None),
+            (SiteError::NotText, None),
+        ] {
+            assert_eq!(status(&error), code, "{error:?}");
+        }
     }
 }

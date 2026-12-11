@@ -1,8 +1,13 @@
 //! Uploading to WiGLE.
 //!
-//! It uses the v3 upload: one multipart POST to `/api/v3/upload` hands over the file, and the
-//! answer names the transaction it was queued as. The file is the same gzipped CSV WDGWars
-//! takes, under the same name.
+//! One multipart POST to `/api/v2/file/upload` hands over the file, and the answer names the
+//! transaction it was queued as. It is the endpoint WiGLE's own Android app uses
+//! (`UrlConfig.FILE_POST_URL` in wiglenet/wigle-wifi-wardriving). WiGLE's spec also lists
+//! `/api/v3/upload`, but the server answers 404 there. The file is the same gzipped CSV WDGWars
+//! takes, under the same name: WiGLE gunzips a `.gz` name before reading it.
+//!
+//! The `donate` field, which offers the upload for commercial use, is not sent, so uploads are
+//! not donated.
 //!
 //! WiGLE authenticates an upload with HTTP Basic: the account's API Name is the username and
 //! its API Token the password. `ureq` has no helper for it, so the header is built here.
@@ -70,7 +75,7 @@ impl Client {
     /// # Errors
     /// [`SiteError`] when WiGLE did not queue it.
     pub fn submit(&self, path: &Path, filename: &str) -> Result<Queued, SiteError> {
-        let url = format!("{}/api/v3/upload", self.base);
+        let url = self.upload_url();
         let part = file_part(path, filename).map_err(|error| SiteError::Unsent {
             url: url.clone(),
             error: format!("reading {}: {error}", path.display()),
@@ -83,6 +88,11 @@ impl Client {
             .send(form)
             .map_err(|error| SiteError::Unsent { url, error: error.to_string() })?;
         answer(response)
+    }
+
+    /// Where an upload is sent.
+    pub(super) fn upload_url(&self) -> String {
+        format!("{}/api/v2/file/upload", self.base)
     }
 }
 
@@ -163,7 +173,7 @@ mod tests {
             .unwrap();
 
         let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
-        assert!(request.starts_with("POST /api/v3/upload "), "{request}");
+        assert!(request.starts_with("POST /api/v2/file/upload "), "{request}");
         // The base64 of `AIDexamplename:exampletoken789`. Header names are case-insensitive.
         let auth = request.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -174,6 +184,8 @@ mod tests {
         assert!(request.contains("filename=\"wartui-2026-09-30-19-02-11.csv.gz\""), "{request}");
         assert!(request.contains("gzipped bytes"), "{request}");
         assert!(!request.to_ascii_lowercase().contains("x-api-key"), "{request}");
+        // Uploads are not donated for commercial use.
+        assert!(!request.contains("name=\"donate\""), "{request}");
     }
 
     #[test]
@@ -243,6 +255,19 @@ mod tests {
         assert_eq!(
             error,
             SiteError::TooManyUploads { reason: Some("Too many uploads today".to_owned()) }
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn wigle_client_reports_status_when_server_returns_404() {
+        // What WiGLE answers for a path it does not route.
+        let (base, server) =
+            serve_once("404 Not Found", r#"{"code":404,"message":"HTTP 404 Not Found"}"#);
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        assert_eq!(
+            error,
+            SiteError::Status { code: 404, said: Some("HTTP 404 Not Found".to_owned()) }
         );
         server.join().unwrap();
     }

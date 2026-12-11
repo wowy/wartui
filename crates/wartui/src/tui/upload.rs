@@ -776,7 +776,7 @@ mod tests {
         );
         wdgwars.join().unwrap();
         let request = String::from_utf8_lossy(&wigle.join().unwrap()).into_owned();
-        assert!(request.starts_with("POST /api/v3/upload "), "{request}");
+        assert!(request.starts_with("POST /api/v2/file/upload "), "{request}");
     }
 
     #[test]
