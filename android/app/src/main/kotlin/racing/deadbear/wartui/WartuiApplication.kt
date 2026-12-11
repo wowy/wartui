@@ -257,3 +257,4 @@ private fun HealthFeed.asSink() =
     object : HealthSink {
         override fun set(health: Health) = this@asSink.set(health)
     }
+// CI probe A for #591.
