@@ -328,11 +328,17 @@ the bottom one and a crate of its own.
   `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On Android, where `wartui` runs in a
   terminal such as Termux, its `radio` is a stub that refuses every call: a terminal there has no
   Bluetooth of its own.
-- **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
-  CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
-  terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is
-  the only host crate that names `nusb`, and it holds one `unsafe`, the descriptor's adoption
-  (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the number names a usbfs node.
+- **`crates/wartui-usb`** — the USB devices wartui drives itself over usbfs, in two halves.
+  `FdPorts` (`pipe::Ports`) is a userspace CDC-ACM driver for the bridge's CH343 over a USB
+  descriptor the OS handed over, for a host with no serial ports of its own: a terminal on Android
+  under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). `UsbHci`, on Linux alone, is a
+  `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
+  MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
+  (`docs/pager-findings.md`). Nothing uses it yet but its bench check, `examples/hci_check.rs`.
+  `hci` and `mtk` hold what the adapter's bytes mean, tested on every host. It is the only host
+  crate that names `nusb`, which the root `Cargo.toml` patches for 32-bit MIPS, and it holds one
+  `unsafe`, the descriptor's adoption (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the
+  number names a usbfs node.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
   intents and draws from its models. The crate and its generator are the only crates that name

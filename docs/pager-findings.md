@@ -526,6 +526,8 @@ The Pager was left as found: the uci change reverted, btusb bound to both interf
 
 ### The ideas, ranked
 
+Idea 1 goes on in § "Bluetooth from the Pager — a central on usbfs, 2026-12-11" below.
+
 | # | Idea | Cost and upkeep | Risk | Where it stands |
 | --- | --- | --- | --- | --- |
 | 1 | **wartui owns the adapter through usbfs.** A central on TrouBLE (whose 0.8 has central SMP) over a `bt-hci` transport on usbfs, with ACL on `0x02`, behind `pipe::Radio` | Large: the transport, the GATT client and bonds, on `wartui-desktop` for the Pager. It skips BlueZ and btusb's data path. It still needs btusb to set the controller up first (patch, WMT `FUNC_CTRL` on), unless it does that over usbfs too, which is untried | btusb unbound for the capture and bound again after. blue5 is off Bluetooth meanwhile, as #467 planned | Proven down to ATT |
@@ -549,9 +551,121 @@ The Pager was left as found: the uci change reverted, btusb bound to both interf
 
 ### What this does not settle
 
+§ "Bluetooth from the Pager — a central on usbfs, 2026-12-11" below settles the pairing and the
+cold start.
+
 - **A pairing, a bond and the subscribed stream through usbfs.** The probe stopped at ATT.
 - **Throughput and power** of a link on `0x02`.
 - **A cold start through usbfs.** The probe found the controller already set up by btusb. From a
   controller switched off, it would need WMT `FUNC_CTRL` on, untried.
 - **Whether the patched module loads**, and whether `0x02` behaves the same under btusb.
 - **Why other MT7921AU users have not reported it.**
+
+## Bluetooth from the Pager — a central on usbfs, 2026-12-11
+
+Idea 1 of the section above, benched before it was built: can a program on the Pager own the
+MT7921U through usbfs, start it from cold, and hold wartui's link with 9D:6C? It ran on the same
+Pager, firmware 2.1.0, with 9D:6C on firmware 3.0.1. Two scratch programs, not committed, did the
+work: the probe from 2026-12-10, with MediaTek's WMT commands added, and a central on TrouBLE over
+`nusb`, with the cast that 32-bit MIPS needs fixed
+([`mips-build-findings.md`](mips-build-findings.md)).
+
+**Both work.** The Pager pairs with the bridge, keeps the bond, and reads the host stream over its
+own Bluetooth.
+
+| Check | Result |
+| --- | --- |
+| `HCI_Reset` after WMT `FUNC_CTRL` off | Unanswered for 3 s: the controller is cold |
+| `FUNC_CTRL` on, then `HCI_Reset` | Answered within 10 ms |
+| A 5 s legacy scan after that | 9D:6C heard 30 to 37 times |
+| Pairing, window opened over USB | LE Secure Connections, Just Works. Bonded, and encrypted 1.2 s after the connection |
+| The GATT link | MTU 182, Up and Down found, `Identify` answered by a `Ready` for 3.0.1 |
+| A new process with the saved bond | Encrypted 400 ms after the connection, with no second pairing |
+| The stream, 60 s | 1,224 frames, 87.8 KB, longest gap 240 ms |
+| Back to btusb after `FUNC_CTRL` off and a drain | btmtk's setup is clean, in about 200 ms |
+
+### The cold start
+
+- **blue5 leaves the controller on.** Moved to the absent `hci1`, it only closes its raw socket,
+  and `hci0` stays up. An unbind sends no `FUNC_CTRL` off either, so a program that takes the
+  adapter then finds the controller on.
+- **WMT answers come by polling.** The host reads a vendor control-in (`0xC0`, request 1, value
+  48, 64 bytes) until it returns bytes. One read can hold two answers, and a query can be answered
+  twice, so an answer can belong to an earlier command. They are matched by operation.
+- **`FUNC_CTRL` on is enough.** The first cold starts sent btmtk's patch-state query before it. A
+  later one sent `FUNC_CTRL` on alone and worked: 878 reports in 5 s, 34 of them 9D:6C's. btusb
+  also writes an endpoint-reset register first, with request type `0x5E`, which `nusb` cannot
+  send. Cold starts without it worked too. So `power_on` sends neither the query nor the register
+  write.
+- **The firmware was already loaded**, by the patch query's answer. Loading it stays btusb's job.
+
+### The link
+
+- **It ran on the 2M PHY at an 80 ms interval**, TrouBLE's default parameters. The bridge's status
+  gave its owner as Bluetooth, and the central as encrypted and bonded.
+- **The 60 s of frames** were 836 from nodes, 361 logs, 13 fleets, 12 statuses and 1 error.
+- **The central's identity is the controller's public address.** No random address was set.
+- **TrouBLE misreports a resumed bond.** It gave `PairingComplete` with no bond, on a link the
+  bridge counted as bonded with no new pairing. Success is not to be read from that event.
+
+### The faults met
+
+- **A stale WMT answer fails btusb's setup.** One left queued when btusb was bound gave "Wrong op
+  received 6 expected 1" and "Failed to set up firmware (-5)", with `hci0` down and blue5 without
+  an adapter. Unbinding, draining and binding again recovered it. `power_off` drains for this.
+- **A killed central leaves its connection behind.** After a `kill -9` the controller kept the link
+  and sent its data to the next process. TrouBLE aborted on the unknown handle `0x200`, because its
+  receive loop runs before its own `HCI_Reset` completes. Dropping all input until that reset's
+  Command Complete fixed it, with 2 packets dropped. The reconnect then took about 8.7 s, while the
+  bridge held the dead link to its supervision timeout.
+- **`nusb`'s detaching claim binds the driver again when it drops.** A normal exit bound btusb again
+  about 3 times in 5, and a `kill -9` never did. It left btusb on `1-1.2:1.1` alone once.
+- **Unbinding `1-1.2:1.1` alone hung the kernel**, and the watchdog rebooted the Pager. Only ever
+  write `1-1.2:1.0` to btusb's `unbind` and `bind`. Unbinding it releases `1.1` too.
+- **`uci set` back to the old value leaves a pending change.** `uci revert blue5` clears it.
+
+The Pager came back from that reboot as found: no uci change pending, btusb bound, and blue5 on
+`hci0`.
+
+### `hci_check`
+
+`crates/wartui-usb/examples/hci_check.rs` drives `UsbHci`, the transport built from this, with no
+host stack on it. It was cross-built for the Pager and run with btusb unbound from `1-1.2:1.0` and
+blue5 moved, as above. Three runs passed every step:
+
+| Step | Run 1 | Run 2, controller already off | Run 3, after a `kill -9` |
+| --- | --- | --- | --- |
+| A reset goes unanswered for 2 s | Yes | Yes | Yes |
+| `power_on`, with its drains and reset | About 0.35 s | About 0.35 s | About 0.35 s |
+| ACL of 12, 512 and 1025 bytes in loopback | Echoed and completed | Echoed and completed | Echoed and completed |
+| 9D:6C's advertisements in 5 s | 39 | 35 | 32 |
+| `power_off` | Clean | Clean | Clean |
+
+- **A whole USB packet ends an HCI packet.** The 512-byte ACL packet has no short transfer after
+  it, and it was read at once. So a read asks for one USB packet at a time.
+- **`FUNC_CTRL` off is answered by a controller already off**, in run 2.
+- **With btusb bound, the open is refused** as in use, and the adapter is left alone.
+- **btusb stayed unbound after every exit**, the killed one included: a plain claim binds nothing.
+  The kill came during the scan, with no connection up.
+- **btusb took the adapter back clean**, and blue5 scanned on `hci0` again.
+
+Two more runs, the second after another `kill -9` mid-scan, passed every step once the transport
+also dropped what an earlier owner left unread: waiting WMT answers before each `FUNC_CTRL`, and
+100 ms of input before the reset. `power_on` then took about 0.37 s, and 9D:6C was heard 39 and 40
+times. No run killed a process with a connection up, or caused a failed transfer.
+
+### What this settles
+
+- **The Pager holds wartui's Bluetooth link on its own adapter**: a pairing, a bond that outlives
+  the process, and the subscribed stream.
+- **A cold controller starts over usbfs** with `FUNC_CTRL` on, once btusb has loaded its firmware.
+- **The adapter goes back to btusb clean** after `FUNC_CTRL` off and a drain.
+
+### What this does not settle
+
+- **A controller with no firmware.** `power_on` reports one that answers no reset as not set up.
+  That path has not run.
+- **A long link.** The longest stream was 60 s.
+- **Throughput and power** of the link, and what it costs the Pager's CPU.
+- **Whether the patched module loads**, and **why other MT7921AU users have not reported the
+  fault**, both as on 2026-12-10.

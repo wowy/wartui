@@ -1,7 +1,12 @@
-//! A bridge's CH343 through a USB descriptor the OS handed over, for a host with no serial ports
-//! of its own: a terminal on Android under `termux-usb`. `FdPorts` is the
-//! [`Ports`](wartui_bridge::pipe::Ports) adapter, beside `wartui-desktop`'s `SerialPorts`, so
-//! the link driver above it is the same code.
+//! The USB devices wartui drives itself, over usbfs on `nusb`. There are two: a bridge's CH343, for
+//! a host with no serial ports of its own, and a Bluetooth adapter, for a host whose kernel driver
+//! cannot carry its data.
+//!
+//! # The CH343
+//!
+//! A terminal on Android under `termux-usb` is handed a USB descriptor and nothing else. `FdPorts`
+//! is the [`Ports`](wartui_bridge::pipe::Ports) adapter over it, beside `wartui-desktop`'s
+//! `SerialPorts`, so the link driver above it is the same code.
 //!
 //! **A descriptor, because that is all Android gives.** No `/dev/ttyACM*` is reachable from an
 //! app's sandbox. The OS asks the operator for permission per device and per plug, opens the
@@ -20,24 +25,42 @@
 //! ends the driver's writer loop within one timeout. As with a tty's flush, what is already
 //! submitted goes on to the wire.
 //!
+//! # The Bluetooth adapter
+//!
+//! `UsbHci` is a `bt_hci_transport::Transport` over an adapter's HCI interface, so a host stack in
+//! this process can drive it. It exists for the WiFi Pineapple Pager, whose btusb sends ACL data to
+//! MediaTek's command endpoint, so BlueZ connects and carries nothing. `adapter.rs` has the rules
+//! of taking an adapter and giving it back, [`hci`] what its descriptors and streams mean, and
+//! [`mtk`] MediaTek's power commands.
+//!
+//! # Both
+//!
 //! **One `unsafe`**, in `fd.rs`'s private `adopt_vetted`: taking ownership of a descriptor by its
 //! number, once `adopt` has checked that it is a usbfs node. Everything else here is safe Rust
 //! over `nusb`.
 //!
-//! Everything that names `nusb` is Linux and Android only, where `Device::from_fd` exists, and is
-//! left out on 32-bit MIPS: nusb 0.2.9 does not compile against rustix's libc backend there, and a
-//! MIPS host has serial ports of its own. The choices made from a device's descriptors are plain
-//! functions here, tested on every host.
+//! What names `nusb` is left out elsewhere than Linux and Android: `FdPorts` needs
+//! `Device::from_fd`, which exists on those two, and `UsbHci` needs the device list, which of the
+//! two exists on Linux alone. The choices made from a device's descriptors, and everything read
+//! from a controller's bytes, are plain code, tested on every host.
 
 use std::io;
 
 use wartui_bridge::TransportError;
 use wartui_bridge::ports::PortCandidate;
 
-#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))]
+#[cfg(target_os = "linux")]
+mod adapter;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod device;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod fd;
+pub mod hci;
+pub mod mtk;
 
-#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))]
+#[cfg(target_os = "linux")]
+pub use adapter::{Adapter, HciError, UsbHci, adapters};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use fd::{FdError, FdPorts, adopt};
 
 /// The interface class of a CDC communications interface.
@@ -71,7 +94,7 @@ pub fn line_coding(baud: u32) -> [u8; 7] {
     [rate[0], rate[1], rate[2], rate[3], 0, 0, 8]
 }
 
-/// One interface of a device's active configuration, as [`choose`] reads it.
+/// One interface of a device's active configuration, as [`choose`] and [`hci::choose`] read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceInfo {
     /// `bInterfaceNumber`.
@@ -80,6 +103,10 @@ pub struct InterfaceInfo {
     pub alternate: u8,
     /// `bInterfaceClass`.
     pub class: u8,
+    /// `bInterfaceSubClass`.
+    pub subclass: u8,
+    /// `bInterfaceProtocol`.
+    pub protocol: u8,
     /// Its endpoints.
     pub endpoints: Vec<EndpointInfo>,
 }
@@ -89,8 +116,19 @@ pub struct InterfaceInfo {
 pub struct EndpointInfo {
     /// `bEndpointAddress`, the direction in its top bit.
     pub address: u8,
-    /// Whether it is a bulk endpoint.
-    pub bulk: bool,
+    /// Its transfer type.
+    pub kind: EndpointKind,
+}
+
+/// An endpoint's transfer type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointKind {
+    /// Bulk.
+    Bulk,
+    /// Interrupt.
+    Interrupt,
+    /// Control or isochronous, which nothing here uses.
+    Other,
 }
 
 /// Where a CDC-ACM device's serial stream is: the interfaces to claim and the data endpoints.
@@ -140,7 +178,10 @@ pub fn choose(interfaces: &[InterfaceInfo]) -> Result<Layout, LayoutError> {
     let bulk = |inward: bool| {
         data.endpoints
             .iter()
-            .find(|endpoint| endpoint.bulk && (endpoint.address & DIRECTION_IN != 0) == inward)
+            .find(|endpoint| {
+                endpoint.kind == EndpointKind::Bulk
+                    && (endpoint.address & DIRECTION_IN != 0) == inward
+            })
             .map(|endpoint| endpoint.address)
     };
     let missing = |direction| LayoutError::NoBulk { data: data.number, direction };
@@ -213,15 +254,19 @@ mod tests {
                 number: 0,
                 alternate: 0,
                 class: CLASS_COMMUNICATIONS,
-                endpoints: vec![EndpointInfo { address: 0x83, bulk: false }],
+                subclass: 0x02,
+                protocol: 0x01,
+                endpoints: vec![EndpointInfo { address: 0x83, kind: EndpointKind::Interrupt }],
             },
             InterfaceInfo {
                 number: 1,
                 alternate: 0,
                 class: CLASS_DATA,
+                subclass: 0,
+                protocol: 0,
                 endpoints: vec![
-                    EndpointInfo { address: 0x02, bulk: true },
-                    EndpointInfo { address: 0x82, bulk: true },
+                    EndpointInfo { address: 0x02, kind: EndpointKind::Bulk },
+                    EndpointInfo { address: 0x82, kind: EndpointKind::Bulk },
                 ],
             },
         ]

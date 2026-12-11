@@ -1,6 +1,6 @@
 [package]
 name = "wartui-usb"
-description = "A bridge's CH343 through a USB descriptor the OS handed over, under wartui's portable crates."
+description = "USB devices wartui drives itself: a bridge's CH343 through a descriptor the OS handed over, and a Bluetooth adapter as an HCI transport."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,11 +15,23 @@ tracing = "0.1.44"
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-proto = { path = "../wartui-proto" }
 
-# `Device::from_fd`, the one way in from a descriptor, exists on Linux and Android only. nusb 0.2.9
-# does not compile for 32-bit MIPS: its usbfs timer casts `tv_nsec` as i64, and rustix's libc
-# backend there gives i32. A MIPS host has serial ports of its own, so it goes without.
-[target.'cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "mips")))'.dependencies]
+# `Device::from_fd`, the one way in from a descriptor, exists on Linux and Android only. The root
+# `Cargo.toml` patches nusb for 32-bit MIPS.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 nusb = "0.2.9"
+
+# The Bluetooth adapter. nusb lists USB devices on Linux, not on Android, so this half is Linux's
+# alone. Its `tokio` feature runs the blocking opens and claims off the async threads.
+[target.'cfg(target_os = "linux")'.dependencies]
+bt-hci-transport = "0.1.0"
+embedded-io = { version = "0.7.1", features = ["alloc"] }
+nusb = { version = "0.2.9", features = ["tokio"] }
+tokio = { version = "1.53.1", features = ["sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# `examples/hci_check.rs`, whose packets implement `bt-hci-transport`'s async half too.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+embedded-io-async = "0.7.0"
+tokio = { version = "1.53.1", features = ["macros", "rt"] }
