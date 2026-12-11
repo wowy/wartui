@@ -369,6 +369,7 @@ jobs:
         with:
           path: wartui-android-*-debug.apk
           archive: false
+          if-no-files-found: error
 
   release:
     needs: [verify, firmware, p4-bridge, p4-c6-loader, host, pager, android]

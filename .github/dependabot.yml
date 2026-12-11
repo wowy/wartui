@@ -111,6 +111,10 @@ updates:
       - dependency-name: "com.android.*"
       - dependency-name: "org.jetbrains.kotlin:*"
       - dependency-name: "org.jetbrains.kotlin.*"
+      # Held while compileSdk is 37: Compose 1.13 (BOM 2026.11.01 on) asks for 37.1
+      # (`android/gradle/libs.versions.toml`). Drop this when compileSdk moves.
+      - dependency-name: "androidx.compose:compose-bom"
+        versions: [">= 2026.11.01"]
 
   - package-ecosystem: "github-actions"
     # Workflow files stored in the default location of `.github/workflows`

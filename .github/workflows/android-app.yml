@@ -121,29 +121,6 @@ jobs:
           annotate_only: true
           require_tests: true
 
-      # The runner carries no `android` CLI. The binary is pinned by version and checksum; a new
-      # one changes both.
-      - name: Install the android CLI
-        env:
-          VERSION: 1.1.16919734
-          SHA256: 2aabb936c5e67d580ba164a9ee6c01e5142db55e2cd567b5c57a25d92b1b84cf
-        run: |
-          bin=$RUNNER_TEMP/android-cli
-          mkdir -p "$bin"
-          curl -fsSL "https://dl.google.com/android/cli/$VERSION/linux_x86_64/android" -o "$bin/android"
-          echo "$SHA256  $bin/android" | sha256sum -c -
-          chmod +x "$bin/android"
-          echo "$bin" >> "$GITHUB_PATH"
-
-      - name: Render the previews
-        run: tools/android/previews.sh "$RUNNER_TEMP/previews"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wartui-app-previews
-          path: ${{ runner.temp }}/previews
-          if-no-files-found: error
-
       - uses: ./.github/actions/android-emulator
 
       - name: Run the test on the emulator
@@ -183,3 +160,27 @@ jobs:
           else
             echo "the emulator never started, so it wrote no log"
           fi
+
+      # Last, so the previews, which only help a review, never keep a test from running: a failed
+      # download or render fails the job after every test has reported. The runner carries no
+      # `android` CLI. The binary is pinned by version and checksum; a new one changes both.
+      - name: Install the android CLI
+        env:
+          VERSION: 1.1.16919734
+          SHA256: 2aabb936c5e67d580ba164a9ee6c01e5142db55e2cd567b5c57a25d92b1b84cf
+        run: |
+          bin=$RUNNER_TEMP/android-cli
+          mkdir -p "$bin"
+          curl -fsSL "https://dl.google.com/android/cli/$VERSION/linux_x86_64/android" -o "$bin/android"
+          echo "$SHA256  $bin/android" | sha256sum -c -
+          chmod +x "$bin/android"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Render the previews
+        run: tools/android/previews.sh "$RUNNER_TEMP/previews"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wartui-app-previews
+          path: ${{ runner.temp }}/previews
+          if-no-files-found: error
