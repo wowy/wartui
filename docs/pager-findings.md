@@ -783,3 +783,63 @@ without it were not run.
 - **A long capture**, the longest being 3 minutes, and one with Bluetooth scanning on the nodes.
 - **A `uci commit` by someone else during a capture**, which would save blue5's moved setting. The
   app corrects it afterwards. Only tests have run that path.
+
+## Keeping the screen on — the backlight, 2026-12-11
+
+Can a program keep the Pager's screen on, dimmed or at full brightness, and still leave POWER and
+the Pager's own settings alone (#623)? A shell script over SSH ran for about 4.5 minutes on the same
+Pager, firmware 2.1.0. It woke the screen about every 4 s and read the backlight's level as it went.
+
+**It can.** Waking the screen through the daemon's own socket holds it on, and a level written
+under that holds too.
+
+| Check | Result |
+| --- | --- |
+| `POST http://localhost/api/pager/display/wake` on `/tmp/api.sock` | 200 every time |
+| The first, with the screen off at level 1 | Level 16 |
+| A wake about every 4 s, for 75 s | Level 16 throughout, with no dim |
+| 5 written to the backlight, with the same wakes, for 75 s | Level 5 throughout. The daemon never rewrote it |
+| 16 written back | Held |
+| POWER | Level 1, and it stayed there while nothing woke it |
+| An ordinary button after that | Level 16 |
+| After the last wake | Level 5 at 15 s, level 1 at 60 s |
+| `uci changes` at the end | Empty |
+
+### The backlight and its config
+
+- **The level is `/sys/class/backlight/backlight_pwm/brightness`**, 0 to 16. Off is 1, not 0.
+- **The config is `system.@pager[0]`**: `lcd_brightness` 16, `dim_brightness` 5, `dim_timeout` 15 and
+  `lcd_timeout` 60. `/rom/etc/config/system` holds the same values.
+
+### Read from the daemon's code
+
+These come from a disassembled copy of `/pineapple/pineapple`, Hak5's daemon. The bench above agrees
+with them where it looked, and did not look at all of them.
+
+- **It writes the level only as the screen changes** between on, dimmed and off. The bench saw
+  this: a 5 written under it stayed for 75 s.
+- **`UI_TAKEOVER` leaves its timers running**, so the screen goes dark under a payload that has
+  taken it.
+- **A wake restarts both timers as a button does**, and writes the level only when the screen is
+  dimmed or off. It saves nothing.
+- **The shortest dim timeout it takes is 5 s**, so a wake every 4 s always lands first.
+- **The lowest dim level it takes is 2.**
+- **It lowers its own brightness when the Pager is hot**, and a wake uses that lowered value.
+- **`POST /pager/preferences/set` saves to the Pager's config**, so wartui does not use it.
+
+### What this settles
+
+- **A wake every 4 s keeps the screen on**, at the Pager's own brightness or at a level written over
+  it.
+- **POWER can be told from a dim by the level**, so a program that looks first can leave a dark
+  screen alone.
+- **Nothing needs undoing when the wakes stop**, beyond a level written over the daemon's.
+
+### What this does not settle
+
+- **An ordinary button while a program holds the screen at 5.** By the code it only restarts the
+  timers.
+- **An ordinary button just after a `kill -9` at that level**, before the Pager next dims. By the code
+  the screen stays at 5 until it does.
+- **Dimming against heat.** The Pager never got hot enough.
+- **What a lit screen costs the battery.** The Pager was on USB-C power.

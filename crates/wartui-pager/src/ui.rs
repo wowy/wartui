@@ -57,9 +57,11 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The GPS screen asks the session for the
-//! receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]), as the
-//! terminal's GPS modal does.
+//! `wartui_app::settings::form::Form::step` does. The first row, `screen`, is the Pager's alone and
+//! so is no row of the shared form: the screen holds its edited value, and [`UiState::pager_screen`]
+//! the one in force, which `crate::steer` moves once an apply goes through. The GPS screen asks the
+//! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
+//! as the terminal's GPS modal does.
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
@@ -77,8 +79,8 @@ use std::path::PathBuf;
 use pagerctl::Buttons;
 use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
-use wartui_app::settings::Link;
 use wartui_app::settings::form::{Form, Row};
+use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{PowerCycle, View};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -138,7 +140,9 @@ pub enum Screen {
     Gps,
     /// The settings, as edited since they opened. Boxed, since a form is large.
     Settings {
-        /// The rows.
+        /// The `screen` row: what the Pager's screen does once applied.
+        screen: PagerScreen,
+        /// The rows every front end has.
         form: Box<Form>,
         /// The row under the cursor, an index into [`ROWS`].
         cursor: usize,
@@ -403,20 +407,30 @@ const MENU_FAULTS: usize = 3;
 /// [`MENU`]'s stop item.
 const MENU_STOP: usize = 4;
 
-/// The settings screen's rows, in order. The API keys and the excluded SSIDs are not shown: the
-/// form carries them through from its seed.
-pub const ROWS: [Row; 11] = [
-    Row::Pool,
-    Row::Planner,
-    Row::SparseNodes,
-    Row::Fan,
-    Row::Bluetooth,
-    Row::WardriveEsp,
-    Row::RememberBridge,
-    Row::WaitForFix,
-    Row::GpsRate,
-    Row::SdLog,
-    Row::SdSpeed,
+/// A row of the settings screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRow {
+    /// What the Pager's screen does while wartui runs, which no other front end has.
+    Screen,
+    /// A row of the form every front end shares.
+    Shared(Row),
+}
+
+/// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
+/// SSIDs are not shown: the form carries them through from its seed.
+pub const ROWS: [SettingsRow; 12] = [
+    SettingsRow::Screen,
+    SettingsRow::Shared(Row::Pool),
+    SettingsRow::Shared(Row::Planner),
+    SettingsRow::Shared(Row::SparseNodes),
+    SettingsRow::Shared(Row::Fan),
+    SettingsRow::Shared(Row::Bluetooth),
+    SettingsRow::Shared(Row::WardriveEsp),
+    SettingsRow::Shared(Row::RememberBridge),
+    SettingsRow::Shared(Row::WaitForFix),
+    SettingsRow::Shared(Row::GpsRate),
+    SettingsRow::Shared(Row::SdLog),
+    SettingsRow::Shared(Row::SdSpeed),
 ];
 
 /// How long a notice said on a capture screen stays up, by the view's clock.
@@ -487,6 +501,8 @@ pub struct UiState {
     pub notice: Option<Notice>,
     /// The last power-cycle answer shown, so each is shown once.
     power_shown: Option<u64>,
+    /// What the Pager's screen does now.
+    pub pager_screen: PagerScreen,
 }
 
 impl Default for UiState {
@@ -510,7 +526,14 @@ impl UiState {
             Screen::Node { index } | Screen::PowerCycle { index, .. } => index,
             _ => 0,
         };
-        Self { screen, link: Link::Usb, selected, notice: None, power_shown: None }
+        Self {
+            screen,
+            link: Link::Usb,
+            selected,
+            notice: None,
+            power_shown: None,
+            pager_screen: PagerScreen::Normal,
+        }
     }
 
     /// An upload ended with these `failed` sites and `unsent` captures, at `now_ms`: when its
@@ -832,12 +855,21 @@ impl UiState {
                 *cursor = moved;
                 return redraw_if(changed);
             }
-            (Screen::Settings { form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
-                // A locked row steps nothing, so it draws nothing new.
-                let before = form.clone();
-                let row = ROWS.get(*cursor).copied().unwrap_or(Row::Pool);
-                form.step(row, if button == Buttons::LEFT { -1 } else { 1 });
-                return redraw_if(before != *form);
+            (Screen::Settings { screen, form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
+                let next = button == Buttons::RIGHT;
+                match ROWS.get(*cursor) {
+                    Some(SettingsRow::Screen) => {
+                        *screen = step_pager_screen(*screen, next);
+                        return Effect::Redraw;
+                    }
+                    Some(&SettingsRow::Shared(row)) => {
+                        // A locked row steps nothing, so it draws nothing new.
+                        let before = form.clone();
+                        form.step(row, if next { 1 } else { -1 });
+                        return redraw_if(before != *form);
+                    }
+                    None => return Effect::None,
+                }
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
             (Screen::Faults { scroll }, Buttons::UP) => {
@@ -1037,6 +1069,14 @@ fn exporting_screen(list: Vec<CaptureRow>, at: usize) -> Screen {
         stage: PageStage::Working,
     };
     Screen::Exported { page, scroll: 0, list, at }
+}
+
+/// The value before or, with `next`, after `screen` in [`PagerScreen::ALL`], wrapping past either
+/// end.
+fn step_pager_screen(screen: PagerScreen, next: bool) -> PagerScreen {
+    let len = PagerScreen::ALL.len();
+    let index = PagerScreen::ALL.iter().position(|&s| s == screen).unwrap_or(0);
+    PagerScreen::ALL[if next { index + 1 } else { index + len - 1 } % len]
 }
 
 /// Move `scroll` one line up or down `page`'s lines: a redraw when it moved.

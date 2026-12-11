@@ -59,6 +59,7 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let shown = View::of(&snapshot, Link::Usb);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);
+    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::RIGHT, Some(&shown)), Effect::Redraw);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);

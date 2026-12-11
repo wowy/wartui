@@ -13,7 +13,7 @@ use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
 use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Config, Link, Settings, SettingsEdit, SettingsStore};
+use wartui_app::settings::{Config, Link, PagerScreen, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
@@ -26,7 +26,7 @@ use wartui_pager::steer::steer;
 use wartui_pager::ui::{
     ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
     CAPTURES_FIRST, Deleting, Effect, HomeItem, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page,
-    PageStage, PairPage, ROWS, Screen, Target, Tone, UiState, home_items,
+    PageStage, PairPage, ROWS, Screen, SettingsRow, Target, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -807,6 +807,8 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let snapshot = unlocked();
     for (place, &row) in ROWS.iter().enumerate() {
+        // The Pager's own row sends nothing: the tests after this one have it.
+        let SettingsRow::Shared(row) = row else { continue };
         let file =
             ConfigFile::new(Some(&dir.path().join(format!("{place}.toml")))).expect("a file");
         let store = Some(Arc::new(file) as Arc<dyn SettingsStore>);
@@ -855,7 +857,7 @@ fn ui_state_steps_nothing_and_shows_lock_when_row_is_locked() {
     let mut ui = settings_open(&snapshot, &controls);
     let shown = view(&snapshot);
     for row in [Row::SparseNodes, Row::Fan] {
-        let place = ROWS.iter().position(|&r| r == row).expect("a row");
+        let place = ROWS.iter().position(|&r| r == SettingsRow::Shared(row)).expect("a row");
         let mut ui = ui.clone();
         if let Screen::Settings { cursor, .. } = &mut ui.screen {
             *cursor = place;
@@ -887,11 +889,13 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     // An engine that has stopped takes no command.
     drop(rx);
     let mut ui = settings_open(&snapshot, &controls);
-    ui.on_button(Buttons::RIGHT, Some(&view(&snapshot)));
+    // The screen, which is the Pager's own, then the channels, which go to the engine.
+    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
     let edited = ui.screen.clone();
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.screen, edited, "the edits stay for another A");
     assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(wording::ENGINE_BUSY));
+    assert_eq!(ui.pager_screen, PagerScreen::Normal, "not in force either");
 }
 
 #[test]
@@ -899,10 +903,104 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     let snapshot = unlocked();
     let (controls, mut rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
-    ui.on_button(Buttons::RIGHT, Some(&view(&snapshot)));
+    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
     assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
     assert!(sent(&mut rx).is_empty());
+    assert_eq!(ui.pager_screen, PagerScreen::Normal);
+    assert_eq!(screen_row(&settings_open(&snapshot, &controls)), PagerScreen::Normal, "dropped");
+}
+
+/// The `screen` row's value on the settings `ui` has up.
+fn screen_row(ui: &UiState) -> PagerScreen {
+    let Screen::Settings { screen, .. } = &ui.screen else { panic!("settings open") };
+    *screen
+}
+
+/// Settings kept in `file` in `dir`.
+fn kept_in(dir: &tempfile::TempDir, file: &str) -> Settings {
+    let file = ConfigFile::new(Some(&dir.path().join(file))).expect("a file");
+    let store = Some(Arc::new(file) as Arc<dyn SettingsStore>);
+    Settings::new(store, Config::default(), BridgeMemory::default())
+}
+
+#[test]
+fn ui_state_steps_screen_row_around_when_left_or_right_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    let mut seen = Vec::new();
+    for button in [Buttons::RIGHT; 3].into_iter().chain([Buttons::LEFT; 3]) {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        seen.push(screen_row(&ui));
+    }
+    let [normal, dimmed, full] = PagerScreen::ALL;
+    assert_eq!(seen, [dimmed, full, normal, full, dimmed, normal]);
+    assert_eq!(ui.pager_screen, normal, "nothing in force until A");
+}
+
+#[test]
+fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    ui.on_button(Buttons::RIGHT, Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
+    assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeDimmed));
+    assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.starts_with("settings applied; screen awake, dimmed; saved to "), "{notice}");
+
+    // Applied again, unmoved: the row opens where it stands, and the notice leaves it out.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    assert_eq!(screen_row(&ui), PagerScreen::AwakeDimmed);
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(!notice.contains("screen"), "{notice}");
+
+    // And back to the Pager's own.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    ui.on_button(Buttons::LEFT, Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(ui.pager_screen, PagerScreen::Normal);
+    assert_eq!(controls.settings().saved().pager.screen, None);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.contains("; screen normal"), "{notice}");
+}
+
+/// The settings opened again from the menu `ui` is on.
+fn reopened(mut ui: UiState, snapshot: &Snapshot, controls: &Controls) -> UiState {
+    let effect = ui.on_button(Buttons::A, Some(&view(snapshot)));
+    assert_eq!(effect, Effect::OpenSettings);
+    steer(&mut ui, effect, controls, snapshot);
+    ui
+}
+
+#[test]
+fn ui_state_saves_screen_with_the_next_apply_when_an_earlier_save_failed() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    // A file where the directory should be, so the save fails until it goes.
+    let blocker = dir.path().join("config");
+    std::fs::write(&blocker, "").expect("a file");
+    let (controls, _rx) = controls(kept_in(&dir, "config/wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    ui.on_button(Buttons::LEFT, Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.contains("; screen awake, full; could not save"), "{notice}");
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeFull, "in force all the same");
+
+    std::fs::remove_file(&blocker).expect("removed");
+    let mut ui = reopened(ui, &snapshot, &controls);
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeFull));
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.contains("; saved to "), "{notice}");
+    assert!(!notice.contains("; screen"), "it did not move: {notice}");
 }
 
 #[test]

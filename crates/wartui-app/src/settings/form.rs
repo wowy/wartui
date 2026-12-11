@@ -399,6 +399,8 @@ impl Form {
             gps_rate: (self.gps_rate != self.gps_rate_seed).then_some(self.gps_rate),
             remember_bridge: self.remember_bridge,
             wait_for_fix: self.wait_for_fix,
+            // Not a row here: the Pager app adds its own.
+            pager_screen: None,
             api_keys: self.api_keys.clone(),
             excluded_ssids: self.excluded.clone(),
         }

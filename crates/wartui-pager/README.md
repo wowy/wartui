@@ -106,10 +106,10 @@ yellow down to 10%, red below. The capture menu shows the link, the scan, the pl
 sightings beside its items.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
-kept as the file has them. A row with nothing to change says why, in the terminal's words. Each
-press that does something says so on the bottom line for 10 s. The Summary gives the capture's
-file name, the rows written and dropped, any port that has not closed, and whether the Pager's own
-Bluetooth may be off.
+kept as the file has them, with the Pager's own `screen` row first ("The screen" below). A row with
+nothing to change says why, in the terminal's words. Each press that does something says so on the
+bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, any
+port that has not closed, and whether the Pager's own Bluetooth may be off.
 
 POWER is the firmware's.
 
@@ -132,6 +132,35 @@ USB. The screen then offers `A: forget the pairing and pair again`. Power-cycle 
 
 Getting the Pager's Bluetooth ready takes some seconds before each pairing and each capture, and so
 does giving it back after. Each has a screen that says so.
+
+## The screen
+
+The Pager dims its screen after 15 s without a button and turns it off after 60 s, unless its own
+settings say otherwise. The settings' first row, `screen`, keeps it on while wartui runs:
+
+| `screen` | `[pager] screen` in `wartui.toml` | What the screen does |
+|---|---|---|
+| `normal` | absent, or `"normal"` | what the Pager does on its own: dims, then turns off |
+| `awake, dimmed` | `"awake-dimmed"` | stays on at the Pager's own dim level |
+| `awake, full` | `"awake-full"` | stays on at the Pager's own brightness |
+
+Both levels are the ones in the Pager's own settings. `awake, full` is the brightness set there, not
+the most the screen can do, and wartui never raises the screen above what the Pager gives it.
+`awake, dimmed` stays dimmed when a button is pressed.
+
+A applies the row at once and saves it. A saved value holds from wartui's launch, on Home and
+Captures too. wartui changes none of the Pager's own settings.
+
+**POWER still turns the screen off**, and wartui leaves it off. The next button brings it back, and
+`awake, dimmed` returns to its level within half a second, or within 4 s when the button follows
+POWER at once.
+
+On Exit or a stop signal the Pager's own dimming comes back, and `awake, dimmed` gives back the
+level it replaced. After a `kill -9` nothing is given back: the Pager dims the screen within 15 s
+and turns it off within 60 s, and the next button lights it at full brightness. A button pressed
+before that dim leaves the screen at the dim level until the Pager next dims it or turns it off.
+
+Keeping the screen on uses more of the battery. How much has not been measured.
 
 ## Stopping
 

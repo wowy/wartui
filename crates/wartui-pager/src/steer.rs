@@ -6,10 +6,14 @@
 //! dropped is refused, since the transport holds commands while it reconnects and would cut the
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
+//!
+//! **The `screen` row goes in force with an apply, saved or not**, as the terminal's rows do. Every
+//! apply carries it, so one that failed to save is saved by the next. The notice names it only when
+//! it moved. What is in force is `UiState::pager_screen`, which the loop hands to `crate::awake`.
 
 use wartui_app::session::Controls;
-use wartui_app::settings::Busy;
 use wartui_app::settings::form::Form;
+use wartui_app::settings::{Busy, SettingsEdit};
 use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 
@@ -31,15 +35,19 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             ui.notice = None;
             let view = View::of(snapshot, controls.settings().link().unwrap_or_default());
             let form = Form::open(&view, controls.settings());
-            ui.screen = Screen::Settings { form: Box::new(form), cursor: 0 };
+            ui.screen =
+                Screen::Settings { screen: ui.pager_screen, form: Box::new(form), cursor: 0 };
         }
         Effect::Apply => {
-            let Screen::Settings { form, .. } = &ui.screen else { return };
-            let edit = form.edit();
+            let Screen::Settings { screen, form, .. } = &ui.screen else { return };
+            let screen = *screen;
+            let edit = SettingsEdit { pager_screen: Some(screen), ..form.edit() };
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
+                    let moved = (screen != ui.pager_screen).then_some(screen);
+                    ui.pager_screen = screen;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
-                    ui.say(wording::applied(&edit, &applied), now);
+                    ui.say(wording::applied(&edit, moved, &applied), now);
                 }
                 // The screen stays open with its edits, for another A.
                 Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),

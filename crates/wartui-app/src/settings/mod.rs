@@ -1,8 +1,9 @@
 //! The settings an operator wants to stop typing every run, and the rules any stored copy follows.
 //!
 //! [`Config`] is everything the settings hold: the excluded SSIDs, the `[device]` remembered and
-//! the link that reaches it, the `[gps]` rate and wait, and the `[api-keys]`. Every table denies
-//! unknown fields, so a typo is caught rather than silently ignored.
+//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen, and the
+//! `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than silently
+//! ignored.
 //!
 //! **The operator's own decision**, so a mistake is refused rather than absorbed: [`parse`]
 //! refuses an unknown key or an out-of-range value and says which, and [`load`] names the store
@@ -53,6 +54,8 @@ pub struct Config {
     pub bridge: Bridge,
     #[serde(default, skip_serializing_if = "Gps::is_empty")]
     pub gps: Gps,
+    #[serde(default, skip_serializing_if = "Pager::is_empty")]
+    pub pager: Pager,
     #[serde(default, deserialize_with = "read_api_keys")]
     pub api_keys: ApiKeys,
 }
@@ -151,6 +154,47 @@ impl Gps {
     fn is_empty(&self) -> bool {
         self.bridge_rate_hz.is_none() && self.wait_for_fix.is_none()
     }
+}
+
+/// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
+/// front end reads. `screen` absent means [`PagerScreen::Normal`]. It sits in the one schema so the
+/// terminal reads a file the Pager wrote, and a save from any front end keeps it.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Pager {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<PagerScreen>,
+}
+
+impl Pager {
+    /// What the Pager's screen does: absent means what the Pager does on its own.
+    #[must_use]
+    pub fn screen(&self) -> PagerScreen {
+        self.screen.unwrap_or_default()
+    }
+
+    /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
+    fn is_empty(&self) -> bool {
+        self.screen.is_none()
+    }
+}
+
+/// What the Pager's screen does while wartui runs: `[pager] screen`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PagerScreen {
+    /// What the Pager does on its own: dim, then off.
+    #[default]
+    Normal,
+    /// On, at the Pager's own dim level.
+    AwakeDimmed,
+    /// On, at the Pager's own brightness.
+    AwakeFull,
+}
+
+impl PagerScreen {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::Normal, Self::AwakeDimmed, Self::AwakeFull];
 }
 
 /// The `[api-keys]` table. An empty string means not set, and is written anyway.

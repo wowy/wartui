@@ -29,7 +29,7 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, Link, SaveError, SettingsEdit};
+use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
     ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
@@ -483,7 +483,20 @@ pub fn not_ready(why: &NotReady) -> String {
     ascii(&text)
 }
 
-/// A settings row's label.
+/// The `screen` row's label.
+pub const SCREEN_ROW: &str = "screen";
+
+/// What the Pager's screen does, as the `screen` row and its notice say it.
+#[must_use]
+pub const fn pager_screen(screen: PagerScreen) -> &'static str {
+    match screen {
+        PagerScreen::Normal => "normal",
+        PagerScreen::AwakeDimmed => "awake, dimmed",
+        PagerScreen::AwakeFull => "awake, full",
+    }
+}
+
+/// A shared settings row's label.
 #[must_use]
 pub const fn row(row: Row) -> &'static str {
     match row {
@@ -501,7 +514,7 @@ pub const fn row(row: Row) -> &'static str {
     }
 }
 
-/// A settings row's value, or `None` while the row is locked.
+/// A shared settings row's value, or `None` while the row is locked.
 #[must_use]
 pub fn row_value(form: &Form, row: Row) -> Option<String> {
     let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
@@ -535,10 +548,10 @@ pub const fn lock(lock: Lock) -> &'static str {
     }
 }
 
-/// The notice once `edit` is in force: what went to the device, and where the file was saved or
-/// why it was not.
+/// The notice once `edit` is in force: what went to the device, what the Pager's screen does now
+/// when `screen` says it moved, and where the file was saved or why it was not.
 #[must_use]
-pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
+pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Applied) -> String {
     let mut text = match edit.pool {
         Some(pool) => format!("channels {pool} sent to the device"),
         None => "settings applied".to_owned(),
@@ -573,6 +586,9 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> String {
     }
     if let Some(rate) = edit.gps_rate {
         let _ = write!(text, "; gps {rate} Hz");
+    }
+    if let Some(screen) = screen {
+        let _ = write!(text, "; screen {}", pager_screen(screen));
     }
     match applied.remember {
         Some(true) => text.push_str("; device remembered"),

@@ -22,8 +22,8 @@
 
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
-use wartui_app::settings::Link;
 use wartui_app::settings::form::Form;
+use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{
     NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
@@ -33,8 +33,8 @@ use crate::capture::Summary;
 use crate::fonts::Fonts;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, ROWS, Screen, Tone, UiState,
-    home_items, present,
+    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, ROWS, Screen, SettingsRow,
+    Tone, UiState, home_items, present,
 };
 use crate::wording;
 
@@ -234,8 +234,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { form, cursor }, Some(view)) => {
-            settings(&mut canvas, form, *cursor, view);
+        (Screen::Settings { screen, form, cursor }, Some(view)) => {
+            settings(&mut canvas, *screen, form, *cursor, view);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -802,9 +802,9 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     });
 }
 
-/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `live` is the view
-/// now, which the SD rows' locks read.
-fn settings(canvas: &mut Canvas<'_>, form: &Form, cursor: usize, live: &View) {
+/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen` is the
+/// Pager's own row. `live` is the view now, which the SD rows' locks read.
+fn settings(canvas: &mut Canvas<'_>, screen: PagerScreen, form: &Form, cursor: usize, live: &View) {
     let top = canvas.title("Settings") + 2;
     let place = format!("{} of {}", cursor + 1, ROWS.len());
     let w = canvas.fonts.width(&place, Fonts::SMALL);
@@ -818,24 +818,24 @@ fn settings(canvas: &mut Canvas<'_>, form: &Form, cursor: usize, live: &View) {
     let value_x = x + indent + canvas.fonts.width("remember device  ", Fonts::BODY);
     let mut y = top;
     for (i, &row) in ROWS.iter().enumerate().skip(first).take(room) {
+        let (label, value) = match row {
+            SettingsRow::Screen => {
+                (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
+            }
+            SettingsRow::Shared(row) => (
+                wording::row(row),
+                wording::row_value(form, row)
+                    .ok_or_else(|| form.lock(row, live).map_or("", wording::lock)),
+            ),
+        };
         if i == cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
         }
-        canvas.text(
-            x + indent,
-            y,
-            value_x - x - indent,
-            wording::row(row),
-            palette::TEXT,
-            Fonts::BODY,
-        );
-        let (value, color) = match wording::row_value(form, row) {
-            Some(value) if i == cursor => (format!("< {value} >"), palette::TEXT),
-            Some(value) => (format!("  {value}"), palette::TEXT),
-            None => {
-                let lock = form.lock(row, live).map_or("", wording::lock);
-                (format!("  {lock}"), palette::HINT)
-            }
+        canvas.text(x + indent, y, value_x - x - indent, label, palette::TEXT, Fonts::BODY);
+        let (value, color) = match value {
+            Ok(value) if i == cursor => (format!("< {value} >"), palette::TEXT),
+            Ok(value) => (format!("  {value}"), palette::TEXT),
+            Err(lock) => (format!("  {lock}"), palette::HINT),
         };
         canvas.text(value_x, y, WIDTH - MARGIN - value_x, &value, color, Fonts::BODY);
         y += body;

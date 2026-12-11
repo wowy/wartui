@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    ApiKeys, Bridge, Config, Gps, Link, SaveError, SecretStore, Settings, SettingsEdit,
-    SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, SaveError, SecretStore, Settings,
+    SettingsEdit, SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -72,6 +72,7 @@ fn full() -> Config {
             link: Some(Link::Bluetooth),
         },
         gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) },
+        pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
             wigle_name: "AIDexamplename".to_owned(),
@@ -203,6 +204,107 @@ fn settings_serialize_writes_wait_for_fix_that_reloads_when_set() {
     let text = serialize(&skip).unwrap();
     assert!(text.contains("[gps]\nwait-for-fix = false"), "{text}");
     assert_eq!(parse(&text).unwrap().gps.wait_for_fix, Some(false));
+}
+
+#[test]
+fn settings_parse_reads_pager_screen_when_key_names_a_value() {
+    for (name, screen) in [
+        ("normal", PagerScreen::Normal),
+        ("awake-dimmed", PagerScreen::AwakeDimmed),
+        ("awake-full", PagerScreen::AwakeFull),
+    ] {
+        let pager = parse(&format!("[pager]\nscreen = \"{name}\"\n")).unwrap().pager;
+        assert_eq!(pager.screen, Some(screen));
+        assert_eq!(pager.screen(), screen);
+    }
+    assert_eq!(parse("").unwrap().pager.screen(), PagerScreen::Normal, "absent");
+}
+
+#[test]
+fn settings_parse_refuses_pager_table_when_key_or_value_is_unknown() {
+    assert!(parse("[pager]\nscreen = \"awake\"\n").is_err());
+    assert!(parse("[pager]\nbrightness = 5\n").is_err());
+}
+
+#[test]
+fn settings_serialize_writes_pager_screen_that_reloads_when_set() {
+    for screen in PagerScreen::ALL {
+        let config = Config { pager: Pager { screen: Some(screen) }, ..Config::default() };
+        assert_eq!(round_trip(&config), config);
+    }
+    let text = serialize(&full()).unwrap();
+    assert!(text.contains("[pager]\nscreen = \"awake-dimmed\""), "{text}");
+    assert!(text.contains("[api-keys]"), "{text}");
+}
+
+#[test]
+fn settings_serialize_omits_pager_table_when_screen_is_unset() {
+    let text = serialize(&Config::default()).unwrap();
+    assert!(!text.contains("[pager]"), "{text}");
+    assert!(text.contains("[api-keys]"), "{text}");
+}
+
+#[test]
+fn settings_save_keeps_pager_screen_when_edit_carries_none() {
+    for screen in ["normal", "awake-dimmed", "awake-full"] {
+        let store = Fake::holding(&format!("[pager]\nscreen = \"{screen}\"\n"));
+        let saved = load(store.as_ref()).unwrap();
+        let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+        // Another row moves, so the whole copy is rewritten.
+        let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+        settings.save(&edit, None).unwrap();
+
+        assert_eq!(store.config().pager, saved.pager, "{screen}");
+        assert_eq!(store.config().gps.wait_for_fix, Some(false));
+    }
+}
+
+#[test]
+fn settings_save_writes_pager_screen_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit =
+        |screen| SettingsEdit { pager_screen: Some(screen), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(PagerScreen::AwakeFull), None).unwrap();
+    assert_eq!(store.config().pager.screen, Some(PagerScreen::AwakeFull));
+
+    settings.save(&edit(PagerScreen::Normal), None).unwrap();
+    assert_eq!(store.config().pager.screen, None, "back to the Pager's own, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_screen_spelling_when_value_is_unmoved() {
+    let edit = |saved: &Config| SettingsEdit {
+        pager_screen: Some(PagerScreen::Normal),
+        ..unmoved(saved, true)
+    };
+    let store = Fake::holding("[pager]\nscreen = \"normal\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    kept(&store, saved.clone(), &BridgeMemory::default()).save(&edit(&saved), None).unwrap();
+    assert_eq!(store.config().pager.screen, Some(PagerScreen::Normal), "as written by hand");
+
+    let store = Fake::empty();
+    let saved = Config::default();
+    kept(&store, saved.clone(), &BridgeMemory::default()).save(&edit(&saved), None).unwrap();
+    assert_eq!(store.config().pager.screen, None, "absent stays absent");
+}
+
+#[test]
+fn settings_save_writes_pager_screen_when_an_earlier_save_of_it_failed() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = SettingsEdit {
+        pager_screen: Some(PagerScreen::AwakeDimmed),
+        ..unmoved(&Config::default(), true)
+    };
+    store.fail(true);
+    assert!(settings.save(&edit, None).is_err());
+
+    store.fail(false);
+    settings.save(&edit, None).unwrap();
+    assert_eq!(store.config().pager.screen, Some(PagerScreen::AwakeDimmed));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::common::{
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, Settings};
+use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::view::{
     HostView, LinkView, NodeStatus, Planning, ScanShown, Severity, View, approx,
 };
@@ -20,8 +20,8 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, HomeItem, Page, PageStage, PairEnd, PairPage, ROWS, Screen, Tone, UiState,
-    home_items,
+    Deleting, HomeItem, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, Tone,
+    UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -54,7 +54,20 @@ fn joined(frame: &Frame) -> String {
 
 /// The settings opened over `view`, the cursor on `cursor`.
 fn settings(view: &View, cursor: usize) -> Screen {
-    Screen::Settings { form: Box::new(Form::open(view, &Settings::default())), cursor }
+    settings_with(view, PagerScreen::Normal, cursor)
+}
+
+/// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
+fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
+    Screen::Settings { screen, form: Box::new(Form::open(view, &Settings::default())), cursor }
+}
+
+/// `row`'s label.
+fn label(row: SettingsRow) -> &'static str {
+    match row {
+        SettingsRow::Screen => wording::SCREEN_ROW,
+        SettingsRow::Shared(row) => wording::row(row),
+    }
 }
 
 /// A summary with every line it can show, at their longest.
@@ -120,6 +133,8 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Menu { cursor: 3 },
         Screen::Gps,
         settings(view, 0),
+        settings_with(view, PagerScreen::AwakeDimmed, 0),
+        settings_with(view, PagerScreen::AwakeFull, 0),
         settings(view, ROWS.len() - 1),
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
@@ -603,10 +618,28 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         seen.push('\n');
     }
     for &row in &ROWS {
-        assert!(seen.contains(wording::row(row)), "{} in {seen}", wording::row(row));
+        assert!(seen.contains(label(row)), "{} in {seen}", label(row));
     }
-    for expected in ["< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 11"] {
+    for expected in
+        ["< normal >", "< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 12"]
+    {
         assert!(seen.contains(expected), "{expected} in {seen}");
+    }
+}
+
+#[test]
+fn screen_shows_screen_row_whole_when_it_holds_each_value() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    for (screen, value) in [
+        (PagerScreen::Normal, "normal"),
+        (PagerScreen::AwakeDimmed, "awake, dimmed"),
+        (PagerScreen::AwakeFull, "awake, full"),
+    ] {
+        // A value that did not fit its column would be cut with dots.
+        let picked = drawn(settings_with(&view, screen, 0), &view);
+        assert!(texts(&picked).contains(&format!("< {value} >").as_str()), "{picked:?}");
+        let passed = drawn(settings_with(&view, screen, 1), &view);
+        assert!(texts(&passed).contains(&format!("  {value}").as_str()), "{passed:?}");
     }
 }
 
@@ -615,8 +648,8 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
-    assert!(texts(&frame).contains(&wording::row(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"11 of 11"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"12 of 12"), "{:?}", texts(&frame));
 }
 
 #[test]
