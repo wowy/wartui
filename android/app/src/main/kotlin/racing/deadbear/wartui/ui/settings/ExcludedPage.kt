@@ -10,13 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +45,8 @@ import racing.deadbear.wartui.core.Tone as CoreTone
  * took none.
  *
  * The field keeps its text after ADD until [excluded] holds the SSID, so a refused SSID stays
- * there to fix. [onRemove] takes the row's SSID, which the core removes by name.
+ * there to fix. It clears then only if it still holds the SSID sent, so what was typed after ADD
+ * stays. [onRemove] takes the row's SSID, which the core removes by name.
  */
 @Composable
 fun ExcludedPage(
@@ -55,12 +57,12 @@ fun ExcludedPage(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var text by rememberSaveable { mutableStateOf("") }
+    val field = rememberTextFieldState()
     var sent by remember { mutableStateOf<AddSent?>(null) }
     LaunchedEffect(excluded, sent) {
         val add = sent ?: return@LaunchedEffect
         if (addLanded(add.before, excluded, add.ssid)) {
-            text = ""
+            if (field.text.contentEquals(add.ssid)) field.clearText()
             sent = null
         }
     }
@@ -71,8 +73,7 @@ fun ExcludedPage(
         excluded.forEach { ssid -> SsidRow(ssid, onRemove = { onRemove(ssid) }) }
         Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             EntryField(
-                value = text,
-                onValueChange = { text = it },
+                state = field,
                 hint = stringResource(R.string.excluded_hint),
                 keyboardOptions =
                     KeyboardOptions(
@@ -85,10 +86,11 @@ fun ExcludedPage(
             BlockButton(
                 text = stringResource(R.string.excluded_add),
                 onClick = {
-                    sent = AddSent(before = excluded, ssid = text)
-                    onAdd(text)
+                    val ssid = field.text.toString()
+                    sent = AddSent(before = excluded, ssid = ssid)
+                    onAdd(ssid)
                 },
-                enabled = text.isNotEmpty(),
+                enabled = field.text.isNotEmpty(),
             )
         }
         Text(text = stringResource(R.string.excluded_line), color = WartuiTheme.colors.hint, style = WartuiTheme.type.small)
