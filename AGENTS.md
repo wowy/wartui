@@ -390,7 +390,8 @@ the bottom one and a crate of its own.
   touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never
   uploading, load the Map tab's grid style (`MapTabTest`), type in the Settings pages' fields
   (`SettingsFieldsTest`), and swipe, press back and tap outside the kit's bottom sheet, which
-  refuses all three while undismissable and takes them after (`WartuiSheetTest`).
+  refuses all three while undismissable and takes them after, and opens whole, with no half-open
+  stop (`WartuiSheetTest`).
   Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
   `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a

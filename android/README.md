@@ -234,7 +234,7 @@ artifact `wartui-app-previews`.
 | Command, in `android/` | What it runs |
 |---|---|
 | `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, service and map rules, and the GATT driver against a scripted phone |
-| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after (`WartuiSheetTest`), and the Keystore's key store (`KeystoreSecretStoreTest`). Nothing uploads. |
+| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), and the Keystore's key store (`KeystoreSecretStoreTest`). Nothing uploads. |
 | `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
 | `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |
 
