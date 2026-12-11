@@ -41,6 +41,7 @@ android {
     sourceSets.named("main") {
         kotlin.directories += "generated/kotlin"
         jniLibs.directories += "generated/jniLibs"
+        assets.directories += "generated/assets"
     }
 }
 
@@ -49,6 +50,21 @@ kotlin {
         jvmTarget = JvmTarget.fromTarget(jvm)
     }
 }
+
+// An app that ships the core must show the licenses of the crates it links, and a missing asset
+// would only leave the licenses page short, so the build fails before anything is packaged.
+val checkRustNotices =
+    tasks.register("checkRustNotices") {
+        description = "Check that the Rust crates' license notices are in place"
+        val notices = layout.projectDirectory.file("generated/assets/licenses/rust-crates.txt").asFile
+        doLast {
+            if (!notices.isFile) {
+                throw GradleException("$notices is missing: run crates/wartui-ffi/package/build.sh android")
+            }
+        }
+    }
+
+tasks.named("preBuild") { dependsOn(checkRustNotices) }
 
 // The packaging scripts write `generated/`, so clean removes it with `build/`.
 tasks.named<Delete>("clean") {
