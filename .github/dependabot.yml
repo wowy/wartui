@@ -98,23 +98,32 @@ updates:
   # The phone app's Gradle project. Gradle checks every artifact against
   # `android/gradle/verification-metadata.xml`, which Dependabot does not regenerate, so each of
   # these PRs fails until the command in `android/README.md` § "Updating dependencies" is run on
-  # its branch and the file committed. AGP, Kotlin and the Compose compiler plugin (a Kotlin
-  # plugin, versioned with Kotlin) move together, by hand.
+  # its branch and the file committed. That stays by hand until
+  # https://github.com/wowy/wartui/issues/605 automates it.
   - package-ecosystem: "gradle"
     directory: "/android"
     schedule:
       interval: "daily"
-    # `com.android.*` is AGP's plugins and its artifacts; `org.jetbrains.kotlin:*` and
-    # `org.jetbrains.kotlin.*` are Kotlin's and its plugins', the Compose compiler among them.
-    # `kotlinx` libraries are not held.
+    # AGP's plugins and artifacts, Kotlin's Gradle plugin and the Compose compiler plugin move in
+    # one PR. The Compose compiler is a Kotlin plugin, versioned with Kotlin, and shares the
+    # catalog's `kotlin` entry. The patterns match the catalog's plugin ids as well as
+    # `group:artifact`, and `org.jetbrains.kotlin.*` leaves `kotlinx` libraries out.
+    groups:
+      agp-kotlin:
+        patterns:
+          - "com.android.*"
+          - "org.jetbrains.kotlin:*"
+          - "org.jetbrains.kotlin.*"
     ignore:
-      - dependency-name: "com.android.*"
-      - dependency-name: "org.jetbrains.kotlin:*"
-      - dependency-name: "org.jetbrains.kotlin.*"
-      # Held while compileSdk is 37: Compose 1.13 (BOM 2026.11.01 on) asks for 37.1
-      # (`android/gradle/libs.versions.toml`). Drop this when compileSdk moves.
-      - dependency-name: "androidx.compose:compose-bom"
-        versions: [">= 2026.11.01"]
+      # JUnit 6's instrumented tests (`android-junit` 2.0) need API 35 on the device, and minSdk
+      # and CI's emulator are API 33. Drop this when minSdk reaches 35.
+      - dependency-name: "org.junit.jupiter:*"
+        update-types: ["version-update:semver-major"]
+      # MapLibre's `-globe` builds (`2026.10.19-globe`, `2026.11.2-globe`) are pre-releases from
+      # an unmerged globe branch, behind 13.8.0, but Dependabot's Maven version parser reads them
+      # as newer. Drop this if MapLibre moves its stable releases to calendar versions.
+      - dependency-name: "org.maplibre.gl:android-sdk-opengl"
+        versions: [">= 2026"]
 
   - package-ecosystem: "github-actions"
     # Workflow files stored in the default location of `.github/workflows`

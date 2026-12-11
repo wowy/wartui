@@ -107,6 +107,11 @@ adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures ar
 
    The APK lands in `app/build/outputs/apk/debug/`.
 
+The build compiles against Android SDK Platform 37.2, `platforms;android-37.2`: Compose 1.13 asks
+for 37.1 or later. Install it from Android Studio's SDK Manager, with
+`sdkmanager "platforms;android-37.2"`, or with `android sdk install platforms/android-37.2`. CI's
+runner images carry it.
+
 `versionName` and `versionCode` come from `[workspace.package] version` in the root `Cargo.toml`,
 so one bump moves every front end. The About box in Settings shows the version and the commit
 built.
@@ -253,4 +258,14 @@ That resolves everything CI builds, the previews included. Run it over the commi
 in place of it: Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform,
 so a Mac records only the macOS one, and the file also holds the Linux one CI needs.
 
-AGP, Kotlin and the Compose compiler plugin move together, by hand: Dependabot ignores them.
+Run it on a cold Gradle cache, `GRADLE_USER_HOME=$(mktemp -d)` before `./gradlew`. A cache that
+already holds the new versions, after a `--dependency-verification lenient` run say, skips the
+parent POMs and BOMs it has already parsed, so the file misses them and CI, whose cache is cold,
+fails on them. The same holds for removing versions nothing uses any more: list what is needed
+from an empty file on a cold cache, not a warm one.
+
+Dependabot moves AGP, Kotlin and the Compose compiler plugin together, in one grouped pull
+request. It holds JUnit's majors, since JUnit 6's tests on a device need API 35 and minSdk is 33,
+and ignores MapLibre's `-globe` builds, pre-releases its version parser reads as newer than
+13.8.0. Its Gradle pull requests still need the command above until
+[#605](https://github.com/wowy/wartui/issues/605) automates it.
