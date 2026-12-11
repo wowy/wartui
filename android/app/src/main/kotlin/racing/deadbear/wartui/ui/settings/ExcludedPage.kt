@@ -17,7 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +46,9 @@ import racing.deadbear.wartui.core.Tone as CoreTone
  *
  * The field keeps its text after ADD until [excluded] holds the SSID, so a refused SSID stays
  * there to fix. It clears then only if it still holds the SSID sent, so what was typed after ADD
- * stays. [onRemove] takes the row's SSID, which the core removes by name.
+ * stays. The ADD waiting on its answer is held with `retain`, in memory only, so it survives the
+ * phone turning and the field still clears once the list holds the SSID. [onRemove] takes the
+ * row's SSID, which the core removes by name.
  */
 @Composable
 fun ExcludedPage(
@@ -58,7 +60,7 @@ fun ExcludedPage(
     modifier: Modifier = Modifier,
 ) {
     val field = rememberTextFieldState()
-    var sent by remember { mutableStateOf<AddSent?>(null) }
+    var sent by retain { mutableStateOf<AddSent?>(null) }
     LaunchedEffect(excluded, sent) {
         val add = sent ?: return@LaunchedEffect
         if (addLanded(add.before, excluded, add.ssid)) {

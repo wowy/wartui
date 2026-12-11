@@ -136,6 +136,9 @@ The device's rows, `wait for gps` and `remember device` are staged: APPLY sends 
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
 keys and the excluded SSIDs take effect at once.
 
+An API key typed but not yet SET survives the phone turning, but not leaving the page or the app
+being closed.
+
 Settings that do not open, such as a `wartui.toml` that does not parse, show in place of the tabs,
 with RESET SETTINGS: Wartui does not run on defaults in their place, since a capture would record
 the networks the operator excluded.

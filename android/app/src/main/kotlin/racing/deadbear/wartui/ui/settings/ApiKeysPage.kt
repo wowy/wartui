@@ -21,7 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +58,13 @@ data class KeysActions(
  * A key's text lives only in its field, and leaves it for the app core on SET. The field keeps
  * its text after SET until the key's mask changes, so a key that failed to save is still there to
  * set again. It clears then only if it still holds the text sent, so what was typed after SET
- * stays, and forgets its undo history, so undo cannot bring the key back. The field and the SET
- * are held in a plain `remember`, never `rememberSaveable` or `rememberTextFieldState`, which
- * saves too, so no key reaches the saved-state Bundle that Android writes when it stops the app.
- * The fields are password fields with no suggestions, and while the page shows, the window takes
- * no screenshot and no recents thumbnail and offers nothing to autofill: the masked keys are on
- * screen.
+ * stays, and forgets its undo history, so undo cannot bring the key back. The draft key and its
+ * SET are held with `retain`, in memory only. They survive the phone turning, and are forgotten
+ * when the page closes or the process dies. They are never `rememberSaveable` or
+ * `rememberTextFieldState`, which saves too, so no key reaches the saved-state Bundle that Android
+ * writes when it stops the app. The fields are password fields with no suggestions, and while the
+ * page shows, the window takes no screenshot and no recents thumbnail and offers nothing to
+ * autofill: the masked keys are on screen.
  */
 @Composable
 fun ApiKeysPage(
@@ -98,8 +99,8 @@ private fun KeyBox(
     masked: String?,
     actions: KeysActions,
 ) {
-    val field = remember { TextFieldState() }
-    var sent by remember { mutableStateOf<SetSent?>(null) }
+    val field = retain { TextFieldState() }
+    var sent by retain { mutableStateOf<SetSent?>(null) }
     LaunchedEffect(masked, sent) {
         val set = sent ?: return@LaunchedEffect
         if (keyLanded(set.before, masked)) {
