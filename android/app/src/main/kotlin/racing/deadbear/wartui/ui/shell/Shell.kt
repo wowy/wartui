@@ -144,7 +144,7 @@ fun Shell(
                     ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
                 }
                 composable(SETTINGS_LICENSES) {
-                    LicensesPage(text = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
+                    LicensesPage(licenses = rememberLicenses(), onBack = dropUnlessResumed { navController.popBackStack() })
                 }
             }
             // After the NavHost, which sets the graph a navigation needs.

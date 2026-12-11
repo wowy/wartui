@@ -1,19 +1,20 @@
 name: Android binding
 description: >-
-  Lay the generated binding (`android/wartui-core/generated/`: the Kotlin and `libwartui_ffi.so`
-  for each ABI) into the Gradle project, from the cache or from `package/build.sh android`.
+  Lay the generated binding (`android/wartui-core/generated/`: the Kotlin, `libwartui_ffi.so`
+  for each ABI and the Rust crates' license notices) into the Gradle project, from the cache or
+  from `package/build.sh android`.
 
 # `:wartui-core` compiles from `generated/`, and `:app` from `:wartui-core`, so with it in place
 # Gradle needs no Rust. The cache key hashes everything `build.sh android` reads: the crates the
-# library compiles, the workspace manifest and lock, the cargo config, `build.sh` (inside
-# `crates/wartui-ffi`), the NDK script and the Kotlin pin it passes the generator, and the NDK it
-# picks. Markdown is left out, as the workflows' path filters leave it out: a docs-only merge runs
-# nothing on `main` that would save under a new key. The Rust toolchain is left out too: a new
-# stable changes the library's bytes, not its API, and the next change to any of those files
-# builds it afresh. Only `main` saves, as every cache here does. On `main`, `bindings.yml` and
-# `android-app.yml` start together, so both build and the second save is refused as a duplicate:
-# the price of not making the app wait for the binding's whole workflow. The workflow sets up
-# Gradle first: `build.sh` runs it.
+# library compiles, the workspace manifest and lock, the cargo config, `build.sh` and the notices'
+# script, configuration and template (all inside `crates/wartui-ffi`), the NDK script and the
+# Kotlin pin it passes the generator, and the NDK it picks. Markdown is left out, as the
+# workflows' path filters leave it out: a docs-only merge runs nothing on `main` that would save
+# under a new key. The Rust toolchain is left out too: a new stable changes the library's bytes,
+# not its API, and the next change to any of those files builds it afresh. Only `main` saves, as
+# every cache here does. On `main`, `bindings.yml` and `android-app.yml` start together, so both
+# build and the second save is refused as a duplicate: the price of not making the app wait for
+# the binding's whole workflow. The workflow sets up Gradle first: `build.sh` runs it.
 
 inputs:
   build:
@@ -44,6 +45,12 @@ runs:
       if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
       with:
         targets: aarch64-linux-android,x86_64-linux-android
+
+    # `build.sh` writes the license notices with it. The pin equals `licenses.sh`'s.
+    - uses: taiki-e/install-action@v2
+      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      with:
+        tool: cargo-about@0.9.3
 
     # One cargo cache for every job that builds the Android library, whichever workflow runs it.
     - uses: Swatinem/rust-cache@v2

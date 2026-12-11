@@ -134,6 +134,11 @@ jobs:
           key: ${{ hashFiles('crates/wartui-ffi/package/build.sh') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # `build.sh` writes the Rust crates' license notices with it. The pin equals `licenses.sh`'s.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
       - name: Build the XCFramework
         run: crates/wartui-ffi/package/build.sh ios
 
@@ -188,13 +193,14 @@ jobs:
           annotate_only: true
           require_tests: true
 
-      - name: Zip the XCFramework with the Swift
+      - name: Zip the XCFramework with the Swift and the license notices
         run: |
           kept=target/phone/ios/artifact
           mkdir -p "$kept"
           (cd crates/wartui-ffi/swift && zip -qr "$OLDPWD/$kept/WartuiCoreFFI.xcframework.zip" \
             WartuiCoreFFI.xcframework)
           cp crates/wartui-ffi/swift/Sources/WartuiCore/WartuiCore.swift "$kept/"
+          cp crates/wartui-ffi/swift/Sources/WartuiCore/Resources/rust-crates.txt "$kept/"
 
       - uses: actions/upload-artifact@v7
         with:

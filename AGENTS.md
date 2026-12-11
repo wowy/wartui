@@ -48,6 +48,7 @@ cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-and
 
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
+crates/wartui-ffi/package/licenses.sh OUT                  # the Rust crates' license notices the apps ship
 tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 ./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree, and the sccache cache
 
@@ -155,9 +156,10 @@ CI mirrors the workspace split: host crates on every push and PR; each firmware 
 it compiles changes, and `firmware/common` when it, `wartui-proto` or a firmware's `Cargo.toml`
 does. It runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that reaches
 the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
-firmware's included, on every push and PR. Its `Kotlin format` job runs ktlint's check then too, and
-its `Phone targets` job builds the portable crates for Android and iOS. The phone workflows are
-path-filtered, as the firmware ones are, and no label starts or skips them:
+firmware's included, on every push and PR. Its `Kotlin format` job runs ktlint's check then too,
+its `Phone targets` job builds the portable crates for Android and iOS, and its `licenses` job
+writes the phone apps' Rust license notices, failing on a license nobody has accepted. The phone
+workflows are path-filtered, as the firmware ones are, and no label starts or skips them:
 `.github/workflows/bindings.yml` (the binding's smoke tests, the Swift package and its simulator
 test, the Android AAR and its emulator test) runs when the binding's code or its build inputs
 change, and `.github/workflows/android-app.yml` (the app's build, unit tests and emulator test) when
@@ -373,7 +375,9 @@ the bottom one and a crate of its own.
   `MapSurface`, whose one implementation, `MapLibreSurface`, is the only UI code that names
   MapLibre; its street tiles come from OpenFreeMap through an OkHttp client whose `wartui-map`
   log line names each request's kind and host, never its tile), `ui/settings` the Settings tab (the
-  phone's and the device's settings, the map page, the API keys, the excluded SSIDs and the licenses),
+  phone's and the device's settings, the map page, the API keys, the excluded SSIDs and the
+  licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
+  an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),
   `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
   whose yes is the upload sheet's UPLOAD alone); the app's emulator tests run a simulated scan by
   touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never

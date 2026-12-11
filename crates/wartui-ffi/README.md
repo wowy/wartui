@@ -227,6 +227,7 @@ crates/wartui-ffi/package/build.sh [android|ios|all]    # default all
 | `libwartui_ffi.a` for the device and the arm64 simulator | `target/<triple>/release/` |
 | `WartuiCoreFFI.xcframework`: both libraries, the C header and module map | `crates/wartui-ffi/swift/` |
 | `WartuiCore.swift` | `crates/wartui-ffi/swift/Sources/WartuiCore/` |
+| The Rust crates' license notices, `rust-crates.txt` | `target/phone/licenses/`, and in each platform's place below |
 
 All are release builds, and git ignores them. Neither ships the `testing` feature, and the script
 fails a binding that exports it. Android needs an SDK (`ANDROID_HOME`, else
@@ -283,6 +284,40 @@ Without it, `exportWigleCsv` throws `ExportException.NoTemporaryDirectory`, `pre
 throws `UploadRefusal.NoTemporaryDirectory`, and `WartuiApp.start` throws `AppException.NoTempDir`,
 before any work. The script fails a library whose SQLite is not built to keep temporary storage in
 files. On iOS SQLite uses the app's `TMPDIR` (`src/temp.rs`, `crates/wartui-core/src/export.rs`).
+
+**License notices.** An app shows the licenses of the crates the library links.
+`package/licenses.sh OUT_FILE` writes them as plain text, and `build.sh` runs it first for either
+platform:
+
+| Platform | The notices |
+|---|---|
+| Android | The AAR's asset `licenses/rust-crates.txt`, from `android/wartui-core/generated/assets/` |
+| iOS | The package's resource `rust-crates.txt`, read with `RustLicenses.text()` |
+
+It fetches the locked crates, then runs
+[cargo-about](https://embarkstudios.github.io/cargo-about/) 0.9.3 frozen, so the notices come from
+each crate's packaged license files and no other host:
+
+```sh
+cargo install --locked --features cli cargo-about@0.9.3
+```
+
+`licenses.sh` refuses any other release. CI installs the same one in three places, which change
+with it: the `licenses` job in `.github/workflows/wartui.yml`, the `package-ios` job in
+`.github/workflows/bindings.yml`, and `.github/actions/android-binding`. The `licenses` job runs on
+every push and PR, so a dependency change fails it before the merge.
+
+`package/about.toml` lists the phones' targets, the accepted licenses in order of preference
+(of `MIT OR Apache-2.0`, the one listed first ships), and clarifications for crates whose
+license files harvesting misreads. The workspace's own crates set `publish = false`, which leaves
+them out: a workspace crate the library comes to link sets it too. `package/about.hbs` lays out the
+file. The script fails on:
+
+- **A license not in `accepted`.** Read the license, then add it if the app can ship it; never
+  to make the build pass.
+- **A clarification that no longer matches**, as when a crate's new release changes its license
+  file. Read the new file, then update the clarification's `start`, `end` and `checksum`
+  (`cargo about clarify` computes one).
 
 ## Smoke tests
 
