@@ -61,4 +61,5 @@ wartui-*.csv
 /crates/wartui-ffi/swift/.build/
 /crates/wartui-ffi/swift/.swiftpm/
 /crates/wartui-ffi/swift/Sources/WartuiCore/WartuiCore.swift
+/crates/wartui-ffi/swift/Sources/WartuiCore/Resources/
 /crates/wartui-ffi/swift/WartuiCoreFFI.xcframework/

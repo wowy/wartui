@@ -1,0 +1,97 @@
+# cargo-about's configuration for the license notices of the crates `wartui-ffi` links into the
+# phone apps. `licenses.sh` reads it, and `build.sh` runs that.
+
+# Both phones' targets, so one file serves both apps. The Android and iOS trees differ by a crate
+# or two, and a notice for a crate one phone does not link costs nothing.
+targets = [
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+]
+
+# A build dependency runs on the build machine and is not linked into the library. A proc-macro
+# is reached through normal dependencies and stays in, which errs toward listing too much.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The licenses a crate may be used under, in order of preference: of "MIT OR Apache-2.0", the
+# first listed is the text shipped, so MIT leads for its short text. Adding a license here is a
+# decision made after reading it, never a way to make the build pass.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+]
+
+# The workspace's own crates set `publish = false`, which leaves them out: the notices are for the
+# crates wartui is built on.
+[private]
+ignore = true
+
+# Each clarification below names the crate's own packaged license file, so its copyright lines
+# ship. The checksum covers the text between `start` and `end`, so a release that changes the text
+# fails the build until the clarification is read and updated.
+
+# chrono's one file holds both licenses, which harvesting cannot split, and the canonical MIT text
+# it falls back to has no copyright line. Its header and MIT text are the notice.
+[chrono.clarify]
+license = "MIT OR Apache-2.0"
+
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+start = "Rust-chrono is dual-licensed"
+end = "THE SOFTWARE."
+checksum = "8f62e89f5d579c48175357a870e1e8096ad2c3ef95b0655d9344d1e112a4d207"
+
+# aws-lc-rs's one file holds the Apache and ISC texts. ISC satisfies its expression alone, and
+# its section carries Amazon's copyright line.
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "Copyright Amazon.com, Inc. or its affiliates."
+end = "OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE."
+checksum = "3cc9b9267235c6c73f950b3189f33b3f6d3a6daf6fa07763843edd7a9a8b6b2e"
+
+# aws-lc-sys's file lists the copyright of every project AWS-LC carries code from, then the full
+# text of each license. Harvesting finds none of them and falls back to canonical texts without
+# those notices. The list ships with the Apache text, and each other text on its own.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "Apache-2.0"
+start = "AWS Libcrypto (AWS-LC)"
+end = "limitations under the License."
+checksum = "a43aa660712ebf1f091d4c1dd20290dca098b3161e01c681b0ca05c6d8d1bacb"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "ISC License\n-----------"
+end = "PERFORMANCE OF THIS SOFTWARE."
+checksum = "44dec10b6577f5726bd40eebd9aec6ce18e09c58df7d233dc493f32a98f73f3a"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+start = "MIT License\n-----------"
+end = "DEALINGS IN THE SOFTWARE."
+checksum = "f950f2ead1474b17ec594a32d1483cb39e8fe84f4a3b791727b558f318dae339"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+start = "BSD 3-Clause License"
+end = "POSSIBILITY OF SUCH DAMAGE."
+checksum = "636ab24d0ebae802ea87599d6ea0aa9466fff495c5be10be483860abba2f98c7"

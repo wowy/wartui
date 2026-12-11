@@ -4,11 +4,13 @@
 #
 #   crates/wartui-ffi/package/build.sh [android|ios|all]    # default all
 #
-# Android: `libwartui_ffi.so` for arm64-v8a and x86_64 and the generated Kotlin, laid into
-# `android/wartui-core/generated/`; the AAR, copied to `target/phone/android/wartui-core.aar`.
-# iOS: `libwartui_ffi.a` for the device and the simulator, made into
-# `swift/WartuiCoreFFI.xcframework`, and `swift/Sources/WartuiCore/WartuiCore.swift`. Everything
-# else it makes stays under `target/phone/`. Git ignores all of it.
+# Android: `libwartui_ffi.so` for arm64-v8a and x86_64, the generated Kotlin and the Rust crates'
+# license notices, laid into `android/wartui-core/generated/`; the AAR, copied to
+# `target/phone/android/wartui-core.aar`. iOS: `libwartui_ffi.a` for the device and the
+# simulator, made into `swift/WartuiCoreFFI.xcframework`, then
+# `swift/Sources/WartuiCore/WartuiCore.swift` and the notices, in
+# `swift/Sources/WartuiCore/Resources/`. Everything else it makes stays under `target/phone/`.
+# Git ignores all of it.
 set -euo pipefail
 
 which=${1:-all}
@@ -49,10 +51,16 @@ need() {
 }
 
 case "$which" in
-  android) need cargo rustup java ;;
-  ios) need cargo rustup xcodebuild ;;
-  all) need cargo rustup java xcodebuild ;;
+  android) need cargo cargo-about rustup java ;;
+  ios) need cargo cargo-about rustup xcodebuild ;;
+  all) need cargo cargo-about rustup java xcodebuild ;;
 esac
+
+# The license notices of the crates the library links, one file for both phones. Made first, so
+# a license nobody has accepted fails the build before anything compiles.
+notices=$out/licenses/rust-crates.txt
+mkdir -p "$(dirname "$notices")"
+"$here/licenses.sh" "$notices"
 
 # The bindings generator, built for the host on the binding's `uniffi`. It is all the host
 # needs: the generator reads the phone library.
@@ -112,6 +120,9 @@ android() {
   export ANDROID_HOME=$android_sdk
 
   rm -rf "$module/generated"
+  # An asset of the AAR, which the app's merged assets carry.
+  mkdir -p "$module/generated/assets/licenses"
+  cp "$notices" "$module/generated/assets/licenses/rust-crates.txt"
   build_android aarch64-linux-android
   build_android x86_64-linux-android
 
@@ -173,8 +184,10 @@ ios() {
     -library "$device" -headers "$headers" \
     -library "$simulator" -headers "$headers" \
     -output "$xcframework"
-  mkdir -p "$swift_package/Sources/WartuiCore"
+  mkdir -p "$swift_package/Sources/WartuiCore/Resources"
   cp "$bindings/WartuiCore.swift" "$swift_package/Sources/WartuiCore/"
+  # The package's resource, which `RustLicenses` reads.
+  cp "$notices" "$swift_package/Sources/WartuiCore/Resources/rust-crates.txt"
   echo "OK ios: $xcframework"
 }
 

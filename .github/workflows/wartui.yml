@@ -108,6 +108,29 @@ jobs:
       - name: cargo machete
         run: cargo machete
 
+  # The license notices of the crates `wartui-ffi` links into the phone apps
+  # (`crates/wartui-ffi/package/licenses.sh`). It runs here, on every push and PR, and not only in
+  # the path-filtered phone workflows, so a `cargo update` that brings a license nobody has
+  # accepted fails before the merge, whatever it touched. It compiles nothing. The cargo-about pin
+  # equals `licenses.sh`'s, which refuses any other release.
+  licenses:
+    name: Rust crates' licenses
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Write the notices
+        run: crates/wartui-ffi/package/licenses.sh "$RUNNER_TEMP/rust-crates.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-crates-licenses
+          path: ${{ runner.temp }}/rust-crates.txt
+          if-no-files-found: error
+
   # The hand-written Kotlin's format, the binding's smoke test included. It runs here, on every
   # push and PR, and not in the path-filtered phone workflows, so every Kotlin file is checked
   # whichever of them runs. It builds nothing, and the runner carries the Android SDK that Gradle

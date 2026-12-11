@@ -1,6 +1,6 @@
 // The shipped binding in an iOS simulator, with no `testing` feature: the static library loads,
-// a store written in Swift is called back, a simulated capture exports, a log sink hears it, and
-// the app core runs a capture from intents.
+// the Rust crates' license notices load, a store written in Swift is called back, a simulated
+// capture exports, a log sink hears it, and the app core runs a capture from intents.
 
 import Foundation
 import Testing
@@ -115,6 +115,12 @@ func freshDirectory() throws -> URL {
 
 @Test func libraryLoadsWhenRunInASimulator() {
     #expect(linkUuids().service == "f2410001-d870-4eb6-a5a0-ed645732a877")
+}
+
+@Test func rustLicensesLoadWhenReadFromThePackage() throws {
+    let text = try RustLicenses.text()
+    // uniffi is the one crate every build of the binding links.
+    #expect(text.contains("uniffi"))
 }
 
 @Test func settingsKeepAnEditWhenStoreIsSwift() throws {

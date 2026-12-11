@@ -19,8 +19,8 @@
 #   builds, and a build running elsewhere while this runs fails: run it with the machine idle.
 #
 # What stays, because no build tool's clean removes it: the loader's `sdkconfig` and the
-# `main/c6-loader.bin` that espflash wrote, the xcframework and
-# `Sources/WartuiCore/WartuiCore.swift` that package/build.sh wrote, android/.gradle/,
+# `main/c6-loader.bin` that espflash wrote, the xcframework, `Sources/WartuiCore/WartuiCore.swift`
+# and `Sources/WartuiCore/Resources/` that package/build.sh wrote, android/.gradle/,
 # android/.kotlin/ and crates/wartui-ffi/swift/.swiftpm/. The loader's `managed_components/` may
 # stay too: whether fullclean removes it is unverified.
 #

@@ -1,0 +1,21 @@
+{{!--
+  The phone apps' notices for the crates wartui-ffi links, as plain text. `licenses.sh` renders
+  it. Triple braces keep Handlebars from escaping `<`, `>` and `&` as HTML. Blank lines separate
+  the entries, since an app splits the file into blocks there.
+--}}
+Rust crates in the Wartui core
+
+The Android and iOS apps run a core written in Rust, wartui-ffi, built
+on the crates below. Each entry names one license text and the crates
+it covers, with where each crate's source is published.
+{{#each licenses}}
+
+========================================================================
+{{{name}}} ({{{id}}})
+{{#each used_by}}
+{{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}, {{{crate.repository}}}{{else}}, https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}{{/if}}
+{{/each}}
+========================================================================
+
+{{{text}}}
+{{/each}}
