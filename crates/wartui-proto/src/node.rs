@@ -131,8 +131,8 @@ fn higher(a: Option<i8>, b: Option<i8>) -> Option<i8> {
 
 /// What a node received on each channel since its last [`ListenMsg`].
 ///
-/// The counts saturate rather than wrap: a node whose messages go unacknowledged keeps adding
-/// dwells into the same entries, and a wrapped count would read as a quiet channel.
+/// The counts saturate rather than wrap: a node no P4 clocks keeps adding dwells into the same
+/// entries, and a wrapped count would read as a quiet channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListenTally {
     channels: [ChannelTally; NUM_SCAN_CHANNELS as usize],

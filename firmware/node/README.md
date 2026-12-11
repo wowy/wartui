@@ -44,8 +44,10 @@ transfer carries records, one message each:
 - **Listen**: what the radio received on each channel since the last one, sent behind a heartbeat
   once the P4 is clocking its slot and acknowledged by the P4. Each dwell counts every frame
   received, whatever its type, the beacons and probe responses among them, the weakest RSSI and
-  the noise floor, and the node adds them up per channel. A failed try keeps the counts for the
-  next. The host keeps them as `listen` rows, to find a channel a node is deaf on.
+  the noise floor, and the node adds them up per channel. It is best-effort: a failed try's record
+  can still reach the host later, so the node drops the counts either way rather than count a
+  dwell twice, and waits 30 s before the next try. The host keeps them as `listen` rows, to find
+  a channel a node is deaf on.
 - **Assign**: the assignment.
 - **Stop**: drops the assignment and empties the dedup ring. The node idles at epoch 0, as at
   boot, and adopts the next assignment whatever its epoch.

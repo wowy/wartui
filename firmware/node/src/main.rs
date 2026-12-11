@@ -179,9 +179,10 @@ struct Node {
     panic: Option<PanicStr>,
     /// The earliest next try at [`send_panic`] after one failed.
     panic_retry: Option<Instant>,
-    /// What the radio received on each channel since the last [`send_listen`] the P4
-    /// acknowledged.
+    /// What the radio received on each channel since the last [`send_listen`] try.
     listen: ListenTally,
+    /// The earliest next try at [`send_listen`] after one failed.
+    listen_retry: Option<Instant>,
 }
 
 impl Node {
@@ -206,6 +207,7 @@ impl Node {
             panic: None,
             panic_retry: None,
             listen: ListenTally::new(),
+            listen_retry: None,
         }
     }
 
@@ -521,6 +523,9 @@ fn beat_if_due(node: &mut Node) {
 /// How long [`send_panic`] waits after a failed try before the next.
 const PANIC_RETRY: Duration = Duration::from_secs(30);
 
+/// How long [`send_listen`] waits after a failed try before the next.
+const LISTEN_RETRY: Duration = Duration::from_secs(30);
+
 /// Send a heartbeat, then what the radio received since the last, then the last life's panic
 /// while one is held.
 fn beat(node: &mut Node) {
@@ -529,27 +534,36 @@ fn beat(node: &mut Node) {
     send_panic(node);
 }
 
-/// Deliver what the radio received on each channel since the last acknowledged [`ListenMsg`],
-/// and start the counts afresh once the P4 acknowledges it.
+/// Deliver what the radio received on each channel since the last try as a [`ListenMsg`], and
+/// start the counts afresh, acknowledged or not.
 ///
 /// Sent behind the heartbeat: [`bus::deliver`] lets a prepared heartbeat go first, and a later
 /// heartbeat never replaces it. It blocks the main loop while the P4 acknowledges, as a sighting
-/// batch does, so it is tried only while a P4 clocks this slot ([`bus::clocked`]). A failed try
-/// keeps the counts, so the next message covers more dwells, which its `dwells` says. An idle
-/// node, the Bluetooth node and update mode dwell on nothing, so they have nothing to send.
+/// batch does, so it is tried only while a P4 clocks this slot ([`bus::clocked`]), and a failed
+/// try waits [`LISTEN_RETRY`] before the next; dwells meanwhile add to the next message, which its
+/// `dwells` says. Best-effort, as the sighting batch is: a failed try's record can still reach the
+/// host once the P4 next clocks, so keeping the counts would count those dwells twice. A lost
+/// message loses its dwells with their frames, which keeps per-dwell rates right. An idle node,
+/// the Bluetooth node and update mode dwell on nothing, so they have nothing to send.
 ///
 /// [`ListenMsg`]: wartui_proto::bus::ListenMsg
 fn send_listen(node: &mut Node) {
-    if node.listen.is_empty() || !bus::clocked() {
+    if node.listen.is_empty()
+        || !bus::clocked()
+        || node.listen_retry.is_some_and(|at| Instant::now() < at)
+    {
         return;
     }
     let mut body = [0u8; LISTEN_MAX];
     // Every channel the tally holds fits.
     let Some(len) = node.listen.encode_into(node.mac, &mut body) else { return };
-    if bus::deliver(UpType::Listen, &body[..len]) {
-        node.listen.clear();
+    let delivered = bus::deliver(UpType::Listen, &body[..len]);
+    node.listen.clear();
+    if delivered {
+        node.listen_retry = None;
     } else {
-        note!("listen counts unacknowledged");
+        node.listen_retry = Some(Instant::now() + LISTEN_RETRY);
+        note!("listen counts unacknowledged, dropped");
     }
 }
 

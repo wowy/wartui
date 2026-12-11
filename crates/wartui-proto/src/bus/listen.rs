@@ -5,7 +5,9 @@
 //! heard nothing. A node counts every frame it receives while armed on a dwell, whatever its type,
 //! with the weakest RSSI and the noise floor the radio reported. It adds each dwell into one
 //! record per channel and sends them with its next heartbeat, so the cost is one message per
-//! heartbeat at any sweep rate. A record's `dwells` says how many dwells it covers.
+//! heartbeat at any sweep rate. A record's `dwells` says how many dwells it covers. Delivery is
+//! best-effort: a failed delivery's record can still reach the host later, so the node starts its
+//! counts afresh after every try rather than count a dwell twice.
 //!
 //! The body is the node's MAC, a count, then that many 12-byte records in [`SCAN_CHANNELS`]
 //! order, little-endian:

@@ -86,13 +86,15 @@ costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the fr
 | | | | 6 | `UpdateAbort` | 1 |
 | | | | 7 | `UpdateConfirm` | 0 |
 
-`Listen` goes behind each heartbeat while the node has dwelt since the last one it delivered: what
+`Listen` goes behind each heartbeat while the node has dwelt since the last one it tried: what
 its radio received on each channel, for the host's per-channel receive floor. The node's MAC, a
 count, then a 12-byte record per channel in scan-table order: the channel, the dwells it covers,
 frames of any type, beacons and probe responses, the weakest frame's RSSI, and the lowest and
 highest noise floor. The three readings are 0 on a channel that received no frame. The counts
-saturate, and a message the P4 does not acknowledge is kept and added to, so the next covers more
-dwells. Its layout is in [`bus/listen.rs`](../crates/wartui-proto/src/bus/listen.rs).
+saturate. It is best-effort, as a sighting batch is: a failed delivery's record can still reach the
+host when the P4 next clocks, so the node drops the counts either way rather than count a dwell
+twice, and waits 30 s before the next try. Its layout is in
+[`bus/listen.rs`](../crates/wartui-proto/src/bus/listen.rs).
 
 A heartbeat is never resent. Every other record waits for the peer to acknowledge the transfer that
 carried it, and is resent until it is, up to three tries. A node sends one transfer of records at a
