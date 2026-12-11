@@ -12,6 +12,10 @@ changelog:
       labels: [terminal-app]
     - title: Mobile Apps (shared)
       labels: [mobile-apps]
+    - title: Android app
+      labels: [android-app]
+    - title: iOS app
+      labels: [ios-app]
     - title: Pager app
       labels: [pager-app]
     - title: Node firmware

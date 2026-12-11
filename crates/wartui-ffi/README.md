@@ -267,8 +267,9 @@ check on every push and PR.
 **An iOS app** adds `swift/` as a local package (Xcode's "Add Package Dependencies", "Add
 Local", or `.package(path: "…/crates/wartui-ffi/swift")`) and imports `WartuiCore`. Its test runs
 on a simulator: `xcodebuild test -scheme WartuiCore -destination 'platform=iOS Simulator,…'`. CI
-builds the package and runs that test on `main` and on a PR labeled `bindings`; a branch without a
-PR asks for it with `gh workflow run bindings.yml --ref <branch>`.
+builds the package and runs that test when the binding changes, on a PR or on `main`
+(`.github/workflows/bindings.yml` lists the paths); any other branch asks for it with
+`gh workflow run bindings.yml --ref <branch>`.
 
 **SQLite's temporary storage.** An export and an upload sort through temporary files, and an
 upload builds its files in a directory of its own there too. An Android app names their directory
@@ -300,7 +301,7 @@ in-memory `SecretStore`; then, with that key, the simulated capture refused for 
 data, which contacts nothing; then the `app` stage, a `WartuiApp` that simulates three nodes, scans
 Wi-Fi and Bluetooth placed by a pushed fix, stops, and reads the summary. It needs `kotlinc` and
 `java`, or `swiftc`, on `PATH`, and fetches JNA and kotlinx-coroutines from Maven Central against
-pinned digests. CI runs it on macOS on `main` and on PRs labeled `bindings`
+pinned digests. CI runs it on macOS when the binding changes
 (`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
