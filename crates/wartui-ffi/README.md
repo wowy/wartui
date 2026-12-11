@@ -306,7 +306,8 @@ cargo install --locked --features cli cargo-about@0.9.3
 
 `licenses.sh` refuses any other release. CI installs the same one in three places, which change
 with it: the `licenses` job in `.github/workflows/wartui.yml`, the `package-ios` job in
-`.github/workflows/bindings.yml`, and `.github/actions/android-binding`. The `licenses` job runs on
+`.github/workflows/bindings.yml`, and `.github/actions/android-binding`, which every Android build
+in CI goes through, the release's APK included. The `licenses` job runs on
 every push and PR, so a dependency change fails it before the merge.
 
 `package/about.toml` lists the phones' targets, the accepted licenses in order of preference

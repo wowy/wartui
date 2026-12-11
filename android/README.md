@@ -87,8 +87,17 @@ adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures ar
    ```
 
    It needs Rust, a JDK, the Android SDK and the NDK
-   ([`crates/wartui-ffi/README.md` § "Packaging"](../crates/wartui-ffi/README.md#packaging)).
-   Build it again after any change to the Rust it compiles.
+   ([`crates/wartui-ffi/README.md` § "Packaging"](../crates/wartui-ffi/README.md#packaging)), and
+   cargo-about 0.9.3, which `package/licenses.sh` runs first to write the Rust crates' license
+   notices. It refuses any other release:
+
+   ```sh
+   cargo install --locked --features cli cargo-about@0.9.3
+   ```
+
+   The build fails on a crate whose license is not in `package/about.toml`'s accepted list. That
+   section's "License notices" says what to do. Build it again after any change to the Rust it
+   compiles.
 2. Build the app:
 
    ```sh
@@ -116,7 +125,7 @@ device. A simulated capture is test data: no site takes it.
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. It says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
-| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and the licenses of what the app ships. |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. |
 
 The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
