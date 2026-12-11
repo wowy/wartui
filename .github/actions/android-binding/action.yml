@@ -56,7 +56,7 @@ runs:
       run: crates/wartui-ffi/package/build.sh android
 
     - name: Save the generated binding
-      if: steps.build.outcome == 'success' && github.ref == 'refs/heads/main'
+      if: steps.build.outcome == 'success'  # probe E only: save on this PR too
       uses: actions/cache/save@v6
       with:
         path: android/wartui-core/generated
