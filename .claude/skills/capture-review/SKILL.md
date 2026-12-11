@@ -39,6 +39,10 @@ held. `--node` takes a slot label, a bus name or a board's last two octets.
 `wartui analyze` is the project's own loss accounting. Its `peak` lines give the arrival rate: the
 most sightings in any one second and any one minute, in total, per kind and per node.
 
+The survey's `floor` section reads how far down each node decoded on each channel, from the
+networks it heard, and flags a deaf receiver: one that heard plenty of networks but almost none
+weak ones (`references/checks.md`).
+
 The survey is a starting point, not the review. Its thresholds are blunt: read every section, not
 just the flags, and look for what it does not check (a node whose numbers are unlike its
 siblings', a figure that moves at the same minute as another).
@@ -56,7 +60,8 @@ networks either drive heard. On 5 GHz a network is heard almost only by the node
 channel, so a channel's recall follows the board that held it as much as the plan. Read `same
 board` (the channels one board held alone on both drives, which is the plan's own effect) and
 `boards` (what each board's own slot caught on the channels it held) before crediting either plan
-with a difference. A WARN in its `compare` section, such as a planner changed mid-drive or a
+with a difference. `channels` and `boards` also give the holder's share of networks at or below
+−82 dBm: near 0% is a deaf receiver, which explains a recall gap without the plan. A WARN in its `compare` section, such as a planner changed mid-drive or a
 different carrier, means the drives were not dealt alike.
 
 Then look at what the capture produced for the user, which the survey does not open:
