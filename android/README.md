@@ -15,6 +15,16 @@ generated binding it builds against ([`crates/wartui-ffi/README.md`](../crates/w
 | A release | `wartui-android-<tag>-debug.apk`, listed in the release's `SHA256SUMS` |
 | A pull request's "Android app" CI run | `wartui-android-<version>-<commit>-debug.apk`, among the run's artifacts |
 
+For a pull request, `<commit>` is the commit CI built, GitHub's merge of the branch into `main`,
+which the app's About box shows. From the run's page in a browser, the download is the APK itself.
+`gh run download` unpacks it as a zip into a directory, which does not install, so on the command
+line fetch it by its artifact id, which `gh api repos/wowy/wartui/actions/runs/<run>/artifacts`
+lists:
+
+```sh
+gh api repos/wowy/wartui/actions/artifacts/<id>/zip > wartui-android-<version>-<commit>-debug.apk
+```
+
 Check a release's APK against its sums, in the directory both were downloaded to:
 
 ```sh
@@ -43,13 +53,14 @@ so copy them off first, then back:
 
 ```sh
 adb shell am force-stop racing.deadbear.wartui
-adb exec-out run-as racing.deadbear.wartui tar c files/captures files/wartui.toml files/datastore > wartui-files.tar
+adb exec-out "run-as racing.deadbear.wartui tar c files/captures files/wartui.toml files/datastore 2>/dev/null" > wartui-files.tar
 tar tvf wartui-files.tar                       # check the captures are in it
 adb uninstall racing.deadbear.wartui
 adb install wartui-android-….apk
 adb shell monkey -p racing.deadbear.wartui 1    # launch once, so its files directory exists
 adb shell am force-stop racing.deadbear.wartui
-adb exec-in run-as racing.deadbear.wartui tar x < wartui-files.tar
+adb shell -T "run-as racing.deadbear.wartui tar x" < wartui-files.tar
+adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures are back
 ```
 
 | It copies | What it is |
@@ -59,7 +70,9 @@ adb exec-in run-as racing.deadbear.wartui tar x < wartui-files.tar
 | `files/datastore` | The phone's own preferences: screen, vibration, units and the map's |
 
 - **Force-stop first**, so no capture's SQLite write-ahead log is mid-write when it is copied.
-- **A path the app has not written yet makes `tar c` report it missing.** Leave it out.
+- **A path the app has not written yet is skipped.** `adb exec-out` mixes the phone's error
+  output into the archive, so `2>/dev/null` sits inside the quotes, where it runs on the phone,
+  and `tar`'s warning about the missing path goes nowhere.
 - **The API keys are not copied.** `files/api-keys` is sealed by an Android Keystore key that the
   uninstall deletes, so enter them again in Settings, under `api keys`.
 - **The map's saved streets are not copied.** `mbgl-offline.db` refills as the map is used.
