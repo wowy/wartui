@@ -1,0 +1,61 @@
+name: Android emulator
+description: Install and boot a headless API 33 x86_64 emulator, for `connectedAndroidTest`.
+
+# API 33 is the app's and the AAR's minimum, and x86_64 is what an `ubuntu-latest` runner
+# emulates. The workflow's `Show the emulator's log` step reads `$RUNNER_TEMP/emulator.log`.
+
+runs:
+  using: composite
+  steps:
+    - name: Let the runner user open KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+          sudo tee /etc/udev/rules.d/99-kvm.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+
+    # One directory named for both, since `avdmanager` and the emulator do not agree on a
+    # default.
+    - name: Install the emulator and the API 33 image
+      shell: bash
+      run: |
+        export ANDROID_AVD_HOME=$RUNNER_TEMP/avd
+        mkdir -p "$ANDROID_AVD_HOME"
+        echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+        tools=$ANDROID_HOME/cmdline-tools/latest/bin
+        yes | "$tools/sdkmanager" --licenses > /dev/null
+        # The download sometimes ends early ("Premature EOF"); a second try gets through.
+        for try in 1 2 3; do
+          if "$tools/sdkmanager" emulator platform-tools \
+            "system-images;android-33;default;x86_64"; then
+            break
+          fi
+          if [[ $try == 3 ]]; then
+            echo "the emulator did not install in 3 tries" >&2
+            exit 1
+          fi
+          echo "the install failed; trying again in 15 s" >&2
+          sleep 15
+        done
+        echo no | "$tools/avdmanager" create avd --name api33 \
+          --package "system-images;android-33;default;x86_64"
+
+    - name: Start the emulator
+      shell: bash
+      run: |
+        nohup "$ANDROID_HOME/emulator/emulator" -avd api33 -no-window -no-audio \
+          -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
+        emulator=$!
+        adb=$ANDROID_HOME/platform-tools/adb
+        for _ in $(seq 120); do
+          if ! kill -0 "$emulator" 2> /dev/null; then
+            echo "the emulator exited" >&2
+            exit 1
+          fi
+          booted=$("$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r' || true)
+          [[ $booted == 1 ]] && exit 0
+          sleep 5
+        done
+        echo "the emulator did not boot within 10 minutes" >&2
+        exit 1

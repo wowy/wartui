@@ -151,18 +151,25 @@ cargo clippy --release --features esp32p4,gps --target riscv32imafc-unknown-none
 A change to the node's radio start-up, `src/ble.rs` or an `esp-*` version also needs the fleet
 check in `firmware/node/README.md` § "Bench check", which no CI job can run.
 
-CI mirrors the workspace split: host crates on every push and PR; each firmware only
-when something it compiles changes, and `firmware/common` when it, `wartui-proto` or a
-firmware's `Cargo.toml` does. It runs `fmt` and `clippy` in each firmware directory, so a
-`wartui-proto` change that reaches the firmware is checked there too. The host workflow's
-`cargo machete` job reads every manifest, the firmware's included, on every push and PR, and
-its `Kotlin format` job runs ktlint's check then too. The phone jobs
-(`.github/workflows/bindings.yml`: the binding smoke tests, the Swift package and its simulator
-test, the Android AAR with its emulator test, the app's build and unit tests, and the phone-target
-checks) run on `main`, on a PR labeled `bindings`, and when dispatched by hand
-(`crates/wartui-ffi/README.md`). Each test job writes its suite's count to the run's summary from
-JUnit XML, and fails when the suite ran no tests. CI runs the host suite under cargo-nextest's
-`ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local command.
+CI mirrors the workspace split: host crates on every push and PR; each firmware only when something
+it compiles changes, and `firmware/common` when it, `wartui-proto` or a firmware's `Cargo.toml`
+does. It runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that reaches
+the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
+firmware's included, on every push and PR. Its `Kotlin format` job runs ktlint's check then too, and
+its `Phone targets` job builds the portable crates for Android and iOS. The phone workflows are
+path-filtered, as the firmware ones are, and no label starts or skips them:
+`.github/workflows/bindings.yml` (the binding's smoke tests, the Swift package and its simulator
+test, the Android AAR and its emulator test) runs when the binding's code or its build inputs
+change, and `.github/workflows/android-app.yml` (the app's build, unit tests and emulator test) when
+the app, the Gradle project or the binding's code does. On `main` both also run for any crate the
+library compiles. Each workflow's header lists its paths, and
+`gh workflow run <file> --ref <branch>` runs one by hand. The app's job takes the generated binding
+from a cache keyed on what it is built from, so an app-only change compiles no Rust
+(`.github/actions/android-binding`). The labeler's `bindings`, `android-app` and `ios-app` labels
+mark the same files, for the release notes. Each test job writes its suite's count to the run's
+summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
+cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local
+command.
 
 ## Releasing
 
@@ -172,11 +179,10 @@ binaries and creates the release.
 1. The release PR bumps `[workspace.package] version` in the root `Cargo.toml`, and `cargo check`
    updates `Cargo.lock` to match. `wartui-proto` keeps a version of its own, not the workspace's:
    the firmware lockfiles pin it, and a bump would break their `--locked` release builds. Label
-   the PR `bindings` as well as `skip-changelog`: the version bump changes every crate,
-   `wartui-ffi` included, and the phone jobs run only on a PR that carries the label.
-2. Before pushing `vX.Y.Z-rc.N`, check that `main`'s CI, Bindings included, is green on the commit
-   being tagged. A cancelled run counts as not green; dispatch another with
-   `gh workflow run bindings.yml --ref main`. Then push `vX.Y.Z-rc.N` for a dry run, which
+   the PR `skip-changelog`. The lock's change runs the phone workflows on it.
+2. Before pushing `vX.Y.Z-rc.N`, check that `main`'s CI, Bindings and Android app included, is
+   green on the commit being tagged. A cancelled run counts as not green; dispatch another with
+   `gh workflow run <file> --ref main`. Then push `vX.Y.Z-rc.N` for a dry run, which
    publishes a pre-release: a draft's assets are not served at the URL a release binary fetches
    from. On the bench, check that the rc binary's `flash-nodes`, `update-nodes` and
    `update-device` fetch the rc's own assets. The rc stays as a pre-release: it is history, and
@@ -309,10 +315,10 @@ the bottom one and a crate of its own.
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
   `wartui-app`, `wartui-mobile` and `wartui-ffi` compile for a phone. CI checks on every PR that
-  none of the five depends on those crates (`.github/workflows/wartui.yml`), and builds all five for
-  `aarch64-linux-android` and `aarch64-apple-ios` on `main`, on PRs labeled `bindings`, and when
-  dispatched by hand. On Android, where `wartui` runs in a terminal such as Termux, its `radio`
-  is a stub that refuses every call: a terminal there has no Bluetooth of its own.
+  none of the five depends on those crates, and builds all five for `aarch64-linux-android` and
+  `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On Android, where `wartui` runs in a
+  terminal such as Termux, its `radio` is a stub that refuses every call: a terminal there has no
+  Bluetooth of its own.
 - **`crates/wartui-usb`** — `FdPorts` (`pipe::Ports`), a userspace CDC-ACM driver for the bridge's
   CH343 over a USB descriptor the OS handed over, for a host with no serial ports of its own: a
   terminal on Android under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). It is

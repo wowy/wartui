@@ -2,15 +2,28 @@
 # release notes by. `all-globs-to-any-file` needs one changed file to match every glob, so a `!`
 # glob excludes. Markdown never earns an area label, as in `release.yml`'s `verify`, where markdown
 # does not count. The root `Cargo.toml` and `Cargo.lock` are left out, so a Dependabot lock bump
-# carries only `dependencies`. `bindings` is never applied here: it is the manual opt-in for the
-# costly phone CI jobs in `bindings.yml`.
+# carries only `dependencies`.
+#
+# A label starts no workflow: the labeler's token cannot, and the phone workflows filter on paths.
+# `bindings`, `android-app` and `ios-app` mark the same files as the triggers of `bindings.yml`
+# and `android-app.yml` (and the iOS app's, to come), which also run for the shared build inputs
+# left out here, such as `Cargo.lock` and the Gradle catalog.
 
 terminal-app:
   - changed-files:
-      - all-globs-to-any-file: ['{crates,tools}/**', '!crates/{wartui-ffi,wartui-bindgen,wartui-mobile}/**', '!crates/wartui-pager/**', '!tools/pager/**', '!**/*.md']
+      - all-globs-to-any-file: ['{crates,tools}/**', '!crates/{wartui-ffi,wartui-bindgen,wartui-mobile}/**', '!crates/wartui-pager/**', '!tools/pager/**', '!tools/android/previews.sh', '!tools/ci/**', '!**/*.md']
 mobile-apps:
   - changed-files:
-      - all-globs-to-any-file: ['{crates/{wartui-ffi,wartui-bindgen,wartui-mobile},android,tools/android}/**', '!**/*.md']
+      - all-globs-to-any-file: ['{crates/{wartui-ffi,wartui-bindgen,wartui-mobile},android,tools/android}/**', '!android/app/**', '!tools/android/previews.sh', '!**/*.md']
+bindings:
+  - changed-files:
+      - all-globs-to-any-file: ['{crates/{wartui-ffi,wartui-bindgen,wartui-mobile},android/wartui-core}/**', '!**/*.md']
+android-app:
+  - changed-files:
+      - all-globs-to-any-file: ['{android/app/**,tools/android/previews.sh}', '!**/*.md']
+ios-app:
+  - changed-files:
+      - all-globs-to-any-file: ['ios/**', '!**/*.md']
 pager-app:
   - changed-files:
       - all-globs-to-any-file: ['{crates/wartui-pager,tools/pager}/**', '!**/*.md']
@@ -25,4 +38,4 @@ documentation:
       - any-glob-to-any-file: ['**/*.md', 'docs/**']
 tooling:
   - changed-files:
-      - any-glob-to-any-file: ['.github/**', '.claude/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml', '.worktreeinclude']
+      - any-glob-to-any-file: ['.github/**', '.claude/**', 'tools/ci/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml', '.worktreeinclude']

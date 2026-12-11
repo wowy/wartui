@@ -27,8 +27,7 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
 
-      # Runs on every PR; the phone-target builds in bindings.yml run only on `main`, on PRs
-      # labeled `bindings`, or when dispatched.
+      # The `phone-targets` job below builds the same crates for the phones.
       - name: Portable crates name no desktop I/O
         run: |
           tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile -e normal --prefix none --target all --locked)
@@ -110,9 +109,9 @@ jobs:
         run: cargo machete
 
   # The hand-written Kotlin's format, the binding's smoke test included. It runs here, on every
-  # push and PR, and not with the phone jobs, which a PR without the `bindings` label skips: a
-  # misformatted file would land unchecked and fail `main`. It builds nothing, and the runner
-  # carries the Android SDK that Gradle asks for to configure the project.
+  # push and PR, and not in the path-filtered phone workflows, so every Kotlin file is checked
+  # whichever of them runs. It builds nothing, and the runner carries the Android SDK that Gradle
+  # asks for to configure the project.
   kotlin-format:
     name: Kotlin format
     runs-on: ubuntu-latest
@@ -123,6 +122,51 @@ jobs:
       - name: ktlint
         working-directory: android
         run: ./gradlew ktlintCheck
+
+  # The portable crates compile for each phone, on every PR: a core change that breaks a phone
+  # build fails here, not first in the path-filtered phone workflows on `main`.
+  phone-targets:
+    name: Phone targets
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # Bundled SQLite is compiled with the NDK's C compiler, for API 33, the library's minimum.
+      - name: Use the NDK's C compiler
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android33-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
+
+      - name: Check
+        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
+
+      # The terminal binary runs on Android too, as in Termux (`tools/termux/build.sh`); it does
+      # not build for iOS.
+      - name: Check the terminal binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
+
+      # The binary's Android-only code, which the workspace's clippy on a desktop never compiles.
+      # `--no-deps` keeps it to the binary.
+      - name: Lint the terminal binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          rustup component add clippy
+          cargo clippy -p wartui --no-deps --target ${{ matrix.target }} --locked -- -D warnings
 
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
   # It builds that target, so a dependency that stops compiling there fails the PR.

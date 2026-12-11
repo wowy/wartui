@@ -1,42 +1,73 @@
 name: Bindings
 
+# The phone binding, `crates/wartui-ffi`: its Kotlin and Swift smoke tests, the Swift package and
+# its test in an iOS simulator, and the Android AAR and its test on an emulator. The Android app
+# has a workflow of its own, `android-app.yml`, and the phone-target checks of the portable crates
+# run in `wartui.yml` on every PR.
+#
+# Path-filtered, as the firmware workflows are. A pull request runs it when the binding's own code
+# changes (the label `bindings` that `.github/labeler.yml` applies marks the same crates), or what
+# it builds with: the Android Gradle project's root, the NDK script, the workspace manifest and
+# lock. `main` also runs it when any crate the library compiles changes, so a core change that
+# breaks the binding shows at the merge. Markdown does not count. No label starts or skips it. A
+# branch without such a change asks for it with `gh workflow run bindings.yml --ref <branch>`.
+
 on:
   push:
     branches: ["main"]
+    paths:
+      - crates/wartui-ffi/**
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - android/wartui-core/**
+      - android/*.kts
+      - android/gradle.properties
+      - android/gradle/**
+      - tools/android/ndk.sh
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/bindings.yml
+      - .github/actions/android-binding/**
+      - .github/actions/android-emulator/**
+      - tools/ci/**
+      - crates/wartui-proto/**
+      - crates/wartui-bridge/**
+      - crates/wartui-core/**
+      - crates/wartui-app/**
+      - .cargo/**
+      - '!**/*.md'
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - crates/wartui-ffi/**
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - android/wartui-core/**
+      - android/*.kts
+      - android/gradle.properties
+      - android/gradle/**
+      - tools/android/ndk.sh
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/bindings.yml
+      - .github/actions/android-binding/**
+      - .github/actions/android-emulator/**
+      - tools/ci/**
+      - '!**/*.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.ref }}${{
-    (github.event_name == 'pull_request' && (github.event.pull_request.state != 'open' ||
-    (github.event.action == 'labeled' && github.event.label.name != 'bindings')))
-    && format('-skip-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
-# On a pull request these jobs run only when it is open and carries the `bindings` label
-# (`gh pr edit --add-label bindings`). They always run on `main` and when dispatched
-# (`gh workflow run bindings.yml --ref <branch>`). The condition tests whether the label is present,
-# so a PR without it skips on every run and a PR with it runs on every push. Adding `bindings`
-# starts a run; adding any other label does not, so labeling a PR for its area never rebuilds it.
-# A closed PR never runs, so relabeling a merged PR does not rebuild it either. Either run takes a
-# concurrency group of its own, because a run that skips must not cancel the run doing the work.
-# Removing the label opts the PR out, and later runs skip.
 jobs:
   smoke:
     name: Kotlin and Swift smoke tests
-    if: >-
-      github.event_name != 'pull_request' || (
-        github.event.pull_request.state == 'open' &&
-        contains(github.event.pull_request.labels.*.name, 'bindings') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
 
@@ -56,15 +87,10 @@ jobs:
       - name: Run the smoke tests
         run: crates/wartui-ffi/smoke/run.sh all
 
-  # Under the same condition as the other jobs: three release builds and a simulator's first boot on
-  # a fresh runner take about a quarter of an hour of macOS runner time.
+  # Three release builds and a simulator's first boot on a fresh runner take up to a quarter of an
+  # hour of macOS runner time.
   package-ios:
     name: Swift package and its test in an iOS simulator
-    if: >-
-      github.event_name != 'pull_request' || (
-        github.event.pull_request.state == 'open' &&
-        contains(github.event.pull_request.labels.*.name, 'bindings') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
     runs-on: xcode-27
 
     steps:
@@ -177,30 +203,18 @@ jobs:
           if-no-files-found: error
 
   package-android:
-    name: Android AAR and app, their tests on an API 33 emulator
-    if: >-
-      github.event_name != 'pull_request' || (
-        github.event.pull_request.state == 'open' &&
-        contains(github.event.pull_request.labels.*.name, 'bindings') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
+    name: Android AAR and its test on an API 33 emulator
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-
-      # A pull request reads the cache `main` saved, and saves none of its own.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - uses: gradle/actions/setup-gradle@v6
 
-      # The runner carries an Android SDK, its command-line tools and NDKs.
-      - name: Build the AAR
-        run: crates/wartui-ffi/package/build.sh android
+      # Always built here, since this job tests the build; on `main` the generated binding it
+      # leaves is cached for the app's workflow.
+      - uses: ./.github/actions/android-binding
+        with:
+          build: always
 
       - uses: actions/upload-artifact@v7
         with:
@@ -208,87 +222,16 @@ jobs:
           path: target/phone/android/wartui-core.aar
           if-no-files-found: error
 
-      # Packaging catches what the unit tests do not compile: resources, the manifest, dexing.
-      - name: Build the app
-        working-directory: android
-        run: ./gradlew :app:assembleDebug
+      - uses: ./.github/actions/android-emulator
 
-      - name: Run the app's unit tests
-        id: unit-tests
-        working-directory: android
-        run: ./gradlew :app:testDebugUnitTest
-
-      # Each suite's count in the run's summary, and a failure when it ran no test; one step per
-      # suite, so that guard holds for each. A failed test step still reports, a test that did not
-      # compile among them; one that never ran does not. `annotate_only` makes no check run, so the
-      # job needs no more than `contents: read`.
-      - name: Report the unit test count
-        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
-          check_name: App unit tests
-          annotate_only: true
-          require_tests: true
-
-      # API 33 is the AAR's minimum, and x86_64 is what this runner emulates.
-      - name: Let the runner user open KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-            sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      # One directory named for both, since `avdmanager` and the emulator do not agree on a
-      # default.
-      - name: Install the emulator and the API 33 image
-        run: |
-          export ANDROID_AVD_HOME=$RUNNER_TEMP/avd
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          tools=$ANDROID_HOME/cmdline-tools/latest/bin
-          yes | "$tools/sdkmanager" --licenses > /dev/null
-          # The download sometimes ends early ("Premature EOF"); a second try gets through.
-          for try in 1 2 3; do
-            if "$tools/sdkmanager" emulator platform-tools \
-              "system-images;android-33;default;x86_64"; then
-              break
-            fi
-            if [[ $try == 3 ]]; then
-              echo "the emulator did not install in 3 tries" >&2
-              exit 1
-            fi
-            echo "the install failed; trying again in 15 s" >&2
-            sleep 15
-          done
-          echo no | "$tools/avdmanager" create avd --name api33 \
-            --package "system-images;android-33;default;x86_64"
-
-      - name: Start the emulator
-        run: |
-          nohup "$ANDROID_HOME/emulator/emulator" -avd api33 -no-window -no-audio \
-            -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          emulator=$!
-          adb=$ANDROID_HOME/platform-tools/adb
-          for _ in $(seq 120); do
-            if ! kill -0 "$emulator" 2> /dev/null; then
-              echo "the emulator exited" >&2
-              exit 1
-            fi
-            booted=$("$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r' || true)
-            [[ $booted == 1 ]] && exit 0
-            sleep 5
-          done
-          echo "the emulator did not boot within 10 minutes" >&2
-          exit 1
-
-      - name: Run the tests on the emulator
+      - name: Run the test on the emulator
         id: emulator-tests
         working-directory: android
-        # `--continue` runs the app's suite after a failure in the AAR's, so each reports a count.
-        run: ./gradlew --continue :wartui-core:connectedAndroidTest :app:connectedDebugAndroidTest
+        run: ./gradlew :wartui-core:connectedAndroidTest
 
-      # As for the unit tests above.
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one that never ran does not. `annotate_only` makes no check run, so the job needs
+      # no more than `contents: read`.
       - name: Report the AAR's test count
         if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
@@ -298,104 +241,21 @@ jobs:
           annotate_only: true
           require_tests: true
 
-      # The app's own: a simulated scan started and stopped by touch.
-      - name: Report the app's emulator test count
-        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml
-          check_name: App on the emulator
-          annotate_only: true
-          require_tests: true
-
-      # Gradle names no failing test of a connected run, so the results it wrote say which.
       - name: Name the failing tests
         if: failure() && steps.emulator-tests.outcome == 'failure'
-        working-directory: android
         run: |
-          python3 - <<'EOF'
-          import glob
-          import xml.etree.ElementTree as ET
-
-          pattern = "*/build/outputs/androidTest-results/connected/**/TEST-*.xml"
-          paths = sorted(glob.glob(pattern, recursive=True))
-          if not paths:
-              print("No emulator test wrote a result.")
-          for path in paths:
-              try:
-                  cases = list(ET.parse(path).iter("testcase"))
-              except ET.ParseError as error:
-                  print(f"{path} could not be read: {error}")
-                  continue
-              for case in cases:
-                  name = f"{case.get('classname')}.{case.get('name')}"
-                  for outcome in [*case.iter("failure"), *case.iter("error")]:
-                      # Escaped and indented, so neither a name nor a message reads as a workflow
-                      # command.
-                      escaped = name.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-                      print(f"::error::{escaped} failed")
-                      print(f"--- {name}")
-                      text = outcome.text or outcome.get("message") or ""
-                      print("\n".join(f"  {line}" for line in text.splitlines()))
-          EOF
+          python3 -I tools/ci/name-failing-tests.py \
+            'android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml'
 
       - uses: actions/upload-artifact@v7
         if: failure() && steps.emulator-tests.outcome == 'failure'
         with:
           name: android-test-reports
           path: |
-            android/*/build/reports/androidTests/
-            android/*/build/outputs/androidTest-results/
+            android/wartui-core/build/reports/androidTests/
+            android/wartui-core/build/outputs/androidTest-results/
           if-no-files-found: ignore
 
       - name: Show the emulator's log
         if: failure()
         run: cat "$RUNNER_TEMP/emulator.log"
-
-  bindings:
-    name: Phone bindings
-    if: >-
-      github.event_name != 'pull_request' || (
-        github.event.pull_request.state == 'open' &&
-        contains(github.event.pull_request.labels.*.name, 'bindings') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'bindings'))
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-linux-android
-            os: ubuntu-latest
-          - target: aarch64-apple-ios
-            os: macos-latest
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      # Bundled SQLite is compiled with the NDK's C compiler, for API 33, the library's minimum.
-      - name: Use the NDK's C compiler
-        if: matrix.target == 'aarch64-linux-android'
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          echo "CC_aarch64_linux_android=$bin/aarch64-linux-android33-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$bin/llvm-ar" >> "$GITHUB_ENV"
-
-      - name: Check
-        run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
-
-      # The terminal binary runs on Android too, as in Termux (`tools/termux/build.sh`); it does
-      # not build for iOS.
-      - name: Check the terminal binary
-        if: matrix.target == 'aarch64-linux-android'
-        run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
-
-      # The binary's Android-only code, which the workspace's clippy on a desktop never compiles.
-      # `--no-deps` keeps it to the binary.
-      - name: Lint the terminal binary
-        if: matrix.target == 'aarch64-linux-android'
-        run: |
-          rustup component add clippy
-          cargo clippy -p wartui --no-deps --target ${{ matrix.target }} --locked -- -D warnings

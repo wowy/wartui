@@ -1,0 +1,137 @@
+name: Android app
+
+# The phone app in `android/app`: its build, its unit tests, and its test on an emulator, a
+# simulated scan started and stopped by touch. The binding it compiles against is tested in
+# `bindings.yml`.
+#
+# Path-filtered, as the firmware workflows are. A pull request runs it when the app changes, or
+# the Gradle project, the brand assets it packages, or the binding's code it compiles against
+# (the Kotlin the generator writes; the binding's Swift and smoke test do not count). `main` also
+# runs it when any crate the library compiles changes, so a core change that breaks the app shows
+# at the merge. Markdown does not count. No label starts or skips it: the labeler's `android-app`
+# marks the app's own files. A branch without such a change asks for it with
+# `gh workflow run android-app.yml --ref <branch>`.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - android/**
+      - assets/**
+      - tools/android/**
+      - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/swift/**'
+      - '!crates/wartui-ffi/smoke/**'
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/android-app.yml
+      - .github/actions/android-binding/**
+      - .github/actions/android-emulator/**
+      - tools/ci/**
+      - crates/wartui-proto/**
+      - crates/wartui-bridge/**
+      - crates/wartui-core/**
+      - crates/wartui-app/**
+      - .cargo/**
+      - '!**/*.md'
+  pull_request:
+    paths:
+      - android/**
+      - assets/**
+      - tools/android/**
+      - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/swift/**'
+      - '!crates/wartui-ffi/smoke/**'
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/android-app.yml
+      - .github/actions/android-binding/**
+      - .github/actions/android-emulator/**
+      - tools/ci/**
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  app:
+    name: Android app, its unit tests and its test on an API 33 emulator
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/setup-gradle@v6
+
+      # From the cache `main` saved when no crate it builds from has changed since, so an
+      # app-only change compiles no Rust; built otherwise.
+      - uses: ./.github/actions/android-binding
+
+      # Packaging catches what the unit tests do not compile: resources, the manifest, dexing.
+      - name: Build the app
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
+
+      - name: Run the app's unit tests
+        id: unit-tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest
+
+      # Each suite's count in the run's summary, and a failure when it ran no test; one step per
+      # suite, so that guard holds for each. A failed test step still reports, a test that did not
+      # compile among them; one that never ran does not. `annotate_only` makes no check run, so the
+      # job needs no more than `contents: read`.
+      - name: Report the unit test count
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+          check_name: App unit tests
+          annotate_only: true
+          require_tests: true
+
+      - uses: ./.github/actions/android-emulator
+
+      - name: Run the test on the emulator
+        id: emulator-tests
+        working-directory: android
+        run: ./gradlew :app:connectedDebugAndroidTest
+
+      - name: Report the emulator test count
+        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          check_name: App on the emulator
+          annotate_only: true
+          require_tests: true
+
+      - name: Name the failing tests
+        if: failure() && steps.emulator-tests.outcome == 'failure'
+        run: |
+          python3 -I tools/ci/name-failing-tests.py \
+            'android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml'
+
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.emulator-tests.outcome == 'failure'
+        with:
+          name: android-test-reports
+          path: |
+            android/app/build/reports/androidTests/
+            android/app/build/outputs/androidTest-results/
+          if-no-files-found: ignore
+
+      - name: Show the emulator's log
+        if: failure()
+        run: cat "$RUNNER_TEMP/emulator.log"

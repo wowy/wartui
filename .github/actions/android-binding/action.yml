@@ -1,0 +1,63 @@
+name: Android binding
+description: >-
+  Lay the generated binding (`android/wartui-core/generated/`: the Kotlin and `libwartui_ffi.so`
+  for each ABI) into the Gradle project, from the cache or from `package/build.sh android`.
+
+# `:wartui-core` compiles from `generated/`, and `:app` from `:wartui-core`, so with it in place
+# Gradle needs no Rust. The cache key hashes everything `build.sh android` reads: the crates the
+# library compiles, the workspace manifest and lock, the cargo config, `build.sh` (inside
+# `crates/wartui-ffi`), the NDK script and the Kotlin pin it passes the generator, and the NDK it
+# picks. The Rust toolchain is left out: a new stable changes the library's bytes, not its API,
+# and the next change to any of those files builds it afresh. Only `main` saves, as every cache
+# here does. The workflow sets up Gradle first: `build.sh` runs it.
+
+inputs:
+  build:
+    description: >-
+      `always` builds with `build.sh` whatever the cache holds (the binding's own job, which
+      tests the build and uploads the AAR); `on-miss` builds only when the cache has no copy.
+    default: on-miss
+
+runs:
+  using: composite
+  steps:
+    - name: Key the generated binding
+      id: key
+      shell: bash
+      run: |
+        ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-none}}
+        echo "key=android-binding-${{ runner.os }}-$(basename "$ndk")-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', 'android/gradle/libs.versions.toml') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the generated binding
+      id: restore
+      if: inputs.build != 'always'
+      uses: actions/cache/restore@v6
+      with:
+        path: android/wartui-core/generated
+        key: ${{ steps.key.outputs.key }}
+
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      with:
+        targets: aarch64-linux-android,x86_64-linux-android
+
+    # One cargo cache for every job that builds the Android library, whichever workflow runs it.
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      with:
+        shared-key: android-binding
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    # The runner carries an Android SDK, its command-line tools and NDKs.
+    - name: Build the binding
+      id: build
+      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: crates/wartui-ffi/package/build.sh android
+
+    - name: Save the generated binding
+      if: steps.build.outcome == 'success' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: android/wartui-core/generated
+        key: ${{ steps.key.outputs.key }}
