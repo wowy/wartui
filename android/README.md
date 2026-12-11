@@ -258,6 +258,12 @@ That resolves everything CI builds, the previews included. Run it over the commi
 in place of it: Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform,
 so a Mac records only the macOS one, and the file also holds the Linux one CI needs.
 
+Run it on a cold Gradle cache, `GRADLE_USER_HOME=$(mktemp -d)` before `./gradlew`. A cache that
+already holds the new versions, after a `--dependency-verification lenient` run say, skips the
+parent POMs and BOMs it has already parsed, so the file misses them and CI, whose cache is cold,
+fails on them. The same holds for removing versions nothing uses any more: list what is needed
+from an empty file on a cold cache, not a warm one.
+
 Dependabot moves AGP, Kotlin and the Compose compiler plugin together, in one grouped pull
 request. It holds JUnit's majors, since JUnit 6's tests on a device need API 35 and minSdk is 33,
 and ignores MapLibre's `-globe` builds, pre-releases its version parser reads as newer than
