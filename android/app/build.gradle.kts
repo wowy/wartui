@@ -52,10 +52,19 @@ val gitCommit: String =
 
 android {
     namespace = "racing.deadbear.wartui"
-    compileSdk =
-        libs.versions.compileSdk
-            .get()
-            .toInt()
+    compileSdk {
+        version =
+            release(
+                libs.versions.compileSdk
+                    .get()
+                    .toInt(),
+            ) {
+                minorApiLevel =
+                    libs.versions.compileSdkMinor
+                        .get()
+                        .toInt()
+            }
+    }
 
     defaultConfig {
         applicationId = "racing.deadbear.wartui"
