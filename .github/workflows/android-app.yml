@@ -2,7 +2,9 @@ name: Android app
 
 # The phone app in `android/app`: its build, its unit tests, and its test on an emulator, a
 # simulated scan started and stopped by touch. The binding it compiles against is tested in
-# `bindings.yml`.
+# `bindings.yml`. Each run uploads the debug APK, `wartui-android-<version>-<commit>-debug.apk`,
+# as a bare file a tester installs over any other debug build (they share the committed key,
+# `android/app/debug.keystore`), and the Compose previews as PNGs, `wartui-app-previews`.
 #
 # Path-filtered, as the firmware workflows are. A pull request runs it when the app changes, or
 # the Gradle project, the brand assets it packages, or the binding's code it compiles against
@@ -83,6 +85,24 @@ jobs:
         working-directory: android
         run: ./gradlew :app:assembleDebug
 
+      # Named with the version built and the commit `BuildConfig.GIT_COMMIT` carries, so the file
+      # says what the app's About shows. Uploaded before the tests, so a failing test still leaves
+      # the APK to look at. Unzipped, so the download installs as it is.
+      - name: Name the debug APK
+        id: apk
+        run: |
+          built=android/app/build/outputs/apk/debug
+          version=$(jq -r '.elements[0].versionName' "$built/output-metadata.json")
+          name="wartui-android-$version-$(git rev-parse --short HEAD)-debug.apk"
+          cp "$built/app-debug.apk" "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.apk.outputs.name }}
+          archive: false
+          if-no-files-found: error
+
       - name: Run the app's unit tests
         id: unit-tests
         working-directory: android
@@ -100,6 +120,29 @@ jobs:
           check_name: App unit tests
           annotate_only: true
           require_tests: true
+
+      # The runner carries no `android` CLI. The binary is pinned by version and checksum; a new
+      # one changes both.
+      - name: Install the android CLI
+        env:
+          VERSION: 1.1.16919734
+          SHA256: 2aabb936c5e67d580ba164a9ee6c01e5142db55e2cd567b5c57a25d92b1b84cf
+        run: |
+          bin=$RUNNER_TEMP/android-cli
+          mkdir -p "$bin"
+          curl -fsSL "https://dl.google.com/android/cli/$VERSION/linux_x86_64/android" -o "$bin/android"
+          echo "$SHA256  $bin/android" | sha256sum -c -
+          chmod +x "$bin/android"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Render the previews
+        run: tools/android/previews.sh "$RUNNER_TEMP/previews"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wartui-app-previews
+          path: ${{ runner.temp }}/previews
+          if-no-files-found: error
 
       - uses: ./.github/actions/android-emulator
 

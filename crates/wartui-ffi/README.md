@@ -259,7 +259,9 @@ aligned to less. JNA 5.19.1's `libjnidispatch.so` is aligned too.
 The repository's `android/` is the Gradle project that builds the AAR (`:wartui-core`) and the
 phone app (`:app`), with its wrapper and dependency verification
 (`gradle/verification-metadata.xml`); `gradle/libs.versions.toml` pins every version it builds
-with. Its `./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
+with. `:app` depends on `:wartui-core` as a project (`implementation(project(":wartui-core"))`),
+so it builds from the same `generated/` and never from the AAR file. Its
+`./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
 in a running emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin runs
 on a device. `./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
 test's included, against ktlint's defaults, and `./gradlew ktlintFormat` fixes it. CI runs the

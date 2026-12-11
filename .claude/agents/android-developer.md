@@ -19,7 +19,8 @@ not make — stop and report back rather than improvising a different design.
 ## The project
 
 - The Gradle project is `android/`; run `./gradlew` from there. `wartui-core` is the AAR over
-  the generated binding, and `app` is the phone app. The binding's Kotlin smoke test,
+  the generated binding, and `app`, in `android/app`, is the phone app, Wartui. Its manual is
+  `android/README.md`: keep it true when the app's behavior changes. The binding's Kotlin smoke test,
   `crates/wartui-ffi/smoke/kotlin`, is in scope too: ktlint reaches it from `android/`.
 - `generated/` is build output. Never edit or commit it. A change to the binding is a Rust change
   in `crates/wartui-ffi`: stop and report it.
@@ -78,6 +79,24 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
 - Inject through constructors, by hand. Add no DI framework unless the plan names one.
 - Text the operator reads lives in string resources.
 
+## The app's conventions
+
+- **The kit.** `ui/kit` holds the app's look: its boxes, buttons, rows, counts and sheets. A screen
+  composes kit pieces rather than styling Material components of its own. The kit builds without
+  the binding: it has its own `Tone` and `Heat`, and a screen maps the core's onto them in one
+  exhaustive `when`.
+- **`AppCore` is the one boundary to the binding.** A ViewModel holds `AppCore`, and its tests
+  mock `AppCore`, never the binding's types. Only `appcore`'s own tests mock `CoreHandle`.
+- **Words.** Text the operator reads is a string resource. Text that carries the model's values
+  is worded from what the binding gives, never worked out again in Kotlin. The board is "the
+  device", never "bridge", and a screen says what the operator sees, not which chip does it
+  (AGENTS.md § Conventions).
+- **Previews.** A component gets `@Preview`s, and the kit's `Gallery` shows every kit piece.
+  Before reporting a UI change done, run `tools/android/previews.sh OUT_DIR` and look at the PNGs
+  it changed.
+- **The debug key.** `app/debug.keystore` signs every debug build, on purpose and in public, so
+  each machine's APK updates another's. Never point a debug build at another key.
+
 ## Tests
 
 - JUnit 5 (Jupiter) and its `Assertions`. Never JUnit 4.
@@ -110,6 +129,7 @@ cd android
 ./gradlew ktlintCheck
 ./gradlew :<module>:testDebugUnitTest
 ./gradlew :<module>:compileDebugAndroidTestKotlin   # when its androidTest sources changed
+../tools/android/previews.sh OUT_DIR                 # when the app's UI changed: look at the PNGs
 ```
 
 If `crates/wartui-ffi/smoke/kotlin/Smoke.kt` changed, also run `crates/wartui-ffi/smoke/run.sh`.

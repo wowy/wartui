@@ -95,6 +95,23 @@ updates:
       - dependency-name: "sdio"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
+  # The phone app's Gradle project. Gradle checks every artifact against
+  # `android/gradle/verification-metadata.xml`, which Dependabot does not regenerate, so each of
+  # these PRs fails until the command in `android/README.md` § "Updating dependencies" is run on
+  # its branch and the file committed. AGP, Kotlin and the Compose compiler plugin (a Kotlin
+  # plugin, versioned with Kotlin) move together, by hand.
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "daily"
+    # `com.android.*` is AGP's plugins and its artifacts; `org.jetbrains.kotlin:*` and
+    # `org.jetbrains.kotlin.*` are Kotlin's and its plugins', the Compose compiler among them.
+    # `kotlinx` libraries are not held.
+    ignore:
+      - dependency-name: "com.android.*"
+      - dependency-name: "org.jetbrains.kotlin:*"
+      - dependency-name: "org.jetbrains.kotlin.*"
+
   - package-ecosystem: "github-actions"
     # Workflow files stored in the default location of `.github/workflows`
     # You don't need to specify `/.github/workflows` for `directory`. You can use `directory: "/"`.
