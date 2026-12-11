@@ -25,13 +25,14 @@ def main(patterns: list[str]) -> None:
         for case in cases:
             name = f"{case.get('classname')}.{case.get('name')}"
             for outcome in [*case.iter("failure"), *case.iter("error")]:
-                # Escaped and indented, so neither a name nor a message reads as a workflow
-                # command.
+                # Escaped, and each line of the message behind a bar: the runner reads a line
+                # as a workflow command after stripping its leading spaces, so indenting alone
+                # would not stop one.
                 escaped = name.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
                 print(f"::error::{escaped} failed")
                 print(f"--- {name}")
                 text = outcome.text or outcome.get("message") or ""
-                print("\n".join(f"  {line}" for line in text.splitlines()))
+                print("\n".join(f"  | {line}" for line in text.splitlines()))
 
 
 if __name__ == "__main__":

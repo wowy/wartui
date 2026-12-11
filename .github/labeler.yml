@@ -5,9 +5,10 @@
 # carries only `dependencies`.
 #
 # A label starts no workflow: the labeler's token cannot, and the phone workflows filter on paths.
-# `bindings`, `android-app` and `ios-app` mark the same files as the triggers of `bindings.yml`
-# and `android-app.yml` (and the iOS app's, to come), which also run for the shared build inputs
-# left out here, such as `Cargo.lock` and the Gradle catalog.
+# `bindings`, `android-app` and `ios-app` mark each area's own code, for the release notes. The
+# workflows' triggers are wider: `bindings.yml` and `android-app.yml` also run for what they
+# build with or package (`Cargo.lock`, the Gradle project, `assets/`), and the app's for the
+# binding's code it compiles against.
 
 terminal-app:
   - changed-files:

@@ -7,9 +7,13 @@ description: >-
 # Gradle needs no Rust. The cache key hashes everything `build.sh android` reads: the crates the
 # library compiles, the workspace manifest and lock, the cargo config, `build.sh` (inside
 # `crates/wartui-ffi`), the NDK script and the Kotlin pin it passes the generator, and the NDK it
-# picks. The Rust toolchain is left out: a new stable changes the library's bytes, not its API,
-# and the next change to any of those files builds it afresh. Only `main` saves, as every cache
-# here does. The workflow sets up Gradle first: `build.sh` runs it.
+# picks. Markdown is left out, as the workflows' path filters leave it out: a docs-only merge runs
+# nothing on `main` that would save under a new key. The Rust toolchain is left out too: a new
+# stable changes the library's bytes, not its API, and the next change to any of those files
+# builds it afresh. Only `main` saves, as every cache here does. On `main`, `bindings.yml` and
+# `android-app.yml` start together, so both build and the second save is refused as a duplicate:
+# the price of not making the app wait for the binding's whole workflow. The workflow sets up
+# Gradle first: `build.sh` runs it.
 
 inputs:
   build:
@@ -26,7 +30,7 @@ runs:
       shell: bash
       run: |
         ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-none}}
-        echo "key=android-binding-${{ runner.os }}-$(basename "$ndk")-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', 'android/gradle/libs.versions.toml') }}" >> "$GITHUB_OUTPUT"
+        echo "key=android-binding-${{ runner.os }}-$(basename "$ndk")-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', 'android/gradle/libs.versions.toml', '!**/*.md') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the generated binding
       id: restore
