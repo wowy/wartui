@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,7 +31,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
@@ -56,11 +57,13 @@ data class KeysActions(
  *
  * A key's text lives only in its field, and leaves it for the app core on SET. The field keeps
  * its text after SET until the key's mask changes, so a key that failed to save is still there to
- * set again. The field and the mask at SET are held in a plain `remember`, never
- * `rememberSaveable`, so no key reaches the saved-state Bundle that Android writes when it stops
- * the app. The fields are password fields with no suggestions, and while the page shows, the
- * window takes no screenshot and no recents thumbnail and offers nothing to autofill: the masked
- * keys are on screen.
+ * set again. It clears then only if it still holds the text sent, so what was typed after SET
+ * stays, and forgets its undo history, so undo cannot bring the key back. The field and the SET
+ * are held in a plain `remember`, never `rememberSaveable` or `rememberTextFieldState`, which
+ * saves too, so no key reaches the saved-state Bundle that Android writes when it stops the app.
+ * The fields are password fields with no suggestions, and while the page shows, the window takes
+ * no screenshot and no recents thumbnail and offers nothing to autofill: the masked keys are on
+ * screen.
  */
 @Composable
 fun ApiKeysPage(
@@ -95,12 +98,16 @@ private fun KeyBox(
     masked: String?,
     actions: KeysActions,
 ) {
-    var text by remember { mutableStateOf("") }
+    val field = remember { TextFieldState() }
     var sent by remember { mutableStateOf<SetSent?>(null) }
     LaunchedEffect(masked, sent) {
         val set = sent ?: return@LaunchedEffect
         if (keyLanded(set.before, masked)) {
-            text = ""
+            if (field.text.contentEquals(set.text)) {
+                field.clearText()
+                // Undo would bring the saved key back into the field.
+                field.undoState.clearHistory()
+            }
             sent = null
         }
     }
@@ -118,9 +125,8 @@ private fun KeyBox(
                 StatusLine(stringResource(R.string.key_not_set), Tone.Hint)
             }
         }
-        EntryField(
-            value = text,
-            onValueChange = { text = it },
+        SecureEntryField(
+            state = field,
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -128,17 +134,17 @@ private fun KeyBox(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done,
                 ),
-            visualTransformation = PasswordVisualTransformation(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BlockButton(
                 text = stringResource(R.string.keys_set),
                 onClick = {
-                    sent = SetSent(before = masked)
+                    val text = field.text.toString()
+                    sent = SetSent(before = masked, text = text)
                     actions.onSet(name, text)
                 },
                 modifier = Modifier.weight(1f),
-                enabled = text.isNotBlank(),
+                enabled = field.text.isNotBlank(),
             )
             BlockButton(
                 text = stringResource(R.string.keys_clear),
@@ -150,9 +156,10 @@ private fun KeyBox(
     }
 }
 
-/** A SET the page sent, against the key's mask as it stood then. */
+/** A SET the page sent: [text], against the key's mask as it stood then. */
 private data class SetSent(
     val before: String?,
+    val text: String,
 )
 
 /**
