@@ -1,5 +1,3 @@
-Open-source licenses
-
 Wartui is built on the open-source work below. Each entry names its
 license, whose full text follows the entries that share it.
 

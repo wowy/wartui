@@ -143,7 +143,6 @@ private val SampleLicenses =
     Licenses(
         app =
             listOf(
-                "Open-source licenses",
                 "Wartui is built on the open-source work below. Each entry names its\nlicense, whose full text follows the entries that share it.",
                 "$SampleRule\nAn example library\nExample License 1.0\n$SampleRule",
                 "Copyright 2026 The Example Authors\nPermission is granted to use this example as it is.",
