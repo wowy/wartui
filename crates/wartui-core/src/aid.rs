@@ -364,3 +364,4 @@ mod tests {
         assert_eq!(files.load(&BRIDGE), None);
     }
 }
+// CI probe C for #591.
