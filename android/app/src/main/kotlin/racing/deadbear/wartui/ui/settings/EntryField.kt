@@ -48,7 +48,7 @@ internal fun EntryField(
  * An [EntryField] for a secret, drawn the same. Each character shows as a bullet from the first
  * keystroke: [TextObfuscationMode.Hidden] rather than the default, which follows the phone's "Show
  * passwords" and usually reveals the last character typed. The field refuses copy and cut, and
- * reads to accessibility as a password of as many bullets as it has characters.
+ * reads to accessibility as a password of bullets, one per UTF-16 unit, as its cursor counts.
  */
 @Composable
 internal fun SecureEntryField(
@@ -57,10 +57,11 @@ internal fun SecureEntryField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     val colors = WartuiTheme.colors
-    val bullets = AnnotatedString("•".repeat(Character.codePointCount(state.text, 0, state.text.length)))
+    val bullets = AnnotatedString("•".repeat(state.text.length))
     BasicSecureTextField(
         state = state,
-        // BasicSecureTextField's own semantics carry the plaintext, so the bullets replace them.
+        // BasicSecureTextField's own semantics carry the plaintext, so bullets replace them. The
+        // caller's modifier is outer, so its values win on the node; SettingsFieldsTest guards it.
         modifier =
             modifier.fillMaxWidth().semantics {
                 editableText = bullets

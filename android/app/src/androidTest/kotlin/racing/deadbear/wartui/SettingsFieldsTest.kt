@@ -3,6 +3,7 @@ package racing.deadbear.wartui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -13,7 +14,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
 import androidx.test.platform.app.InstrumentationRegistry
 import de.mannodermaus.junit5.compose.ComposeContext
 import de.mannodermaus.junit5.compose.createComposeExtension
@@ -111,6 +115,23 @@ class SettingsFieldsTest {
                 assertEquals(listOf(KeyName.WDGWARS to KEY), set)
                 keys = keys.copy(wdgwars = MASK)
             }
+
+            waitForIdle()
+            assertEquals("", field().editableText())
+        }
+
+    @Test
+    fun `key field stays empty when undo follows a landed set`() =
+        compose.use {
+            showKeys()
+            field().performTextInput(KEY)
+            onAllNodesWithText(context.getString(R.string.keys_set)).onFirst().performClick()
+            runOnIdle { keys = keys.copy(wdgwars = MASK) }
+            waitForIdle()
+            assertEquals("", field().editableText())
+
+            // A hardware keyboard's undo must not bring the saved key back into the field.
+            field().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
 
             waitForIdle()
             assertEquals("", field().editableText())

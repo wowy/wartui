@@ -58,11 +58,12 @@ data class KeysActions(
  * A key's text lives only in its field, and leaves it for the app core on SET. The field keeps
  * its text after SET until the key's mask changes, so a key that failed to save is still there to
  * set again. It clears then only if it still holds the text sent, so what was typed after SET
- * stays. The field and the SET are held in a plain `remember`, never `rememberSaveable` or
- * `rememberTextFieldState`, which saves too, so no key reaches the saved-state Bundle that Android
- * writes when it stops the app. The fields are password fields with no suggestions, and while the
- * page shows, the window takes no screenshot and no recents thumbnail and offers nothing to
- * autofill: the masked keys are on screen.
+ * stays, and forgets its undo history, so undo cannot bring the key back. The field and the SET
+ * are held in a plain `remember`, never `rememberSaveable` or `rememberTextFieldState`, which
+ * saves too, so no key reaches the saved-state Bundle that Android writes when it stops the app.
+ * The fields are password fields with no suggestions, and while the page shows, the window takes
+ * no screenshot and no recents thumbnail and offers nothing to autofill: the masked keys are on
+ * screen.
  */
 @Composable
 fun ApiKeysPage(
@@ -102,7 +103,11 @@ private fun KeyBox(
     LaunchedEffect(masked, sent) {
         val set = sent ?: return@LaunchedEffect
         if (keyLanded(set.before, masked)) {
-            if (field.text.contentEquals(set.text)) field.clearText()
+            if (field.text.contentEquals(set.text)) {
+                field.clearText()
+                // Undo would bring the saved key back into the field.
+                field.undoState.clearHistory()
+            }
             sent = null
         }
     }
