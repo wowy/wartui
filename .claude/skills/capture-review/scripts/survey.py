@@ -95,6 +95,17 @@ GROUP_SQL = (f"CASE WHEN channel <= 14 THEN 0 WHEN channel IN "
 # any other number is in no group; the observations section flags those.
 GROUPED_SQL = f"kind='wifi' AND channel IN ({','.join(map(str, SCAN_CHANNELS))})"
 
+# The floor section's line between a weak decode and a strong one, in dBm. A healthy C5 decodes
+# down to about -92, so 30-70% of the networks it hears on a channel have their strongest
+# sighting at or below this; a deaf one decodes nothing below about -78, and 0-2% do.
+FLOOR_DBM = -82
+
+# A node and channel get a floor line from this many networks, and a deaf flag from
+# DEAF_MIN_NETWORKS with under DEAF_SHARE of them at or below FLOOR_DBM.
+FLOOR_MIN_NETWORKS = 20
+DEAF_MIN_NETWORKS = 50
+DEAF_SHARE = 0.05
+
 
 def channel_group(channel):
     """The index into GROUPS of `channel`."""
@@ -1624,6 +1635,62 @@ def channel_yield(db, ctx):
             print(f"  {title} by channel  " + "  ".join(f"{c}:{n}" for c, n in mine))
 
 
+def best_rssi(db):
+    """(slot, channel) -> each network's strongest RSSI there, over the rows the yield section
+    counts: what that node decoded of each network it heard on that channel."""
+    out = defaultdict(list)
+    for slot, channel, best in db.q(f"SELECT slot, channel, MAX(rssi) FROM observation "
+                                    f"WHERE {GROUPED_SQL} AND bssid != X'000000000000' "
+                                    "GROUP BY slot, channel, bssid"):
+        out[(slot, channel)].append(best)
+    return out
+
+
+def low_share(values):
+    """The share of `values` at or below FLOOR_DBM, or None for none."""
+    return sum(1 for v in values if v <= FLOOR_DBM) / len(values) if values else None
+
+
+def floor_sql(slot, channel):
+    return (f"SELECT COUNT(*), SUM(best <= {FLOOR_DBM}) FROM (SELECT bssid, MAX(rssi) best "
+            f"FROM observation WHERE kind='wifi' AND slot='{slot}' AND channel={channel} "
+            "GROUP BY bssid)")
+
+
+def floor(db, ctx):
+    """How far down each node decoded on each channel, read from the networks it heard: a deaf
+    receiver hears the strong networks and none of the weak ones. Inferred, so it needs enough
+    networks to say anything."""
+    section("floor")
+    best = best_rssi(db)
+    shown = sorted(((s, c) for (s, c), v in best.items() if len(v) >= FLOOR_MIN_NETWORKS),
+                   key=lambda k: (channel_group(k[1]), k[1], "AB".find(k[0][0]), k[0]))
+    if not shown:
+        print(f"  no node heard {FLOOR_MIN_NETWORKS}+ networks on one channel")
+        return
+    print(f"  per node and channel with {FLOOR_MIN_NETWORKS}+ networks: the weakest decode (p10 "
+          f"of each network's strongest RSSI) and the share at or below {FLOOR_DBM} dBm")
+    print(f"  {'node':<12} {'ch':>4}  {'networks':>8}  {'weakest':>7}  {'<=' + str(FLOOR_DBM):>7}")
+    group = None
+    for slot, channel in shown:
+        values = best[(slot, channel)]
+        share = low_share(values)
+        deaf = len(values) >= DEAF_MIN_NETWORKS and share < DEAF_SHARE
+        if deaf:
+            flag("WARN", "floor",
+                 f"{named(slot)} on channel {channel}: {share:.1%} of "
+                 f"{len(values)} networks at or below {FLOOR_DBM} dBm, weakest decode "
+                 f"{pctile(values, 10)} dBm: a deaf receiver on that channel",
+                 floor_sql(slot, channel))
+        if not wanted(ctx, slot):
+            continue
+        if channel_group(channel) != group:
+            group = channel_group(channel)
+            print(f"  {GROUPS[group]}")
+        print(f"  {named(slot):<12} {channel:>4}  {len(values):>8}  {pctile(values, 10):>7}  "
+              f"{share:>7.1%}{'  deaf' if deaf else ''}")
+
+
 def uploads(db, ctx):
     section("uploads")
     rows = db.q("SELECT site, uploaded_at, job, rows, through_id, result FROM upload ORDER BY id")
@@ -1866,13 +1933,17 @@ class Capture:
                 self.stopped += dt
         # Over the networks the yield section counts: bssid -> Counter(channel -> rows), and
         # (slot, channel) -> the networks that slot heard on that channel.
+        # (slot, channel) -> bssid -> that slot's strongest RSSI of it there, for the floor.
         self.rows = defaultdict(Counter)
         self.heard = defaultdict(set)
-        for bssid, channel, slot, n in db.q(f"SELECT bssid, channel, slot, COUNT(*) FROM "
-                                            f"observation WHERE {GROUPED_SQL} GROUP BY 1, 2, 3"):
+        self.best = defaultdict(dict)
+        for bssid, channel, slot, n, best in db.q(f"SELECT bssid, channel, slot, COUNT(*), "
+                                                  f"MAX(rssi) FROM observation WHERE "
+                                                  f"{GROUPED_SQL} GROUP BY 1, 2, 3"):
             if bssid != ZERO_BSSID:
                 self.rows[bssid][channel] += n
                 self.heard[(slot, channel)].add(bssid)
+                self.best[(slot, channel)][bssid] = best
         self.holders = self._holders(db)
 
     def _holders(self, db):
@@ -1924,6 +1995,18 @@ class Capture:
             return "-"
         slot, mac, size, mixed = h
         return f"{self.label(slot)} {short(mac)} 1/{size}{'*' if mixed else ''}"
+
+    def low(self, slot, channels):
+        """`slot`'s share of the networks it heard on `channels` whose strongest sighting there
+        is at or below FLOOR_DBM, as (share or None, networks)."""
+        values = [v for c in channels for v in self.best.get((slot, c), {}).values()]
+        return low_share(values), len(values)
+
+    def low_text(self, channel):
+        """The holder of `channel`'s share at or below FLOOR_DBM there, as printed."""
+        h = self.holder(channel)
+        share = None if h is None else self.low(h[0], [channel])[0]
+        return "-" if share is None else f"{share:.0%}"
 
     def setting(self, key):
         """A dealing setting as printed: its value, or each value it took during the drive."""
@@ -2141,16 +2224,19 @@ def compare_channels(a, b, counts):
     section("channels")
     print("  holder: the node whose shares held the channel longest, its board and share size "
           f"(* other nodes together held it {MIXED_SHARE:.0%}+ of the time); = the same board, "
-          "alone, on both")
+          f"alone, on both; <={FLOOR_DBM}: the share of the holder's networks there whose "
+          f"strongest sighting is at or below {FLOOR_DBM} dBm, near 0% from a deaf receiver")
+    low = f"<={FLOOR_DBM}"
     print(f"  {'ch':>4} {'group':<11} {a.name + ' holder':<18} {b.name + ' holder':<18} "
-          f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}")
+          f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}  "
+          f"{low + ' ' + a.name:>7} {low + ' ' + b.name:>7}")
     order = sorted(counts, key=lambda c: (channel_group(c), -counts[c][0], c))
     for c in order:
         union, fa, fb, _ = counts[c]
         same = "=" if same_board(a, b, c) else " "
         print(f"  {c:>4} {GROUPS[channel_group(c)]:<11} {a.holder_text(c):<18} "
               f"{b.holder_text(c):<18} {union:>5}  {recall(fa, union):>14}  "
-              f"{recall(fb, union):>14} {same}")
+              f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} {same}")
         ha, hb = a.holder(c), b.holder(c)
         # A mixed channel's yield is several boards', so no one board is named for it.
         if (union >= WEAK_UNION and abs(fa - fb) >= SWING * union and ha and hb
@@ -2208,15 +2294,22 @@ def compare_boards(a, b, counts):
                 mine = [ch for ch in held if (ch > 14) == five and ch in counts]
                 union = sum(counts[ch][0] for ch in mine)
                 found = sum(len(counts[ch][3] & c.heard.get((slot, ch), set())) for ch in mine)
+                low, heard = c.low(slot, mine)
                 if mine:
-                    bands.append(f"{title} GHz {recall(found, union)} "
+                    low_text = "" if low is None else f", {low:.0%} <={FLOOR_DBM}"
+                    bands.append(f"{title} GHz {recall(found, union)}{low_text} "
                                  f"({' '.join(map(str, mine))})")
                 if five and union >= WEAK_UNION and found < WEAK_RECALL * union:
+                    # Few weak networks among the ones it did hear names the receiver's floor;
+                    # a normal share leaves the cause open.
+                    why = (f"a deaf receiver: {low:.1%} of the {heard} networks it heard there "
+                           f"at or below {FLOOR_DBM} dBm"
+                           if low is not None and low < DEAF_SHARE else
+                           "a weak 5 GHz receiver, or its place in the enclosure")
                     flag("INFO", "board",
                          f"board {short(mac)} ({c.label(slot)} on {c.name}) caught "
                          f"{pct(found, union)} of the {union} networks on the 5 GHz channels it "
-                         f"held ({' '.join(map(str, mine))}): a weak 5 GHz receiver, or its "
-                         "place in the enclosure",
+                         f"held ({' '.join(map(str, mine))}): {why}",
                          f"SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE "
                          f"slot='{slot}' AND channel > 14 GROUP BY 1")
             parts.append(f"{c.name} {c.label(slot)}  " + ("  ".join(bands) or "held nothing"))
@@ -2283,6 +2376,7 @@ def main():
     observations(db, ctx)
     gps(db, ctx)
     channel_yield(db, ctx)
+    floor(db, ctx)
     raw_frames(db, ctx)
     uploads(db, ctx)
     if args.log:
