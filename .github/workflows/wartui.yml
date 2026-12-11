@@ -31,8 +31,8 @@ jobs:
       - name: Portable crates name no desktop I/O
         run: |
           tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile -e normal --prefix none --target all --locked)
-          if grep -E '^(serialport|btleplug|dbus) ' <<< "$tree"; then
-            echo "wartui-bridge, wartui-core, wartui-app, wartui-ffi or wartui-mobile depends on a desktop I/O crate" >&2
+          if grep -E '^(serialport|btleplug|dbus|trouble-host|wartui-central) ' <<< "$tree"; then
+            echo "wartui-bridge, wartui-core, wartui-app, wartui-ffi or wartui-mobile depends on a desktop I/O or Bluetooth stack crate" >&2
             exit 1
           fi
           direct=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile -e normal --prefix none --depth 1 --target all --locked)
@@ -234,11 +234,12 @@ jobs:
           fi
 
       # Each binary by `-p`: a workspace build pulls in uniffi-bindgen, which needs 64-bit atomics.
-      # The example builds apart, so its dev-dependencies' features stay out of the binaries.
+      # The examples build apart, so their dev-dependencies' features stay out of the binaries.
       - name: Build
         run: |
           cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui -p wartui-pager --locked
           cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-usb --example hci_check --locked
+          cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-central --example link --locked
 
       # Stamps `git describe`'s version, `v1.2.3-14-gdeec97b`, into the payload and its name.
       - name: Package the Pager payload

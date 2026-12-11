@@ -1,0 +1,453 @@
+//! The handle's side: the [`Radio`] and the [`Connection`] the driver calls, and what they share
+//! with the thread that runs the stack.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, BoxStream};
+use futures_util::{FutureExt as _, StreamExt as _};
+use tokio::sync::{mpsc, oneshot, watch};
+use wartui_bridge::pipe::{
+    Connected, Connection, Incoming, Radio, RadioError, RadioTraits, Recalled, Sighting, WriteKind,
+};
+use wartui_proto::mac::Mac;
+
+use crate::actor::{self, Transport};
+use crate::{BondStore, advert, error};
+
+/// The devices one scan keeps. Any advertiser can claim to be one, so past it a new one is
+/// ignored.
+const MAX_HEARD: usize = 64;
+/// The sightings held for a driver that has yet to read them. One that does not fit is yielded
+/// when the device is heard again.
+const SIGHTINGS: usize = 64;
+
+/// The answer to one request.
+pub(crate) type Reply<T, E = RadioError> = oneshot::Sender<Result<T, E>>;
+
+/// What the handle asks of the thread.
+pub(crate) enum Command {
+    Scan { sightings: mpsc::Sender<Sighting>, reply: Reply<()> },
+    StopScan { done: oneshot::Sender<()> },
+    Connect { peer: Mac, reply: Reply<Connected> },
+    Abandon { peer: Mac, done: oneshot::Sender<()> },
+    Pair { peer: Mac, reply: Reply<(), PairError> },
+    Stop,
+}
+
+/// What a [`Link`] asks of the connection it holds.
+pub(crate) enum Request {
+    Discover(Reply<()>),
+    Subscribe(Reply<mpsc::UnboundedReceiver<Incoming>>),
+    Write { bytes: Vec<u8>, kind: WriteKind, reply: Reply<()> },
+}
+
+/// The end a [`Link`] asks for.
+pub(crate) struct Close {
+    pub unsubscribe: bool,
+    pub done: oneshot::Sender<()>,
+}
+
+/// Why a pairing failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PairError {
+    /// The device was not heard, or did not connect, in time.
+    #[error("the device was not reached in time")]
+    NotReached,
+    /// The device refused, or the pairing failed, for this reason.
+    #[error("pairing failed: {0}")]
+    Failed(String),
+    /// The device ended the link before the pairing was done, for this reason.
+    #[error("{0} before pairing was done")]
+    HungUp(String),
+    /// The pairing succeeded and its bond could not be saved, so this host does not hold it.
+    #[error("the pairing could not be saved: {0}")]
+    NotSaved(String),
+    /// The radio failed, or is busy with another link.
+    #[error(transparent)]
+    Radio(#[from] RadioError),
+}
+
+/// What the handles and the thread share.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    /// Why the radio serves no more. Set once.
+    over: OnceLock<RadioError>,
+    heard: Mutex<Heard>,
+}
+
+/// The scan's hearing.
+#[derive(Debug, Default)]
+struct Heard {
+    /// What this scan has yielded of each device, kept until the next one starts.
+    seen: BTreeMap<Mac, Sighting>,
+    /// Where the scan under way yields.
+    sightings: Option<mpsc::Sender<Sighting>>,
+}
+
+impl Shared {
+    /// The radio serves no more, for `error` unless it already had a reason. Ends the scan's
+    /// stream.
+    pub fn end(&self, error: RadioError) {
+        let _ = self.over.set(error);
+        self.end_scan();
+    }
+
+    /// Why a call went unanswered.
+    pub fn ended(&self) -> RadioError {
+        let gave_up = || error::other("the Bluetooth radio gave the call up");
+        self.over.get().cloned().unwrap_or_else(gave_up)
+    }
+
+    /// Start yielding into `sightings`, with nothing heard yet.
+    pub fn begin_scan(&self, sightings: mpsc::Sender<Sighting>) {
+        *self.heard() = Heard { seen: BTreeMap::new(), sightings: Some(sightings) };
+    }
+
+    /// End the scan's stream.
+    pub fn end_scan(&self) {
+        self.heard().sightings = None;
+    }
+
+    /// A device advertised. It is yielded when first heard, and again when what is known of it
+    /// changes. Called from within the stack's receive loop, so it waits on nothing.
+    pub fn hear(&self, peer: Mac, mut sighting: Sighting) {
+        let mut heard = self.heard();
+        let Heard { seen, sightings: Some(sightings) } = &mut *heard else { return };
+        match seen.get(&peer) {
+            Some(known) => {
+                if sighting.name.is_none() {
+                    sighting.name.clone_from(&known.name);
+                }
+                if *known == sighting {
+                    return;
+                }
+            }
+            None if seen.len() >= MAX_HEARD => return,
+            None => {}
+        }
+        if sightings.try_send(sighting.clone()).is_ok() {
+            seen.insert(peer, sighting);
+        }
+    }
+
+    fn heard(&self) -> MutexGuard<'_, Heard> {
+        // Every write leaves it whole, so a panic elsewhere leaves nothing torn.
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// wartui's own Bluetooth central as the link driver's radio. The [crate docs](crate) have how it
+/// works.
+///
+/// Dropping it ends its thread, and any link with it, without waiting for either.
+pub struct CentralRadio {
+    commands: mpsc::UnboundedSender<Command>,
+    shared: Arc<Shared>,
+    bonds: BondStore,
+    /// Closes once the thread has let go of the transport.
+    running: watch::Receiver<()>,
+}
+
+impl CentralRadio {
+    /// A radio over `transport`, whose controller is switched on and reset, with the bonds in
+    /// `bonds`. It starts the thread the stack runs on.
+    ///
+    /// # Errors
+    /// The thread could not be started.
+    pub fn start<T: Transport>(transport: Arc<T>, bonds: BondStore) -> io::Result<Self> {
+        let (commands, asked) = mpsc::unbounded_channel();
+        let (finished, running) = watch::channel(());
+        let shared = Arc::new(Shared::default());
+        let (stack, held) = (Arc::clone(&shared), bonds.clone());
+        std::thread::Builder::new().name("bluetooth".to_owned()).spawn(move || {
+            // Dropped last, and by a panic too, once `run` has dropped the transport.
+            let _finished = finished;
+            let _over = Over(Arc::clone(&stack));
+            actor::run(transport, &stack, held, asked);
+        })?;
+        Ok(Self { commands, shared, bonds, running })
+    }
+
+    /// Pair with `peer`, a key a [`Sighting`] gave, and keep the bond in the store. The device
+    /// must be taking pairings. A bond already held for it is set aside, and replaced only by a
+    /// pairing that succeeds. Dropping the future cancels it.
+    ///
+    /// It does not check that the device kept the bond: a later [`Radio::connect`] does.
+    ///
+    /// # Errors
+    /// Why it failed.
+    pub async fn pair(&self, peer: &str) -> Result<(), PairError> {
+        let peer = advert::peer(peer)?;
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::Pair { peer, reply });
+        answer.await.unwrap_or_else(|_| Err(self.shared.ended().into()))
+    }
+
+    /// Close any link, end the thread, and wait until it has dropped the transport. Every later
+    /// call fails.
+    pub async fn stop(&self) {
+        self.send(Command::Stop);
+        let mut running = self.running.clone();
+        while running.changed().await.is_ok() {}
+    }
+
+    /// The thread may have ended, and then the answer never comes.
+    fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    fn serving(&self) -> Result<(), RadioError> {
+        self.shared.over.get().map_or(Ok(()), |error| Err(error.clone()))
+    }
+}
+
+/// Leaves the radio over however the thread ends.
+struct Over(Arc<Shared>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.end(error::other("the Bluetooth radio stopped"));
+    }
+}
+
+impl fmt::Debug for CentralRadio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CentralRadio").field("over", &self.shared.over).finish_non_exhaustive()
+    }
+}
+
+impl Radio for CentralRadio {
+    fn traits(&self) -> RadioTraits {
+        RadioTraits { pairs_on_connect: false, macos: false }
+    }
+
+    fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        async move {
+            self.serving()?;
+            let peer = advert::peer(key)?;
+            let key = advert::key(&peer);
+            let held = self.bonds.get(&key).is_some();
+            Ok(held.then(|| Recalled { peer: key, octets: Some(octets(&peer)) }))
+        }
+        .boxed()
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        async move {
+            let (sightings, mut heard) = mpsc::channel(SIGHTINGS);
+            let (reply, answer) = oneshot::channel();
+            self.send(Command::Scan { sightings, reply });
+            answer.await.unwrap_or_else(|_| Err(self.shared.ended()))?;
+            Ok(stream::poll_fn(move |cx| heard.poll_recv(cx)).boxed())
+        }
+        .boxed()
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        async move {
+            let (done, stopped) = oneshot::channel();
+            self.send(Command::StopScan { done });
+            let _ = stopped.await;
+        }
+        .boxed()
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        async move {
+            self.serving()?;
+            let mut known = self.shared.heard().seen.clone();
+            for key in self.bonds.peers() {
+                // A key edited by hand names no device.
+                let Ok(peer) = advert::peer(&key) else { continue };
+                known.entry(peer).or_insert_with(|| Sighting {
+                    peer: key,
+                    octets: octets(&peer),
+                    name: None,
+                    live: false,
+                });
+            }
+            Ok(known.into_values().collect())
+        }
+        .boxed()
+    }
+
+    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        async move {
+            let peer = advert::peer(peer)?;
+            let (reply, answer) = oneshot::channel();
+            self.send(Command::Connect { peer, reply });
+            answer.await.unwrap_or_else(|_| Err(self.shared.ended()))
+        }
+        .boxed()
+    }
+
+    fn abandon<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, ()> {
+        async move {
+            let Ok(peer) = advert::peer(peer) else { return };
+            let (done, abandoned) = oneshot::channel();
+            self.send(Command::Abandon { peer, done });
+            let _ = abandoned.await;
+        }
+        .boxed()
+    }
+}
+
+/// The octets a device's id carries, which end its address too.
+fn octets(peer: &Mac) -> [u8; 2] {
+    [peer[4], peer[5]]
+}
+
+/// What a [`Link`] and the connection it holds share.
+#[derive(Debug)]
+pub(crate) struct LinkState {
+    mtu: u16,
+    /// Why the link ended. Set once.
+    ended: OnceLock<RadioError>,
+    radio: Arc<Shared>,
+}
+
+impl LinkState {
+    pub fn new(mtu: u16, radio: Arc<Shared>) -> Self {
+        Self { mtu, ended: OnceLock::new(), radio }
+    }
+
+    /// The link ended, for `error`.
+    pub fn end(&self, error: RadioError) {
+        let _ = self.ended.set(error);
+    }
+
+    /// Why the link ended, when it has.
+    fn over(&self) -> Option<&RadioError> {
+        self.ended.get().or_else(|| self.radio.over.get())
+    }
+}
+
+/// The driver's handle on one link. Dropped without a close, it ends the link.
+pub(crate) struct Link {
+    state: Arc<LinkState>,
+    requests: mpsc::UnboundedSender<Request>,
+    close: oneshot::Sender<Close>,
+}
+
+/// The thread's end of a [`Link`].
+pub(crate) struct Asked {
+    pub requests: mpsc::UnboundedReceiver<Request>,
+    /// Fails once the [`Link`] is dropped.
+    pub close: oneshot::Receiver<Close>,
+}
+
+impl Link {
+    pub fn new(state: Arc<LinkState>) -> (Self, Asked) {
+        let (requests, asked) = mpsc::unbounded_channel();
+        let (close, closed) = oneshot::channel();
+        (Self { state, requests, close }, Asked { requests: asked, close: closed })
+    }
+
+    async fn ask<T>(&self, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, RadioError> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.requests.send(request(reply));
+        answer.await.unwrap_or_else(|_| {
+            Err(self.state.over().cloned().unwrap_or_else(|| self.state.radio.ended()))
+        })
+    }
+}
+
+impl Connection for Link {
+    fn discover(&mut self) -> BoxFuture<'_, Result<(), RadioError>> {
+        self.ask(Request::Discover).boxed()
+    }
+
+    fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
+        async move {
+            let mut incoming = self.ask(Request::Subscribe).await?;
+            Ok(stream::poll_fn(move |cx| incoming.poll_recv(cx)).boxed())
+        }
+        .boxed()
+    }
+
+    fn mtu(&self) -> u16 {
+        self.state.mtu
+    }
+
+    fn write<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+        kind: WriteKind,
+    ) -> BoxFuture<'a, Result<(), RadioError>> {
+        let bytes = bytes.to_vec();
+        self.ask(move |reply| Request::Write { bytes, kind, reply }).boxed()
+    }
+
+    fn is_connected(&self) -> BoxFuture<'_, bool> {
+        std::future::ready(self.state.over().is_none()).boxed()
+    }
+
+    fn close(self: Box<Self>, unsubscribe: bool) -> BoxFuture<'static, ()> {
+        async move {
+            let (done, closed) = oneshot::channel();
+            let _ = self.close.send(Close { unsubscribe, done });
+            let _ = closed.await;
+        }
+        .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PEER: Mac = [0xC2, 0x00, 0x5E, 0x10, 0x57, 0x84];
+
+    fn heard(name: Option<&str>) -> Sighting {
+        Sighting {
+            peer: advert::key(&PEER),
+            octets: octets(&PEER),
+            name: name.map(str::to_owned),
+            live: true,
+        }
+    }
+
+    #[test]
+    fn scan_yields_a_device_again_when_what_is_known_changes() {
+        let shared = Shared::default();
+        let (sightings, mut yielded) = mpsc::channel(8);
+        shared.begin_scan(sightings);
+        for name in [None, None, Some("a"), None, Some("a"), Some("b")] {
+            shared.hear(PEER, heard(name));
+        }
+        for name in [None, Some("a"), Some("b")] {
+            assert_eq!(yielded.try_recv(), Ok(heard(name)));
+        }
+        assert!(yielded.try_recv().is_err());
+        shared.end_scan();
+        assert_eq!(yielded.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn scan_yields_a_device_later_when_the_stream_was_full() {
+        let shared = Shared::default();
+        let (sightings, mut yielded) = mpsc::channel(1);
+        shared.begin_scan(sightings);
+        shared.hear(PEER, heard(None));
+        shared.hear(PEER, heard(Some("a")));
+        assert_eq!(yielded.try_recv(), Ok(heard(None)));
+        shared.hear(PEER, heard(Some("a")));
+        assert_eq!(yielded.try_recv(), Ok(heard(Some("a"))));
+    }
+
+    #[test]
+    fn scan_keeps_a_bounded_list_when_many_devices_advertise() {
+        let shared = Shared::default();
+        let (sightings, _yielded) = mpsc::channel(4 * MAX_HEARD);
+        shared.begin_scan(sightings);
+        for n in 0..2 * MAX_HEARD as u16 {
+            let [high, low] = n.to_be_bytes();
+            shared.hear([0xC2, 0, 0, 0, high, low], heard(None));
+        }
+        assert_eq!(shared.heard().seen.len(), MAX_HEARD);
+    }
+}

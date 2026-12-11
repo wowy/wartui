@@ -6,7 +6,9 @@
 //! subscribes. The two meet here, so each driver is the same code whatever is under it, and is
 //! tested against a fake rather than a board. `wartui-desktop` holds the desktop's adapters, built
 //! on the `serialport` and `btleplug` crates: `SerialPorts` and `BleRadio`. `wartui-usb` holds a
-//! [`Ports`] over a USB descriptor, for a host with no serial ports: `FdPorts`.
+//! [`Ports`] over a USB descriptor, for a host with no serial ports: `FdPorts`. `wartui-central`
+//! holds a [`Radio`] on a Bluetooth stack of wartui's own, for a host whose OS cannot carry the
+//! link: `CentralRadio`.
 //!
 //! **What a [`Ports`] adapter owes the driver**, which relies on each point:
 //!
@@ -45,11 +47,12 @@
 //! - [`RadioErrorKind::NotBonded`] is the peer's ATT Insufficient Authentication or Encryption
 //!   answer to a subscription or a write request.
 //! - [`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`] and
-//!   [`RadioErrorKind::PeerForgotBond`] are for an adapter whose OS names them, from any call. The
-//!   driver reports each as its own cause, so a front end asks the operator for the remedy
-//!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings). Any other
-//!   failure is [`RadioErrorKind::Other`]: btleplug names none of the three, so the desktop's
-//!   adapter never reports them.
+//!   [`RadioErrorKind::PeerForgotBond`] are for an adapter whose stack names them, from any call.
+//!   The driver reports each as its own cause, so a front end asks the operator for the remedy
+//!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings, or the device
+//!   paired again where wartui holds the bonds itself). Any other failure is
+//!   [`RadioErrorKind::Other`]: btleplug names none of the three, so the desktop's adapter never
+//!   reports them.
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
 //!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
@@ -163,8 +166,9 @@ pub enum RadioErrorKind {
     PoweredOff,
     /// The OS does not let this app use Bluetooth.
     Unauthorized,
-    /// The OS holds a bond for the peer, and the peer answers that it holds none (CoreBluetooth's
-    /// "peer removed pairing information"). The remedy is the operator's, in the OS's settings.
+    /// This host holds a bond for the peer, and the peer answers that it holds none
+    /// (CoreBluetooth's "peer removed pairing information"). The remedy is the operator's: the
+    /// bond forgotten in the OS's settings, or a new pairing where wartui holds the bonds itself.
     PeerForgotBond,
     /// Anything else, in the stack's words.
     Other,

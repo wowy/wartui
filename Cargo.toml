@@ -21,6 +21,11 @@ uniffi = { version = "0.33.0", default-features = false }
 # (`docs/mips-build-findings.md`). Drop this when a nusb release has the fix.
 [patch.crates-io]
 nusb = { git = "https://github.com/wowy/nusb", rev = "cf505904192bdd3a84b653a0ec3ab6a0c38a1e22" }
+# The fork and rev the C6's host builds on (`firmware/p4-radio/Cargo.toml`, which has why). The two
+# move together, so both ends of the link run one stack. `wartui-central` relies on what this rev
+# does where TrouBLE promises nothing, and keeps its `log` feature off: at this rev that logs
+# identity keys. Read the crate's `//!` again against any new rev.
+trouble-host = { git = "https://github.com/wowy/trouble", rev = "b048afad96c1aa9df3f0350b28e13ff94b7812f0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
