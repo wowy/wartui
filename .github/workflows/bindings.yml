@@ -258,4 +258,9 @@ jobs:
 
       - name: Show the emulator's log
         if: failure()
-        run: cat "$RUNNER_TEMP/emulator.log"
+        run: |
+          if [[ -f $RUNNER_TEMP/emulator.log ]]; then
+            cat "$RUNNER_TEMP/emulator.log"
+          else
+            echo "the emulator never started, so it wrote no log"
+          fi

@@ -24,7 +24,8 @@ runs:
         mkdir -p "$ANDROID_AVD_HOME"
         echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
         tools=$ANDROID_HOME/cmdline-tools/latest/bin
-        yes | "$tools/sdkmanager" --licenses > /dev/null
+        # An action's bash runs with `pipefail`, and `yes` ends on a broken pipe.
+        (yes || true) | "$tools/sdkmanager" --licenses > /dev/null
         # The download sometimes ends early ("Premature EOF"); a second try gets through.
         for try in 1 2 3; do
           if "$tools/sdkmanager" emulator platform-tools \
