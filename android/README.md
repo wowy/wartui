@@ -258,13 +258,25 @@ That resolves everything CI builds, the previews included. Run it over the commi
 in place of it: Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform,
 so a Mac records only the macOS one, and the file also holds the Linux one CI needs.
 
+A new AGP version brings a new `aapt2`, and a Mac does not record its Linux jar, so add that by
+hand. The `aapt2` component's version is the AGP version and a build number, `9.5.3-16666295`
+today; give the component an `<artifact>` element for `aapt2-<agp>-<build>-linux.jar`, shaped
+like the old version's, with the sha256 of the jar on Google's Maven:
+
+```sh
+v=9.5.3-16666295
+maven=https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2
+curl -sSfL "$maven/$v/aapt2-$v-linux.jar" | shasum -a 256
+```
+
 Run it on a cold Gradle cache, `GRADLE_USER_HOME=$(mktemp -d)` before `./gradlew`. A cache that
 already holds the new versions, after a `--dependency-verification lenient` run say, skips the
 parent POMs and BOMs it has already parsed, so the file misses them and CI, whose cache is cold,
 fails on them. The same holds for removing versions nothing uses any more: list what is needed
 from an empty file on a cold cache, not a warm one. An empty file loses the `aapt2` jar for the
-platform you did not run on, `aapt2-<agp>-linux.jar` on a Mac, so copy that `<artifact>` element
-from the old file into the new file's `aapt2` component of the same version before committing.
+platform you did not run on, `aapt2-<agp>-<build>-linux.jar` on a Mac, so copy that `<artifact>`
+element from the old file into the new file's `aapt2` component of the same version before
+committing, or add it from Google's Maven as above if the version is new.
 The `aapt2` POM and `aapt2-proto`'s jar and module are the same on every platform, so the new file
 already holds them.
 
