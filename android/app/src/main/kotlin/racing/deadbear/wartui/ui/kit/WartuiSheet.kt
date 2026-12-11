@@ -15,13 +15,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.ui.theme.WartuiTheme
+
+// The sheet opens whole and leaves whole, with no half-open stop.
+@OptIn(ExperimentalMaterial3Api::class)
+private val OpenOrHidden = setOf(SheetValue.Hidden, SheetValue.Expanded)
 
 /**
  * The kit's one bottom sheet: the raised container under a top rule, with no drag handle. Every
@@ -45,12 +49,14 @@ fun WartuiSheet(
     dismissable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // The state is remembered once, so the check reads the latest answer: an upload's sheet turns
-    // undismissable while it sends and dismissable again once it ends.
+    // The check reads the latest answer through one lambda: an upload's sheet turns undismissable
+    // while it sends and dismissable again once it ends. The state is keyed on the lambda, so one
+    // that captured `dismissable` itself would rebuild the state, and replay its opening, each time.
     val allowed by rememberUpdatedState(dismissable)
     val state =
-        rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
+        rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = OpenOrHidden,
             confirmValueChange = { value -> allowed || value != SheetValue.Hidden },
         )
     ModalBottomSheet(

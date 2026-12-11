@@ -105,9 +105,7 @@ class ScanViewModel(
                 screens.locationSettings()
             }
 
-            null -> {
-                Unit
-            }
+            null -> {}
         }
     }
 
