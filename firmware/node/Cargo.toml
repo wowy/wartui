@@ -33,7 +33,7 @@ esp-hal = { version = "1.2.2", features = ["esp32c5", "unstable"] }
 # because these boards are USB and the alternative costs a runtime probe per
 # line. `critical-section` is left off: nothing here prints from more than one
 # task.
-esp-println = { version = "0.18.0", default-features = false, features = [
+esp-println = { version = "0.19.0", default-features = false, features = [
   "esp32c5",
   "jtag-serial",
 ] }
