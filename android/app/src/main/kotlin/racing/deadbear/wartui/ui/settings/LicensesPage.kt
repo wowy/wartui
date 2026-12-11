@@ -80,12 +80,16 @@ fun LicensesPage(
         itemsIndexed(licenses.rust, key = { i, _ -> "rust-$i" }, contentType = { _, _ -> BLOCK }) { i, block ->
             NoticeBlock(block, Modifier.padding(top = if (i == 0) line * 2 else line))
         }
-        item(key = BACK, contentType = BACK) {
-            BlockButton(
-                text = stringResource(R.string.settings_back),
-                onClick = onBack,
-                modifier = Modifier.padding(top = PieceGap),
-            )
+        // Until the files are read, BACK would sit under the empty title box and then jump
+        // thousands of lines down, so a tap meant for the text would leave the page.
+        if (licenses.app.isNotEmpty()) {
+            item(key = BACK, contentType = BACK) {
+                BlockButton(
+                    text = stringResource(R.string.settings_back),
+                    onClick = onBack,
+                    modifier = Modifier.padding(top = PieceGap),
+                )
+            }
         }
     }
 }
