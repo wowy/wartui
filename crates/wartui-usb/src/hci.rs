@@ -14,6 +14,13 @@
 //! knows no such connection, and TrouBLE 0.8 aborts on it, because its receive loop runs before
 //! its own reset completes. `HCI_Reset` ends every connection, and it is the first command a host
 //! sends, so its Command Complete is where the new host's stream begins.
+//!
+//! **A read that fails ends the stream until the next reset.** Part of a packet is lost with it, so
+//! what follows cannot be told from a header. The gate closes, as for a new host.
+//!
+//! **A connection's data comes before its end.** The two streams are separate endpoints, and events
+//! are read first, so a Disconnection Complete would pass data that arrived before it, which a host
+//! stack then discards. [`Intake::takes_acl_first`] says when the waiting ACL goes in first.
 
 use std::collections::VecDeque;
 
@@ -30,6 +37,9 @@ pub const OPCODE_RESET: u16 = 0x0c03;
 
 /// `HCI_Reset` as a whole command packet.
 pub const RESET: [u8; 3] = [0x03, 0x0c, 0x00];
+
+/// The event code of Disconnection Complete.
+const EVENT_DISCONNECTION_COMPLETE: u8 = 0x05;
 
 /// The event code of Command Complete.
 const EVENT_COMMAND_COMPLETE: u8 = 0x0e;
@@ -137,15 +147,6 @@ pub struct Desynchronized {
     pub claimed: usize,
 }
 
-/// One stream's reassembly.
-#[derive(Debug, Default)]
-struct Reassembly {
-    /// The packet being read, in full or in part.
-    partial: Vec<u8>,
-    /// Whether that packet began before the gate opened, so it is dropped when it ends.
-    stale: bool,
-}
-
 /// Reassembles the controller's transfers into HCI packets, behind the reset gate.
 ///
 /// **The gate.** It starts closed, and yields nothing until the Command Complete for `HCI_Reset`
@@ -155,13 +156,17 @@ struct Reassembly {
 /// **A killed process may have read half an event**, whose other half is then the first thing the
 /// endpoint sends. Read as a header, that tail would claim bytes that never come and swallow the
 /// answer. So while the gate is closed, a transfer that starts with the answer is taken as the
-/// answer, whatever was pending: the event fits the smallest USB packet.
+/// answer, whatever was pending: the event fits the smallest USB packet. An ACL packet in hand is
+/// forgotten as the gate opens, since the rest of it may never come, and the new connection's data
+/// would fill it.
 #[derive(Debug, Default)]
 pub struct Intake {
-    events: Reassembly,
-    acl: Reassembly,
-    ready_events: VecDeque<Packet>,
-    ready_acl: VecDeque<Packet>,
+    /// The event being read, in full or in part.
+    event: Vec<u8>,
+    /// The ACL packet being read, in full or in part.
+    acl: Vec<u8>,
+    /// The whole packets, in the order they ended.
+    ready: VecDeque<Packet>,
     open: bool,
     dropped: u64,
 }
@@ -179,100 +184,96 @@ impl Intake {
         self.open
     }
 
-    /// The packets dropped at the closed gate.
+    /// The packets dropped at the closed gate, or as it closed, parts of packets among them.
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
 
-    /// Close the gate for the next host, and drop what is queued for the last one.
+    /// Close the gate until the next reset is answered, and drop what is in hand and what is queued.
     pub fn close(&mut self) {
         self.open = false;
-        self.dropped += (self.ready_events.len() + self.ready_acl.len()) as u64;
-        self.ready_events.clear();
-        self.ready_acl.clear();
-        // The rest of a packet in hand is still to come, and is as stale.
-        self.events.stale = !self.events.partial.is_empty();
-        self.acl.stale = !self.acl.partial.is_empty();
+        self.dropped += self.ready.len() as u64;
+        self.ready.clear();
+        self.forget(Pipe::Event);
+        self.forget(Pipe::Acl);
     }
 
-    /// Forget the packet in hand on `pipe`, part of which a failed transfer lost.
-    pub fn lose(&mut self, pipe: Pipe) {
-        *self.reassembly(pipe) = Reassembly::default();
+    /// Whether the ACL transfers that have completed must be fed before `event`, the next event
+    /// transfer. With the gate closed they must, since `event` may open it and they came before. With
+    /// it open, they must when `event` starts a Disconnection Complete.
+    #[must_use]
+    pub fn takes_acl_first(&self, event: &[u8]) -> bool {
+        !self.open
+            || (self.event.is_empty() && event.first() == Some(&EVENT_DISCONNECTION_COMPLETE))
     }
 
     /// Take one completed transfer's bytes from `pipe`.
     ///
     /// # Errors
-    /// [`Desynchronized`], which drops the rest of the transfer. With the gate closed it is only
-    /// counted, since what arrives there belongs to no one.
+    /// [`Desynchronized`], which closes the gate. With the gate closed already it is only counted,
+    /// since what arrives there belongs to no one.
     pub fn feed(&mut self, pipe: Pipe, mut transfer: &[u8]) -> Result<(), Desynchronized> {
         if pipe == Pipe::Event && !self.open && is_reset_complete(transfer) {
-            if !self.events.partial.is_empty() {
-                self.dropped += 1;
-            }
-            self.events = Reassembly::default();
+            self.forget(pipe);
         }
         while !transfer.is_empty() {
             let header_len = pipe.header_len();
-            let hand = self.reassembly(pipe);
-            let Some(end) = packet_len(pipe, &hand.partial) else {
-                take(&mut hand.partial, &mut transfer, header_len);
+            let hand = self.hand(pipe);
+            let Some(end) = packet_len(pipe, hand) else {
+                take(hand, &mut transfer, header_len);
                 // A header that claims no data is already a whole packet.
-                if packet_len(pipe, &hand.partial) == Some(header_len) {
+                if packet_len(pipe, hand) == Some(header_len) {
                     self.finish(pipe);
                 }
                 continue;
             };
-            if pipe == Pipe::Acl && end - header_len > ACL_DATA_MAX {
-                self.lose(pipe);
-                if self.open {
-                    return Err(Desynchronized { claimed: end - header_len });
-                }
-                self.dropped += 1;
-                return Ok(());
+            let claimed = end - header_len;
+            if pipe == Pipe::Acl && claimed > ACL_DATA_MAX {
+                let open = self.open;
+                self.close();
+                return if open { Err(Desynchronized { claimed }) } else { Ok(()) };
             }
-            take(&mut hand.partial, &mut transfer, end);
-            if hand.partial.len() == end {
+            take(hand, &mut transfer, end);
+            if hand.len() == end {
                 self.finish(pipe);
             }
         }
         Ok(())
     }
 
-    /// The next whole event.
-    pub fn next_event(&mut self) -> Option<Packet> {
-        self.ready_events.pop_front()
+    /// The next whole packet.
+    pub fn next_packet(&mut self) -> Option<Packet> {
+        self.ready.pop_front()
     }
 
-    /// The next whole ACL packet.
-    pub fn next_acl(&mut self) -> Option<Packet> {
-        self.ready_acl.pop_front()
-    }
-
-    fn reassembly(&mut self, pipe: Pipe) -> &mut Reassembly {
+    /// The packet in hand on `pipe`.
+    fn hand(&mut self, pipe: Pipe) -> &mut Vec<u8> {
         match pipe {
-            Pipe::Event => &mut self.events,
+            Pipe::Event => &mut self.event,
             Pipe::Acl => &mut self.acl,
+        }
+    }
+
+    /// Drop the packet in hand on `pipe`, if there is one.
+    fn forget(&mut self, pipe: Pipe) {
+        if !std::mem::take(self.hand(pipe)).is_empty() {
+            self.dropped += 1;
         }
     }
 
     /// Queue the packet in hand on `pipe`, or drop it at the gate.
     fn finish(&mut self, pipe: Pipe) {
-        let Reassembly { partial: bytes, stale } = std::mem::take(self.reassembly(pipe));
-        if !self.open && pipe == Pipe::Event && !stale && is_reset_complete(&bytes) {
+        if !self.open && pipe == Pipe::Event && is_reset_complete(&self.event) {
             self.open = true;
-            // An ACL packet half read now began on a connection the reset ended.
-            self.acl.stale = !self.acl.partial.is_empty();
-        } else if !self.open || stale {
-            self.dropped += 1;
-            return;
+            self.forget(Pipe::Acl);
         }
-        let queue = match pipe {
-            Pipe::Event => &mut self.ready_events,
-            Pipe::Acl => &mut self.ready_acl,
-        };
-        queue.push_back(Packet { pipe, bytes });
+        if self.open {
+            let bytes = std::mem::take(self.hand(pipe));
+            self.ready.push_back(Packet { pipe, bytes });
+        } else {
+            self.forget(pipe);
+        }
     }
 }
 
@@ -390,7 +391,7 @@ mod tests {
     fn open() -> Intake {
         let mut intake = Intake::new();
         intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
-        assert_eq!(intake.next_event().unwrap().bytes, RESET_COMPLETE);
+        assert_eq!(intake.next_packet().unwrap().bytes, RESET_COMPLETE);
         intake
     }
 
@@ -407,6 +408,18 @@ mod tests {
         bytes
     }
 
+    /// The reset's answer opens the gate, and what follows on both pipes comes out whole.
+    fn assert_reads_after_reset(intake: &mut Intake) {
+        let (data, later) = (acl(0x0040, 8), event(0x13, 5));
+        intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
+        intake.feed(Pipe::Acl, &data).unwrap();
+        intake.feed(Pipe::Event, &later).unwrap();
+        for bytes in [RESET_COMPLETE.to_vec(), data, later] {
+            assert_eq!(intake.next_packet().unwrap().bytes, bytes);
+        }
+        assert_eq!(intake.next_packet(), None);
+    }
+
     fn feed_in(intake: &mut Intake, pipe: Pipe, bytes: &[u8], transfer: usize) {
         for part in bytes.chunks(transfer) {
             intake.feed(pipe, part).unwrap();
@@ -419,8 +432,8 @@ mod tests {
         let (long, data) = (event(0x3e, 43), acl(0x0040, 1021));
         feed_in(&mut intake, Pipe::Event, &long, 16);
         feed_in(&mut intake, Pipe::Acl, &data, 512);
-        assert_eq!(intake.next_event(), Some(Packet { pipe: Pipe::Event, bytes: long }));
-        assert_eq!(intake.next_acl(), Some(Packet { pipe: Pipe::Acl, bytes: data }));
+        assert_eq!(intake.next_packet(), Some(Packet { pipe: Pipe::Event, bytes: long }));
+        assert_eq!(intake.next_packet(), Some(Packet { pipe: Pipe::Acl, bytes: data }));
     }
 
     #[test]
@@ -428,7 +441,7 @@ mod tests {
         let mut intake = open();
         let data = acl(0x0040, 5);
         feed_in(&mut intake, Pipe::Acl, &data, 3);
-        assert_eq!(intake.next_acl().unwrap().bytes, data);
+        assert_eq!(intake.next_packet().unwrap().bytes, data);
     }
 
     #[test]
@@ -438,8 +451,8 @@ mod tests {
         // No short transfer follows either.
         feed_in(&mut intake, Pipe::Event, &long, 16);
         feed_in(&mut intake, Pipe::Acl, &data, 512);
-        assert_eq!(intake.next_event().unwrap().bytes, long);
-        assert_eq!(intake.next_acl().unwrap().bytes, data);
+        assert_eq!(intake.next_packet().unwrap().bytes, long);
+        assert_eq!(intake.next_packet().unwrap().bytes, data);
     }
 
     #[test]
@@ -449,16 +462,16 @@ mod tests {
         let packets = [event(0x13, 5), event(0x77, 0), event(0x0f, 4)];
         intake.feed(Pipe::Event, &packets.concat()).unwrap();
         for packet in packets {
-            assert_eq!(intake.next_event().unwrap().bytes, packet);
+            assert_eq!(intake.next_packet().unwrap().bytes, packet);
         }
-        assert_eq!(intake.next_event(), None);
+        assert_eq!(intake.next_packet(), None);
     }
 
     #[test]
     fn intake_yields_packet_when_header_claims_no_data_and_ends_transfer() {
         let mut intake = open();
         intake.feed(Pipe::Acl, &acl(0x0040, 0)).unwrap();
-        assert_eq!(intake.next_acl().unwrap().bytes, acl(0x0040, 0));
+        assert_eq!(intake.next_packet().unwrap().bytes, acl(0x0040, 0));
     }
 
     #[test]
@@ -468,31 +481,50 @@ mod tests {
         intake.feed(Pipe::Acl, &data[..10]).unwrap();
         intake.feed(Pipe::Acl, &[]).unwrap();
         intake.feed(Pipe::Acl, &data[10..]).unwrap();
-        assert_eq!(intake.next_acl().unwrap().bytes, data);
+        assert_eq!(intake.next_packet().unwrap().bytes, data);
     }
 
     #[test]
-    fn intake_fails_when_acl_length_is_out_of_bounds() {
+    fn intake_fails_and_closes_gate_when_acl_length_is_out_of_bounds() {
         let mut intake = open();
         let largest = acl(0x0040, ACL_DATA_MAX as u16);
         feed_in(&mut intake, Pipe::Acl, &largest, 512);
-        assert_eq!(intake.next_acl().unwrap().bytes, largest);
+        assert_eq!(intake.next_packet().unwrap().bytes, largest);
         assert_eq!(
             intake.feed(Pipe::Acl, &[0x40, 0x00, 0x01, 0x04, 0xaa]),
             Err(Desynchronized { claimed: 1025 })
         );
-        // The bad header is gone, so the next packet stands alone.
+        assert!(!intake.is_open());
         intake.feed(Pipe::Acl, &acl(0x0040, 8)).unwrap();
-        assert_eq!(intake.next_acl().unwrap().bytes, acl(0x0040, 8));
+        assert_eq!(intake.next_packet(), None);
+        assert_reads_after_reset(&mut intake);
     }
 
     #[test]
-    fn intake_forgets_partial_packet_when_transfer_fails() {
+    fn intake_keeps_feed_order_when_both_pipes_have_packets() {
         let mut intake = open();
+        intake.feed(Pipe::Acl, &acl(0x0040, 8)).unwrap();
+        intake.feed(Pipe::Event, &event(0x05, 4)).unwrap();
+        intake.feed(Pipe::Acl, &acl(0x0041, 8)).unwrap();
+        for bytes in [acl(0x0040, 8), event(0x05, 4), acl(0x0041, 8)] {
+            assert_eq!(intake.next_packet().unwrap().bytes, bytes);
+        }
+    }
+
+    #[test]
+    fn intake_takes_acl_first_when_event_is_a_disconnection() {
+        let mut intake = open();
+        assert!(intake.takes_acl_first(&event(0x05, 4)));
+        assert!(!intake.takes_acl_first(&event(0x13, 5)));
+        assert!(!intake.takes_acl_first(&[]));
+        // The same byte inside an event is data.
         intake.feed(Pipe::Event, &event(0x3e, 43)[..16]).unwrap();
-        intake.lose(Pipe::Event);
-        intake.feed(Pipe::Event, &event(0x0f, 4)).unwrap();
-        assert_eq!(intake.next_event().unwrap().bytes, event(0x0f, 4));
+        assert!(!intake.takes_acl_first(&event(0x05, 4)));
+    }
+
+    #[test]
+    fn intake_takes_acl_first_when_gate_is_closed() {
+        assert!(Intake::new().takes_acl_first(&RESET_COMPLETE));
     }
 
     #[test]
@@ -501,8 +533,8 @@ mod tests {
         intake.feed(Pipe::Acl, &acl(0x0200, 27)).unwrap();
         feed_in(&mut intake, Pipe::Event, &event(0x3e, 43), 16);
         assert!(!intake.is_open());
-        assert_eq!(intake.next_acl(), None);
-        assert_eq!(intake.next_event(), None);
+        assert_eq!(intake.next_packet(), None);
+        assert_eq!(intake.next_packet(), None);
         assert_eq!(intake.dropped(), 2);
     }
 
@@ -513,9 +545,9 @@ mod tests {
         intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
         intake.feed(Pipe::Acl, &acl(0x0040, 8)).unwrap();
         assert!(intake.is_open());
-        assert_eq!(intake.next_event().unwrap().bytes, RESET_COMPLETE);
-        assert_eq!(intake.next_acl().unwrap().bytes, acl(0x0040, 8));
-        assert_eq!(intake.next_acl(), None);
+        assert_eq!(intake.next_packet().unwrap().bytes, RESET_COMPLETE);
+        assert_eq!(intake.next_packet().unwrap().bytes, acl(0x0040, 8));
+        assert_eq!(intake.next_packet(), None);
         assert_eq!(intake.dropped(), 1);
     }
 
@@ -523,7 +555,7 @@ mod tests {
     fn gate_opens_when_reset_completes_behind_another_event_in_one_transfer() {
         let mut intake = Intake::new();
         intake.feed(Pipe::Event, &[&event(0x13, 5)[..], &RESET_COMPLETE].concat()).unwrap();
-        assert_eq!(intake.next_event().unwrap().bytes, RESET_COMPLETE);
+        assert_eq!(intake.next_packet().unwrap().bytes, RESET_COMPLETE);
         assert_eq!(intake.dropped(), 1);
     }
 
@@ -535,7 +567,7 @@ mod tests {
         for answer in [read_address, failed_reset] {
             intake.feed(Pipe::Event, &answer).unwrap();
             assert!(!intake.is_open());
-            assert_eq!(intake.next_event(), None);
+            assert_eq!(intake.next_packet(), None);
         }
     }
 
@@ -545,7 +577,7 @@ mod tests {
         // Read as a header, this claims 0xf0 bytes.
         intake.feed(Pipe::Event, &[0x3e, 0xf0, 0x01, 0x02]).unwrap();
         intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
-        assert_eq!(intake.next_event().unwrap().bytes, RESET_COMPLETE);
+        assert_eq!(intake.next_packet().unwrap().bytes, RESET_COMPLETE);
     }
 
     #[test]
@@ -556,28 +588,29 @@ mod tests {
     }
 
     #[test]
-    fn gate_drops_packet_when_it_began_before_the_reset_completed() {
+    fn gate_forgets_partial_acl_when_its_claimed_length_never_comes() {
         let mut intake = Intake::new();
-        let stale = acl(0x0200, 600);
-        intake.feed(Pipe::Acl, &stale[..512]).unwrap();
-        intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
-        intake.feed(Pipe::Acl, &stale[512..]).unwrap();
-        intake.feed(Pipe::Acl, &acl(0x0040, 8)).unwrap();
-        assert_eq!(intake.next_acl().unwrap().bytes, acl(0x0040, 8));
+        // Claims 600 bytes and gives 60.
+        intake.feed(Pipe::Acl, &acl(0x0200, 600)[..64]).unwrap();
+        assert_reads_after_reset(&mut intake);
+        assert_eq!(intake.dropped(), 1);
     }
 
     #[test]
     fn gate_drops_queued_and_partial_packets_when_closed_again() {
         let mut intake = open();
-        let split = event(0x3e, 43);
+        let (split, data) = (event(0x3e, 43), acl(0x0040, 600));
         intake.feed(Pipe::Acl, &acl(0x0040, 8)).unwrap();
         intake.feed(Pipe::Event, &split[..16]).unwrap();
+        intake.feed(Pipe::Acl, &data[..512]).unwrap();
+        // As after a failed transfer, with the rest of both packets still to come.
         intake.close();
-        intake.feed(Pipe::Event, &split[16..]).unwrap();
+        assert_eq!(intake.dropped(), 3);
+        feed_in(&mut intake, Pipe::Event, &split[16..], 16);
+        intake.feed(Pipe::Acl, &data[512..]).unwrap();
+        intake.feed(Pipe::Event, &event(0x13, 5)).unwrap();
         assert!(!intake.is_open());
-        assert_eq!((intake.next_event(), intake.next_acl()), (None, None));
-        assert_eq!(intake.dropped(), 2);
-        intake.feed(Pipe::Event, &RESET_COMPLETE).unwrap();
-        assert_eq!(intake.next_event().unwrap().bytes, RESET_COMPLETE);
+        assert_eq!(intake.next_packet(), None);
+        assert_reads_after_reset(&mut intake);
     }
 }

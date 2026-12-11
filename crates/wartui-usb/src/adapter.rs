@@ -17,6 +17,11 @@
 //! short packet, and an HCI packet of an exact multiple of the packet size sends none. In a longer
 //! buffer that packet would wait for the next one.
 //!
+//! **What an earlier owner left unread is not an answer.** `FUNC_CTRL` on and off are answered
+//! alike, and one `HCI_Reset` as another, so each is sent only once what was waiting has been read
+//! and dropped. A second reset answer would also reach the host stack after its own, and bt-hci
+//! fails every other pending command on one.
+//!
 //! **Reads and writes are cancel-safe**, because a host stack drops and recreates them. The
 //! transfers, the packet half read and the packets not yet taken all stay in [`UsbHci`]. A write
 //! dropped while its ACL is in flight leaves the transfer queued, and the next write collects it.
@@ -54,10 +59,16 @@ const WMT_ANSWER_WAIT: Duration = Duration::from_secs(3);
 const WMT_PAUSE: Duration = Duration::from_millis(10);
 
 /// The empty polls in a row that mean no WMT answer is left.
-const WMT_EMPTY: usize = 10;
+const WMT_EMPTY: u32 = 10;
 
-/// The longest a drain of WMT answers takes.
-const WMT_DRAIN_WAIT: Duration = Duration::from_secs(2);
+/// The longest a drain of WMT answers takes: twice what its last empty polls take when each one
+/// times out.
+const WMT_DRAIN_WAIT: Duration =
+    WMT_READ_WAIT.saturating_add(WMT_PAUSE).saturating_mul(2 * WMT_EMPTY);
+
+/// How long what an earlier owner left unread is dropped for. A fixed time, since a controller left
+/// scanning never goes quiet.
+const LEFTOVER_WAIT: Duration = Duration::from_millis(100);
 
 /// The longest a controller that is set up takes to answer `HCI_Reset`.
 const RESET_WAIT: Duration = Duration::from_secs(3);
@@ -112,6 +123,9 @@ pub enum HciError {
         /// The operation.
         op: u8,
     },
+    /// The controller kept sending WMT answers for seconds, so its queue may not be empty.
+    #[error("the controller kept sending WMT answers, and some may be left unread")]
+    Undrained,
     /// The controller did not answer `HCI_Reset`: it has no firmware, which the kernel's driver
     /// loads. Give the adapter back to the kernel, then take it again.
     #[error(
@@ -202,8 +216,14 @@ impl Adapter {
                 _ => HciError::Claim(e),
             })?;
         let inlet = Inlet {
-            events: InPipe::new(interface.endpoint(layout.events).map_err(HciError::Claim)?),
-            acl: InPipe::new(interface.endpoint(layout.acl_in).map_err(HciError::Claim)?),
+            events: InPipe::new(
+                interface.endpoint(layout.events).map_err(HciError::Claim)?,
+                "reading the controller's events",
+            ),
+            acl: InPipe::new(
+                interface.endpoint(layout.acl_in).map_err(HciError::Claim)?,
+                "reading the controller's data",
+            ),
             intake: Intake::new(),
         };
         let outlet = Outlet(interface.endpoint(layout.acl_out).map_err(HciError::Claim)?);
@@ -222,6 +242,9 @@ impl Adapter {
 /// **The first command must be `HCI_Reset`.** [`Transport::read`] yields nothing until it is
 /// answered, so what a dead process's connection left behind never reaches the host stack
 /// ([`hci::Intake`]). TrouBLE's first command is `HCI_Reset`.
+///
+/// **A failed transfer or a stream out of step ends the stream until the next reset.** The read
+/// returns the error, and later reads yield nothing until another `HCI_Reset` is answered.
 ///
 /// One read and one write proceed at a time; others wait their turn. Dropping it releases the
 /// interface, with the controller left as it is: call [`UsbHci::power_off`] first to give the
@@ -244,22 +267,24 @@ impl std::fmt::Debug for UsbHci {
 }
 
 impl UsbHci {
-    /// Bring the controller from any state a host left it in to one a new host can reset: switch
-    /// a MediaTek controller's Bluetooth function on, then reset the controller, whatever its
-    /// vendor. Everything read meanwhile is dropped, and reads still wait for the caller's own
-    /// reset afterward.
+    /// Bring the controller from the state a host left it in to one a new host can reset: switch a
+    /// MediaTek controller's Bluetooth function on, then reset the controller, whatever its vendor.
+    /// A halted endpoint is not recovered. Everything read meanwhile is dropped, and reads still
+    /// wait for the caller's own reset afterward.
     ///
     /// # Errors
-    /// [`HciError::NotSetUp`] when the reset goes unanswered, [`HciError::Refused`] or
-    /// [`HciError::Unanswered`] when the switch fails, and [`HciError::Transfer`].
+    /// [`HciError::NotSetUp`] when the reset goes unanswered, [`HciError::Refused`],
+    /// [`HciError::Unanswered`] or [`HciError::Undrained`] when the switch fails, and
+    /// [`HciError::Transfer`].
     pub async fn power_on(&mut self) -> Result<(), HciError> {
         if self.mediatek {
-            // An answer left by an earlier command would be taken for this one's.
-            self.drain_wmt().await?;
             self.func_ctrl(true).await?;
         }
         let inlet = self.inlet.get_mut();
         inlet.intake.close();
+        if let Ok(failure) = timeout(LEFTOVER_WAIT, poll_fn(|cx| inlet.poll_discard(cx))).await {
+            return Err(failure);
+        }
         command(&self.interface, &hci::RESET).await?;
         // The gate makes the first packet the reset's answer.
         let answer = timeout(RESET_WAIT, poll_fn(|cx| inlet.poll_packet(cx))).await;
@@ -279,15 +304,17 @@ impl UsbHci {
     /// Call this before binding the kernel's driver again.
     ///
     /// # Errors
-    /// [`HciError::Refused`], [`HciError::Unanswered`] or [`HciError::Transfer`].
+    /// [`HciError::Undrained`], with the adapter not ready to give back, [`HciError::Refused`],
+    /// [`HciError::Unanswered`] or [`HciError::Transfer`].
     pub async fn power_off(&self) -> Result<(), HciError> {
         if self.mediatek { self.func_ctrl(false).await } else { Ok(()) }
     }
 
-    /// Send `FUNC_CTRL` and wait for its answer, then drain what else is queued, whatever the
-    /// answer was.
+    /// Drain what an earlier command left, send `FUNC_CTRL` and wait for its answer, then drain
+    /// what else is queued, whatever the answer was.
     async fn func_ctrl(&self, on: bool) -> Result<(), HciError> {
         let op = mtk::OP_FUNC_CTRL;
+        self.drain_wmt().await?;
         command(&self.interface, &mtk::func_ctrl(on)).await?;
         let answer = timeout(WMT_ANSWER_WAIT, async {
             loop {
@@ -307,15 +334,14 @@ impl UsbHci {
         answer.and(drained)
     }
 
-    /// Read WMT answers until none is left: [`WMT_EMPTY`] empty polls in a row, or
-    /// [`WMT_DRAIN_WAIT`].
+    /// Read and drop WMT answers until none is left, which [`WMT_EMPTY`] empty polls in a row
+    /// mean. [`HciError::Undrained`] when that takes longer than [`WMT_DRAIN_WAIT`].
     async fn drain_wmt(&self) -> Result<(), HciError> {
         let until = Instant::now() + WMT_DRAIN_WAIT;
         let mut empty = 0;
         while empty < WMT_EMPTY {
             if Instant::now() >= until {
-                tracing::warn!("the Bluetooth controller kept sending WMT answers");
-                break;
+                return Err(HciError::Undrained);
             }
             let read = self.read_wmt().await?;
             if read.is_empty() {
@@ -401,76 +427,80 @@ struct Inlet {
 }
 
 impl Inlet {
-    /// The next packet: events first, so a connection's own event comes before its data.
+    /// The next packet. An error closes the gate: the stream ends until the next reset.
     fn poll_packet(&mut self, cx: &mut Context<'_>) -> Poll<Result<Packet, HciError>> {
+        let packet = self.poll_stream(cx);
+        if let Poll::Ready(Err(_)) = packet {
+            self.intake.close();
+        }
+        packet
+    }
+
+    /// The next packet, with ACL polled only when no event is waiting, so a connection's own event
+    /// comes before its data.
+    fn poll_stream(&mut self, cx: &mut Context<'_>) -> Poll<Result<Packet, HciError>> {
         loop {
-            match self.events.poll_transfer(cx) {
-                Poll::Ready(Ok(event)) => {
-                    // This event may open the gate. ACL already here came before it, so it goes to
-                    // the closed gate first.
-                    let before = if self.intake.is_open() { Ok(()) } else { self.take_acl(cx) };
-                    self.intake.feed(Pipe::Event, &event)?;
-                    before?;
-                    continue;
+            if let Poll::Ready(event) = self.events.poll_transfer(cx)? {
+                if self.intake.takes_acl_first(&event) {
+                    while let Poll::Ready(data) = self.acl.poll_transfer(cx)? {
+                        self.intake.feed(Pipe::Acl, &data)?;
+                    }
                 }
-                Poll::Ready(Err(source)) => {
-                    self.intake.lose(Pipe::Event);
-                    let what = "reading the controller's events";
-                    return Poll::Ready(Err(HciError::Transfer { what, source }));
-                }
-                Poll::Pending => {}
+                self.intake.feed(Pipe::Event, &event)?;
+                continue;
             }
-            if let Some(packet) = self.intake.next_event().or_else(|| self.intake.next_acl()) {
+            if let Some(packet) = self.intake.next_packet() {
                 return Poll::Ready(Ok(packet));
             }
-            ready!(self.poll_acl(cx))?;
+            let data = ready!(self.acl.poll_transfer(cx)?);
+            self.intake.feed(Pipe::Acl, &data)?;
         }
     }
 
-    /// Feed every ACL transfer that has completed.
-    fn take_acl(&mut self, cx: &mut Context<'_>) -> Result<(), HciError> {
-        while let Poll::Ready(fed) = self.poll_acl(cx) {
-            fed?;
-        }
-        Ok(())
-    }
-
-    /// Feed the next completed ACL transfer.
-    fn poll_acl(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), HciError>> {
-        Poll::Ready(match ready!(self.acl.poll_transfer(cx)) {
-            Ok(data) => self.intake.feed(Pipe::Acl, &data).map_err(HciError::from),
-            Err(source) => {
-                self.intake.lose(Pipe::Acl);
-                Err(HciError::Transfer { what: "reading the controller's data", source })
+    /// Read and drop what arrives on both endpoints, until one fails.
+    fn poll_discard(&mut self, cx: &mut Context<'_>) -> Poll<HciError> {
+        loop {
+            let polled = [self.events.poll_transfer(cx), self.acl.poll_transfer(cx)];
+            if polled.iter().all(Poll::is_pending) {
+                return Poll::Pending;
             }
-        })
+            for transfer in polled {
+                if let Poll::Ready(Err(failure)) = transfer {
+                    return Poll::Ready(failure);
+                }
+            }
+        }
     }
 }
 
 /// An IN endpoint with [`IN_TRANSFERS`] always queued.
-struct InPipe<T: BulkOrInterrupt>(Endpoint<T, In>);
+struct InPipe<T: BulkOrInterrupt> {
+    endpoint: Endpoint<T, In>,
+    /// What a transfer carries, for an error.
+    what: &'static str,
+}
 
 impl<T: BulkOrInterrupt> InPipe<T> {
-    fn new(mut endpoint: Endpoint<T, In>) -> Self {
+    fn new(mut endpoint: Endpoint<T, In>, what: &'static str) -> Self {
         for _ in 0..IN_TRANSFERS {
             // Exactly one USB packet (`//!`).
             endpoint.submit(Buffer::new(endpoint.max_packet_size()));
         }
-        Self(endpoint)
+        Self { endpoint, what }
     }
 
     /// The next completed transfer's bytes, its buffer queued again.
-    fn poll_transfer(&mut self, cx: &mut Context<'_>) -> Poll<Result<Vec<u8>, TransferError>> {
-        let done = ready!(self.0.poll_next_complete(cx));
+    fn poll_transfer(&mut self, cx: &mut Context<'_>) -> Poll<Result<Vec<u8>, HciError>> {
+        let done = ready!(self.endpoint.poll_next_complete(cx));
         let read = done.status.map(|()| done.buffer.to_vec());
-        self.0.submit(done.buffer);
-        Poll::Ready(read)
+        self.endpoint.submit(done.buffer);
+        Poll::Ready(read.map_err(|source| HciError::Transfer { what: self.what, source }))
     }
 }
 
 impl<T: BulkOrInterrupt> Drop for InPipe<T> {
     fn drop(&mut self) {
-        settle(&mut self.0, Duration::ZERO);
+        settle(&mut self.endpoint, Duration::ZERO);
     }
 }
 

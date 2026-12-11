@@ -649,6 +649,11 @@ blue5 moved, as above. Three runs passed every step:
   The kill came during the scan, with no connection up.
 - **btusb took the adapter back clean**, and blue5 scanned on `hci0` again.
 
+Two more runs, the second after another `kill -9` mid-scan, passed every step once the transport
+also dropped what an earlier owner left unread: waiting WMT answers before each `FUNC_CTRL`, and
+100 ms of input before the reset. `power_on` then took about 0.37 s, and 9D:6C was heard 39 and 40
+times. No run killed a process with a connection up, or caused a failed transfer.
+
 ### What this settles
 
 - **The Pager holds wartui's Bluetooth link on its own adapter**: a pairing, a bond that outlives
