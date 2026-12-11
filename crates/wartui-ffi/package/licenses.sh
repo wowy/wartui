@@ -47,16 +47,21 @@ rendered=$(mktemp)
 log=$(mktemp)
 trap 'rm -f "$rendered" "$log"' EXIT
 
-# A clarification in `about.toml` whose checksum no longer matches, or that names a crate gone
-# from the tree, is only a warning to cargo-about, which then ships the harvested text without
-# the copyright lines the clarification kept. So any warning fails the notices.
+# A clarification in `about.toml` whose checksum no longer matches is only a warning to
+# cargo-about, which then ships the harvested text without the copyright lines the clarification
+# kept. So is configuration for a crate gone from the tree. Either fails the notices. Only
+# cargo-about's own lines count, not cargo's: its logger writes `<UTC time> [WARN] …`, the level
+# colored even into a file, and the second is a diagnostic of its own.
+esc=$'\e'
+own_warning="^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z \[(${esc}\[[0-9;]*m)?(WARN|ERROR)(${esc}\[[0-9;]*m)?\] "
+own_warning+="|^warning: config found for a crate not present in the graph"
 about() {
   local status=0
   cargo about generate --frozen --fail -c "$here/about.toml" \
     -m crates/wartui-ffi/Cargo.toml "$@" 2> "$log" || status=$?
   cat "$log" >&2
   ((status == 0)) || fail "cargo-about found a license it cannot ship (above)"
-  if grep -Eq 'WARN|ERROR|^(warning|error)' "$log"; then
+  if grep -Eq "$own_warning" "$log"; then
     fail "cargo-about warned (above): update about.toml before the notices ship"
   fi
 }
