@@ -262,7 +262,11 @@ Run it on a cold Gradle cache, `GRADLE_USER_HOME=$(mktemp -d)` before `./gradlew
 already holds the new versions, after a `--dependency-verification lenient` run say, skips the
 parent POMs and BOMs it has already parsed, so the file misses them and CI, whose cache is cold,
 fails on them. The same holds for removing versions nothing uses any more: list what is needed
-from an empty file on a cold cache, not a warm one.
+from an empty file on a cold cache, not a warm one. An empty file loses the `aapt2` jar for the
+platform you did not run on, `aapt2-<agp>-linux.jar` on a Mac, so copy that `<artifact>` element
+from the old file into the new file's `aapt2` component of the same version before committing.
+The `aapt2` POM and `aapt2-proto`'s jar and module are the same on every platform, so the new file
+already holds them.
 
 Dependabot moves AGP, Kotlin and the Compose compiler plugin together, in one grouped pull
 request. It holds JUnit's majors, since JUnit 6's tests on a device need API 35 and minSdk is 33,
