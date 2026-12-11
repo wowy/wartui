@@ -20,7 +20,7 @@ use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::BridgeToHost;
 use wartui_proto::mac;
 
-use crate::text::{heartbeat_text, hex, message_text, node_bus_text};
+use crate::text::{heartbeat_text, hex, listen_text, message_text, node_bus_text};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -110,13 +110,14 @@ pub async fn run(args: Args) -> Result<()> {
 
     println!(
         "\n# {} records: {} sighting in {} batches, {} heartbeat, {} update status, {} panic, \
-         {} undecodable",
+         {} listen, {} undecodable",
         counts.total,
         counts.sighting,
         counts.batches,
         counts.heartbeat,
         counts.update_status,
         counts.panic,
+        counts.listen,
         counts.undecodable
     );
     if counts.update_status > 0 {
@@ -169,6 +170,8 @@ struct Counts {
     update_status: u64,
     /// Panic records: a node saying why its last boot ended.
     panic: u64,
+    /// Listen records: what a node's radio received on each channel since its last heartbeat.
+    listen: u64,
     /// Records in a layout this build does not read, as the engine counts them, which is what a
     /// fleet half-way through a reflash looks like.
     incompatible: u64,
@@ -379,6 +382,16 @@ fn record(slot: Slot, head: &str, kind: u8, body: &[u8], verbose: bool, counts: 
         Ok(UpMsg::Panic(panic)) => {
             counts.panic += 1;
             println!("{head}  PANIC {} last boot: {}", mac::full(&panic.mac), panic.text);
+        }
+        Ok(UpMsg::Listen(_))
+            if counts.compat.get(&slot).is_some_and(|compat| !compat.drivable()) =>
+        {
+            counts.incompatible += 1;
+            println!("{head}  LISTEN from a node on another minor, not read");
+        }
+        Ok(UpMsg::Listen(listen)) => {
+            counts.listen += 1;
+            println!("{head}  LISTEN {} {}", mac::full(&listen.mac), listen_text(&listen));
         }
         // Named rather than left as "undecodable": a fleet half-way through a reflash is
         // exactly what this looks like.
@@ -640,6 +653,50 @@ mod tests {
         let len = msg.encode_into(&mut body).expect("fits");
         let counts = counted(UpType::Panic, &body[..len]);
         assert_eq!((counts.panic, counts.undecodable), (1, 0));
+    }
+
+    #[test]
+    fn sniff_cmd_counts_listen_when_node_sends_its_counts() {
+        use wartui_proto::bus::{LISTEN_MAX, ListenChannel, ListenMsg};
+        let channel = ListenChannel {
+            channel: 36,
+            dwells: 8,
+            frames: 900,
+            beacons: 120,
+            weakest_rssi: Some(-91),
+            noise_floor_min: Some(-97),
+            noise_floor_max: Some(-95),
+        };
+        let mut body = [0; LISTEN_MAX];
+        let len = ListenMsg::encode_into([0x02, 0, 0, 0, 0x57, 0x84], [channel], &mut body)
+            .expect("fits");
+        let counts = counted(UpType::Listen, &body[..len]);
+        assert_eq!((counts.listen, counts.undecodable, counts.incompatible), (1, 0, 0));
+    }
+
+    #[test]
+    fn sniff_cmd_counts_incompatible_when_listen_comes_from_another_minor() {
+        use wartui_proto::bus::{LISTEN_MAX, ListenChannel, ListenMsg};
+        let channel = ListenChannel {
+            channel: 36,
+            dwells: 1,
+            frames: 0,
+            beacons: 0,
+            weakest_rssi: None,
+            noise_floor_min: None,
+            noise_floor_max: None,
+        };
+        let mut body = [0; LISTEN_MAX];
+        let len = ListenMsg::encode_into([0x02, 0, 0, 0, 0x57, 0x84], [channel], &mut body)
+            .expect("fits");
+        let mut counts = Counts::default();
+        feed(
+            &mut counts,
+            UpType::Heartbeat,
+            &heartbeat_with(wartui_bridge::sim::minor_behind(NODE_VERSION)),
+        );
+        feed(&mut counts, UpType::Listen, &body[..len]);
+        assert_eq!((counts.listen, counts.incompatible), (0, 1));
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub const READY_CORE_LEN: usize = 46;
 /// `crates/wartui-proto/tests/integration/version.rs` fails when the two differ. It follows
 /// semantic versioning for the link's unfrozen messages (`crate::link` `//!`): a changed message
 /// is a major, a new one a minor.
-pub const BRIDGE_VERSION: Version = Version::new(3, 0, 3);
+pub const BRIDGE_VERSION: Version = Version::new(3, 0, 4);
 
 const MAC: usize = 1;
 const IMAGE: usize = MAC + 6;

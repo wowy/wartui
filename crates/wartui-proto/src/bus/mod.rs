@@ -98,8 +98,8 @@
 //! takes, which is the chip's limit rather than the image's; [`ACK_TIMEOUT_MS`] and
 //! [`SEND_TRIES`], as each sender's own policy; the P4's pins, and its scheduling beyond what it
 //! owes a node; up type 2 ([`SightingBatch`]), down types 1 and 2 ([`Assign`], [`Stop`]), and
-//! the heartbeat past its MAC; and up type 4 ([`PanicMsg`]). A core type code is never reused,
-//! and a new message takes a new code.
+//! the heartbeat past its MAC; and up types 4 and 5 ([`PanicMsg`], [`ListenMsg`]). A core type
+//! code is never reused, and a new message takes a new code.
 //!
 //! **The P4 checks this framing and forwards every record a node sends.** A record's type byte
 //! is the message type ([`UpType`], [`DownType`]) and its body the message body; the messages are
@@ -121,6 +121,7 @@ mod assign;
 mod downlink;
 mod health;
 mod heartbeat;
+mod listen;
 mod msg;
 mod node_board;
 mod panic;
@@ -139,6 +140,9 @@ pub use health::{DieTemp, Vdd};
 pub use heartbeat::{
     Board, CAP_FLAG_5G, CAP_FLAG_TRIAL, Capabilities, HEARTBEAT_IDENTITY_LEN, HEARTBEAT_LEN,
     HEARTBEAT_PREFIX_LEN, Heartbeat, NodeBus,
+};
+pub use listen::{
+    LISTEN_CHANNELS_MAX, LISTEN_HEADER, LISTEN_MAX, LISTEN_RECORD, ListenChannel, ListenMsg,
 };
 pub use msg::{DecodeError, DownMsg, DownType, UpMsg, UpType};
 pub use node_board::{NodeBoard, NodeBoardError, SlotLabel};

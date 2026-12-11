@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use wartui_proto::beacon::visible_ssid;
-use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
+use wartui_proto::bus::{ListenChannel, NodeBoard, NodeBus, RecordKind, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
@@ -205,6 +205,19 @@ pub struct NodePanic {
     pub message: String,
 }
 
+/// What a node's radio received on each channel since its last heartbeat, as the node sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    /// Which node, by the MAC its record carries.
+    pub node_mac: Mac,
+    /// Unix milliseconds of receipt.
+    pub rx_at_ms: i64,
+    /// The node-bus slot it came from.
+    pub slot: Slot,
+    /// One entry per channel the node dwelt on, in scan-table order.
+    pub channels: Vec<ListenChannel>,
+}
+
 /// One network or advertiser a node reported.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
@@ -375,6 +388,8 @@ pub enum Record {
     BatchGap(BatchGap),
     /// Append a node's last panic.
     NodePanic(NodePanic),
+    /// Append what a node received on each channel.
+    Listen(Listen),
     /// Append a sample of the host's own state.
     HostStatus(HostStatus),
 }

@@ -12,7 +12,7 @@
 //! | 2 | [`SightingBatch`] | 2 | [`Stop`] |
 //! | 3 | [`UpdateStatus`] | 3 | [`UpdateBegin`] |
 //! | 4 | [`PanicMsg`] | 4 | [`UpdateChunk`] |
-//! | | | 5 | [`UpdateCommit`] |
+//! | 5 | [`ListenMsg`] | 5 | [`UpdateCommit`] |
 //! | | | 6 | [`UpdateAbort`] |
 //! | | | 7 | [`UpdateConfirm`] |
 //!
@@ -25,16 +25,16 @@
 use core::fmt;
 
 use super::{
-    Assign, EXT_MAX, Heartbeat, PanicMsg, SSID_MAX, SightingBatch, Stop, UpdateAbort, UpdateBegin,
-    UpdateChunk, UpdateCommit, UpdateConfirm, UpdateStatus,
+    Assign, EXT_MAX, Heartbeat, ListenMsg, PanicMsg, SSID_MAX, SightingBatch, Stop, UpdateAbort,
+    UpdateBegin, UpdateChunk, UpdateCommit, UpdateConfirm, UpdateStatus,
 };
 
 /// The type of a record a node sends.
 ///
 /// [`Heartbeat`](Self::Heartbeat) and [`UpdateStatus`](Self::UpdateStatus) are in the bus's
 /// frozen core ([`crate::bus`]): their codes never change, and no code is reused.
-/// [`Panic`](Self::Panic) is not: it is a new message on a new code, which a receiver that does
-/// not know it skips.
+/// [`Panic`](Self::Panic) and [`Listen`](Self::Listen) are not: each is a new message on a new
+/// code, which a receiver that does not know it skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum UpType {
@@ -46,6 +46,8 @@ pub enum UpType {
     UpdateStatus = 3,
     /// [`PanicMsg`].
     Panic = 4,
+    /// [`ListenMsg`].
+    Listen = 5,
 }
 
 impl UpType {
@@ -63,6 +65,7 @@ impl UpType {
             2 => Some(Self::Sightings),
             3 => Some(Self::UpdateStatus),
             4 => Some(Self::Panic),
+            5 => Some(Self::Listen),
             _ => None,
         }
     }
@@ -124,8 +127,9 @@ pub enum DecodeError {
         /// Bytes present.
         got: usize,
     },
-    /// A fixed-length body that was not its own length, a [`SightingBatch`] with bytes past
-    /// its last record, or a [`PanicMsg`] past its longest.
+    /// A fixed-length body that was not its own length, a [`SightingBatch`] or [`ListenMsg`]
+    /// with bytes past its last record or short of it, a [`ListenMsg`] with more records than
+    /// channels, or a [`PanicMsg`] past its longest.
     ///
     /// Either way, the body came from a build whose layout differs from this one's: a fleet
     /// half-way through a reflash. Longer is the dangerous case: the leading bytes would parse,
@@ -147,6 +151,11 @@ pub enum DecodeError {
     /// A [`PanicMsg`]'s text that is not UTF-8. The node cuts its text only at a character's
     /// end, so the body is malformed.
     NotUtf8,
+    /// A [`ListenMsg`] record whose channel is not in [`SCAN_CHANNELS`](crate::plan::SCAN_CHANNELS),
+    /// or is 14. A node dwells only on the table's channels and never on 14, so the body is
+    /// malformed. Not [`UnknownType`](Self::UnknownType): a channel is no type, and naming one
+    /// as a type would misdirect whoever reads the error.
+    UnknownChannel(u8),
 }
 
 impl fmt::Display for DecodeError {
@@ -158,6 +167,7 @@ impl fmt::Display for DecodeError {
             Self::SsidTooLong(n) => write!(f, "ssid length {n} exceeds {SSID_MAX}"),
             Self::ExtTooLong(n) => write!(f, "ext length {n} exceeds {EXT_MAX}"),
             Self::NotUtf8 => f.write_str("text is not UTF-8"),
+            Self::UnknownChannel(c) => write!(f, "channel {c} is not in the scan table"),
         }
     }
 }
@@ -190,6 +200,8 @@ pub enum UpMsg<'a> {
     UpdateStatus(UpdateStatus),
     /// Why the node's last life ended.
     Panic(PanicMsg<'a>),
+    /// What the node's radio received on each channel since its last heartbeat.
+    Listen(ListenMsg<'a>),
 }
 
 impl<'a> UpMsg<'a> {
@@ -204,6 +216,7 @@ impl<'a> UpMsg<'a> {
             UpType::Sightings => SightingBatch::decode(body).map(Self::Sightings),
             UpType::UpdateStatus => UpdateStatus::decode(body).map(Self::UpdateStatus),
             UpType::Panic => PanicMsg::decode(body).map(Self::Panic),
+            UpType::Listen => ListenMsg::decode(body).map(Self::Listen),
         }
     }
 
@@ -215,6 +228,7 @@ impl<'a> UpMsg<'a> {
             Self::Sightings(_) => UpType::Sightings,
             Self::UpdateStatus(_) => UpType::UpdateStatus,
             Self::Panic(_) => UpType::Panic,
+            Self::Listen(_) => UpType::Listen,
         }
     }
 }

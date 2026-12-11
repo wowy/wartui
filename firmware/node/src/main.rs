@@ -41,13 +41,15 @@ use static_cell::{ConstStaticCell, StaticCell};
 use wartui_firmware::{health, last_panic};
 use wartui_firmware::{reboot, reset_cause};
 use wartui_proto::bus::{
-    Assign, Board, Capabilities, DecodeError, DownMsg, Heartbeat, PANIC_MAX, PAYLOAD_MAX, PanicMsg,
-    PanicStr, SIGHTINGS_PER_BATCH_MAX, SightingBatchWriter, SightingMsg, UpType, UpdateState,
-    UpdateStatus, Vdd, records,
+    Assign, Board, Capabilities, DecodeError, DownMsg, Heartbeat, LISTEN_MAX, PANIC_MAX,
+    PAYLOAD_MAX, PanicMsg, PanicStr, SIGHTINGS_PER_BATCH_MAX, SightingBatchWriter, SightingMsg,
+    UpType, UpdateState, UpdateStatus, Vdd, records,
 };
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
 use wartui_proto::mac::{self, Mac};
-use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS, SweepCursor};
+use wartui_proto::node::{
+    ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS, ListenTally, SweepCursor,
+};
 use wartui_proto::plan::{ChannelSet, NUM_SCAN_CHANNELS, SCAN_CHANNELS};
 use wartui_proto::reset::ResetCause;
 
@@ -177,6 +179,9 @@ struct Node {
     panic: Option<PanicStr>,
     /// The earliest next try at [`send_panic`] after one failed.
     panic_retry: Option<Instant>,
+    /// What the radio received on each channel since the last [`send_listen`] the P4
+    /// acknowledged.
+    listen: ListenTally,
 }
 
 impl Node {
@@ -200,6 +205,7 @@ impl Node {
             trial: false,
             panic: None,
             panic_retry: None,
+            listen: ListenTally::new(),
         }
     }
 
@@ -483,6 +489,7 @@ fn main() -> ! {
             CurrentThreadHandle::get().delay(Duration::from_millis(u64::from(CHANNEL_DWELL_MS)));
             sniff::disarm();
             radio::quiet(&sniffer);
+            node.listen.fold(channel, &sniff::take_dwell());
             report(node, channel);
         } else {
             note!("radio refused channel {}", channel);
@@ -514,10 +521,36 @@ fn beat_if_due(node: &mut Node) {
 /// How long [`send_panic`] waits after a failed try before the next.
 const PANIC_RETRY: Duration = Duration::from_secs(30);
 
-/// Send a heartbeat, then the last life's panic while one is held.
+/// Send a heartbeat, then what the radio received since the last, then the last life's panic
+/// while one is held.
 fn beat(node: &mut Node) {
     heartbeat(node);
+    send_listen(node);
     send_panic(node);
+}
+
+/// Deliver what the radio received on each channel since the last acknowledged [`ListenMsg`],
+/// and start the counts afresh once the P4 acknowledges it.
+///
+/// Sent behind the heartbeat: [`bus::deliver`] lets a prepared heartbeat go first, and a later
+/// heartbeat never replaces it. It blocks the main loop while the P4 acknowledges, as a sighting
+/// batch does, so it is tried only while a P4 clocks this slot ([`bus::clocked`]). A failed try
+/// keeps the counts, so the next message covers more dwells, which its `dwells` says. An idle
+/// node, the Bluetooth node and update mode dwell on nothing, so they have nothing to send.
+///
+/// [`ListenMsg`]: wartui_proto::bus::ListenMsg
+fn send_listen(node: &mut Node) {
+    if node.listen.is_empty() || !bus::clocked() {
+        return;
+    }
+    let mut body = [0u8; LISTEN_MAX];
+    // Every channel the tally holds fits.
+    let Some(len) = node.listen.encode_into(node.mac, &mut body) else { return };
+    if bus::deliver(UpType::Listen, &body[..len]) {
+        node.listen.clear();
+    } else {
+        note!("listen counts unacknowledged");
+    }
 }
 
 /// Deliver the last life's panic to the P4, and forget it once the P4 acknowledges it.

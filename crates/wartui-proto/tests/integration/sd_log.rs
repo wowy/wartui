@@ -348,6 +348,7 @@ fn sd_log_logged_pins_each_variant_when_bridge_sends_it() {
         (from_node(UpType::Sightings, &[]), false),
         (from_node(UpType::UpdateStatus, &[]), false),
         (from_node(UpType::Panic, &[]), true),
+        (from_node(UpType::Listen, &[]), false),
         (BridgeToHost::Delivered { id: 1 }, false),
         (BridgeToHost::Undelivered { id: 1, reason: Undelivered::Timeout }, false),
         (

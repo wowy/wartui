@@ -61,7 +61,7 @@ pub use heapless;
 
 pub use beacon::{Sighting, parse_mgmt};
 pub use bus::{
-    Assign, DecodeError, DownMsg, Heartbeat, NodeBus, PanicMsg, PanicStr, SightingBatch,
+    Assign, DecodeError, DownMsg, Heartbeat, ListenMsg, NodeBus, PanicMsg, PanicStr, SightingBatch,
     SightingBatchWriter, SightingMsg, Slot, UpMsg,
 };
 pub use dedup::MacRing;

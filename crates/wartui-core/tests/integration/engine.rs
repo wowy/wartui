@@ -23,15 +23,16 @@ use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, HostLink, HostStatus, NodePanic, NodeSeen, Record, ShareChange,
+    BatchGap, BridgeStatusSeen, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Record,
+    ShareChange,
 };
 use wartui_core::ubx::{
     AidReply, DEFAULT_RATE_HZ, Packet, mga_dbd_poll, mga_ini_pos_llh, mga_ini_time_utc, valset_rate,
 };
 use wartui_proto::bus::{
-    Board, Capabilities, DieTemp, Heartbeat as HeartbeatMsg, MAX_SLOTS, NODE_VERSION, NodeBoard,
-    NodeBus, PANIC_MAX, PanicMsg, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
-    UpType, UpdateState, UpdateStatus, Vdd, Version,
+    Board, Capabilities, DieTemp, Heartbeat as HeartbeatMsg, LISTEN_MAX, ListenChannel, ListenMsg,
+    MAX_SLOTS, NODE_VERSION, NodeBoard, NodeBus, PANIC_MAX, PanicMsg, RecordKind, Security,
+    SightingBatchWriter, SightingMsg, Slot, UpType, UpdateState, UpdateStatus, Vdd, Version,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
@@ -5814,6 +5815,105 @@ fn engine_counts_incompatible_when_panic_body_is_too_long() {
 
     assert!(panics(&batch).is_empty());
     assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (1, 0));
+}
+
+/// Two channels of listen counts, one that received nothing.
+const LISTEN_CHANNELS: [ListenChannel; 2] = [
+    ListenChannel {
+        channel: 1,
+        dwells: 8,
+        frames: 900,
+        beacons: 120,
+        weakest_rssi: Some(-91),
+        noise_floor_min: Some(-97),
+        noise_floor_max: Some(-95),
+    },
+    ListenChannel {
+        channel: 44,
+        dwells: 8,
+        frames: 0,
+        beacons: 0,
+        weakest_rssi: None,
+        noise_floor_min: None,
+        noise_floor_max: None,
+    },
+];
+
+/// `src`'s listen record, carrying [`LISTEN_CHANNELS`].
+fn listen_from(src: Mac) -> Event {
+    let mut body = [0; LISTEN_MAX];
+    let len = ListenMsg::encode_into(src, LISTEN_CHANNELS, &mut body).expect("fits");
+    rx(src, UpType::Listen, &body[..len])
+}
+
+/// The listen records a batch carries.
+fn listens(batch: &ActionBatch) -> Vec<Listen> {
+    batch
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Listen(listen) => Some(listen.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn engine_records_listen_with_its_channels_when_node_is_drivable() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+
+    let batch = engine.handle(listen_from(NODE), clock.at(2));
+
+    let want = Listen {
+        node_mac: NODE,
+        rx_at_ms: clock.at(2).unix_ms,
+        slot: slot_of(NODE),
+        channels: LISTEN_CHANNELS.to_vec(),
+    };
+    assert_eq!(listens(&batch), [want]);
+    assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (0, 0));
+}
+
+#[test]
+fn engine_counts_incompatible_when_listen_comes_from_another_minor() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(beat_at(NODE, 1, 0, outdated_capabilities(), 0), clock.at(1));
+
+    let batch = engine.handle(listen_from(NODE), clock.at(2));
+
+    assert!(listens(&batch).is_empty());
+    assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (1, 0));
+}
+
+#[test]
+fn engine_counts_incompatible_when_listen_body_has_another_length() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let mut body = [0; LISTEN_MAX + 1];
+    let len = ListenMsg::encode_into(NODE, LISTEN_CHANNELS, &mut body).expect("fits");
+
+    // A byte past the last record: a build whose record is wider.
+    let batch = engine.handle(rx(NODE, UpType::Listen, &body[..=len]), clock.at(1));
+
+    assert!(listens(&batch).is_empty());
+    assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (1, 0));
+}
+
+#[test]
+fn engine_counts_undecodable_when_listen_names_channel_fourteen() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let mut body = [0; LISTEN_MAX];
+    let len = ListenMsg::encode_into(NODE, LISTEN_CHANNELS, &mut body).expect("fits");
+    body[7] = 14;
+
+    let batch = engine.handle(rx(NODE, UpType::Listen, &body[..len]), clock.at(1));
+
+    assert!(listens(&batch).is_empty());
+    assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (0, 1));
 }
 
 /// A heartbeat from a node that booted for `cause`.
