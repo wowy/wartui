@@ -34,12 +34,25 @@
 //! for — the last channel's stragglers filed under the next — so an access point would
 //! end up named against a frequency it was never on, which is the one thing a fleet's
 //! channel assignments are checked by. Frames in those windows are dropped.
+//!
+//! Each dwell also counts every frame it receives, whatever its type, with the weakest RSSI and
+//! the noise floor the radio reported, for the host's per-channel receive floor
+//! (`wartui_proto::bus::ListenMsg`). That count comes before [`is_report`], since data frames are
+//! most of what the radio hears and a deaf channel is told apart from a quiet one by them. So it
+//! takes no lock: relaxed atomics, one add and three compares a frame, where a critical section
+//! per frame would cost what the filter ahead of [`DWELL`] is there to save. [`LISTENING`] gates
+//! it as `armed` gates the sightings, and [`arm`] zeroes the counts before it sets the flag. A
+//! callback already past the flag when [`disarm`] clears it can still add its frame, which costs
+//! a count of one.
+
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use esp_hal::time::Instant;
 use esp_radio::wifi::sniffer::PromiscuousPkt;
 use esp_sync::NonReentrantMutex;
 use wartui_proto::beacon::{Sighting, is_report, parse_mgmt};
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_WIFI_DB, DedupRing};
+use wartui_proto::node::DwellTally;
 use wartui_proto::pending::WifiPending;
 
 /// The dedup ring: addresses already reported and not yet due again.
@@ -91,12 +104,52 @@ struct Dwell {
 static DWELL: NonReentrantMutex<Dwell> =
     NonReentrantMutex::new(Dwell { sightings: WifiPending::new(), armed: false, channel: 0 });
 
+/// Whether the dwell in progress counts frames. Set by [`arm`], cleared by [`disarm`].
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// Frames of any type the dwell in progress received.
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+
+/// Beacons and probe responses among them, counted inside [`DWELL`]'s lock.
+static BEACONS: AtomicU32 = AtomicU32::new(0);
+
+/// The weakest frame's RSSI, in dBm, or `i32::MAX` before the first frame.
+static WEAKEST: AtomicI32 = AtomicI32::new(i32::MAX);
+
+/// The lowest noise floor reported, in dBm, or `i32::MAX` before the first frame.
+static NF_MIN: AtomicI32 = AtomicI32::new(i32::MAX);
+
+/// The highest noise floor reported, in dBm, or `i32::MIN` before the first frame.
+static NF_MAX: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// The counts so far, starting them afresh with every reading at its sentinel.
+fn reset_counts() -> DwellTally {
+    let frames = FRAMES.swap(0, Ordering::Relaxed);
+    let beacons = BEACONS.swap(0, Ordering::Relaxed);
+    let weakest = WEAKEST.swap(i32::MAX, Ordering::Relaxed);
+    let nf_min = NF_MIN.swap(i32::MAX, Ordering::Relaxed);
+    let nf_max = NF_MAX.swap(i32::MIN, Ordering::Relaxed);
+    // A sentinel is no reading. [`on_frame`] clamps every other value into `i8`.
+    let reading = |value: i32, sentinel: i32| {
+        if value == sentinel { None } else { i8::try_from(value).ok() }
+    };
+    DwellTally {
+        frames,
+        beacons,
+        weakest: reading(weakest, i32::MAX),
+        nf_min: reading(nf_min, i32::MAX),
+        nf_max: reading(nf_max, i32::MIN),
+    }
+}
+
 /// Start collecting on `channel`, discarding anything left from the last one.
 ///
 /// Call this once the radio is settled, not before the hop: a sighting the main loop
 /// did not get to belongs to a channel already left, and one arriving mid-hop to
 /// neither.
 pub fn arm(channel: u8) {
+    reset_counts();
+    LISTENING.store(true, Ordering::Relaxed);
     DWELL.with(|dwell| {
         dwell.sightings.clear();
         dwell.channel = channel;
@@ -109,12 +162,29 @@ pub fn arm(channel: u8) {
 /// The counterpart to [`arm`], called before leaving the channel. It does not clear:
 /// everything pending was heard while the radio was genuinely parked.
 pub fn disarm() {
+    LISTENING.store(false, Ordering::Relaxed);
     DWELL.with(|dwell| dwell.armed = false);
+}
+
+/// What the dwell just ended received, leaving the counts at zero. Call it after [`disarm`].
+pub fn take_dwell() -> DwellTally {
+    reset_counts()
 }
 
 /// The callback itself. Registered once, at boot.
 pub fn on_frame(pkt: PromiscuousPkt<'_>) {
     let frame = pkt.data.get(..pkt.data.len().saturating_sub(FCS_LEN)).unwrap_or(pkt.data);
+
+    // Every frame, before the filter below: the module doc has why it takes no lock.
+    if LISTENING.load(Ordering::Relaxed) {
+        // Clamped rather than reinterpreted: esp-radio sign-extends both fields to dBm, so the
+        // clamp only keeps a value the tally's `i8` cannot hold at its edge.
+        let clamp = |value: i32| value.clamp(i32::from(i8::MIN), i32::from(i8::MAX));
+        FRAMES.fetch_add(1, Ordering::Relaxed);
+        WEAKEST.fetch_min(clamp(pkt.rx_cntl.rssi), Ordering::Relaxed);
+        NF_MIN.fetch_min(clamp(pkt.rx_cntl.noise_floor), Ordering::Relaxed);
+        NF_MAX.fetch_max(clamp(pkt.rx_cntl.noise_floor), Ordering::Relaxed);
+    }
 
     // Before the lock, not after: promiscuous mode delivers every frame on the
     // channel and almost all are data, so a critical section thousands of times a
@@ -129,6 +199,8 @@ pub fn on_frame(pkt: PromiscuousPkt<'_>) {
         if !dwell.armed {
             return;
         }
+        // A frame `is_report` accepts: a beacon or a probe response.
+        BEACONS.fetch_add(1, Ordering::Relaxed);
 
         // The signed-bitfield trap the bridge documents on its own receive path:
         // the accessor widens unsigned, so the low byte has to be reinterpreted.

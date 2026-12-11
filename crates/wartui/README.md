@@ -2071,6 +2071,11 @@ A node whose last boot ended in a panic sends the panic's text once it is back o
 logs it at `warn` as `node panicked last boot: …`, with its slot, and keeps it as a `node_panic` row.
 `wartui sniff` prints it as `PANIC`.
 
+Behind each heartbeat a sweeping node also sends what its radio received on each channel since the
+last: frames of any type, beacons, the weakest RSSI and the noise floor. The host keeps a `listen`
+row per channel, and `wartui sniff` prints it as `LISTEN`, a `channel:frames/dwells` per channel. A
+channel at `0` frames heard nothing at all in those dwells.
+
 `RUST_LOG=debug` adds GPS probe attempts, each retry, undecodable frames, and dropped bulk
 commands.
 

@@ -11,7 +11,7 @@
 //! clipped rather than wrapped.
 
 use wartui_core::engine::{board_text, power_cycled_text};
-use wartui_proto::bus::{Heartbeat, NodeBoard, NodeBus, Slot, UpMsg, Version};
+use wartui_proto::bus::{Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, Version};
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
 };
@@ -174,6 +174,14 @@ pub(crate) fn kib(bytes: u32) -> String {
     format!("{:.0}K", (f64::from(bytes) / 1024.0).round_ties_even())
 }
 
+/// A node's listen counts, a `channel:frames/dwells` per channel in the order sent: `1:900/8
+/// 44:0/8`. A channel at `0` frames heard nothing in that many dwells.
+pub(crate) fn listen_text(listen: &ListenMsg<'_>) -> String {
+    let channels: Vec<String> =
+        listen.iter().map(|c| format!("{}:{}/{}", c.channel, c.frames, c.dwells)).collect();
+    channels.join(" ")
+}
+
 /// A heartbeat past its node's MAC: counter, epoch, reset cause, capabilities, rail, die,
 /// refusals and heap, `#412 e7 power_on 0.7.0;5g · 3.30 V · 52 °C · refused 3/0 · heap 61K used
 /// 39K free 68K peak`. The refusals are Wi-Fi's then Bluetooth's as the node counts them, since
@@ -233,7 +241,7 @@ fn health_text(health: &BridgeHealth) -> String {
     format!(" · P4 {}{c6}", health.p4_die_temp)
 }
 
-/// A node's record: a heartbeat or a panic this build reads, or its type and length. A heartbeat
+/// A node's record: a heartbeat, a panic or listen counts this build reads, or its type and length. A heartbeat
 /// from another major or minor is not this build's layout past its prefix, even at this length.
 fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static str, String) {
     match UpMsg::decode(kind, body) {
@@ -242,6 +250,9 @@ fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static
         }
         Ok(UpMsg::Panic(panic)) => {
             ("panic", format!("{label} last boot: {}", panic.text.escape_debug()))
+        }
+        Ok(UpMsg::Listen(listen)) => {
+            ("listen", format!("{label} {} {}", mac::short(&listen.mac), listen_text(&listen)))
         }
         _ => ("node", format!("{label} type {kind}, {} bytes", body.len())),
     }
@@ -411,8 +422,8 @@ mod tests {
     use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun};
 
     use wartui_proto::bus::{
-        Board, Capabilities, DieTemp, Heartbeat, NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg,
-        UpType, Vdd,
+        Board, Capabilities, DieTemp, Heartbeat, LISTEN_MAX, ListenChannel, ListenMsg,
+        NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg, UpType, Vdd,
     };
     use wartui_proto::link::{BridgeHealth, BridgeToHost, FromNodeBody};
     use wartui_proto::radio_link::RadioHealth;
@@ -611,6 +622,34 @@ mod tests {
         assert_eq!(said.kind, "panic");
         // On one line, as `sd-log --verbose` prints a device's last panic.
         assert_eq!(said.text, "N8 last boot: src/main.rs:1:1: oops\\nmore");
+    }
+
+    #[test]
+    fn message_text_names_each_channel_when_listen_decodes() {
+        let heard = ListenChannel {
+            channel: 1,
+            dwells: 8,
+            frames: 900,
+            beacons: 120,
+            weakest_rssi: Some(-91),
+            noise_floor_min: Some(-97),
+            noise_floor_max: Some(-95),
+        };
+        let deaf = ListenChannel {
+            channel: 44,
+            frames: 0,
+            beacons: 0,
+            weakest_rssi: None,
+            noise_floor_min: None,
+            noise_floor_max: None,
+            ..heard
+        };
+        let mut body = [0; LISTEN_MAX];
+        let len = ListenMsg::encode_into(MAC, [heard, deaf], &mut body).expect("fits");
+        let said =
+            message_text(&from_node(UpType::Listen.as_u8(), &body[..len]), NodeBoard::Carrier14);
+        assert_eq!(said.kind, "listen");
+        assert_eq!(said.text, format!("N8 {} 1:900/8 44:0/8", wartui_proto::mac::short(&MAC)));
     }
 
     #[test]

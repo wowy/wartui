@@ -8,6 +8,7 @@
 use wartui_proto::bus::{
     ASSIGN_FLAG_BLE, ASSIGN_LEN, Assign, Board, Capabilities, DecodeError, DieTemp, DownMsg,
     DownType, EXT_MAX, HEARTBEAT_IDENTITY_LEN, HEARTBEAT_LEN, HEARTBEAT_PREFIX_LEN, Heartbeat,
+    LISTEN_CHANNELS_MAX, LISTEN_HEADER, LISTEN_MAX, LISTEN_RECORD, ListenChannel, ListenMsg,
     NodeBus, PANIC_MAX, PANIC_MIN, PANIC_TEXT_MAX, PanicMsg, RecordKind, SIGHTING_BATCH_HEADER,
     SIGHTING_BATCH_MAX, SIGHTING_RECORD_MAX, SIGHTING_RECORD_MIN, SIGHTINGS_PER_BATCH_MAX,
     SSID_MAX, STOP_LEN, Security, SightingBatch, SightingBatchWriter, SightingMsg, Stop,
@@ -259,6 +260,7 @@ fn bus_msg_codec_matches_expected_body_lengths_when_checking_constants() {
         "the header plus the one record it carries"
     );
     assert_eq!(STOP.len(), STOP_LEN, "empty");
+    assert_eq!(LISTEN_MAX, 499, "a record for every channel but 14");
     // The ceiling is the 1024 bytes every body a node sends keeps to, and a batch is packed
     // to fill exactly that many.
     const {
@@ -981,6 +983,7 @@ fn msg_decoder_dispatches_type_byte_to_corresponding_message_when_decoded() {
     assert!(matches!(up(UpType::Sightings, SIGHTING_BATCH_BLE), Ok(UpMsg::Sightings(_))));
     assert!(matches!(up(UpType::UpdateStatus, OTA_STATUS), Ok(UpMsg::UpdateStatus(_))));
     assert!(matches!(up(UpType::Panic, PANIC), Ok(UpMsg::Panic(_))));
+    assert!(matches!(up(UpType::Listen, LISTEN), Ok(UpMsg::Listen(_))));
     assert!(matches!(down(DownType::Assign, ASSIGN), Ok(DownMsg::Assign(_))));
     assert!(matches!(down(DownType::Stop, STOP), Ok(DownMsg::Stop(_))));
     assert!(matches!(down(DownType::UpdateBegin, OTA_BEGIN), Ok(DownMsg::UpdateBegin(_))));
@@ -994,7 +997,8 @@ fn msg_decoder_dispatches_type_byte_to_corresponding_message_when_decoded() {
 /// change, and no code is reused.
 #[test]
 fn msg_types_number_each_direction_from_one_when_pinned() {
-    let up = [UpType::Heartbeat, UpType::Sightings, UpType::UpdateStatus, UpType::Panic];
+    let up =
+        [UpType::Heartbeat, UpType::Sightings, UpType::UpdateStatus, UpType::Panic, UpType::Listen];
     for (byte, kind) in (1..).zip(up) {
         assert_eq!(kind.as_u8(), byte);
         assert_eq!(UpType::from_u8(byte), Some(kind));
@@ -1013,7 +1017,7 @@ fn msg_types_number_each_direction_from_one_when_pinned() {
         assert_eq!(DownType::from_u8(byte), Some(kind));
     }
     assert_eq!(UpType::from_u8(0), None);
-    assert_eq!(UpType::from_u8(5), None);
+    assert_eq!(UpType::from_u8(6), None);
     assert_eq!(DownType::from_u8(8), None);
 }
 
@@ -1071,6 +1075,170 @@ fn panic_msg_rejects_body_when_text_is_not_utf8() {
     // A lone continuation byte.
     body.push(0x80);
     assert_eq!(PanicMsg::decode(&body), Err(DecodeError::NotUtf8));
+}
+
+/// A listen record of two channels, one that received nothing.
+const LISTEN: &[u8] = &[
+    0x02, 0x00, 0x00, 0x00, 0x0D, 0x20, // mac 02:00:00:00:0D:20
+    0x02, // count
+    // channel 6
+    0x06, // channel
+    0x28, 0x00, // dwells 40, little-endian
+    0x10, 0x27, 0x00, 0x00, // frames 10,000, little-endian
+    0xE8, 0x03, // beacons 1,000, little-endian
+    0xB0, // weakest rssi -80
+    0x9F, // noise floor min -97
+    0xA1, // noise floor max -95
+    // channel 165
+    0xA5, // channel
+    0x03, 0x00, // dwells 3
+    0x00, 0x00, 0x00, 0x00, // frames 0
+    0x00, 0x00, // beacons 0
+    0x00, 0x00, 0x00, // no readings: nothing received
+];
+
+/// The two channels [`LISTEN`] carries.
+const LISTEN_CHANNELS: [ListenChannel; 2] = [
+    ListenChannel {
+        channel: 6,
+        dwells: 40,
+        frames: 10_000,
+        beacons: 1_000,
+        weakest_rssi: Some(-80),
+        noise_floor_min: Some(-97),
+        noise_floor_max: Some(-95),
+    },
+    ListenChannel {
+        channel: 165,
+        dwells: 3,
+        frames: 0,
+        beacons: 0,
+        weakest_rssi: None,
+        noise_floor_min: None,
+        noise_floor_max: None,
+    },
+];
+
+#[test]
+fn listen_msg_decodes_body_when_pinned() {
+    assert_eq!(LISTEN.len(), LISTEN_HEADER + 2 * LISTEN_RECORD);
+    let msg = ListenMsg::decode(LISTEN).expect("valid");
+    assert_eq!(msg.mac, [0x02, 0, 0, 0, 0x0D, 0x20]);
+    assert_eq!(msg.count(), 2);
+    assert_eq!(msg.iter().collect::<Vec<_>>(), LISTEN_CHANNELS);
+    assert_eq!(UpMsg::Listen(msg).kind(), UpType::Listen);
+}
+
+#[test]
+fn listen_msg_round_trips_body_when_encoded() {
+    let mut out = [0u8; LISTEN_MAX];
+    let len = ListenMsg::encode_into([0x02, 0, 0, 0, 0x0D, 0x20], LISTEN_CHANNELS, &mut out)
+        .expect("fits");
+    assert_eq!(&out[..len], LISTEN);
+    let msg = ListenMsg::decode(&out[..len]).expect("valid");
+    let mut again = [0u8; LISTEN_MAX];
+    assert_eq!(ListenMsg::encode_into(msg.mac, msg.iter(), &mut again), Some(len));
+    assert_eq!(&again[..len], LISTEN);
+}
+
+#[test]
+fn listen_msg_encodes_zero_readings_when_no_frames() {
+    // A reading beside no frames is no reading: the wire carries 0 and the decoder `None`.
+    let quiet = ListenChannel {
+        frames: 0,
+        weakest_rssi: Some(-50),
+        noise_floor_min: Some(-90),
+        noise_floor_max: Some(-90),
+        ..LISTEN_CHANNELS[1]
+    };
+    assert_eq!(quiet.encode(), LISTEN[LISTEN_HEADER + LISTEN_RECORD..]);
+    let mut out = [0u8; LISTEN_MAX];
+    let len = ListenMsg::encode_into([0x02, 0, 0, 0, 0, 1], [quiet], &mut out).expect("fits");
+    let got = ListenMsg::decode(&out[..len]).expect("valid").iter().next().expect("one record");
+    assert_eq!(got.weakest_rssi, None);
+    assert_eq!(got.noise_floor_min, None);
+    assert_eq!(got.noise_floor_max, None);
+}
+
+#[test]
+fn listen_msg_takes_every_channel_when_count_is_the_maximum() {
+    let channels = wartui_proto::plan::SCAN_CHANNELS
+        .into_iter()
+        .filter(|c| *c != 14)
+        .map(|c| ListenChannel { channel: c, ..LISTEN_CHANNELS[0] });
+    let mut out = [0u8; LISTEN_MAX];
+    assert_eq!(ListenMsg::encode_into([0x02, 0, 0, 0, 0, 1], channels, &mut out), Some(LISTEN_MAX));
+    let msg = ListenMsg::decode(&out).expect("valid");
+    assert_eq!(usize::from(msg.count()), LISTEN_CHANNELS_MAX);
+}
+
+#[test]
+fn listen_msg_rejects_body_when_count_is_zero() {
+    let mut body = LISTEN[..LISTEN_HEADER].to_vec();
+    body[6] = 0;
+    assert_eq!(
+        ListenMsg::decode(&body),
+        Err(DecodeError::TooShort { need: LISTEN_HEADER + LISTEN_RECORD, got: LISTEN_HEADER })
+    );
+    // Nor is one encoded.
+    let mut out = [0u8; LISTEN_MAX];
+    assert_eq!(ListenMsg::encode_into([0x02, 0, 0, 0, 0, 1], [], &mut out), None);
+}
+
+#[test]
+fn listen_msg_rejects_body_when_shorter_than_header() {
+    assert_eq!(
+        ListenMsg::decode(&LISTEN[..LISTEN_HEADER - 1]),
+        Err(DecodeError::TooShort { need: LISTEN_HEADER, got: LISTEN_HEADER - 1 })
+    );
+}
+
+#[test]
+fn listen_msg_rejects_body_when_short_of_its_records() {
+    assert_eq!(
+        ListenMsg::decode(&LISTEN[..LISTEN.len() - 1]),
+        Err(DecodeError::BadLength { need: LISTEN.len(), got: LISTEN.len() - 1 })
+    );
+}
+
+#[test]
+fn listen_msg_rejects_body_when_bytes_trail_its_records() {
+    let mut body = LISTEN.to_vec();
+    body.push(0);
+    assert_eq!(
+        ListenMsg::decode(&body),
+        Err(DecodeError::BadLength { need: LISTEN.len(), got: LISTEN.len() + 1 })
+    );
+}
+
+#[test]
+fn listen_msg_rejects_body_when_count_is_over_the_maximum() {
+    let count = LISTEN_CHANNELS_MAX + 1;
+    let mut body = vec![0u8; LISTEN_HEADER + LISTEN_RECORD * count];
+    body[6] = u8::try_from(count).expect("fits");
+    for record in body[LISTEN_HEADER..].as_chunks_mut::<LISTEN_RECORD>().0 {
+        record[0] = 1;
+    }
+    assert_eq!(
+        ListenMsg::decode(&body),
+        Err(DecodeError::BadLength { need: LISTEN_MAX, got: body.len() })
+    );
+    // Nor is one encoded.
+    let channels = (0..count).map(|_| LISTEN_CHANNELS[0]);
+    let mut out = [0u8; LISTEN_MAX + LISTEN_RECORD];
+    assert_eq!(ListenMsg::encode_into([0x02, 0, 0, 0, 0, 1], channels, &mut out), None);
+}
+
+#[test]
+fn listen_msg_rejects_body_when_channel_is_outside_table_or_fourteen() {
+    for channel in [0, 14, 15, 255] {
+        let mut body = LISTEN.to_vec();
+        body[LISTEN_HEADER + LISTEN_RECORD] = channel;
+        assert_eq!(ListenMsg::decode(&body), Err(DecodeError::UnknownChannel(channel)));
+        let bad = ListenChannel { channel, ..LISTEN_CHANNELS[0] };
+        let mut out = [0u8; LISTEN_MAX];
+        assert_eq!(ListenMsg::encode_into([0x02, 0, 0, 0, 0, 1], [bad], &mut out), None);
+    }
 }
 
 #[test]

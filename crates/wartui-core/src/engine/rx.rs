@@ -1,6 +1,6 @@
 use wartui_proto::bus::{
-    ACK_TIMEOUT_MS, Capabilities, DecodeError, Heartbeat as HeartbeatMsg, NODE_VERSION, PanicMsg,
-    RecordKind, SightingBatch, SightingMsg, Slot, UpType,
+    ACK_TIMEOUT_MS, Capabilities, DecodeError, Heartbeat as HeartbeatMsg, ListenMsg, NODE_VERSION,
+    PanicMsg, RecordKind, SightingBatch, SightingMsg, Slot, UpType,
 };
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::mac::{self, Mac};
@@ -9,7 +9,9 @@ use wartui_proto::plan::index_of;
 #[cfg(doc)]
 use super::Counters;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
-use crate::record::{BatchGap, Heartbeat, NodePanic, NodeSeen, Observation, RawFrame, Record};
+use crate::record::{
+    BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, RawFrame, Record,
+};
 
 /// Log a node's boot at `warn!` when its [`ResetCause`](wartui_proto::reset::ResetCause) is a
 /// fault, so a brownout, watchdog, lockup or panic mid-drive reaches the operator, and at
@@ -124,6 +126,24 @@ impl FleetEngine {
                 }
                 match PanicMsg::decode(body) {
                     Ok(panic) => self.on_panic(rx, panic, now, batch),
+                    Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
+                    Err(_) => self.counters.undecodable += 1,
+                }
+            }
+            Some(UpType::Listen) => {
+                // Read from a node this build drives only, as a panic is.
+                if !self.drivable(slot) {
+                    self.counters.incompatible += 1;
+                    return;
+                }
+                match ListenMsg::decode(body) {
+                    // Stored and nothing else: it is a diagnostic, read after the run.
+                    Ok(listen) => batch.records.push(Record::Listen(Listen {
+                        node_mac: listen.mac,
+                        rx_at_ms: now.unix_ms,
+                        slot,
+                        channels: listen.iter().collect(),
+                    })),
                     Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
                     Err(_) => self.counters.undecodable += 1,
                 }

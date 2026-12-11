@@ -63,7 +63,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -354,6 +354,25 @@ CREATE TABLE IF NOT EXISTS node_panic (
   slot TEXT NOT NULL,
   reset_cause TEXT,
   message TEXT NOT NULL
+);
+
+-- One row per channel of each listen record a node sent with its heartbeat: what its radio
+-- received on `channel` over `dwells` dwells since the last one, for its receive floor. `slot` is
+-- the bus name, as in `heartbeat`. `frames` counts frames of any type, `beacons` the beacons and
+-- probe responses among them; both saturate, as `dwells` does. `weakest_rssi` and the noise floor
+-- pair are dBm, and NULL when `frames` is 0.
+CREATE TABLE IF NOT EXISTS listen (
+  id INTEGER PRIMARY KEY,
+  node_mac BLOB NOT NULL,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  channel INTEGER NOT NULL,
+  dwells INTEGER NOT NULL,
+  frames INTEGER NOT NULL,
+  beacons INTEGER NOT NULL,
+  weakest_rssi INTEGER,
+  noise_floor_min INTEGER,
+  noise_floor_max INTEGER
 );
 
 -- One row per node record, kept only with `--record-raw`: the slot it came from, its type
@@ -1576,6 +1595,29 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     panic.reset_cause.map(ResetCause::as_str),
                     panic.message,
                 ])?;
+            }
+            Record::Listen(listen) => {
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO listen
+                       (node_mac, rx_at, slot, channel, dwells, frames, beacons, weakest_rssi,
+                        noise_floor_min, noise_floor_max)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                )?;
+                let slot = listen.slot.to_string();
+                for channel in &listen.channels {
+                    insert.execute(params![
+                        &listen.node_mac[..],
+                        listen.rx_at_ms,
+                        slot,
+                        channel.channel,
+                        channel.dwells,
+                        channel.frames,
+                        channel.beacons,
+                        channel.weakest_rssi,
+                        channel.noise_floor_min,
+                        channel.noise_floor_max,
+                    ])?;
+                }
             }
             Record::Raw(raw) => {
                 tx.prepare_cached(

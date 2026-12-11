@@ -1,4 +1,4 @@
-SCHEMA_VERSION 11
+SCHEMA_VERSION 12
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -147,6 +147,20 @@ CREATE TABLE host_status (
 CREATE TABLE kv (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
+)
+
+CREATE TABLE listen (
+  id INTEGER PRIMARY KEY,
+  node_mac BLOB NOT NULL,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  channel INTEGER NOT NULL,
+  dwells INTEGER NOT NULL,
+  frames INTEGER NOT NULL,
+  beacons INTEGER NOT NULL,
+  weakest_rssi INTEGER,
+  noise_floor_min INTEGER,
+  noise_floor_max INTEGER
 )
 
 CREATE TABLE node (

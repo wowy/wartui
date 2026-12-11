@@ -16,15 +16,17 @@ use wartui_core::export::{ExportFilter, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodePanic, NodeSeen,
-    Observation, RawFrame, Record, ShareChange,
+    BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, Listen, NodePanic,
+    NodeSeen, Observation, RawFrame, Record, ShareChange,
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, SCHEMA_VERSION, Store, StoreConfig, StoreError,
     UploadSite, capture_link, fold_wal, is_simulated, last_upload, open_readonly, open_readwrite,
     record_upload, set_upload_result,
 };
-use wartui_proto::bus::{BUS_VERSION, DieTemp, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd};
+use wartui_proto::bus::{
+    BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
+};
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
@@ -1140,6 +1142,84 @@ fn store_round_trips_every_column_when_node_panic_written() {
     };
     // No heartbeat yet stores no cause, rather than a guess.
     assert_eq!(rows, [row(Some(ResetCause::Software.as_str())), row(None)]);
+}
+
+#[test]
+fn store_writes_row_per_channel_when_listen_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let heard = ListenChannel {
+        channel: 6,
+        dwells: 40,
+        frames: 10_000,
+        beacons: 1_000,
+        weakest_rssi: Some(-80),
+        noise_floor_min: Some(-97),
+        noise_floor_max: Some(-95),
+    };
+    let deaf = ListenChannel {
+        channel: 165,
+        dwells: 3,
+        frames: 0,
+        beacons: 0,
+        weakest_rssi: None,
+        noise_floor_min: None,
+        noise_floor_max: None,
+    };
+    let conn = write(
+        &dir,
+        vec![Record::Listen(Listen {
+            node_mac: NODE,
+            rx_at_ms: EPOCH_MS + 7_000,
+            slot: SLOT,
+            channels: vec![heard, deaf],
+        })],
+    );
+
+    type Row = (Vec<u8>, i64, String, i64, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT node_mac, rx_at, slot, channel, dwells, frames, beacons, weakest_rssi,
+                    noise_floor_min, noise_floor_max
+             FROM listen ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let at = EPOCH_MS + 7_000;
+    assert_eq!(
+        rows,
+        [
+            (
+                NODE.to_vec(),
+                at,
+                "A2".to_owned(),
+                6,
+                40,
+                10_000,
+                1_000,
+                Some(-80),
+                Some(-97),
+                Some(-95)
+            ),
+            // A channel that received nothing has no readings, rather than zeros.
+            (NODE.to_vec(), at, "A2".to_owned(), 165, 3, 0, 0, None, None, None),
+        ]
+    );
 }
 
 /// A heartbeat's `node` record for `mac` in `SLOT`.

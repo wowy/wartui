@@ -36,7 +36,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -105,6 +105,15 @@ FLOOR_DBM = -82
 FLOOR_MIN_NETWORKS = 20
 DEAF_MIN_NETWORKS = 50
 DEAF_SHARE = 0.05
+
+# A node and channel whose median noise floor, from the `listen` table, sits this many dB or more
+# above the fleet's median for that band is flagged. A C5 reads about -95 to -97 dBm, steady to a
+# dB for one node and channel.
+NF_RAISED_DB = 6
+
+# In --compare, a holder that received under this share of the other drive's holder's frames per
+# dwell on the same channel is flagged.
+FRAMES_DROP = 0.5
 
 
 def channel_group(channel):
@@ -1657,38 +1666,107 @@ def floor_sql(slot, channel):
             "GROUP BY bssid)")
 
 
+def listen_tally(db):
+    """(slot, channel) -> what that node counted there over the capture, from the `listen`
+    table: dwells, frames, beacons, the weakest RSSI of any frame, the median of each record's
+    lowest noise floor and the highest noise floor. Empty when the table is missing or empty."""
+    if "listen" not in db.tables:
+        return {}
+    floors = defaultdict(list)
+    highest = {}
+    for slot, channel, low, high in db.q("SELECT slot, channel, noise_floor_min, "
+                                         "noise_floor_max FROM listen WHERE noise_floor_min "
+                                         "IS NOT NULL"):
+        floors[(slot, channel)].append(low)
+        highest[(slot, channel)] = max(high, highest.get((slot, channel), high))
+    out = {}
+    for slot, channel, dwells, frames, beacons, weakest in db.q(
+            "SELECT slot, channel, SUM(dwells), SUM(frames), SUM(beacons), MIN(weakest_rssi) "
+            "FROM listen GROUP BY slot, channel"):
+        if not dwells:
+            continue
+        nf = floors.get((slot, channel))
+        out[(slot, channel)] = {
+            "dwells": dwells, "frames": frames, "beacons": beacons, "weakest": weakest,
+            "nf": statistics.median_low(nf) if nf else None, "nf_max": highest.get((slot, channel)),
+        }
+    return out
+
+
+def band(channel):
+    return "2.4 GHz" if channel <= 14 else "5 GHz"
+
+
 def floor(db, ctx):
-    """How far down each node decoded on each channel, read from the networks it heard: a deaf
-    receiver hears the strong networks and none of the weak ones. Inferred, so it needs enough
-    networks to say anything."""
+    """How far down each node decoded on each channel. Inferred from the networks it heard: a
+    deaf receiver hears the strong networks and none of the weak ones, so it needs enough
+    networks to say anything. Measured, when the capture has `listen` rows: what the node
+    received per dwell, the weakest frame and the radio's own noise floor, on every channel it
+    dwelt on, quiet ones included."""
     section("floor")
     best = best_rssi(db)
-    shown = sorted(((s, c) for (s, c), v in best.items() if len(v) >= FLOOR_MIN_NETWORKS),
-                   key=lambda k: (channel_group(k[1]), k[1], "AB".find(k[0][0]), k[0]))
-    if not shown:
-        print(f"  no node heard {FLOOR_MIN_NETWORKS}+ networks on one channel")
+    tally = listen_tally(db)
+    keys = {k for k, v in best.items() if len(v) >= FLOOR_MIN_NETWORKS} | set(tally)
+    if not keys:
+        print(f"  no node heard {FLOOR_MIN_NETWORKS}+ networks on one channel, and no listen rows")
         return
+    shown = sorted(keys, key=lambda k: (channel_group(k[1]), k[1], "AB".find(k[0][0]), k[0]))
     print(f"  per node and channel with {FLOOR_MIN_NETWORKS}+ networks: the weakest decode (p10 "
           f"of each network's strongest RSSI) and the share at or below {FLOOR_DBM} dBm")
-    print(f"  {'node':<12} {'ch':>4}  {'networks':>8}  {'weakest':>7}  {'<=' + str(FLOOR_DBM):>7}")
+    head = f"  {'node':<12} {'ch':>4}  {'networks':>8}  {'weakest':>7}  {'<=' + str(FLOOR_DBM):>7}"
+    if tally:
+        print("  measured, from the listen rows: frames and beacons per dwell, the weakest frame's "
+              "RSSI, and the noise floor (median of each record's lowest, then the highest)")
+        head += f"  {'dwells':>6} {'frames/dw':>9} {'beac/dw':>7} {'weakest':>7} {'nf':>9}"
+    else:
+        print("  no listen rows: the floor is inferred from the networks heard only")
+    print(head)
+    # The fleet's median noise floor per band, over every node and channel that has one.
+    medians = {}
+    for b in ("2.4 GHz", "5 GHz"):
+        values = [t["nf"] for (_, c), t in tally.items() if band(c) == b and t["nf"] is not None]
+        if values:
+            medians[b] = statistics.median_low(values)
     group = None
     for slot, channel in shown:
-        values = best[(slot, channel)]
+        values = best.get((slot, channel), [])
+        enough = len(values) >= FLOOR_MIN_NETWORKS
         share = low_share(values)
         deaf = len(values) >= DEAF_MIN_NETWORKS and share < DEAF_SHARE
+        marks = []
         if deaf:
+            marks.append("deaf")
             flag("WARN", "floor",
-                 f"{named(slot)} on channel {channel}: {share:.1%} of "
-                 f"{len(values)} networks at or below {FLOOR_DBM} dBm, weakest decode "
-                 f"{pctile(values, 10)} dBm: a deaf receiver on that channel",
-                 floor_sql(slot, channel))
+                 f"{named(slot)} on channel {channel}: {share:.1%} of {len(values)} networks at "
+                 f"or below {FLOOR_DBM} dBm, weakest decode {pctile(values, 10)} dBm: a deaf "
+                 "receiver on that channel", floor_sql(slot, channel))
+        t = tally.get((slot, channel))
+        median = medians.get(band(channel))
+        if t and t["nf"] is not None and median is not None and t["nf"] >= median + NF_RAISED_DB:
+            marks.append("noisy")
+            flag("WARN", "floor",
+                 f"{named(slot)} on channel {channel}: noise floor {t['nf']} dBm, "
+                 f"{t['nf'] - median} dB above the fleet's {median} dBm on {band(channel)}: a "
+                 "raised receive floor, measured",
+                 f"SELECT rx_at, noise_floor_min, noise_floor_max, frames, dwells FROM listen "
+                 f"WHERE slot='{slot}' AND channel={channel} ORDER BY rx_at")
         if not wanted(ctx, slot):
             continue
         if channel_group(channel) != group:
             group = channel_group(channel)
             print(f"  {GROUPS[group]}")
-        print(f"  {named(slot):<12} {channel:>4}  {len(values):>8}  {pctile(values, 10):>7}  "
-              f"{share:>7.1%}{'  deaf' if deaf else ''}")
+        line = (f"  {named(slot):<12} {channel:>4}  {len(values):>8}  "
+                f"{pctile(values, 10) if enough else '-':>7}  "
+                f"{f'{share:.1%}' if enough else '-':>7}")
+        if tally:
+            if t:
+                nf = "-" if t["nf"] is None else f"{t['nf']}/{t['nf_max']}"
+                weakest = "-" if t["weakest"] is None else t["weakest"]
+                line += (f"  {t['dwells']:>6} {t['frames'] / t['dwells']:>9.1f} "
+                         f"{t['beacons'] / t['dwells']:>7.1f} {weakest:>7} {nf:>9}")
+            else:
+                line += f"  {'-':>6}"
+        print(line + ("  " + " ".join(marks) if marks else ""))
 
 
 def uploads(db, ctx):
@@ -1945,6 +2023,7 @@ class Capture:
                 self.heard[(slot, channel)].add(bssid)
                 self.best[(slot, channel)][bssid] = best
         self.holders = self._holders(db)
+        self.tally = listen_tally(db)
 
     def _holders(self, db):
         """channel -> (slot, share size, mixed): the slot whose shares held the channel longest,
@@ -2004,6 +2083,12 @@ class Capture:
         if len(values) < FLOOR_MIN_NETWORKS:
             return None, len(values)
         return low_share(values), len(values)
+
+    def per_dwell(self, channel):
+        """The holder of `channel`'s frames per dwell there, from the listen rows, or None."""
+        h = self.holder(channel)
+        t = None if h is None else self.tally.get((h[0], channel))
+        return None if t is None else t["frames"] / t["dwells"]
 
     def low_text(self, channel):
         """The holder of `channel`'s share at or below FLOOR_DBM there, as printed."""
@@ -2242,6 +2327,18 @@ def compare_channels(a, b, counts):
               f"{b.holder_text(c):<18} {union:>5}  {recall(fa, union):>14}  "
               f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} {same}")
         ha, hb = a.holder(c), b.holder(c)
+        # Measured: a holder that received under half the frames per dwell the other drive's
+        # holder did on the same channel heard less of the air, whatever the networks were.
+        pa, pb = a.per_dwell(c), b.per_dwell(c)
+        if pa is not None and pb is not None:
+            for x, px, y, py in ((a, pa, b, pb), (b, pb, a, pa)):
+                if px < FRAMES_DROP * py:
+                    flag("WARN", "listen",
+                         f"channel {c}: {x.name}'s holder ({x.holder_text(c)}) received "
+                         f"{px:.1f} frames per dwell against {py:.1f} for {y.name}'s "
+                         f"({y.holder_text(c)}): a deaf receiver, or a quieter drive on it",
+                         f"SELECT slot, SUM(frames) * 1.0 / SUM(dwells) FROM listen WHERE "
+                         f"channel={c} GROUP BY slot")
         # A mixed channel's yield is several boards', so no one board is named for it.
         if (union >= WEAK_UNION and abs(fa - fb) >= SWING * union and ha and hb
                 and not ha[3] and not hb[3] and ha[1] != hb[1]):
