@@ -3,9 +3,9 @@ name: Firmware - C6 loader
 # Path-filtered: this builds only when something the C6 loader compiles changes — its own
 # sources, `firmware/p4-radio` (the C6 image its build script builds and embeds),
 # `firmware/radio-image` (the crate that builds that image), `firmware/common` and
-# `crates/wartui-proto` (the path dependencies), `rustfmt.toml` (fmt resolves it from the repo
-# root), or this file. One workflow per firmware because GitHub's path filter is workflow-wide,
-# never per-job.
+# `crates/wartui-proto` (the path dependencies), `firmware/p4-c6-loader/build.sh` (the size limit
+# the image is checked against), `rustfmt.toml` (fmt resolves it from the repo root), or this
+# file. One workflow per firmware because GitHub's path filter is workflow-wide, never per-job.
 
 on:
   push:
@@ -18,6 +18,7 @@ on:
       - '!firmware/p4-radio/README.md'
       - firmware/common/**
       - crates/wartui-proto/**
+      - firmware/p4-c6-loader/build.sh
       - .github/workflows/firmware-c6-loader.yml
       - rustfmt.toml
   pull_request:
@@ -29,6 +30,7 @@ on:
       - '!firmware/p4-radio/README.md'
       - firmware/common/**
       - crates/wartui-proto/**
+      - firmware/p4-c6-loader/build.sh
       - .github/workflows/firmware-c6-loader.yml
       - rustfmt.toml
 
@@ -72,6 +74,22 @@ jobs:
           pushd firmware/c6-loader
           cargo build --release --locked --verbose
           popd
+
+      # The image must fit the factory C6's ota_1, where ESP-Hosted's OTA lands it: `c6_max` in
+      # `firmware/p4-c6-loader/build.sh`, which saves it this way.
+      - name: Image fits the factory C6's ota_1
+        run: |
+          espflash save-image --skip-update-check --chip esp32c6 \
+            firmware/c6-loader/target/riscv32imac-unknown-none-elf/release/wartui-c6-loader-fw \
+            "$RUNNER_TEMP/c6-loader.bin"
+          size=$(wc -c < "$RUNNER_TEMP/c6-loader.bin" | tr -d ' ')
+          limit=$(sed -n 's/^c6_max=//p' firmware/p4-c6-loader/build.sh)
+          [ -n "$limit" ] || { echo "::error::build.sh sets no c6_max"; exit 1; }
+          echo "C6 loader image: $size bytes, ota_1 holds $limit" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$limit" ]; then
+            echo "::error::the image is $size bytes, and the factory C6's ota_1 holds $limit"
+            exit 1
+          fi
 
       - name: Clippy
         run: |

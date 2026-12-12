@@ -5,6 +5,12 @@
 //! `fn` pointer. So the callback parses into a fixed-size [`Sighting`] and leaves it
 //! in a `static` buffer for the main loop.
 //!
+//! The callback's `data` is the frame without its frame check sequence, so its last
+//! information element ends where the slice does, and nothing here strips the FCS again. A
+//! reception that failed, or a miscellaneous packet, arrives with `data` empty. It is no frame,
+//! and its RSSI and noise floor are no frame's, so it is counted in [`EMPTY`] alone, for the
+//! console, and never in the dwell's tally.
+//!
 //! It also deduplicates against what is already pending: an access point beacons about
 //! ten times in a 125 ms dwell, so without that the buffer fills with copies of the
 //! loudest network and drops the ones not yet seen. That lookup runs once per beacon
@@ -84,11 +90,6 @@ const PENDING: usize = 64;
 /// [`WifiPending`] requires.
 const PENDING_INDEX: usize = (2 * PENDING).next_power_of_two();
 
-/// The frame check sequence, which the driver counts in `sig_len` but which is not part
-/// of the frame: four bytes of CRC read as a trailing element would be nonsense at best
-/// and a plausible-looking channel at worst.
-const FCS_LEN: usize = 4;
-
 /// What the dwell in progress has heard, and where it is listening.
 struct Dwell {
     /// This dwell's sightings, one per BSSID.
@@ -109,6 +110,10 @@ static LISTENING: AtomicBool = AtomicBool::new(false);
 
 /// Frames of any type the dwell in progress received.
 static FRAMES: AtomicU32 = AtomicU32::new(0);
+
+/// Callbacks that carried no frame, since boot: failed receptions and miscellaneous packets.
+/// Wraps.
+static EMPTY: AtomicU32 = AtomicU32::new(0);
 
 /// Beacons and probe responses among them, counted inside [`DWELL`]'s lock.
 static BEACONS: AtomicU32 = AtomicU32::new(0);
@@ -173,7 +178,12 @@ pub fn take_dwell() -> DwellTally {
 
 /// The callback itself. Registered once, at boot.
 pub fn on_frame(pkt: PromiscuousPkt<'_>) {
-    let frame = pkt.data.get(..pkt.data.len().saturating_sub(FCS_LEN)).unwrap_or(pkt.data);
+    let frame = pkt.data;
+    // Before the tally: the module doc has why an empty one is no frame.
+    if frame.is_empty() {
+        EMPTY.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
 
     // Every frame, before the filter below: the module doc has why it takes no lock.
     if LISTENING.load(Ordering::Relaxed) {
@@ -225,6 +235,11 @@ pub fn on_frame(pkt: PromiscuousPkt<'_>) {
 /// on the stack and the lock is never held across a delivery.
 pub fn take() -> Option<Sighting> {
     DWELL.with(|dwell| dwell.sightings.take())
+}
+
+/// Callbacks that carried no frame since boot, for the console. Wraps.
+pub fn empty() -> u32 {
+    EMPTY.load(Ordering::Relaxed)
 }
 
 /// Access points turned away by a full buffer since boot, each counted once per dwell.

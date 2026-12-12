@@ -70,14 +70,14 @@
 //! "Reconnecting on a BE200"). TrouBLE reports only whether a request went out: an accepted one
 //! shows in `BleCounters`' `phy` and `interval_us`, and a refusal as no change.
 //!
-//! **Two esp-radio bugs shape this build** (`docs/c6-ble-host-findings.md`, "Workarounds a
+//! **Two esp-radio bugs set the packet pool** (`docs/c6-ble-host-findings.md`, "Workarounds a
 //! production build needs"). The packet pool holds 186 bytes, so the C6 serves an ATT MTU of
 //! [`ATT_MTU_MAX`], 182, and a notification carries at most [`VALUE_MAX`], 179 bytes. That keeps
-//! every notification in one ACL packet, so none fragments (`Cargo.toml`). It is also the
-//! workaround for the chained packet: esp-radio copies only the first buffer of a received packet
-//! the controller hands over as a chain, which it does from 193 bytes, and the short packet stops
-//! the host. A central on that MTU sends no packet over 190 bytes
-//! (`docs/ble-host-link-findings.md`, "The host stop, found").
+//! every notification in one ACL packet, so none fragments: esp-radio 1.0.0-rc.0 still marks every
+//! ACL fragment a start (`Cargo.toml`). 186 also keeps every central's packet under the 193 bytes
+//! the controller hands over as a chain of buffers (`docs/ble-host-link-findings.md`, "The host
+//! stop, found"). rc.0 copies a whole chain (esp-rs/esp-hal#6799), and no bench has run a pool
+//! that lets one arrive, so the pool stays at 186 (issue #641).
 //!
 //! **A central's parameter request never reaches the host.** `trouble-host`'s
 //! `connection-params-update` stays off, by choice, so the controller answers the request itself
@@ -244,6 +244,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::peripherals::BT;
 use esp_radio::ble::Config;
 use esp_radio::ble::controller::{BleConnector, BleConnectorError};
+use static_cell::StaticCell;
 use trouble_host::att::AttClient;
 use trouble_host::prelude::*;
 use wartui_proto::ble::{ByteRing, ID_UUID, NAME_PREFIX, Rest, SERVICE_UUID, link_address};
@@ -269,9 +270,10 @@ const RESYNC_MAX: usize = 16;
 /// The ring's bytes: the most the P4 keeps in flight, and room for the resync `0x00`s.
 const OUTBOX_BYTES: usize = HOST_WINDOW_BYTES as usize + RESYNC_MAX;
 
-/// The ATT MTU the C6 serves: TrouBLE's packet pool less the 4-byte L2CAP header. It is the
-/// workaround for two esp-radio 1.0.0-beta.1 bugs (`Cargo.toml`): no notification fragments, and
-/// no central's packet reaches the size the controller hands over as a chain.
+/// The ATT MTU the C6 serves: TrouBLE's packet pool less the 4-byte L2CAP header. No notification
+/// fragments, which esp-radio 1.0.0-rc.0 still breaks, and no central's packet reaches the size
+/// the controller hands over as a chain, which rc.0 handles but no bench has run yet, issue #641
+/// (`Cargo.toml`).
 const ATT_MTU_MAX: usize = wartui_proto::ble::ATT_MTU as usize;
 
 const _: () = assert!(
@@ -926,6 +928,12 @@ fn say_state(shared: &Shared, state: BleState) {
     shared.push(&Up::BleState(state));
 }
 
+/// TrouBLE's host resources, in a static rather than [`run`]'s future, which would otherwise
+/// pass the stack frame threshold (`.clippy.toml`). Taken once, by [`run`].
+static RESOURCES: StaticCell<
+    HostResources<DefaultPacketPool, CONNECTIONS, L2CAP_CHANNELS, ADV_SETS, BONDS>,
+> = StaticCell::new();
+
 /// Run the Bluetooth peripheral forever. A controller that will not start leaves the link
 /// running alone, and the image is never confirmed.
 pub async fn run(bt: BT<'static>, mac: &Mac, shared: &Shared) -> ! {
@@ -943,18 +951,12 @@ pub async fn run(bt: BT<'static>, mac: &Mac, shared: &Shared) -> ! {
     // The connector holds the PHY up for as long as it lives, which is forever.
     shared.ble.controller_up.set(true);
     let controller: Controller<'_> = ExternalController::new(connector);
-    let mut resources: HostResources<
-        DefaultPacketPool,
-        CONNECTIONS,
-        L2CAP_CHANNELS,
-        ADV_SETS,
-        BONDS,
-    > = HostResources::new();
+    let resources = RESOURCES.init_with(HostResources::new);
     // The wartui set's own address (module docs), least significant byte first as TrouBLE holds it.
     let mut address = link_address(mac);
     address.reverse();
     // No display and no input: Just Works.
-    let stack = trouble_host::new(controller, &mut resources)
+    let stack = trouble_host::new(controller, resources)
         .set_random_address(Address::random(address))
         .set_io_capabilities(IoCapabilities::NoInputNoOutput)
         .build();

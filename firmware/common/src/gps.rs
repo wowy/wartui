@@ -140,9 +140,9 @@ impl Default for Watch {
 /// Hand [`run`] the host's bytes through `writes`, the write channel's sending end.
 /// Dropped when a write is already pending, since the host repeats its configuration.
 pub fn write<M: RawMutex>(writes: &mut Sender<'_, M, GpsWriteBytes>, bytes: &GpsWriteBytes) {
-    if let Some(slot) = writes.try_send() {
+    if let Some(mut slot) = writes.try_send() {
         slot.clone_from(bytes);
-        writes.send_done();
+        slot.send_done();
     }
 }
 
@@ -188,7 +188,7 @@ impl<'a, M: RawMutex> Link<'a, M> {
         write(&mut self.writes, bytes);
     }
 
-    /// Finished batches, oldest first. Release each with `receive_done`.
+    /// Finished batches, oldest first. Release each with its slot's `receive_done`.
     pub const fn batches(&mut self) -> &mut Receiver<'a, M, GpsBytes> {
         &mut self.batches
     }
@@ -217,13 +217,13 @@ pub async fn run<M: RawMutex, L: RawMutex + 'static>(
 ) -> ! {
     let mut next_poll = Instant::now();
     loop {
-        let batch = batches.send().await;
+        let mut batch = batches.send().await;
         batch.clear();
         loop {
             match select(Timer::at(next_poll), writes.receive()).await {
                 Either::First(()) => {
                     let started = Instant::now();
-                    let polled = bus.poll(batch).await;
+                    let polled = bus.poll(&mut batch).await;
                     next_poll = match polled {
                         Polled::More => Instant::now(),
                         Polled::Drained => started + Duration::from_millis(POLL_FLOOR_MS),
@@ -237,14 +237,14 @@ pub async fn run<M: RawMutex, L: RawMutex + 'static>(
                 Either::Second(bytes) => {
                     // Skipped while the receiver is not answering: the host repeats its
                     // configuration, and the firmware's GPS fault already says why.
-                    if PRESENT.load(Ordering::Relaxed) && !bus.write(bytes).await {
+                    if PRESENT.load(Ordering::Relaxed) && !bus.write(&bytes).await {
                         WRITE_REFUSED.store(true, Ordering::Relaxed);
                     }
-                    writes.receive_done();
+                    bytes.receive_done();
                 }
             }
         }
-        batches.send_done();
+        batch.send_done();
     }
 }
 

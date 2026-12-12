@@ -36,6 +36,7 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.pcap
 /*.csv
 /*.csv.gz

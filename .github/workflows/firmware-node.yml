@@ -48,6 +48,11 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
 
+      # Saves the app image below, as `release.yml` does.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: espflash@4.7.0
+
       - name: Lint
         run: |
           pushd firmware/node
@@ -67,7 +72,7 @@ jobs:
           pushd firmware/node
           resolved=$(cargo tree --locked -e normal \
             --prefix none --format '{p}' | awk '{print $1, $2}' | sort -u)
-          for c in esp-alloc esp-hal esp-radio esp-rtos esp-storage esp-sync esp-wifi-sys-esp32c5; do
+          for c in esp-alloc esp-hal esp-metadata-generated esp-radio esp-rtos esp-sync esp-wifi-sys-esp32c5; do
             n=$(printf '%s\n' "$resolved" | grep -c "^$c " || true)
             if [ "$n" != 1 ]; then
               printf '%s\n' "$resolved" | grep "^$c " || true
@@ -81,6 +86,25 @@ jobs:
         run: |
           pushd firmware/node
           cargo build --release --locked --verbose
+          popd
+
+      # The app image must fit its app slot, the `ota_0` entry of `partitions.csv`, or neither a
+      # wired flash nor an update can write it. Saved as `release.yml` saves it.
+      - name: App image fits its slot
+        run: |
+          pushd firmware/node
+          espflash save-image --skip-update-check --chip esp32c5 \
+            --partition-table partitions.csv \
+            target/riscv32imac-unknown-none-elf/release/wartui-node-fw "$RUNNER_TEMP/app.bin"
+          size=$(wc -c < "$RUNNER_TEMP/app.bin" | tr -d ' ')
+          slot=$(awk -F', *' '$1 == "ota_0" { print $5 }' partitions.csv)
+          [ -n "$slot" ] || { echo "::error::partitions.csv has no ota_0"; exit 1; }
+          limit=$((slot))
+          echo "Node app image: $size bytes, ota_0 holds $limit" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$limit" ]; then
+            echo "::error::the app image is $size bytes, and ota_0 holds $limit"
+            exit 1
+          fi
           popd
 
       - name: Clippy
