@@ -6,9 +6,11 @@
 use std::time::{Duration, Instant};
 
 use chrono::{NaiveDate, NaiveTime};
+use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired, Refusal};
 use wartui_app::settings::Link;
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
-use wartui_bridge::BridgeInfo;
+use wartui_bridge::ble::Advertiser;
+use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
 use wartui_core::engine::{BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats};
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
@@ -18,7 +20,9 @@ use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
 };
 use wartui_proto::fleet::{ScanMode, Share};
-use wartui_proto::link::{BRIDGE_VERSION, BluetoothStatus, End, HostOwner, LoopPhase, Standing};
+use wartui_proto::link::{
+    BRIDGE_VERSION, BluetoothStatus, End, HostOwner, LoopPhase, Standing, Trial,
+};
 use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, NUM_SCAN_CHANNELS, PlanSettings};
 use wartui_proto::reset::ResetCause;
 use wartui_proto::sd::SdSpeed;
@@ -461,4 +465,68 @@ pub fn capture_rows(n: usize) -> Vec<wartui_app::capture::CaptureRow> {
             }
         })
         .collect()
+}
+
+/// A device as a scan heard it, under a synthetic address.
+pub fn heard() -> Advertiser {
+    Advertiser {
+        octets: [0x9D, 0x6C],
+        name: Some("wartui-9D6C".to_owned()),
+        address: "02:00:5E:10:9D:6C".to_owned(),
+    }
+}
+
+/// A pairing the device keeps, `already` held or just made.
+pub fn paired(already: bool) -> Paired {
+    Paired { found: heard(), status: BluetoothStatus::default(), already }
+}
+
+/// Every step of a pairing.
+pub fn every_pair_step() -> Vec<PairStep> {
+    vec![
+        PairStep::Removing(heard()),
+        PairStep::NoneHeld(heard()),
+        PairStep::Checking(heard()),
+        PairStep::Waiting,
+        PairStep::Fault("updating the radio to the bundled image (40%)".to_owned()),
+        PairStep::Forgotten,
+        PairStep::Pairing(heard()),
+        PairStep::NotReached(heard()),
+    ]
+}
+
+/// Every way a pairing fails, with the texts a Pager's own stack gives.
+pub fn every_pair_failure() -> Vec<PairFailure> {
+    let found = heard;
+    let several = TransportError::SeveralAdvertising { bridges: "9D:6C, 44:C0".to_owned() };
+    let core = BridgeCore {
+        mac: [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x6C],
+        image: None,
+        version: BRIDGE_VERSION,
+        trial: Trial::Settled,
+        uptime_ms: 1_000,
+        standing: Standing::OtherBuild,
+    };
+    let unproved = |error| PairFailure::Unproved { found: found(), held: true, error };
+    vec![
+        PairFailure::NotFound(TransportError::NotFound { bridge: None, secs: 12 }),
+        PairFailure::NotFound(TransportError::NotFound {
+            bridge: Some("9D:6C".to_owned()),
+            secs: 12,
+        }),
+        PairFailure::NotFound(several),
+        PairFailure::NotFound(TransportError::Bluetooth("the adapter stopped".to_owned())),
+        PairFailure::NotFound(TransportError::NoAdapter),
+        PairFailure::NotListed(found()),
+        PairFailure::Unavailable("the adapter stopped".to_owned()),
+        PairFailure::Stack("the pairings could not be saved".to_owned()),
+        PairFailure::CouldNotPair { found: found(), why: "the link dropped".to_owned() },
+        PairFailure::NotKept { found: found(), refusal: Refusal::Unbonded },
+        PairFailure::NotKept { found: found(), refusal: Refusal::Rejected("refused".to_owned()) },
+        PairFailure::Unserved { found: found(), dropped: true },
+        PairFailure::Unserved { found: found(), dropped: false },
+        unproved(LinkError::Closed),
+        unproved(LinkError::Down("gone".to_owned())),
+        unproved(LinkError::Incompatible(core)),
+    ]
 }

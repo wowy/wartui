@@ -97,8 +97,8 @@ assignment, dedup what they see, and heartbeat every 5 seconds once assigned.
 
 ### On a WiFi Pineapple Pager
 
-`wartui-pager` runs a capture on Hak5's WiFi Pineapple Pager, on its screen and buttons. Each
-release carries it as a payload, `wartui-pager-payload-vX.Y.Z.tar.gz`.
+`wartui-pager` runs a capture on Hak5's WiFi Pineapple Pager, on its screen and buttons, over USB or
+Bluetooth. Each release carries it as a payload, `wartui-pager-payload-vX.Y.Z.tar.gz`.
 [Its manual](crates/wartui-pager/README.md) says how to install and run it.
 
 ### On an Android phone

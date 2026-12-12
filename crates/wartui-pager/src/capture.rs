@@ -28,6 +28,12 @@
 //! gives `pineapd` back, ahead of the link's close and `close_all`, the steps that could outlast
 //! the `SIGKILL`. The `uci set` is quick and the restart is not waited for; `pineapd` takes over
 //! a second to come up, by which time the binary has exited. A signal stop names no held port.
+//!
+//! **Over Bluetooth a capture borrows the Pager's adapter instead** ([`Borrowed`]), and `pineapd`
+//! is left alone. The link's close goes before the adapter in both orders, since it runs on it. A
+//! button stop waits for the adapter to be given back, which takes some seconds. A signal stop
+//! gives the link [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then leaves the adapter to
+//! the helper, which outlives the app (`crate::adapter`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,7 +48,9 @@ use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
 use wartui_desktop::config::gps_aid_dir;
 
+use crate::adapter::Adapter;
 use crate::pineapd::{self, Taken};
+use crate::shell::System;
 use crate::wording;
 
 /// Where every capture goes.
@@ -54,6 +62,18 @@ pub const GPS_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// The longest a button stop waits for a serial port's handles to close before naming it held.
 const PORTS_CLOSE_WITHIN: Duration = Duration::from_secs(2);
+
+/// The longest a signal stop waits for a Bluetooth link to close.
+const SIGNAL_CLOSE_WITHIN: Duration = Duration::from_millis(400);
+
+/// What a run changed on the Pager, to give back however it ends. The simulator borrows nothing.
+#[derive(Debug)]
+pub enum Borrowed {
+    /// The device's USB port, from `pineapd`.
+    Port(Taken),
+    /// The Pager's Bluetooth adapter.
+    Adapter(Box<Adapter>),
+}
 
 /// A capture ready to start, and where it goes.
 #[derive(Debug)]
@@ -86,6 +106,8 @@ pub struct Summary {
     pub held: Vec<String>,
     /// Whether a session task panicked, so the capture may not have closed out.
     pub failed: bool,
+    /// What may not have been given back, as the operator reads it.
+    pub left: Option<String>,
 }
 
 /// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
@@ -127,17 +149,20 @@ pub fn session_config(
     Ok(Planned { config, path })
 }
 
-/// Start `planned` over `link`, which announced `announced`, saving through `settings`. Call it
-/// inside a tokio runtime.
+/// Start `planned` over `link`, which announced `announced`, saving through `settings`. The link
+/// recorded is the one the settings say the run is over. Call it inside a tokio runtime.
 ///
 /// # Errors
 /// [`NotStarted`], with the link, when the store cannot be created or the device is incompatible.
 pub fn start(
     link: LinkHandle,
     announced: Option<BridgeInfo>,
-    planned: Planned,
+    mut planned: Planned,
     settings: Settings,
 ) -> Result<Session, NotStarted> {
+    if let Some(over) = settings.link() {
+        planned.config.link = Some(over.into());
+    }
     let health = Box::new(wartui_desktop::health::read);
     let bluetooth = planned.config.bluetooth == Some(true);
     match Session::start(planned.config, link, announced, Some(health), settings) {
@@ -160,17 +185,29 @@ pub fn start(
 }
 
 /// Stop `session`, whose capture is `file`, and run the rest of the stop in order (the module's
-/// `//!`), giving back what `taken` changed. On a `signal` it gives `pineapd` back right after the
-/// commit, ahead of the link's close, waits for no restart and names no held port. The give-back
-/// runs whether or not the session stopped cleanly.
-pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: bool) -> Summary {
+/// `//!`), giving back what it `borrowed`. A `signal` stop waits for no restart and names no held
+/// port. The give-back runs whether or not the session stopped cleanly.
+pub async fn stop(
+    session: Session,
+    file: &Path,
+    borrowed: Option<Borrowed>,
+    signal: bool,
+) -> Summary {
+    let (mut summary, link) = commit(session, file).await;
+    release(&mut summary, link, borrowed, signal).await;
+    summary
+}
+
+/// The first half of [`stop`]: stop `session`, whose capture is `file`, so its last batch commits.
+/// Returns what it wrote and its link, still open.
+pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandle>) {
     let mut summary = Summary {
         file: file
             .file_name()
             .map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned()),
         ..Summary::default()
     };
-    let link = match session.stop().await {
+    match session.stop().await {
         Ok(end) => {
             tracing::info!(
                 written = end.report.written,
@@ -179,24 +216,30 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
             );
             summary.written = end.report.written;
             summary.dropped = end.report.dropped;
-            Some(end.link)
+            (summary, Some(end.link))
         }
         Err(error) => {
             tracing::error!(%error, "stopping the capture");
             summary.failed = true;
-            None
+            (summary, None)
         }
-    };
-    let mut taken = taken;
-    if signal {
-        give_back(taken.take(), false).await;
     }
-    if let Some(link) = link {
-        link.close().await;
-        tracing::info!("link closed");
+}
+
+/// The second half of [`stop`]: close `link`, name the ports still held, and give back what the
+/// capture `borrowed`, noting in `summary` what may not be back.
+pub async fn release(
+    summary: &mut Summary,
+    link: Option<LinkHandle>,
+    borrowed: Option<Borrowed>,
+    signal: bool,
+) {
+    let borrowed = close(link, borrowed, signal).await;
+    // An adapter's give-back waits for the transports itself, within the time a signal allows.
+    if !matches!(borrowed, Some(Borrowed::Adapter(_))) {
+        wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
+        tracing::info!("transports closed");
     }
-    wartui_bridge::close_all(wartui_bridge::CLOSE_WITHIN).await;
-    tracing::info!("transports closed");
     if !signal {
         summary.held = wartui_bridge::serial::held_ports(PORTS_CLOSE_WITHIN).await;
         for path in &summary.held {
@@ -205,23 +248,67 @@ pub async fn stop(session: Session, file: &Path, taken: Option<Taken>, signal: b
                 "the port has not closed; unplug and replug the device's USB cable"
             );
         }
-        give_back(taken, true).await;
     }
-    summary
+    summary.left = give_back(borrowed, signal).await;
 }
 
-/// Give back what `taken` changed, off the runtime's workers, waiting for `pineapd`'s restart when
-/// `wait`.
-pub async fn give_back(taken: Option<Taken>, wait: bool) {
-    let Some(taken) = taken.filter(Taken::changed) else { return };
-    let restored =
-        tokio::task::spawn_blocking(move || pineapd::give_back(&mut pineapd::System, taken, wait));
-    if restored.await.is_err() {
-        tracing::error!("giving pineapd back panicked");
+/// Let go of what a capture that never ran, or a pairing, holds: close its `link`, and give back
+/// what it `borrowed`. Returns what may not be back, as the operator reads it.
+pub async fn let_go(
+    link: Option<LinkHandle>,
+    borrowed: Option<Borrowed>,
+    signal: bool,
+) -> Option<String> {
+    let borrowed = close(link, borrowed, signal).await;
+    give_back(borrowed, signal).await
+}
+
+/// Close `link`, and return what is still to give back of what was `borrowed`. On a `signal` the
+/// port goes back ahead of the close, and a Bluetooth link's close is cut short (the module's
+/// `//!`).
+async fn close(
+    link: Option<LinkHandle>,
+    mut borrowed: Option<Borrowed>,
+    signal: bool,
+) -> Option<Borrowed> {
+    if signal && matches!(borrowed, Some(Borrowed::Port(_))) {
+        give_back(borrowed.take(), true).await;
+    }
+    let Some(link) = link else { return borrowed };
+    if signal && matches!(borrowed, Some(Borrowed::Adapter(_))) {
+        let closed = tokio::time::timeout(SIGNAL_CLOSE_WITHIN, link.close()).await;
+        tracing::info!(in_time = closed.is_ok(), "link closed");
+    } else {
+        link.close().await;
+        tracing::info!("link closed");
+    }
+    borrowed
+}
+
+/// Give back what was `borrowed`, the one way everything goes back: `pineapd` off the runtime's
+/// workers, waiting for its restart unless on a `signal`, and the adapter with its radio stopped,
+/// which a `signal` leaves to the helper. Returns what may not be back, as the operator reads it.
+pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<String> {
+    match borrowed? {
+        Borrowed::Port(taken) => {
+            if taken.changed() {
+                let give_back = move || pineapd::give_back(&mut System::default(), taken, !signal);
+                if tokio::task::spawn_blocking(give_back).await.is_err() {
+                    tracing::error!("giving pineapd back panicked");
+                }
+            }
+            None
+        }
+        Borrowed::Adapter(adapter) if signal => {
+            adapter.abandon().await;
+            None
+        }
+        Borrowed::Adapter(adapter) => adapter.give_back().await.err(),
     }
 }
 
 /// Take `pineapd`'s GPS off the device's port, off the runtime's workers.
-pub async fn take() -> Option<Taken> {
-    tokio::task::spawn_blocking(|| pineapd::take(&mut pineapd::System)).await.ok()
+pub async fn take() -> Option<Borrowed> {
+    let taken = tokio::task::spawn_blocking(|| pineapd::take(&mut System::default())).await;
+    taken.ok().map(Borrowed::Port)
 }

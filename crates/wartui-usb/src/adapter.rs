@@ -66,6 +66,15 @@ const WMT_EMPTY: u32 = 10;
 const WMT_DRAIN_WAIT: Duration =
     WMT_READ_WAIT.saturating_add(WMT_PAUSE).saturating_mul(2 * WMT_EMPTY);
 
+/// The longest [`UsbHci::power_off`] takes: a drain, the command, its answer and another drain. A
+/// drain runs over by the poll it was in.
+pub const POWER_OFF_WITHIN: Duration = WMT_DRAIN_WAIT
+    .saturating_add(WMT_READ_WAIT)
+    .saturating_add(WMT_PAUSE)
+    .saturating_mul(2)
+    .saturating_add(COMMAND_WAIT)
+    .saturating_add(WMT_ANSWER_WAIT);
+
 /// How long what an earlier owner left unread is dropped for. A fixed time, since a controller left
 /// scanning never goes quiet.
 const LEFTOVER_WAIT: Duration = Duration::from_millis(100);
@@ -305,7 +314,7 @@ impl UsbHci {
     ///
     /// # Errors
     /// [`HciError::Undrained`], with the adapter not ready to give back, [`HciError::Refused`],
-    /// [`HciError::Unanswered`] or [`HciError::Transfer`].
+    /// [`HciError::Unanswered`] or [`HciError::Transfer`], within [`POWER_OFF_WITHIN`].
     pub async fn power_off(&self) -> Result<(), HciError> {
         if self.mediatek { self.func_ctrl(false).await } else { Ok(()) }
     }

@@ -4,8 +4,10 @@
 
 mod common;
 
+mod adapter;
 mod captures;
 mod device;
+mod pairing;
 mod screen;
 mod session;
 mod ui_state;

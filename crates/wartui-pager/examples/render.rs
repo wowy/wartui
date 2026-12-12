@@ -15,17 +15,19 @@ use std::path::{Path, PathBuf};
 
 use common::{all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky};
 use pagerctl::{Config, FakeBackend, Pager};
-use wartui_app::settings::Settings;
+use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
+use wartui_app::settings::{Link, Settings};
 use wartui_app::view::View;
+use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, Page, PageStage, ROWS,
-    Screen, Tone, UiState,
+    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem, Page, PageStage,
+    PairPage, ROWS, Screen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -87,7 +89,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dropped: 12,
         held: vec!["/dev/ttyACM0".to_owned()],
         failed: false,
+        left: None,
     }));
+    let summary_left = UiState::at(Screen::Summary(Summary {
+        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        written: 123_456,
+        left: Some(wording::ADAPTER_LEFT.to_owned()),
+        ..Summary::default()
+    }));
+    let bluetooth = |screen, notice: Option<&str>| {
+        let mut ui = UiState::at(screen);
+        ui.link = Link::Bluetooth;
+        if let Some(notice) = notice {
+            ui.say(notice.to_owned(), None);
+        }
+        ui
+    };
+    let home = |cursor| Screen::Home { cursor };
+    let unsaved = wording::link_unsaved(
+        "writing /root/.config/wartui/wartui.toml.tmp: Read-only file system (os error 30)",
+    );
+    let none_near = TransportError::NotFound { bridge: None, secs: 12 };
+    let none_near = wording::not_ready(&NotReady::Retried {
+        reason: none_near.to_string(),
+        cause: DisconnectCause::NotAdvertising,
+    });
+    // A pairing that ran `steps`, then `ended`.
+    let pairing = |steps: &[PairStep], ended: Option<Result<Paired, PairFailure>>| {
+        let mut ui = bluetooth(Screen::Pairing(PairPage::default()), None);
+        steps.iter().for_each(|step| ui.pair_step(step));
+        if let Some(ended) = &ended {
+            ui.pair_ended(ended);
+        }
+        ui
+    };
+    let first = [PairStep::Pairing(common::heard()), PairStep::Waiting];
+    let again = [
+        PairStep::Checking(common::heard()),
+        PairStep::Waiting,
+        PairStep::Forgotten,
+        first[0].clone(),
+    ];
+    let not_kept = PairFailure::NotKept { found: common::heard(), refusal: ops::Refusal::Unbonded };
+    let unserved = PairFailure::Unserved { found: common::heard(), dropped: true };
+    let not_heard = TransportError::NotFound { bridge: Some("9D:6C".to_owned()), secs: 12 };
+    let not_heard = PairFailure::NotFound(not_heard);
 
     let page = |title: &str, stage, lines: &[(&str, Tone)]| Page {
         title: title.to_owned(),
@@ -148,7 +194,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
+        ("home-link", UiState::at(home(HomeItem::Link)), None),
+        ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
+        ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
+        ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(&unsaved)), None),
+        (
+            "home-adapter-setting-left",
+            bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
+            None,
+        ),
+        ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
+        ("readying", bluetooth(Screen::Readying, None), None),
+        ("returning", bluetooth(Screen::Returning, None), None),
+        ("pairing", pairing(&first, None), None),
+        ("pairing-every-step", pairing(&common::every_pair_step(), None), None),
+        ("pairing-paired", pairing(&first, Some(Ok(common::paired(false)))), None),
+        ("pairing-not-kept", pairing(&again, Some(Err(not_kept))), None),
+        ("pairing-unserved", pairing(&again[..2], Some(Err(unserved))), None),
+        ("pairing-not-heard", pairing(&[], Some(Err(not_heard))), None),
         ("connecting", connecting, None),
+        ("connecting-bluetooth", bluetooth(Screen::Connecting, Some(&none_near)), None),
         ("refused", refused, None),
         ("fleet-14", UiState::at(Screen::Fleet { selected: 2 }), Some(&fleet)),
         ("fleet-all-ok", UiState::at(Screen::Fleet { selected: 0 }), Some(&all_ok)),
@@ -178,6 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
         ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
         ("summary", summary, None),
+        ("summary-left", summary_left, None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         (
             "captures",

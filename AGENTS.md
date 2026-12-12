@@ -337,8 +337,7 @@ the bottom one and a crate of its own.
   under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). `UsbHci`, on Linux alone, is a
   `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
   MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
-  (`docs/pager-findings.md`). Only bench checks use it yet: `examples/hci_check.rs`, and
-  `wartui-central`'s.
+  (`docs/pager-findings.md`). `wartui-pager` runs on it; `examples/hci_check.rs` is its bench check.
   `hci` and `mtk` hold what the adapter's bytes mean, tested on every host. It is the only host
   crate that names `nusb`, which the root `Cargo.toml` patches for 32-bit MIPS, and it holds one
   `unsafe`, the descriptor's adoption (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the
@@ -349,8 +348,7 @@ the bottom one and a crate of its own.
   (`CentralRadio::pair`, and as a `Pairer`) and keeps the bonds in a file its caller names
   (`BondStore`). Its tests join it to a TrouBLE peripheral over two virtual controllers
   (`tests/support`). It is the only host crate that names `trouble-host`, and no phone crate depends
-  on it. Nothing uses it yet but its bench check, `examples/link.rs`, which pairs by `wartui-app`'s
-  flow.
+  on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
   intents and draws from its models. The crate and its generator are the only crates that name
@@ -377,12 +375,15 @@ the bottom one and a crate of its own.
   UniFFI (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
-  `pagerctl` and is steered with its buttons, over USB or against the simulator (`--sim N`), and
-  run on the device by `payload/payload.sh`.
+  `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
+  (`--sim N`), and run on the device by `payload/payload.sh`.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
-  uncommitted; `lights` turns the view into the status LED and the vibration motor; `device` gives
+  uncommitted; `adapter` borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel,
+  through a helper process that gives it back, and changes the Pager through the same seam as
+  `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights` turns the view into the
+  status LED and the vibration motor; `device` gives
   the `Pager` to a paint thread and reads its buttons on another; `wording` is its own, in
   the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
@@ -789,6 +790,19 @@ edit stops; follow the pointer before changing the rule.
   polite to. → `crates/wartui-bridge/src/ports.rs` `//!`; `crates/wartui-desktop/src/serial.rs`,
   `open_port`; `crates/wartui-usb/src/fd.rs`, `FdPorts::open`, which sends no
   `SET_CONTROL_LINE_STATE`; `crates/wartui-bridge/src/pipe.rs`, `Ports::open`
+- **The Pager's Bluetooth adapter is given back on every exit, by a process of its own.** The MIPS
+  build aborts on a panic and the firmware ends a payload with `SIGKILL`, so no `Drop` or handler in
+  the app can promise it. `wartui-pager --hold-adapter` makes every change and undoes it when its
+  standard input ends, which the kernel sees to however the app ends. So nothing else changes
+  `blue5` or btusb, nothing but `Held` keeps the pipe's write end, and the helper stays in a process
+  group the firmware's signals do not reach. A journal it locks covers its own death. The change to
+  `blue5` is left uncommitted, but someone else's `uci commit` can save it, and a reboot then keeps
+  it. So the give-back reads the setting afterward, and corrects a saved one with the only
+  `uci commit` wartui runs: for `blue5` alone, and never with anyone else's change pending. Each wait
+  for the helper is the sum of its steps' limits, never a number beside them. Only interface
+  `:1.0` is ever written to btusb: unbinding `:1.1` alone hangs the Pager's kernel until it reboots.
+  → `crates/wartui-pager/src/adapter/mod.rs` `//!`, `Interface`, `restore` and `give_back`;
+  `src/adapter/keeper.rs`, `Held`
 - **The planner deals only to a slot that is sniffing**, and what no slot can take comes back in
   `Plan::unreachable` rather than being dealt anyway. A `Job::Bluetooth` slot takes nothing, so a
   fleet whose one member held the scan would report the whole pool, and the P4 gives Bluetooth to

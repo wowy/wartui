@@ -59,7 +59,7 @@ pub mod hci;
 pub mod mtk;
 
 #[cfg(target_os = "linux")]
-pub use adapter::{Adapter, HciError, UsbHci, adapters};
+pub use adapter::{Adapter, HciError, POWER_OFF_WITHIN, UsbHci, adapters};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use fd::{FdError, FdPorts, adopt};
 

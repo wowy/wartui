@@ -4,13 +4,14 @@ wartui on Hak5's WiFi Pineapple Pager: a capture drawn on the Pager's 480×222 s
 [`pagerctl`](https://crates.io/crates/pagerctl), and steered with its buttons. It runs the same
 capture as the terminal view, from `wartui_app::view::View`.
 
-It reaches a wartui device over USB, on the Pager's USB-A port, or runs the simulator. It uploads
-captures to WDGWars and WiGLE, exports them as WiGLE CSVs, and deletes them.
+It reaches a wartui device over USB, on the Pager's USB-A port, or over Bluetooth, on the Pager's
+own adapter, or runs the simulator. It uploads captures to WDGWars and WiGLE, exports them as WiGLE
+CSVs, and deletes them.
 
 ## Installing
 
 It needs Pager firmware 2.0 or later. Plug the device into the Pager's USB-A port, with the cable
-to its DATA port.
+to its DATA port, or [pair with it over Bluetooth](#over-bluetooth) once wartui runs.
 
 1. Download a release's `wartui-pager-payload-vX.Y.Z.tar.gz`, or a CI run's
    `wartui-pager-payload-vX.Y.Z-N-g<commit>.tar.gz`: N commits after `vX.Y.Z`, at `<commit>`.
@@ -40,15 +41,20 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The config | `/root/.config/wartui/wartui.toml`: the payload sets `HOME` to `/root` |
 | Captures and exports | `/root/loot/wartui` |
 | The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per device |
+| The Bluetooth pairings | `/root/.local/state/wartui/bluetooth-bonds.json`, readable by root alone, since it holds their keys |
 
 ## Running it
 
 ```sh
-wartui-pager                                # the device over USB
+wartui-pager                                # the device, over the link Home shows
 wartui-pager --sim 14                       # 0 to 14 simulated nodes instead
 wartui-pager --config PATH                  # wartui.toml, as `wartui --config` reads it
 wartui-pager --log-file PATH                # the only way to see transport logs on the Pager
 ```
+
+`--hold-adapter` is the app's own: it starts itself with it to borrow the Pager's Bluetooth
+([§ "Hak5's Bluetooth"](#hak5s-bluetooth)), and logs that to the log file's name with `.adapter`
+appended.
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
 one. The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL_TAKEOVER`, so the
@@ -56,7 +62,7 @@ binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` uns
 takes the screen itself.
 
 Either start waits on Connecting until the device announces itself, showing each reason the
-link gives. With no device attached, it says to check the cable goes to its DATA port.
+link gives. Over USB with no device attached, it says to check the cable goes to its DATA port.
 No capture file exists until then. For a device on another firmware, Connecting shows the fix
 (update it with `wartui update-device` on a desktop) and keeps waiting, and B goes Home. A
 capture file that cannot be created shows Capture not started.
@@ -67,7 +73,11 @@ since the device keeps no scan mode, so Home opens on Start WiFi capture.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | move | pick: Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
+| Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
+| Pair device, running | nothing | nothing | cancel, Home |
+| Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
+| Bluetooth, being given back | nothing | nothing | nothing |
 | Connecting | nothing | nothing | Home |
 | Capture not started | nothing | nothing | Home |
 | Nodes | move between nodes | open the node | capture menu |
@@ -98,9 +108,30 @@ sightings beside its items.
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them. A row with nothing to change says why, in the terminal's words. Each
 press that does something says so on the bottom line for 10 s. The Summary gives the capture's
-file name, the rows written and dropped, and any port that has not closed.
+file name, the rows written and dropped, any port that has not closed, and whether the Pager's own
+Bluetooth may be off.
 
 POWER is the firmware's.
+
+## Over Bluetooth
+
+Home's Link picks how the device is reached: USB, the default, or Bluetooth. The choice is saved at
+once as `[device] link` in the config file.
+
+1. Put Link on Bluetooth. Pair device appears below it.
+2. Power the device on, or power-cycle it. It takes a new pairing for 2 minutes after power-up.
+3. Pick Pair device. It finds the device, pairs, and checks that the device kept the pairing:
+   `paired with 9D:6C`, the two octets on its label.
+
+Once paired, either start works as it does over USB, with nothing in the USB-A port. Pairing is done
+once per device. With several devices near, the one last used is meant, else it asks to power off the
+others.
+
+When the device did not answer, it may have forgotten this Pager, or a computer may hold it over
+USB. The screen then offers `A: forget the pairing and pair again`. Power-cycle the device first.
+
+Getting the Pager's Bluetooth ready takes some seconds before each pairing and each capture, and so
+does giving it back after. Each has a screen that says so.
 
 ## Stopping
 
@@ -109,7 +140,9 @@ holds the screen, for a press or a long hold.
 
 A stop signal stops the capture as Stop capture does, and exits. The payload passes the
 firmware's on and waits for the app, so a stop from the firmware still commits the capture. The
-process exits non-zero when a capture does not stop cleanly.
+process exits non-zero when a capture does not stop cleanly. Over Bluetooth, a stop signal does not
+wait for the Pager's Bluetooth: a process of its own gives that back in the seconds after the app
+has gone.
 
 ## Uploading and exporting
 
@@ -180,6 +213,52 @@ still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
 `uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
 turn it back on.
 
+## Hak5's Bluetooth
+
+Hak5's `blue5` scans on the Pager's one Bluetooth adapter, and the kernel's driver for it carries no
+data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A pairing or a capture
+over Bluetooth borrows the adapter: it points `blue5` at one that is not there
+(`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
+**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture borrows nothing.
+
+The app starts a second process, `wartui-pager --hold-adapter`, which makes those changes and undoes
+them when the app ends, however it ends: Stop capture, a crash, or the firmware's `SIGKILL`. Giving
+back takes a few seconds, so that process can outlive the app. It writes what it changed to
+`/tmp/wartui-pager.adapter`, and should it die too, the next launch gives the adapter back. A reboot
+restores everything, unless the borrowed setting was saved.
+
+**Saving a `blue5` change during a pairing or a capture saves the borrowed setting too**, whether from
+Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
+runs `uci commit blue5`, the one commit wartui makes. It does not when `blue5` has other unsaved
+changes, which that would save as well: then the app says that the Pager's Bluetooth may stay off. A
+reboot before the adapter is given back leaves the borrowed setting saved. Restore it by hand for
+both.
+
+To check by hand, `uci get blue5.main.hci` reads `0` and `ls /sys/bus/usb/drivers/btusb` lists
+the adapter, as `1-1.2:1.0` or the like. To restore it by hand, with no wartui running:
+
+```sh
+# The adapter is the USB device whose interface 0 is Bluetooth's, class e0.
+for d in /sys/bus/usb/devices/*:1.0; do
+  [ "$(cat "$d/bInterfaceClass")" = e0 ] && echo "${d##*/}"
+done
+echo 1-1.2:1.0 > /sys/bus/usb/drivers/btusb/bind    # the name it printed
+uci revert blue5.main.hci
+/etc/init.d/blue5 restart
+```
+
+If `uci get blue5.main.hci` still reads `1` after that, the borrowed setting was saved. The commit
+saves every other `blue5` change that `uci changes blue5` lists:
+
+```sh
+uci set blue5.main.hci=0
+uci commit blue5
+/etc/init.d/blue5 restart
+```
+
+**Only ever write the name ending `:1.0` to `bind` or `unbind`.** Unbinding `:1.1` alone hangs the
+Pager until it reboots.
+
 ## The LED and the motor
 
 | LED | When |
@@ -196,6 +275,19 @@ command takes about 0.4 s of the second the firmware allows.
 ## Troubleshooting
 
 - **No device found.** Check that the cable goes to the device's DATA port.
+- **No device heard over Bluetooth.** Check it is powered and near, and that no phone or computer is
+  connected to it: it advertises to one at a time.
+- **Not paired, or the device dropped this Pager.** Power-cycle the device and pick Pair device
+  within 2 minutes.
+- **The Pager's own Bluetooth may be off.** Some step of giving it back failed. Reboot the Pager, or
+  restore it by hand ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)). The log with `.adapter` appended
+  says which step.
+- **The Pager's own Bluetooth may stay off, even after a reboot.** Its setting was saved while wartui
+  had the adapter, or could not be checked. Restore it by hand
+  ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)).
+- **The Pager's Bluetooth is still being given back.** A step takes longer than it should, and goes on
+  without the app. A pairing or a capture over Bluetooth waits for it. If Hak5's Bluetooth stays off,
+  reboot the Pager.
 - **The screen stays taken after the app.** A stop that overruns the firmware's second kills the
   payload before it gives the screen back. Run `UI_RELEASE` over SSH.
 - **Stopping it from SSH.** Send `SIGINT` to the payload's process group, as the firmware does:

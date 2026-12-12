@@ -213,8 +213,8 @@ impl CentralRadio {
     /// Close any link, end the thread, and wait until it has dropped the transport. Every later
     /// call fails.
     ///
-    /// It resolves within seconds even when the adapter answers nothing: what does not close in
-    /// that time is dropped.
+    /// It resolves within [`STOP_WITHIN`](crate::STOP_WITHIN) even when the adapter answers
+    /// nothing: what does not close in that time is dropped.
     pub async fn stop(&self) {
         self.stopping.send_replace(true);
         self.send(Command::Stop);

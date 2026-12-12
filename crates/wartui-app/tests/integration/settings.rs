@@ -593,6 +593,55 @@ fn settings_save_keeps_link_as_store_had_it_when_bridge_has_not_announced_itself
 }
 
 #[test]
+fn settings_save_link_changes_nothing_else_when_store_holds_other_settings() {
+    let store = Fake::holding(
+        "excluded-ssids = [\"home\"]\n\n[device]\nremember = false\n\n[gps]\nwait-for-fix = false\n",
+    );
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &saved.bridge.memory());
+
+    settings.save_link(Link::Bluetooth).unwrap();
+
+    let mut expected = saved;
+    expected.bridge.link = Some(Link::Bluetooth);
+    assert_eq!(store.config(), expected);
+    assert_eq!(settings.saved(), expected, "the saved copy follows");
+}
+
+#[test]
+fn settings_save_link_leaves_the_key_out_when_usb_is_picked_over_an_absent_one() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    settings.save_link(Link::Usb).unwrap();
+    assert_eq!(store.config().bridge.link, None, "absent means USB");
+
+    settings.save_link(Link::Bluetooth).unwrap();
+    settings.save_link(Link::Usb).unwrap();
+    assert_eq!(store.config().bridge.link, Some(Link::Usb), "a written key is rewritten");
+}
+
+#[test]
+fn settings_follow_writes_no_link_when_the_run_is_over_the_one_saved() {
+    let store = Fake::empty();
+    kept(&store, Config::default(), &BridgeMemory::default()).save_link(Link::Bluetooth).unwrap();
+    assert_eq!(store.saves(), 1);
+
+    // The capture that follows reads the store again.
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved, &BridgeMemory::default()).over(Link::Bluetooth);
+    follow(&settings, &snapshot(Some(BRIDGE)));
+    assert_eq!(store.saves(), 1, "the link is saved already");
+    assert_eq!(store.config().bridge.link, Some(Link::Bluetooth));
+}
+
+#[test]
+fn settings_save_link_reports_nowhere_when_there_is_no_store() {
+    let settings = Settings::new(None, Config::default(), BridgeMemory::default());
+    assert!(matches!(settings.save_link(Link::Bluetooth), Err(SaveError::Nowhere)));
+    assert_eq!(settings.saved(), Config::default());
+}
+
+#[test]
 fn settings_follow_saves_link_when_bridge_announces_itself() {
     let store = Fake::empty();
     let settings = kept(&store, Config::default(), &BridgeMemory::default()).over(Link::Bluetooth);

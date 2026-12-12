@@ -15,70 +15,14 @@
 //! `SIGINT`, then `SIGKILL`, to the payload's whole group, so a restart left in that group would
 //! die with it, half done. The app does this rather than the payload's script, so a run from SSH
 //! gets it too.
-//!
-//! **A payload runs with no `PATH`**, so every command here runs with one of its own.
 
-use std::io;
-use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use crate::shell::Shell;
 
 /// `pineapd`'s GPS switch.
 pub const KEY: &str = "pineapd.@pineapd[0].pineapgps";
 
 /// `pineapd`'s init script.
 pub const INIT: &str = "/etc/init.d/pineapd";
-
-/// The `PATH` every command runs with: OpenWrt's.
-const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
-
-/// What runs the commands, so tests record them rather than run them.
-pub trait Shell {
-    /// Run `argv` to its end: its standard output when it exits 0, or `None` when it exits with
-    /// another status.
-    ///
-    /// # Errors
-    /// When it cannot start, as when the program is missing.
-    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>>;
-
-    /// Start `argv` in a process group of its own, and wait for its end when `wait`.
-    ///
-    /// # Errors
-    /// When it cannot start.
-    fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()>;
-}
-
-/// The Pager's own shell.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct System;
-
-impl System {
-    /// `argv` as a command, with OpenWrt's `PATH`.
-    fn command(argv: &[&str]) -> io::Result<Command> {
-        let (program, args) = argv.split_first().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut command = Command::new(program);
-        command.args(args).env("PATH", PATH).stdin(Stdio::null());
-        Ok(command)
-    }
-}
-
-impl Shell for System {
-    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
-        let output = Self::command(argv)?.stderr(Stdio::null()).output()?;
-        Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
-    }
-
-    fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()> {
-        let mut child = Self::command(argv)?
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()?;
-        if wait {
-            child.wait()?;
-        }
-        Ok(())
-    }
-}
 
 /// What [`take`] changed, for [`give_back`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -150,6 +94,8 @@ pub fn give_back(shell: &mut dyn Shell, taken: Taken, wait: bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
 
     /// A shell that records every command and answers `uci get` with `value`.
@@ -187,6 +133,14 @@ mod tests {
         fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()> {
             self.ran.push((argv.iter().map(|s| (*s).to_owned()).collect(), Some(wait)));
             Ok(())
+        }
+
+        fn exists(&mut self, path: &str) -> bool {
+            unreachable!("pineapd has no kernel file: {path}")
+        }
+
+        fn write(&mut self, path: &str, _text: &str) -> io::Result<()> {
+            unreachable!("pineapd has no kernel file: {path}")
         }
     }
 

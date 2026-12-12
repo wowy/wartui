@@ -7,20 +7,25 @@
 //! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), runs a
 //! capture's export on its own thread over `wartui_app::capture` ([`captures`]), uploads the
 //! loot's captures ([`upload`]), moves Hak5's `pineapd` off the device's port for its length
-//! ([`pineapd`]) and drives the hardware ([`device`], from [`lights`]). The layout, the state
-//! machine and the lights are pure, so tests read frames, effects and requests rather than pixels.
+//! ([`pineapd`]) and drives the hardware ([`device`], from [`lights`]). Over Bluetooth it borrows
+//! the Pager's adapter from Hak5's `blue5` and the kernel ([`adapter`]), and pairs with the device
+//! ([`pairing`]). Both change the Pager through one seam ([`shell`]). The layout, the state machine
+//! and the lights are pure, so tests read frames, effects and requests rather than pixels.
 //!
 //! It names no `libc`, `ratatui`, `crossterm` or `clap`: `libc` stays in `wartui-desktop` and
 //! pagerctl's own, and the Pager has no terminal. CI checks its tree for the 32-bit MIPS target
 //! (`.github/workflows/wartui.yml`).
 
+pub mod adapter;
 pub mod capture;
 pub mod captures;
 pub mod device;
 pub mod fonts;
 pub mod lights;
+pub mod pairing;
 pub mod pineapd;
 pub mod screen;
+pub mod shell;
 pub mod steer;
 pub mod ui;
 pub mod upload;

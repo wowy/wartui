@@ -28,6 +28,7 @@ use wartui_proto::mac::Mac;
 
 use crate::link::{self, Facts};
 use crate::radio::{Command, PairError, Reply, Seat, Shared};
+use crate::waker::with_steady_waker;
 use crate::{BondStore, advert, error};
 
 /// Bluetooth commands in flight at once.
@@ -69,9 +70,10 @@ const SCAN_WITHIN: Duration = Duration::from_secs(2);
 /// How long a link's encryption or pairing is seen through once its caller gave it up. Past the
 /// supervision timeout, so the link of a device that went away has ended by itself.
 const SEE_THROUGH_WITHIN: Duration = Duration::from_secs(5);
-/// How long the thread may take to end once it is asked to: past the slowest orderly close, which
-/// sees a link's work through, unsubscribes, hangs up and stops a scan.
-const STOP_WITHIN: Duration = SEE_THROUGH_WITHIN
+/// The longest [`CentralRadio::stop`](crate::CentralRadio::stop) takes: past the slowest orderly
+/// close, which sees a link's work through, unsubscribes, hangs up and stops a scan. What is still
+/// open then is dropped. A caller that gives up sooner leaves the adapter in use.
+pub const STOP_WITHIN: Duration = SEE_THROUGH_WITHIN
     .saturating_add(link::UNSUBSCRIBE_WITHIN)
     .saturating_add(link::HANG_UP_WITHIN)
     .saturating_add(SCAN_WITHIN);
@@ -117,7 +119,7 @@ impl<T: Hci> Hci for Shareable<T> {
 /// is dropped before `seat` says the radio has finished.
 pub(crate) fn run<T: Transport>(seat: Seat, transport: Arc<T>) {
     match tokio::runtime::Builder::new_current_thread().enable_time().build() {
-        Ok(runtime) => runtime.block_on(Box::pin(serve(seat, transport))),
+        Ok(runtime) => runtime.block_on(Box::pin(with_steady_waker(serve(seat, transport)))),
         Err(error) => seat.shared.end(error::other(format!("no Bluetooth runtime: {error}"))),
     }
 }

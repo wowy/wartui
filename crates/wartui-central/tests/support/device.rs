@@ -50,7 +50,12 @@ impl Device {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
             let running = run(address, controller, answers, asked, seen);
-            runtime.expect("a runtime").block_on(running);
+            // As a task, whose waker equals its clones where `block_on`'s may not (the radio's own
+            // `waker.rs`). Otherwise an optimized build has it fill the timer queue it shares with
+            // the radio, which wakes the radio without end.
+            let local = tokio::task::LocalSet::new();
+            let running = local.spawn_local(running);
+            local.block_on(&runtime.expect("a runtime"), running).expect("the device runs");
         });
         device
     }

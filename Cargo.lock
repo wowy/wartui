@@ -4029,7 +4029,10 @@ dependencies = [
 name = "wartui-pager"
 version = "0.3.0"
 dependencies = [
+ "bt-hci-transport",
  "chrono",
+ "embedded-io",
+ "futures-util",
  "pagerctl",
  "png",
  "tempfile",
@@ -4037,9 +4040,11 @@ dependencies = [
  "tracing",
  "wartui-app",
  "wartui-bridge",
+ "wartui-central",
  "wartui-core",
  "wartui-desktop",
  "wartui-proto",
+ "wartui-usb",
 ]
 
 [[package]]
