@@ -19,7 +19,8 @@
 //!
 //! A front end builds its chain through `wartui_app::position`, which says the order and why: a
 //! receiver the operator named, the bridge's receiver, the platform's location services, a
-//! receiver a search found, then a typed-in position. `wartui run` has no platform tier.
+//! receiver a search found, one that fills in until a tier above holds a fix, then a typed-in
+//! position. No front end has every tier.
 //!
 //! **A tier may stand down for the tiers above it** ([`StandDown`]), so a device reads one source
 //! at a time: [`PositionChain::stand_down`] suspends a receiver's search ([`Gps::set_suspended`])
@@ -292,6 +293,17 @@ impl PositionChain {
             .unwrap_or_else(Fix::none)
     }
 
+    /// The receiver that places rows as of `now_ms`: the one [`Self::resolve`] takes its position
+    /// from, or `None` when that is another kind of tier, or none yields.
+    #[must_use]
+    pub fn placing_receiver(&self, now_ms: i64) -> Option<&Gps> {
+        let tier = self.tiers.iter().find(|tier| tier.yields(now_ms, self.max_age).is_some())?;
+        match &tier.provider {
+            Provider::Receiver(gps) => Some(gps),
+            Provider::Fixes(_) | Provider::Static(_) => None,
+        }
+    }
+
     /// The fix run the chain holds as of `now_ms` ([`Gps::fix_run`], [`FixFeed::fix_run`]): the
     /// earliest among its tiers that hold one, so a second source flapping does not disturb a
     /// steady one. `None` while none holds a fix. A static position holds no fix: it is test data.
@@ -502,6 +514,30 @@ mod tests {
         host.feed(&gga_at("07.038"), 10_000);
         let fix = chain.resolve(10_000);
         assert!((fix.lat.expect("a latitude") - 48.117_3).abs() < 1e-4, "{fix:?}");
+    }
+
+    #[test]
+    fn position_chain_names_placing_receiver_when_a_receiver_yields_first() {
+        let (bridge, host) = (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached());
+        let tiers = vec![Tier::receiver(bridge.clone()), Tier::receiver(host.clone()), fixed()];
+        let chain = chain(tiers);
+        let placing = |now_ms| chain.placing_receiver(now_ms).map(Gps::is_bridged);
+        assert_eq!(placing(10_000), None, "the static position places rows");
+        host.feed(GGA, 10_000);
+        assert_eq!(placing(10_000), Some(false));
+        bridge.feed(GGA, 12_000);
+        assert_eq!(placing(12_000), Some(true));
+        // The bridge's last fix places rows until it is past the age limit.
+        host.feed(GGA, 17_001);
+        assert_eq!((placing(17_000), placing(17_001)), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn position_chain_names_no_placing_receiver_when_feed_yields_first() {
+        let gps = Gps::detached();
+        gps.feed(GGA, 10_000);
+        let chain = chain(vec![Tier::fixes(feed_holding(10_000)), Tier::receiver(gps)]);
+        assert!(chain.placing_receiver(10_000).is_none());
     }
 
     #[test]

@@ -40,8 +40,15 @@ pub const ADAPTER_SETTING_LEFT: &str = "the Pager's own Bluetooth may stay off, 
 pub const ADAPTER_SLOW: &str =
     "the Pager's Bluetooth is still being given back: if it stays off, reboot the Pager";
 
+/// A USB capture was asked for while a helper still has the adapter, and the GPS with it.
+pub const ADAPTER_STILL_HELD: &str =
+    "the Pager's Bluetooth and GPS are still being given back: try again in a few seconds";
+
 /// The adapter may not have been given back.
 pub const ADAPTER_LEFT: &str = "the Pager's own Bluetooth may be off: a reboot restores it";
+
+/// The adapter was given back, and the GPS of `pineapd`, held for the capture too, may not be.
+pub const PINEAPD_LEFT: &str = "the Pager's own GPS may be off: a reboot restores it";
 
 /// The Connecting screen's line over Bluetooth while no device has answered, and the pairing
 /// screen's first.

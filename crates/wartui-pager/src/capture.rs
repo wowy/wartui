@@ -13,8 +13,17 @@
 //! restarts as picked. The pick is not kept: the device keeps no scan mode, and `wartui.toml` has
 //! no key for one.
 //!
-//! **The device's receiver is the only position tier.** A host GPS search would probe the Pager's
-//! own serial ports, and there is no typed-in position on a Pager, which has no keyboard.
+//! **The device's receiver places rows while it holds a fix, and a GPS receiver on the Pager's
+//! USB-A port the rest of the time** (`wartui_app::position::Sources::fallback`). The search for it
+//! ([`receiver`]) is held to that one port ([`USB_A`]): the Pager has serial ports of its own
+//! inside, which pass for receivers and which only their place tells apart. There is no typed-in
+//! position on a Pager, which has no keyboard. The simulator's capture reads no receiver.
+//!
+//! **The reader lets go of its port before `pineapd` can want it back, and nothing waits for
+//! that.** [`Receiver`]'s drop is the first step of every stop and only sets a flag, which the
+//! reader polls every 200 ms. `pineapd` is restarted last by a button stop and by the adapter's
+//! helper, and takes over a second to come up, which is also what keeps a signal stop's earlier
+//! restart clear.
 //!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
@@ -29,11 +38,13 @@
 //! the `SIGKILL`. The `uci set` is quick and the restart is not waited for; `pineapd` takes over
 //! a second to come up, by which time the binary has exited. A signal stop names no held port.
 //!
-//! **Over Bluetooth a capture borrows the Pager's adapter instead** ([`Borrowed`]), and `pineapd`
-//! is left alone. The link's close goes before the adapter in both orders, since it runs on it. A
-//! button stop waits for the adapter to be given back, which takes some seconds. A signal stop
-//! gives the link [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then leaves the adapter to
-//! the helper, which outlives the app (`crate::adapter`).
+//! **Over Bluetooth a capture borrows the Pager's adapter instead** ([`Borrowed`]), and the
+//! adapter's helper takes `pineapd`'s GPS off USB-A with it and gives it back after it
+//! (`crate::adapter`). So only a killed USB capture leaves `pineapd` for a reboot to restore. The
+//! link's close goes before the adapter in both orders, since it runs on it. A button stop waits
+//! for the adapter to be given back, which takes some seconds. A signal stop gives the link
+//! [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then leaves the adapter to the helper,
+//! which outlives the app (`crate::adapter`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -47,6 +58,7 @@ use wartui_core::gps::Gps;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
 use wartui_desktop::config::gps_aid_dir;
+use wartui_desktop::gps::GpsConfig;
 
 use crate::adapter::Adapter;
 use crate::pineapd::{self, Taken};
@@ -56,8 +68,14 @@ use crate::wording;
 /// Where every capture goes.
 pub const LOOT_DIR: &str = "/root/loot/wartui";
 
-/// How old a device receiver's fix may be before the rows stop taking it: `wartui run`'s
-/// `--gps-max-age` default.
+/// The Pager's USB-A port, by its location on the USB bus, read from the Pager's sysfs
+/// (`docs/pager-findings.md`). The Pager's internal hub is `1-1`: the port is its first, and the
+/// serial chip inside the Pager is on its third. A receiver plugged straight in is at this
+/// location, and one on a hub plugged in there is below it.
+pub const USB_A: &str = "1-1.1";
+
+/// How old a receiver's fix may be before the rows stop taking it: `wartui run`'s `--gps-max-age`
+/// default.
 pub const GPS_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// The longest a button stop waits for a serial port's handles to close before naming it held.
@@ -73,6 +91,32 @@ pub enum Borrowed {
     Port(Taken),
     /// The Pager's Bluetooth adapter.
     Adapter(Box<Adapter>),
+}
+
+/// The search for a GPS receiver on the Pager's USB-A port, which ends as this is dropped. The drop
+/// waits for nothing (the module's `//!`).
+#[derive(Debug)]
+pub struct Receiver(Gps);
+
+impl Receiver {
+    /// What the search finds, for the capture's positions.
+    #[must_use]
+    pub fn gps(&self) -> Gps {
+        self.0.clone()
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Search the Pager's USB-A port, and a hub there, for a GPS receiver, and read it.
+#[must_use]
+pub fn receiver() -> Receiver {
+    let config = GpsConfig { max_age: GPS_MAX_AGE, ..GpsConfig::search().behind(USB_A) };
+    Receiver(wartui_desktop::gps::spawn(config))
 }
 
 /// A capture ready to start, and where it goes.
@@ -111,8 +155,9 @@ pub struct Summary {
 }
 
 /// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
-/// Bluetooth beside Wi-Fi when `bluetooth`. `sim` is the simulator's capture: test data, over no
-/// link, whose device has no receiver to wait for.
+/// Bluetooth beside Wi-Fi when `bluetooth`. `fallback` is the receiver that places rows until the
+/// device's holds a fix. `sim` is the simulator's capture: test data, over no link, whose device
+/// has no receiver to wait for.
 ///
 /// # Errors
 /// When `dir` cannot be created, naming it.
@@ -122,10 +167,12 @@ pub fn session_config(
     saved: &Config,
     sim: bool,
     bluetooth: bool,
+    fallback: Option<Gps>,
 ) -> Result<Planned, String> {
     std::fs::create_dir_all(dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
     let path = dir.join(wartui_app::capture::dated_path(now));
-    let sources = Sources { bridge: Some(Gps::bridged(GPS_MAX_AGE)), ..Sources::default() };
+    let bridge = Some(Gps::bridged(GPS_MAX_AGE));
+    let sources = Sources { bridge, fallback, ..Sources::default() };
     let config = SessionConfig {
         store: StoreConfig::new(&path),
         notes: None,
@@ -292,7 +339,10 @@ pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<Strin
     match borrowed? {
         Borrowed::Port(taken) => {
             if taken.changed() {
-                let give_back = move || pineapd::give_back(&mut System::default(), taken, !signal);
+                let give_back = move || {
+                    // A failure is in the log, and a reboot undoes it.
+                    let _ = pineapd::give_back(&mut System::default(), &taken, !signal);
+                };
                 if tokio::task::spawn_blocking(give_back).await.is_err() {
                     tracing::error!("giving pineapd back panicked");
                 }
@@ -311,4 +361,18 @@ pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<Strin
 pub async fn take() -> Option<Borrowed> {
     let taken = tokio::task::spawn_blocking(|| pineapd::take(&mut System::default())).await;
     taken.ok().map(Borrowed::Port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receiver_stops_its_search_when_it_is_dropped() {
+        let receiver = Receiver(Gps::detached());
+        let gps = receiver.gps();
+        assert!(!gps.is_stopped());
+        drop(receiver);
+        assert!(gps.is_stopped());
+    }
 }

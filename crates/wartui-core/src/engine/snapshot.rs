@@ -174,10 +174,11 @@ pub struct Snapshot {
     /// Where the host believes it is, resolved as of this snapshot.
     pub position: crate::position::Fix,
     /// What the GPS is doing, when one is read: a host receiver pinned with `--gps`, else the
-    /// bridge's receiver while it is sending sentences, else the host's unless its search found
-    /// nothing, else the bridge's while a bridge is connected. [`GpsStatus::NoReceiver`] when
-    /// neither end has a receiver. Separate from [`Self::position`]: "no fix" and "no receiver"
-    /// look identical in a row but are different problems.
+    /// host's while it places the rows, else the bridge's receiver while it is sending sentences,
+    /// else the host's unless its search found nothing, else the bridge's while a bridge is
+    /// connected. [`GpsStatus::NoReceiver`] when neither end has a receiver. Separate from
+    /// [`Self::position`]: "no fix" and "no receiver" look identical in a row but are different
+    /// problems.
     ///
     /// With a platform's location feed in the chain, the bridge's receiver while it is sending
     /// sentences or has rejected a line, and otherwise `None`: the platform places the rows, so
@@ -330,11 +331,14 @@ pub struct BridgeStatus {
 
 impl FleetEngine {
     /// The receiver the view reports on, which is the one positioning the rows when any is. A host
-    /// receiver pinned with `--gps` first, as `wartui run` orders the chain; else the bridge's
-    /// while a bridge is connected and its receiver is sending sentences, the rule the host's
-    /// search stands down by ([`crate::position::StandDown::WhileAboveTalks`]); else the host's,
-    /// unless its search found nothing; else the bridge's while a bridge is connected, so a
-    /// bridge-only run shows it connecting.
+    /// receiver pinned with `--gps` first, as `wartui run` orders the chain; else the host's while
+    /// it is read and places the rows, which it does under a bridge's receiver that talks with no
+    /// fix when its tier stands down only for a fix
+    /// ([`crate::position::StandDown::WhileAboveFixed`]); else the bridge's while a bridge is
+    /// connected and its receiver is sending sentences, the rule `wartui run`'s search stands down
+    /// by ([`crate::position::StandDown::WhileAboveTalks`]); else the host's, unless its search
+    /// found nothing; else the bridge's while a bridge is connected, so a bridge-only run shows it
+    /// connecting.
     ///
     /// The bridge's receiver shown silent reads [`GpsStatus::NoReceiver`] once the bridge says none
     /// answers its port, so the operator learns that neither end has one.
@@ -360,6 +364,10 @@ impl FleetEngine {
         let Some(bridge) = position.bridge_receiver().filter(|_| self.bridge_connected()) else {
             return host.map(Gps::view);
         };
+        let placing = position.placing_receiver(now_ms);
+        if let Some(host) = placing.filter(|gps| !gps.is_bridged() && !gps.is_suspended()) {
+            return Some(host.view());
+        }
         if bridge.is_talking(now_ms) {
             return Some(bridge.view());
         }
@@ -494,10 +502,19 @@ mod tests {
     /// An engine whose chain holds `host` and the bridge's receiver, connected to a bridge that
     /// has said no receiver answers its port.
     fn engine_without_bridge_receiver(host: &Gps, start: Instant) -> FleetEngine {
-        let tiers = vec![
-            Tier::receiver(Gps::bridged(DEFAULT_MAX_AGE)),
-            Tier::receiver(host.clone()).standing_down(StandDown::WhileAboveTalks),
-        ];
+        let rule = StandDown::WhileAboveTalks;
+        let mut engine = engine_with(&Gps::bridged(DEFAULT_MAX_AGE), host, rule, start);
+        let message = LogStr::try_from(NO_GPS_RECEIVER).expect("the text fits a LogStr");
+        let event = Event::Link(LinkEvent::Message(BridgeToHost::Error { message }));
+        engine.handle(event, Now { mono: start, unix_ms: 0 });
+        engine
+    }
+
+    /// An engine connected to a bridge, whose chain holds `bridge`, the bridge's receiver, above
+    /// `host`, which stands down by `rule`.
+    fn engine_with(bridge: &Gps, host: &Gps, rule: StandDown, start: Instant) -> FleetEngine {
+        let tiers =
+            vec![Tier::receiver(bridge.clone()), Tier::receiver(host.clone()).standing_down(rule)];
         let position = PositionChain::new(tiers, DEFAULT_MAX_AGE);
         let now = Now { mono: start, unix_ms: 0 };
         let mut engine = FleetEngine::new(EngineConfig { position, ..Default::default() }, now);
@@ -514,8 +531,6 @@ mod tests {
             trial: wartui_proto::link::Trial::Settled,
         };
         engine.handle(Event::Link(LinkEvent::Connected(info)), now);
-        let message = LogStr::try_from(NO_GPS_RECEIVER).expect("the text fits a LogStr");
-        engine.handle(Event::Link(LinkEvent::Message(BridgeToHost::Error { message })), now);
         engine
     }
 
@@ -543,6 +558,43 @@ mod tests {
         host.set_status(scanning.clone());
         let engine = engine_without_bridge_receiver(&host, start);
         assert_eq!(shown(&engine, start).status, scanning);
+    }
+
+    const GGA: &[u8] = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*69";
+    const GGA_NO_FIX: &[u8] = b"$GPGGA,123520.00,4807.038,N,01131.000,E,0,00,,,M,,M,,*76";
+
+    /// The receiver shown a second in, with the host's read until the bridge's holds a fix, once
+    /// the bridge's has said `says` and the host's is as `host` leaves it, and whether the host's
+    /// stood down.
+    fn shown_filling_in(says: &[u8], host: impl FnOnce(&Gps)) -> (GpsView, bool) {
+        let start = Instant::now();
+        let (bridge, filler) = (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached());
+        let engine = engine_with(&bridge, &filler, StandDown::WhileAboveFixed, start);
+        bridge.feed(says, 1_000);
+        host(&filler);
+        engine.position().stand_down(1_000, engine.bridge_connected());
+        (shown(&engine, start), filler.is_suspended())
+    }
+
+    #[test]
+    fn engine_snapshot_shows_host_receiver_when_it_places_rows_under_a_talking_bridge_receiver() {
+        let (gps, suspended) = shown_filling_in(GGA_NO_FIX, |host| host.feed(GGA, 1_000));
+        assert!(!gps.via_bridge && !suspended);
+        assert_eq!(gps.status, GpsStatus::Fixed { satellites: Some(8) });
+    }
+
+    #[test]
+    fn engine_snapshot_shows_bridge_receiver_when_it_talks_and_host_is_still_scanning() {
+        let scanning = GpsStatus::Scanning { port: "/dev/ttyUSB0".to_owned(), baud: 9_600 };
+        let (gps, suspended) = shown_filling_in(GGA_NO_FIX, |host| host.set_status(scanning));
+        assert!(gps.via_bridge && !suspended);
+        assert_eq!(gps.status, GpsStatus::Searching);
+    }
+
+    #[test]
+    fn engine_snapshot_shows_bridge_receiver_when_it_holds_a_fix_above_the_hosts() {
+        let (gps, suspended) = shown_filling_in(GGA, |host| host.feed(GGA, 1_000));
+        assert!(gps.via_bridge && suspended);
     }
 
     #[test]

@@ -11,7 +11,11 @@
 //!    satellites, the phone's fixes keep placing them.
 //! 4. **A receiver a search found**, standing down while a tier above sends sentences
 //!    ([`StandDown::WhileAboveTalks`]), so a host reads one receiver at a time.
-//! 5. **A typed-in position**, last, which marks the capture as test data.
+//! 5. **A receiver that fills in**, found by a search too, standing down only while a tier above
+//!    holds a fix run. It is for a host whose operator plugs a receiver in because the bridge's may
+//!    have no fix: the rule above would close it for a bridge's receiver that only acquires
+//!    satellites, and leave the rows with no position.
+//! 6. **A typed-in position**, last, which marks the capture as test data.
 
 use std::time::Duration;
 
@@ -45,6 +49,9 @@ pub struct Sources {
     /// A receiver a search found. Standing down while a tier above sends sentences
     /// (`StandDown::WhileAboveTalks`).
     pub searched: Option<Gps>,
+    /// A receiver a search found that places rows until a tier above holds a fix run
+    /// (`StandDown::WhileAboveFixed`), whether or not that tier sends sentences.
+    pub fallback: Option<Gps>,
     /// A typed-in position. Last, and it marks the capture as test data.
     pub fixed: Option<Fixed>,
 }
@@ -64,8 +71,13 @@ impl Sources {
             .searched
             .iter()
             .map(|gps| Tier::receiver(gps.clone()).standing_down(StandDown::WhileAboveTalks));
+        let fallback = self
+            .fallback
+            .iter()
+            .map(|gps| Tier::receiver(gps.clone()).standing_down(StandDown::WhileAboveFixed));
         let fixed = self.fixed.iter().map(|at| Tier::fixed(at.lat, at.lon, at.alt));
-        let tiers = named.chain(bridge).chain(platform).chain(searched).chain(fixed).collect();
+        let found = searched.chain(fallback);
+        let tiers = named.chain(bridge).chain(platform).chain(found).chain(fixed).collect();
         PositionChain::new(tiers, max_age)
     }
 
@@ -76,6 +88,7 @@ impl Sources {
     pub const fn waits_for_fix(&self, wanted: bool, simulated: bool) -> bool {
         let can_fix = self.named.is_some()
             || self.searched.is_some()
+            || self.fallback.is_some()
             || self.platform.is_some()
             || (self.bridge.is_some() && !simulated);
         wanted && self.fixed.is_none() && can_fix
@@ -131,6 +144,7 @@ mod tests {
             bridge: Some(Gps::bridged(DEFAULT_MAX_AGE)),
             platform: Some(FixFeed::new(DEFAULT_MAX_AGE)),
             searched: Some(Gps::for_reader(false, false, DEFAULT_MAX_AGE)),
+            fallback: Some(Gps::for_reader(false, false, DEFAULT_MAX_AGE)),
             fixed: Some(TYPED),
         }
     }
@@ -142,13 +156,16 @@ mod tests {
     }
 
     #[test]
-    fn position_sources_order_named_bridge_platform_searched_fixed_when_all_are_given() {
+    fn position_sources_order_named_bridge_platform_searched_fallback_fixed_when_all_are_given() {
         let sources = every_source();
-        let [named, bridge, searched] =
-            [&sources.named, &sources.bridge, &sources.searched].map(|gps| gps.clone().unwrap());
+        let [named, bridge, searched, fallback] =
+            [&sources.named, &sources.bridge, &sources.searched, &sources.fallback]
+                .map(|gps| gps.clone().unwrap());
         let platform = sources.platform.clone().unwrap();
 
         assert_eq!(answer(&sources, 10_000), (Some(37.7749), PositionSource::Static));
+        fallback.feed(&gga_at("24.000"), 10_000);
+        assert_eq!(answer(&sources, 10_000), (Some(48.4), PositionSource::Gps));
         searched.feed(&gga_at("06.000"), 10_000);
         assert_eq!(answer(&sources, 10_000), (Some(48.1), PositionSource::Gps));
         assert_eq!(platform.push(platform_fix(10_000), 10_000), Pushed::Taken);
@@ -193,6 +210,75 @@ mod tests {
         assert!(*platform.wanted().borrow());
     }
 
+    /// The bridge's receiver with a receiver that fills in under it, and their chain.
+    fn filling_in() -> (Gps, Gps, Sources) {
+        let bridge = Gps::bridged(DEFAULT_MAX_AGE);
+        let fallback = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+        let sources = Sources {
+            bridge: Some(bridge.clone()),
+            fallback: Some(fallback.clone()),
+            ..Sources::default()
+        };
+        (bridge, fallback, sources)
+    }
+
+    #[test]
+    fn position_sources_place_by_bridge_receiver_when_it_holds_a_fix_above_the_fallback() {
+        let (bridge, fallback, sources) = filling_in();
+        fallback.feed(&gga_at("06.000"), 1_000);
+        bridge.feed(&gga_at("12.000"), 1_000);
+        sources.chain(DEFAULT_MAX_AGE).stand_down(1_000, true);
+        assert_eq!(answer(&sources, 1_000), (Some(48.2), PositionSource::Gps));
+        assert!(fallback.is_suspended());
+    }
+
+    #[test]
+    fn position_sources_place_by_fallback_when_bridge_receiver_talks_without_a_fix() {
+        let (bridge, fallback, sources) = filling_in();
+        let _ = bridge.feed_bytes(GGA_NO_FIX, 1_000);
+        assert!(bridge.is_talking(1_000));
+        fallback.feed(&gga_at("06.000"), 1_000);
+        sources.chain(DEFAULT_MAX_AGE).stand_down(1_000, true);
+        assert_eq!(answer(&sources, 1_000), (Some(48.1), PositionSource::Gps));
+        assert!(!fallback.is_suspended());
+    }
+
+    #[test]
+    fn position_sources_resume_fallback_when_bridge_receiver_loses_its_fix() {
+        let (bridge, fallback, sources) = filling_in();
+        let chain = sources.chain(DEFAULT_MAX_AGE);
+        bridge.feed(&gga_at("12.000"), 1_000);
+        chain.stand_down(1_000, true);
+        assert!(fallback.is_suspended());
+
+        let _ = bridge.feed_bytes(GGA_NO_FIX, 2_000);
+        chain.stand_down(2_000, true);
+        assert!(!fallback.is_suspended(), "searched for again at once");
+        fallback.feed(&gga_at("06.000"), 6_000);
+        // The bridge's last fix outranks it up to the age limit, and no longer.
+        assert_eq!(answer(&sources, 6_000), (Some(48.2), PositionSource::Gps));
+        assert_eq!(answer(&sources, 6_001), (Some(48.1), PositionSource::Gps));
+    }
+
+    #[test]
+    fn position_sources_place_by_fallback_when_bridge_receiver_is_absent_or_disconnected() {
+        let (bridge, fallback, sources) = filling_in();
+        let chain = sources.chain(DEFAULT_MAX_AGE);
+        // No receiver answers the bridge.
+        chain.stand_down(1_000, true);
+        assert!(!fallback.is_suspended());
+        fallback.feed(&gga_at("06.000"), 1_000);
+        assert_eq!(answer(&sources, 1_000), (Some(48.1), PositionSource::Gps));
+        // One that held a fix, gone with its bridge.
+        bridge.feed(&gga_at("12.000"), 2_000);
+        chain.stand_down(2_000, true);
+        assert!(fallback.is_suspended());
+        chain.stand_down(2_000, false);
+        assert!(!fallback.is_suspended());
+        fallback.feed(&gga_at("06.000"), 7_001);
+        assert_eq!(answer(&sources, 7_001), (Some(48.1), PositionSource::Gps));
+    }
+
     #[test]
     fn position_sources_wait_for_fix_when_a_source_can_fix_and_operator_wants_it() {
         let bridge = || Some(Gps::bridged(DEFAULT_MAX_AGE));
@@ -202,6 +288,7 @@ mod tests {
             Sources { bridge: bridge(), ..Sources::default() },
             Sources { platform: Some(FixFeed::new(DEFAULT_MAX_AGE)), ..Sources::default() },
             Sources { searched: host(false), ..Sources::default() },
+            Sources { fallback: host(false), ..Sources::default() },
         ];
         for sources in &can_fix {
             assert!(sources.waits_for_fix(true, false), "{sources:?}");

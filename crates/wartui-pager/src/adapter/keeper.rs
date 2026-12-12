@@ -17,7 +17,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use wartui_central::{BondStore, CentralRadio, STOP_WITHIN, Transport};
 
 use super::{
-    GIVE_BACK_LONGEST, JOURNAL, LOCK_WITHIN, SHELL, SLACK, TAKE_LONGEST, Waits, abandoned,
+    GIVE_BACK_LONGEST, JOURNAL, LOCK_WITHIN, SHELL, SLACK, TAKE, TAKE_GPS, TAKE_LONGEST, Waits,
+    abandoned, held,
 };
 use crate::wording;
 
@@ -44,6 +45,25 @@ type Helper = dyn Fn() -> io::Result<Command> + Send + Sync;
 
 /// The adapter freed under this name, opened.
 pub type Opening = Pin<Box<dyn Future<Output = Result<Opened, String>> + Send>>;
+
+/// What the adapter is taken for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A capture, for which `pineapd`'s GPS is turned off too.
+    Capture,
+    /// A pairing, which leaves `pineapd` alone.
+    Pairing,
+}
+
+impl Purpose {
+    /// What the helper is asked.
+    const fn asks(self) -> &'static str {
+        match self {
+            Self::Capture => TAKE_GPS,
+            Self::Pairing => TAKE,
+        }
+    }
+}
 
 /// Starts helpers for this process, and opens what they free. Cheap to clone.
 #[derive(Clone)]
@@ -94,11 +114,12 @@ impl Keeper {
         Self { helper, journal, open, unfinished: Arc::default() }
     }
 
-    /// Start taking the adapter, once what this process still gives back is back.
+    /// Start taking the adapter for `purpose`, once what this process still gives back is back.
     #[must_use]
-    pub fn take(&self) -> Taking {
+    pub fn take(&self, purpose: Purpose) -> Taking {
         Taking {
             keeper: self.clone(),
+            purpose,
             earlier: self.unfinished().take(),
             held: None,
             opening: None,
@@ -109,6 +130,13 @@ impl Keeper {
     #[must_use]
     pub fn abandoned(&self) -> bool {
         abandoned(&self.journal)
+    }
+
+    /// Whether a living helper, of this process or another, has the adapter or is still giving it
+    /// back.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        held(&self.journal)
     }
 
     /// Give back what a dead helper left, by a helper of its own, so it is finished whatever
@@ -203,14 +231,16 @@ impl Held {
         Ok(Self { child: Some(child), input, said, last: None, stage, until })
     }
 
-    /// Ask for the adapter once it is free, and return its name. Safe to drop mid-wait.
-    async fn taken(&mut self) -> Result<String, String> {
+    /// Ask for the adapter for `purpose` once it is free, and return its name. Safe to drop
+    /// mid-wait.
+    async fn taken(&mut self, purpose: Purpose) -> Result<String, String> {
         if self.stage == Stage::Free {
             let free = self.answer().await?;
             if free != "free" {
                 return Err(self.unexpected(&free));
             }
-            let asked = self.input.as_mut().map(|input| input.write_all(b"take\n"));
+            let line = format!("{}\n", purpose.asks());
+            let asked = self.input.as_mut().map(|input| input.write_all(line.as_bytes()));
             if !matches!(asked, Some(Ok(()))) {
                 return Err(self.unexpected("a closed pipe"));
             }
@@ -363,6 +393,7 @@ async fn open_with(_device: &str, _bonds: BondStore) -> Result<Opened, String> {
 /// The adapter being taken.
 pub struct Taking {
     keeper: Keeper,
+    purpose: Purpose,
     /// What this process was still giving back when the take began.
     earlier: Option<Returning<Opened>>,
     /// Opening what the helper freed. Its claim drops ahead of the helper's input.
@@ -398,7 +429,7 @@ impl Taking {
         let opening = match &mut self.opening {
             Some(opening) => opening,
             None => {
-                let device = held.taken().await?;
+                let device = held.taken(self.purpose).await?;
                 self.opening.insert((self.keeper.open)(device))
             }
         };
@@ -420,7 +451,7 @@ impl Taking {
     /// # Errors
     /// What the operator should know: it may not all be back.
     pub async fn cancel(self) -> Result<(), String> {
-        let Self { keeper, earlier, held, opening } = self;
+        let Self { keeper, purpose: _, earlier, held, opening } = self;
         if let Some(earlier) = earlier {
             *keeper.unfinished() = Some(earlier);
             return Err(wording::ADAPTER_SLOW.to_owned());

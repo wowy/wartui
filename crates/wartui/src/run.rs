@@ -231,6 +231,7 @@ pub async fn run(args: Args) -> Result<()> {
         bridge: bridge_gps.clone(),
         platform: None,
         searched: gps.clone().filter(|gps| !gps.is_pinned()),
+        fallback: None,
         fixed,
     };
     let position = sources.chain(max_age);

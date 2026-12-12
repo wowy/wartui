@@ -379,12 +379,13 @@ the bottom one and a crate of its own.
   (`--sim N`), and run on the device by `payload/payload.sh`.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
-  `/root/loot/wartui`; `pineapd` moves Hak5's `pineapd` off the bridge's port for a USB capture,
-  uncommitted; `adapter` borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel,
-  through a helper process that gives it back, and changes the Pager through the same seam as
-  `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights` turns the view into the
-  status LED and the vibration motor; `awake` keeps the screen on as `[pager] screen` says, from
-  launch, by waking Hak5's daemon over its socket, its rules pure and its backlight behind `Panel`;
+  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` moves Hak5's `pineapd`
+  off that port for a capture, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
+  Hak5's `blue5` and the kernel, through a helper process that gives it back, and changes the Pager
+  through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
+  turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
+  `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
+  its backlight behind `Panel`;
   `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
   own, in
   the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
@@ -546,8 +547,8 @@ pinned with `--gps` → the bridge's GPS (its bytes fed in by `runtime::drive`; 
 aiding replies reach the engine) →
 a phone's location services (standing down while a tier above holds a fix run) → a host GPS found
 by `discover` (NMEA on its own thread, standing down while the bridge's receiver is sending
-sentences) → static `--lat`/`--lon` (test only: it marks the capture as test data, which is never
-uploaded) → nothing. `wartui run` has no phone tier.
+sentences, or on the Pager only while it holds a fix run) → static `--lat`/`--lon` (test only: it
+marks the capture as test data, which is never uploaded) → nothing. `wartui run` has no phone tier.
 A `FixFeed` tier takes typed fixes from a phone's location services and stores `platform`,
 and refuses a fix whose reported accuracy is missing or worse than 100 m: that keeps cell-tower
 fixes out and takes Wi-Fi-assisted ones, since a sighting left unplaced is lost to the game.
@@ -763,9 +764,10 @@ edit stops; follow the pointer before changing the rule.
   an address `--device` names, and the CH343's serial number is remembered beside the address so
   a run opens that port first.
   The GPS search is the other side: it opens everything but the fleet's boards (any CH343 and any
-  Espressif vendor ID), and writes to none of them. `discover_ports` lists those boards for
-  `flash-nodes`, `update-device`, boot watching and `wartui ports`, and `discover_bridges` is
-  what the sweep, the probe and `reset` read.
+  Espressif vendor ID), and writes to none of them. The Pager holds it to its USB-A port by USB
+  location (`GpsConfig::behind`), since the serial chip inside the Pager passes for a receiver.
+  `discover_ports` lists those boards for `flash-nodes`, `update-device`, boot watching and
+  `wartui ports`, and `discover_bridges` is what the sweep, the probe and `reset` read.
   → `crates/wartui-bridge/src/ports.rs` `//!`, `serial::probe` /
   `serial::select` / `serial::unambiguous_bridge`, `crates/wartui-desktop/src/discover.rs` `//!`
 - **A connection starts at its first `Ready`, on both links, and asks with `Identify` until one
@@ -797,12 +799,14 @@ edit stops; follow the pointer before changing the rule.
   the app can promise it. `wartui-pager --hold-adapter` makes every change and undoes it when its
   standard input ends, which the kernel sees to however the app ends. So nothing else changes
   `blue5` or btusb, nothing but `Held` keeps the pipe's write end, and the helper stays in a process
-  group the firmware's signals do not reach. A journal it locks covers its own death. The change to
-  `blue5` is left uncommitted, but someone else's `uci commit` can save it, and a reboot then keeps
-  it. So the give-back reads the setting afterward, and corrects a saved one with the only
-  `uci commit` wartui runs: for `blue5` alone, and never with anyone else's change pending. Each wait
-  for the helper is the sum of its steps' limits, never a number beside them. Only interface
-  `:1.0` is ever written to btusb: unbinding `:1.1` alone hangs the Pager's kernel until it reboots.
+  group the firmware's signals do not reach. For a Bluetooth capture the helper holds `pineapd`'s
+  GPS too, off last and back last, so the app never calls `pineapd::take` for one. A journal it
+  locks covers its own death. The change to `blue5` is left uncommitted, but someone else's
+  `uci commit` can save it, and a reboot then keeps it. So the give-back reads the setting
+  afterward, and corrects a saved one with the only `uci commit` wartui runs: for `blue5` alone, and
+  never with anyone else's change pending. Each wait for the helper is the sum of its steps' limits,
+  never a number beside them. Only interface `:1.0` is ever written to btusb: unbinding `:1.1` alone
+  hangs the Pager's kernel until it reboots.
   → `crates/wartui-pager/src/adapter/mod.rs` `//!`, `Interface`, `restore` and `give_back`;
   `src/adapter/keeper.rs`, `Held`
 - **The planner deals only to a slot that is sniffing**, and what no slot can take comes back in
