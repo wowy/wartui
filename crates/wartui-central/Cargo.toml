@@ -46,6 +46,8 @@ wartui-bridge = { path = "../wartui-bridge" }
 wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]
+# The pairing flow, which the tests and `examples/link.rs` run over this radio.
+wartui-app = { path = "../wartui-app" }
 embassy-sync = "0.8.0"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "test-util"] }

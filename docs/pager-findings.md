@@ -686,6 +686,27 @@ more:
 | Before the change | 10 | Every call failed with "the device disconnected" until the program ended |
 | After it | 32, among 58 that were made | Connected. Each took 177 ms at most to let go |
 
+### `link pair`, through the shared flow
+
+`link pair` then became the flow `wartui bluetooth pair` runs (`wartui_app::ops`), over the central
+in place of BlueZ. It was run that evening against 9D:6C, reset once over USB between the first run
+and the second. Each run was a process of its own.
+
+| Run | Result |
+| --- | --- |
+| Window closed, no bond held here | Not kept: the device ended the link. No bond file was written |
+| Window open | Paired and proved 1.4 s after the device was heard |
+| Again | Held already, proved in 0.8 s. The bond file did not change |
+| Again, with `--fresh` | The bond removed, and a new one made and proved in 1.5 s |
+| `stream`, 10 s, on the new bond | 212 frames, none undecodable, no drop. The device counted two pairings |
+
+- **The device hangs up before the pairing is done.** It ended the link with 0x13 about 0.2 s after
+  the pairing began. The flow first read that as a lost link and said it could not pair. A link the
+  device ends during a pairing is now its refusal.
+- **9D:6C held a bond for this Pager from the runs above**, and the C6 refuses such a host at its
+  Pairing Request outside the window (inferred from its source). A device that holds none was not
+  run. By its source it lets the pairing finish and then disconnects.
+
 ### What this settles
 
 - **The Pager holds wartui's Bluetooth link on its own adapter**: a pairing, a bond that outlives
@@ -698,6 +719,8 @@ more:
 - **A controller with no firmware.** `power_on` reports one that answers no reset as not set up.
   That path has not run.
 - **A long link.** The longest stream was 60 s.
+- **A device that lost its bond**, and a link lost while it encrypts. Both ran only against virtual
+  controllers.
 - **Throughput and power** of the link, and what it costs the Pager's CPU. No run started a scan
   or filled the link.
 - **Whether the patched module loads**, and **why other MT7921AU users have not reported the

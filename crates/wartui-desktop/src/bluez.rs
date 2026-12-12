@@ -21,8 +21,14 @@
 //! needs for this bridge is for the bench to show.
 //!
 //! **The calls block**, on libdbus, so callers run them off the async runtime.
+//!
+//! **[`BluezPairer`] is these calls as the pairing flow takes them** (`wartui_app::ops`), each on a
+//! blocking thread. A peer's key is the address BlueZ knows it by. It pairs with and removes the
+//! device [`Pairer::pairing`] last found there, so the flow acts on the one it just heard, with no
+//! second lookup. A device BlueZ does not list counts as removed.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use btleplug::api::bleuuid::uuid_from_u16;
@@ -32,7 +38,9 @@ use dbus::blocking::stdintf::org_freedesktop_dbus::ObjectManager;
 use dbus::message::MessageType;
 use dbus::strings::ErrorName;
 use dbus::{Message, Path};
+use futures_util::future::BoxFuture;
 use thiserror::Error;
+use wartui_bridge::pairer::{Pairer, PairerError, Pairing};
 use wartui_proto::ble::{ID_UUID, advertised_octets};
 
 const BLUEZ: &str = "org.bluez";
@@ -69,6 +77,18 @@ pub enum BluezError {
     /// Anything else, in BlueZ's words.
     #[error("BlueZ: {0}")]
     Failed(String),
+}
+
+impl From<BluezError> for PairerError {
+    fn from(error: BluezError) -> Self {
+        match error {
+            // Whole, since what to check is BlueZ's own.
+            BluezError::Unreachable(_) => Self::Unavailable(error.to_string()),
+            BluezError::Rejected(why) => Self::Rejected(why),
+            BluezError::NotReached(why) => Self::NotReached(why),
+            BluezError::Failed(why) => Self::Failed(why),
+        }
+    }
 }
 
 /// A device BlueZ lists.
@@ -247,6 +267,70 @@ pub fn pair_outcome(name: &str, text: &str) -> Result<(), BluezError> {
     }
 }
 
+/// BlueZ as the pairing flow's stack (the module's `//!`).
+#[derive(Debug, Default)]
+pub struct BluezPairer {
+    /// The device [`Pairer::pairing`] last found.
+    found: Arc<Mutex<Option<Device>>>,
+}
+
+impl BluezPairer {
+    /// Run `call` on the device at `address`, off the async runtime: the one last found there, else
+    /// the one BlueZ lists.
+    fn on_device(
+        &self,
+        address: &str,
+        call: impl FnOnce(Option<Device>) -> Result<(), BluezError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<(), PairerError>> {
+        let address = address.to_owned();
+        let found = self.found.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let found = found.filter(|device| device.address.eq_ignore_ascii_case(&address));
+        Box::pin(blocking(move || match found {
+            Some(device) => call(Some(device)),
+            None => call(device_at(&address)?),
+        }))
+    }
+}
+
+impl Pairer for BluezPairer {
+    fn pairing<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Pairing, PairerError>> {
+        let (address, found) = (peer.to_owned(), Arc::clone(&self.found));
+        Box::pin(blocking(move || {
+            let listed = device_at(&address)?;
+            let pairing = match &listed {
+                Some(device) if device.paired => Pairing::Held,
+                Some(_) => Pairing::NotHeld,
+                None => Pairing::Unlisted,
+            };
+            *found.lock().unwrap_or_else(PoisonError::into_inner) = listed;
+            Ok(pairing)
+        }))
+    }
+
+    fn pair<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<(), PairerError>> {
+        let unlisted = format!("no device is listed at {peer}");
+        self.on_device(peer, move |device| match device {
+            Some(device) => pair(&device),
+            None => Err(BluezError::Failed(unlisted)),
+        })
+    }
+
+    /// A device BlueZ does not list is as good as removed.
+    fn remove<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<(), PairerError>> {
+        self.on_device(peer, |device| device.map_or(Ok(()), |device| remove(&device)))
+    }
+}
+
+/// Run a blocking BlueZ call off the async runtime.
+async fn blocking<T: Send + 'static>(
+    call: impl FnOnce() -> Result<T, BluezError> + Send + 'static,
+) -> Result<T, PairerError> {
+    match tokio::task::spawn_blocking(call).await {
+        Ok(answered) => answered.map_err(PairerError::from),
+        Err(error) => Err(PairerError::Unavailable(format!("a BlueZ call panicked: {error}"))),
+    }
+}
+
 /// How the agent answers a request, by its `org.bluez.Agent1` method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentAnswer {
@@ -366,6 +450,21 @@ mod tests {
     fn bluez_reads_pairing_as_failed_when_error_is_not_the_bridges() {
         let outcome = pair_outcome("org.bluez.Error.InProgress", "In Progress");
         assert_eq!(outcome, Err(BluezError::Failed("InProgress: In Progress".to_owned())));
+    }
+
+    #[test]
+    fn bluez_error_keeps_its_kind_and_words_when_the_pairing_flow_reads_it() {
+        let why = || "said".to_owned();
+        let unreachable = BluezError::Unreachable(why());
+        let whole = unreachable.to_string();
+        assert_eq!(PairerError::from(unreachable), PairerError::Unavailable(whole));
+        for (error, kind) in [
+            (BluezError::Rejected(why()), PairerError::Rejected(why())),
+            (BluezError::NotReached(why()), PairerError::NotReached(why())),
+            (BluezError::Failed(why()), PairerError::Failed(why())),
+        ] {
+            assert_eq!(PairerError::from(error), kind);
+        }
     }
 
     #[test]

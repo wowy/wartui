@@ -2,13 +2,15 @@
 //! the kernel's driver unbound from it and a wartui device advertising nearby.
 //!
 //! ```text
-//! link pair <AA:BB> <bond-file>
+//! link pair <AA:BB> <bond-file> [--fresh]
 //! link stream <AA:BB> <bond-file> <secs> [--no-close]
 //! ```
 //!
-//! `AA:BB` is the device's last two octets. `pair` finds the device by a scan, pairs with it while
-//! its pairing window is open, and saves the bond. `stream` runs the link driver over the radio for
-//! `secs` from the device's `Ready`, asks for its status every 5 s, and reports what arrived.
+//! `AA:BB` is the device's last two octets. `pair` runs the pairing flow (`wartui_app::ops`): it
+//! finds the device by a scan, checks the bond the file holds or pairs while the device's pairing
+//! window is open, and proves over the link that the device kept it. `--fresh` removes the bond held
+//! first. `stream` runs the link driver over the radio for `secs` from the device's `Ready`, asks
+//! for its status every 5 s, and reports what arrived.
 //! With `--no-close` it streams until it is killed, to see what a host that died with its link up
 //! leaves behind.
 //!
@@ -34,19 +36,18 @@ mod check {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use futures_util::StreamExt as _;
     use tokio::time::{Instant, timeout_at};
+    use wartui_app::ops::{self, PairFailure, PairStep, Paired, Refusal};
     use wartui_bridge::ble::BleTransport;
-    use wartui_bridge::pipe::Radio as _;
+    use wartui_bridge::pipe::Radio;
     use wartui_bridge::spec::BridgeSpec;
     use wartui_bridge::{LinkEvent, LinkHandle};
     use wartui_central::{BondStore, CentralRadio};
     use wartui_proto::link::{BridgeToHost, HostToBridge, MAX_FRAME, encode_frame};
     use wartui_usb::{UsbHci, adapters};
 
-    const USAGE: &str = "usage: link pair <AA:BB> <bond-file>
+    const USAGE: &str = "usage: link pair <AA:BB> <bond-file> [--fresh]
        link stream <AA:BB> <bond-file> <secs> [--no-close]";
-    const SCAN_WITHIN: Duration = Duration::from_secs(15);
     const CONNECT_WITHIN: Duration = Duration::from_secs(45);
     const STATUS_EVERY: Duration = Duration::from_secs(5);
 
@@ -57,21 +58,27 @@ mod check {
     }
 
     enum Job {
-        Pair,
+        Pair {
+            fresh: bool,
+        },
         /// For this long, or until killed.
         Stream(Option<Duration>),
     }
 
     fn args() -> Option<Args> {
         let mut args: Vec<String> = std::env::args().skip(1).collect();
-        let no_close = args.iter().position(|arg| arg == "--no-close").map(|at| args.remove(at));
+        let mut flag = |name| {
+            let at = args.iter().position(|arg| arg == name);
+            at.map(|at| args.remove(at)).is_some()
+        };
+        let (fresh, no_close) = (flag("--fresh"), flag("--no-close"));
         let (device, bonds, job) = match args.as_slice() {
-            [job, device, bonds] if job == "pair" && no_close.is_none() => {
-                (device, bonds, Job::Pair)
+            [job, device, bonds] if job == "pair" && !no_close => {
+                (device, bonds, Job::Pair { fresh })
             }
-            [job, device, bonds, secs] if job == "stream" => {
+            [job, device, bonds, secs] if job == "stream" && !fresh => {
                 let held = Duration::from_secs(secs.parse().ok()?);
-                (device, bonds, Job::Stream(no_close.is_none().then_some(held)))
+                (device, bonds, Job::Stream((!no_close).then_some(held)))
             }
             _ => return None,
         };
@@ -136,7 +143,7 @@ mod check {
         clock.say(format_args!("{} bonds in the file", bonds.peers().len()));
         let radio = Arc::new(CentralRadio::start(Arc::clone(hci), bonds.clone()).map_err(text)?);
         let done = match args.job {
-            Job::Pair => pair(clock, &radio, &bonds, args.octets).await,
+            Job::Pair { fresh } => pair(clock, &radio, args.octets, fresh).await,
             Job::Stream(held) => stream(clock, &radio, args.octets, held).await,
         };
         radio.stop().await;
@@ -146,28 +153,56 @@ mod check {
 
     async fn pair(
         clock: &Clock,
-        radio: &CentralRadio,
-        bonds: &BondStore,
+        radio: &Arc<CentralRadio>,
         octets: [u8; 2],
+        fresh: bool,
     ) -> Result<(), String> {
-        let mut sightings = radio.scan().await.map_err(text)?;
-        let until = Instant::now() + SCAN_WITHIN;
-        let peer = loop {
-            let heard = timeout_at(until, sightings.next()).await;
-            let heard = heard.map_err(|_| "the device was not heard".to_owned())?;
-            let sighting = heard.ok_or("the scan ended")?;
-            if sighting.octets == octets {
-                break sighting.peer;
-            }
-        };
-        clock.say("device heard");
-        radio.stop_scan().await;
-        radio.pair(&peer).await.map_err(text)?;
-        if bonds.get(&peer).is_none() {
-            return Err("paired, and no bond was saved".to_owned());
-        }
-        clock.say("paired, and the bond saved");
+        let spec = BridgeSpec::Tail(octets.to_vec());
+        let radios = || Arc::clone(radio) as Arc<dyn Radio>;
+        let step = &mut |step| clock.say(said(step));
+        let paired = ops::pair(&**radio, &radios, Some(&spec), None, fresh, step).await;
+        let Paired { found, status, already } = paired.map_err(ended)?;
+        let how = if already { "held already" } else { "made now" };
+        let (label, bonds) = (found.label(), status.bonds);
+        clock.say(format_args!("{label} keeps the pairing, {how}, and {bonds} bonds in all"));
         Ok(())
+    }
+
+    /// One step of the pairing. Its `Debug` would print the device's address.
+    fn said(step: PairStep) -> String {
+        match step {
+            PairStep::Removing(found) => format!("removing the pairing with {}", found.label()),
+            PairStep::NoneHeld(found) => format!("no pairing held with {}", found.label()),
+            PairStep::Checking(found) => format!("checking the pairing with {}", found.label()),
+            PairStep::Waiting => "connecting, to ask the device what it holds".to_owned(),
+            PairStep::Fault(message) => format!("the device reports: {message}"),
+            PairStep::Forgotten => "the device holds no bond: removing this one".to_owned(),
+            PairStep::Pairing(found) => format!("pairing with {}", found.label()),
+            PairStep::NotReached(found) => format!("{} not reached: once more", found.label()),
+        }
+    }
+
+    /// How the pairing ended, by its kind.
+    fn ended(failure: PairFailure) -> String {
+        match failure {
+            PairFailure::NotFound(error) => format!("not found: {error}"),
+            PairFailure::NotListed(found) => format!("not listed: {}", found.label()),
+            PairFailure::Unavailable(why) => format!("radio unavailable: {why}"),
+            PairFailure::Stack(why) => format!("radio failed: {why}"),
+            PairFailure::CouldNotPair { why, .. } => format!("could not pair: {why}"),
+            PairFailure::NotKept { refusal: Refusal::Rejected(why), .. } => {
+                format!("not kept, the device rejected the pairing: {why}")
+            }
+            PairFailure::NotKept { refusal: Refusal::Unbonded, .. } => {
+                "not kept, the device refused this host as unbonded".to_owned()
+            }
+            PairFailure::Unserved { dropped, .. } => {
+                format!("not served, nothing removed (dropped as unbonded: {dropped})")
+            }
+            PairFailure::Unproved { held, error, .. } => {
+                format!("not proved, nothing removed (held already: {held}): {error}")
+            }
+        }
     }
 
     async fn stream(

@@ -22,6 +22,7 @@ const DISALLOWED: u8 = 0x0C;
 pub const REMOTE_USER: u8 = 0x13;
 const LOCAL_HOST: u8 = 0x16;
 const MIC_FAILURE: u8 = 0x3D;
+pub const NEVER_ESTABLISHED: u8 = 0x3E;
 
 const ACL_LEN: u16 = 251;
 const ACL_PACKETS: u8 = 8;
@@ -80,6 +81,21 @@ struct Air {
     /// peripheral.
     holds_encryption: bool,
     held: Option<Vec<u8>>,
+    /// The reason the next encryption dies with its link for, in place of going on.
+    dies_encrypting: Option<u8>,
+    /// Whether the peripheral ends the link in place of taking the next MTU exchange.
+    kicks_at_mtu: bool,
+    /// How the next connection comes to nothing, if it does.
+    unanswered: Option<Unanswered>,
+}
+
+/// How a controller says that the peer never answered on the link it was making.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// It reports the link up, then ended.
+    EndedAfterUp,
+    /// It reports the connection failed, and no link.
+    Failed,
 }
 
 #[derive(Debug)]
@@ -133,6 +149,9 @@ pub fn pair() -> [Arc<Controller>; 2] {
         refuses_keys: false,
         holds_encryption: false,
         held: None,
+        dies_encrypting: None,
+        kicks_at_mtu: false,
+        unanswered: None,
     };
     let air = Arc::new(Mutex::new(air));
     [
@@ -150,6 +169,23 @@ impl Controller {
     /// Fail every encryption as a peer's controller does for a key its host does not hold.
     pub fn refuse_keys(&self) {
         self.air().refuses_keys = true;
+    }
+
+    /// Lose the link for `reason` during the next encryption: the central hears the encryption fail,
+    /// then the link end.
+    pub fn die_encrypting(&self, reason: u8) {
+        self.air().dies_encrypting = Some(reason);
+    }
+
+    /// Have the peripheral end the link in place of taking the next MTU exchange, which a pairing
+    /// ends with and a connection starts with.
+    pub fn kick_at_mtu(&self) {
+        self.air().kicks_at_mtu = true;
+    }
+
+    /// Have the peer never answer on the next connection. It goes on advertising.
+    pub fn leave_unanswered(&self, how: Unanswered) {
+        self.air().unanswered = Some(how);
     }
 
     /// Hold the next encryption. A disconnect that finds it held ends it first, as a controller
@@ -369,6 +405,10 @@ impl Air {
                 if self.refuses_keys {
                     return self.event(side, 0x08, &[KEY_MISSING, p[0], p[1], 0]);
                 }
+                if let Some(reason) = self.dies_encrypting.take() {
+                    self.event(side, 0x08, &[reason, p[0], p[1], 0]);
+                    return self.end_link(reason, reason);
+                }
                 // The long term key request: the handle, the random number and the diversifier.
                 let mut event = vec![0x05];
                 event.extend(&p[0..12]);
@@ -420,11 +460,30 @@ impl Air {
                 continue;
             }
             self.sides[side].connecting = None;
+            if let Some(how) = self.unanswered.take() {
+                self.leave(side, how, wanted);
+                continue;
+            }
             self.sides[other].advertising = None;
             self.handle += 1;
             self.link = Some(LinkUp { handle: self.handle, central: side, key: None });
             self.connection_complete(side, 0, self.handle, 0, wanted);
             self.connection_complete(other, 0, self.handle, 1, (0, self.sides[side].public));
+        }
+    }
+
+    /// Tell `side` that the peer it was connecting to never answered.
+    fn leave(&mut self, side: usize, how: Unanswered, peer: (u8, [u8; 6])) {
+        self.handle += 1;
+        let [low, high] = self.handle.to_le_bytes();
+        match how {
+            Unanswered::EndedAfterUp => {
+                self.connection_complete(side, 0, self.handle, 0, peer);
+                self.event(side, 0x05, &[0, low, high, NEVER_ESTABLISHED]);
+            }
+            Unanswered::Failed => {
+                self.connection_complete(side, NEVER_ESTABLISHED, 0, 0, peer);
+            }
         }
     }
 
@@ -454,8 +513,18 @@ impl Air {
         self.event(1, 0x05, &[0, low, high, second]);
     }
 
-    fn data(&self, side: usize, mut bytes: Vec<u8>) {
+    fn data(&mut self, side: usize, mut bytes: Vec<u8>) {
         let Some(link) = &self.link else { return };
+        // An Exchange MTU Request on the attribute channel.
+        let exchanges_mtu = bytes.get(6..9) == Some(&[4, 0, 2]);
+        if side == link.central && exchanges_mtu && std::mem::take(&mut self.kicks_at_mtu) {
+            let (central, peripheral) = (REMOTE_USER, LOCAL_HOST);
+            return if side == 0 {
+                self.end_link(central, peripheral)
+            } else {
+                self.end_link(peripheral, central)
+            };
+        }
         // A host sends a start as not flushable, and a controller delivers it as flushable.
         if bytes[1] & 0x30 == 0 {
             bytes[1] |= 0x20;

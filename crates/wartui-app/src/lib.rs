@@ -6,7 +6,7 @@
 //! nodes shown before any capture, with no file ([`watch`]), what a capture is named, the
 //! captures in a directory, newest first, with their size, start, uploads and exports, deleted
 //! with their exports, and one written as a WiGLE CSV ([`capture`]), what it asks a bridge
-//! outside a capture: its status, a setting, the pairing window, a power-cycle ([`ops`]),
+//! outside a capture: its status, a setting, a Bluetooth pairing, a power-cycle ([`ops`]),
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
 //! to WDGWars and WiGLE once the operator has said yes, alone or with every capture's new rows,
