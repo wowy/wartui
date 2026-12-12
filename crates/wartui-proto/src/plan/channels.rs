@@ -237,10 +237,10 @@ const ALL_RUNS: [IndexRun; 2] = [
 
 /// Channel 14, which no pool contains and no node can tune.
 ///
-/// `esp-radio` hardcodes `schan: 1, nchan: 13` in the country blob and exposes neither.
-/// A node handed this index silently refuses the hop once per sweep, for the life of the
-/// assignment (`docs/phase-1-findings.md`). Reaching the field needs a direct
-/// `esp_wifi_set_country` call, and so `unsafe`.
+/// The node's driver takes its channels from ESP-IDF's regulatory table under the country the
+/// node sets, `CA`, whose 2.4 GHz entry ends at 13 (`firmware/node/README.md` § "The
+/// regulatory domain is set here"). A node handed this index silently refuses the hop once
+/// per sweep, for the life of the assignment (`docs/phase-1-findings.md`).
 ///
 /// It stays in [`SCAN_CHANNELS`] because that table's indices are the wire format.
 pub const UNSUPPORTED_INDEX: u8 = 13;

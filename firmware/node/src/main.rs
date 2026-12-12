@@ -343,10 +343,10 @@ fn main() -> ! {
     //
     // `CA` with 802.11d off rather than `esp-radio`'s default, world safe mode `01` with
     // 802.11d on. The channels come from ESP-IDF's regulatory table, where `CA` lists 2.4 GHz
-    // 1-13 and 5 GHz 36-64, 100-144, 149-165 and 173-177: every channel the node sweeps. `US`
-    // there stops 2.4 GHz at 11. 802.11d off keeps the country fixed: the node never
-    // associates, so no beacon it hears changes what it sweeps (`README.md` § "The regulatory
-    // domain is set here").
+    // 1-13 and 5 GHz 36-64, 100-144, 149-165 and 173-177: all of `SCAN_CHANNELS` but 14 and
+    // 169, which the driver refuses. `US` there stops 2.4 GHz at 11. 802.11d off keeps the
+    // country fixed: the node never associates, so no beacon it hears changes what it sweeps
+    // (`README.md` § "The regulatory domain is set here").
     //
     // Disconnected power management off, because the node never associates: the default
     // lets the radio sleep whenever promiscuous mode is off, which is the whole of a
