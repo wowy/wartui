@@ -38,7 +38,9 @@ __pycache__/
 *.db-shm
 *.pcap
 /*.csv
+/*.csv.gz
 wartui-*.csv
+wartui-*.csv.gz
 
 # Wartui log files (for debugging)
 /*.log
