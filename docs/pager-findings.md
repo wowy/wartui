@@ -805,6 +805,22 @@ under that holds too.
 | After the last wake | Level 5 at 15 s, level 1 at 60 s |
 | `uci changes` at the end | Empty |
 
+### The app on the Pager, 2026-12-12
+
+`wartui-pager --sim 14` at `c7573d5a`, started over SSH with the buttons pressed by hand, and the
+level read once a second.
+
+| Check | Result |
+| --- | --- |
+| `normal`, a capture running | Level 5 at 15 s, level 1 at 60 s |
+| `awake, dimmed` for 172 s | Level 5 throughout, ordinary buttons included |
+| `awake, full` for 130 s | Level 16 throughout |
+| POWER, then a button, in both | Level 1, then 16 in full and 5 in dimmed |
+| Stop capture, then Exit, from dimmed | 16 written back as it exited, then dimmed and off |
+| `SIGINT` on Home, from dimmed | 16 written back within the second. Level 5 at 13 s, level 1 at 58 s |
+| `SIGKILL` on Home, from dimmed | Level 5 until the Pager turned the screen off 58 s later |
+| `uci changes` after each | Empty |
+
 ### The backlight and its config
 
 - **The level is `/sys/class/backlight/backlight_pwm/brightness`**, 0 to 16. Off is 1, not 0.
@@ -837,8 +853,8 @@ with them where it looked, and did not look at all of them.
 
 ### What this does not settle
 
-- **An ordinary button while a program holds the screen at 5.** By the code it only restarts the
-  timers.
+- **A stop signal during a capture that holds the screen at 5.** The app writes the level back before
+  the commit, and only a signal on Home was run.
 - **An ordinary button just after a `kill -9` at that level**, before the Pager next dims. By the code
   the screen stays at 5 until it does.
 - **Dimming against heat.** The Pager never got hot enough.
