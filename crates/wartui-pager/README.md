@@ -289,9 +289,7 @@ command takes about 0.4 s of the second the firmware allows.
   without the app. A pairing or a capture over Bluetooth waits for it. If Hak5's Bluetooth stays off,
   reboot the Pager.
 - **The screen stays taken after the app.** A stop that overruns the firmware's second kills the
-  payload before it gives the screen back. Run `UI_RELEASE` over SSH. If that hangs, reboot the Pager:
-  it has done so after a USB capture by an app started over SSH (`docs/pager-findings.md`
-  § "The screen stays taken after a USB capture, over SSH").
+  payload before it gives the screen back. Run `UI_RELEASE` over SSH.
 - **Stopping it from SSH.** Send `SIGINT` to the payload's process group, as the firmware does:
   `kill -INT -<pgid>`. Busybox's `kill` takes no `--`. Field 5 of `/proc/<pid>/stat` is the app's
   group: `kill -INT -$(cut -d' ' -f5 /proc/$(pidof wartui-pager)/stat)`.
