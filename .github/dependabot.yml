@@ -24,8 +24,13 @@ updates:
   # is the signal that the set can move.
   # The same holds for the crates `esp-rtos` and `esp-hal` themselves build
   # against: `embassy-executor`, `embassy-futures`, `embassy-sync`, `embassy-time`,
-  # `embedded-io-async`.
-  # And for `esp-bootloader-esp-idf`, which fixes the `esp-storage` version.
+  # `embedded-io-async`. `firmware/p4-radio` holds `embassy-sync` at the older of
+  # the two `esp-hal` builds against, the one `trouble-host` builds against.
+  # And for `esp-bootloader-esp-idf` and `esp-storage`, which require `esp-hal`'s
+  # minor; `esp-storage` is `firmware/c6-loader`'s alone.
+  # And for `esp-println`, `firmware/node`'s alone: it builds on the
+  # `esp-metadata-generated` minor `esp-hal` builds on, and names its `esp-sync`
+  # minor, so a higher one brings a second copy.
   # `firmware/p4-bridge` has no `esp-radio` of its own and is held to the same set,
   # because it builds against the same `firmware/common`.
   # `bt-hci` is held the same way, at the version `trouble-host` resolves: the C6
@@ -81,6 +86,8 @@ updates:
       - dependency-name: "esp-bootloader-esp-idf"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "esp-hal"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "esp-println"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "esp-rtos"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]

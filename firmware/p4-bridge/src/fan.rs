@@ -35,11 +35,8 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Blocking;
 use esp_hal::gpio::{Input, InputConfig, Level};
-use esp_hal::peripherals::{GPIO51, GPIO52, RMT};
-use esp_hal::rmt::{
-    Channel, ContinuousTxTransaction, LoopMode, PulseCode, Rmt, Tx, TxChannelConfig,
-    TxChannelCreator,
-};
+use esp_hal::peripherals::{GPIO51, GPIO52, RMT, RMT_CH0};
+use esp_hal::rmt::{LoopMode, PulseCode, Rmt, RmtConfig, TxChannel, TxConfig, TxLoop};
 use esp_hal::time::Rate;
 use static_cell::StaticCell;
 use wartui_proto::fan::{FanDuty, FanStats, PWM_HZ, Pwm, TACH_WINDOW_MS, TachFilter, pwm, rpm};
@@ -61,6 +58,7 @@ static FAN: StaticCell<Fan> = StaticCell::new();
 /// The pins and the peripheral the fan takes, untouched until [`run`] finds a carrier.
 pub struct Pins {
     pub rmt: RMT<'static>,
+    pub channel: RMT_CH0<'static>,
     pub pwm: GPIO51<'static>,
     pub tach: GPIO52<'static>,
 }
@@ -121,51 +119,38 @@ pub fn set(shared: &Shared, duty: FanDuty) {
 /// neither pin.
 pub async fn run(pins: Pins, shared: &Shared) -> ! {
     let Some(fan) = shared.fan else { pending().await };
-    let Pins { rmt, pwm, tach } = pins;
+    let Pins { rmt, channel, pwm, tach } = pins;
     // The pin stays undriven, so the fan at full speed, if the RMT does not come up.
-    let config = TxChannelConfig::default()
-        .with_clk_divider(1)
-        .with_idle_output(true)
-        .with_idle_output_level(Level::Low);
-    let channel = Rmt::new(rmt, Rate::from_hz(RMT_HZ))
-        .ok()
-        .and_then(|rmt| rmt.channel0.configure_tx(&config).ok())
+    let rmt = Rmt::new(rmt, RmtConfig::default().with_frequency(Rate::from_hz(RMT_HZ))).ok();
+    let config =
+        TxConfig::default().with_tick_rate(Rate::from_hz(RMT_HZ)).with_idle_level(Level::Low);
+    let channel = rmt
+        .as_ref()
+        .and_then(|rmt| rmt.tx_channel(channel, config).ok())
         .map(|channel| channel.with_pin(pwm));
     let tach = Input::new(tach, InputConfig::default());
     join(drive(channel, fan), count(tach, fan)).await.0
 }
 
-/// The RMT channel, stopped or looping one wave.
-enum Output {
-    Stopped(Channel<'static, Blocking, Tx>),
-    Looping(ContinuousTxTransaction<'static>),
-}
-
-/// Apply the duty in force, and again whenever it changes.
-async fn drive(channel: Option<Channel<'static, Blocking, Tx>>, fan: &Fan) -> ! {
-    let Some(channel) = channel else { pending().await };
-    let mut output = Output::Stopped(channel);
-    let mut applied = None;
+/// Loop the duty in force's wave, and loop it again whenever the wave changes.
+async fn drive(channel: Option<TxChannel<'_, Blocking>>, fan: &Fan) -> ! {
+    let Some(mut channel) = channel else { pending().await };
     loop {
         let wave = pwm(fan.duty.get(), PERIOD_TICKS);
-        if applied != Some(wave) {
-            output = apply(output, wave);
-            applied = Some(wave);
+        let looping = start(&mut channel, wave);
+        while pwm(fan.duty.get(), PERIOD_TICKS) == wave {
+            fan.changed.wait().await;
         }
-        fan.changed.wait().await;
+        if let Some(looping) = looping {
+            let _ = looping.stop();
+        }
     }
 }
 
-/// Stop the channel, then loop `wave`'s code on it, if it has one.
-fn apply(output: Output, wave: Pwm) -> Output {
-    let channel = match output {
-        Output::Stopped(channel) => channel,
-        Output::Looping(looping) => match looping.stop() {
-            Ok(channel) | Err((_, channel)) => channel,
-        },
-    };
+/// Loop `wave`'s code on the stopped `channel`, if it has one.
+fn start<'c>(channel: &'c mut TxChannel<'_, Blocking>, wave: Pwm) -> Option<TxLoop<'c>> {
     let code = match wave {
-        Pwm::Full => return Output::Stopped(channel),
+        Pwm::Full => return None,
         Pwm::GpioHigh => {
             PulseCode::new(Level::High, PERIOD_TICKS / 2, Level::High, PERIOD_TICKS / 2)
         }
@@ -173,12 +158,10 @@ fn apply(output: Output, wave: Pwm) -> Output {
             PulseCode::new(Level::High, gpio_high, Level::Low, gpio_low)
         }
     };
-    // A zero length ends the code list; held high, as each period starts.
+    // A zero length ends the code list; held high, as each period starts. The driver's own end
+    // marker, low, follows it and is never reached.
     let end = PulseCode::new(Level::High, 0, Level::High, 0);
-    match channel.transmit_continuously(&[code, end], LoopMode::Infinite) {
-        Ok(looping) => Output::Looping(looping),
-        Err((_, channel)) => Output::Stopped(channel),
-    }
+    channel.transmit_loop(&[code, end], LoopMode::Infinite).ok()
 }
 
 /// Count tach edges over each window, and report the speed once it ends, unless the duty

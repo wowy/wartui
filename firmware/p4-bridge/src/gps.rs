@@ -87,8 +87,8 @@ async fn forward(shared: &Shared, mut batches: Receiver<'static, NoopRawMutex, G
     loop {
         let probe = Timer::after(Duration::from_millis(ABSENT_PROBE_MS));
         if let Either::First(bytes) = select(batches.receive(), probe).await {
-            shared.push_gps(bytes);
-            batches.receive_done();
+            shared.push_gps(&bytes);
+            bytes.receive_done();
         }
         let changes = watch.changes();
         match changes.answered {

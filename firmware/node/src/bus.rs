@@ -52,7 +52,7 @@
 
 use esp_hal::Blocking;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{Event, Input, Io, Level, Output};
 use esp_hal::handler;
 use esp_hal::spi::slave::dma::{SpiDma, SpiDmaTransfer};
@@ -179,8 +179,7 @@ static MAIN: NonReentrantMutex<Main> =
 /// its own statics.
 macro_rules! dma_buf {
     ($ty:ident) => {{
-        const DESCRIPTORS: usize =
-            descriptor_count(TRANSFER_LEN, BurstConfig::DEFAULT.max_compatible_chunk_size());
+        const DESCRIPTORS: usize = descriptor_count(TRANSFER_LEN, CHUNK_SIZE);
         static BUFFER: ConstStaticCell<InternalMemory<[u8; TRANSFER_LEN]>> =
             ConstStaticCell::new(InternalMemory::new([0; TRANSFER_LEN]));
         static DESCRIPTOR_LIST: ConstStaticCell<InternalMemory<[DmaDescriptor; DESCRIPTORS]>> =

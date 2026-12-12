@@ -32,7 +32,7 @@ use core::cell::RefCell;
 use embassy_futures::join::join;
 use esp_hal::clock::CpuClock;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{Input, InputConfig};
 use esp_hal::time::Instant;
 use esp_hal::timer::timg::TimerGroup;
@@ -65,8 +65,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 macro_rules! dma_buf {
     ($ty:ident, $len:expr) => {{
         const LEN: usize = $len;
-        const DESCRIPTORS: usize =
-            descriptor_count(LEN, BurstConfig::DEFAULT.max_compatible_chunk_size());
+        const DESCRIPTORS: usize = descriptor_count(LEN, CHUNK_SIZE);
         static BUFFER: ConstStaticCell<InternalMemory<[u8; LEN]>> =
             ConstStaticCell::new(InternalMemory::new([0; LEN]));
         static DESCRIPTOR_LIST: ConstStaticCell<InternalMemory<[DmaDescriptor; DESCRIPTORS]>> =
@@ -139,7 +138,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     esp_alloc::heap_allocator!(size: HEAP_MAIN);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
     // The factory MAC, which is also the Wi-Fi station's: the address the host knows the
     // bridge by.

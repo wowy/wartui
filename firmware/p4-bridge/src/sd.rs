@@ -3,9 +3,10 @@
 //! card and the log's FAT32 writer are `wartui_proto::sd`, tested on the host; this is the
 //! conversation with the card.
 //!
-//! **[`run`] is one more future joined on core 0, and core 1 is never started.** esp-storage
-//! stalls the other core for every flash write, wherever it is. A core 1 frozen while it holds the
-//! global critical section or a scheduler lock leaves core 0 spinning on it, and on the bench
+//! **[`run`] is one more future joined on core 0, and core 1 is never started.** esp-hal's flash
+//! driver parks the other core for every flash operation, wherever it is, whenever that core runs
+//! this firmware. A core 1 parked while it holds the global critical section or a scheduler lock
+//! leaves core 0 spinning on it, and on the bench
 //! that panicked or hung the P4 mid-update (`docs/p4-sd-findings.md`). So the card's state sits in
 //! [`Shared`] like its neighbors', in `Cell`s and a [`NoopRawMutex`] signal, and nothing is
 //! borrowed across an `.await`.

@@ -8,11 +8,16 @@
 //!
 //! **The switch writes `otadata` through [`Ota`](esp_bootloader_esp_idf::ota::Ota), never
 //! through `OtaUpdater::activate_next_partition`.** With `otadata` erased, as every USB
-//! flash leaves it, `OtaUpdater` reads the selection as the factory slot this table does not
-//! have. Its next slot is then the booted one, and it numbers `ota_1` with sequence 0, which
-//! names the right slot only through `u32` wraparound. So [`Ota::install`] first pins
-//! `otadata` to the running slot, a no-op once it names it, and then selects the other. The
-//! entry left behind names the running image, which is the one a rollback returns to.
+//! flash leaves it, `otadata` reads as selecting the factory slot this table does not have,
+//! and selecting `ota_1` from there numbers it with sequence 0, which names the right slot
+//! only through `u32` wraparound. So [`Ota::install`] first pins `otadata` to the running
+//! slot, a no-op once it names it, and then selects the other, the slot that is not booted.
+//! The entry left behind names the running image, which is the one a rollback returns to.
+//!
+//! **Every flash access goes through a partition's `FlashRegion`.** Its erase and write are
+//! safe because it refuses the partition of the running app, the only flash mapped for
+//! execution. Its write programs without erasing, so each step erases what it rewrites. Writes
+//! take whole words at word-aligned offsets, and a misaligned one fails.
 //!
 //! **Rollback is this firmware's, because the bootloader has none.** The prebuilt espflash
 //! bootloader selects a slot by `otadata` sequence alone and reads no image state. So the
@@ -43,11 +48,11 @@
 //! on its C6. The P4 arms its own RTC watchdog on a trial boot, and each reset it causes counts
 //! a boot too.
 //!
-//! **On the P4, every flash write parks core 1.** The P4 is dual-core, and esp-storage refuses
-//! a write while the other core runs, since that core may fetch code from the flash being
-//! written. `FlashStorage::multicore_auto_park` parks it for each erase and write and resumes
-//! it after, which is correct whether or not the firmware has started core 1. The C5 and C6
-//! have one core.
+//! **On the P4, every flash access parks core 1.** The P4 is dual-core, and the other core
+//! must not fetch code from flash while it is read, erased or written. The flash driver's
+//! `MultiCoreStrategy::AutoPark` parks it for each operation and resumes it after, and skips
+//! the park when core 1 runs no code of this firmware, as on the P4, where it is never
+//! started. So it neither stalls nor fails there. The C5 and C6 have one core.
 //!
 //! **The P4's settings live here too** ([`SettingsSector`]), the lid fan's duty and the channel
 //! pool, in the first sector of the `nvs` partition, since this module owns the flash, and the
@@ -61,14 +66,16 @@
 
 use core::fmt;
 
-use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use esp_bootloader_esp_idf::ota::OtaImageState;
 use esp_bootloader_esp_idf::ota_updater::OtaUpdater;
 use esp_bootloader_esp_idf::partitions::{
-    self, AppPartitionSubType, DataPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionType,
+    self, AppPartitionSubType, DataPartitionSubType, FlashRegion, FlashStorage,
+    PARTITION_TABLE_MAX_LEN, PartitionEntry, PartitionType,
 };
+#[cfg(feature = "esp32p4")]
+use esp_hal::flash::MultiCoreStrategy;
+use esp_hal::flash::{Config, ConfigError};
 use esp_hal::peripherals::FLASH;
-use esp_storage::{FlashStorage, FlashStorageError};
 use static_cell::ConstStaticCell;
 use wartui_proto::heapless::Vec;
 use wartui_proto::ota::image::{DIGEST_LEN, appended_digest};
@@ -86,10 +93,12 @@ static TABLE: ConstStaticCell<[u8; PARTITION_TABLE_MAX_LEN]> =
 /// Why a flash step failed.
 #[derive(Debug)]
 pub enum Fault {
+    /// The flash driver could not identify the flash chip.
+    Chip(ConfigError),
     /// Reading the partition table or `otadata`.
     Table(partitions::Error),
     /// Erasing or writing flash directly.
-    Flash(FlashStorageError),
+    Flash(partitions::Error),
     /// The table has no second app slot or no `trial` sector, or the booted slot is unknown.
     Layout,
     /// Every bit of the `trial` sector's count is clear.
@@ -99,6 +108,7 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Chip(err) => write!(f, "flash chip: {err:?}"),
             Self::Table(err) => write!(f, "partition table or otadata: {err:?}"),
             Self::Flash(err) => write!(f, "flash: {err:?}"),
             Self::Layout => f.write_str("no update slot or trial sector in the partition table"),
@@ -110,12 +120,6 @@ impl fmt::Display for Fault {
 impl From<partitions::Error> for Fault {
     fn from(err: partitions::Error) -> Self {
         Self::Table(err)
-    }
-}
-
-impl From<FlashStorageError> for Fault {
-    fn from(err: FlashStorageError) -> Self {
-        Self::Flash(err)
     }
 }
 
@@ -168,30 +172,41 @@ pub struct AppSlot {
     pub size: u32,
 }
 
+impl AppSlot {
+    /// The slot `entry` describes, if it is an app partition.
+    fn of(entry: PartitionEntry) -> Option<Self> {
+        match entry.partition_type() {
+            PartitionType::App(kind) => {
+                Some(Self { kind, base: entry.offset(), size: entry.len() })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Where the update's pieces are on flash, from the partition table.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 struct Layout {
     /// The running slot.
-    booted: Option<AppSlot>,
+    booted: Option<(AppSlot, PartitionEntry)>,
     /// The other app slot: where an image is written, and where a rollback returns to.
-    target: Option<AppSlot>,
-    /// Absolute offset of the `trial` sector.
-    trial: Option<u32>,
-    /// Absolute offset of the `nvs` partition's first sector.
-    settings: Option<u32>,
-    /// Absolute offset of the `nvs` partition's second sector.
-    bonds: Option<u32>,
+    target: Option<(AppSlot, PartitionEntry)>,
+    /// The `trial` sector's partition.
+    trial: Option<PartitionEntry>,
+    /// The `nvs` partition, when it holds the settings sector, its first.
+    settings: Option<PartitionEntry>,
+    /// The `nvs` partition, when it holds the bonds sector, its second.
+    bonds: Option<PartitionEntry>,
 }
 
 /// The slot an image is written into, as the receiver sees it.
 pub struct Slot<'a> {
-    flash: &'a mut FlashStorage<'static>,
-    base: u32,
+    region: FlashRegion<'a, 'static>,
     size: u32,
 }
 
 impl SectorSink for Slot<'_> {
-    type Error = FlashStorageError;
+    type Error = partitions::Error;
 
     fn capacity(&self) -> u32 {
         self.size
@@ -206,22 +221,22 @@ impl SectorSink for Slot<'_> {
         wartui_proto::ota::BLOCK as u32
     }
 
-    /// One `NorFlash::erase`, which erases a block-aligned 64 KB in one ROM call and anything
-    /// else sector by sector.
+    /// One region erase, which erases a block-aligned 64 KB in one ROM call and anything else
+    /// sector by sector.
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), Self::Error> {
-        let at = self.base + offset;
-        NorFlash::erase(self.flash, at, at + len)
+        self.region.erase(offset, offset + len)
     }
 
     fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Self::Error> {
-        NorFlash::write(self.flash, self.base + offset, data)
+        self.region.write(offset, data)
     }
 }
 
 /// A sector of the `nvs` partition: the first, where the P4 keeps its settings, or the second,
 /// where it keeps its Bluetooth bonds.
 pub struct SettingsSector<'a> {
-    flash: &'a mut FlashStorage<'static>,
+    region: FlashRegion<'a, 'static>,
+    /// The sector's offset in the partition.
     base: u32,
 }
 
@@ -231,8 +246,7 @@ impl SettingsSector<'_> {
     /// # Errors
     /// The read failed.
     pub fn read(&mut self, buf: &mut [u8; SECTOR]) -> Result<(), Fault> {
-        ReadNorFlash::read(self.flash, self.base, buf)?;
-        Ok(())
+        self.region.read(self.base, buf).map_err(Fault::Flash)
     }
 
     /// Erase the sector.
@@ -240,8 +254,7 @@ impl SettingsSector<'_> {
     /// # Errors
     /// The erase failed.
     pub fn erase(&mut self) -> Result<(), Fault> {
-        NorFlash::erase(self.flash, self.base, self.base + SECTOR_U32)?;
-        Ok(())
+        self.region.erase(self.base, self.base + SECTOR_U32).map_err(Fault::Flash)
     }
 
     /// Write `words`, whole words, at `offset`, a word-aligned offset in the sector that is erased
@@ -250,8 +263,7 @@ impl SettingsSector<'_> {
     /// # Errors
     /// The write failed.
     pub fn write(&mut self, offset: u32, words: &[u8]) -> Result<(), Fault> {
-        NorFlash::write(self.flash, self.base + offset, words)?;
-        Ok(())
+        self.region.write(self.base + offset, words).map_err(Fault::Flash)
     }
 }
 
@@ -266,7 +278,8 @@ const fn app_number(kind: AppPartitionSubType) -> Option<u8> {
 
 /// The flash, and where the slots are.
 pub struct Ota {
-    flash: FlashStorage<'static>,
+    /// `None` when the driver could not identify the chip, and every update is refused.
+    flash: Option<FlashStorage<'static>>,
     table: &'static mut [u8; PARTITION_TABLE_MAX_LEN],
     layout: Layout,
 }
@@ -278,29 +291,35 @@ impl Ota {
     /// # Panics
     /// If called twice: the table buffer is a static taken once.
     pub fn new(flash: FLASH<'static>) -> (Self, Option<Fault>) {
-        let flash = FlashStorage::new(flash);
+        let config = Config::default();
         // The module documentation has why.
         #[cfg(feature = "esp32p4")]
-        let flash = flash.multicore_auto_park();
-        let mut flash = flash;
+        let config = config.with_multi_core_strategy(MultiCoreStrategy::AutoPark);
         let table = TABLE.take();
+        let mut flash = match FlashStorage::new(flash, config) {
+            Ok(flash) => flash,
+            Err(err) => {
+                let layout = Layout::default();
+                return (Self { flash: None, table, layout }, Some(Fault::Chip(err)));
+            }
+        };
         let (layout, fault) = match locate(&mut flash, table) {
             Ok(layout) => (layout, None),
             Err(err) => (Layout::default(), Some(err)),
         };
-        (Self { flash, table, layout }, fault)
+        (Self { flash: Some(flash), table, layout }, fault)
     }
 
     /// The running slot, if the table names it.
     #[must_use]
     pub fn booted(&self) -> Option<AppSlot> {
-        self.layout.booted
+        self.layout.booted.map(|(slot, _)| slot)
     }
 
     /// The slot an update is written into, if the table has one.
     #[must_use]
     pub fn target(&self) -> Option<AppSlot> {
-        self.layout.target
+        self.layout.target.map(|(slot, _)| slot)
     }
 
     /// Whether the table has a `trial` sector. Without one, every update is refused.
@@ -323,34 +342,35 @@ impl Ota {
     /// The slot to hand the receiver, or `None` when the table lacks a second app slot or a
     /// `trial` sector, and every update is refused.
     pub fn slot(&mut self) -> Option<Slot<'_>> {
-        let target = self.layout.target?;
+        let (target, entry) = self.layout.target?;
         self.layout.trial?;
-        Some(Slot { flash: &mut self.flash, base: target.base, size: target.size })
+        let region = self.region(entry).ok()?;
+        Some(Slot { region, size: target.size })
     }
 
     /// The `nvs` partition's first sector, or `None` when the table has no `nvs` partition of
     /// one sector or more, or did not read.
     pub fn settings(&mut self) -> Option<SettingsSector<'_>> {
-        let base = self.layout.settings?;
-        Some(SettingsSector { flash: &mut self.flash, base })
+        let entry = self.layout.settings?;
+        Some(SettingsSector { region: self.region(entry).ok()?, base: 0 })
     }
 
     /// The `nvs` partition's second sector, or `None` when the table has no `nvs` partition of
     /// two sectors or more, or did not read.
     pub fn bonds(&mut self) -> Option<SettingsSector<'_>> {
-        let base = self.layout.bonds?;
-        Some(SettingsSector { flash: &mut self.flash, base })
+        let entry = self.layout.bonds?;
+        Some(SettingsSector { region: self.region(entry).ok()?, base: SECTOR_U32 })
     }
 
     /// The digest appended to the booted image, which names the build
     /// ([`wartui_proto::ota::image`]). `None` when the booted slot is unknown or its image has
     /// none.
     pub fn booted_digest(&mut self) -> Option<[u8; DIGEST_LEN]> {
-        let booted = self.layout.booted?;
-        let flash = &mut self.flash;
+        let (booted, entry) = self.layout.booted?;
+        let mut region = self.region(entry).ok()?;
         appended_digest(|at, buf| {
             let fits = at.checked_add(buf.len() as u32).is_some_and(|end| end <= booted.size);
-            fits && flash.read(booted.base + at, buf).is_ok()
+            fits && region.read(at, buf).is_ok()
         })
     }
 
@@ -361,13 +381,13 @@ impl Ota {
     /// says to reboot.
     pub fn boot(&mut self) -> Booted {
         let mut booted = Booted { trial: false, reboot: false, notes: Notes::new() };
-        let (Some(slot), Some(base)) =
-            (self.layout.booted.and_then(|slot| app_number(slot.kind)), self.layout.trial)
+        let (Some(slot), true) =
+            (self.layout.booted.and_then(|(slot, _)| app_number(slot.kind)), self.has_trial())
         else {
             return booted;
         };
         let otadata = self.updater().and_then(|mut updater| Ok(updater.current_ota_state()?));
-        let record = self.read_word(base).map(trial::decode_record);
+        let record = self.read_word(0).map(trial::decode_record);
         match (otadata, record) {
             (Ok(_), Ok(Record::Armed(armed))) if armed == slot => {}
             (Ok(state), Err(err)) => {
@@ -398,7 +418,7 @@ impl Ota {
         {
             note(&mut booted.notes, Note::Failed("could not mark the image pending", err));
         }
-        match self.count_trial_boot(base) {
+        match self.count_trial_boot() {
             Ok(count) => {
                 note(&mut booted.notes, Note::TrialBoot(count));
                 if count >= TRIAL_BOOTS {
@@ -435,14 +455,14 @@ impl Ota {
     /// # Errors
     /// The step that failed before `otadata` selected the new slot. The running image stays.
     pub fn install(&mut self) -> Result<Notes, Fault> {
-        let (Some(booted), Some(target), Some(base)) =
+        let (Some((booted, _)), Some((target, _)), Some(trial)) =
             (self.layout.booted, self.layout.target, self.layout.trial)
         else {
             return Err(Fault::Layout);
         };
         let armed = app_number(target.kind).and_then(trial::armed_word).ok_or(Fault::Layout)?;
         self.erase_trial()?;
-        NorFlash::write(&mut self.flash, base, &armed)?;
+        self.region(trial)?.write(0, &armed).map_err(Fault::Flash)?;
         let mut updater = self.updater()?;
         let mut otadata = updater.ota_data()?;
         otadata.set_current_app_partition(booted.kind)?;
@@ -462,7 +482,7 @@ impl Ota {
     /// and over the count, and it rolls back again. Returns `false`, leaving this image
     /// running, only if the other slot could not be selected.
     fn roll_back(&mut self, notes: &mut Notes) -> bool {
-        let Some(target) = self.layout.target else {
+        let Some((target, _)) = self.layout.target else {
             note(notes, Note::Failed("could not roll back", Fault::Layout));
             return false;
         };
@@ -486,32 +506,42 @@ impl Ota {
         true
     }
 
-    /// Count this boot in the `trial` sector at `base` and return the count including it.
+    /// Count this boot in the `trial` sector and return the count including it.
     ///
-    /// [`trial::Count`] says which word to write; this only reads and writes it.
-    fn count_trial_boot(&mut self, base: u32) -> Result<u32, Fault> {
+    /// [`trial::Count`] says which word to write; this only reads and writes it. The write
+    /// programs over a word already written, clearing one more bit, with no erase: NOR flash
+    /// programming only clears bits, and the region's write checks nothing but the bounds and
+    /// the alignment.
+    fn count_trial_boot(&mut self) -> Result<u32, Fault> {
         let mut count = trial::Count::new();
-        for at in (base + COUNT_OFFSET..base + SECTOR_U32).step_by(trial::WORD) {
+        for at in (COUNT_OFFSET..SECTOR_U32).step_by(trial::WORD) {
             if let Some((next, boots)) = count.step(self.read_word(at)?) {
-                NorFlash::write(&mut self.flash, at, &next)?;
+                let trial = self.layout.trial.ok_or(Fault::Layout)?;
+                self.region(trial)?.write(at, &next).map_err(Fault::Flash)?;
                 return Ok(boots);
             }
         }
         Err(Fault::CountFull)
     }
 
-    /// Read the flash word at `at`.
+    /// Read the word at `at` in the `trial` sector.
     fn read_word(&mut self, at: u32) -> Result<[u8; trial::WORD], Fault> {
+        let trial = self.layout.trial.ok_or(Fault::Layout)?;
         let mut word = [0u8; trial::WORD];
-        ReadNorFlash::read(&mut self.flash, at, &mut word)?;
+        self.region(trial)?.read(at, &mut word).map_err(Fault::Flash)?;
         Ok(word)
     }
 
     /// Erase the `trial` sector: nothing on trial.
     fn erase_trial(&mut self) -> Result<(), Fault> {
-        let base = self.layout.trial.ok_or(Fault::Layout)?;
-        NorFlash::erase(&mut self.flash, base, base + SECTOR_U32)?;
-        Ok(())
+        let trial = self.layout.trial.ok_or(Fault::Layout)?;
+        self.region(trial)?.erase(0, SECTOR_U32).map_err(Fault::Flash)
+    }
+
+    /// The flash region of `entry`, opened for one step and dropped after it.
+    fn region(&mut self, entry: PartitionEntry) -> Result<FlashRegion<'_, 'static>, Fault> {
+        let flash = self.flash.as_mut().ok_or(Fault::Layout)?;
+        entry.as_flash_region(flash).map_err(Fault::Flash)
     }
 
     /// An `OtaUpdater` over the flash, opened for one step and dropped after it.
@@ -519,7 +549,8 @@ impl Ota {
     /// It borrows the flash and the table buffer for as long as it lives, so the firmware
     /// opens one when it needs `otadata` rather than holding one across its main loop.
     fn updater(&mut self) -> Result<OtaUpdater<'_, 'static>, Fault> {
-        Ok(OtaUpdater::new(&mut self.flash, self.table)?)
+        let flash = self.flash.as_mut().ok_or(Fault::Layout)?;
+        Ok(OtaUpdater::new(flash, self.table)?)
     }
 }
 
@@ -536,31 +567,26 @@ fn locate(
 ) -> Result<Layout, Fault> {
     let pt = partitions::read_partition_table(flash, table)?;
     let booted = pt.booted_partition()?;
-    let booted_slot = booted.and_then(|entry| match entry.partition_type() {
-        PartitionType::App(kind) => Some(AppSlot { kind, base: entry.offset(), size: entry.len() }),
-        _ => None,
-    });
+    let booted_slot = booted.and_then(|entry| Some((AppSlot::of(entry)?, entry)));
     let target = booted.and_then(|booted| {
         pt.iter().find_map(|entry| match entry.partition_type() {
             PartitionType::App(AppPartitionSubType::Factory | AppPartitionSubType::Test) => None,
-            PartitionType::App(kind) if entry.offset() != booted.offset() => {
-                Some(AppSlot { kind, base: entry.offset(), size: entry.len() })
+            PartitionType::App(_) if entry.offset() != booted.offset() => {
+                Some((AppSlot::of(entry)?, entry))
             }
             _ => None,
         })
     });
     let trial = pt
         .find_partition(PartitionType::Data(DataPartitionSubType::Undefined))?
-        .filter(|entry| entry.len() >= SECTOR_U32)
-        .map(|entry| entry.offset());
+        .filter(|entry| entry.len() >= SECTOR_U32);
     // A lookup that fails is no settings sector, so the settings never cost an update.
     let nvs = pt
         .find_partition(PartitionType::Data(DataPartitionSubType::Nvs))
         .ok()
         .flatten()
         .filter(|entry| entry.label_as_str() == "nvs");
-    let settings = nvs.filter(|entry| entry.len() >= SECTOR_U32).map(|entry| entry.offset());
-    let bonds =
-        nvs.filter(|entry| entry.len() >= 2 * SECTOR_U32).map(|entry| entry.offset() + SECTOR_U32);
+    let settings = nvs.filter(|entry| entry.len() >= SECTOR_U32);
+    let bonds = nvs.filter(|entry| entry.len() >= 2 * SECTOR_U32);
     Ok(Layout { booted: booted_slot, target, trial, settings, bonds })
 }

@@ -31,11 +31,12 @@
 
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Io, Level, Output, OutputConfig, Pull};
+use esp_hal::peripherals::BT;
 use esp_hal::spi::Mode;
 use esp_hal::spi::slave::Spi;
 use esp_hal::time::{Duration, Instant};
 use esp_hal::timer::timg::TimerGroup;
-use esp_radio::wifi::{ControllerConfig, WifiController};
+use esp_radio::wifi::{ControllerConfig, CountryInfo, WifiController};
 use esp_rtos::CurrentThreadHandle;
 use static_cell::{ConstStaticCell, StaticCell};
 use wartui_firmware::{health, last_panic};
@@ -122,7 +123,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 
 // There is no watchdog here, having built one and measured that it cannot work.
 // `esp_hal::init` disables every watchdog on the chip
-// (`esp-hal-1.2.3/src/lib.rs:768-778`), and the RWDT that would close the gap
+// (`esp-hal-1.3.0/src/lib.rs:844-854`), and the RWDT that would close the gap
 // provably never resets these parts: it counts, unfed, and `WDT_PROCPU_RESET_EN`
 // is the one enable that will not be written (`docs/phase-3-findings.md` has the
 // register dumps, taken on esp-hal 1.1.2).
@@ -332,7 +333,7 @@ fn main() -> ! {
 
     // The scheduler has to be running before the radio comes up.
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
 
     // The controller is configured before `sniffer()` hands out its handle, so the first
     // frame it sees is under the band set here. The handle does not borrow the controller:
@@ -340,9 +341,12 @@ fn main() -> ! {
     // program. The controller sets the channel (`radio::park`). `README.md` § "What it does
     // differently" has why this node sniffs rather than scans.
     //
-    // `US` rather than `esp-radio`'s default, China under `WIFI_COUNTRY_POLICY_MANUAL`,
-    // which refuses 5 GHz 100-144 outright and so silently costs a C5 those channels on
-    // every sweep.
+    // `CA` with 802.11d off rather than `esp-radio`'s default, world safe mode `01` with
+    // 802.11d on. The channels come from ESP-IDF's regulatory table, where `CA` lists 2.4 GHz
+    // 1-13 and 5 GHz 36-64, 100-144, 149-165 and 173-177: every channel the node sweeps. `US`
+    // there stops 2.4 GHz at 11. 802.11d off keeps the country fixed: the node never
+    // associates, so no beacon it hears changes what it sweeps (`README.md` § "The regulatory
+    // domain is set here").
     //
     // Disconnected power management off, because the node never associates: the default
     // lets the radio sleep whenever promiscuous mode is off, which is the whole of a
@@ -350,7 +354,9 @@ fn main() -> ! {
     // succeeds (`docs/bluetooth-scan-findings.md`).
     let mut controller = WifiController::new(
         peripherals.WIFI,
-        ControllerConfig::default().with_country_info(*b"US").with_sta_disconnected_pm(false),
+        ControllerConfig::default()
+            .with_country_info(CountryInfo::from(*b"CA").with_ieee80211d_enabled(false))
+            .with_sta_disconnected_pm(false),
     )
     .expect("Wi-Fi controller");
 
@@ -374,27 +380,7 @@ fn main() -> ! {
 
     // Brought up before the loop rather than on demand: initializing a radio
     // between two dwells is the kind of surprise to avoid.
-    //
-    // The bridge cannot see either outcome below: capabilities carry no Bluetooth bit, so
-    // they are facts only this node's own console knows. A controller that would not start
-    // leaves the node sniffing Wi-Fi as normal, and idling if handed the scan anyway. A
-    // refused command may be transient, so the node keeps the scanner and scans anyway.
-    let mut scanner = match ble::Scanner::new(peripherals.BT) {
-        Some(scanner) => {
-            if let Some(refusal) = scanner.start_refusal() {
-                note!(
-                    "bluetooth controller refused command {:#06X} with status {:#04X}; scanning anyway",
-                    refusal.opcode,
-                    refusal.status
-                );
-            }
-            Some(SCANNER.init(scanner))
-        }
-        None => {
-            note!("bluetooth controller would not start; sniffing Wi-Fi only");
-            None
-        }
-    };
+    let mut scanner = start_scanner(peripherals.BT);
     let scanning = scanner.is_some();
 
     // The node bus, on the XIAO's D7-D10 and D0 (`docs/node-bus.md`). Pulled up, so CS reads
@@ -508,6 +494,29 @@ fn main() -> ! {
         }
         beat_if_due(node);
     }
+}
+
+/// Bring up the Bluetooth scanner, or `None` when its controller would not start.
+///
+/// The bridge cannot see either outcome: capabilities carry no Bluetooth bit, so they are facts
+/// only this node's own console knows. A controller that would not start leaves the node sniffing
+/// Wi-Fi as normal, and idling if handed the scan anyway. A refused command may be transient, so
+/// the node keeps the scanner and scans anyway. Out of line, so the scanner on its way into
+/// [`SCANNER`] stays out of `main`'s frame.
+#[inline(never)]
+fn start_scanner(bt: BT<'static>) -> Option<&'static mut ble::Scanner<'static>> {
+    let Some(scanner) = ble::Scanner::new(bt) else {
+        note!("bluetooth controller would not start; sniffing Wi-Fi only");
+        return None;
+    };
+    if let Some(refusal) = scanner.start_refusal() {
+        note!(
+            "bluetooth controller refused command {:#06X} with status {:#04X}; scanning anyway",
+            refusal.opcode,
+            refusal.status
+        );
+    }
+    Some(SCANNER.init(scanner))
 }
 
 /// Send a heartbeat if an assigned node's deadline has passed, and set the next one.
@@ -759,12 +768,13 @@ fn report(node: &mut Node, channel: u8) {
     if sent > 0 || outgoing.failed {
         node.reported = node.reported.wrapping_add(sent);
         note!(
-            "ch {}: {} new, {} total, {} refused, {} unacked",
+            "ch {}: {} new, {} total, {} refused, {} unacked, {} empty",
             channel,
             sent,
             node.reported,
             sniff::refused(),
-            node.unacked
+            node.unacked,
+            sniff::empty()
         );
     }
 }

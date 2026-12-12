@@ -247,23 +247,27 @@ slot known to work.
 
 ## The regulatory domain is set here
 
-`esp-radio` defaults `country_info` to **China** and applies it under `WIFI_COUNTRY_POLICY_MANUAL`,
-so nothing on the air overrides it. China's 5 GHz allocation excludes 5470–5725, and the driver
-refuses those channels outright. A C5 left on the default silently loses 100–144 every sweep. The
-host can't tell that from a node whose radio didn't tune. So `src/main.rs` passes `US`. This is not
-a preference.
+`esp-radio` defaults `country_info` to `01`, world safe mode, with 802.11d on, and the driver
+refuses every channel outside the country's entry in ESP-IDF's regulatory table. `src/main.rs`
+passes **`CA` with 802.11d off**. This is not a preference.
+
+- **`CA`** lists 2.4 GHz 1–13 and 5 GHz 36–64, 100–144, 149–165 and 173–177 in that table. `US`
+  lists 2.4 GHz 1–11 only, so it would cost 12 and 13 every sweep, and `01` lists fewer still.
+- **802.11d off** keeps the country fixed. With it on, a beacon's country element could replace
+  `CA`. The node never associates, so nothing it hears should change what it sweeps.
+
+The host can't tell a channel the driver refused from one with nothing on it, so the country is
+set here rather than left to the default.
 
 Otherwise, channel limits belong to the controller, not here. The node sends no Wi-Fi, so where it
-dwells is a coverage decision rather than a legal one. This firmware
-gates nothing: it parks on whatever it is dealt and reports a refusal. In practice a C5 tunes 41 of
-the 42 channels in `SCAN_CHANNELS`.
+dwells is a coverage decision rather than a legal one. This firmware gates nothing: it parks on
+whatever it is dealt and reports a refusal.
 
-The one a C5 won't take is **channel 14**. `esp-radio` refuses it through a hardcoded `nchan: 13`
-that no exposed setting can reach. The refusal is the driver's, so the firmware still attempts the
-channel. But no channel pool contains it. A node reports the refusal only on a serial console nobody
-is watching, so a fleet given channel 14 would waste a dwell every sweep and the host would never
-notice. [`docs/phase-1-findings.md`](../../docs/phase-1-findings.md) has the measurements and the
-reading of the driver.
+Two channels in `SCAN_CHANNELS` are outside `CA`'s entry: **channel 14** and **169**. The refusal
+is the driver's, so the firmware still attempts them. No channel pool contains 14. A node reports a
+refusal only on a serial console nobody is watching, so a fleet given a refused channel wastes a
+dwell every sweep and the host never notices. [`docs/phase-1-findings.md`](../../docs/phase-1-findings.md)
+has the earlier measurements and reading of the driver.
 
 ## Bluetooth is a whole node's job
 
@@ -384,9 +388,11 @@ would fill with copies of the loudest network and drop the ones not yet seen.
 Same set as the device's C6, pinned by the same thing. See
 [`firmware/p4-radio/README.md`](../p4-radio/README.md#dependency-versions).
 
-`esp-println` is the one thing outside that set, and brings in nothing of it. It depends on
-`esp-sync` only through its `critical-section` feature, a default that `Cargo.toml` turns off, so
-it pulls no `esp-sync` at all. Turning `critical-section` on would bring it in. Verify with:
+`esp-println` 0.19 is the one thing outside that set, and belongs beside it: it builds on
+`esp-metadata-generated` 0.7 and names `esp-sync` 0.4, the versions `esp-hal` 1.3 builds on, so it
+adds no copy. It depends on `esp-sync` only through its `critical-section` feature, a default that
+`Cargo.toml` turns off, so it pulls no `esp-sync` at all. Turning `critical-section` on would bring
+it in. Verify with:
 
 ```sh
 cargo tree -e normal -i esp-sync | grep esp-println   # prints nothing
@@ -395,8 +401,8 @@ cargo tree -e normal -i esp-sync | grep esp-println   # prints nothing
 Its serial-JTAG writer tries the FIFO a bounded number of times, then sets a sticky flag saying
 nobody is draining it. So a node with no monitor attached drops diagnostics rather than stalling
 mid-sweep. That is the only property this firmware needs from it, and the reason it is allowed here.
+Upstream deprecates it in favor of `esp-log`. Dependabot ignores its minor and major releases.
 
-`esp-storage`, the flash driver under updates, is held at the version `esp-bootloader-esp-idf`
-resolves, with its `embedded-storage` feature on for the `NorFlash` traits
-`firmware/common/src/ota.rs` writes through. Its default `critical-section` feature stays on: it holds interrupts off across each flash
-operation, through the same `esp-sync`.
+Updates write flash through `esp-hal`'s own flash driver, by way of `esp-bootloader-esp-idf`'s
+partition regions (`firmware/common/src/ota.rs`). The driver holds interrupts off across each flash
+operation, through the same `esp-sync`. `esp-storage` is not in this tree.

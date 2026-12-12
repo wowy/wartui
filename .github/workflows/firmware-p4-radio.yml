@@ -45,6 +45,11 @@ jobs:
         with:
           targets: riscv32imac-unknown-none-elf
 
+      # Saves the app image below, as `firmware/radio-image` does.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: espflash@4.7.0
+
       - name: Lint
         run: |
           pushd firmware/p4-radio
@@ -59,7 +64,7 @@ jobs:
           pushd firmware/p4-radio
           resolved=$(cargo tree --locked -e normal \
             --prefix none --format '{p}' | awk '{print $1, $2}' | sort -u)
-          for c in esp-alloc esp-hal esp-radio esp-rtos esp-storage esp-sync esp-wifi-sys-esp32c6; do
+          for c in esp-alloc esp-hal esp-metadata-generated esp-radio esp-rtos esp-sync esp-wifi-sys-esp32c6; do
             n=$(printf '%s\n' "$resolved" | grep -c "^$c " || true)
             if [ "$n" != 1 ]; then
               printf '%s\n' "$resolved" | grep "^$c " || true
@@ -73,6 +78,26 @@ jobs:
         run: |
           pushd firmware/p4-radio
           cargo build --release --locked --verbose
+          popd
+
+      # The app image must fit its app slot, the `ota_0` entry of `partitions.csv`, or neither a
+      # wired flash nor an update can write it. Saved as `firmware/radio-image` saves it.
+      - name: App image fits its slot
+        run: |
+          pushd firmware/p4-radio
+          espflash save-image --skip-update-check --chip esp32c6 \
+            --flash-mode dio --flash-freq 40mhz --flash-size 4mb \
+            --partition-table partitions.csv \
+            target/riscv32imac-unknown-none-elf/release/wartui-p4-radio-fw "$RUNNER_TEMP/app.bin"
+          size=$(wc -c < "$RUNNER_TEMP/app.bin" | tr -d ' ')
+          slot=$(awk -F', *' '$1 == "ota_0" { print $5 }' partitions.csv)
+          [ -n "$slot" ] || { echo "::error::partitions.csv has no ota_0"; exit 1; }
+          limit=$((slot))
+          echo "P4 radio app image: $size bytes, ota_0 holds $limit" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$limit" ]; then
+            echo "::error::the app image is $size bytes, and ota_0 holds $limit"
+            exit 1
+          fi
           popd
 
       - name: Clippy

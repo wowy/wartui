@@ -1,8 +1,9 @@
 //! The P4's die temperature, from its on-die temperature sensor, for `Status`.
 //!
-//! esp-hal 1.2.3 has no temperature-sensor driver for the P4: its `tsens` covers the C3 and C6,
-//! it names no `LP_TSENS` singleton, and its PAC is private to it. So this follows ESP-IDF
-//! 5.5.4's driver by hand: `hal/esp32p4/include/hal/temperature_sensor_ll.h`,
+//! esp-hal 1.3 has a P4 temperature-sensor driver and a `TSENS` singleton over the `LP_TSENS`
+//! block. This firmware takes neither: it never takes `peripherals.TSENS` and builds no driver.
+//! It follows ESP-IDF 5.5.4's driver by hand instead, and moving to esp-hal's is issue #640:
+//! `hal/esp32p4/include/hal/temperature_sensor_ll.h`,
 //! `hal/esp32p4/include/hal/regi2c_ctrl_ll.h` (`regi2c_ctrl_ll_i2c_sar_periph_enable`),
 //! `esp_hw_support/sar_periph_ctrl_common.c` (`temperature_sensor_power_acquire`),
 //! `soc/esp32p4/temperature_sensor_periph.c` (the ranges),
@@ -14,10 +15,11 @@
 //! over the analog I2C and waits for the first conversion. [`Tsens::read`] is one register read
 //! then, so `Status` reads it each time it is built.
 //!
-//! Two regions are `unsafe`, each in its own function, because no safe route reaches them:
+//! Two regions are `unsafe`, each in its own function:
 //!
-//! - [`steal`] takes the PAC's `LP_TSENS` block. esp-hal names no singleton for it, so nothing
-//!   else can own it; the PAC is a direct dependency here for that alone.
+//! - [`steal`] takes the PAC's `LP_TSENS` block. esp-hal's `TSENS` singleton and its `regs` are
+//!   the safe routes to it, and this firmware uses neither (issue #640), so the stolen block is
+//!   the only handle on those registers. The PAC is a direct dependency here for that alone.
 //! - [`write_tsens_dac`] sets the range over the analog I2C. esp-hal's own analog-I2C access is
 //!   `pub(crate)`, and each write to the master's control registers is a raw field value, which
 //!   the PAC marks `unsafe`.
@@ -118,12 +120,14 @@ pub fn init() -> Tsens {
 }
 
 /// The PAC's `LP_TSENS` block.
-#[allow(unsafe_code, reason = "esp-hal names no LP_TSENS singleton to take it from")]
+#[allow(unsafe_code, reason = "steals LP_TSENS; esp-hal's TSENS singleton is never taken (#640)")]
 fn steal() -> esp32p4::LP_TSENS {
-    // SAFETY: nothing else in this image touches LP_TSENS. esp-hal has no P4 temperature-sensor
-    // driver and no `LP_TSENS` singleton, and neither it, esp-rtos, esp-bootloader-esp-idf nor
-    // any of this firmware's code names the block, so the one instance taken here, by `init`, once,
-    // is its sole owner. It is a plain register block with no memory of ours behind it.
+    // SAFETY: nothing else in this image touches LP_TSENS. esp-hal has a P4 temperature-sensor
+    // driver and a `TSENS` singleton over the block, but nothing here takes `peripherals.TSENS`,
+    // builds that driver or calls `TSENS::regs`, and neither esp-rtos, esp-bootloader-esp-idf nor
+    // any other code of this firmware names the block. So the one instance taken here, by `init`,
+    // once, is the only handle on those registers. It is a plain register block with no memory of
+    // ours behind it.
     unsafe { esp32p4::LP_TSENS::steal() }
 }
 
