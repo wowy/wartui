@@ -48,7 +48,7 @@ wartui-proto = { path = "../wartui-proto" }
 [dev-dependencies]
 embassy-sync = "0.8.0"
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "test-util"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 # The device's side of the link, for the tests.
 trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral"] }

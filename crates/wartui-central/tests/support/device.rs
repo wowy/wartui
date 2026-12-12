@@ -42,15 +42,27 @@ pub struct Device {
 impl Device {
     /// Start a device at `address` on `controller`, advertising.
     pub fn start(address: Mac, controller: Arc<Controller>, answers: Answers) -> Self {
-        let (commands, asked) = mpsc::unbounded_channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let noted = Arc::clone(&seen);
+        let (device, asked) = Self::new();
+        let seen = Arc::clone(&device.seen);
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            let running = run(address, controller, answers, asked, &noted);
+            let running = run(address, controller, answers, asked, seen);
             runtime.expect("a runtime").block_on(running);
         });
-        Self { commands, seen }
+        device
+    }
+
+    /// As [`start`](Self::start), as a task of the caller's `LocalSet`, so on its clock.
+    pub fn start_local(address: Mac, controller: Arc<Controller>, answers: Answers) -> Self {
+        let (device, asked) = Self::new();
+        let seen = Arc::clone(&device.seen);
+        tokio::task::spawn_local(run(address, controller, answers, asked, seen));
+        device
+    }
+
+    fn new() -> (Self, mpsc::UnboundedReceiver<Do>) {
+        let (commands, asked) = mpsc::unbounded_channel();
+        (Self { commands, seen: Arc::default() }, asked)
     }
 
     pub fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -146,7 +158,7 @@ async fn run(
     controller: Arc<Controller>,
     mut answers: Answers,
     mut asked: mpsc::UnboundedReceiver<Do>,
-    seen: &Mutex<Seen>,
+    seen: Arc<Mutex<Seen>>,
 ) {
     let mut random = address;
     random.reverse();

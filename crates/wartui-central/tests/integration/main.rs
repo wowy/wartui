@@ -2,7 +2,9 @@
 
 mod link;
 
+#[allow(dead_code, reason = "the crate's own tests use the rest")]
 #[path = "../support/device.rs"]
 mod device;
+#[allow(dead_code, reason = "the crate's own tests use the rest")]
 #[path = "../support/vctrl.rs"]
 mod vctrl;

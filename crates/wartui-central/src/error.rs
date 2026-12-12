@@ -36,6 +36,15 @@ pub(crate) fn words<E: Display>(error: &BleHostError<E>) -> String {
     }
 }
 
+/// Why the stack's runner ended, which ends the radio. A host error there is the stack's own
+/// failure and says nothing of a device, whatever its name.
+pub(crate) fn stopped<E: Display>(error: &BleHostError<E>) -> RadioError {
+    match error {
+        BleHostError::Controller(error) => other(error.to_string()),
+        BleHostError::BleHost(error) => other(format!("the Bluetooth host failed: {error:?}")),
+    }
+}
+
 /// What a host error says. None of its variants holds a key.
 pub(crate) fn host(error: &Error) -> String {
     match error {
@@ -98,5 +107,12 @@ mod tests {
     fn radio_error_uses_the_transports_words_when_the_adapter_fails() {
         let gone = BleHostError::Controller(std::io::Error::other("the adapter is gone"));
         assert_eq!(radio(&gone), other("the adapter is gone"));
+        assert_eq!(stopped(&gone), other("the adapter is gone"));
+    }
+
+    #[test]
+    fn radio_error_blames_the_host_when_the_stack_itself_ends() {
+        let ended = BleHostError::<Infallible>::BleHost(Error::Disconnected);
+        assert_eq!(stopped(&ended), other("the Bluetooth host failed: Disconnected"));
     }
 }

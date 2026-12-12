@@ -9,6 +9,7 @@ use wartui_bridge::ble::BleTransport;
 use wartui_bridge::pipe::{
     Connection, Incoming, Radio as _, RadioError, RadioErrorKind, Sighting, WriteKind,
 };
+use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::spec::BridgeSpec;
 use wartui_central::{BondStore, CentralRadio, PairError};
 use wartui_proto::ble::{ATT_MTU, DOWN_VALUE_MAX};
@@ -185,6 +186,20 @@ async fn radio_pair_keeps_the_held_bond_when_the_pairing_fails() {
 
 #[tokio::test]
 async fn transport_connects_when_the_device_answers_ready() {
+    transport_connects_remembering(BridgeMemory::none()).await;
+}
+
+/// CoreBluetooth names a device by an identifier of its own, and a `wartui.toml` moves between
+/// hosts.
+#[tokio::test]
+async fn transport_connects_by_its_scan_when_the_remembered_key_is_another_hosts() {
+    let key = "00000000-0000-4000-8000-000000000001".to_owned();
+    transport_connects_remembering(BridgeMemory::holding(Some(ADDRESS)).on_bluetooth(Some(key)))
+        .await;
+}
+
+/// Run the link driver over a paired radio until it connects, then close it.
+async fn transport_connects_remembering(memory: BridgeMemory) {
     let mut frames = FrameAccumulator::<MAX_FRAME>::new();
     let rig = Rig::answering(Box::new(move |written| {
         let mut answers = Vec::new();
@@ -199,14 +214,17 @@ async fn transport_connects_when_the_device_answers_ready() {
     within(rig.radio.pair(PEER)).await.unwrap();
 
     let radio = Arc::new(rig.radio);
-    let mut link =
-        BleTransport::with_spec(Arc::clone(&radio) as _, BridgeSpec::Mac(ADDRESS)).start().unwrap();
-    let info = loop {
-        match within(link.recv()).await.expect("the transport runs") {
-            LinkEvent::Connected(info) => break info,
-            event => println!("{event:?}"),
+    let transport = BleTransport::with_spec(Arc::clone(&radio) as _, BridgeSpec::Mac(ADDRESS));
+    let mut link = transport.remember_in(memory).start().unwrap();
+    let connecting = async {
+        loop {
+            match link.recv().await.expect("the transport runs") {
+                LinkEvent::Connected(info) => break info,
+                event => println!("{event:?}"),
+            }
         }
     };
+    let info = within(connecting).await;
     assert_eq!(info.mac, ADDRESS);
     assert!(rig.controller.linked());
     within(link.close()).await;
@@ -423,10 +441,11 @@ async fn radio_scan_hears_the_device_until_it_ends() {
 }
 
 #[tokio::test]
-async fn radio_call_is_an_error_when_the_key_is_malformed() {
+async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
     let rig = Rig::new();
     let malformed = "not an address";
-    assert!(within(rig.radio.recall(malformed)).await.is_err());
+    // Another host's key is a device this one does not list, and the driver goes on to scan.
+    assert_eq!(within(rig.radio.recall(malformed)).await, Ok(None));
     assert!(within(rig.radio.connect(malformed)).await.is_err());
     assert!(within(rig.radio.pair(malformed)).await.is_err());
     within(rig.radio.abandon(malformed)).await;

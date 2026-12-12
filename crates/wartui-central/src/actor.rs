@@ -27,7 +27,7 @@ use wartui_bridge::pipe::{Connected, RadioError, Sighting};
 use wartui_proto::mac::Mac;
 
 use crate::link::{self, Facts};
-use crate::radio::{Command, PairError, Reply, Shared};
+use crate::radio::{Command, PairError, Reply, Seat, Shared};
 use crate::{BondStore, advert, error};
 
 /// Bluetooth commands in flight at once.
@@ -44,15 +44,17 @@ pub(crate) type Client<'a, T> = GattClient<'a, Controller<T>, Pool, 4>;
 
 /// Listening without a gap, at the pace the scan was benched.
 const SCAN_WINDOW: Ticks = Ticks::from_millis(60);
+/// How long a device that vanished holds the link. The C6 asks for the same.
+const SUPERVISION_TIMEOUT: Ticks = Ticks::from_secs(4);
 /// The link's parameters. TrouBLE's own are an 80 ms interval, which holds the stream to a third
-/// of this. The timeout is how long a device that vanished holds the link.
+/// of this.
 const CONNECT_PARAMS: RequestedConnParams = RequestedConnParams {
     min_connection_interval: Ticks::from_millis(15),
     max_connection_interval: Ticks::from_millis(30),
     max_latency: 0,
     min_event_length: Ticks::from_ticks(0),
     max_event_length: Ticks::from_ticks(0),
-    supervision_timeout: Ticks::from_secs(4),
+    supervision_timeout: SUPERVISION_TIMEOUT,
 };
 /// How long a pairing waits for the device to be heard and connect.
 const PAIR_REACH_WITHIN: Duration = Duration::from_secs(10);
@@ -60,6 +62,20 @@ const PAIR_REACH_WITHIN: Duration = Duration::from_secs(10);
 const CANCEL_WITHIN: Duration = Duration::from_secs(2);
 /// How long between two cancels. One sent before the connection was asked for is refused.
 const CANCEL_AGAIN: Duration = Duration::from_millis(20);
+
+/// How long the controller may take to start a scan, and to stop one. The driver allows a start
+/// 5 s, and one may have the scan before it to stop first.
+const SCAN_WITHIN: Duration = Duration::from_secs(2);
+/// How long a link's encryption or pairing is seen through once its caller gave it up. Past the
+/// supervision timeout, so the link of a device that went away has ended by itself.
+const SEE_THROUGH_WITHIN: Duration = Duration::from_secs(5);
+/// How long the thread may take to end once it is asked to: past the slowest orderly close, which
+/// sees a link's work through, unsubscribes, hangs up and stops a scan.
+const STOP_WITHIN: Duration = SEE_THROUGH_WITHIN
+    .saturating_add(link::UNSUBSCRIBE_WITHIN)
+    .saturating_add(link::HANG_UP_WITHIN)
+    .saturating_add(SCAN_WITHIN);
+const _: () = assert!(SEE_THROUGH_WITHIN.as_millis() > SUPERVISION_TIMEOUT.as_millis() as u128);
 
 /// An HCI transport a [`CentralRadio`](crate::CentralRadio) can run on.
 pub trait Transport:
@@ -98,16 +114,28 @@ impl<T: Hci> Hci for Shareable<T> {
 }
 
 /// Run the stack over `transport` until the handle stops it or the adapter fails. The transport
-/// is dropped by the time this returns.
-pub(crate) fn run<T: Transport>(
-    transport: Arc<T>,
-    shared: &Arc<Shared>,
-    bonds: BondStore,
-    commands: mpsc::UnboundedReceiver<Command>,
-) {
+/// is dropped before `seat` says the radio has finished.
+pub(crate) fn run<T: Transport>(seat: Seat, transport: Arc<T>) {
     match tokio::runtime::Builder::new_current_thread().enable_time().build() {
-        Ok(runtime) => runtime.block_on(Box::pin(host(transport, shared, bonds, commands))),
-        Err(error) => shared.end(error::other(format!("no Bluetooth runtime: {error}"))),
+        Ok(runtime) => runtime.block_on(Box::pin(serve(seat, transport))),
+        Err(error) => seat.shared.end(error::other(format!("no Bluetooth runtime: {error}"))),
+    }
+}
+
+/// What [`run`] runs.
+async fn serve<T: Transport>(seat: Seat, transport: Arc<T>) {
+    // The first two go last, in this order's reverse, once `host` has dropped the transport.
+    let Seat { finished: _finished, over: _over, shared, bonds, commands, mut stopping } = seat;
+    let overdue = async {
+        // It fails once the handle is dropped, which asks for the same.
+        let _ = stopping.wait_for(|stopping| *stopping).await;
+        tokio::time::sleep(STOP_WITHIN).await;
+    };
+    tokio::select! {
+        biased;
+        () = host(transport, &shared, bonds, commands) => {}
+        // Whatever the stack waits on is dropped with it, so the adapter is given back.
+        () = overdue => tracing::warn!("the Bluetooth radio did not stop in time"),
     }
 }
 
@@ -127,10 +155,10 @@ async fn host<T: Transport>(
     let running = async {
         let ended = runner.run_with_handler(&reports).await;
         // Before the actor is dropped, so each call it leaves unanswered reads why.
-        shared.end(error::other(match ended {
-            Ok(()) => "the Bluetooth host ended".to_owned(),
-            Err(error) => error::words(&error),
-        }));
+        shared.end(match ended {
+            Ok(()) => error::other("the Bluetooth host ended"),
+            Err(error) => error::stopped(&error),
+        });
     };
     let mut actor = Actor {
         stack: &stack,
@@ -294,7 +322,11 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             window: SCAN_WINDOW,
             ..ScanConfig::default()
         };
-        let started = Scanner::new(&mut self.central).scan(&config).await;
+        let mut scanner = Scanner::new(&mut self.central);
+        let started = tokio::time::timeout(SCAN_WITHIN, scanner.scan(&config)).await;
+        let started = started
+            .map_err(|_| error::other("the Bluetooth adapter did not answer"))
+            .and_then(|started| started.map_err(|error| error::radio(&error)));
         let answer = match started {
             Ok(session) => {
                 self.scan = Some(Scan { session, sightings });
@@ -302,7 +334,7 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             }
             Err(error) => {
                 self.shared.end_scan();
-                Err(error::radio(&error))
+                Err(error)
             }
         };
         let _ = reply.send(answer);
@@ -311,8 +343,10 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
     /// End the stream, then wait for the controller to stop: it refuses a connect while it scans.
     async fn end_scan(&mut self) {
         self.shared.end_scan();
-        if let Some(scan) = self.scan.take() {
-            scan.session.stop().await;
+        if let Some(scan) = self.scan.take()
+            && tokio::time::timeout(SCAN_WITHIN, scan.session.stop()).await.is_err()
+        {
+            tracing::warn!("the Bluetooth adapter did not stop its scan in time");
         }
     }
 
@@ -340,20 +374,18 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             }
         };
         let mut facts = Facts::default();
-        let secured = tokio::select! {
-            biased;
-            secured = link::secure(self.stack, &connection, bonded, &mut facts) => Ok(secured),
-            given_up = given_up(&mut self.commands, &mut self.parked, peer, reply.closed()) => {
-                Err(given_up)
-            }
-        };
+        let secured = see_through(
+            link::secure(self.stack, &connection, bonded, &mut facts),
+            given_up(&mut self.commands, &mut self.parked, peer, reply.closed()),
+        )
+        .await;
         let client = match secured {
             Ok(Ok(client)) => client,
             Ok(Err(error)) => {
                 let _ = reply.send(Err(error));
                 return false;
             }
-            Err(given_up) => {
+            Err((_, given_up)) => {
                 link::hang_up(&connection, &mut facts).await;
                 return given_up.settle();
             }
@@ -391,25 +423,31 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             }
         };
         let mut facts = Facts::default();
-        let paired = tokio::select! {
-            biased;
-            paired = link::pair(self.stack, &connection, &mut facts) => Ok(paired),
-            given_up = given_up(&mut self.commands, &mut self.parked, peer, reply.closed()) => {
-                Err(given_up)
-            }
+        let paired = see_through(
+            link::pair(self.stack, &connection, &mut facts),
+            given_up(&mut self.commands, &mut self.parked, peer, reply.closed()),
+        )
+        .await;
+        let (paired, given_up) = match paired {
+            Ok(paired) => (Some(paired), None),
+            Err((paired, given_up)) => (paired, Some(given_up)),
         };
+        // Given up or not: the device holds the bond, and may have replaced the one held here.
         let saved = paired.map(|paired| {
             let saved = self.bonds.insert(&advert::key(&peer), paired?);
             saved.map_err(|error| PairError::NotSaved(error.to_string()))
         });
         link::hang_up(&connection, &mut facts).await;
-        match saved {
-            Ok(saved) => {
-                let _ = reply.send(saved);
-                false
+        if let Some(given_up) = given_up {
+            if let Some(Err(error @ PairError::NotSaved(_))) = saved {
+                tracing::warn!(%error, "a pairing that was given up succeeded");
             }
-            Err(given_up) => given_up.settle(),
+            return given_up.settle();
         }
+        if let Some(saved) = saved {
+            let _ = reply.send(saved);
+        }
+        false
     }
 
     /// Leave the stack holding `peer`'s bond alone, or none, and say whether it holds one. One at
@@ -464,6 +502,25 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
         }
         Err(unmade)
     }
+}
+
+/// Run `work` on a link to its end. Given up, it is still run for up to [`SEE_THROUGH_WITHIN`],
+/// and what it came to is returned beside why.
+///
+/// Hanging up at once would end the radio: an encryption still under way then finishes on a link
+/// TrouBLE no longer finds, and that ends its runner (the [crate docs](crate)). A command sent
+/// meanwhile waits in the channel.
+async fn see_through<T>(
+    work: impl Future<Output = T>,
+    given_up: impl Future<Output = GivenUp>,
+) -> Result<T, (Option<T>, GivenUp)> {
+    let mut work = pin!(work);
+    let given_up = tokio::select! {
+        biased;
+        done = &mut work => return Ok(done),
+        given_up = given_up => given_up,
+    };
+    Err((tokio::time::timeout(SEE_THROUGH_WITHIN, work).await.ok(), given_up))
 }
 
 impl GivenUp {
@@ -558,3 +615,6 @@ fn refuse(command: Command) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

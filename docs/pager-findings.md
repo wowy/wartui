@@ -676,6 +676,16 @@ over USB to open its pairing window. The bench started no scan.
   supervision timeout, now 4 s, and gives that as the reason it ended.
 - **TrouBLE refused no packet**, by its own count, on any run that ended by itself.
 
+The central then changed, to see an encryption through before it closes a link it was told to give
+up. The same runs passed again: 1,231 frames in 60 s, and a connection 4.5 s after a `kill -9`. A
+scratch program gave up connections 20 to 614 ms after asking for each, and then connected once
+more:
+
+| Central | Connections given up | After them |
+| --- | --- | --- |
+| Before the change | 10 | Every call failed with "the device disconnected" until the program ended |
+| After it | 32, among 58 that were made | Connected. Each took 177 ms at most to let go |
+
 ### What this settles
 
 - **The Pager holds wartui's Bluetooth link on its own adapter**: a pairing, a bond that outlives

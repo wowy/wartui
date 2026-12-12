@@ -26,6 +26,10 @@
 //!   told the old one was gone. A connect encrypts through `GattClient::new`, which stops there
 //!   (`link.rs`, `secure`), and the stored bond stays until [`pair`](CentralRadio::pair) replaces
 //!   it.
+//! - **An encryption that finishes while the link is being closed ends the runner**, and with it
+//!   the radio. TrouBLE forgets a link as soon as it is asked to disconnect it, and an Encryption
+//!   Change for one it has forgotten is an error it does not survive. A connect or a pairing given
+//!   up while it encrypts is seen through before the link is closed (`actor.rs`, `see_through`).
 //! - **A notification that finds its queue full overwrites the oldest, silently.** The stream is
 //!   bytes, so one loss breaks frames. The next section is what prevents it.
 //!
@@ -63,6 +67,16 @@ mod bonds;
 mod error;
 mod link;
 mod radio;
+
+// The same two that `tests/integration` joins the radio with, for the tests that need its clock.
+#[cfg(test)]
+#[allow(dead_code, reason = "the integration tests use the rest")]
+#[path = "../tests/support/device.rs"]
+mod device;
+#[cfg(test)]
+#[allow(dead_code, reason = "the integration tests use the rest")]
+#[path = "../tests/support/vctrl.rs"]
+mod vctrl;
 
 // Linked for the critical sections its `std` feature provides, which TrouBLE calls by symbol.
 use critical_section as _;

@@ -76,6 +76,10 @@ struct Air {
     random: u64,
     /// Whether an encryption fails as for a missing key, without asking the peripheral's host.
     refuses_keys: bool,
+    /// Whether the next encryption is held, and the one that is, as its key request to the
+    /// peripheral.
+    holds_encryption: bool,
+    held: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -89,6 +93,8 @@ struct Side {
     advertises_random: bool,
     data: Vec<u8>,
     scanning: bool,
+    /// Whether it takes commands and data and answers none.
+    silent: bool,
     /// The address kind and address it is connecting to.
     connecting: Option<(u8, [u8; 6])>,
 }
@@ -113,6 +119,7 @@ pub fn pair() -> [Arc<Controller>; 2] {
             advertises_random: false,
             data: Vec::new(),
             scanning: false,
+            silent: false,
             connecting: None,
         };
         (side, tokio::sync::Mutex::new(packets))
@@ -124,6 +131,8 @@ pub fn pair() -> [Arc<Controller>; 2] {
         handle: 0x40,
         random: 0x9E37_79B9_7F4A_7C15,
         refuses_keys: false,
+        holds_encryption: false,
+        held: None,
     };
     let air = Arc::new(Mutex::new(air));
     [
@@ -141,6 +150,30 @@ impl Controller {
     /// Fail every encryption as a peer's controller does for a key its host does not hold.
     pub fn refuse_keys(&self) {
         self.air().refuses_keys = true;
+    }
+
+    /// Hold the next encryption. A disconnect that finds it held ends it first, as a controller
+    /// may: with its Encryption Change, then the Disconnection Complete.
+    pub fn hold_encryption(&self) {
+        self.air().holds_encryption = true;
+    }
+
+    /// Whether an encryption is held.
+    pub fn encrypting(&self) -> bool {
+        self.air().held.is_some()
+    }
+
+    /// Let the held encryption go on.
+    pub fn release_encryption(&self) {
+        let mut air = self.air();
+        if let (Some(request), Some(link)) = (air.held.take(), &air.link) {
+            air.event(1 - link.central, 0x3E, &request);
+        }
+    }
+
+    /// From here, take commands and data and answer none.
+    pub fn silence(&self) {
+        self.air().sides[self.side].silent = true;
     }
 
     /// Whether a link is up.
@@ -187,6 +220,9 @@ impl Transport for Controller {
         let mut bytes = vec![0; tx.size()];
         tx.write_hci(&mut bytes[..]).expect("the packet is as long as it says");
         let mut air = self.air();
+        if air.sides[self.side].silent {
+            return Ok(());
+        }
         match P::KIND {
             PacketKind::Cmd => {
                 let opcode = u16::from_le_bytes([bytes[0], bytes[1]]);
@@ -234,6 +270,9 @@ impl Air {
             0x0406 => {
                 let up = self.link.is_some();
                 self.status(side, opcode, if up { 0 } else { UNKNOWN_CONNECTION });
+                if self.held.take().is_some() {
+                    self.event(side, 0x08, &[LOCAL_HOST, p[0], p[1], 0]);
+                }
                 let (local, remote) = (LOCAL_HOST, p[2]);
                 if side == 0 { self.end_link(local, remote) } else { self.end_link(remote, local) }
             }
@@ -333,7 +372,11 @@ impl Air {
                 // The long term key request: the handle, the random number and the diversifier.
                 let mut event = vec![0x05];
                 event.extend(&p[0..12]);
-                self.event(peripheral, 0x3E, &event);
+                if std::mem::take(&mut self.holds_encryption) {
+                    self.held = Some(event);
+                } else {
+                    self.event(peripheral, 0x3E, &event);
+                }
             }
             // LE Long Term Key Request Reply.
             0x201A => {
@@ -405,6 +448,7 @@ impl Air {
     /// End the link, each side with its own reason.
     fn end_link(&mut self, first: u8, second: u8) {
         let Some(link) = self.link.take() else { return };
+        self.held = None;
         let [low, high] = link.handle.to_le_bytes();
         self.event(0, 0x05, &[0, low, high, first]);
         self.event(1, 0x05, &[0, low, high, second]);

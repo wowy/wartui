@@ -22,9 +22,9 @@ use crate::radio::{Asked, Close, Link, LinkState, PairError, Request, Shared};
 
 /// How long the link may take to come down. A device that is gone answers no disconnect, and its
 /// link then ends at the supervision timeout.
-const HANG_UP_WITHIN: Duration = Duration::from_secs(6);
+pub(crate) const HANG_UP_WITHIN: Duration = Duration::from_secs(6);
 /// How long a close waits for the device to take the unsubscribe.
-const UNSUBSCRIBE_WITHIN: Duration = Duration::from_secs(1);
+pub(crate) const UNSUBSCRIBE_WITHIN: Duration = Duration::from_secs(1);
 /// How long a pairing may take once connected. It takes about a second.
 const PAIR_WITHIN: Duration = Duration::from_secs(20);
 /// How long the device may take to answer after a pairing.

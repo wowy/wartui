@@ -148,6 +148,9 @@ pub struct CentralRadio {
     commands: mpsc::UnboundedSender<Command>,
     shared: Arc<Shared>,
     bonds: BondStore,
+    /// Asks the thread to end, beside the commands, which a thread waiting on the adapter does
+    /// not read.
+    stopping: watch::Sender<bool>,
     /// Closes once the thread has let go of the transport.
     running: watch::Receiver<()>,
 }
@@ -159,22 +162,36 @@ impl CentralRadio {
     /// # Errors
     /// The thread could not be started.
     pub fn start<T: Transport>(transport: Arc<T>, bonds: BondStore) -> io::Result<Self> {
+        let (radio, seat) = Self::new(bonds);
+        let thread = std::thread::Builder::new().name("bluetooth".to_owned());
+        thread.spawn(move || actor::run(seat, transport))?;
+        Ok(radio)
+    }
+
+    /// The handle, and what its thread serves it with.
+    pub(crate) fn new(bonds: BondStore) -> (Self, Seat) {
         let (commands, asked) = mpsc::unbounded_channel();
         let (finished, running) = watch::channel(());
+        let (stopping, asked_to_stop) = watch::channel(false);
         let shared = Arc::new(Shared::default());
-        let (stack, held) = (Arc::clone(&shared), bonds.clone());
-        std::thread::Builder::new().name("bluetooth".to_owned()).spawn(move || {
-            // Dropped last, and by a panic too, once `run` has dropped the transport.
-            let _finished = finished;
-            let _over = Over(Arc::clone(&stack));
-            actor::run(transport, &stack, held, asked);
-        })?;
-        Ok(Self { commands, shared, bonds, running })
+        let seat = Seat {
+            finished,
+            over: Over(Arc::clone(&shared)),
+            shared: Arc::clone(&shared),
+            bonds: bonds.clone(),
+            commands: asked,
+            stopping: asked_to_stop,
+        };
+        (Self { commands, shared, bonds, stopping, running }, seat)
     }
 
     /// Pair with `peer`, a key a [`Sighting`] gave, and keep the bond in the store. The device
     /// must be taking pairings. A bond already held for it is set aside, and replaced only by a
-    /// pairing that succeeds. Dropping the future cancels it.
+    /// pairing that succeeds.
+    ///
+    /// Dropping the future gives the pairing up. One that has reached the device is seen through
+    /// for a few seconds first, and if it succeeds its bond is kept: the device holds it too, and
+    /// may have replaced the one it held before.
     ///
     /// It does not check that the device kept the bond: a later [`Radio::connect`] does.
     ///
@@ -189,7 +206,11 @@ impl CentralRadio {
 
     /// Close any link, end the thread, and wait until it has dropped the transport. Every later
     /// call fails.
+    ///
+    /// It resolves within seconds even when the adapter answers nothing: what does not close in
+    /// that time is dropped.
     pub async fn stop(&self) {
+        self.stopping.send_replace(true);
         self.send(Command::Stop);
         let mut running = self.running.clone();
         while running.changed().await.is_ok() {}
@@ -205,8 +226,20 @@ impl CentralRadio {
     }
 }
 
+/// The thread's end of a [`CentralRadio`].
+pub(crate) struct Seat {
+    /// Dropped once the transport is, by a panic too: [`CentralRadio::stop`] waits for it.
+    pub finished: watch::Sender<()>,
+    pub over: Over,
+    pub shared: Arc<Shared>,
+    pub bonds: BondStore,
+    pub commands: mpsc::UnboundedReceiver<Command>,
+    /// Set by a stop, and closed by the handle's drop.
+    pub stopping: watch::Receiver<bool>,
+}
+
 /// Leaves the radio over however the thread ends.
-struct Over(Arc<Shared>);
+pub(crate) struct Over(Arc<Shared>);
 
 impl Drop for Over {
     fn drop(&mut self) {
@@ -228,7 +261,9 @@ impl Radio for CentralRadio {
     fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
         async move {
             self.serving()?;
-            let peer = advert::peer(key)?;
+            // A key another host remembered, such as CoreBluetooth's, names no device listed here,
+            // and the driver then scans. It would end each try on an error.
+            let Ok(peer) = advert::peer(key) else { return Ok(None) };
             let key = advert::key(&peer);
             let held = self.bonds.get(&key).is_some();
             Ok(held.then(|| Recalled { peer: key, octets: Some(octets(&peer)) }))
