@@ -20,8 +20,9 @@
 //! [`crate::PositionChain::stand_down`] calls for a tier standing down
 //! [`crate::position::StandDown::WhileAboveTalks`]), so one capture reads one receiver. The rule
 //! keys on sentences rather than on a fix, so the view can follow the bridge's receiver acquiring
-//! satellites. A port the operator named with `--gps` never stands down: reading it is their
-//! instruction.
+//! satellites. A front end that would rather have the host's receiver place rows meanwhile gives
+//! its tier the other rule, [`crate::position::StandDown::WhileAboveFixed`]. A port the operator
+//! named with `--gps` never stands down: reading it is their instruction.
 //!
 //! The bridge's stream restarts with each connection ([`Gps::reset_stream`]): a sentence cut off by
 //! a disconnect must not join the first bytes after the reconnect. Only a sentence from the new
@@ -310,8 +311,8 @@ impl Inner {
 pub struct Gps {
     inner: Arc<Mutex<Inner>>,
     stop: Arc<AtomicBool>,
-    /// Set while the connected bridge's receiver is sending sentences ([`Gps::is_talking`]): the
-    /// puck reader holds no port and searches for none.
+    /// Set while the tier's [`crate::position::StandDown`] rule holds: the puck reader holds no
+    /// port and searches for none.
     suspended: Arc<AtomicBool>,
     /// Whether the operator named the port, which [`Gps::set_suspended`] then leaves alone.
     pinned: bool,
@@ -401,7 +402,7 @@ impl Gps {
             return;
         }
         if suspended {
-            tracing::info!("gps search stands down: the device's receiver is sending sentences");
+            tracing::info!("gps search stands down for a source above it");
         } else {
             tracing::info!("gps search resumes");
         }

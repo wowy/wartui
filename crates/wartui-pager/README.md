@@ -100,18 +100,51 @@ since the device keeps no scan mode, so Home opens on Start WiFi capture.
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
 The nodes screen shows the unique AP and Bluetooth counts, a cell per slot in its node's color,
-and a line naming each node that is not ok, worst first. Its header shows the link, the receiver,
-the Pager's temperature as its About menu shows it, and its battery charge, green above 30%,
-yellow down to 10%, red below. The capture menu shows the link, the scan, the planner and the
-sightings beside its items.
+and a line naming each node that is not ok, worst first. Its header shows the link, the GPS receiver
+and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
+temperature as its About menu shows it, and its battery charge, green above 30%, yellow down to 10%,
+red below. The capture menu shows the link, the scan, the planner and the sightings beside its
+items.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them, with the Pager's own `screen` row first ("The screen" below). A row with
 nothing to change says why, in the terminal's words. Each press that does something says so on the
 bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, any
-port that has not closed, and whether the Pager's own Bluetooth may be off.
+port that has not closed, and whether the Pager's own Bluetooth or GPS may be off.
 
 POWER is the firmware's.
+
+## GPS
+
+Two receivers can place rows, tried in this order for each one:
+
+1. **The device's own**, while it has a fix.
+2. **A USB receiver on the Pager's USB-A port**, whenever the device's has none: it is still looking
+   for satellites, has lost them, or the device has no receiver or is disconnected.
+
+The device's last fix places rows until it is 5 s old, then the USB receiver's does. Once the device
+has a fix, wartui closes the USB receiver's port, and searches for it again when the fix is lost.
+
+Over Bluetooth the USB-A port is free for the receiver. Over USB the device is in it, so a receiver
+needs a USB hub there, carrying both. Any NMEA receiver that shows up as a serial port will do, at
+4800 to 115200 baud. Only what is on the USB-A port, or on a hub in it, is ever opened, and wartui
+writes nothing to it. The simulator's captures read no receiver.
+
+It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
+plugged back in, it is found again. Rows with no position are still written.
+
+The screens say which receiver they show:
+
+| Where | The device's | The USB receiver |
+|---|---|---|
+| Nodes header, and the GPS screen's title | `gps ok, 8 sats on device` | `gps ok, 8 sats on /dev/ttyUSB0` |
+| The wait for a fix | `gps: searching on device` | `gps: searching on /dev/ttyUSB0` |
+| The GPS screen's last row | `port device` | `port /dev/ttyUSB0 @ 115200` |
+
+They show the one placing rows. With neither, they show the device's while it sends anything, else
+the search of the USB-A port. Text too long for the header is cut with `...`, and never `pos none`.
+
+The settings' `update rate` sets the device's receiver alone. A USB receiver keeps its own.
 
 ## Over Bluetooth
 
@@ -123,9 +156,9 @@ once as `[device] link` in the config file.
 3. Pick Pair device. It finds the device, pairs, and checks that the device kept the pairing:
    `paired with 9D:6C`, the two octets on its label.
 
-Once paired, either start works as it does over USB, with nothing in the USB-A port. Pairing is done
-once per device. With several devices near, the one last used is meant, else it asks to power off the
-others.
+Once paired, either start works as it does over USB, with the USB-A port free for a
+[GPS receiver](#gps). Pairing is done once per device. With several devices near, the one last used
+is meant, else it asks to power off the others.
 
 When the device did not answer, it may have forgotten this Pager, or a computer may hold it over
 USB. The screen then offers `A: forget the pairing and pair again`. Power-cycle the device first.
@@ -170,8 +203,8 @@ holds the screen, for a press or a long hold.
 A stop signal stops the capture as Stop capture does, and exits. The payload passes the
 firmware's on and waits for the app, so a stop from the firmware still commits the capture. The
 process exits non-zero when a capture does not stop cleanly. Over Bluetooth, a stop signal does not
-wait for the Pager's Bluetooth: a process of its own gives that back in the seconds after the app
-has gone.
+wait for the Pager's Bluetooth: a process of its own gives that back, and the Pager's GPS with it,
+in the seconds after the app has gone.
 
 ## Uploading and exporting
 
@@ -234,11 +267,16 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 
 ## Hak5's `pineapd`
 
-`pineapd` reads a GPS on the USB-A port by default, and takes a share of the device's stream. A
-USB capture turns its GPS off (`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before
-the link opens, and sets the value it read back and restarts it again when the capture ends. The
-change is never committed, so a reboot restores it after a `SIGKILL`. If `pineapd`'s GPS is
-still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
+`pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
+there, the device or a GPS receiver. A capture over either link turns its GPS off
+(`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before the link opens, and sets the
+value it read back and restarts it again when the capture ends. The change is never committed, so a
+reboot restores it.
+
+After a `SIGKILL`, a USB capture's change stays until that reboot. A Bluetooth capture's is given
+back by the process that gives the Bluetooth back (below). Until it has, a USB capture does not
+start, and Home says to try again in a few seconds. A pairing leaves `pineapd` alone. If `pineapd`'s
+GPS is still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
 `uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
 turn it back on.
 
@@ -248,7 +286,8 @@ Hak5's `blue5` scans on the Pager's one Bluetooth adapter, and the kernel's driv
 data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A pairing or a capture
 over Bluetooth borrows the adapter: it points `blue5` at one that is not there
 (`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
-**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture borrows nothing.
+**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone. A
+Bluetooth capture turns `pineapd`'s GPS off too, last, and gives it back last (above).
 
 The app starts a second process, `wartui-pager --hold-adapter`, which makes those changes and undoes
 them when the app ends, however it ends: Stop capture, a crash, or the firmware's `SIGKILL`. Giving
@@ -311,6 +350,10 @@ command takes about 0.4 s of the second the firmware allows.
 - **The Pager's own Bluetooth may be off.** Some step of giving it back failed. Reboot the Pager, or
   restore it by hand ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)). The log with `.adapter` appended
   says which step.
+- **The Pager's own GPS may be off.** The Bluetooth is back, and `pineapd`'s GPS setting or its
+  restart failed. Reboot the Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **A USB GPS receiver is not read.** Check that it is on the USB-A port or a hub there. With a fix
+  on the device, the USB receiver is left closed. The `--log-file` log says what the search found.
 - **The Pager's own Bluetooth may stay off, even after a reboot.** Its setting was saved while wartui
   had the adapter, or could not be checked. Restore it by hand
   ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)).

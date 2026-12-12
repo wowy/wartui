@@ -4,17 +4,21 @@
 //! The reader runs on its own thread and publishes into the [`Gps`] it was given, so nothing
 //! above waits on it ([`wartui_core::gps`] says why that matters).
 //!
-//! **It stands down while the bridge's receiver is sending sentences** ([`Gps::set_suspended`],
-//! which [`wartui_core::PositionChain::stand_down`] calls): it lets go of its port within
-//! `READ_TIMEOUT` and opens nothing, so one capture reads one receiver. A receiver that stops
-//! sending lets the search resume after the staleness limit. [`wartui_core::gps`] has the one port
-//! that never stands down.
+//! **It stands down when the chain tells it to** ([`Gps::set_suspended`], which
+//! [`wartui_core::PositionChain::stand_down`] calls by its tier's rule: while the bridge's receiver
+//! is sending sentences, or only while it holds a fix). It lets go of its port within
+//! `READ_TIMEOUT` and opens nothing, so one capture reads one receiver, and it searches afresh once
+//! the rule lets go. [`wartui_core::gps`] has the one port that never stands down.
 //!
 //! **The search, the backoff and the retries are the reader's** (`read_forever`). Each rule is
 //! stated where it is applied: a port must stay readable for `HEALTHY` before the backoff is
 //! forgiven, a port that has worked is retried `RETRIES_BEFORE_SEARCHING` times before the
 //! search runs again, and a named port is never searched past. Which ports are listened to, and
 //! what counts as a receiver, is [`discover`]'s.
+//!
+//! **A search can be held to one USB port of the host** ([`GpsConfig::behind`]). Its ports are then
+//! listed only from there, named by their device nodes, and looked up again at every open: a udev
+//! link can come to point at another port, and a device node can be another port's after a replug.
 //!
 //! **What the ports owe the reader** (`ReceiverPorts`, implemented by
 //! [`SerialPorts`] and by a fake in the tests):
@@ -29,6 +33,7 @@
 //! - A port that is gone fails its reads with an error.
 
 use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,11 +65,49 @@ const RETRIES_BEFORE_SEARCHING: u32 = 3;
 
 /// The host's serial ports, as the receiver search listens to them.
 pub(crate) trait ReceiverPorts: Send + Sync {
-    /// Every USB serial port attached, named by the most stable path the OS offers.
+    /// Every USB serial port the reader may listen to, named by the path to open it by: the most
+    /// stable the OS offers, or the device node in a search held to one USB port.
     fn list(&self) -> std::io::Result<Vec<PortCandidate>>;
 
     /// Open `path` at `baud` to listen. Nothing is ever written to it.
     fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn Read + Send>>;
+}
+
+/// Where the kernel describes the host's devices.
+const SYSFS: &str = "/sys";
+
+/// The ports of `ports` on one USB port of the host, or on a hub plugged in there, and no other.
+struct Behind {
+    ports: Arc<dyn ReceiverPorts>,
+    /// The USB port's location, such as `1-1.1`.
+    location: String,
+    /// Where sysfs is.
+    sysfs: PathBuf,
+}
+
+impl Behind {
+    fn has(&self, device: &str) -> bool {
+        discover::is_behind(&self.sysfs, device, &self.location)
+    }
+}
+
+impl ReceiverPorts for Behind {
+    fn list(&self) -> std::io::Result<Vec<PortCandidate>> {
+        let mut attached = self.ports.list()?;
+        attached.retain(|candidate| self.has(&candidate.device));
+        for candidate in &mut attached {
+            candidate.path.clone_from(&candidate.device);
+        }
+        Ok(attached)
+    }
+
+    fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn Read + Send>> {
+        if !self.has(path) {
+            let why = "unplugged, or on another USB port";
+            return Err(std::io::Error::new(ErrorKind::NotFound, why));
+        }
+        self.ports.open(path, baud)
+    }
 }
 
 /// Which port to read, and how fast, or neither, and go and find out.
@@ -76,13 +119,22 @@ pub struct GpsConfig {
     pub baud: Option<u32>,
     /// Ports something else has claimed, which the search must not open.
     pub reserved: Vec<String>,
+    /// The one USB port of the host to open ports on, by its location ([`Self::behind`]). `None` is
+    /// all of them.
+    pub location: Option<String>,
     /// How old a fix may be before the reader reports it stale. Match the position chain's limit.
     pub max_age: Duration,
 }
 
 impl Default for GpsConfig {
     fn default() -> Self {
-        Self { port: None, baud: None, reserved: Vec::new(), max_age: DEFAULT_MAX_AGE }
+        Self {
+            port: None,
+            baud: None,
+            reserved: Vec::new(),
+            location: None,
+            max_age: DEFAULT_MAX_AGE,
+        }
     }
 }
 
@@ -113,6 +165,14 @@ impl GpsConfig {
         self
     }
 
+    /// Open only what is on the USB port at `location`, as the kernel names it (`1-1.1`), or on a
+    /// hub plugged in there. Only Linux says where a port is, so elsewhere nothing is opened.
+    #[must_use]
+    pub fn behind(mut self, location: impl Into<String>) -> Self {
+        self.location = Some(location.into());
+        self
+    }
+
     /// The rates to try, in order.
     fn ladder(&self) -> Vec<u32> {
         self.baud.map_or_else(|| BAUD_LADDER.to_vec(), |baud| vec![baud])
@@ -123,7 +183,13 @@ impl GpsConfig {
 /// unplugged and put back. Returns at once: observations with no position are still worth having.
 #[must_use]
 pub fn spawn(config: GpsConfig) -> Gps {
-    spawn_on(config, Arc::new(SerialPorts))
+    let ports: Arc<dyn ReceiverPorts> = match config.location.clone() {
+        Some(location) => {
+            Arc::new(Behind { ports: Arc::new(SerialPorts), location, sysfs: SYSFS.into() })
+        }
+        None => Arc::new(SerialPorts),
+    };
+    spawn_on(config, ports)
 }
 
 /// [`spawn`], listing and opening ports through `ports`.
@@ -688,6 +754,82 @@ mod tests {
             let port = ports.open("/dev/ttyACM0", BAUD_LADDER[0]).expect("a scripted port");
             assert_eq!(reader.read_port(port), None);
         }
+    }
+
+    /// `ports` held to the USB port `1-1.1`, over the scratch sysfs at `sysfs`.
+    #[cfg(unix)]
+    fn behind_usb_a(ports: &FakePorts, sysfs: &std::path::Path) -> Arc<dyn ReceiverPorts> {
+        let location = "1-1.1".to_owned();
+        Arc::new(Behind { ports: ports.shared(), location, sysfs: sysfs.to_owned() })
+    }
+
+    /// A receiver at the device node `device`, which a udev link names.
+    #[cfg(unix)]
+    fn linked_puck(device: &str) -> PortCandidate {
+        PortCandidate { path: "/dev/serial/by-id/usb-hub-if00".to_owned(), ..puck(device) }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gps_reader_opens_only_ports_behind_location_when_search_is_held_to_one() {
+        use crate::discover::tests::plug;
+
+        // Every one talks NMEA and passes the vendor rule, so only where each is keeps it shut.
+        let sysfs = tempfile::tempdir().expect("a temp dir");
+        plug(sysfs.path(), "ttyACM0", "1-1/1-1.3");
+        plug(sysfs.path(), "ttyACM1", "1-1/1-1.10");
+        plug(sysfs.path(), "ttyUSB0", "1-1/1-1.1/1-1.1.2");
+        let ports = FakePorts::default()
+            .attach(puck("/dev/ttyACM0"), Script::Ends(talk()))
+            .attach(puck("/dev/ttyACM1"), Script::Ends(talk()))
+            .attach(puck("/dev/ttyACM2"), Script::Ends(talk()))
+            .attach(linked_puck("/dev/ttyUSB0"), Script::Ends(talk()));
+        ports.script("/dev/ttyUSB0", Script::Quiet(talk()));
+        let gps = spawn_on(GpsConfig::search(), behind_usb_a(&ports, sysfs.path()));
+        // Settled and opened by its device node, never by the link.
+        let want = Some(("/dev/ttyUSB0".to_owned(), BAUD_LADDER[0]));
+        assert!(eventually(|| gps.view().settled == want), "{:?}", gps.view());
+        assert!(eventually(|| matches!(gps.view().status, GpsStatus::Fixed { .. })));
+        let opened = ports.opened();
+        assert!(opened.iter().all(|(path, _)| path == "/dev/ttyUSB0"), "{opened:?}");
+        gps.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gps_reader_opens_no_fleet_board_when_one_is_behind_location() {
+        use crate::discover::tests::plug;
+        use wartui_bridge::ports::{CH343_PID, CH343_VID, candidate};
+
+        let sysfs = tempfile::tempdir().expect("a temp dir");
+        plug(sysfs.path(), "ttyACM2", "1-1/1-1.1/1-1.1.1");
+        let bridge = candidate("/dev/ttyACM2", Some(CH343_VID), Some(CH343_PID), None);
+        let ports = FakePorts::default().attach(bridge, Script::Ends(talk()));
+        let gps = spawn_on(GpsConfig::search(), behind_usb_a(&ports, sysfs.path()));
+        assert!(eventually(|| gps.view().status == GpsStatus::NoReceiver), "{:?}", gps.view());
+        assert_eq!(ports.opened(), []);
+        gps.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gps_ports_refuse_open_when_port_left_location_since_it_was_listed() {
+        use crate::discover::tests::plug;
+
+        let sysfs = tempfile::tempdir().expect("a temp dir");
+        plug(sysfs.path(), "ttyUSB0", "1-1/1-1.1");
+        let ports = FakePorts::default().attach(puck("/dev/ttyUSB0"), Script::Quiet(talk()));
+        let behind = behind_usb_a(&ports, sysfs.path());
+        let listed = behind.list().expect("listed");
+        assert_eq!(listed.len(), 1);
+        assert!(behind.open(&listed[0].path, 9_600).is_ok());
+        assert_eq!(ports.opened().len(), 1);
+
+        // Another port takes the name.
+        plug(sysfs.path(), "ttyUSB0", "1-1/1-1.3");
+        assert!(behind.open(&listed[0].path, 9_600).is_err());
+        assert_eq!(ports.opened().len(), 1, "never asked of the host");
+        assert_eq!(behind.list().expect("listed"), []);
     }
 
     #[test]

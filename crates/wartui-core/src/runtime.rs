@@ -13,16 +13,16 @@
 //! **The bridge's GPS bytes stop here.** They go to the bridge's receiver in the position chain
 //! ([`crate::gps::Gps::feed_bytes`]) and never reach the engine, which reads positions through the
 //! chain like any other. Only the receiver's aiding replies, its database frames and its answers to
-//! aiding, go on, as [`AidEvent::Heard`]. While the connected bridge's receiver is sending
-//! sentences, the host's puck search stands down ([`crate::PositionChain::stand_down`], applied
-//! after each of the bridge's GPS messages, each tick, connect and disconnect); it resumes when the
-//! last one ages past the limit or the bridge disconnects. Whether a bridge is connected is the
-//! engine's to say ([`FleetEngine::bridge_connected`]), read after the engine has seen each link
-//! event. Each connection, and each disconnect, starts the bridge's stream over. Whether the
-//! bridge receiver's `GSA` and `GSV` build its sky lists ([`crate::gps::Gps::set_sky_lists`])
-//! follows [`FleetEngine::gps_sky`], read after the engine has seen each event, so the lists stop
-//! in the same batch that tells the receiver to stop sending them, and one in flight leaves no
-//! satellites behind.
+//! aiding, go on, as [`AidEvent::Heard`]. The host's puck search stands down for the connected
+//! bridge's receiver by its tier's rule, while that one sends sentences or while it holds a fix
+//! ([`crate::PositionChain::stand_down`], applied after each of the bridge's GPS messages, each
+//! tick, connect and disconnect); it resumes when the rule lets go or the bridge disconnects.
+//! Whether a bridge is connected is the engine's to say ([`FleetEngine::bridge_connected`]), read
+//! after the engine has seen each link event. Each connection, and each disconnect, starts the
+//! bridge's stream over. Whether the bridge receiver's `GSA` and `GSV` build its sky lists
+//! ([`crate::gps::Gps::set_sky_lists`]) follows [`FleetEngine::gps_sky`], read after the engine has
+//! seen each event, so the lists stop in the same batch that tells the receiver to stop sending
+//! them, and one in flight leaves no satellites behind.
 //!
 //! **The receiver's saved database is read and written here** ([`FleetEngine::gps_aid`]). Each
 //! connect loads the bridge's file by its address and hands it to the engine

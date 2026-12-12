@@ -389,8 +389,8 @@ pub fn longest_view() -> View {
     View { faults: every_fault(), notes: every_note(), ..view(&longest()) }
 }
 
-/// A seven-node fleet with a host receiver holding a 3D DGPS fix, `in_view` GPS satellites, the
-/// first eight of them used.
+/// A seven-node fleet with the device's receiver holding a 3D DGPS fix, `in_view` GPS satellites,
+/// the first eight of them used.
 pub fn with_sky(in_view: u16) -> Snapshot {
     let mut snapshot = fleet_of(7, NodeBoard::Carrier14);
     snapshot.position = Fix {
@@ -432,6 +432,35 @@ pub fn with_sky(in_view: u16) -> Snapshot {
         via_bridge: true,
     });
     snapshot
+}
+
+/// `snapshot`, its receiver read on the Pager's USB-A port in place of the device's.
+pub fn on_usb(mut snapshot: Snapshot) -> Snapshot {
+    let gps = snapshot.gps.as_mut().expect("a receiver");
+    gps.via_bridge = false;
+    gps.settled = Some(("/dev/ttyUSB0".to_owned(), 115_200));
+    snapshot
+}
+
+/// `snapshot`, its receiver sending sentences with no fix, and no position.
+pub fn searching(mut snapshot: Snapshot) -> Snapshot {
+    let gps = snapshot.gps.as_mut().expect("a receiver");
+    gps.status = GpsStatus::Searching;
+    gps.sky = Sky { mode: Some(FixMode::NoFix), ..Sky::default() };
+    snapshot.position = Fix {
+        lat: None,
+        lon: None,
+        alt: None,
+        accuracy: None,
+        source: PositionSource::None,
+        at_ms: None,
+    };
+    snapshot
+}
+
+/// The view of `snapshot` over Bluetooth, the MTU not heard yet.
+pub fn over_bluetooth(snapshot: &Snapshot) -> View {
+    View::of(snapshot, Link::Bluetooth)
 }
 
 /// `n` captures, newest first: every fifth unreadable, one with both sites' uploads, one with

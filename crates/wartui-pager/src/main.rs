@@ -16,7 +16,13 @@
 //! device that never answers leaves no capture file. Each reason the transport gives is shown,
 //! and the wait goes on, since the transport retries. Once a device has been heard as
 //! incompatible, the wait reads the link for a readable `Ready` instead: `ops::ready` answers at
-//! once for such a link. B on Connecting closes the link and gives `pineapd` back.
+//! once for such a link. B on Connecting closes the link and gives `pineapd` back. Ahead of all of
+//! it, the start is refused, back on Home, while an adapter's helper still has `pineapd`'s GPS to
+//! give back, since that would put `pineapd` on the device's port mid-capture.
+//!
+//! **A capture over either link reads a GPS receiver on the Pager's USB-A port**
+//! (`capture::receiver`), USB ones too, since a hub there can carry the device and a receiver. The
+//! search starts with the capture, once `pineapd` is off the port, and [`Running`] holds it.
 //!
 //! **Over Bluetooth the Pager's adapter comes first.** Start takes it from Hak5's `blue5` and the
 //! kernel through the helper, then opens the link on it, and Connecting shows each failure as the
@@ -33,11 +39,12 @@
 //!
 //! **Every way out is the orderly one.** Stop capture, a stop signal (`wartui_desktop::Terminate`:
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
-//! second later) and an engine that stopped all run `capture::stop`, which commits the last batch,
-//! closes the link and gives back what it borrowed, in the order its `//!` gives. A button stop
-//! shows the Summary; a signal stop exits. The Pager's threads ([`Device`]) are joined and the
-//! runtime shut down only at exit. A signal stop sends no `LED FINISH`: the payload hands the LED
-//! back itself, since the `LED` command takes about 0.4 s of that second.
+//! second later) and an engine that stopped all drop the GPS search, which waits for nothing, and
+//! then run `capture::stop`, which commits the last batch, closes the link and gives back what it
+//! borrowed, in the order its `//!` gives. A button stop shows the Summary; a signal stop exits.
+//! The Pager's threads ([`Device`]) are joined and the runtime shut down only at exit. A signal
+//! stop sends no `LED FINISH`: the payload hands the LED back itself, since the `LED` command takes
+//! about 0.4 s of that second.
 //!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
 //! too, and an apply on Settings changes it. A config file that does not load leaves the Pager's
@@ -109,9 +116,9 @@ use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle};
 use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
-use wartui_pager::adapter::{self, Adapter, Keeper, Taking};
+use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Taking};
 use wartui_pager::awake::Awake;
-use wartui_pager::capture::{self, Borrowed, LOOT_DIR, NotStarted, Summary};
+use wartui_pager::capture::{self, Borrowed, LOOT_DIR, NotStarted, Receiver, Summary};
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
@@ -313,6 +320,9 @@ struct Running {
     borrowed: Option<Borrowed>,
     /// The link it runs over, as the view words it. The simulator stands in for USB.
     link: Link,
+    /// The search for a receiver on the USB-A port, which a stop drops first. The simulator's
+    /// capture has none.
+    receiver: Option<Receiver>,
 }
 
 /// A capture waiting for the device to announce itself.
@@ -656,8 +666,9 @@ async fn run(
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
             draw(&ui, None);
-            let summary =
-                capture::stop(running.session, &running.path, running.borrowed, signal).await;
+            let Running { session, path, borrowed, receiver, .. } = *running;
+            drop(receiver);
+            let summary = capture::stop(session, &path, borrowed, signal).await;
             clean &= !summary.failed;
         }
         other => {
@@ -919,7 +930,8 @@ async fn stop(
     draw: &impl Fn(&UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
-    let Running { session, path, borrowed, .. } = running;
+    let Running { session, path, borrowed, receiver, .. } = running;
+    drop(receiver);
     if !matches!(borrowed, Some(Borrowed::Adapter(_))) {
         return (capture::stop(session, &path, borrowed, false).await, false);
     }
@@ -933,7 +945,8 @@ async fn stop(
 
 /// A Start item, scanning Bluetooth beside Wi-Fi when `bluetooth`: the simulator's capture at once,
 /// the wait for the device over USB, with `pineapd` off its port, or the wait for the Bluetooth
-/// adapter. A failure goes back Home, or to Refused.
+/// adapter. A failure goes back Home, or to Refused, and so does a USB start while an adapter's
+/// helper lives.
 async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) -> Phase {
     let (saved, settings) = match load_settings(args) {
         Ok(loaded) => loaded,
@@ -959,6 +972,10 @@ async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) 
     let settings = settings.over(ui.link);
     if ui.link == Link::Bluetooth {
         return take_adapter(keeper, Then::Capture { settings, saved, memory, bluetooth }, ui);
+    }
+    if keeper.held() {
+        ui.home(Some(wording::ADAPTER_STILL_HELD.to_owned()));
+        return Phase::Idle;
     }
     let borrowed = capture::take().await;
     match SerialTransport::new(wartui_desktop::serial_ports()).remember_in(memory).start() {
@@ -995,7 +1012,11 @@ fn begin_pairing(args: &Args, keeper: &Keeper, ui: &mut UiState) -> Phase {
 /// Start taking the Bluetooth adapter for `then`.
 fn take_adapter(keeper: &Keeper, then: Then, ui: &mut UiState) -> Phase {
     ui.screen = Screen::Readying;
-    Phase::Taking(Box::new((keeper.take(), then)))
+    let purpose = match then {
+        Then::Capture { .. } => Purpose::Capture,
+        Then::Pair { .. } => Purpose::Pairing,
+    };
+    Phase::Taking(Box::new((keeper.take(purpose), then)))
 }
 
 /// The adapter is ready: go on to what it was taken for.
@@ -1037,12 +1058,15 @@ fn start(
 ) -> Phase {
     let sim = settings.link().is_none();
     let over = settings.link().unwrap_or_default();
+    // Dropped on the way out when the capture does not start.
+    let receiver = (!sim).then(capture::receiver);
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
         Local::now().naive_local(),
         saved,
         sim,
         bluetooth,
+        receiver.as_ref().map(Receiver::gps),
     ) {
         Ok(planned) => planned,
         Err(why) => {
@@ -1056,7 +1080,9 @@ fn start(
         Ok(session) => {
             ui.started();
             let snapshots = session.snapshots();
-            Phase::Running(Box::new(Running { session, snapshots, path, borrowed, link: over }))
+            let link = over;
+            let running = Running { session, snapshots, path, borrowed, link, receiver };
+            Phase::Running(Box::new(running))
         }
         Err(NotStarted { why, link }) => {
             tracing::warn!(why, "the capture did not start");

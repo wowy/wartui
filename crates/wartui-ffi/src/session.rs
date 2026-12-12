@@ -394,6 +394,7 @@ async fn start(
         bridge: position.bridge_receiver.then(|| Gps::bridged(DEFAULT_MAX_AGE)),
         platform: position.location.as_ref().map(|feed| feed.feed()),
         searched: None,
+        fallback: None,
         fixed: position.fixed,
     };
     let settings = settings.app();

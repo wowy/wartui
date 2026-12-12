@@ -13,7 +13,10 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use common::{all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky};
+use common::{
+    all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching, view,
+    with_each_fault, with_sky,
+};
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
@@ -51,6 +54,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let empty = view(&fleet_of(0, NodeBoard::Carrier14));
     let longest = longest_view();
     let sky = view(&with_sky(30));
+    // Over Bluetooth, with the device's receiver and with one on the USB-A port.
+    let device_gps = over_bluetooth(&with_sky(30));
+    let usb_gps = over_bluetooth(&on_usb(with_sky(30)));
+    let device_looks = searching(with_sky(30));
+    let usb_looks = over_bluetooth(&on_usb(device_looks.clone()));
+    let device_looks = over_bluetooth(&device_looks);
+    let device_waits = View { awaiting_fix: true, ..device_looks.clone() };
+    let usb_waits = View { awaiting_fix: true, ..usb_looks.clone() };
     let faulted = with_each_fault().into_iter().nth(3).expect("a link fault");
     let mut home_notice = UiState::new();
     home_notice.home(Some("the link closed".to_owned()));
@@ -107,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui
     };
     let home = |cursor| Screen::Home { cursor };
+    let mut still_held = UiState::at(home(HomeItem::Wifi));
+    still_held.say(wording::ADAPTER_STILL_HELD.to_owned(), None);
     let unsaved = wording::link_unsaved(
         "writing /root/.config/wartui/wartui.toml.tmp: Read-only file system (os error 30)",
     );
@@ -205,6 +218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
+        ("home-adapter-held", still_held, None),
         ("readying", bluetooth(Screen::Readying, None), None),
         ("returning", bluetooth(Screen::Returning, None), None),
         ("pairing", pairing(&first, None), None),
@@ -225,6 +239,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("fleet-link-down", UiState::at(Screen::Fleet { selected: 0 }), Some(&faulted)),
         ("fleet-longest", UiState::at(Screen::Fleet { selected: 5 }), Some(&longest)),
         ("fleet-waiting-for-fix", UiState::at(Screen::Fleet { selected: 0 }), Some(&waiting)),
+        ("fleet-waiting-device", UiState::at(Screen::Fleet { selected: 0 }), Some(&device_waits)),
+        ("fleet-waiting-usb", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_waits)),
+        ("fleet-gps-device", UiState::at(Screen::Fleet { selected: 0 }), Some(&device_gps)),
+        ("fleet-gps-usb", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_gps)),
+        ("fleet-gps-usb-searching", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_looks)),
         ("fleet-notice", noticed, Some(&fleet)),
         ("node-rebooted", UiState::at(Screen::Node { index: 2 }), Some(&fleet)),
         ("node-pending", UiState::at(Screen::Node { index: 1 }), Some(&fleet)),
@@ -240,6 +259,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),
+        ("gps-device", UiState::at(Screen::Gps), Some(&device_gps)),
+        ("gps-usb", UiState::at(Screen::Gps), Some(&usb_gps)),
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),
         ("faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&longest)),
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),

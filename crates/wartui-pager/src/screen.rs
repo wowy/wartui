@@ -898,19 +898,27 @@ const fn planning_color(planning: Planning) -> Color {
     }
 }
 
-/// The header's left side: the link without the device's address, the receiver and a missing
-/// position.
-fn link_line(view: &View) -> Vec<(String, Color)> {
+/// The header's left side, ending by `right`: the link in short, the receiver and a missing
+/// position. `pos none` is never left out: the receiver's text is cut to leave it room.
+fn link_line(fonts: &Fonts, view: &View, right: i32) -> Vec<(String, Color)> {
+    const POS_NONE: &str = "pos none";
     let mut segments = vec![(wording::header_link(view), link_color(view))];
     if let Some(receiver) = &view.receiver {
         let color = match receiver.summary {
             ReceiverSummary::Positioning { .. } => palette::OK,
             _ => palette::WARNING,
         };
-        segments.push((wording::receiver_summary(&receiver.summary), color));
+        let mut summary = wording::receiver_summary(receiver);
+        if !view.position.located {
+            let width = |text: &str| fonts.width(text, Fonts::SMALL);
+            let others = width(&segments[0].0) + 2 * width("  ") + width(POS_NONE);
+            let room = right - MARGIN - others;
+            summary = fit(fonts, &wording::ascii(&summary), room, Fonts::SMALL);
+        }
+        segments.push((summary, color));
     }
     if !view.position.located {
-        segments.push(("pos none".to_owned(), palette::FAULT));
+        segments.push((POS_NONE.to_owned(), palette::FAULT));
     }
     segments
 }
@@ -989,7 +997,7 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
         canvas.text(right, 1, temp_w, &temp, palette::TEXT, Fonts::SMALL);
         right -= gap;
     }
-    canvas.row(1, right, &link_line(view), Fonts::SMALL);
+    canvas.row(1, right, &link_line(canvas.fonts, view, right), Fonts::SMALL);
     let rule = 2 + small;
     canvas.rule(rule);
 
@@ -1042,7 +1050,7 @@ fn fix_wait(canvas: &mut Canvas<'_>, view: &View, y: i32, bottom: i32) {
     let inner = w - 16;
     let heading =
         wrap(canvas.fonts, "waiting for a GPS fix before the scan starts", inner, Fonts::BODY);
-    let status = format!("gps: {}", wording::receiver_status(view.receiver.as_ref()));
+    let status = format!("gps: {}", wording::receiver_status_on(view.receiver.as_ref()));
     let h = bottom - y;
     canvas.fill(x, y, w, h, Color::BLACK);
     canvas.outline(x, y, w, h, 2, palette::WARNING);
@@ -1157,12 +1165,12 @@ fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
     canvas.hint("up/down node  A power-cycle  B back to nodes");
 }
 
-/// The receiver: its summary, its fix and position on the left, its sky on the right.
+/// The receiver: its summary, its fix, its position and where it is read on the left, its sky on
+/// the right.
 fn gps(canvas: &mut Canvas<'_>, view: &View) {
     let top = canvas.title("GPS");
     let receiver = view.receiver.as_ref();
-    let summary =
-        receiver.map_or_else(|| "gps off".to_owned(), |r| wording::receiver_summary(&r.summary));
+    let summary = receiver.map_or_else(|| "gps off".to_owned(), wording::receiver_summary);
     let summary_x = MARGIN
         + 4
         + canvas.fonts.width("GPS", Fonts::TITLE)
@@ -1200,6 +1208,8 @@ fn gps(canvas: &mut Canvas<'_>, view: &View) {
         canvas.text(MARGIN + 4, y, column - MARGIN - 8, row, palette::TEXT, Fonts::BODY);
         y += body;
     }
+    let port = wording::receiver_port(receiver);
+    canvas.text(MARGIN + 4, y, column - MARGIN - 8, &port, palette::TEXT, Fonts::SMALL);
 
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;

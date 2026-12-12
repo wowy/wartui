@@ -4,12 +4,15 @@
 
 use crate::common::{
     BOARDS, SIZES, every_fault, every_note, every_pair_failure, every_pair_step, fleet_of,
-    longest_view, paired, view,
+    longest_view, on_usb, paired, searching, view, with_sky,
 };
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
-use wartui_app::view::{Fault, LinkFault, LinkFaultKind, NodeStatus, Planning, View};
+use wartui_app::view::{
+    Fault, LinkFault, LinkFaultKind, NodeStatus, Planning, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, ReceiverView, View,
+};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, power_cycled_text};
 use wartui_pager::fonts::Fonts;
@@ -272,6 +275,85 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
     }
 }
 
+/// The receiver of `snapshot`'s view.
+fn receiver(snapshot: &wartui_core::engine::Snapshot) -> ReceiverView {
+    view(snapshot).receiver.expect("a receiver")
+}
+
+#[test]
+fn receiver_wording_names_the_receiver_when_it_has_a_fix_or_looks_for_one() {
+    let (fixed, usb_fixed) = (receiver(&with_sky(9)), receiver(&on_usb(with_sky(9))));
+    let looks = receiver(&searching(with_sky(9)));
+    let usb_looks = receiver(&on_usb(searching(with_sky(9))));
+    for (receiver, summary, status, port) in [
+        (&fixed, "gps ok, 8 sats on device", "3D fix (DGPS) on device", "port device"),
+        (
+            &usb_fixed,
+            "gps ok, 8 sats on /dev/ttyUSB0",
+            "3D fix (DGPS) on /dev/ttyUSB0",
+            "port /dev/ttyUSB0 @ 115200",
+        ),
+        (&looks, "gps searching on device", "searching on device", "port device"),
+        (
+            &usb_looks,
+            "gps searching on /dev/ttyUSB0",
+            "searching on /dev/ttyUSB0",
+            "port /dev/ttyUSB0 @ 115200",
+        ),
+    ] {
+        assert_eq!(wording::receiver_summary(receiver), summary);
+        assert_eq!(wording::receiver_status_on(Some(receiver)), status);
+        assert_eq!(wording::receiver_port(Some(receiver)), port);
+        assert_plain(&format!("{summary} {status} {port}"));
+        // The port is on a row of its own there.
+        assert!(!wording::receiver_status(Some(receiver)).contains(" on "), "{status}");
+    }
+    let silent = ReceiverView {
+        status: match fixed.status {
+            ReceiverStatus::Reading { fix, .. } => {
+                ReceiverStatus::Reading { fix, silent_secs: Some(7) }
+            }
+            other => panic!("{other:?}"),
+        },
+        ..fixed
+    };
+    assert_eq!(
+        wording::receiver_status_on(Some(&silent)),
+        "3D fix (DGPS) on device, silent 7 s",
+        "the silence is the receiver's"
+    );
+}
+
+#[test]
+fn receiver_wording_names_no_receiver_again_when_its_state_names_a_port_or_has_none() {
+    let port = || "/dev/ttyUSB0".to_owned();
+    let usb = receiver(&on_usb(with_sky(9)));
+    let reason = "/dev/ttyUSB0: no longer attached".to_owned();
+    for (summary, status) in [
+        (
+            ReceiverSummary::Failed { reason: reason.clone() },
+            ReceiverStatus::Failed { reason: reason.clone() },
+        ),
+        (ReceiverSummary::Connecting, ReceiverStatus::Connecting),
+        (
+            ReceiverSummary::Scanning { port: port(), baud: 9_600 },
+            ReceiverStatus::Scanning { port: port(), baud: 9_600 },
+        ),
+        (ReceiverSummary::NoReceiver, ReceiverStatus::NoReceiver),
+    ] {
+        let named = ReceiverView { summary, status, ..usb.clone() };
+        let unsettled = ReceiverView { port: ReceiverPort::Unsettled, ..named.clone() };
+        assert_eq!(wording::receiver_summary(&named), wording::receiver_summary(&unsettled));
+        let status = wording::receiver_status_on(Some(&named));
+        assert_eq!(status, wording::receiver_status(Some(&named)));
+        assert_eq!(wording::receiver_port(Some(&unsettled)), "port -");
+    }
+    let stale = ReceiverView { summary: ReceiverSummary::StaleFix, ..usb };
+    assert_eq!(wording::receiver_summary(&stale), "gps fix is stale");
+    assert_eq!(wording::receiver_status_on(None), "off");
+    assert_eq!(wording::receiver_port(None), "port -");
+}
+
 #[test]
 fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
     let fixed = [
@@ -282,8 +364,10 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
         wording::ADAPTER_BUSY,
         wording::ADAPTER_NOT_TAKEN,
         wording::ADAPTER_LEFT,
+        wording::PINEAPD_LEFT,
         wording::ADAPTER_SETTING_LEFT,
         wording::ADAPTER_SLOW,
+        wording::ADAPTER_STILL_HELD,
         wording::CONNECTING_BLUETOOTH,
         wording::PAIR_TITLE,
         wording::PAIR_AGAIN,

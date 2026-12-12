@@ -5,14 +5,15 @@ use crate::common;
 
 use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, every_pair_failure, every_pair_step, fleet_of,
-    longest_view, paired, view, with_each_fault, with_sky,
+    longest_view, on_usb, over_bluetooth, paired, searching, view, with_each_fault, with_sky,
 };
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::view::{
-    HostView, LinkView, NodeStatus, Planning, ScanShown, Severity, View, approx,
+    Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, ReceiverStatus,
+    ReceiverSummary, ScanShown, Severity, View, approx,
 };
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
@@ -183,6 +184,12 @@ fn every_view() -> Vec<View> {
     let waiting = |snapshot| View { awaiting_fix: true, ..view(&snapshot) };
     views.push(waiting(fleet_of(14, wartui_proto::bus::NodeBoard::Carrier14)));
     views.push(View { awaiting_fix: true, ..longest_view() });
+    for snapshot in [with_sky(30), searching(with_sky(30))] {
+        for snapshot in [snapshot.clone(), on_usb(snapshot)] {
+            let view = over_bluetooth(&snapshot);
+            views.extend([View { awaiting_fix: true, ..view.clone() }, view]);
+        }
+    }
     views
 }
 
@@ -384,6 +391,82 @@ fn screen_leaves_out_bridge_address_in_header_when_link_is_up_down_or_waiting() 
         let line = wording::header_link(view);
         assert_eq!(line, expected);
         assert!(!line.contains(&tail), "{line}");
+    }
+}
+
+/// The header's segments whole and clear of the temperature: the link, the receiver and whatever
+/// `view` adds.
+fn assert_header_whole(view: &View) {
+    let frame = drawn(Screen::Fleet { selected: 0 }, view);
+    let receiver = view.receiver.as_ref().expect("a receiver");
+    let mut segments = vec![wording::header_link(view), wording::receiver_summary(receiver)];
+    segments.extend((!view.position.located).then(|| "pos none".to_owned()));
+    let header: Vec<(&str, i32, i32)> = frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, x, y: 1, w, .. } => Some((text.as_str(), *x, x + w)),
+            _ => None,
+        })
+        .collect();
+    let end = |text: &str| header.iter().find(|(t, ..)| *t == text).map(|(.., end)| *end);
+    for segment in &segments {
+        assert!(end(segment).is_some(), "{segment} in {header:?}");
+    }
+    let temp = header.iter().find(|(text, ..)| text.ends_with("°C")).expect("a temperature");
+    assert!(header.iter().any(|(text, ..)| text.ends_with('%')), "a battery: {header:?}");
+    let last = end(segments.last().expect("a segment")).expect("shown");
+    assert!(last < temp.1, "{header:?}");
+}
+
+#[test]
+fn screen_shows_whole_header_when_mtu_is_known_over_bluetooth() {
+    for snapshot in [with_sky(30), searching(with_sky(30))] {
+        for snapshot in [snapshot.clone(), on_usb(snapshot)] {
+            let mut view = over_bluetooth(&snapshot);
+            view.link.host = HostShown::Bluetooth { mtu: Some(247) };
+            assert!(wording::link(&view).starts_with("bluetooth, MTU 247 "), "the menu's line");
+            assert_eq!(wording::header_link(&view), "bluetooth");
+            view.host = HostView { temp_mc: Some(56_600), battery_pct: Some(100) };
+            if let ReceiverSummary::Positioning { satellites } =
+                &mut view.receiver.as_mut().expect("a receiver").summary
+            {
+                *satellites = Some(24);
+            }
+            assert_header_whole(&view);
+        }
+    }
+}
+
+#[test]
+fn screen_keeps_missing_position_in_header_when_link_and_receiver_are_at_their_longest() {
+    let port = || "/dev/ttyUSB0".to_owned();
+    let summaries = [
+        ReceiverSummary::Searching,
+        ReceiverSummary::Scanning { port: port(), baud: 115_200 },
+        ReceiverSummary::Failed { reason: common::LONG_REASON.to_owned() },
+        ReceiverSummary::StaleFix,
+    ];
+    let hosts = [
+        HostShown::Bluetooth { mtu: Some(247) },
+        HostShown::Usb { bluetooth_waits: true },
+        HostShown::Usb { bluetooth_waits: false },
+    ];
+    let base = over_bluetooth(&on_usb(searching(with_sky(30))));
+    for summary in &summaries {
+        for host in hosts {
+            for (up, heard) in [(true, true), (false, true), (false, false)] {
+                let mut view = base.clone();
+                view.host = HostView { temp_mc: Some(56_600), battery_pct: Some(100) };
+                view.link = LinkView { up, host };
+                view.bridge = view.bridge.filter(|_| heard);
+                view.receiver.as_mut().expect("a receiver").summary = summary.clone();
+                let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+                let shown = texts(&frame);
+                assert!(shown.contains(&"pos none"), "{shown:?}");
+                assert!(shown.contains(&wording::header_link(&view).as_str()), "{shown:?}");
+            }
+        }
     }
 }
 
@@ -663,6 +746,28 @@ fn screen_shows_fix_wait_box_when_scan_awaits_fix() {
 }
 
 #[test]
+fn screen_names_receiver_in_fix_wait_box_when_one_is_read() {
+    let looks = searching(with_sky(9));
+    for (snapshot, status) in [
+        (looks.clone(), "gps: searching on device"),
+        (on_usb(looks), "gps: searching on /dev/ttyUSB0"),
+        (on_usb(with_sky(9)), "gps: 3D fix (DGPS) on /dev/ttyUSB0"),
+    ] {
+        let view = View { awaiting_fix: true, ..over_bluetooth(&snapshot) };
+        let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+        assert!(texts(&frame).contains(&status), "{status} in {:?}", texts(&frame));
+    }
+    // The longest status is whole too.
+    let mut view = View { awaiting_fix: true, ..over_bluetooth(&on_usb(with_sky(9))) };
+    let receiver = view.receiver.as_mut().expect("a receiver");
+    let fix = FixShown::ThreeD { augmented: Augmentation::DeadReckoning };
+    receiver.status = ReceiverStatus::Reading { fix, silent_secs: Some(3_600) };
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let status = "gps: 3D fix (dead reckoning) on /dev/ttyUSB0, silent 3600 s";
+    assert!(texts(&frame).contains(&status), "{:?}", texts(&frame));
+}
+
+#[test]
 fn screen_shows_question_when_power_cycle_confirm_is_up() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let slot = Slot::from_u8(2).expect("a slot");
@@ -756,6 +861,7 @@ fn screen_says_off_when_gps_screen_has_no_receiver() {
         for n in SIZES {
             let shown = joined(&drawn(Screen::Gps, &view(&fleet_of(n, board))));
             assert!(shown.contains("gps off") && shown.contains("none in view"), "{shown}");
+            assert!(shown.contains("port -"), "{shown}");
         }
     }
 }
@@ -776,6 +882,31 @@ fn screen_shows_fix_and_satellites_when_receiver_is_fixed() {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
     assert!(!shown.contains("more"), "{shown}");
+}
+
+#[test]
+fn screen_shows_receiver_port_clear_of_hint_when_gps_screen_is_up() {
+    for (snapshot, title, port) in [
+        (with_sky(30), "gps ok, 8 sats on device", "port device"),
+        (on_usb(with_sky(30)), "gps ok, 8 sats on /dev/ttyUSB0", "port /dev/ttyUSB0 @ 115200"),
+    ] {
+        let frame = drawn(Screen::Gps, &view(&snapshot));
+        let shown = texts(&frame);
+        assert!(shown.contains(&title) && shown.contains(&"3D fix (DGPS)"), "{shown:?}");
+        let row = |wanted: &str| {
+            frame.items.iter().find_map(|item| match item {
+                Item::Text { text, x, y, w, h, size, .. } if text == wanted => {
+                    Some((*x, *y, x + w, y + h, *size))
+                }
+                _ => None,
+            })
+        };
+        let (_, top, right, bottom, size) = row(port).expect(port);
+        let (_, _, _, above, _) = row("hdop 0.9").expect("the row above");
+        let (_, hint, ..) = row("B back to the menu").expect("the hint");
+        assert_eq!(size, Fonts::SMALL);
+        assert!(above <= top && bottom <= hint && right <= WIDTH / 2, "{top} {bottom} {hint}");
+    }
 }
 
 #[test]

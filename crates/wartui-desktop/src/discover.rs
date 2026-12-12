@@ -14,7 +14,12 @@
 //! **It never opens an Espressif port.** [`wartui_bridge::ports::could_be_a_receiver`] leaves out
 //! [`wartui_bridge::ports::is_wartui_board`], so the fleet's boards are never listed. The bridge
 //! sweep writes into whatever it opens, and the two must not meet on one port.
+//!
+//! **A search can be held to one USB port of the host** ([`is_behind`]), for a host whose own
+//! hardware has serial ports that pass for receivers. Where a port is plugged in is then what keeps
+//! them out, since a vendor ID does not.
 
+use std::path::Path;
 use std::time::Duration;
 
 use wartui_bridge::ports::{self, PortCandidate};
@@ -98,6 +103,18 @@ pub fn candidates(attached: Vec<PortCandidate>, reserved: &[String]) -> Vec<Port
     found
 }
 
+/// Whether the serial port `device` is on the USB port at `location`, such as `1-1.1`, or on a hub
+/// plugged in there. `sysfs` is where the kernel's `/sys` is.
+///
+/// The kernel nests each USB device's directory in its hub's, so the location is a component of the
+/// port's own path, and a whole one: `1-1.10` is another port than `1-1.1`. A port that cannot be
+/// looked up is not behind it, so a host with no sysfs has none.
+pub(crate) fn is_behind(sysfs: &Path, device: &str, location: &str) -> bool {
+    let Some(name) = Path::new(device).file_name() else { return false };
+    std::fs::canonicalize(sysfs.join("class/tty").join(name))
+        .is_ok_and(|at| at.components().any(|part| part.as_os_str() == location))
+}
+
 /// Whether two names reach one device. A port answers to its device node, a `by-id` link and a
 /// `by-path` one. The operator names whichever is handy and the enumeration the most stable, so
 /// comparing strings misses half the time, and that half opens the bridge's port under the
@@ -147,4 +164,46 @@ pub fn settle<'a>(
         }
     }
     None
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod tests {
+    use std::path::Path;
+
+    use super::is_behind;
+
+    /// Put the port `name` in the scratch sysfs at `sysfs`, on the USB device at `at`, a path of
+    /// locations such as `1-1/1-1.1`. A port already there moves.
+    pub(crate) fn plug(sysfs: &Path, name: &str, at: &str) {
+        let last = at.rsplit('/').next().expect("a location");
+        let port = sysfs.join(format!("devices/usb1/{at}/{last}:1.0/{name}/tty/{name}"));
+        std::fs::create_dir_all(&port).expect("a directory");
+        let class = sysfs.join("class/tty");
+        std::fs::create_dir_all(&class).expect("a directory");
+        let link = class.join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&port, &link).expect("a link");
+    }
+
+    #[test]
+    fn discover_finds_port_behind_location_when_it_is_there_or_on_a_hub_there() {
+        let sysfs = tempfile::tempdir().expect("a temp dir");
+        plug(sysfs.path(), "ttyUSB0", "1-1/1-1.1");
+        plug(sysfs.path(), "ttyUSB1", "1-1/1-1.1/1-1.1.2");
+        for device in ["/dev/ttyUSB0", "/dev/ttyUSB1"] {
+            assert!(is_behind(sysfs.path(), device, "1-1.1"), "{device}");
+        }
+    }
+
+    #[test]
+    fn discover_finds_no_port_behind_location_when_it_is_elsewhere_or_unknown() {
+        let sysfs = tempfile::tempdir().expect("a temp dir");
+        plug(sysfs.path(), "ttyACM0", "1-1/1-1.3");
+        plug(sysfs.path(), "ttyUSB0", "1-1/1-1.10");
+        let links = "/dev/serial/by-id/usb-a_receiver-if00";
+        for device in ["/dev/ttyACM0", "/dev/ttyUSB0", "/dev/ttyUSB7", links, "", "/dev/.."] {
+            assert!(!is_behind(sysfs.path(), device, "1-1.1"), "{device}");
+        }
+        assert!(!is_behind(&sysfs.path().join("none"), "/dev/ttyACM0", "1-1.3"), "no sysfs");
+    }
 }

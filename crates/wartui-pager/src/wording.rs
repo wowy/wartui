@@ -32,7 +32,8 @@ use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
-    ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
+    ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
+    ShareShown, View,
 };
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::nmea::Constellation;
@@ -49,9 +50,9 @@ pub mod bluetooth;
 pub mod upload;
 pub use bluetooth::{
     ADAPTER_ABSENT, ADAPTER_BUSY, ADAPTER_LEFT, ADAPTER_NOT_TAKEN, ADAPTER_READYING,
-    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_TITLE, CONNECTING_BLUETOOTH,
-    PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE, link_unsaved,
-    pair_failure, pair_step, paired,
+    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_STILL_HELD, ADAPTER_TITLE,
+    CONNECTING_BLUETOOTH, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE,
+    PINEAPD_LEFT, link_unsaved, pair_failure, pair_step, paired,
 };
 pub use upload::*;
 
@@ -196,11 +197,14 @@ pub fn link(view: &View) -> String {
     }
 }
 
-/// The link and whether it is up, without the device's address, for the fleet header: `usb`,
-/// `usb down`, or `usb, waiting for device`.
+/// The link and whether it is up, for the fleet header: `bluetooth`, `usb down`, or `usb, waiting
+/// for device`. The device's address and the MTU are [`link`]'s: the header has no room for them.
 #[must_use]
 pub fn header_link(view: &View) -> String {
-    let host = host(view.link.host);
+    let host = match view.link.host {
+        HostShown::Bluetooth { .. } => "bluetooth".to_owned(),
+        usb @ HostShown::Usb { .. } => host(usb),
+    };
     match &view.bridge {
         Some(_) if view.link.up => host,
         Some(_) => format!("{host} down"),
@@ -251,16 +255,27 @@ pub fn planning(planning: Planning) -> String {
     }
 }
 
-/// What the receiver does for the capture's positions: `gps ok, 9 sats`, or why not.
+/// Which receiver it is, after what it does: ` on device`, ` on /dev/ttyUSB0`, or nothing before a
+/// search settles.
+fn on(port: &ReceiverPort) -> String {
+    match port {
+        ReceiverPort::Bridge => " on device".to_owned(),
+        ReceiverPort::Host { port, .. } => format!(" on {port}"),
+        ReceiverPort::Unsettled => String::new(),
+    }
+}
+
+/// What the receiver does for the capture's positions: `gps ok, 9 sats on device`, or why not.
 #[must_use]
-pub fn receiver_summary(summary: &ReceiverSummary) -> String {
-    match summary {
+pub fn receiver_summary(receiver: &ReceiverView) -> String {
+    let on = on(&receiver.port);
+    match &receiver.summary {
         ReceiverSummary::Failed { reason } => format!("gps: {reason}"),
-        ReceiverSummary::Positioning { satellites: Some(n) } => format!("gps ok, {n} sats"),
-        ReceiverSummary::Positioning { satellites: None } => "gps ok".to_owned(),
+        ReceiverSummary::Positioning { satellites: Some(n) } => format!("gps ok, {n} sats{on}"),
+        ReceiverSummary::Positioning { satellites: None } => format!("gps ok{on}"),
         ReceiverSummary::Connecting => "gps connecting".to_owned(),
         ReceiverSummary::Scanning { port, baud } => format!("gps scanning {port} @{baud}"),
-        ReceiverSummary::Searching => "gps searching".to_owned(),
+        ReceiverSummary::Searching => format!("gps searching{on}"),
         ReceiverSummary::StaleFix => "gps fix is stale".to_owned(),
         ReceiverSummary::NoReceiver => "gps no receiver".to_owned(),
     }
@@ -269,16 +284,37 @@ pub fn receiver_summary(summary: &ReceiverSummary) -> String {
 /// What the receiver reports, or `off` with none read.
 #[must_use]
 pub fn receiver_status(receiver: Option<&ReceiverView>) -> String {
-    let Some(receiver) = receiver else { return "off".to_owned() };
+    receiver.map_or_else(|| "off".to_owned(), |receiver| status_of(receiver, ""))
+}
+
+/// [`receiver_status`] with the receiver named where it reports a fix or looks for one: `3D fix on
+/// /dev/ttyUSB0`.
+#[must_use]
+pub fn receiver_status_on(receiver: Option<&ReceiverView>) -> String {
+    receiver.map_or_else(|| "off".to_owned(), |receiver| status_of(receiver, &on(&receiver.port)))
+}
+
+/// Where the receiver is read: `port device`, or `port /dev/ttyUSB0 @ 115200`.
+#[must_use]
+pub fn receiver_port(receiver: Option<&ReceiverView>) -> String {
+    match receiver.map(|receiver| &receiver.port) {
+        Some(ReceiverPort::Bridge) => "port device".to_owned(),
+        Some(ReceiverPort::Host { port, baud }) => format!("port {port} @ {baud}"),
+        Some(ReceiverPort::Unsettled) | None => format!("port {NONE}"),
+    }
+}
+
+/// What `receiver` reports, with `on` after its fix.
+fn status_of(receiver: &ReceiverView, on: &str) -> String {
     match &receiver.status {
         ReceiverStatus::Connecting => "connecting".to_owned(),
         ReceiverStatus::Scanning { port, baud } => format!("looking on {port} @{baud}"),
         ReceiverStatus::NoReceiver => "no receiver found".to_owned(),
         ReceiverStatus::Failed { reason } => format!("failed: {reason}"),
         ReceiverStatus::Reading { fix: shown, silent_secs: Some(secs) } => {
-            format!("{}, silent {secs} s", fix(*shown))
+            format!("{}{on}, silent {secs} s", fix(*shown))
         }
-        ReceiverStatus::Reading { fix: shown, silent_secs: None } => fix(*shown),
+        ReceiverStatus::Reading { fix: shown, silent_secs: None } => format!("{}{on}", fix(*shown)),
     }
 }
 
