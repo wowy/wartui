@@ -18,7 +18,11 @@
 //!
 //! **A file read keeps a window of requests out** ([`read_sd_range`]), and asks again from the
 //! last byte written when a frame goes missing or the bridge falls silent.
+//!
+//! **A pairing over Bluetooth is proved** ([`pair`]): it finds the bridge, pairs through the host's
+//! stack and asks the bridge over the link whether it kept the bond.
 
+mod pair;
 mod park;
 mod ready;
 mod sd_files;
@@ -37,6 +41,7 @@ use wartui_proto::link::{
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
+pub use pair::{PairFailure, PairStep, Paired, Refusal, pair};
 pub use park::{ParkEnded, Parked, park};
 pub use ready::{NotReady, ReadyNotice, ReadyWaited, ready, ready_until_news};
 pub use sd_files::{

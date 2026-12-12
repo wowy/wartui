@@ -259,7 +259,8 @@ the bottom one and a crate of its own.
   is (`ports`) and the judgments made on that, so anything else that opens a device shares one
   description. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
   `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
-  `wartui-ffi`'s.
+  `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
+  `wartui-desktop`, and `wartui-central`'s `CentralRadio`.
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
   serial port. It reads the host's health through an injected `health::HealthReader`, and a host
   GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
@@ -276,9 +277,10 @@ the bottom one and a crate of its own.
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
   and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's files
-  listed, read through a window of requests and deleted, the scan started, and the link parked
-  between captures, read so nothing backs up; typed, handing each fault the bridge reports to the
-  caller, and refusing an incompatible bridge alike) and `view` (what a fleet view shows of a
+  listed, read through a window of requests and deleted, the scan started, a Bluetooth pairing made
+  over a `Pairer` and proved over the link (`ops/pair.rs`), and the link parked between captures,
+  read so nothing backs up; typed, handing each fault the bridge reports to the caller, and refusing
+  an incompatible bridge alike) and `view` (what a fleet view shows of a
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
@@ -316,11 +318,11 @@ the bottom one and a crate of its own.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
-  counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (the Linux pairing
-  `wartui bluetooth pair` drives), `health` (the Raspberry Pi reader), `config` (the
-  `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a front end keeps
-  fetched images and the GPS receiver's saved databases), `clock` (whether the host's clock may
-  be given to the GPS receiver), `log` (the `--log-file` a front end writes,
+  counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (BlueZ's pairing calls, and the
+  `Pairer` over them that `wartui bluetooth pair` runs the flow on), `health` (the Raspberry Pi
+  reader), `config` (the `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a
+  front end keeps fetched images and the GPS receiver's saved databases), `clock` (whether the
+  host's clock may be given to the GPS receiver), `log` (the `--log-file` a front end writes,
   and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
@@ -344,10 +346,11 @@ the bottom one and a crate of its own.
 - **`crates/wartui-central`** — a Bluetooth central of wartui's own, for the same Pager: TrouBLE as
   a GATT central over any `bt_hci_transport::Transport`, on a thread of its own, behind
   `pipe::Radio` (`CentralRadio`), so `wartui-bridge`'s `ble` driver runs on it unchanged. It pairs
-  (`CentralRadio::pair`) and keeps the bonds in a file its caller names (`BondStore`). Its tests
-  join it to a TrouBLE peripheral over two virtual controllers (`tests/support`). It is the only
-  host crate that names `trouble-host`, and no phone crate depends on it. Nothing uses it yet but
-  its bench check, `examples/link.rs`.
+  (`CentralRadio::pair`, and as a `Pairer`) and keeps the bonds in a file its caller names
+  (`BondStore`). Its tests join it to a TrouBLE peripheral over two virtual controllers
+  (`tests/support`). It is the only host crate that names `trouble-host`, and no phone crate depends
+  on it. Nothing uses it yet but its bench check, `examples/link.rs`, which pairs by `wartui-app`'s
+  flow.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
   intents and draws from its models. The crate and its generator are the only crates that name

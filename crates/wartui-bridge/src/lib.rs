@@ -55,12 +55,13 @@
 //! transport reaches the ports through [`pipe::Ports`], so its protocol is one code path whatever
 //! lists and opens them; `wartui-desktop`'s `SerialPorts` is the adapter built on `serialport`.
 //! The Bluetooth transport reaches the radio through [`pipe::Radio`] the same way, and
-//! `wartui-desktop`'s `BleRadio` is the adapter built on btleplug. This crate names no desktop I/O
-//! library, so it compiles for a phone.
+//! `wartui-desktop`'s `BleRadio` is the adapter built on btleplug. A stack that pairs on request is
+//! a [`pairer::Pairer`]. This crate names no desktop I/O library, so it compiles for a phone.
 
 pub mod ble;
 mod gate;
 pub mod pace;
+pub mod pairer;
 pub mod pipe;
 pub mod ports;
 pub mod remember;

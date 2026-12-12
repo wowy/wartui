@@ -1,6 +1,8 @@
 //! A wartui device's Bluetooth: TrouBLE's peripheral on a virtual controller, serving the link
 //! service under the C6's rules (`firmware/p4-radio/src/ble.rs`). Up's subscription and Down need
-//! an encrypted link, refused with ATT 0x05, and bonds and subscriptions outlive a connection.
+//! an encrypted link, refused with ATT 0x05, and bonds and subscriptions outlive a connection. A
+//! connection made while the pairing window is closed is not bondable, and is disconnected when it
+//! encrypts with no bond or asks to pair afresh over the one the device holds.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -27,6 +29,7 @@ pub struct Seen {
 
 enum Do {
     Advertise(bool, oneshot::Sender<()>),
+    Window(bool, oneshot::Sender<()>),
     ForgetBonds(oneshot::Sender<()>),
     Notify(Vec<Vec<u8>>),
 }
@@ -74,6 +77,13 @@ impl Device {
     pub async fn advertise(&self, on: bool) {
         let (done, taken) = oneshot::channel();
         self.ask(Do::Advertise(on, done));
+        taken.await.expect("the device runs");
+    }
+
+    /// Open the pairing window, as it starts, or close it, for each connection made from now on.
+    pub async fn open_window(&self, open: bool) {
+        let (done, taken) = oneshot::channel();
+        self.ask(Do::Window(open, done));
         taken.await.expect("the device runs");
     }
 
@@ -202,9 +212,11 @@ async fn run(
     };
     let serving = async {
         let mut advertising = true;
+        let mut window = true;
         loop {
+            let on = advertising;
             let advertiser = async {
-                if !advertising {
+                if !on {
                     std::future::pending::<()>().await;
                 }
                 let [low, high] = ID_UUID.to_le_bytes();
@@ -217,23 +229,32 @@ async fn run(
                 let advertiser = peripheral.advertise(&Default::default(), data).await;
                 advertiser.expect("advertising starts").accept().await.expect("a central")
             };
-            let connection = tokio::select! {
-                connection = advertiser => connection,
-                command = asked.recv() => {
-                    match command {
+            let mut advertiser = std::pin::pin!(advertiser);
+            // Only a change of advertising drops the one under way: a central that connects as it is
+            // dropped has a link that nothing accepts.
+            let connection = loop {
+                tokio::select! {
+                    connection = &mut advertiser => break Some(connection),
+                    command = asked.recv() => match command {
                         None => return,
                         Some(Do::Advertise(on, done)) => {
                             advertising = on;
                             let _ = done.send(());
+                            break None;
+                        }
+                        Some(Do::Window(open, done)) => {
+                            window = open;
+                            let _ = done.send(());
                         }
                         Some(Do::ForgetBonds(done)) => forget(done),
                         Some(Do::Notify(_)) => {}
-                    }
-                    continue;
+                    },
                 }
             };
+            let Some(connection) = connection else { continue };
             note().connections += 1;
-            connection.set_bondable(true).expect("a new link");
+            let bondable = window;
+            connection.set_bondable(bondable).expect("a new link");
             let link = connection.with_attribute_server(&server).expect("room for one central");
             loop {
                 tokio::select! {
@@ -242,7 +263,13 @@ async fn run(
                         GattConnectionEvent::PairingComplete { bond: Some(_), .. } => {
                             note().pairings += 1;
                         }
-                        GattConnectionEvent::Encrypted { .. } => note().encryptions += 1,
+                        GattConnectionEvent::BondLost if !bondable => link.raw().disconnect(),
+                        GattConnectionEvent::Encrypted { bond, .. } => {
+                            note().encryptions += 1;
+                            if !bondable && !bond.is_some_and(|bond| bond.is_bonded) {
+                                link.raw().disconnect();
+                            }
+                        }
                         GattConnectionEvent::Gatt { event: GattEvent::Write(event) }
                             if event.handle() == down.handle =>
                         {
@@ -259,6 +286,10 @@ async fn run(
                         None => return,
                         Some(Do::Advertise(on, done)) => {
                             advertising = on;
+                            let _ = done.send(());
+                        }
+                        Some(Do::Window(open, done)) => {
+                            window = open;
                             let _ = done.send(());
                         }
                         Some(Do::ForgetBonds(done)) => forget(done),

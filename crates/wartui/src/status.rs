@@ -520,7 +520,12 @@ pub(crate) const NO_STATUS: &str = "the device did not answer a status request";
 /// announces a standing fault as an `Error` once a host connects, such as a P4 updating its
 /// radio, and still answers.
 pub(crate) fn print_fault(message: &str) {
-    println!("fault      {message}");
+    println!("{}", fault_line(message));
+}
+
+/// [`print_fault`]'s line.
+pub(crate) fn fault_line(message: &str) -> String {
+    format!("fault      {message}")
 }
 
 /// `error`, from a wait whose answer, when it did not come in time, `no_answer` names. A command

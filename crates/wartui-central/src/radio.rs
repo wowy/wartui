@@ -10,6 +10,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
+use wartui_bridge::pairer::{Pairer, PairerError, Pairing};
 use wartui_bridge::pipe::{
     Connected, Connection, Incoming, Radio, RadioError, RadioTraits, Recalled, Sighting, WriteKind,
 };
@@ -54,13 +55,18 @@ pub(crate) struct Close {
 /// Why a pairing failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PairError {
-    /// The device was not heard, or did not connect, in time.
+    /// The device was not heard, did not connect in time, or never answered on the link.
     #[error("the device was not reached in time")]
     NotReached,
-    /// The device refused, or the pairing failed, for this reason.
+    /// The device refused the pairing, finished it and kept none, or ended the link before it was
+    /// done, for this reason.
+    #[error("the device refused the pairing: {0}")]
+    Refused(String),
+    /// The pairing failed otherwise, for this reason.
     #[error("pairing failed: {0}")]
     Failed(String),
-    /// The device ended the link before the pairing was done, for this reason.
+    /// The link was lost before the pairing was done, for this reason, and not by the device's
+    /// refusal.
     #[error("{0} before pairing was done")]
     HungUp(String),
     /// The pairing succeeded and its bond could not be saved, so this host does not hold it.
@@ -331,6 +337,63 @@ impl Radio for CentralRadio {
     }
 }
 
+/// A device is paired when its bond is in the [`BondStore`], and pairing with one that is does
+/// nothing.
+impl Pairer for CentralRadio {
+    fn pairing<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Pairing, PairerError>> {
+        async move {
+            self.serving().map_err(|error| PairerError::Unavailable(error.text))?;
+            let held = self.bonds.get(&bonded_as(peer)?).is_some();
+            Ok(if held { Pairing::Held } else { Pairing::NotHeld })
+        }
+        .boxed()
+    }
+
+    fn pair<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<(), PairerError>> {
+        async move {
+            if self.pairing(peer).await? == Pairing::Held {
+                return Ok(());
+            }
+            // The inherent one, which pairs afresh whatever is held.
+            let paired = Self::pair(self, peer).await;
+            paired.map_err(|error| pairer_error(error, self.serving().is_ok()))
+        }
+        .boxed()
+    }
+
+    fn remove<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<(), PairerError>> {
+        async move {
+            self.bonds.remove(&bonded_as(peer)?).map_err(|error| {
+                PairerError::Failed(format!("the pairing could not be removed: {error}"))
+            })
+        }
+        .boxed()
+    }
+}
+
+/// The key `peer`'s bond is kept under.
+fn bonded_as(peer: &str) -> Result<String, PairerError> {
+    let peer = advert::peer(peer).map_err(|error| PairerError::Failed(error.text))?;
+    Ok(advert::key(&peer))
+}
+
+/// `error` as the pairing flow reads it, from a radio that is still `serving` or not.
+///
+/// A pairing that could not be saved is a failure and no rejection: the device holds its side, and
+/// this host has none to remove. So is a link that was lost, which range does. One the device ended
+/// is a [`PairError::Refused`] already.
+fn pairer_error(error: PairError, serving: bool) -> PairerError {
+    match error {
+        PairError::NotReached => PairerError::NotReached(error.to_string()),
+        PairError::Refused(why) => PairerError::Rejected(why),
+        PairError::Radio(error) if !serving => PairerError::Unavailable(error.text),
+        PairError::Failed(_)
+        | PairError::HungUp(_)
+        | PairError::NotSaved(_)
+        | PairError::Radio(_) => PairerError::Failed(error.to_string()),
+    }
+}
+
 /// The octets a device's id carries, which end its address too.
 fn octets(peer: &Mac) -> [u8; 2] {
     [peer[4], peer[5]]
@@ -443,6 +506,28 @@ mod tests {
             octets: octets(&PEER),
             name: name.map(str::to_owned),
             live: true,
+        }
+    }
+
+    #[test]
+    fn pairer_error_is_a_rejection_only_when_the_device_refused() {
+        let why = || "why".to_owned();
+        let radio = || PairError::Radio(error::other(why()));
+        let failed = |text: &str| PairerError::Failed(text.to_owned());
+        for (error, serving, read) in [
+            (PairError::Refused(why()), true, PairerError::Rejected(why())),
+            (
+                PairError::NotReached,
+                true,
+                PairerError::NotReached("the device was not reached in time".to_owned()),
+            ),
+            (PairError::Failed(why()), true, failed("pairing failed: why")),
+            (PairError::HungUp(why()), true, failed("why before pairing was done")),
+            (PairError::NotSaved(why()), true, failed("the pairing could not be saved: why")),
+            (radio(), true, failed("why")),
+            (radio(), false, PairerError::Unavailable(why())),
+        ] {
+            assert_eq!(pairer_error(error, serving), read);
         }
     }
 

@@ -11,7 +11,7 @@ use futures_util::FutureExt as _;
 use tokio::sync::mpsc;
 use trouble_host::attribute::{Characteristic, Uuid};
 use trouble_host::connection::ConnectionEvent;
-use trouble_host::{BleHostError, Error};
+use trouble_host::{BleHostError, Error, PairingFailedReason};
 use wartui_bridge::pipe::{Incoming, RadioError, RadioErrorKind, WriteKind};
 use wartui_proto::ble::{DOWN_UUID, SERVICE_UUID, UP_UUID};
 
@@ -45,26 +45,60 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    /// Whether the link was lost to the air, which says nothing of the peer's bond.
-    fn faded(&self) -> bool {
-        let reason = self.reason;
-        reason == Some(Status::CONN_TIMEOUT)
-            || reason == Some(Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT)
-    }
-
     /// Whether the peer refused this host's bond while the link was being `secured`.
     ///
-    /// A peer without the key has two ways to say so: its controller fails the encryption, which
-    /// TrouBLE reports as `BondLost`, or its host ends the link, as TrouBLE's own peripheral does.
-    /// One with another key fails the link's integrity check.
+    /// A peer without the key has two ways to say so. Its host ends the link with a reason that
+    /// names the refusal, as TrouBLE's peripheral and so the C6 does, with 0x05. Or its controller
+    /// fails the encryption and the link stays up, until this host ends it. One with another key
+    /// fails the link's integrity check.
+    ///
+    /// `BondLost` alone is no such word. TrouBLE reports it for every encryption that failed and
+    /// drops the status, so a link lost while it encrypted reads the same. It counts, as `unasked`
+    /// does, only when the link outlived it or ended in a refusal. Any other reason is a drop, and
+    /// the driver tries again: a bond wrongly called forgotten is removed, which strands this host.
     fn forgot_bond(&self, securing: bool) -> bool {
-        let refused = [
+        let refused = self.reason.is_some_and(|reason| {
+            [
+                Status::AUTHENTICATION_FAILURE,
+                Status::PIN_OR_KEY_MISSING,
+                Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE,
+            ]
+            .contains(&reason)
+        });
+        let outlived =
+            self.reason.is_none_or(|reason| reason == Status::CONN_TERMINATED_BY_LOCAL_HOST);
+        (securing && refused) || ((self.bond_lost || self.unasked) && (refused || outlived))
+    }
+
+    /// `error`, which a pairing on this link came to, now that the link is down.
+    ///
+    /// A link the device itself ended is its refusal. Outside its pairing window the C6 ends it
+    /// with 0x13, and for a host whose bond it still holds it does so at the Pairing Request,
+    /// before this host sees the pairing complete without a bond.
+    /// [`forgot_bond`](Self::forgot_bond) reads the same 0x13 as a plain drop, since its verdict
+    /// costs this host the bond it holds. This one costs nothing: the flow pairs only when no bond
+    /// is held, and a bond that [`pair`] was to replace stays in the store until a pairing
+    /// succeeds.
+    ///
+    /// A central's controller reports a link up before the peer has answered on it, and takes it
+    /// back with 0x3E when none does. The peer was never reached then.
+    pub(crate) fn pairing_ended(&self, error: PairError) -> PairError {
+        let Some(reason) = self.reason else { return error };
+        let by_device = [
+            Status::REMOTE_USER_TERMINATED_CONN,
             Status::AUTHENTICATION_FAILURE,
             Status::PIN_OR_KEY_MISSING,
-            Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE,
         ];
-        let ended_so = securing && self.reason.is_some_and(|reason| refused.contains(&reason));
-        !self.faded() && (self.bond_lost || self.unasked || ended_so)
+        match error {
+            PairError::HungUp(_) if reason == Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT => {
+                PairError::NotReached
+            }
+            // `Failed` as well: the encryption under way fails first when the link goes.
+            PairError::HungUp(_) | PairError::Failed(_) if by_device.contains(&reason) => {
+                PairError::Refused(error::reason(reason))
+            }
+            error => error,
+        }
     }
 
     /// What the link's end is to the driver, with a bond held (`bonded`) or not.
@@ -121,6 +155,9 @@ fn encrypted(connection: &Connection<'_>) -> bool {
 }
 
 /// End the link if it is up, and wait until it is down.
+///
+/// The reason noted is the controller's, so a peer that ended the link first, or a link lost in the
+/// same moment, reads as that and not as this host's close.
 pub(crate) async fn hang_up(connection: &Connection<'_>, facts: &mut Facts) {
     if connection.is_connected() {
         connection.disconnect();
@@ -171,16 +208,27 @@ pub(crate) async fn secure<'a, T: Transport>(
     Err(failed.unwrap_or_else(|| error::other("the link could not be encrypted")))
 }
 
+/// What a pairing that ended in `error` is to the caller.
+///
+/// A security error is the pairing exchange ending on the device's word, or on an answer of the
+/// device's that does not check out. `KeyRejected` is not one: TrouBLE gives it to an encryption
+/// the controller could not start, which a link lost to the air does too.
+fn failed(error: &Error) -> PairError {
+    match error {
+        Error::Disconnected => PairError::HungUp(error::host(error)),
+        Error::Security(reason) if *reason != PairingFailedReason::KeyRejected => {
+            PairError::Refused(error::host(error))
+        }
+        error => PairError::Failed(error::host(error)),
+    }
+}
+
 /// Pair on a link that holds no bond, and return the new one once the device has it too.
 pub(crate) async fn pair<T: Transport>(
     stack: &Host<'_, T>,
     connection: &Connection<'_>,
     facts: &mut Facts,
 ) -> Result<Bond, PairError> {
-    let failed = |error: &Error| match error {
-        Error::Disconnected => PairError::HungUp(error::host(error)),
-        error => PairError::Failed(error::host(error)),
-    };
     connection.set_bondable(true).map_err(|error| failed(&error))?;
     connection.request_security().map_err(|error| failed(&error))?;
     let pairing = async {
@@ -191,7 +239,7 @@ pub(crate) async fn pair<T: Transport>(
                     made = Some(Bond(bond))
                 }
                 ConnectionEvent::PairingComplete { bond: None, .. } => {
-                    return Err(PairError::Failed("the device keeps no pairing".to_owned()));
+                    return Err(PairError::Refused("it keeps no pairing now".to_owned()));
                 }
                 ConnectionEvent::PairingFailed(error) => return Err(failed(&error)),
                 ConnectionEvent::Disconnected { reason } => {
@@ -480,6 +528,17 @@ mod tests {
     }
 
     #[test]
+    fn pairing_is_refused_when_the_device_ends_the_exchange() {
+        let refused = Error::Security(PairingFailedReason::PairingNotSupported);
+        assert!(matches!(failed(&refused), PairError::Refused(_)));
+        // A lost link and a timeout are no word of the device's by themselves.
+        assert!(matches!(failed(&Error::Disconnected), PairError::HungUp(_)));
+        assert!(matches!(failed(&Error::Timeout), PairError::Failed(_)));
+        let encryption = Error::Security(PairingFailedReason::KeyRejected);
+        assert!(matches!(failed(&encryption), PairError::Failed(_)));
+    }
+
+    #[test]
     fn facts_say_the_bond_is_forgotten_when_the_peer_refuses_it() {
         for reason in [
             Status::AUTHENTICATION_FAILURE,
@@ -491,16 +550,75 @@ mod tests {
             assert_eq!(verdict(&facts, false), RadioErrorKind::Disconnected);
             assert_eq!(facts.verdict(true, false).kind, RadioErrorKind::Disconnected);
         }
-        let reason = Some(Status::CONN_TERMINATED_BY_LOCAL_HOST);
-        let facts = Facts { reason, bond_lost: true, ..Facts::default() };
-        assert_eq!(verdict(&facts, true), RadioErrorKind::PeerForgotBond);
     }
 
     #[test]
-    fn facts_say_the_link_dropped_when_it_faded_while_encrypting() {
-        for reason in [Status::CONN_TIMEOUT, Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT] {
-            let facts = Facts { reason: Some(reason), bond_lost: true, ..Facts::default() };
-            assert_eq!(verdict(&facts, true), RadioErrorKind::Disconnected);
+    fn facts_say_the_link_dropped_when_it_was_lost_while_encrypting() {
+        for reason in [
+            Status::CONN_TIMEOUT,
+            Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT,
+            Status::REMOTE_USER_TERMINATED_CONN,
+            Status::UNSPECIFIED,
+        ] {
+            for (bond_lost, unasked) in [(true, false), (false, true), (true, true)] {
+                let facts = Facts { reason: Some(reason), bond_lost, unasked };
+                assert_eq!(verdict(&facts, true), RadioErrorKind::Disconnected, "{facts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn facts_say_the_bond_is_forgotten_when_the_link_outlived_the_failed_encryption() {
+        for reason in [
+            None,
+            Some(Status::CONN_TERMINATED_BY_LOCAL_HOST),
+            Some(Status::AUTHENTICATION_FAILURE),
+        ] {
+            let facts = Facts { reason, bond_lost: true, ..Facts::default() };
+            assert_eq!(verdict(&facts, true), RadioErrorKind::PeerForgotBond, "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn pairing_did_not_reach_the_device_when_the_link_was_never_established() {
+        let ended = |reason, error| Facts { reason, ..Facts::default() }.pairing_ended(error);
+        let hung_up = || PairError::HungUp("gone".to_owned());
+        let never = Some(Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT);
+        assert!(matches!(ended(never, hung_up()), PairError::NotReached));
+        // What the device said first stands.
+        let refused = PairError::Refused("no".to_owned());
+        assert!(matches!(ended(never, refused), PairError::Refused(_)));
+    }
+
+    #[test]
+    fn pairing_is_refused_when_the_device_ended_the_link() {
+        let ended = |reason, error| Facts { reason, ..Facts::default() }.pairing_ended(error);
+        let hung_up = || PairError::HungUp("gone".to_owned());
+        let failed = || PairError::Failed("no encryption".to_owned());
+        for reason in [
+            Status::REMOTE_USER_TERMINATED_CONN,
+            Status::AUTHENTICATION_FAILURE,
+            Status::PIN_OR_KEY_MISSING,
+        ] {
+            for error in [hung_up(), failed()] {
+                let PairError::Refused(why) = ended(Some(reason), error) else {
+                    panic!("{reason:?}")
+                };
+                assert_eq!(why, error::reason(reason));
+            }
+            // No link's end changes what became of the bond.
+            let unsaved = PairError::NotSaved("disk full".to_owned());
+            assert!(matches!(ended(Some(reason), unsaved), PairError::NotSaved(_)));
+        }
+        for reason in [
+            None,
+            Some(Status::CONN_TIMEOUT),
+            Some(Status::CONN_TERMINATED_BY_LOCAL_HOST),
+            Some(Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE),
+            Some(Status::UNSPECIFIED),
+        ] {
+            assert!(matches!(ended(reason, hung_up()), PairError::HungUp(_)), "{reason:?}");
+            assert!(matches!(ended(reason, failed()), PairError::Failed(_)), "{reason:?}");
         }
     }
 

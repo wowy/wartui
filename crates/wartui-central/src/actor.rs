@@ -22,7 +22,7 @@ use trouble_host::connection::{ConnectConfig, RequestedConnParams, ScanConfig};
 use trouble_host::gatt::GattClient;
 use trouble_host::prelude::{Central, DefaultPacketPool, EventHandler, Scanner};
 use trouble_host::scan::ScanSession;
-use trouble_host::{Address, BleHostError, HostResources, IoCapabilities, Stack};
+use trouble_host::{Address, BleHostError, Error, HostResources, IoCapabilities, Stack};
 use wartui_bridge::pipe::{Connected, RadioError, Sighting};
 use wartui_proto::mac::Mac;
 
@@ -229,6 +229,8 @@ enum GivenUp {
 enum Unmade {
     GivenUp(GivenUp),
     NotReached,
+    /// The controller gave the connection up by itself, with no link made.
+    NoLink(RadioError),
     Failed(RadioError),
 }
 
@@ -368,7 +370,7 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
                 let _ = reply.send(Err(error::other("the device was not reached in time")));
                 return false;
             }
-            Err(Unmade::Failed(error)) => {
+            Err(Unmade::NoLink(error) | Unmade::Failed(error)) => {
                 let _ = reply.send(Err(error));
                 return false;
             }
@@ -413,7 +415,7 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
         let connection = match self.reach(peer, Some(PAIR_REACH_WITHIN), reply.closed()).await {
             Ok(connection) => connection,
             Err(Unmade::GivenUp(given_up)) => return given_up.settle(),
-            Err(Unmade::NotReached) => {
+            Err(Unmade::NotReached | Unmade::NoLink(_)) => {
                 let _ = reply.send(Err(PairError::NotReached));
                 return false;
             }
@@ -445,7 +447,7 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             return given_up.settle();
         }
         if let Some(saved) = saved {
-            let _ = reply.send(saved);
+            let _ = reply.send(saved.map_err(|error| facts.pairing_ended(error)));
         }
         false
     }
@@ -490,7 +492,12 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
         let unmade = tokio::select! {
             biased;
             made = &mut connecting => {
-                return made.map_err(|error| Unmade::Failed(error::radio(&error)));
+                return made.map_err(|error| match error {
+                    // What TrouBLE makes of a Connection Complete with a failed status, which it
+                    // drops.
+                    BleHostError::BleHost(Error::Timeout) => Unmade::NoLink(error::radio(&error)),
+                    error => Unmade::Failed(error::radio(&error)),
+                });
             }
             given_up = given_up(&mut self.commands, &mut self.parked, peer, dropped) => {
                 Unmade::GivenUp(given_up)

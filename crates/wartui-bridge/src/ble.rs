@@ -176,8 +176,8 @@
 //! 30 s ATT timeout. Where the OS pairs on the connection the subscription has [`PAIR_WITHIN`]
 //! (§ "Waiting on the OS's pairing").
 //!
-//! **Pairing is not the transport's.** [`find_advertiser`] is its scan alone, for
-//! `wartui bluetooth pair`, which pairs through the OS (`wartui-desktop`'s `bluez` on Linux).
+//! **Pairing is not the transport's.** [`find_advertiser`] is its scan alone, for the pairing flow
+//! (`wartui_app::ops`), which pairs through a [`Pairer`](crate::pairer::Pairer).
 //! [`survey`] is a listen alone, for a phone's picker: every bridge heard or listed, none chosen.
 //! It fails with the radio's own error rather than a [`TransportError`], whose text would flatten
 //! the kind a phone names the remedy by.

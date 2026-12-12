@@ -180,8 +180,24 @@ async fn radio_pair_keeps_the_held_bond_when_the_pairing_fails() {
         rig.controller.drop_link(REMOTE_USER);
     };
     let (paired, ()) = tokio::join!(within(rig.radio.pair(PEER)), hung_up);
-    assert!(matches!(paired, Err(PairError::HungUp(_))), "{paired:?}");
+    assert!(matches!(paired, Err(PairError::Refused(_))), "{paired:?}");
     assert!(rig.bonds.get(PEER) == held);
+}
+
+#[tokio::test]
+async fn radio_pair_keeps_the_held_bond_when_the_device_ends_the_link() {
+    // Once the pairing is done, then at its start.
+    for window in [true, false] {
+        let rig = Rig::paired().await;
+        let held = rig.bonds.get(PEER);
+        rig.device.open_window(window).await;
+        if window {
+            rig.controller.kick_at_mtu();
+        }
+        let failed = within(rig.radio.pair(PEER)).await.unwrap_err();
+        assert!(matches!(failed, PairError::Refused(_)), "{window}: {failed:?}");
+        assert!(rig.bonds.get(PEER) == held, "{window}");
+    }
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
 //! A Bluetooth central of wartui's own, for a host whose OS cannot carry the link: [`CentralRadio`]
 //! is a [`Radio`](wartui_bridge::pipe::Radio) over any HCI transport, with the bonds in a file of
-//! this host's, so [`BleTransport`](wartui_bridge::ble::BleTransport) runs on it unchanged.
+//! this host's, so [`BleTransport`](wartui_bridge::ble::BleTransport) runs on it unchanged. It is
+//! also the [`Pairer`](wartui_bridge::pairer::Pairer) of those bonds, which the pairing flow in
+//! `wartui_app::ops` runs on.
 //!
 //! **Why not the OS's.** The WiFi Pineapple Pager's kernel driver sends Bluetooth data to the wrong
 //! USB endpoint, so BlueZ there connects and carries nothing (`docs/pager-findings.md`).
@@ -26,6 +28,10 @@
 //!   told the old one was gone. A connect encrypts through `GattClient::new`, which stops there
 //!   (`link.rs`, `secure`), and the stored bond stays until [`pair`](CentralRadio::pair) replaces
 //!   it.
+//! - **An encryption that fails is `BondLost`, whatever failed it.** The status is dropped, so a
+//!   link lost while it encrypted looks like a device without the key. The reason the link ended
+//!   tells them apart (`link.rs`, `forgot_bond`): the device's own word names a refusal, as 0x05
+//!   does from TrouBLE's peripheral.
 //! - **An encryption that finishes while the link is being closed ends the runner**, and with it
 //!   the radio. TrouBLE forgets a link as soon as it is asked to disconnect it, and an Encryption
 //!   Change for one it has forgotten is an error it does not survive. A connect or a pairing given

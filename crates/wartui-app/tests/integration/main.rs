@@ -6,6 +6,7 @@ mod common;
 
 mod capture;
 mod ops;
+mod pair;
 mod session;
 mod settings;
 mod settings_form;
