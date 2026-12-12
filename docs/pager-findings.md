@@ -652,7 +652,39 @@ blue5 moved, as above. Three runs passed every step:
 Two more runs, the second after another `kill -9` mid-scan, passed every step once the transport
 also dropped what an earlier owner left unread: waiting WMT answers before each `FUNC_CTRL`, and
 100 ms of input before the reset. `power_on` then took about 0.37 s, and 9D:6C was heard 39 and 40
-times. No run killed a process with a connection up, or caused a failed transfer.
+times. No run killed a process with a connection up, which `link` below does, or caused a failed
+transfer.
+
+### `link`
+
+`crates/wartui-central/examples/link.rs` runs wartui's own driver over `CentralRadio`, the TrouBLE
+central built from this, on `UsbHci`. It was run the same way later that day, and 9D:6C was reset
+over USB to open its pairing window. The bench started no scan.
+
+| Run | Result |
+| --- | --- |
+| `pair`, no bond held | Paired 0.8 s after the device was heard, and the bond saved with mode 0600 |
+| `stream`, 60 s, in a new process | Connected in 0.9 s on the bond. 1,232 frames, none undecodable, no drop, longest gap 189 ms |
+| `stream`, 20 s, after a `kill -9` with the link up | Connected in 4.6 s. 411 frames, none undecodable, no drop |
+| The same again | Connected in 4.5 s. 412 frames, none undecodable, no drop |
+
+- **The bond held through all of it.** The device counted one pairing from the first status to the
+  last, and the central as encrypted and bonded.
+- **The link ran at a 22.5 ms interval**, MTU 182 and the 2M PHY. The scratch central's was 80 ms.
+  Both streams ran at about 1.5 KB/s, so the device set that rate and not the link (inferred).
+- **A killed process costs the next one about 4 s.** The device holds the dead link to its
+  supervision timeout, now 4 s, and gives that as the reason it ended.
+- **TrouBLE refused no packet**, by its own count, on any run that ended by itself.
+
+The central then changed, to see an encryption through before it closes a link it was told to give
+up. The same runs passed again: 1,231 frames in 60 s, and a connection 4.5 s after a `kill -9`. A
+scratch program gave up connections 20 to 614 ms after asking for each, and then connected once
+more:
+
+| Central | Connections given up | After them |
+| --- | --- | --- |
+| Before the change | 10 | Every call failed with "the device disconnected" until the program ended |
+| After it | 32, among 58 that were made | Connected. Each took 177 ms at most to let go |
 
 ### What this settles
 
@@ -666,6 +698,7 @@ times. No run killed a process with a connection up, or caused a failed transfer
 - **A controller with no firmware.** `power_on` reports one that answers no reset as not set up.
   That path has not run.
 - **A long link.** The longest stream was 60 s.
-- **Throughput and power** of the link, and what it costs the Pager's CPU.
+- **Throughput and power** of the link, and what it costs the Pager's CPU. No run started a scan
+  or filled the link.
 - **Whether the patched module loads**, and **why other MT7921AU users have not reported the
   fault**, both as on 2026-12-10.

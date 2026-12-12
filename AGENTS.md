@@ -215,7 +215,7 @@ constants in `crates/wartui-app/src/update/release.rs`, `crates/wartui/src/flash
 
 ## Architecture
 
-Ten host crates, strictly layered, the binding's generator beside them, and firmware that shares
+Eleven host crates, strictly layered, the binding's generator beside them, and firmware that shares
 the bottom one and a crate of its own.
 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
@@ -258,7 +258,8 @@ the bottom one and a crate of its own.
   `main.rs::open` is the one place a link is picked. It also owns what the OS says a serial port
   is (`ports`) and the judgments made on that, so anything else that opens a device shares one
   description. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
-  `pipe::Radio`), whose adapters are `wartui-desktop`'s.
+  `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
+  `wartui-ffi`'s.
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
   serial port. It reads the host's health through an injected `health::HealthReader`, and a host
   GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
@@ -324,21 +325,29 @@ the bottom one and a crate of its own.
   on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
   `wartui-app`, `wartui-mobile` and `wartui-ffi` compile for a phone. CI checks on every PR that
-  none of the five depends on those crates, and builds all five for `aarch64-linux-android` and
-  `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On Android, where `wartui` runs in a
-  terminal such as Termux, its `radio` is a stub that refuses every call: a terminal there has no
-  Bluetooth of its own.
+  none of the five depends on those crates or on `wartui-central`'s Bluetooth stack, and builds all
+  five for `aarch64-linux-android` and `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On
+  Android, where `wartui` runs in a terminal such as Termux, its `radio` is a stub that refuses
+  every call: a terminal there has no Bluetooth of its own.
 - **`crates/wartui-usb`** — the USB devices wartui drives itself over usbfs, in two halves.
   `FdPorts` (`pipe::Ports`) is a userspace CDC-ACM driver for the bridge's CH343 over a USB
   descriptor the OS handed over, for a host with no serial ports of its own: a terminal on Android
   under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). `UsbHci`, on Linux alone, is a
   `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
   MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
-  (`docs/pager-findings.md`). Nothing uses it yet but its bench check, `examples/hci_check.rs`.
+  (`docs/pager-findings.md`). Only bench checks use it yet: `examples/hci_check.rs`, and
+  `wartui-central`'s.
   `hci` and `mtk` hold what the adapter's bytes mean, tested on every host. It is the only host
   crate that names `nusb`, which the root `Cargo.toml` patches for 32-bit MIPS, and it holds one
   `unsafe`, the descriptor's adoption (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the
   number names a usbfs node.
+- **`crates/wartui-central`** — a Bluetooth central of wartui's own, for the same Pager: TrouBLE as
+  a GATT central over any `bt_hci_transport::Transport`, on a thread of its own, behind
+  `pipe::Radio` (`CentralRadio`), so `wartui-bridge`'s `ble` driver runs on it unchanged. It pairs
+  (`CentralRadio::pair`) and keeps the bonds in a file its caller names (`BondStore`). Its tests
+  join it to a TrouBLE peripheral over two virtual controllers (`tests/support`). It is the only
+  host crate that names `trouble-host`, and no phone crate depends on it. Nothing uses it yet but
+  its bench check, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
   intents and draws from its models. The crate and its generator are the only crates that name
@@ -699,6 +708,13 @@ is here rather than only in a `//!`.
   `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-mobile/src/settings.rs`,
   `KeysShown`'s `Debug`, since a masked key still shows part of it, and `SettingsIntent`'s, which
   prints neither a key nor an SSID; `crates/wartui-desktop/src/log.rs`, `UREQ_PROTO`
+- **No Bluetooth bond's key reaches a log, at any level.** It lets whoever reads the log decrypt
+  the link and pass for this host. TrouBLE's `BondInformation`, `LongTermKey`,
+  `IdentityResolvingKey` and whatever holds one, an `Identity` or a `ConnectionEvent`, print it in
+  `Debug`. So `wartui-central` holds bonds in a type that does not, and enables the `log` feature of
+  neither `trouble-host`, which logs identity keys at the pinned rev, nor `bt-hci`, which handles the
+  command that carries the long term key. → `crates/wartui-central/src/bonds.rs`, `Bond`;
+  `crates/wartui-central/Cargo.toml`
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on four functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization
@@ -921,12 +937,15 @@ edit stops; follow the pointer before changing the rule.
   the legacy ones. TrouBLE stops no set on a connection, and a set left enabled ends its runner at
   the next resolving-list load, which restarts the C6. → `firmware/p4-radio/src/ble.rs` `//!`,
   `stop_sets`
-- **The C6's `trouble-host` is 0.8.0 from the `wowy/trouble` fork, pinned by rev, with one
-  upstream commit, the move to bt-hci 0.11, and takes no other change.** The release builds on
+- **The C6's `trouble-host`, and the host's in `wartui-central`, is 0.8.0 from the `wowy/trouble`
+  fork, pinned by one rev, with one upstream commit, the move to bt-hci 0.11, and takes no other
+  change.** The release builds on
   bt-hci 0.10, whose encoder and parameter-request replies are wrong. The C6 names `bt-hci`
   itself, held at the version `trouble-host` resolves, and the fork goes when a release builds on
-  0.11. → `firmware/p4-radio/Cargo.toml` `[patch.crates-io]`, `firmware/p4-radio/README.md`
-  § "Dependency versions"
+  0.11. Move both revs together, and read `wartui-central` against the new one: it relies on what
+  this rev does with a lost bond, a full queue and its logs. → `firmware/p4-radio/Cargo.toml` and the
+  root `Cargo.toml`, `[patch.crates-io]`; `firmware/p4-radio/README.md` § "Dependency versions";
+  `crates/wartui-central/src/lib.rs` `//!`
 - **Where the Bluetooth code picks a protocol, it matches every `Stream`, `Holder` or
   `HostOwner`.** An `if phone … else host` gives a third stream the host's arm with no compile
   error. → `crates/wartui-proto/src/radio_link/message.rs`, `Stream::terminator`;

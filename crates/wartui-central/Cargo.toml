@@ -1,0 +1,58 @@
+[package]
+name = "wartui-central"
+description = "A Bluetooth central of wartui's own, for a host whose OS cannot carry the link."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Never its `log` feature. It logs nothing yet, and a command trace would carry a bond's key.
+bt-hci = "0.11.0"
+bt-hci-transport = "0.1.0"
+# The critical sections TrouBLE's packet pool takes, over a std mutex.
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-futures = "0.1.2"
+# The clock and timers under TrouBLE, on a std thread of their own. A full queue wakes a task early
+# and loses nothing.
+embassy-time = { version = "0.5.1", features = ["generic-queue-32", "std"] }
+embedded-io = "0.7.1"
+futures-util = "0.3.34"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1.44"
+# The root `Cargo.toml` patches it to the rev the C6 runs. Never its `log` feature, which prints
+# identity keys at this rev. The queue sizes are part of losing no notification (`src/lib.rs`).
+trouble-host = { version = "0.8.0", default-features = false, features = [
+  "central",
+  "connection-event-queue-size-16",
+  "default-packet-pool",
+  "default-packet-pool-mtu-255",
+  "default-packet-pool-size-64",
+  "gatt",
+  "gatt-client-notification-queue-size-16",
+  "l2cap-rx-queue-size-8",
+  "scan",
+  "security",
+  "serde",
+] }
+wartui-bridge = { path = "../wartui-bridge" }
+wartui-proto = { path = "../wartui-proto" }
+
+[dev-dependencies]
+embassy-sync = "0.8.0"
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "test-util"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+# The device's side of the link, for the tests.
+trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral"] }
+
+# `examples/link.rs`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wartui-usb = { path = "../wartui-usb" }
