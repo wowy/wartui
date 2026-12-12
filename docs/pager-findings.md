@@ -859,3 +859,46 @@ with them where it looked, and did not look at all of them.
   the screen stays at 5 until it does.
 - **Dimming against heat.** The Pager never got hot enough.
 - **What a lit screen costs the battery.** The Pager was on USB-C power.
+
+## `wartui-pager` with a USB GPS receiver — bench on 9D:6C, 2026-12-12
+
+Does a GPS receiver on the USB-A port place a Bluetooth capture's rows, and does `pineapd` get it
+back (#637)? The operator ran two Bluetooth captures by hand on the same Pager, firmware 2.1.0, from
+a payload of its own built at `88723aff`. The receiver is a CP2104 at 115200 baud, plugged straight
+in. 9D:6C has no receiver. A shell loop over SSH noted about once a second which process had the
+port open. The screens are the operator's word.
+
+**It does, and `pineapd` read the receiver again after a button stop and after a `SIGKILL`.**
+
+| Step | Result |
+| --- | --- |
+| The take | `pineapd`'s GPS off 1.8 and 1.9 s after the adapter was taken, which it adds to a start |
+| The search, at 9600, 38400, 4800 then 115200 | Settled about 5 s after the capture started |
+| The fix | 19 s later, and 1 s later in the second capture. The scan then started by itself |
+| Wait box and header | Named `/dev/ttyUSB0` |
+| Receiver pulled | The port was let go of at once, and the header said it was no longer attached |
+| Plugged back in, 29 s later | Read again from 9 s after it appeared, and a fix 15 s after that |
+| Rows of the first capture | 310 placed by `gps`, 11 with no position |
+| Rows of the second, when it was killed | 85 of 85 placed by `gps` |
+
+| `pineapd` given back | Button stop | `SIGKILL` of the app alone |
+| --- | --- | --- |
+| Adapter and `pineapgps` back, from the link's close or the kill | 3.9 s | About 4.5 s |
+| `pineapd` opened the receiver | About 5 s after that | About 5 s after that |
+| Journal | Empty | Empty |
+
+- **wartui used 4.4% of the processor** over 20 s of scanning, and its GPS thread 0.2%.
+- **The Pager's internal ports were never open in wartui** in any sample.
+- **The give-back leaves a pending change**, `pineapgps='1'`, the value in flash. `uci changes`
+  lists it until a reboot, as after a USB capture.
+- **`pineapd` had a 3D fix again** 26 s after the `SIGKILL`, by its own log.
+
+### What this does not settle
+
+- **A device whose own receiver has a fix, or talks without one**, beside a USB receiver. Only tests
+  have run the handover between the two.
+- **A hub on USB-A**, with the receiver alone or sharing it with the device.
+- **The firmware's own stop**, `SIGINT` then `SIGKILL` to the group. Here the app alone was killed.
+- **A receiver plugged in after a capture started without one**, and one that comes back under
+  another name.
+- **A USB capture started while the helper is still giving back**, which is refused.
