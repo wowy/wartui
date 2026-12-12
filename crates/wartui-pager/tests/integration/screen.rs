@@ -4,12 +4,13 @@
 use crate::common;
 
 use crate::common::{
-    BOARDS, SIZES, all_alive, capture_rows, fleet_of, longest_view, view, with_each_fault, with_sky,
+    BOARDS, SIZES, all_alive, capture_rows, every_pair_failure, every_pair_step, fleet_of,
+    longest_view, paired, view, with_each_fault, with_sky,
 };
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
-use wartui_app::settings::Settings;
 use wartui_app::settings::form::Form;
+use wartui_app::settings::{Link, Settings};
 use wartui_app::view::{
     HostView, LinkView, NodeStatus, Planning, ScanShown, Severity, View, approx,
 };
@@ -19,7 +20,8 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, Page, PageStage, ROWS, Screen, Tone, UiState,
+    Deleting, HomeItem, Page, PageStage, PairEnd, PairPage, ROWS, Screen, Tone, UiState,
+    home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -63,6 +65,7 @@ fn long_summary() -> Summary {
         dropped: u64::MAX,
         held: vec!["/dev/serial/by-path/platform-1e1c0000.xhci-usb-0:1.1:1.0".to_owned(); 3],
         failed: true,
+        left: Some(wording::ADAPTER_LEFT.to_owned()),
     }
 }
 
@@ -82,11 +85,29 @@ fn longest_page(stage: PageStage) -> Page {
 const STAGES: [PageStage; 4] =
     [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
 
-/// Every screen `view` can put up: Home, Connecting, Refused, the fleet, each node, its confirm,
-/// the menu, GPS, settings, faults, the stop confirm, Stopping, Stopping the upload and Summary.
+/// A pairing of more steps than fit, the last ones at their longest, ended in a failure.
+fn long_pairing(again: bool) -> PairPage {
+    let mut steps: Vec<(String, Tone)> =
+        (0..20).map(|i| (format!("step {i}"), Tone::Hint)).collect();
+    steps.push((common::LONG_REASON.to_owned(), Tone::Warning));
+    let text = common::LONG_REASON.repeat(2);
+    PairPage {
+        steps,
+        end: Some(PairEnd { text, tone: Tone::Fault, again: again.then(common::heard) }),
+    }
+}
+
+/// Every screen `view` can put up: Home, the Bluetooth adapter's two, Pairing, Connecting, Refused,
+/// the fleet, each node, its confirm, the menu, GPS, settings, faults, the stop confirm, Stopping,
+/// Stopping the upload and Summary.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
-        Screen::Home { cursor: 1 },
+        Screen::Home { cursor: HomeItem::WifiBluetooth },
+        Screen::Readying,
+        Screen::Returning,
+        Screen::Pairing(PairPage::default()),
+        Screen::Pairing(long_pairing(false)),
+        Screen::Pairing(long_pairing(true)),
         Screen::Connecting,
         Screen::Refused { why: common::LONG_REASON.repeat(4) },
         Screen::Fleet { selected: 0 },
@@ -430,6 +451,115 @@ fn screen_shows_every_home_item_when_home_is_up() {
     }
 }
 
+/// Home with `link` picked, the cursor on `cursor`, saying `notice`.
+fn home(link: Link, cursor: HomeItem, notice: Option<&str>) -> Frame {
+    let mut ui = UiState::at(Screen::Home { cursor });
+    ui.link = link;
+    if let Some(notice) = notice {
+        ui.say(notice.to_owned(), None);
+    }
+    screen::draw(&ui, None, &fonts())
+}
+
+#[test]
+fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
+    let long = common::LONG_REASON.repeat(3);
+    let fonts = fonts();
+    for link in [Link::Usb, Link::Bluetooth] {
+        for notice in [None, Some("the link closed"), Some(long.as_str())] {
+            let frame = home(link, HomeItem::Link, notice);
+            let mut lines: Vec<_> = frame
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Text { x, y, text, size, .. } => Some((*y, *x, text.as_str(), *size)),
+                    _ => None,
+                })
+                // The cursor's mark shares its item's line.
+                .filter(|(_, _, text, _)| *text != ">")
+                .collect();
+            lines.sort_unstable();
+            let mut bottom = 0;
+            for (y, x, text, size) in lines {
+                // Six items over three lines of notice share their leading, never their letters.
+                assert!(y + 4 >= bottom, "{text} starts at {y}, above {bottom}");
+                assert!(x + fonts.width(text, size) <= WIDTH, "{text}");
+                bottom = y + fonts.line(size);
+            }
+            assert!(bottom <= HEIGHT, "{bottom}");
+            for &item in home_items(link) {
+                let label = wording::home_item(item, link);
+                assert!(texts(&frame).iter().any(|text| text.ends_with(label)), "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_shows_the_link_and_how_to_change_it_when_home_is_up() {
+    let usb = joined(&home(Link::Usb, HomeItem::Wifi, None));
+    assert!(usb.contains("Link  < USB >") && !usb.contains("Pair device"), "{usb}");
+    assert!(usb.contains(wording::HOME_HINT), "{usb}");
+    let bluetooth = joined(&home(Link::Bluetooth, HomeItem::Link, None));
+    assert!(bluetooth.contains("Link  < Bluetooth >"), "{bluetooth}");
+    assert!(bluetooth.contains("Pair device"), "{bluetooth}");
+    assert!(bluetooth.contains(wording::HOME_LINK_HINT), "{bluetooth}");
+}
+
+#[test]
+fn screen_looks_over_the_picked_link_when_connecting() {
+    let mut ui = UiState::at(Screen::Connecting);
+    ui.link = Link::Bluetooth;
+    let frame = screen::draw(&ui, None, &fonts());
+    assert!(texts(&frame).contains(&wording::CONNECTING_BLUETOOTH), "{:?}", texts(&frame));
+    assert!(!texts(&frame).contains(&wording::CONNECTING), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_says_what_it_waits_for_when_the_adapter_moves() {
+    let shown = |screen| joined(&screen::draw(&UiState::at(screen), None, &fonts()));
+    let readying = shown(Screen::Readying);
+    assert!(readying.contains(wording::ADAPTER_READYING), "{readying}");
+    assert!(readying.contains("B cancel"), "{readying}");
+    let returning = shown(Screen::Returning);
+    assert!(returning.contains(wording::ADAPTER_RETURNING), "{returning}");
+    assert!(!returning.contains("B "), "no button does anything: {returning}");
+}
+
+#[test]
+fn screen_shows_each_step_when_pairing_runs() {
+    let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+    for step in every_pair_step() {
+        ui.pair_step(&step);
+        let shown = joined(&screen::draw(&ui, None, &fonts()));
+        assert!(shown.contains("Pair device") && shown.contains("B cancel"), "{shown}");
+        // The latest step, whose end its last line holds.
+        let text = wording::pair_step(&step);
+        let end = text.split(' ').next_back().expect("a word");
+        assert!(shown.contains(end), "{text} in {shown}");
+    }
+}
+
+#[test]
+fn screen_shows_the_whole_result_when_pairing_ends() {
+    let ended = every_pair_failure().into_iter().map(Err).chain([Ok(paired(true))]);
+    for ended in ended {
+        let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+        for step in every_pair_step() {
+            ui.pair_step(&step);
+        }
+        ui.pair_ended(&ended);
+        let Screen::Pairing(page) = &ui.screen else { panic!("{:?}", ui.screen) };
+        let end = page.end.clone().expect("ended");
+        let shown = texts(&screen::draw(&ui, None, &fonts())).join(" ");
+        assert!(shown.contains(&end.text), "{} in {shown}", end.text);
+        assert_eq!(shown.contains(wording::PAIR_AGAIN), end.again.is_some(), "{shown}");
+        let hint =
+            if end.again.is_some() { wording::PAIR_AGAIN_HINT } else { wording::PAIR_ENDED_HINT };
+        assert!(shown.contains(hint), "{hint} in {shown}");
+    }
+}
+
 #[test]
 fn screen_shows_refusal_when_capture_did_not_start() {
     let mut ui = UiState::new();
@@ -543,6 +673,7 @@ fn screen_shows_counts_and_held_port_when_summary_is_up() {
         dropped: 0,
         held: vec!["/dev/ttyACM0".to_owned()],
         failed: false,
+        left: Some(wording::ADAPTER_LEFT.to_owned()),
     };
     let shown = joined(&screen::draw(&UiState::at(Screen::Summary(summary)), None, &fonts()));
     for expected in [
@@ -551,6 +682,7 @@ fn screen_shows_counts_and_held_port_when_summary_is_up() {
         "written 12,345",
         "dropped 0",
         "/dev/ttyACM0 has not closed",
+        wording::ADAPTER_LEFT,
         "A captures  B home",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");

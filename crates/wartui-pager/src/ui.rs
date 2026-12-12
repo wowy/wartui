@@ -9,8 +9,15 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
+//! | Home "Link" | the other link, as left and right do, saved at once | nothing |
+//! | Home "Pair device" | get the adapter ready, then pair | nothing |
 //! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
+//! | Readying the Bluetooth adapter | nothing | Home, with the adapter given back |
+//! | Pairing | nothing | Home, the pairing given up and the adapter given back |
+//! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
+//! | Pairing, ended with the pairing perhaps forgotten by the device | forget it here too and pair again | Home, the adapter given back |
+//! | Returning the Bluetooth adapter | nothing | nothing |
 //! | Connecting | nothing | Home, with the link closed |
 //! | Refused | nothing | Home |
 //! | Fleet | the selected node | the capture menu |
@@ -45,6 +52,10 @@
 //! [`UiState::captures`], [`UiState::upload_page`] and [`UiState::exported`]. An upload's screen
 //! is up from the press, so the loop only replaces its page.
 //!
+//! **Home's rows depend on the link**: "Pair device" is there only over Bluetooth ([`home_items`]).
+//! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start
+//! WiFi capture, below the link, so one A starts a capture.
+//!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The GPS screen asks the session for the
 //! receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]), as the
@@ -65,8 +76,11 @@ use std::path::PathBuf;
 
 use pagerctl::Buttons;
 use wartui_app::capture::{CaptureRow, Exports};
+use wartui_app::ops::{PairFailure, PairStep, Paired};
+use wartui_app::settings::Link;
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::view::{PowerCycle, View};
+use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
 use wartui_core::store::UploadSite;
 use wartui_proto::bus::Slot;
@@ -77,12 +91,19 @@ use crate::wording;
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    /// At launch: start a capture, Wi-Fi only or with Bluetooth, open the captures, or exit.
+    /// At launch: pick the link, pair, start a capture, Wi-Fi only or with Bluetooth, open the
+    /// captures, or exit.
     Home {
-        /// The item under the cursor, an index into [`HOME`].
-        cursor: usize,
+        /// The item under the cursor, one of [`home_items`].
+        cursor: HomeItem,
     },
-    /// Waiting for the device to announce itself over USB.
+    /// The Pager's Bluetooth adapter is being taken, for a capture or a pairing.
+    Readying,
+    /// Pairing with the device over Bluetooth.
+    Pairing(PairPage),
+    /// The Pager's Bluetooth adapter is being given back. The loop reads no buttons meanwhile.
+    Returning,
+    /// Waiting for the device to announce itself.
     Connecting,
     /// The capture did not start.
     Refused {
@@ -185,6 +206,27 @@ pub enum Screen {
     },
 }
 
+/// What the pairing screen shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PairPage {
+    /// What the pairing did, in order.
+    pub steps: Vec<(String, Tone)>,
+    /// How it ended, once it has.
+    pub end: Option<PairEnd>,
+}
+
+/// How a pairing ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairEnd {
+    /// The result, and what to do about a failure.
+    pub text: String,
+    /// How it reads.
+    pub tone: Tone,
+    /// The device whose pairing A forgets, to pair with it again: it may have forgotten this
+    /// Pager, which the pairing itself cannot tell. `None` when there is nothing to forget.
+    pub again: Option<Advertiser>,
+}
+
 /// Where an upload's page returns to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Back {
@@ -240,14 +282,20 @@ pub enum Effect {
     None,
     /// The screen changed: draw it.
     Redraw,
+    /// Save the link, which is the one shown already.
+    SaveLink(Link),
+    /// Pair with the device that is near.
+    Pair,
+    /// Forget this Pager's pairing with this device, then pair with it and no other.
+    PairAgain(Advertiser),
     /// Start a capture: wait for the device, or start the simulator.
     StartCapture {
         /// Scan Bluetooth beside Wi-Fi.
         bluetooth: bool,
     },
-    /// Stop waiting for the device and close the link.
+    /// Stop waiting for the adapter, the device or the pairing, and let go of what it held.
     CancelConnect,
-    /// Home is up: let go of what a refused start held.
+    /// Home is up: let go of what a refused start or an ended pairing held.
     Home,
     /// Show or stop showing the receiver's sky, then draw.
     ShowSky(bool),
@@ -295,8 +343,35 @@ pub enum Effect {
     Quit,
 }
 
-/// Home's items, in order.
-pub const HOME: [&str; 4] = ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Exit"];
+/// An item on Home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeItem {
+    /// The link to the device, changed in place.
+    Link,
+    /// Pair with the device.
+    Pair,
+    /// Start a capture scanning Wi-Fi.
+    Wifi,
+    /// Start a capture scanning Bluetooth beside Wi-Fi.
+    WifiBluetooth,
+    /// Open the captures.
+    Captures,
+    /// Exit.
+    Exit,
+}
+
+/// Home's items over `link`, in order. Only a Bluetooth link is paired.
+#[must_use]
+pub const fn home_items(link: Link) -> &'static [HomeItem] {
+    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Wifi, WifiBluetooth};
+    match link {
+        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Captures, Exit],
+        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Captures, Exit],
+    }
+}
+
+/// The item Home opens on.
+const HOME_START: Screen = Screen::Home { cursor: HomeItem::Wifi };
 
 /// The capture menu's items, in order.
 pub const MENU: [&str; 5] =
@@ -327,10 +402,6 @@ pub const MENU_UPLOAD: usize = 2;
 const MENU_FAULTS: usize = 3;
 /// [`MENU`]'s stop item.
 const MENU_STOP: usize = 4;
-/// [`HOME`]'s item that starts a capture scanning Bluetooth beside Wi-Fi.
-const HOME_WIFI_BT: usize = 1;
-/// [`HOME`]'s captures item.
-const HOME_CAPTURES: usize = 2;
 
 /// The settings screen's rows, in order. The API keys and the excluded SSIDs are not shown: the
 /// form carries them through from its seed.
@@ -403,11 +474,13 @@ pub enum Tone {
     Fault,
 }
 
-/// The screen, the fleet's last selection, and the notice.
+/// The screen, the link, the fleet's last selection, and the notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiState {
     /// The screen that is up.
     pub screen: Screen,
+    /// The link Home shows, which the next capture runs over.
+    pub link: Link,
     /// The fleet's selection, kept while another screen is up.
     selected: u8,
     /// The last notice said.
@@ -423,10 +496,10 @@ impl Default for UiState {
 }
 
 impl UiState {
-    /// Home, with the cursor on Start WiFi capture.
+    /// Home over USB, with the cursor on Start WiFi capture.
     #[must_use]
     pub const fn new() -> Self {
-        Self { screen: Screen::Home { cursor: 0 }, selected: 0, notice: None, power_shown: None }
+        Self::at(HOME_START)
     }
 
     /// `screen` up, as though the buttons had led there.
@@ -437,7 +510,7 @@ impl UiState {
             Screen::Node { index } | Screen::PowerCycle { index, .. } => index,
             _ => 0,
         };
-        Self { screen, selected, notice: None, power_shown: None }
+        Self { screen, link: Link::Usb, selected, notice: None, power_shown: None }
     }
 
     /// An upload ended with these `failed` sites and `unsent` captures, at `now_ms`: when its
@@ -479,8 +552,35 @@ impl UiState {
 
     /// Back to Home, saying `why`.
     pub fn home(&mut self, why: Option<String>) {
-        self.screen = Screen::Home { cursor: 0 };
+        self.screen = HOME_START;
         self.notice = why.map(|text| Notice { text, at_ms: None });
+    }
+
+    /// The pairing began this step. Nothing when no pairing is up.
+    pub fn pair_step(&mut self, step: &PairStep) {
+        if let Screen::Pairing(page) = &mut self.screen {
+            let tone = if matches!(step, PairStep::Fault(_)) { Tone::Warning } else { Tone::Hint };
+            page.steps.push((wording::pair_step(step), tone));
+        }
+    }
+
+    /// The pairing ended. Nothing when no pairing is up.
+    pub fn pair_ended(&mut self, ended: &Result<Paired, PairFailure>) {
+        if let Screen::Pairing(page) = &mut self.screen {
+            page.end = Some(match ended {
+                Ok(paired) => {
+                    PairEnd { text: wording::paired(paired), tone: Tone::Ok, again: None }
+                }
+                Err(failure) => PairEnd {
+                    text: wording::pair_failure(failure),
+                    tone: Tone::Fault,
+                    again: match failure {
+                        PairFailure::Unserved { found, .. } => Some(found.clone()),
+                        _ => None,
+                    },
+                },
+            });
+        }
     }
 
     /// The captures read: show them, the cursor on `cursor` or the last row.
@@ -531,9 +631,22 @@ impl UiState {
                 let cursor = *cursor;
                 return self.on_home(cursor, button);
             }
-            (Screen::Connecting, Buttons::B) => {
+            (Screen::Connecting | Screen::Readying, Buttons::B)
+            | (Screen::Pairing(PairPage { end: None, .. }), Buttons::B) => {
                 self.home(None);
                 return Effect::CancelConnect;
+            }
+            (
+                Screen::Pairing(PairPage { end: Some(PairEnd { again: Some(found), .. }), .. }),
+                Buttons::A,
+            ) => {
+                let found = found.clone();
+                self.screen = Screen::Pairing(PairPage::default());
+                return Effect::PairAgain(found);
+            }
+            (Screen::Pairing(PairPage { end: Some(_), .. }), Buttons::A | Buttons::B) => {
+                self.home(None);
+                return Effect::Home;
             }
             (Screen::Refused { .. }, Buttons::B) => {
                 self.home(None);
@@ -748,21 +861,47 @@ impl UiState {
         self.go(next)
     }
 
-    /// Home: the cursor moves, A picks, and nothing else does anything.
-    fn on_home(&mut self, cursor: usize, button: Buttons) -> Effect {
-        let next = match button {
-            Buttons::UP => Screen::Home { cursor: cursor.saturating_sub(1) },
-            Buttons::DOWN => Screen::Home { cursor: (cursor + 1).min(HOME.len() - 1) },
-            Buttons::A if cursor == 0 || cursor == HOME_WIFI_BT => {
-                self.notice = None;
-                self.screen = Screen::Connecting;
-                return Effect::StartCapture { bluetooth: cursor == HOME_WIFI_BT };
+    /// Home: the cursor moves, left and right change the link on its row, and A picks.
+    fn on_home(&mut self, cursor: HomeItem, button: Buttons) -> Effect {
+        let items = home_items(self.link);
+        let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
+        let moved = match button {
+            Buttons::UP => at.saturating_sub(1),
+            Buttons::DOWN => at + 1,
+            Buttons::LEFT | Buttons::RIGHT if cursor == HomeItem::Link => {
+                return self.change_link();
             }
-            Buttons::A if cursor == HOME_CAPTURES => return Effect::OpenCaptures { cursor: 0 },
-            Buttons::A => return Effect::Quit,
+            Buttons::A => return self.pick_home(cursor),
             _ => return Effect::None,
         };
-        self.go(next)
+        self.go(Screen::Home { cursor: items.get(moved).copied().unwrap_or(cursor) })
+    }
+
+    /// A on Home's `item`.
+    fn pick_home(&mut self, item: HomeItem) -> Effect {
+        let (screen, effect) = match item {
+            HomeItem::Link => return self.change_link(),
+            HomeItem::Pair => (Screen::Readying, Effect::Pair),
+            HomeItem::Wifi | HomeItem::WifiBluetooth => {
+                let bluetooth = item == HomeItem::WifiBluetooth;
+                (Screen::Connecting, Effect::StartCapture { bluetooth })
+            }
+            HomeItem::Captures => return Effect::OpenCaptures { cursor: 0 },
+            HomeItem::Exit => return Effect::Quit,
+        };
+        self.notice = None;
+        self.screen = screen;
+        effect
+    }
+
+    /// The other link, there being two.
+    fn change_link(&mut self) -> Effect {
+        self.link = match self.link {
+            Link::Usb => Link::Bluetooth,
+            Link::Bluetooth => Link::Usb,
+        };
+        self.notice = None;
+        Effect::SaveLink(self.link)
     }
 
     /// A on the captures' row `cursor`: "Upload all new", a delete's confirm, or the capture's

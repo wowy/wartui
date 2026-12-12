@@ -6,13 +6,14 @@ use crate::common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::common::{fleet_of, view};
+use crate::common::{every_pair_failure, every_pair_step, fleet_of, paired, view};
 use pagerctl::Buttons;
 use tokio::sync::mpsc;
 use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
+use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Config, Settings, SettingsEdit, SettingsStore};
+use wartui_app::settings::{Config, Link, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
@@ -24,8 +25,8 @@ use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{
     ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, Effect, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page, PageStage, ROWS,
-    Screen, Target, Tone, UiState,
+    CAPTURES_FIRST, Deleting, Effect, HomeItem, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, Page,
+    PageStage, PairPage, ROWS, Screen, Target, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -70,30 +71,169 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
     let mut ui = UiState::at(Screen::Connecting);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
     press(&mut ui, &[Buttons::DOWN; 3], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
 
 #[test]
 fn ui_state_keeps_home_cursor_in_menu_when_moved_past_either_end() {
     let mut ui = UiState::new();
+    press(&mut ui, &[Buttons::UP; 2], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Link });
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
-    press(&mut ui, &[Buttons::DOWN; 4], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
+    press(&mut ui, &[Buttons::DOWN; 6], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
+}
+
+/// Home over Bluetooth.
+fn over_bluetooth() -> UiState {
+    let mut ui = UiState::new();
+    ui.link = Link::Bluetooth;
+    ui
+}
+
+/// The pairing screen of `ui`.
+fn pair_page(ui: &UiState) -> &PairPage {
+    let Screen::Pairing(page) = &ui.screen else { panic!("{:?}", ui.screen) };
+    page
+}
+
+#[test]
+fn home_offers_pairing_only_when_the_link_is_bluetooth() {
+    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Wifi, WifiBluetooth};
+    assert_eq!(home_items(Link::Usb), [LinkRow, Wifi, WifiBluetooth, Captures, Exit]);
+    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Captures, Exit];
+    assert_eq!(home_items(Link::Bluetooth), bluetooth);
+}
+
+#[test]
+fn ui_state_changes_and_saves_link_when_left_right_or_a_is_pressed_on_it() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+    let presses = [
+        (Buttons::RIGHT, Link::Bluetooth),
+        (Buttons::LEFT, Link::Usb),
+        (Buttons::A, Link::Bluetooth),
+        (Buttons::A, Link::Usb),
+    ];
+    for (button, link) in presses {
+        assert_eq!(ui.on_button(button, None), Effect::SaveLink(link), "{button:?}");
+        assert_eq!(ui.link, link);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Link }, "the cursor stays");
+    }
+}
+
+#[test]
+fn ui_state_keeps_link_when_left_or_right_is_pressed_on_another_item() {
+    for &cursor in home_items(Link::Bluetooth).iter().filter(|item| **item != HomeItem::Link) {
+        let mut ui = over_bluetooth();
+        ui.screen = Screen::Home { cursor };
+        assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::None);
+        assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::None);
+        assert_eq!(ui.link, Link::Bluetooth);
+    }
+}
+
+#[test]
+fn ui_state_starts_capture_from_one_press_when_home_is_up_over_bluetooth() {
+    let mut ui = over_bluetooth();
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: false });
+}
+
+#[test]
+fn ui_state_readies_the_adapter_when_pair_device_is_picked() {
+    let mut ui = over_bluetooth();
+    press(&mut ui, &[Buttons::UP], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Pair });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Pair);
+    assert_eq!(ui.screen, Screen::Readying);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+}
+
+#[test]
+fn ui_state_cancels_pairing_when_b_is_pressed_while_it_runs() {
+    let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+    for step in every_pair_step() {
+        ui.pair_step(&step);
+    }
+    assert_eq!(pair_page(&ui).steps.len(), every_pair_step().len());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+}
+
+#[test]
+fn ui_state_goes_home_when_a_or_b_is_pressed_on_a_pairing_made() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+        ui.pair_ended(&Ok(paired(false)));
+        let end = pair_page(&ui).end.as_ref().expect("ended");
+        assert_eq!((end.text.as_str(), end.tone), ("paired with 9D:6C", Tone::Ok));
+        assert_eq!(ui.on_button(button, None), Effect::Home);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    }
+}
+
+#[test]
+fn ui_state_offers_to_forget_the_pairing_only_when_the_device_did_not_serve_it() {
+    for failure in every_pair_failure() {
+        let unserved = match &failure {
+            PairFailure::Unserved { found, .. } => Some(found.clone()),
+            _ => None,
+        };
+        let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+        ui.pair_ended(&Err(failure));
+        if let Some(found) = unserved {
+            assert_eq!(ui.on_button(Buttons::A, None), Effect::PairAgain(found));
+            assert_eq!(ui.screen, Screen::Pairing(PairPage::default()));
+        } else {
+            assert_eq!(ui.on_button(Buttons::A, None), Effect::Home);
+            assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+        }
+    }
+}
+
+#[test]
+fn ui_state_goes_home_when_b_is_pressed_on_a_pairing_that_failed() {
+    for failure in every_pair_failure() {
+        let mut ui = UiState::at(Screen::Pairing(PairPage::default()));
+        ui.pair_ended(&Err(failure));
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    }
+}
+
+#[test]
+fn ui_state_ignores_pairing_news_when_its_screen_is_not_up() {
+    let mut ui = over_bluetooth();
+    ui.pair_step(&every_pair_step()[0]);
+    ui.pair_ended(&Ok(paired(false)));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+}
+
+#[test]
+fn ui_state_ignores_every_button_when_the_adapter_is_being_returned() {
+    let buttons =
+        [Buttons::A, Buttons::B, Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
+    for button in buttons {
+        let mut ui = UiState::at(Screen::Returning);
+        assert_eq!(ui.on_button(button, None), Effect::None);
+        assert_eq!(ui.screen, Screen::Returning);
+    }
 }
 
 #[test]
 fn ui_state_ignores_b_when_home_is_up() {
     let mut ui = UiState::new();
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
@@ -104,7 +244,7 @@ fn ui_state_shows_refusal_and_goes_home_when_b_is_pressed() {
     assert_eq!(ui.screen, Screen::Refused { why: "the file exists".to_owned() });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
@@ -128,7 +268,7 @@ fn ui_state_drops_notice_when_ten_seconds_pass_on_capture() {
 fn ui_state_ignores_power_when_any_screen_is_up() {
     let view = seven();
     for screen in [
-        Screen::Home { cursor: 0 },
+        Screen::Home { cursor: HomeItem::Wifi },
         Screen::Fleet { selected: 0 },
         Screen::Node { index: 0 },
         Screen::Menu { cursor: 0 },
@@ -137,6 +277,9 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::Connecting,
+        Screen::Readying,
+        Screen::Pairing(PairPage::default()),
+        Screen::Returning,
         Screen::ConfirmStop,
         Screen::Summary(Summary::default()),
         Screen::Refused { why: "no".to_owned() },
@@ -324,7 +467,7 @@ fn ui_state_keeps_capture_when_stop_confirm_is_cancelled() {
 fn ui_state_goes_home_when_b_is_pressed_on_summary() {
     let mut ui = UiState::at(Screen::Summary(Summary::default()));
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
@@ -337,7 +480,7 @@ fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
 fn ui_state_opens_captures_when_picked_on_home() {
     let mut ui = UiState::new();
     press(&mut ui, &[Buttons::DOWN; 2], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 2 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
 }
@@ -393,7 +536,7 @@ fn ui_state_moves_cursor_within_captures_when_up_or_down_is_pressed() {
 fn ui_state_goes_home_when_b_is_pressed_on_captures() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
@@ -474,10 +617,10 @@ fn ui_state_scrolls_exported_page_when_up_and_down_are_pressed() {
 
 #[test]
 fn ui_state_ignores_exported_result_when_the_screen_is_not_up() {
-    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
     let page = Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
     ui.exported(page);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 #[test]
@@ -485,7 +628,7 @@ fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
     ui.upload_ended(&[UploadSite::Wigle], &[], Some(5_000));
     assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
-    let mut ui = UiState::at(Screen::Home { cursor: 0 });
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
     ui.upload_ended(&[], &[], None);
     assert_eq!(ui.notice(None), Some("upload finished"));
     let unsent = [PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db")];
@@ -595,7 +738,7 @@ fn ui_state_ignores_upload_page_when_no_upload_is_up() {
     let mut ui = UiState::new();
     let page = Page { title: "Uploading".to_owned(), lines: Vec::new(), stage: PageStage::Sending };
     ui.upload_page(page);
-    assert_eq!(ui.screen, Screen::Home { cursor: 0 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
 }
 
 /// Controls whose engine is `rx`, saving through `settings`.
@@ -867,7 +1010,7 @@ fn ui_state_clears_notice_when_a_or_b_is_pressed_on_captures() {
 fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
     let mut ui = UiState::new();
     press(&mut ui, &[Buttons::DOWN; 5], None);
-    assert_eq!(ui.screen, Screen::Home { cursor: 3 });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     press(&mut ui, &[Buttons::UP], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
 }

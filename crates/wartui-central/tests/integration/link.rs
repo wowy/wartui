@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
@@ -174,9 +174,10 @@ async fn radio_connect_never_pairs_when_the_encryption_is_refused() {
 async fn radio_pair_keeps_the_held_bond_when_the_pairing_fails() {
     let rig = Rig::paired().await;
     let held = rig.bonds.get(PEER);
-    let before = rig.device.seen().connections;
+    // Held, so the pairing cannot be done before the link is dropped.
+    rig.controller.hold_encryption();
     let hung_up = async {
-        until(|| rig.device.seen().connections > before).await;
+        until(|| rig.controller.encrypting()).await;
         rig.controller.drop_link(REMOTE_USER);
     };
     let (paired, ()) = tokio::join!(within(rig.radio.pair(PEER)), hung_up);
@@ -465,4 +466,39 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
     assert!(within(rig.radio.connect(malformed)).await.is_err());
     assert!(within(rig.radio.pair(malformed)).await.is_err());
     within(rig.radio.abandon(malformed)).await;
+}
+
+/// Fail unless the radio's task sleeps through half a second in which nothing happens.
+///
+/// It is polled a few times at rest, and tens of thousands when it wakes itself, which only an
+/// optimized build shows (`src/waker.rs`). A slow host polls no more often. It has some tries:
+/// embassy's timer queue is one to a process, and the other tests' tasks can overfill it, which
+/// wakes them all early. They end, and a task that wakes itself does not.
+async fn rests(rig: &Rig) {
+    assert!(rig.controller.polls() > 0, "nothing counts the polls");
+    let mut busy = Vec::new();
+    for _ in 0..10 {
+        let (began, before) = (Instant::now(), rig.controller.polls());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let polls = rig.controller.polls() - before;
+        if (polls as f64) < 200.0 * began.elapsed().as_secs_f64() {
+            return;
+        }
+        busy.push(polls);
+    }
+    panic!("polled this often in each half second with nothing to do: {busy:?}");
+}
+
+#[tokio::test]
+async fn radio_sleeps_when_it_is_paired_and_idle() {
+    rests(&Rig::paired().await).await;
+}
+
+#[tokio::test]
+async fn radio_sleeps_when_its_link_is_idle() {
+    let rig = Rig::paired().await;
+    let mut connection = rig.connect().await;
+    let _incoming = within(connection.subscribe()).await.unwrap();
+    rests(&rig).await;
+    assert!(connection.is_connected().await);
 }

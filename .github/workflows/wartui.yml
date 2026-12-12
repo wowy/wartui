@@ -80,6 +80,13 @@ jobs:
         id: tests
         run: cargo nextest run --workspace --all-targets --all-features --locked --profile ci
 
+      # The radio's thread can spin only in an optimized build (crates/wartui-central/src/waker.rs),
+      # so these pass above whatever the code does. tokio alone optimized is enough to show it.
+      - name: The Bluetooth radio sleeps when optimized
+        run: >-
+          cargo test -p wartui-central --locked
+          --config profile.dev.package.tokio.opt-level=3 sleeps
+
       # The count in the run's summary, and a failure when no test ran. A failed test step still
       # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
       # job needs no more than `contents: read`.

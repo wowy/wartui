@@ -73,6 +73,7 @@ mod bonds;
 mod error;
 mod link;
 mod radio;
+mod waker;
 
 // The same two that `tests/integration` joins the radio with, for the tests that need its clock.
 #[cfg(test)]
@@ -87,7 +88,7 @@ mod vctrl;
 // Linked for the critical sections its `std` feature provides, which TrouBLE calls by symbol.
 use critical_section as _;
 
-pub use actor::Transport;
+pub use actor::{STOP_WITHIN, Transport};
 pub use bonds::{Bond, BondStore};
 pub use radio::{CentralRadio, PairError};
 

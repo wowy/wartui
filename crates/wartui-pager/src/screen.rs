@@ -22,6 +22,7 @@
 
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
+use wartui_app::settings::Link;
 use wartui_app::settings::form::Form;
 use wartui_app::view::{
     NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
@@ -32,7 +33,8 @@ use crate::capture::Summary;
 use crate::fonts::Fonts;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, GRID_COLUMNS, HOME, MENU, Page, PageStage, ROWS, Screen, Tone, UiState, present,
+    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, ROWS, Screen, Tone, UiState,
+    home_items, present,
 };
 use crate::wording;
 
@@ -43,6 +45,9 @@ pub const HEIGHT: i32 = 222;
 
 /// The gap kept from every edge.
 const MARGIN: i32 = 4;
+
+/// The width of a paragraph's line.
+const LINE_W: i32 = WIDTH - 2 * MARGIN - 4;
 
 /// The colors the screens use.
 pub mod palette {
@@ -122,16 +127,25 @@ pub enum Item {
     },
 }
 
-/// The screen `ui` has up, drawn from `view`. Home, Connecting, Refused, the confirms, both
-/// Stopping screens and Summary need no view; another capture screen without one says the capture
-/// is starting.
+/// The screen `ui` has up, drawn from `view`. Home, the pairing and the Bluetooth adapter's
+/// screens, Connecting, Refused, the confirms, both Stopping screens and Summary need no view;
+/// another capture screen without one says the capture is starting.
 #[must_use]
 pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
     let notice = ui.notice(view.map(|view| view.now_ms));
     match (&ui.screen, view) {
-        (Screen::Home { cursor }, _) => home(&mut canvas, *cursor, notice),
-        (Screen::Connecting, _) => connecting(&mut canvas, notice),
+        (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), notice),
+        (Screen::Connecting, _) => connecting(&mut canvas, ui.link, notice),
+        (Screen::Readying, _) => {
+            let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_READYING);
+            message(&mut canvas, title, body, palette::TEXT, wording::PAIR_HINT);
+        }
+        (Screen::Returning, _) => {
+            let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_RETURNING);
+            message(&mut canvas, title, body, palette::TEXT, "");
+        }
+        (Screen::Pairing(page), _) => pairing(&mut canvas, page),
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
         }
@@ -406,8 +420,19 @@ fn menu(
 
 /// `items` from `y` down, `>` at `cursor`, each cut to end by `right`.
 fn menu_items(canvas: &mut Canvas<'_>, items: &[&str], (cursor, right): (usize, i32), y: i32) {
+    let pitch = canvas.fonts.line(Fonts::BODY) + 6;
+    items_at(canvas, items, (cursor, right), y, pitch);
+}
+
+/// [`menu_items`], each `pitch` below the one before.
+fn items_at(
+    canvas: &mut Canvas<'_>,
+    items: &[&str],
+    (cursor, right): (usize, i32),
+    y: i32,
+    pitch: i32,
+) {
     let mut y = y;
-    let line = canvas.fonts.line(Fonts::BODY) + 6;
     let indent = canvas.fonts.width("> ", Fonts::BODY);
     for (i, item) in items.iter().enumerate() {
         let x = MARGIN + 8;
@@ -417,7 +442,7 @@ fn menu_items(canvas: &mut Canvas<'_>, items: &[&str], (cursor, right): (usize, 
         } else {
             canvas.text(x + indent, y, right - x - indent, item, palette::HINT, Fonts::BODY);
         }
-        y += line;
+        y += pitch;
     }
 }
 
@@ -449,13 +474,74 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
     }
 }
 
-/// Home: the menu, and why the last capture ended or did not start.
-fn home(canvas: &mut Canvas<'_>, cursor: usize, notice: Option<&str>) {
-    menu(canvas, "wartui", &HOME, (cursor, WIDTH), "up/down move  A pick");
-    let Some(notice) = notice else { return };
+/// Home: the menu, and why the last capture ended or did not start. The notice takes lines above
+/// the hint, at most three, and the items close up to leave them.
+fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<&str>) {
+    let items = home_items(link);
+    let labels: Vec<&str> = items.iter().map(|&item| wording::home_item(item, link)).collect();
+    let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
+    let top = canvas.title("wartui") + 4;
     let small = canvas.fonts.line(Fonts::SMALL);
-    // Above the hint, at most three lines.
-    lines_up(canvas, notice, HEIGHT - small - 1 - 4, 3, palette::FAULT);
+    let hint = HEIGHT - small - 1;
+    let mut bottom = hint;
+    if let Some(notice) = notice {
+        let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len().min(3);
+        bottom -= 4 + small * i32::try_from(lines).unwrap_or(3);
+        lines_up(canvas, notice, hint - 4, 3, palette::FAULT);
+    }
+    let rows = i32::try_from(labels.len()).unwrap_or(1).max(1);
+    let pitch = (canvas.fonts.line(Fonts::BODY) + 6).min((bottom - top) / rows);
+    items_at(canvas, &labels, (at, WIDTH), top, pitch);
+    let on_link = cursor == HomeItem::Link;
+    canvas.hint(if on_link { wording::HOME_LINK_HINT } else { wording::HOME_HINT });
+}
+
+/// Pairing: what it did, then how it ended. The latest steps show when they do not all fit.
+fn pairing(canvas: &mut Canvas<'_>, page: &PairPage) {
+    let top = canvas.title(wording::PAIR_TITLE) + 2;
+    let (small, body) = (canvas.fonts.line(Fonts::SMALL), canvas.fonts.line(Fonts::BODY));
+    let mut steps = vec![(wording::CONNECTING_BLUETOOTH, Tone::Hint)];
+    steps.extend(page.steps.iter().map(|(text, tone)| (text.as_str(), *tone)));
+    let mut after: Vec<(String, u8, Color)> = Vec::new();
+    if let Some(end) = &page.end {
+        let lines = wrap(canvas.fonts, &wording::ascii(&end.text), LINE_W, Fonts::BODY);
+        after.extend(lines.into_iter().map(|line| (line, Fonts::BODY, tone_color(end.tone))));
+        if end.again.is_some() {
+            let lines = wrap(canvas.fonts, wording::PAIR_AGAIN, LINE_W, Fonts::SMALL);
+            after.extend(lines.into_iter().map(|line| (line, Fonts::SMALL, palette::TEXT)));
+        }
+    }
+    let height = |size: u8| if size == Fonts::BODY { body } else { small };
+    let used: i32 = after.iter().map(|(_, size, _)| height(*size)).sum();
+    let bottom = HEIGHT - small - 3;
+    let room = usize::try_from((bottom - top - used - 4).max(0) / small).unwrap_or(0);
+    let last = steps.len().saturating_sub(1);
+    let mut lines: Vec<(String, Color)> = Vec::new();
+    for (i, (text, tone)) in steps.iter().enumerate() {
+        // The step under way is the one to read.
+        let now = i == last && page.end.is_none() && *tone == Tone::Hint;
+        let color = if now { palette::TEXT } else { tone_color(*tone) };
+        let wrapped = wrap(canvas.fonts, &wording::ascii(text), LINE_W, Fonts::SMALL);
+        lines.extend(wrapped.into_iter().map(|line| (line, color)));
+    }
+    let mut y = top;
+    for (line, color) in lines.iter().skip(lines.len().saturating_sub(room)) {
+        canvas.text(MARGIN + 4, y, WIDTH, line, *color, Fonts::SMALL);
+        y += small;
+    }
+    y += 4;
+    for (line, size, color) in &after {
+        if y + height(*size) > bottom {
+            break;
+        }
+        canvas.text(MARGIN + 4, y, WIDTH, line, *color, *size);
+        y += height(*size);
+    }
+    canvas.hint(match &page.end {
+        None => wording::PAIR_HINT,
+        Some(end) if end.again.is_some() => wording::PAIR_AGAIN_HINT,
+        Some(_) => wording::PAIR_ENDED_HINT,
+    });
 }
 
 /// `text` wrapped in small lines whose last ends at `bottom`, at most `most`, the last cut with
@@ -562,10 +648,14 @@ fn confirm_delete(canvas: &mut Canvas<'_>, list: &[CaptureRow], what: Deleting, 
     message(canvas, &title, &body, color, wording::DELETE_HINT);
 }
 
-/// Connecting: what it looks for, and the transport's latest reason.
-fn connecting(canvas: &mut Canvas<'_>, notice: Option<&str>) {
+/// Connecting: what it looks for over `link`, and the transport's latest reason.
+fn connecting(canvas: &mut Canvas<'_>, link: Link, notice: Option<&str>) {
     let y = canvas.title("Connecting") + 4;
-    canvas.text(MARGIN + 4, y, WIDTH, wording::CONNECTING, palette::TEXT, Fonts::BODY);
+    let looking = match link {
+        Link::Usb => wording::CONNECTING,
+        Link::Bluetooth => wording::CONNECTING_BLUETOOTH,
+    };
+    canvas.text(MARGIN + 4, y, WIDTH, looking, palette::TEXT, Fonts::BODY);
     if let Some(notice) = notice {
         let small = canvas.fonts.line(Fonts::SMALL);
         lines_up(canvas, notice, HEIGHT - small - 1 - 4, 5, palette::WARNING);
@@ -594,6 +684,7 @@ fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
             palette::FAULT,
         ));
     }
+    after.extend(summary.left.iter().map(|left| (left.clone(), palette::WARNING)));
     after.extend(summary.held.iter().map(|path| (wording::held_port(path), palette::WARNING)));
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;

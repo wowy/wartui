@@ -725,3 +725,57 @@ and the second. Each run was a process of its own.
   or filled the link.
 - **Whether the patched module loads**, and **why other MT7921AU users have not reported the
   fault**, both as on 2026-12-10.
+
+## `wartui-pager` over Bluetooth — bench on 9D:6C, 2026-12-11 and 12
+
+The Pager app of #467, with its Link row, its Pair device item and the helper that holds the
+Pager's Bluetooth. It ran over SSH, not from a payload, with its config and bonds in `/tmp`. The
+buttons were pressed by writing input events to `/dev/input/event0`, and the screen was read from
+`/dev/fb0`. The first evening 9D:6C ran firmware 3.0.1 and its 14 nodes 0.7.3, and the next
+morning 3.0.4 and 0.8.0.
+
+| Check | Result |
+| --- | --- |
+| The Link row | Saved at every one of 45 presses |
+| Pair device, window closed | Refused with the reason. Nothing kept |
+| Pair device, window open | Paired in about 3 s. Again: already paired |
+| Pair device, two devices near | Refused to choose: `several devices are near: power off the others` |
+| A capture with no pairing held | Refused, naming Pair device |
+| A WiFi capture, nodes on 0.8.0 | 14 nodes, MTU 182, 61 networks in 119 sightings over 2 minutes. 1,273 rows written, 0 dropped |
+
+**Every exit gave the Pager's Bluetooth back**: btusb on both interfaces, no pending `uci` change to
+blue5, and blue5 scanning.
+
+| Exit | Bluetooth back after |
+| --- | --- |
+| Stop capture | 1.5 s from the link's close |
+| B while it was getting Bluetooth ready | About 1.5 s |
+| `SIGINT` to the group, then `SIGKILL` 1 s later | About 0.5 s from the `SIGKILL`. All 1,390 rows were saved within 0.25 s of the `SIGINT` |
+| `SIGKILL` of the app's group | About 2 s |
+| `SIGABRT`, for a crash | About 1.5 s |
+| `SIGKILL` of the app and the helper | The next launch repaired it in about 1.5 s |
+
+### A radio thread that never slept
+
+The first build took 94.5% of the Pager's one core and left it 0% idle. The waker tokio's
+`block_on` polls with can differ from its own clone by vtable address in an optimized build.
+embassy compares wakers with `will_wake`, read each poll's waker as a new one, and woke the thread
+again: about 10,000 polls a second. With `crates/wartui-central/src/waker.rs` the app takes 4 to
+5% and leaves the Pager 80 to 86% idle, scan running or not. The earlier benches of the central did
+not measure the processor.
+
+### The screen stays taken after a USB capture, over SSH
+
+A USB capture restarts `pineapd` when it starts and when it ends. Twice, a run over SSH that did so
+left the firmware's `UI_RELEASE` hanging, with the screen on the app's last picture, until a reboot.
+The firmware logged `[PineAp] Error writing` as `pineapd` went down. Runs over SSH that used only Bluetooth
+restart no `pineapd`, and both gave the screen back at once. From the installed v0.3.0-rc.1 payload,
+started and stopped with the buttons, the same USB capture gave the screen back, though `pineapd`
+restarted twice there too, 6 s apart. That was one run, so why a run over SSH differs is not known.
+
+### What this does not settle
+
+- **The Bluetooth app from a payload.** Every Bluetooth run here was over SSH.
+- **A long capture**, and one with Bluetooth scanning on the nodes.
+- **A `uci commit` by someone else during a capture**, which would save blue5's moved setting. The
+  app corrects it afterwards. Only tests have run that path.

@@ -164,3 +164,32 @@ fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
         assert_eq!(planned.config.bluetooth, Some(bluetooth));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn session_records_the_link_the_run_is_over_when_it_starts() {
+    for (over, kind) in [(Link::Usb, "usb"), (Link::Bluetooth, "bluetooth")] {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let now = NaiveDate::from_ymd_opt(2026, 12, 5).and_then(|d| d.and_hms_opt(9, 20, 0));
+        let saved = Config::default();
+        let planned =
+            capture::session_config(dir.path(), now.expect("a time"), &saved, false, false)
+                .expect("the directory is created");
+        let path = planned.path.clone();
+        let link =
+            SimTransport::new(SimConfig { node_count: 1, speed: 60.0, ..SimConfig::default() })
+                .start()
+                .expect("starting the simulator");
+        let session = capture::start(link, None, planned, Settings::default().over(over))
+            .map_err(|refused| refused.why)
+            .expect("started");
+        let summary = timeout(WAIT, capture::stop(session, &path, None, false))
+            .await
+            .expect("stopped in time");
+        assert!(!summary.failed);
+        assert_eq!(summary.left, None);
+        let conn = open_readonly(&path).expect("reopening the capture");
+        let recorded: String =
+            conn.query_row("SELECT link FROM capture", [], |r| r.get(0)).expect("capture row");
+        assert_eq!(recorded, kind);
+    }
+}

@@ -25,8 +25,10 @@
 //! row left where the store put it keeps the store's spelling, a hand-written `true` included;
 //! only a moved row is rewritten. [`apply_excluded`] applies and saves only the excluded list,
 //! [`Settings::save_excluded`] saves it with no engine to tell, [`Settings::save_wait_for_fix`]
-//! saves only `[gps] wait-for-fix`, and [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an upload reads them from the saved
-//! copy, so they save alone, a capture running or none.
+//! saves only `[gps] wait-for-fix`, and [`Settings::save_link`] only `[device] link`: a front end
+//! that picks the link before a run saves it there, and the run then has none to save.
+//! [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an
+//! upload reads them from the saved copy, so they save alone, a capture running or none.
 //!
 //! **[`Settings::save`] saves the rows the host holds with no capture running**, by the code
 //! `apply` saves them with: a phone's settings screen is open between captures too, to forget the
@@ -217,6 +219,23 @@ impl Settings {
             let state = self.lock();
             let mut written = state.saved.clone();
             written.gps.wait_for_fix = wait_for_fix_key(wait);
+            state.prepare(written)
+        };
+        self.write(pending?)
+    }
+
+    /// Save `link` as the one that reaches the device, over the settings as last saved. Nothing
+    /// else changes. For the link picked with no run over another: a run whose bridge has
+    /// announced itself saves its own in every write.
+    ///
+    /// # Errors
+    /// Why nothing was saved.
+    pub fn save_link(&self, link: Link) -> Result<String, SaveError> {
+        let _saving = self.saving();
+        let pending = {
+            let state = self.lock();
+            let mut written = state.saved.clone();
+            written.bridge.link = link_written(link, written.bridge.link);
             state.prepare(written)
         };
         self.write(pending?)

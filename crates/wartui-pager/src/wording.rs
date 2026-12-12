@@ -20,8 +20,8 @@
 //! `Display` from `wartui-proto`, goes through [`ascii`], which every text item on screen passes
 //! (`crate::screen`).
 //!
-//! An upload's and an export's wording is in [`upload`], and read from here. A delete's is below,
-//! beside the rest.
+//! An upload's and an export's wording is in [`upload`], and the Bluetooth link's in [`bluetooth`],
+//! both read from here. A delete's is below, beside the rest.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -29,7 +29,7 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, SaveError, SettingsEdit};
+use wartui_app::settings::{Applied, Link, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
     ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown, ShareShown, View,
@@ -43,7 +43,16 @@ use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
+use crate::ui::HomeItem;
+
+pub mod bluetooth;
 pub mod upload;
+pub use bluetooth::{
+    ADAPTER_ABSENT, ADAPTER_BUSY, ADAPTER_LEFT, ADAPTER_NOT_TAKEN, ADAPTER_READYING,
+    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_TITLE, CONNECTING_BLUETOOTH,
+    PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE, link_unsaved,
+    pair_failure, pair_step, paired,
+};
 pub use upload::*;
 
 /// Shown for a value not known yet.
@@ -313,7 +322,10 @@ pub fn fault(fault: &Fault) -> String {
         Fault::BridgeIncompatible { bridge, host, standing } => {
             incompatible(*bridge, *host, *standing)
         }
-        Fault::LinkDown(link) => format!("link down: {}", link.detail),
+        Fault::LinkDown(link) => {
+            let named = bluetooth::link_fault(link.kind, &link.detail);
+            format!("link down: {}", named.as_ref().unwrap_or(&link.detail))
+        }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
@@ -421,7 +433,26 @@ pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 /// while it reconnects, so one sent now would cut the node whenever the device comes back.
 pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
-/// The Connecting screen's line while no device has answered.
+/// A Home item, the link one showing `link`.
+#[must_use]
+pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
+    match (item, link) {
+        (HomeItem::Link, Link::Usb) => "Link  < USB >",
+        (HomeItem::Link, Link::Bluetooth) => "Link  < Bluetooth >",
+        (HomeItem::Pair, _) => "Pair device",
+        (HomeItem::Wifi, _) => "Start WiFi capture",
+        (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
+        (HomeItem::Captures, _) => "Captures",
+        (HomeItem::Exit, _) => "Exit",
+    }
+}
+
+/// Home's hint.
+pub const HOME_HINT: &str = "up/down move  A pick";
+/// Home's hint on the link's row.
+pub const HOME_LINK_HINT: &str = "up/down move  left/right or A change";
+
+/// The Connecting screen's line over USB while no device has answered.
 pub const CONNECTING: &str = "looking for the device on USB...";
 
 /// The Connecting screen's line when no CH343 is attached. The transport's own text names a
@@ -430,7 +461,8 @@ pub const CONNECTING: &str = "looking for the device on USB...";
 pub const NO_BRIDGE: &str =
     "no wartui device on the USB-A port: check its cable goes to the board's DATA port";
 
-/// Why the wait for the device's `Ready` ended without it, for the Connecting screen.
+/// Why the wait for the device's `Ready` ended without it, for the Connecting screen. A cause only
+/// a Bluetooth link has is worded for one.
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     let text = match why {
@@ -440,7 +472,9 @@ pub fn not_ready(why: &NotReady) -> String {
         {
             NO_BRIDGE.to_owned()
         }
-        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. } => reason.clone(),
+        NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
+            bluetooth::not_ready(*cause, reason).unwrap_or_else(|| reason.clone())
+        }
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),

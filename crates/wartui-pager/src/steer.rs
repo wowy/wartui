@@ -59,6 +59,9 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         }
         Effect::None
         | Effect::Redraw
+        | Effect::SaveLink(_)
+        | Effect::Pair
+        | Effect::PairAgain(_)
         | Effect::StartCapture { .. }
         | Effect::CancelConnect
         | Effect::Home

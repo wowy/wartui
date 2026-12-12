@@ -9,6 +9,9 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::future::{Future as _, poll_fn};
+use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bt_hci_transport::{PacketKind, PacketToController, PacketToHost, ReadHciError, Transport};
@@ -66,6 +69,7 @@ pub struct Controller {
     air: Arc<Mutex<Air>>,
     side: usize,
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Packet>>,
+    polls: AtomicUsize,
 }
 
 /// The two controllers, and what is between them.
@@ -155,8 +159,13 @@ pub fn pair() -> [Arc<Controller>; 2] {
     };
     let air = Arc::new(Mutex::new(air));
     [
-        Arc::new(Controller { air: Arc::clone(&air), side: 0, inbox: a_inbox }),
-        Arc::new(Controller { air, side: 1, inbox: b_inbox }),
+        Arc::new(Controller {
+            air: Arc::clone(&air),
+            side: 0,
+            inbox: a_inbox,
+            polls: AtomicUsize::new(0),
+        }),
+        Arc::new(Controller { air, side: 1, inbox: b_inbox, polls: AtomicUsize::new(0) }),
     ]
 }
 
@@ -232,6 +241,12 @@ impl Controller {
         self.air().sides[self.side].scanning
     }
 
+    /// How often a read of this one has been polled. The stack always has one waiting, and its
+    /// runner goes first, so that is how often the stack's task has run.
+    pub fn polls(&self) -> usize {
+        self.polls.load(Ordering::Relaxed)
+    }
+
     /// Take this adapter away: its transport's reads fail from here.
     pub fn unplug(&self) {
         self.air().sides[self.side].inbox = None;
@@ -248,7 +263,12 @@ impl ErrorType for Controller {
 
 impl Transport for Controller {
     async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Failed> {
-        let (kind, bytes) = self.inbox.lock().await.recv().await.ok_or(Failed::Gone)?;
+        let mut packet = pin!(async { self.inbox.lock().await.recv().await });
+        let packet = poll_fn(|cx| {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+            packet.as_mut().poll(cx)
+        });
+        let (kind, bytes) = packet.await.ok_or(Failed::Gone)?;
         P::read_hci(kind, &mut &bytes[..], rx).map_err(Failed::Malformed)
     }
 

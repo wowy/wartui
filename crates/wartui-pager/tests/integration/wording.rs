@@ -1,16 +1,20 @@
 //! The Pager's words call the board a device and name none of its parts: no text it words for the
-//! operator says "bridge", "CH343", "carrier" or the chip `C5`, or a state named for them.
+//! operator says "bridge", "CH343", "carrier" or the chip `C5`, or a state named for them. Over
+//! Bluetooth, none names what owns the Pager's adapter, a protocol's parts, or a desktop's command.
 
-use crate::common::{BOARDS, SIZES, every_fault, every_note, fleet_of, longest_view, view};
-use wartui_app::ops::NotReady;
+use crate::common::{
+    BOARDS, SIZES, every_fault, every_note, every_pair_failure, every_pair_step, fleet_of,
+    longest_view, paired, view,
+};
+use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Applied, SaveError, SettingsEdit};
-use wartui_app::view::{Fault, NodeStatus, Planning, View};
+use wartui_app::settings::{Applied, Link, SaveError, SettingsEdit};
+use wartui_app::view::{Fault, LinkFault, LinkFaultKind, NodeStatus, Planning, View};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, power_cycled_text};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
-use wartui_pager::ui::{Screen, UiState};
+use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::FanDuty;
@@ -18,6 +22,33 @@ use wartui_proto::link::{BRIDGE_VERSION, End, PowerOutcome, Standing};
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::reset::ResetCause;
 use wartui_proto::sd::SdSpeed;
+
+/// Words for the Bluetooth link's parts, and a desktop's answers, that only a developer reads.
+const PARTS: [&str; 14] = [
+    "btusb",
+    "blue5",
+    "hci",
+    "bond",
+    "usbfs",
+    "kernel",
+    "adapter",
+    "interface",
+    ":1.0",
+    "uci",
+    "wartui bluetooth",
+    "--",
+    "this pc",
+    "dialog",
+];
+
+/// [`assert_plain`], for the Bluetooth link's text.
+fn assert_plain_bluetooth(text: &str) {
+    assert_plain(text);
+    let lower = text.to_lowercase();
+    for word in PARTS {
+        assert!(!lower.contains(word), "{word}: {text}");
+    }
+}
 
 /// Fails when `text` says a word an everyday screen never says: the board's parts, the states
 /// named for them, or the chip `C5` as a word of its own. A `:` joins a word, so an address's
@@ -214,8 +245,11 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
         let index = view.nodes.first().map_or(0, |node| node.slot.index);
         let slot = Slot::from_u8(index).expect("a slot");
         let screens = [
-            Screen::Home { cursor: 0 },
+            Screen::Home { cursor: HomeItem::Wifi },
             Screen::Connecting,
+            Screen::Readying,
+            Screen::Returning,
+            Screen::Pairing(PairPage::default()),
             Screen::Fleet { selected: index },
             Screen::Node { index },
             Screen::PowerCycle { index, slot, label: "N1".to_owned() },
@@ -230,4 +264,184 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
             }
         }
     }
+}
+
+#[test]
+fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
+    let fixed = [
+        wording::ADAPTER_TITLE,
+        wording::ADAPTER_READYING,
+        wording::ADAPTER_RETURNING,
+        wording::ADAPTER_ABSENT,
+        wording::ADAPTER_BUSY,
+        wording::ADAPTER_NOT_TAKEN,
+        wording::ADAPTER_LEFT,
+        wording::ADAPTER_SETTING_LEFT,
+        wording::ADAPTER_SLOW,
+        wording::CONNECTING_BLUETOOTH,
+        wording::PAIR_TITLE,
+        wording::PAIR_AGAIN,
+        wording::PAIR_HINT,
+        wording::PAIR_ENDED_HINT,
+        wording::PAIR_AGAIN_HINT,
+        wording::HOME_HINT,
+        wording::HOME_LINK_HINT,
+    ];
+    for text in fixed {
+        assert_plain_bluetooth(text);
+    }
+    for link in [Link::Usb, Link::Bluetooth] {
+        for &item in home_items(link) {
+            assert_plain_bluetooth(wording::home_item(item, link));
+        }
+    }
+    assert_eq!(
+        wording::link_unsaved("wartui.toml: permission denied"),
+        "the link is kept for this run only, not saved: wartui.toml: permission denied"
+    );
+}
+
+#[test]
+fn pairing_wording_is_plain_when_given_any_step() {
+    let words = every_pair_step().iter().map(wording::pair_step).collect::<Vec<_>>();
+    for text in &words {
+        assert_plain_bluetooth(text);
+    }
+    assert_eq!(
+        words,
+        [
+            "forgetting the pairing with 9D:6C...",
+            "no pairing with 9D:6C to forget",
+            "checking the pairing with 9D:6C...",
+            "waiting for the device to answer...",
+            "the device reports: updating the radio to the bundled image (40%)",
+            "the device has forgotten this Pager: pairing again...",
+            "pairing with 9D:6C...",
+            "9D:6C was not reached: trying once more...",
+        ]
+    );
+}
+
+#[test]
+fn pairing_wording_is_plain_when_given_any_result() {
+    assert_eq!(wording::paired(&paired(false)), "paired with 9D:6C");
+    assert_eq!(wording::paired(&paired(true)), "already paired with 9D:6C");
+    for failure in every_pair_failure() {
+        let text = wording::pair_failure(&failure);
+        assert_plain(&text);
+        // A failure of the Pager's own Bluetooth ends in the stack's words.
+        if !text.contains("the Pager's Bluetooth failed") {
+            assert_plain_bluetooth(&text);
+        }
+        let said = match failure {
+            PairFailure::NotFound(TransportError::NotFound { bridge: Some(_), .. }) => {
+                "9D:6C was not heard over Bluetooth: check it is powered and near"
+            }
+            PairFailure::NotFound(TransportError::NotFound { .. }) => {
+                "no device heard over Bluetooth: check it is powered and near"
+            }
+            PairFailure::NotFound(TransportError::SeveralAdvertising { .. }) => {
+                "several devices are near: power off the others"
+            }
+            PairFailure::NotKept { .. } => "power-cycle the device and pair within 2 minutes",
+            PairFailure::Unserved { .. } => "forgotten the pairing",
+            PairFailure::NotFound(_)
+            | PairFailure::NotListed(_)
+            | PairFailure::Unavailable(_)
+            | PairFailure::Stack(_)
+            | PairFailure::CouldNotPair { .. } => "try again",
+            PairFailure::Unproved { .. } => continue,
+        };
+        assert!(text.contains(said), "{said} in {text}");
+    }
+}
+
+/// Each cause a Bluetooth link ends for, its kind in a running capture, the transport's own text,
+/// and what the Pager says of it.
+fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str)> {
+    let bridge = || "9D:6C".to_owned();
+    let pair = "pick Pair device on Home";
+    let none_near = TransportError::NotFound { bridge: Some(bridge()), secs: 12 };
+    let several = TransportError::SeveralAdvertising { bridges: "9D:6C, 44:C0".to_owned() };
+    let failed = TransportError::Bluetooth("the device is gone".to_owned());
+    let off = "the radio is off: turn it on in this PC's settings".to_owned();
+    vec![
+        (
+            DisconnectCause::NotBonded,
+            LinkFaultKind::NotBonded,
+            TransportError::NotBonded { bridge: bridge() }.to_string(),
+            pair,
+        ),
+        (
+            DisconnectCause::MaybeNotBonded,
+            LinkFaultKind::MaybeNotBonded,
+            TransportError::MaybeNotBonded { bridge: bridge() }.to_string(),
+            pair,
+        ),
+        (
+            DisconnectCause::StaleBond,
+            LinkFaultKind::StaleBond,
+            "this PC holds a bond the device does not".to_owned(),
+            pair,
+        ),
+        (
+            DisconnectCause::NotAdvertising,
+            LinkFaultKind::NotAdvertising,
+            none_near.to_string(),
+            "no device heard over Bluetooth: check it is powered and near",
+        ),
+        (
+            DisconnectCause::SeveralAdvertising,
+            LinkFaultKind::SeveralAdvertising,
+            several.to_string(),
+            "several devices are near: power off the others",
+        ),
+        (
+            DisconnectCause::RadioOff,
+            LinkFaultKind::RadioOff,
+            off.clone(),
+            "the Pager's Bluetooth is off",
+        ),
+        (
+            DisconnectCause::NotAuthorized,
+            LinkFaultKind::NotAuthorized,
+            off,
+            "the Pager's Bluetooth is off",
+        ),
+        (
+            DisconnectCause::Other,
+            LinkFaultKind::Other,
+            failed.to_string(),
+            "the Pager's Bluetooth failed: the device is gone",
+        ),
+    ]
+}
+
+#[test]
+fn bluetooth_wording_names_the_pagers_answer_when_the_link_is_down() {
+    for (cause, kind, reason, said) in bluetooth_ends() {
+        for why in [
+            NotReady::Down { reason: reason.clone(), cause },
+            NotReady::Retried { reason: reason.clone(), cause },
+        ] {
+            let text = wording::not_ready(&why);
+            assert_plain_bluetooth(&text);
+            assert!(text.contains(said) && !text.contains("USB"), "{cause:?}: {text}");
+        }
+        let fault = Fault::LinkDown(LinkFault { kind, detail: reason });
+        let text = wording::fault(&fault);
+        assert_plain_bluetooth(&text);
+        assert!(text.starts_with("link down: ") && text.contains(said), "{kind:?}: {text}");
+    }
+}
+
+#[test]
+fn bluetooth_wording_says_to_start_again_when_the_radio_died_in_a_capture() {
+    let detail = TransportError::Bluetooth("the device is gone".to_owned()).to_string();
+    let fault = Fault::LinkDown(LinkFault { kind: LinkFaultKind::Other, detail });
+    assert_eq!(
+        wording::fault(&fault),
+        "link down: the Pager's Bluetooth failed: the device is gone; if it stays, stop the \
+         capture and start again"
+    );
 }

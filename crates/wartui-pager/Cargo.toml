@@ -22,11 +22,21 @@ tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "sync", "
 tracing = "0.1.44"
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
+wartui-central = { path = "../wartui-central" }
 wartui-core = { path = "../wartui-core" }
 wartui-desktop = { path = "../wartui-desktop" }
 wartui-proto = { path = "../wartui-proto" }
 
+# The Pager's Bluetooth adapter, which exists on Linux alone (`src/adapter/usb.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+wartui-usb = { path = "../wartui-usb" }
+
 [dev-dependencies]
+# A Bluetooth adapter that fails, for the radio to die on.
+bt-hci-transport = "0.1.0"
+embedded-io = "0.7.1"
+# The streams of a fake radio.
+futures-util = "0.3.34"
 # The render example's PNGs.
 png = "0.18.1"
 tempfile = "3.27.0"
