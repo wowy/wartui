@@ -222,6 +222,8 @@ impl SettingsEdit {
             gps_rate: self.gps_rate_hz,
             remember_bridge: self.remember_bridge,
             wait_for_fix: self.wait_for_fix,
+            // The Pager app's alone: a save from a phone keeps what is stored.
+            pager_screen: None,
             api_keys: self.api_keys,
             excluded_ssids: self.excluded_ssids,
         })

@@ -8,7 +8,7 @@ use crate::common::{
 };
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Applied, Link, SaveError, SettingsEdit};
+use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, NodeStatus, Planning, View};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, power_cycled_text};
@@ -144,6 +144,10 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for row in rows {
         assert_plain(wording::row(row));
     }
+    assert_plain(wording::SCREEN_ROW);
+    for screen in PagerScreen::ALL {
+        assert_plain(wording::pager_screen(screen));
+    }
     let locks = [Lock::NoBridge, Lock::NoFan, Lock::ScanStopped, Lock::EvenDeal, Lock::NoSlot];
     for lock in locks {
         assert_plain(wording::lock(lock));
@@ -166,7 +170,9 @@ fn wording_never_says_jargon_when_every_setting_is_applied() {
         };
         let applied =
             Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
-        assert_plain(&wording::applied(&edit, &applied));
+        for screen in PagerScreen::ALL {
+            assert_plain(&wording::applied(&edit, Some(screen), &applied));
+        }
     }
 }
 

@@ -17,7 +17,7 @@ use common::{all_alive, capture_rows, fleet_of, longest_view, view, with_each_fa
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, Settings};
+use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::view::View;
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::store::{UploadRecord, UploadSite};
@@ -64,8 +64,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
     );
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
-    let settings = |cursor| {
+    let settings = |screen, cursor| {
         UiState::at(Screen::Settings {
+            screen,
             form: Box::new(Form::open(&fleet, &Settings::default())),
             cursor,
         })
@@ -77,11 +78,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut applied = UiState::at(Screen::Menu { cursor: 1 });
     applied.say(
         "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
-         range; saved to /root/.config/wartui/wartui.toml"
+         range; screen awake, dimmed; saved to /root/.config/wartui/wartui.toml"
             .to_owned(),
         Some(fleet.now_ms),
     );
-    let mut busy = settings(0);
+    let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
@@ -232,8 +233,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
-        ("settings", settings(0), Some(&fleet)),
-        ("settings-scrolled", settings(ROWS.len() - 1), Some(&fleet)),
+        ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
+        ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
+        ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),
+        ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
+        ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),

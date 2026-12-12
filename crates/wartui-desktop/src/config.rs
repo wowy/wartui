@@ -272,7 +272,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use wartui_app::settings::{
-        ApiKeys, Bridge, Config, Gps, Link, SettingsError, SettingsStore, load, serialize,
+        ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, SettingsError, SettingsStore, load,
+        serialize,
     };
 
     use super::{ConfigFile, default_path_in, state_dir_in};
@@ -392,6 +393,7 @@ mod tests {
                 link: Some(Link::Bluetooth),
             },
             gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) },
+            pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),
                 wigle_name: "AIDexamplename".to_owned(),

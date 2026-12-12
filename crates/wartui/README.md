@@ -430,6 +430,9 @@ link = "bluetooth"
 device-rate-hz = 5
 wait-for-fix = false
 
+[pager]
+screen = "awake-dimmed"
+
 [api-keys]
 wdgwars = ""
 wigle-name = ""
@@ -446,6 +449,7 @@ wigle-token = ""
 | `[device] link`        | `usb`   | `usb` or `bluetooth`: how commands reach the device; see "The Bluetooth link"  |
 | `[gps] device-rate-hz` | `5`     | Fixes a second from a device's GPS receiver, 1–5; settings' `update rate`      |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
+| `[pager] screen`       | `normal` | `normal`, `awake-dimmed` or `awake-full`: the Pager's screen while `wartui-pager` runs; see [its manual](../wartui-pager/README.md#the-screen) |
 | `[api-keys] wdgwars`   | `""`    | WDGWars API key; settings writes the empty key so there is a place to paste it |
 | `[api-keys] wigle-name` | `""`   | WiGLE API Name, as its account page gives it                                   |
 | `[api-keys] wigle-token` | `""`  | WiGLE API Token, as its account page gives it                                  |
@@ -459,7 +463,8 @@ entry that is empty, over 32 bytes, or listed twice is refused too, naming the f
 only `[device]`, and treat a broken file as no device remembered, so it cannot stop them.
 `bluetooth pair` ignores `link`. `update-device` reads only `[device]`, and refuses a broken file,
 since it decides which board gets firmware. `flash-nodes` never
-reads the file. Settings (`c`) rewrites the whole file on save.
+reads the file. Settings (`c`) rewrites the whole file on save. It has no row for `[pager]`, and
+keeps it as the file has it.
 The waiting-for-GPS pop-up's box writes `[gps] wait-for-fix = false` when ticked, and drops the
 key when unticked.
 `run` writes `[device] mac`, `serial` and `bluetooth-address` when the device it remembers

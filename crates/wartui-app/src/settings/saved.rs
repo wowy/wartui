@@ -23,10 +23,12 @@
 //! they moved, and never reach the store: the bridge stores every pool, planner, duty,
 //! wardrive esp and log setting it is sent, and an unmoved bluetooth row would restate the scan. A
 //! row left where the store put it keeps the store's spelling, a hand-written `true` included;
-//! only a moved row is rewritten. [`apply_excluded`] applies and saves only the excluded list,
-//! [`Settings::save_excluded`] saves it with no engine to tell, [`Settings::save_wait_for_fix`]
-//! saves only `[gps] wait-for-fix`, and [`Settings::save_link`] only `[device] link`: a front end
-//! that picks the link before a run saves it there, and the run then has none to save.
+//! only a moved row is rewritten. The `[pager]` table is the Pager app's alone, so an edit from any
+//! other front end carries `None` for it and the save keeps what is stored.
+//! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
+//! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
+//! [`Settings::save_link`] only `[device] link`: a front end that picks the link before a run saves
+//! it there, and the run then has none to save.
 //! [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an
 //! upload reads them from the saved copy, so they save alone, a capture running or none.
 //!
@@ -52,8 +54,8 @@ use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
 use super::{
-    ApiKeys, Bridge, Config, Gps, Link, SerializeError, SettingsStore, excluded_ssid_bytes,
-    serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, SerializeError, SettingsStore,
+    excluded_ssid_bytes, serialize,
 };
 
 /// Why a save wrote nothing.
@@ -93,6 +95,9 @@ pub struct SettingsEdit {
     pub remember_bridge: bool,
     /// Whether `run` holds the scan for a GPS fix, from the next launch.
     pub wait_for_fix: bool,
+    /// What the Pager's screen does, from the Pager app, or `None` to keep what is stored: no other
+    /// front end has a row for it.
+    pub pager_screen: Option<PagerScreen>,
     /// The keys as typed, which are trimmed before they are saved.
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
@@ -425,6 +430,10 @@ impl State {
         } else {
             Some(rate)
         };
+        let screen = match edit.pager_screen {
+            Some(screen) if screen != self.saved.pager.screen() => pager_screen_key(screen),
+            _ => self.saved.pager.screen,
+        };
         let written = Config {
             excluded_ssids: edit.excluded_ssids.clone(),
             bridge: Bridge {
@@ -434,6 +443,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { bridge_rate_hz, wait_for_fix },
+            pager: Pager { screen },
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -481,6 +491,14 @@ impl State {
 /// `[gps] wait-for-fix` as written for `wait`: absent to wait, `false` to skip.
 const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
+}
+
+/// `[pager] screen` as written for `screen`: absent for the Pager's own behavior.
+const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
+    match screen {
+        PagerScreen::Normal => None,
+        PagerScreen::AwakeDimmed | PagerScreen::AwakeFull => Some(screen),
+    }
 }
 
 /// What `[device] link` says once `link` is saved over `saved`: absent stays absent for USB,

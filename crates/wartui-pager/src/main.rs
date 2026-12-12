@@ -39,6 +39,13 @@
 //! runtime shut down only at exit. A signal stop sends no `LED FINISH`: the payload hands the LED
 //! back itself, since the `LED` command takes about 0.4 s of that second.
 //!
+//! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
+//! too, and an apply on Settings changes it. A config file that does not load leaves the Pager's
+//! own behavior, and the capture's start says why. As the loop ends it goes back to normal, ahead
+//! of the capture's stop and without waiting, so on a stop signal the level is back before the
+//! commit, which the `SIGKILL` can cut off. The thread is joined once the loop has returned, and
+//! the handle's drop does the same on any other way out.
+//!
 //! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
 //! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
 //! `SQLITE_TMPDIR`, else `TMPDIR`, else `/var/tmp`, and on the Pager `/var` links to `/tmp`, a
@@ -90,7 +97,7 @@ use pagerctl::{Buttons, Pager};
 use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
-use wartui_app::settings::{self, Config, Link, Settings, SettingsStore};
+use wartui_app::settings::{self, Config, Link, PagerScreen, Settings, SettingsStore};
 use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
 use wartui_bridge::ble::BleTransport;
@@ -103,6 +110,7 @@ use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::adapter::{self, Adapter, Keeper, Taking};
+use wartui_pager::awake::Awake;
 use wartui_pager::capture::{self, Borrowed, LOOT_DIR, NotStarted, Summary};
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
@@ -276,7 +284,17 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let clean = runtime.block_on(run(args, &fonts, &device, buttons));
+    let screen = match load_saved(args) {
+        Ok((saved, _)) => saved.pager.screen(),
+        Err(error) => {
+            tracing::warn!(error, "the screen stays the Pager's own");
+            PagerScreen::Normal
+        }
+    };
+    // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
+    let awake = Awake::start(screen);
+    let clean = runtime.block_on(run(args, &fonts, &device, &awake, screen, buttons));
+    awake.stop();
     device.stop();
     tracing::info!("the Pager's screen and buttons stopped");
     // Not waited on: what is left is a blocking call nobody awaits.
@@ -374,12 +392,15 @@ impl Phase {
     }
 }
 
-/// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. Returns
-/// whether every capture stopped cleanly.
+/// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. `screen` is
+/// what `awake` keeps the Pager's screen at as it starts. Returns whether every capture stopped
+/// cleanly.
 async fn run(
     args: &Args,
     fonts: &Fonts,
     device: &Device,
+    awake: &Awake,
+    screen: PagerScreen,
     mut buttons: mpsc::Receiver<Buttons>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -388,6 +409,7 @@ async fn run(
     let mut upload = Upload::new(Endpoints::live(), reports_tx);
     let (exports_tx, mut exports) = mpsc::unbounded_channel();
     let mut ui = UiState::new();
+    ui.pager_screen = screen;
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
     let mut lights = Lights::new();
@@ -521,7 +543,11 @@ async fn run(
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
+                            let before = ui.pager_screen;
                             steer(&mut ui, effect, &running.session.controls(), &snapshot);
+                            if ui.pager_screen != before {
+                                awake.set(ui.pager_screen);
+                            }
                         }
                     }
                 }
@@ -624,6 +650,8 @@ async fn run(
         at_home = home;
         draw(&ui, view.as_ref());
     }
+    // First, and not waited for: the capture's commit can outlast a stop signal's second.
+    awake.set(PagerScreen::Normal);
     match phase {
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;

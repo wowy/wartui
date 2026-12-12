@@ -5,6 +5,7 @@
 mod common;
 
 mod adapter;
+mod awake;
 mod captures;
 mod device;
 mod pairing;

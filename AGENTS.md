@@ -383,8 +383,10 @@ the bottom one and a crate of its own.
   uncommitted; `adapter` borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel,
   through a helper process that gives it back, and changes the Pager through the same seam as
   `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights` turns the view into the
-  status LED and the vibration motor; `device` gives
-  the `Pager` to a paint thread and reads its buttons on another; `wording` is its own, in
+  status LED and the vibration motor; `awake` keeps the screen on as `[pager] screen` says, from
+  launch, by waking Hak5's daemon over its socket, its rules pure and its backlight behind `Panel`;
+  `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
+  own, in
   the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
   WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words

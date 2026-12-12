@@ -169,6 +169,18 @@ fn settings_save_host_rows_when_no_capture_runs() {
 }
 
 #[test]
+fn settings_save_keeps_pager_table_when_a_phone_saves() {
+    let store = Memory::holding("[pager]\nscreen = \"awake-full\"\n");
+    let settings = Settings::open(store.clone(), None).expect("the store opens");
+
+    settings.save(host_rows(true, false)).expect("converted");
+
+    let text = store.text().expect("saved");
+    assert!(text.contains("wait-for-fix = false"), "the save landed: {text}");
+    assert!(text.contains("[pager]\nscreen = \"awake-full\""), "{text}");
+}
+
+#[test]
 fn settings_save_refuses_edit_when_rate_is_out_of_range() {
     let store = Arc::new(Memory::default());
     let settings = Settings::open(store.clone(), None).expect("opens empty");

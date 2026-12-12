@@ -1345,6 +1345,28 @@ mod tests {
     }
 
     #[test]
+    fn ui_keeps_pager_table_when_modal_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("wartui.toml");
+        std::fs::write(&target, "[pager]\nscreen = \"awake-dimmed\"\n").unwrap();
+        let saved = config::load(Some(&target)).expect("a valid file");
+        let snapshot = busy();
+        let (tx, _rx) = mpsc::channel(4);
+        let mut ui = steering(&tx, saving(&target, saved));
+        ui.on_key(key(KeyCode::Char('c')), &snapshot);
+        while ui.modal().expect("open").selected != Field::WaitForGps {
+            ui.on_modal_key(key(KeyCode::Down), &snapshot);
+        }
+        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
+
+        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
+
+        let text = std::fs::read_to_string(&target).expect("saved");
+        assert!(text.contains("wait-for-fix = false"), "the save landed: {text}");
+        assert!(text.contains("[pager]\nscreen = \"awake-dimmed\""), "{text}");
+    }
+
+    #[test]
     fn ui_says_only_why_not_saved_when_wait_for_gps_moves_with_nowhere_to_save() {
         let snapshot = busy();
         let (tx, _rx) = mpsc::channel(4);
