@@ -118,8 +118,9 @@ CTS high, and the P4 waits rather than drops.
 
 **Each `Status` carries the device's own health** (`health`): the P4's die temperature, read from
 its temperature sensor for that `Status` (`src/tsens.rs`), and the C6's latest `Up::Health`, its die
-temperature, rail and heap, or none before the C6 has sent one. esp-hal has no P4 sensor driver, so
-`src/tsens.rs` follows ESP-IDF's by hand, at one range that reads up to about 91 °C.
+temperature, rail and heap, or none before the C6 has sent one. `src/tsens.rs` follows ESP-IDF's
+driver by hand, at one range that reads up to about 91 °C, and takes neither esp-hal's P4 sensor
+driver nor its `TSENS` singleton; moving to them is issue #640.
 
 ## First flash
 
@@ -400,8 +401,9 @@ record and identifies the card again at the new clock. `Status` reports the sett
 does not answer at it reads `NoCard`. Both stay at or below 25 MHz, where the driver switches a card
 to high speed.
 
-**The card runs on core 0, with everything else, and core 1 is never started.** esp-storage
-stalls the other core for every flash write, wherever it is. On the bench, a core 1 driving the
+**The card runs on core 0, with everything else, and core 1 is never started.** esp-hal's flash
+driver parks the other core for every flash operation, wherever it is, whenever that core runs this
+firmware. On the bench, a core 1 driving the
 card made `update-device` updates restart or hang the P4.
 [`docs/p4-sd-findings.md`](../../docs/p4-sd-findings.md) has the measurements.
 

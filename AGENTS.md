@@ -730,8 +730,8 @@ is here rather than only in a `//!`.
   descriptor by its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
-  die temperature the PAC's `LP_TSENS` block, which esp-hal names no singleton for
-  (`tsens::steal`), and the TSENS DAC's range written over the analog I2C
+  die temperature the PAC's `LP_TSENS` block, whose esp-hal `TSENS` singleton it never takes
+  (`tsens::steal`, issue #640), and the TSENS DAC's range written over the analog I2C
   (`tsens::write_tsens_dac`); and for the host UART's receive ring, its words read and written
   through the P4's non-cacheable SRAM alias (`host_rx::Ring::load`, `Ring::store`) and the
   `DmaRxBuffer` impl that hands it to UHCI (`impl DmaRxBuffer for host_rx::Ring`). Avoid `unsafe` wherever a safe route exists. Any further `unsafe` —
@@ -865,8 +865,9 @@ edit stops; follow the pointer before changing the rule.
   compatible under a held connection. → `crates/wartui-bridge/src/lib.rs` `//!`, `src/gate.rs`
   `//!`; `crates/wartui-app/src/view/faults.rs` `//!`
 - **The P4's core 1 stays off.** Every future, the microSD card's included, is joined on core 0,
-  and nothing calls `start_second_core`. esp-storage stalls the other core for every flash write,
-  wherever it is, so a core 1 frozen holding a lock leaves core 0 spinning on it: on the bench,
+  and nothing calls `start_second_core`. esp-hal's flash driver parks the other core for every
+  flash operation, wherever it is, whenever that core runs this firmware, so a core 1 parked
+  holding a lock leaves core 0 spinning on it: on the bench,
   `update-device` updates restarted or hung the P4. → `firmware/p4-bridge/src/sd.rs` `//!`,
   `docs/p4-sd-findings.md`
 - **The SD log is the lowest-priority work on the P4, and never waits on anything or makes anything
@@ -943,9 +944,11 @@ edit stops; follow the pointer before changing the rule.
   stream. A request whose write the C6 dropped is refused, and the transport ends the connection.
   → `crates/wartui-bridge/src/ble.rs` `//!` § "Writes", `firmware/p4-radio/src/ble.rs` `//!`
 - **The C6 serves an ATT MTU of `ble::ATT_MTU` (182)**, so a write toward the bridge carries at
-  most `ble::DOWN_VALUE_MAX` (179) value bytes. esp-radio truncates a packet its controller hands
-  over as a chain, a longer write can arrive as one, and the truncation stops the C6's Bluetooth
-  host. The size is TrouBLE's packet pool, set in `firmware/p4-radio/.cargo/config.toml`, so the C6
+  most `ble::DOWN_VALUE_MAX` (179) value bytes. That keeps every write under the size the C6's
+  controller hands over as a chain of buffers. esp-radio 1.0.0-rc.0 copies a whole chain
+  (esp-rs/esp-hal#6799), and no bench has run a size that lets one arrive, so the size stays
+  (issue #641). The size is TrouBLE's packet pool, set in
+  `firmware/p4-radio/.cargo/config.toml`, so the C6
   builds from that directory, and `src/ble.rs` fails a build whose pool disagrees. wartui's
   transport caps its writes at 179 whatever the MTU, so it updates a C6 that serves more.
   → `crates/wartui-proto/src/ble.rs`, `ATT_MTU`
@@ -1017,13 +1020,15 @@ edit stops; follow the pointer before changing the rule.
   holds only the start, until a receiver has held a fix for `FIX_WAIT` or the operator presses
   `Enter`. After that the run restarts a P4 found stopped at once, which is how a P4 that resets
   mid-run comes back. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
-- **The node passes `US` for the regulatory domain, and that is not a preference**: `esp-radio`
-  defaults to China, which silently costs a C5 channels 100–144 on every sweep.
+- **The node passes `CA` with 802.11d off for the regulatory domain, and that is not a
+  preference**: `esp-radio` defaults to world safe mode with 802.11d on, and the driver refuses
+  every channel outside the country's entry in ESP-IDF's table. `CA` lists 2.4 GHz 1–13, where
+  `US` stops at 11, and 802.11d off keeps a beacon's country from replacing it.
   → `firmware/node/src/main.rs`, `firmware/node/README.md`
 - **Every crate `esp-radio` also depends on is held at the version `esp-radio` resolves.**
-  `esp-radio 1.0.0-beta.1` requires `esp-hal ~1.2.0`, which walls off `esp-hal` and `esp-rtos`
-  outright. The others — `esp-alloc`, `esp-sync`, `esp-storage`, `esp-wifi-sys-*` — go higher
-  perfectly happily, and a higher one is a *second copy* rather than an upgrade: a duplicate
+  `esp-radio 1.0.0-rc.0` requires `esp-hal ~1.3.0`, which walls off `esp-hal` and `esp-rtos`
+  outright. The others — `esp-alloc`, `esp-sync`, `esp-metadata-generated`, `esp-wifi-sys-*` — go
+  higher perfectly happily, and a higher one is a *second copy* rather than an upgrade: a duplicate
   `__esp_radio_printf` that fat LTO refuses, or a second `esp-alloc` whose `HEAP` nothing fills,
   which builds and then panics on the first task the radio spawns. The node and the C6 are the firmwares
   that link `esp-radio`; Dependabot ignores them and each firmware's CI job counts the versions; a new `esp-radio` moves all of them at once, by hand.
@@ -1065,6 +1070,10 @@ edit stops; follow the pointer before changing the rule.
   included. Name a board by its last two octets (`96:C4`), the form `--device` takes, and shorten
   a quoted line to them (`…:6A:4C on Esp32S3`). Where a whole address is needed, as in a test, use
   a locally administered one (`02:00:5E:10:44:C0`). Broadcast is fine.
+- **Never commit a capture**: no export (`.csv`, `.csv.gz`) and no database (`.db`, or its
+  `-wal`, `-shm` or `-journal` file). A capture lists the access points around whoever ran it.
+  The `.gitignore` rules are a backstop, not the rule. The `partitions.csv` files are partition
+  tables, not captures.
 - **The phone app is Wartui, capitalized**: its launcher label and its wordmark. The command,
   the crates, the package names and the binary stay `wartui`.
 - **Words and names an operator meets call the board a device**: "the device", "a wartui

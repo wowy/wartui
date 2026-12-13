@@ -55,19 +55,23 @@ advertises the WardriveESP status beacon.
 - **The heap is 96 KB:** 64 KB of reclaimed bootloader RAM and 32 KB more. The Bluetooth controller
   and the scheduler under it are all that allocate.
 
-Two esp-radio bugs shape the build, both worked around by one setting and neither patched
-([`c6-ble-host-findings.md`](../../docs/c6-ble-host-findings.md#workarounds-a-production-build-needs)).
 TrouBLE's packet pool is 186 bytes (`TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU` in
-`.cargo/config.toml`), so the ATT MTU is 182 (`wartui_proto::ble::ATT_MTU`).
+`.cargo/config.toml`), so the ATT MTU is 182 (`wartui_proto::ble::ATT_MTU`). Two esp-radio bugs
+set that size
+([`c6-ble-host-findings.md`](../../docs/c6-ble-host-findings.md#workarounds-a-production-build-needs)).
 
-The first is that esp-radio 1.0.0-beta.1 marks every ACL fragment as a start, so a central drops
-a fragmented notification and the stream stalls. At 186 bytes no notification fragments.
+The first is still in esp-radio 1.0.0-rc.0: `send_packet` zeroes the high byte of every outgoing
+ACL header, which marks every ACL fragment as a start, so a central drops a fragmented notification
+and the stream stalls. A pool of at most 251 bytes keeps every notification in one ACL packet.
 
-The second is that esp-radio 1.0.0-beta.1's `ble_hs_rx_data` copies only the first buffer of a
-received ACL packet that arrives as a chain, and the controller chains a packet of 193 to 198
-bytes, its 4-byte header included. The packet reaches TrouBLE short, its host stops, and the C6 restarts. On that MTU a
-central writes at most 179 value bytes to Down, and no packet it sends passes 190 bytes
+The second sets 186: the controller hands over a received ACL packet of 193 to 198 bytes, its
+4-byte header included, as a chain of buffers, and a chain that reaches TrouBLE short stops its
+host and restarts the C6. On a 182-byte MTU a central writes at most 179 value bytes to Down, and
+no packet it sends passes 190 bytes
 ([`ble-host-link-findings.md`](../../docs/ble-host-link-findings.md#the-host-stop-found)).
+esp-radio 1.0.0-rc.0 copies a whole chain (esp-rs/esp-hal#6799), and no bench has run a pool that
+lets one arrive, so the pool stays at 186 (issue #641).
+
 Build from this directory, whose `.cargo/config.toml` sizes the pool; `src/ble.rs` fails the
 build when the pool and the MTU disagree.
 
@@ -163,17 +167,18 @@ as `radio-up`.
 
 ## Dependency versions
 
-`esp-radio 1.0.0-beta.1`, the node's, requires `esp-hal = "~1.2.0"`, and that one requirement
-fixes the whole family. It holds the family in two ways:
+`esp-radio 1.0.0-rc.0`, the node's, requires `esp-hal = "~1.3.0"`, and that one requirement
+fixes the whole family. `esp-rtos` 0.5, `esp-bootloader-esp-idf` 0.7 and `esp-storage` 0.11 require
+the same. It holds the family in two ways:
 
 - **Walled:** `esp-hal` and `esp-rtos`. Cargo enforces this one.
 - **Resolves, but doubles:** `esp-alloc`, the `esp-wifi-sys-*` bindings, `esp-sync`, and
-  `esp-storage`.
+  `esp-metadata-generated`.
 
 This firmware links the node's `esp-radio`, with `ble` alone, and the node's `esp-alloc`. The P4's
-has no `esp-radio` of its own. All three link the same `esp-hal`, `esp-rtos`, `esp-storage` and
-`esp-sync`. Keep that true: the three share `wartui-proto` and `firmware/common`, which states the
-same `esp-hal` requirement.
+has no `esp-radio` of its own. All three link the same `esp-hal`, `esp-rtos`, `esp-sync` and
+`esp-metadata-generated`. Keep that true: the three share `wartui-proto` and `firmware/common`,
+which states the same `esp-hal` requirement.
 
 `embassy-executor`, `embassy-futures`, `embassy-sync`, `embassy-time`, and `embedded-io-async` are
 held the same way, through `esp-rtos` and `esp-hal`. So is `sdio`, which the P4 names for its
@@ -181,10 +186,9 @@ microSD card: esp-hal's SDMMC slot implements its bus trait, so a higher one is 
 slot does not plug into. `block-device-driver` and `aligned`, which the P4 names beside it, are
 held at the versions `sdio` builds against.
 
-The C5's PAC resolves twice in the node, and that is known: `esp-hal 1.2.3` builds against
-`esp32c5 0.3`, `esp-radio 1.0.0-beta.1` against `esp32c5 0.4`. Both build and link. A later
-`esp-hal` release on the newer PAC lines them up. The C6's does the same here, `esp32c6` 0.24
-and 0.25.
+Each chip's PAC resolves once: `esp-hal` 1.3.0 and `esp-radio` 1.0.0-rc.0 both build against
+`esp32c5` 0.5 and `esp32c6` 0.26, and the P4 names `esp32p4` 0.5, the version `esp-hal` builds
+against.
 
 `trouble-host` 0.8.0 is the newest release, and is outside the family: nothing in `esp-radio`
 depends on it. The release builds on `bt-hci` 0.10, and two of that version's bugs reached the
@@ -227,8 +231,8 @@ names them beside `esp-radio`:
   reaching `Ready`. No host build can see any of that.
 
 A second copy does not need a manifest to arrive, either. `esp-sync` is a direct dependency of the
-node alone, and `esp-storage` of `firmware/common` alone, yet either doubles in each firmware if
-anything above it moves out of step.
+node alone, and `esp-metadata-generated` of none, yet either doubles in each firmware if anything
+above it moves out of step.
 
 ### Holding the set
 
@@ -243,24 +247,23 @@ By hand, from any firmware's directory:
 ```sh
 cargo tree --locked -e normal --prefix none --format '{p}' \
   | awk '{print $1, $2}' | sort -u \
-  | grep -E '^esp-(alloc|hal|radio|rtos|storage|sync|wifi-sys-esp32c[56]) '
+  | grep -E '^esp-(alloc|hal|metadata-generated|radio|rtos|sync|wifi-sys-esp32c[56]) '
 ```
 
 They are direct dependencies for reasons that do not go away. `esp-alloc` is the node's and this
 firmware's because each owns its heap and declares its regions. The P4's allocates nothing and has
 no heap.
 
-`esp-storage` is a direct dependency of `firmware/common` alone, for the over-the-air updates
-every firmware takes. It is held at the version `esp-bootloader-esp-idf` resolves, and brings no
-crate the tree lacks: its `esp-sync` and `esp-rom-sys` are the copies `esp-hal` uses, and
-`esp-rom-sys` is `links`-keyed besides. Each firmware's CI job counts it with the rest, and
-Dependabot ignores its and `esp-bootloader-esp-idf`'s minor and major releases.
+Updates on flash (`firmware/common/src/ota.rs`) go through `esp-hal`'s own flash driver, by way of
+`esp-bootloader-esp-idf`'s partition regions. `esp-storage` is deprecated upstream in favor of that
+driver, and remains only in `firmware/c6-loader`, at the version `esp-hal` 1.3 allows. Dependabot
+ignores its and `esp-bootloader-esp-idf`'s minor and major releases.
 
 ### Embassy and `embedded-io-async`
 
 `embassy-executor`, `embassy-futures`, `embassy-sync`, `embassy-time`, and `embedded-io-async` are
 held at the versions `esp-rtos` and `esp-hal` build against, and move with them. `embedded-io-async`
-stays at 0.7, the newer of the two versions `esp-hal` 1.2 implements its async traits for. Three
+stays at 0.7, the newer of the two versions `esp-hal` 1.3 implements its async traits for. Three
 cannot double quietly:
 
 - the executor's `Spawner` would not type-check against `esp-rtos`'s;
@@ -269,14 +272,16 @@ cannot double quietly:
 
 None of the five is in the check, and Dependabot ignores their minor and major releases.
 
-`embassy-sync` is held at 0.8, the copy `esp-hal` and `esp-rtos` use, for the GPS reader's
-channels and the P4's signals. 0.6 and 0.7 are in the lockfile too, both `esp-sync`'s, which depends
-on all three under aliases. A second 0.x would double rather than conflict, and harmlessly: the
-channels never pass through an `esp-hal` or `esp-rtos` API, and the crate keeps no global state. It
-is held so the tree adds no copy, not because one would break the build.
+`embassy-sync` resolves twice in every firmware, 0.8 and 0.9, and that is known. `esp-hal` 1.3
+builds against 0.9, and implements 0.8's `RawMutex` too, under an alias; `esp-sync` 0.4 and
+`embassy-embedded-hal` 0.6 build against 0.8, and `esp-radio` against 0.9. Both are plain types
+with no global state. The P4 and `firmware/common` name 0.9, for the GPS reader's channels and the
+P4's signals. This firmware names 0.8, the version `trouble-host` builds against: its
+`#[gatt_server]` takes a 0.8 `RawMutex`, and the signals here use the same copy. It moves to 0.9
+when a `trouble-host` release does.
 
-`embassy-futures` is held at 0.1 because `esp-hal` 1.2.3 depends on `embassy-futures` 0.1 directly,
-so a higher minor is a second copy. Nothing suggests one would break the build or the board. It too
+`embassy-futures` is held at 0.1 because `esp-hal` 1.3.0 depends on `embassy-futures` 0.1 directly,
+so a higher minor is a second copy. Nothing suggests one would break the build or the board. It
 is held so the tree adds no copy.
 
 `esp-generate` is a version behind this set. Its scaffolding (`build.rs`, `.cargo/config.toml`) is

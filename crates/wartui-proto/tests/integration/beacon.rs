@@ -3,9 +3,10 @@
 //! The frames here are assembled rather than captured, because the thing under
 //! test is a classification ladder — the interesting cases are the ones a bench
 //! capture is least likely to contain. Real frames go in `beacon_vectors.txt`
-//! and are exercised by `every_captured_beacon_yields_a_usable_observation`.
+//! and are exercised by
+//! `beacon_parser_yields_usable_observation_when_processing_captured_beacons`.
 
-use wartui_proto::beacon::{parse_mgmt, rcoi_text};
+use wartui_proto::beacon::{is_report, parse_mgmt, rcoi_text};
 use wartui_proto::bus::{SIGHTING_RECORD_MAX, SSID_MAX, Security, SightingMsg};
 
 /// One `tag, len, data` element.
@@ -468,6 +469,22 @@ fn sighting_msg_survives_wire_round_trip_when_parsed_from_beacon() {
 /// Real frames, appended by `tools/beacons/extract.py`.
 const CAPTURED: &str = include_str!("../beacon_vectors.txt");
 
+/// Each frame in [`CAPTURED`], by name.
+fn captured() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+    CAPTURED.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(|line| {
+        let mut parts = line.split_whitespace();
+        let name = parts.next().expect("name");
+        let len: usize = parts.next().expect("length").parse().expect("numeric length");
+        let hex = parts.next().expect("hex");
+        let frame: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+            .collect();
+        assert_eq!(frame.len(), len, "{name}: declared length disagrees with payload");
+        (name, frame)
+    })
+}
+
 #[test]
 fn beacon_parser_yields_usable_observation_when_processing_captured_beacons() {
     // The question the assembled frames above cannot answer: whether the ladder
@@ -479,17 +496,7 @@ fn beacon_parser_yields_usable_observation_when_processing_captured_beacons() {
     let mut checked = 0;
     let mut tokens = std::collections::BTreeSet::new();
     let mut hidden = 0;
-    for line in CAPTURED.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-        let mut parts = line.split_whitespace();
-        let name = parts.next().expect("name");
-        let len: usize = parts.next().expect("length").parse().expect("numeric length");
-        let hex = parts.next().expect("hex");
-        let frame: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
-            .collect();
-        assert_eq!(frame.len(), len, "{name}: declared length disagrees with payload");
-
+    for (name, frame) in captured() {
         let ap = parse_mgmt(&frame, -50, 6).unwrap_or_else(|| panic!("{name}: not a beacon"));
         assert_ne!(ap.bssid, [0; 6], "{name}: an access point with no BSSID");
         assert!(ap.channel > 0, "{name}: no channel, and no fallback either");
@@ -518,4 +525,60 @@ fn beacon_parser_yields_usable_observation_when_processing_captured_beacons() {
     assert!(checked >= 20, "only {checked} captured beacons; the fixture is too thin to mean much");
     assert!(tokens.len() >= 3, "one street's worth of security modes should not be {tokens:?}");
     assert!(hidden > 0, "no hidden networks: the empty-SSID path is going untested");
+}
+
+#[test]
+fn beacon_vectors_end_at_last_element_when_walked() {
+    // Promiscuous mode hands the node a frame without its frame check sequence, so the
+    // fixture must not carry one either: four trailing bytes would read as a stray element.
+    for (name, frame) in captured() {
+        let mut ies = &frame[HDR_AND_FIXED_LEN..];
+        while let [_, len, rest @ ..] = ies {
+            let len = usize::from(*len);
+            assert!(len <= rest.len(), "{name}: an element runs past the frame's end");
+            ies = &rest[len..];
+        }
+        assert!(ies.is_empty(), "{name}: {} bytes after the last element", ies.len());
+    }
+}
+
+/// The 24-byte MAC header and the 12 bytes of fixed fields before the elements.
+const HDR_AND_FIXED_LEN: usize = 36;
+
+/// A locally administered BSSID.
+const LOCAL_BSSID: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+
+/// A beacon from [`LOCAL_BSSID`] whose last element, the OpenRoaming roaming consortium, ends
+/// where the frame does, as promiscuous mode delivers it.
+fn beacon_ending_in_rcoi() -> Vec<u8> {
+    let mut ies = ie(0, b"ap");
+    ies.extend_from_slice(&ie(3, &[6]));
+    ies.extend_from_slice(&ie(111, &OPEN_ROAMING));
+    let mut frame = beacon(&ies);
+    frame[10..16].copy_from_slice(&LOCAL_BSSID);
+    frame[16..22].copy_from_slice(&LOCAL_BSSID);
+    frame
+}
+
+#[test]
+fn beacon_parser_rejects_frame_when_frame_is_empty() {
+    // A failed reception reaches the node's callback with no bytes.
+    assert!(!is_report(&[]));
+    assert!(parse_mgmt(&[], -50, 6).is_none());
+}
+
+#[test]
+fn beacon_parser_keeps_last_element_when_frame_has_no_fcs() {
+    let ap = parse_mgmt(&beacon_ending_in_rcoi(), -50, 6).expect("a beacon");
+    assert_eq!(ap.bssid, LOCAL_BSSID);
+    assert_eq!(ap.rcoi(), &OPEN_ROAMING);
+}
+
+#[test]
+fn beacon_parser_loses_last_element_when_frame_is_cut_by_four() {
+    // What stripping a frame check sequence the frame does not carry costs.
+    let frame = beacon_ending_in_rcoi();
+    let ap = parse_mgmt(&frame[..frame.len() - 4], -50, 6).expect("a beacon");
+    assert_eq!(ap.bssid, LOCAL_BSSID);
+    assert!(ap.rcoi().is_empty());
 }

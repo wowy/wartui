@@ -22,9 +22,9 @@ rehearse = []
 [dependencies]
 # p4-radio's pins, so this image builds against the crates the radio itself runs
 # (`firmware/p4-radio/README.md` § "Dependency versions").
-esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c6"] }
-esp-hal = { version = "1.2.2", features = ["esp32c6", "unstable"] }
-esp-storage = { version = "0.10.0", features = ["esp32c6"] }
+esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32c6"] }
+esp-hal = { version = "1.3.0", features = ["esp32c6", "unstable"] }
+esp-storage = { version = "0.11.0", features = ["esp32c6"] }
 sha2 = { version = "0.11.1", default-features = false }
 wartui-proto = { path = "../../crates/wartui-proto" }
 
@@ -48,6 +48,13 @@ codegen-units = 1
 debug = 2
 lto = "fat"
 opt-level = "s"
+
+# esp-hal's flash code needs 2 or 3: at `s` the link fails on `.rwtext.checked`, at 0 or 1 it panics.
+[profile.release.package.esp-hal]
+opt-level = 2
+
+[profile.dev.package.esp-hal]
+opt-level = 2
 
 # The crates that encode and check every record and packet, built for speed.
 [profile.release.package.wartui-proto]

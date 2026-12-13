@@ -194,7 +194,8 @@ pub const fn is_report(frame: &[u8]) -> bool {
 /// Decode a beacon or probe response into a [`Sighting`].
 ///
 /// `frame` is the whole 802.11 frame as promiscuous mode delivers it, from the MAC
-/// header on. `parked` is the channel the radio was tuned to.
+/// header on, without its frame check sequence. `parked` is the channel the radio was
+/// tuned to.
 ///
 /// The sighting's channel is the first DS Parameter Set or HT Operation channel, in
 /// the order the elements arrive, that is in [`SCAN_CHANNELS`] and one the radio could

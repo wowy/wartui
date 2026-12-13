@@ -135,7 +135,7 @@ jobs:
           pushd firmware/node
           resolved=$(cargo tree --locked -e normal \
             --prefix none --format '{p}' | awk '{print $1, $2}' | sort -u)
-          for c in esp-alloc esp-hal esp-radio esp-rtos esp-storage esp-sync esp-wifi-sys-esp32c5; do
+          for c in esp-alloc esp-hal esp-metadata-generated esp-radio esp-rtos esp-sync esp-wifi-sys-esp32c5; do
             n=$(printf '%s\n' "$resolved" | grep -c "^$c " || true)
             if [ "$n" != 1 ]; then
               printf '%s\n' "$resolved" | grep "^$c " || true
@@ -200,7 +200,7 @@ jobs:
           pushd firmware/p4-bridge
           resolved=$(cargo tree --locked -e normal --prefix none --format '{p}' \
             | awk '{print $1, $2}' | sort -u)
-          for c in esp-hal esp-rtos esp-storage esp-sync; do
+          for c in esp-hal esp-metadata-generated esp-rtos esp-sync; do
             n=$(printf '%s\n' "$resolved" | grep -c "^$c " || true)
             if [ "$n" != 1 ]; then
               printf '%s\n' "$resolved" | grep "^$c " || true

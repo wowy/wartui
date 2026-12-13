@@ -73,7 +73,7 @@ jobs:
           pushd firmware/p4-bridge
           resolved=$(cargo tree --locked -e normal --prefix none --format '{p}' \
             | awk '{print $1, $2}' | sort -u)
-          for c in esp-hal esp-rtos esp-storage esp-sync; do
+          for c in esp-hal esp-metadata-generated esp-rtos esp-sync; do
             n=$(printf '%s\n' "$resolved" | grep -c "^$c " || true)
             if [ "$n" != 1 ]; then
               printf '%s\n' "$resolved" | grep "^$c " || true
@@ -87,6 +87,25 @@ jobs:
         run: |
           pushd firmware/p4-bridge
           cargo build --release --locked --verbose
+          popd
+
+      # The app image must fit its app slot, the `ota_0` entry of `partitions.csv`, or neither a
+      # wired flash nor an update can write it. Saved as `release.yml` saves it.
+      - name: App image fits its slot
+        run: |
+          pushd firmware/p4-bridge
+          espflash save-image --skip-update-check --chip esp32p4 --flash-size 16mb \
+            --partition-table partitions.csv \
+            target/riscv32imafc-unknown-none-elf/release/wartui-p4-bridge-fw "$RUNNER_TEMP/app.bin"
+          size=$(wc -c < "$RUNNER_TEMP/app.bin" | tr -d ' ')
+          slot=$(awk -F', *' '$1 == "ota_0" { print $5 }' partitions.csv)
+          [ -n "$slot" ] || { echo "::error::partitions.csv has no ota_0"; exit 1; }
+          limit=$((slot))
+          echo "Device app image: $size bytes, ota_0 holds $limit" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$limit" ]; then
+            echo "::error::the app image is $size bytes, and ota_0 holds $limit"
+            exit 1
+          fi
           popd
 
       - name: Clippy

@@ -110,7 +110,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::clock::CpuClock;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::I2c;
 use esp_hal::peripherals::{GPIO7, GPIO8, I2C0};
@@ -202,8 +202,7 @@ static I2C0_BUS: StaticCell<I2cBus> = StaticCell::new();
 macro_rules! dma_buf {
     ($ty:ident, $len:expr) => {{
         const LEN: usize = $len;
-        const DESCRIPTORS: usize =
-            descriptor_count(LEN, BurstConfig::DEFAULT.max_compatible_chunk_size());
+        const DESCRIPTORS: usize = descriptor_count(LEN, CHUNK_SIZE);
         static BUFFER: ConstStaticCell<InternalMemory<[u8; LEN]>> =
             ConstStaticCell::new(InternalMemory::new([0; LEN]));
         static DESCRIPTOR_LIST: ConstStaticCell<InternalMemory<[DmaDescriptor; DESCRIPTORS]>> =
@@ -332,8 +331,7 @@ impl Shared {
         };
         fleet.set_dealer(planner, now_ms());
         Self {
-            // Here rather than in `main`, whose frame another `Pair` would grow.
-            pair: RefCell::new(pair.with_node_board(carrier.board())),
+            pair: RefCell::new(pair),
             host: RefCell::new(host),
             pushed: Signal::new(),
             down: RefCell::new(down),
@@ -639,7 +637,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     let (updates, own_image) = update::boot(peripherals.FLASH, peripherals.RTC_TIMER);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+    esp_rtos::start(timg0.timer0);
     // The PSRAM, for the node image cache (`src/cache.rs`) and the host bulk ring, mapped before
     // the buses start.
     let (cache, spare_psram) = Cache::new(peripherals.PSRAM);
@@ -758,8 +756,12 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         (peripherals.SPI3, peripherals.DMA_AXI_CH1, pins_b),
     );
 
-    let fan_pins =
-        fan::Pins { rmt: peripherals.RMT, pwm: peripherals.GPIO51, tach: peripherals.GPIO52 };
+    let fan_pins = fan::Pins {
+        rmt: peripherals.RMT,
+        channel: peripherals.RMT_CH0,
+        pwm: peripherals.GPIO51,
+        tach: peripherals.GPIO52,
+    };
     let sd_pins = sd::Pins {
         sdhost: peripherals.SDHOST,
         clk: peripherals.GPIO43,
@@ -784,6 +786,9 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
     let shared = SHARED.init_with(|| {
         let (host, ring) = host_queue(spare_psram);
         let log = SD_LOG.init(sd_log::SdLog::new(ring, log_boot));
+        // Here rather than in `main`, whose frame another `Pair` would grow, or in `Shared::new`,
+        // whose frame `.clippy.toml`'s threshold bounds.
+        let pair = pair.with_node_board(carrier.board());
         Shared::new(pair, host, DOWN_QUEUE.take(), updates, cache, &carrier, log)
     });
     shared.tsens.say_calibration(shared);

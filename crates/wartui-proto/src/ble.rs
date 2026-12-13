@@ -119,8 +119,9 @@ impl Rest {
 /// A conforming central sends the C6 no ATT PDU over 182 bytes, so no L2CAP PDU over 186, and no
 /// ACL packet, nor any fragment its controller cuts from one, over 190 with its 4-byte header.
 /// The C6's controller hands over a packet of 193 to 198 bytes as a chain of two buffers, 190
-/// bytes in the first, and esp-radio 1.0.0-beta.1 copies only that first buffer. The short packet
-/// stops the C6's Bluetooth host (`docs/ble-host-link-findings.md`, "The host stop, found").
+/// bytes in the first, so at this MTU none arrives as a chain (`docs/ble-host-link-findings.md`,
+/// "The host stop, found"). esp-radio 1.0.0-rc.0 copies a whole chain (esp-rs/esp-hal#6799),
+/// and no bench has run an MTU that lets one arrive, so the MTU stays (issue #641).
 pub const ATT_MTU: u16 = 182;
 
 /// The most value bytes one write to Down carries: [`ATT_MTU`] less the ATT opcode and handle.

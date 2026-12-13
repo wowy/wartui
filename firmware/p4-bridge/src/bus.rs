@@ -76,7 +76,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
+use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{AnyPin, Event, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::peripherals::{DMA_AXI_CH0, DMA_AXI_CH1, SPI2, SPI3};
 use esp_hal::spi::Mode;

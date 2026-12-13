@@ -7,7 +7,7 @@
 //! full descriptor closes too. Every [`RX_POLL`] the reader takes the closed descriptors in order
 //! and links each back on after the tail, so DMA keeps landing while the P4's one core works
 //! elsewhere. It is never re-armed between frames, because arming resets the receive channel
-//! (esp-hal 1.2.3 `ChannelRx::do_prepare`): frames that arrive between one read's end and the next
+//! (esp-hal 1.3.0 `ChannelRx::do_prepare`): frames that arrive between one read's end and the next
 //! arm are lost with no line error (`docs/p4-host-uart-findings.md`).
 //!
 //! **The ring is ours, not esp-hal's `DmaRxStreamBuf`, because that buffer races the DMA on the
@@ -89,7 +89,7 @@ use core::sync::atomic::{Ordering, fence};
 use embassy_time::{Duration, Timer};
 use esp_hal::Async;
 use esp_hal::dma::aligned::InternalMemory;
-use esp_hal::dma::{BurstConfig, DmaDescriptor, DmaRxBuffer, Preparation};
+use esp_hal::dma::{DmaDescriptor, DmaRxBuffer, Preparation};
 use esp_hal::peripherals::{DMA, UART0};
 use esp_hal::uart::uhci::UhciRx;
 use static_cell::ConstStaticCell;
@@ -313,7 +313,7 @@ unsafe impl DmaRxBuffer for Ring {
         Preparation {
             start: core::ptr::with_exposed_provenance_mut(self.base + descriptor(0)),
             accesses_psram: false,
-            burst_transfer: BurstConfig::default(),
+            burst_align: None,
             // A descriptor is linked only once it is the DMA's, so a CPU-owned one in the chain is
             // an error the reader should see as a stop.
             check_owner: Some(true),
