@@ -729,14 +729,12 @@ is here rather than only in a `//!`.
   serial port (`crates/wartui-desktop/src/serial.rs`, `update_status_flags`) and the adoption of a USB
   descriptor by its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
-  `firmware/p4-bridge` allows six: the slice over its mapped PSRAM (`cache::map`); for its
-  die temperature the PAC's `LP_TSENS` block, whose esp-hal `TSENS` singleton it never takes
-  (`tsens::steal`, issue #640), and the TSENS DAC's range written over the analog I2C
-  (`tsens::write_tsens_dac`); and for the host UART's receive ring, its words read and written
-  through the P4's non-cacheable SRAM alias (`host_rx::Ring::load`, `Ring::store`) and the
-  `DmaRxBuffer` impl that hands it to UHCI (`impl DmaRxBuffer for host_rx::Ring`). Avoid `unsafe` wherever a safe route exists. Any further `unsafe` —
-  a new
-  `#[allow(unsafe_code)]`, or a new `unsafe` block inside a function already allowed — is the
+  `firmware/p4-bridge` allows four: the slice over its mapped PSRAM (`cache::map`); and for the
+  host UART's receive ring, its words read and written through the P4's non-cacheable SRAM alias
+  (`host_rx::Ring::load`, `Ring::store`) and the `DmaRxBuffer` impl that hands it to UHCI
+  (`impl DmaRxBuffer for host_rx::Ring`). Avoid `unsafe` wherever a safe route exists. Any further
+  `unsafe` — a new `#[allow(unsafe_code)]`, or a new `unsafe` block inside a function already
+  allowed — is the
   user's decision, made in review, never a convenience, and committing it needs their approval
   first. An uncommitted experiment, such as a throwaway build that measures what a raw register
   access would buy, may add it freely, through per-function allows and never by relaxing the

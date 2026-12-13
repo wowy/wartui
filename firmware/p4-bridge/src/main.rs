@@ -113,7 +113,7 @@ use esp_hal::dma::aligned::InternalMemory;
 use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaTxBuf, descriptor_count};
 use esp_hal::gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig, Pull};
 use esp_hal::i2c::master::I2c;
-use esp_hal::peripherals::{GPIO7, GPIO8, I2C0};
+use esp_hal::peripherals::{GPIO7, GPIO8, I2C0, TSENS};
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::uhci::{self, Uhci};
 use esp_hal::uart::{
@@ -311,11 +311,11 @@ impl Shared {
     fn new(
         pair: Pair,
         host: &'static mut HostFrames,
-        down: &'static mut DownQueue,
         updates: &'static mut Updates,
         cache: Cache,
         carrier: &Carrier,
         sd_log: &'static sd_log::SdLog,
+        tsens: TSENS<'static>,
     ) -> Self {
         let cause = sd_log.reset_cause();
         // The stored settings, read before any future runs.
@@ -334,7 +334,7 @@ impl Shared {
             pair: RefCell::new(pair),
             host: RefCell::new(host),
             pushed: Signal::new(),
-            down: RefCell::new(down),
+            down: RefCell::new(DOWN_QUEUE.take()),
             down_refused: Cell::new(0),
             radio_link: Cell::new(RadioLinkStats {
                 packets: 0,
@@ -372,9 +372,9 @@ impl Shared {
             fleet_sleep: Cell::new(None),
             sd: sd::Sd::new(stored.sd_speed.unwrap_or_default()),
             sd_log,
-            // After `Cache::new` mapped the PSRAM, the last of esp-hal's analog I2C writes
-            // (`src/tsens.rs`).
-            tsens: tsens::init(),
+            // After `Cache::new` mapped the PSRAM, the last of esp-hal's other analog I2C
+            // writes (`src/tsens.rs`).
+            tsens: tsens::init(tsens),
         }
     }
 
@@ -789,7 +789,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         // Here rather than in `main`, whose frame another `Pair` would grow, or in `Shared::new`,
         // whose frame `.clippy.toml`'s threshold bounds.
         let pair = pair.with_node_board(carrier.board());
-        Shared::new(pair, host, DOWN_QUEUE.take(), updates, cache, &carrier, log)
+        Shared::new(pair, host, updates, cache, &carrier, log, peripherals.TSENS)
     });
     shared.tsens.say_calibration(shared);
     sd_log::say_panic(shared);

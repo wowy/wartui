@@ -118,9 +118,9 @@ CTS high, and the P4 waits rather than drops.
 
 **Each `Status` carries the device's own health** (`health`): the P4's die temperature, read from
 its temperature sensor for that `Status` (`src/tsens.rs`), and the C6's latest `Up::Health`, its die
-temperature, rail and heap, or none before the C6 has sent one. `src/tsens.rs` follows ESP-IDF's
-driver by hand, at one range that reads up to about 91 °C, and takes neither esp-hal's P4 sensor
-driver nor its `TSENS` singleton; moving to them is issue #640.
+temperature, rail and heap, or none before the C6 has sent one. esp-hal's driver brings the sensor
+up, at one range that reads up to about 91 °C. The calibration and the conversion are
+`wartui-proto`'s (`crates/wartui-proto/src/tsens.rs`).
 
 ## First flash
 
