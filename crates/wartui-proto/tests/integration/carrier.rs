@@ -319,19 +319,104 @@ fn dip_watch_reports_dip_only_when_restarts_fall_within_window() {
     assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 100_001 + DIP_WINDOW_MS));
 }
 
-#[test]
-fn dip_watch_holds_off_until_quiet_time_passes_when_dips_repeat() {
+/// A watch that has just reported a dip of A1 and A2, at time 100 000, its nodes restarted in turn
+/// since. Its quiet time ends at the time returned.
+fn quiet() -> (DipWatch, u64) {
     let mut watch = hearing();
-    assert!(!watch.note(slot(0), 3, ResetCause::PowerOn, 100_000));
-    assert!(watch.note(slot(1), 3, ResetCause::PowerOn, 100_000));
-    let again = 100_000 + DIP_QUIET_MS;
-    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, again - 2));
-    assert!(!watch.note(slot(1), 2, ResetCause::PowerOn, again - 1));
-    // Those two are still within the window of the next.
-    assert!(watch.note(slot(2), 1, ResetCause::PowerOn, again));
-    // And that one starts a quiet time of its own.
-    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, again + 1));
-    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, again + 2));
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    assert!(watch.note(slot(1), 1, ResetCause::PowerOn, 100_000));
+    watch.settle();
+    for index in 0..4 {
+        watch.raised(slot(index));
+        assert!(!watch.note(slot(index), 1, ResetCause::PowerOn, 110_000));
+        assert!(!watch.note(slot(index), 50, ResetCause::PowerOn, 130_000));
+    }
+    (watch, 100_000 + DIP_QUIET_MS)
+}
+
+#[test]
+fn dip_watch_keeps_dip_until_quiet_time_passes_when_dips_repeat() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 144_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 144_100));
+    assert!(!watch.note(slot(2), 60, ResetCause::PowerOn, over - 1), "not before");
+    // Any slot's heartbeat, though the two restarts are long past the window.
+    assert!(watch.note(slot(2), 61, ResetCause::PowerOn, over));
+    // Once, and it started a quiet time of its own.
+    assert!(!watch.note(slot(3), 60, ResetCause::PowerOn, over + 1));
+    assert!(!watch.note(slot(2), 1, ResetCause::PowerOn, over + 20_000));
+    assert!(!watch.note(slot(3), 1, ResetCause::PowerOn, over + 20_001));
+    assert!(!watch.note(slot(0), 60, ResetCause::PowerOn, over + DIP_QUIET_MS - 1));
+    assert!(watch.note(slot(0), 61, ResetCause::PowerOn, over + DIP_QUIET_MS));
+}
+
+#[test]
+fn dip_watch_reports_nothing_more_when_kept_dip_was_reported() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 144_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 144_100));
+    assert!(watch.note(slot(2), 60, ResetCause::PowerOn, over));
+    let next = over + DIP_QUIET_MS;
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 100, ResetCause::PowerOn, next + u64::from(index)));
+    }
+}
+
+#[test]
+fn dip_watch_forgets_kept_dip_when_every_node_restarts() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 144_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 144_100));
+    watch.settle();
+    assert!(!watch.note(slot(2), 60, ResetCause::PowerOn, over));
+}
+
+#[test]
+fn dip_watch_keeps_quiet_time_when_every_node_restarts() {
+    let (mut watch, over) = quiet();
+    watch.settle();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, over - 2));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, over - 1));
+    assert!(watch.note(slot(2), 60, ResetCause::PowerOn, over));
+}
+
+#[test]
+fn dip_watch_pairs_no_restart_with_one_before_every_node_restarted() {
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    watch.settle();
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 100_500));
+}
+
+#[test]
+fn dip_watch_keeps_dip_when_one_slot_is_power_cycled() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, 144_000));
+    assert!(!watch.note(slot(1), 2, ResetCause::PowerOn, 144_100));
+    watch.raised(slot(0));
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 150_000));
+    assert!(watch.note(slot(0), 2, ResetCause::PowerOn, over));
+}
+
+#[test]
+fn dip_watch_keeps_nothing_when_one_node_restarts_in_quiet_time() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 144_000));
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 100, ResetCause::PowerOn, over + u64::from(index)));
+    }
+}
+
+#[test]
+fn dip_watch_reports_dip_when_its_restarts_straddle_quiet_time_end() {
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, over - 5_000));
+    assert!(!watch.note(slot(2), 60, ResetCause::PowerOn, over), "one alone");
+    assert!(watch.note(slot(1), 1, ResetCause::PowerOn, over + 5_000));
+    // And not when they are further apart than the window.
+    let (mut watch, over) = quiet();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, over - 5_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, over - 4_999 + DIP_WINDOW_MS));
 }
 
 #[test]

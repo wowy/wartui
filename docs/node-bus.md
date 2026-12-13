@@ -143,8 +143,9 @@ Driving a port high powers its node:
   - **Two nodes that restart from lost power within 10 s read as a dip in the node supply.** A dip
     too short for the bus to count every node absent shows only in heartbeats: a counter lower than
     the last, and a reset cause of `power_on` or `brownout`. A restart of the P4's own making, a
-    power-cycle included, does not count. The P4 takes at most one dip a minute, so a weak supply
-    cannot keep the fleet down.
+    power-cycle included, does not count. The P4 answers at most one dip a minute, so a weak
+    supply cannot keep the fleet down. It answers one that comes sooner once the minute is over,
+    unless every node restarts in turn for another reason first.
   - **The host asks**, as `wartui update-nodes` does once the nodes have rebooted into a new image.
 - **Three slots in a row that do not answer read as a lost node supply too**, about 15 s after a cold
   boot or a restart. The P4 goes on trying one slot at a time, round and round, so with no node

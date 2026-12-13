@@ -74,7 +74,8 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   the slots that held a node first. Nodes that start together can stay deaf on some channels, so
   the P4 restarts them when two or more present nodes drop at once, which reads as a lost node
   supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
-  minute; and when the host asks with `RestartNodes`, as `wartui update-nodes` does.
+  minute, so a dip that comes sooner waits for the minute to pass; and when the host asks with
+  `RestartNodes`, as `wartui update-nodes` does.
 - **Three slots in a row that do not answer** read as a lost node supply too. With no node seated,
   the P4 goes on trying one slot at a time. A power-cycle request ends the wait and is served at
   once. The P4 then gives any node 5 s to answer before it restarts them all.

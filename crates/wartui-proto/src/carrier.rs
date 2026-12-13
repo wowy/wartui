@@ -195,11 +195,13 @@ impl DropWatch {
 pub const DIP_WINDOW_MS: u64 = 10_000;
 
 /// How long after a dip no other is reported. The answer to one restarts every node, so a weak
-/// supply or two failing nodes must not keep the fleet down.
+/// supply or two failing nodes must not keep the fleet down. A dip meanwhile leaves its nodes
+/// started together, so it is kept, and reported once this has passed.
 pub const DIP_QUIET_MS: u64 = 60_000;
 
 /// Watches the nodes' heartbeats for two that lost power together, while the bus may never have
-/// counted them absent.
+/// counted them absent. It reports a dip at most once every [`DIP_QUIET_MS`], and keeps one that
+/// comes sooner until then, unless a restart of every node settles it first ([`Self::settle`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DipWatch {
     /// The counter each slot's last heartbeat carried, by slot byte.
@@ -210,6 +212,8 @@ pub struct DipWatch {
     raised: u32,
     /// Until when no dip is reported.
     quiet_until_ms: u64,
+    /// Two slots lost power together, and no dip was reported since.
+    pending: bool,
 }
 
 impl Default for DipWatch {
@@ -227,6 +231,7 @@ impl DipWatch {
             restarted_ms: [None; MAX_SLOTS],
             raised: 0,
             quiet_until_ms: 0,
+            pending: false,
         }
     }
 
@@ -235,9 +240,20 @@ impl DipWatch {
         self.raised |= slot.bit();
     }
 
+    /// Every node was switched off, to start in turn: forget the restarts noted so far and a dip
+    /// not yet reported, since none of those nodes runs as that left it. The quiet time stands.
+    /// Called once no node can still be heard from before, or its restart would count after all.
+    pub fn settle(&mut self) {
+        self.restarted_ms = [None; MAX_SLOTS];
+        self.pending = false;
+    }
+
     /// Note a heartbeat from `slot` at `now_ms`, with its `counter` and reset `cause`. Returns
-    /// whether the node supply likely dipped: two slots lost power and restarted within
-    /// [`DIP_WINDOW_MS`], and no dip was reported in the last [`DIP_QUIET_MS`].
+    /// whether to restart every node, since the node supply likely dipped: two slots lost power and
+    /// restarted within [`DIP_WINDOW_MS`], now or while [`DIP_QUIET_MS`] ran.
+    ///
+    /// A dip kept through the quiet time is returned on the first heartbeat after it, from any slot.
+    /// Every running node heartbeats at least every 5 s, so that needs no timer.
     ///
     /// The first heartbeat heard from a new life may carry any low counter, since an absent slot
     /// is probed only now and then, so a restart is a counter below the last one.
@@ -247,18 +263,15 @@ impl DipWatch {
         let excused = self.raised & slot.bit() != 0;
         self.raised &= !slot.bit();
         let lost_power = matches!(cause, ResetCause::PowerOn | ResetCause::Brownout);
-        if !fell || excused || !lost_power {
+        if fell && lost_power && !excused {
+            self.restarted_ms[index] = Some(now_ms);
+            let close = |at: &u64| now_ms.saturating_sub(*at) <= DIP_WINDOW_MS;
+            self.pending |= self.restarted_ms.iter().flatten().filter(|at| close(at)).count() >= 2;
+        }
+        if !self.pending || now_ms < self.quiet_until_ms {
             return false;
         }
-        self.restarted_ms[index] = Some(now_ms);
-        if now_ms < self.quiet_until_ms {
-            return false;
-        }
-        let close = |at: &u64| now_ms.saturating_sub(*at) <= DIP_WINDOW_MS;
-        if self.restarted_ms.iter().flatten().filter(|at| close(at)).count() < 2 {
-            return false;
-        }
-        self.restarted_ms = [None; MAX_SLOTS];
+        self.settle();
         self.quiet_until_ms = now_ms.saturating_add(DIP_QUIET_MS);
         true
     }

@@ -44,7 +44,8 @@
 //! before the bus counts them absent. Its sign is in their heartbeats, two nodes restarted from
 //! lost power close together, which `wartui_proto::carrier::DipWatch` decides. It is told of each
 //! port switched on, so a restart the P4 made does not count. It reports at most one dip a minute,
-//! so a weak supply cannot keep the fleet down.
+//! so a weak supply cannot keep the fleet down, and keeps one that comes sooner until the minute is
+//! over. A restart for any other reason settles a kept dip, since every node then starts in turn.
 //!
 //! **The host asks with `RestartNodes`** after an update, which reboots the nodes together. It is
 //! answered `NodesRestarted` once every node is powered. One that arrives during a restart, for
@@ -82,11 +83,11 @@
 //!
 //! **`Status` reports what the P4 takes the supply to be** ([`Power::stats`]): the losses since
 //! boot, when the last began and when a node last answered after one, and whether the supply is
-//! out now. A dip counts as a loss. A loss is counted where it is logged, except a power-up no node
-//! answers while the supply is already taken as out, as after a request ended the scouting: that
-//! is the same outage. A restart the host asked for, or a boot, is no loss until
-//! [`SILENT_SCOUTS`] are silent. The supply is back only once a node answers: a scout, or any node
-//! after a request.
+//! out now. A dip counts as a loss once it is answered, so one settled by another restart does
+//! not. A loss is counted where it is logged, except a power-up no node answers while the supply
+//! is already taken as out, as after a request ended the scouting: that is the same outage. A
+//! restart the host asked for, or a boot, is no loss until [`SILENT_SCOUTS`] are silent. The
+//! supply is back only once a node answers: a scout, or any node after a request.
 //!
 //! **I2C0 is shared with the GPS reader.** [`run`] locks the bus for each transaction and never
 //! across a timer, so the receiver's polls go on between the steps of a power-up or a cycle.
@@ -641,9 +642,11 @@ async fn restart(
     power.cycling.set(board.slots().fold(0, |bits, slot| bits | request_bit(slot)));
     Timer::after(RESTART_HOLD).await;
     power.cycling.set(0);
-    // Every node is off, so this restart answers whatever was noticed until now.
+    // Every node is off, so this restart answers whatever was noticed until now. Not before the
+    // hold: a node's last heartbeats may still arrive as it goes off.
     let first = first | power.lost.take();
     power.dipped.set(false);
+    power.dips.borrow_mut().settle();
     power_in_turn(i2c, shared, board, output, first, " again").await
 }
 
