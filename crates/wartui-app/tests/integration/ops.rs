@@ -2,19 +2,19 @@
 
 use std::time::Duration;
 
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use wartui_app::ops::{self, Cleared, LinkError, NotReady, ReadyWaited, Status};
 use wartui_app::settings::Link;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, LinkHandle, LinkPlumbing, link_pair};
 use wartui_proto::bus::{Slot, Version};
 use wartui_proto::fan::FanDuty;
-use wartui_proto::fleet::ScanMode;
+use wartui_proto::fleet::{Report, ScanMode};
 use wartui_proto::link::{
     BRIDGE_VERSION, BridgeToHost, HostToBridge, PowerOutcome, QueueStats, RadioLinkStats,
     SD_DATA_MAX, SD_READ_MAX, SdFile, SdFileOutcome, SdFormatOutcome, Standing, Trial,
 };
-use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
 /// The longest any operation below may take before the test fails rather than hangs.
@@ -178,6 +178,49 @@ async fn ops_start_scan_reports_mode_pick_and_plan_when_started_with_bluetooth()
     assert!(seen.plan.is_some_and(|plan| plan.shares.len() == 3));
 }
 
+/// How long a scan start on `link` takes.
+async fn start_took(link: &mut LinkHandle) -> Duration {
+    let started = Instant::now();
+    let seen = ops::start_scan(link, false, &mut ignore).await.expect("the start");
+    assert_eq!(seen.expect("reported started").mode, Some(ScanMode::Wifi));
+    started.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_start_scan_reads_until_fleet_has_booted_when_bridge_has_just_booted() {
+    let booted = Instant::now();
+    let mut link = sim(1).await;
+    ops::settle(&mut link, Duration::from_secs(1), &mut ignore).await.expect("settled");
+    let up = booted.elapsed();
+    let took = start_took(&mut link).await;
+    let read_until = up + took;
+    assert!(read_until >= ops::FLEET_BOOT, "{read_until:?}");
+    assert!(read_until < ops::FLEET_BOOT + Duration::from_millis(200), "{read_until:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_start_scan_reads_for_settle_time_when_bridge_has_been_up_for_minutes() {
+    let mut link = sim(1).await;
+    ops::settle(&mut link, Duration::from_secs(180), &mut ignore).await.expect("settled");
+    let took = start_took(&mut link).await;
+    assert!(took >= ops::PLAN_SETTLE, "{took:?}");
+    assert!(took < ops::PLAN_SETTLE + Duration::from_millis(200), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_start_scan_reads_for_settle_time_when_no_status_comes() {
+    let (mut link, plumbing) = link_pair();
+    let report = Report {
+        pool: ChannelPool::All,
+        mode: ScanMode::Wifi,
+        shares: Default::default(),
+        unreachable: ChannelSet::empty(),
+    };
+    let fleet = LinkEvent::Message(BridgeToHost::Fleet(report));
+    plumbing.events.send(fleet).await.expect("queued");
+    assert_eq!(start_took(&mut link).await, ops::PLAN_SETTLE);
+}
+
 #[tokio::test(start_paused = true)]
 async fn ops_set_pool_reads_pool_back_when_bridge_takes_it() {
     let mut link = sim(2).await;
@@ -241,6 +284,27 @@ async fn ops_power_cycle_returns_done_when_bridge_switches_the_slot() {
         .expect("in time")
         .expect("an answer");
     assert_eq!(outcome, PowerOutcome::Done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_restart_nodes_returns_done_when_bridge_restarts_them() {
+    let mut link = sim(2).await;
+    let outcome = timeout(WAIT, ops::restart_nodes(&mut link, &mut ignore))
+        .await
+        .expect("in time")
+        .expect("an answer");
+    assert_eq!(outcome, PowerOutcome::Done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ops_restart_nodes_gives_up_after_its_timeout_when_bridge_does_not_answer() {
+    let (mut link, mut plumbing) = link_pair();
+    let started = Instant::now();
+    let ended = ops::restart_nodes(&mut link, &mut ignore).await;
+    assert!(matches!(ended, Err(LinkError::NoAnswer(_))), "{ended:?}");
+    assert_eq!(started.elapsed(), ops::RESTART_NODES_TIMEOUT);
+    assert_eq!(plumbing.commands.try_recv(), Some(HostToBridge::RestartNodes));
+    assert_eq!(plumbing.commands.try_recv(), None, "asked once");
 }
 
 #[tokio::test(start_paused = true)]

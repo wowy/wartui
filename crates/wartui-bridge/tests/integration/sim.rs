@@ -4,6 +4,8 @@
 //! completes instantly and deterministically.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -581,6 +583,66 @@ async fn sim_bridge_reports_slot_absent_when_power_cycled_until_node_boots() {
     let back = next_heartbeat_from(&mut link, node).await;
     assert!(back - cycled >= Duration::from_secs(1), "not before the hold ends");
     assert_eq!(next_present(&mut link).await, 0b11, "A1 is back once its node boots");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_restarts_every_node_when_asked() {
+    let asked = Arc::new(AtomicU32::new(0));
+    let config = SimConfig {
+        node_count: 3,
+        ble_chance: 0.0,
+        restart_requests: Some(Arc::clone(&asked)),
+        ..SimConfig::default()
+    };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    start(&link, false);
+    for index in 0..3 {
+        while next_heartbeat_msg_from(&mut link, SimTransport::node_slot(index)).await.epoch == 0 {}
+    }
+
+    link.send_bulk(HostToBridge::RestartNodes).expect("queued");
+    loop {
+        if let LinkEvent::Message(BridgeToHost::NodesRestarted { outcome }) =
+            link.recv().await.expect("running")
+        {
+            assert_eq!(outcome, PowerOutcome::Done);
+            break;
+        }
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    assert_eq!(next_present(&mut link).await, 0, "every node is off through the hold");
+    for index in 0..3 {
+        let beat = next_heartbeat_msg_from(&mut link, SimTransport::node_slot(index)).await;
+        assert_eq!(beat.epoch, 0, "node {index} booted afresh");
+    }
+    assert_eq!(next_present(&mut link).await, 0b111);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_leaves_restart_unanswered_when_muted() {
+    let config = SimConfig { node_count: 2, mute_restart: true, ..SimConfig::default() };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    link.send_bulk(HostToBridge::RestartNodes).expect("queued");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Ok(event) = tokio::time::timeout_at(deadline, link.recv()).await {
+        let event = event.expect("running");
+        assert!(
+            !matches!(event, LinkEvent::Message(BridgeToHost::NodesRestarted { .. })),
+            "{event:?}"
+        );
+    }
+    assert_eq!(next_present(&mut link).await, 0b11, "and no node went off");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_announces_given_version_when_set() {
+    let version = Version::new(3, 0, 7);
+    let config = SimConfig { bridge_version: version, ..SimConfig::default() };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    match link.recv().await.expect("an event") {
+        LinkEvent::Connected(info) => assert_eq!(info.version, version),
+        other => panic!("expected Connected first, got {other:?}"),
+    }
 }
 
 #[tokio::test(start_paused = true)]

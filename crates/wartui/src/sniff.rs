@@ -287,12 +287,13 @@ fn message_line(message: &BridgeToHost, board: NodeBoard) -> String {
         | BridgeToHost::SdData { .. }
         | BridgeToHost::SdRead { .. }
         | BridgeToHost::SdDeleted { .. } => "sd ",
-        // Each says what it is: a node's record, answers to `ToNode` and `power-cycle`, which
-        // `sniff` never sends.
+        // Each says what it is: a node's record, and answers to `ToNode`, `power-cycle` and
+        // `update-nodes`'s restart, which `sniff` never sends.
         BridgeToHost::FromNode { .. }
         | BridgeToHost::Delivered { .. }
         | BridgeToHost::Undelivered { .. }
-        | BridgeToHost::PowerCycled { .. } => "",
+        | BridgeToHost::PowerCycled { .. }
+        | BridgeToHost::NodesRestarted { .. } => "",
     };
     format!("# {label}{}", message_text(message, board).text)
 }

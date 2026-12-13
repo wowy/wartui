@@ -7,10 +7,12 @@
 //! mode across a reboot.
 //!
 //! Each action waits for the bridge to report the change, and fails when it does not within
-//! [`REPLY_TIMEOUT`]. `start` then reads the bridge's reports for [`ops::PLAN_SETTLE`] before it prints the
-//! plan, since a node joins the plan on its next heartbeat. A fleet still short of two nodes gets
-//! no Bluetooth node, which is said and is not a failure: the bridge gives Bluetooth to a node once
-//! a second joins. Without an action, nothing is sent but a status request.
+//! [`REPLY_TIMEOUT`]. `start` then reads the bridge's reports for [`ops::PLAN_SETTLE`] before it
+//! prints the plan, since a node joins the plan on its next heartbeat, or until the bridge has been
+//! up [`ops::FLEET_BOOT`] if that is later, since it is still powering nodes until then. A fleet
+//! still short of two nodes gets no Bluetooth node, which is said and is not a failure: the bridge
+//! gives Bluetooth to a node once a second joins. Without an action, nothing is sent but a status
+//! request.
 //!
 //! The bridge is resolved to one board as `wartui channels` resolves it. A `wartui run` holds the
 //! port, so this runs only while none is attached; in `run`, settings' `scan bt` row toggles

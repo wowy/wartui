@@ -65,24 +65,28 @@ At boot, before it builds the node buses, the P4 reads the carrier's I/O expande
 (`src/carrier.rs`). The carrier it finds picks the CS pins it drives, and `Ready` reports it to the
 host. No answer at 0x20 is no carrier: an error in every announcement, and no slot driven.
 
-- **A cold boot** powers every node, one every 500 ms.
-- **A reset of the P4** leaves running nodes running, and powers only a node that is off.
+- **A cold boot** powers one slot at a time, up to 5 s each, until a node answers, then the rest, one
+  every 500 ms. So a node supply that comes on after the P4 meets one node, not all of them.
+- **A reset of the P4** leaves running nodes running, and powers only a node that is off. With every
+  node off, it does as a cold boot.
 - **A power-cycle** from the host holds one node off for 1 s, then powers it again.
-- **Two or more present nodes dropping at once** read as a lost node supply. The P4 powers one
-  slot at a time, any socket, until a node answers or the host asks for a power-cycle, then the
-  rest, one every 500 ms.
-- **No node answering within 5 s of powering every node**, at boot or after a power-cycle request
-  ended that wait, reads as a lost node supply too, and the P4 powers one slot at a time again,
-  first the slots present before a lost supply. With no node seated, it goes on doing so. A
-  power-cycle request is served at once, also during those 5 s, and the 5 s start again after it.
+- **A restart of every node** switches them all off for 2 s, then powers them as a cold boot does,
+  the slots that held a node first. Nodes that start together can stay deaf on some channels, so
+  the P4 restarts them when two or more present nodes drop at once, which reads as a lost node
+  supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
+  minute; and when the host asks with `RestartNodes`, as `wartui update-nodes` does.
+- **Three slots in a row that do not answer** read as a lost node supply too. With no node seated,
+  the P4 goes on trying one slot at a time. A power-cycle request ends the wait and is served at
+  once. The P4 then gives any node 5 s to answer before it restarts them all.
 - **A node powered over its own USB** keeps the P4 from seeing a lost node supply; unplug it, or
   power the carrier first.
-- **`Status` reports the node supply**: the losses since boot, when the last began, when a node
-  last answered after one, and whether the supply is out now. `wartui status` prints it, and a
-  capture keeps it in each `bridge_status` row. The supply is back once a node answers.
+- **`Status` reports the node supply**: the losses since boot, dips included, when the last began,
+  when a node last answered after one, and whether the supply is out now. `wartui status` prints it,
+  and a capture keeps it in each `bridge_status` row. The supply is back once a node answers.
 - **An expander that fails, or reads as no carrier,** is an error in every announcement. With
-  power out of reach, a power-cycle answers `Failed`. When the registers named no board, the
-  device reports the fourteen-node carrier and drives no slot, and the fan still runs.
+  power out of reach, a power-cycle and a restart of every node answer `Failed`. When the registers
+  named no board, the device reports the fourteen-node carrier and drives no slot, and the fan still
+  runs.
 
 - **The lid fan** runs at the duty stored in the P4's settings (§ "Settings"), or 100 % with
   none, from boot and with no host present. A host's `SetFan` changes it at once. `Status` reports

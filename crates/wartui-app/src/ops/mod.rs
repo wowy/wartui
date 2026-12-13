@@ -1,7 +1,7 @@
 //! What a front end asks of a bridge outside a capture, over a link it opened: a status read, a
-//! setting sent and read back, the pairing window, the bonds cleared, a node power-cycled, the SD
-//! card formatted, the SD log's files listed, read and deleted, the scan started and its plan
-//! watched.
+//! setting sent and read back, the pairing window, the bonds cleared, a node power-cycled, every
+//! node restarted in turn, the SD card formatted, the SD log's files listed, read and deleted, the
+//! scan started and its plan watched.
 //!
 //! **Typed, and printing nothing.** Every wait ends in a [`LinkError`] when the link goes down,
 //! closes, cannot queue a command or the answer does not come in time, and the front end words it.
@@ -69,15 +69,31 @@ pub const SETTING_SETTLE: Duration = Duration::from_millis(500);
 /// How long clearing the bonds is listened on for a fault before they are read back.
 pub const BONDS_SETTLE: Duration = Duration::from_secs(1);
 
-/// How long a started scan's reports are read once the bridge shows the mode: an idle node
-/// heartbeats every second, so every node present has joined the plan by then.
+/// How long a started scan's reports are read at least, once the bridge shows the mode: an idle
+/// node heartbeats every second, so every node present has joined the plan by then. A bridge up
+/// for less than [`FLEET_BOOT`] is still powering nodes, so its reports are read until then.
 pub const PLAN_SETTLE: Duration = Duration::from_secs(3);
 
-/// How long the bridge has to answer a power-cycle. The worst case, on a carrier whose node supply
-/// is out, is about 10 s: a cycle already running ahead of it (1 s off and its tries at power-on),
-/// up to 14 nodes powered 500 ms apart once the request ends the scouting, and its own cycle.
-/// The rest is room, though not for a queue of several requests ahead of it.
-pub const POWER_CYCLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// The uptime by which a bridge that powered every node at boot has the last of 14 in its plan.
+/// It switches the first on alone, and hears it at its next probe, sent every 2 s, at about 2.5 s.
+/// It powers the other 13 then, 500 ms apart, the last at about 9 s, and hears that one at about
+/// 10.5 s. The rest is room. Each empty socket it tries before the first node adds about 4 to 5 s,
+/// which this leaves out.
+pub const FLEET_BOOT: Duration = Duration::from_secs(12);
+
+/// How long the bridge has to answer a power-cycle. The worst case is about 13 s, a request behind
+/// a restart of every node that is itself behind another cycle: up to 2 s for that cycle (1 s off
+/// and its tries at power-on), 2 s with every node off and its tries at that, 6.5 s as 14 nodes are
+/// powered 500 ms apart, the request having ended the wait for the first, and 2 s for its own
+/// cycle. The rest is room, though not for a queue of several requests ahead of it.
+pub const POWER_CYCLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the bridge has to answer a restart of every node. The worst case while the nodes have
+/// power is about 16 s: a cycle ahead of it (2 s), every node off and the tries at that (3 s), the
+/// first node's answer within 5 s, and up to 13 more powered 500 ms apart. Each node that does not
+/// answer adds 5 s before the next is tried, and the rest is room for two. A bridge whose nodes
+/// have no power answers only once one does, so never in time.
+pub const RESTART_NODES_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the bridge has to finish a format: room past the few seconds a large card takes. The
 /// bridge answers once the format ends, and the transport keeps the link alive meanwhile.
@@ -95,6 +111,7 @@ pub enum Request {
     OpenPairing,
     ClearBonds,
     PowerCycle,
+    RestartNodes,
     FormatSd,
     SdFiles,
     SdRead,
@@ -231,16 +248,20 @@ pub struct Seen {
     pub plan: Option<Report>,
     /// The planner its last `Status` reported.
     pub planner: Option<PlanSettings>,
+    /// When the bridge's uptime reaches [`FLEET_BOOT`], from its last `Status`. Past once it has.
+    fleet_up: Option<tokio::time::Instant>,
 }
 
 impl Seen {
     /// Take in one message.
     fn note(&mut self, message: &BridgeToHost) {
         match message {
-            BridgeToHost::Status { scan, ble, planner, .. } => {
+            BridgeToHost::Status { scan, ble, planner, uptime_ms, .. } => {
                 self.mode = Some(*scan);
                 self.pick = *ble;
                 self.planner = Some(*planner);
+                let up = Duration::from_millis((*uptime_ms).into());
+                self.fleet_up = Some(tokio::time::Instant::now() + FLEET_BOOT.saturating_sub(up));
             }
             BridgeToHost::Fleet(report) => {
                 self.mode = Some(report.mode);
@@ -261,7 +282,7 @@ fn send(link: &LinkHandle, command: HostToBridge, request: Request) -> Result<()
 /// bridge that answers as incompatible ends it, as a command refused up front does.
 fn message(
     event: Option<LinkEvent>,
-    fault: &mut dyn FnMut(&str),
+    fault: &mut (impl FnMut(&str) + ?Sized),
 ) -> Result<Option<BridgeToHost>, LinkError> {
     match event {
         Some(LinkEvent::Message(BridgeToHost::Error { message })) => {
@@ -300,7 +321,7 @@ pub async fn settle(
 /// The link went down or closed.
 pub async fn answer<T>(
     link: &mut LinkHandle,
-    fault: &mut dyn FnMut(&str),
+    fault: &mut (impl FnMut(&str) + ?Sized),
     mut take: impl FnMut(BridgeToHost) -> Option<T>,
 ) -> Result<T, LinkError> {
     loop {
@@ -516,6 +537,24 @@ pub async fn power_cycle(
     tokio::time::timeout(POWER_CYCLE_TIMEOUT, answered).await.map_err(LinkError::NoAnswer)?
 }
 
+/// Restart every node, all off and then powered one after another, and wait up to
+/// [`RESTART_NODES_TIMEOUT`] for the bridge's answer. `fault` is `Send`, so an update that ends
+/// with this can run on a spawned task.
+///
+/// # Errors
+/// As [`power_cycle`].
+pub async fn restart_nodes(
+    link: &mut LinkHandle,
+    fault: &mut (dyn FnMut(&str) + Send),
+) -> Result<PowerOutcome, LinkError> {
+    send(link, HostToBridge::RestartNodes, Request::RestartNodes)?;
+    let answered = answer(link, fault, |message| match message {
+        BridgeToHost::NodesRestarted { outcome } => Some(outcome),
+        _ => None,
+    });
+    tokio::time::timeout(RESTART_NODES_TIMEOUT, answered).await.map_err(LinkError::NoAnswer)?
+}
+
 /// Format the bridge's microSD card, and wait up to [`FORMAT_TIMEOUT`] for it to end.
 ///
 /// # Errors
@@ -533,7 +572,8 @@ pub async fn format_sd(
 }
 
 /// Start the scan, wait up to [`REPLY_TIMEOUT`] for the bridge to report it, then read its
-/// reports for [`PLAN_SETTLE`] as nodes join. `None` when it did not report the scan started.
+/// reports for [`PLAN_SETTLE`] as nodes join, or until it has been up [`FLEET_BOOT`] if that is
+/// later. `None` when it did not report the scan started.
 ///
 /// # Errors
 /// A command could not be queued, or the link went down or closed.
@@ -550,8 +590,17 @@ pub async fn start_scan(
     if !watch(link, REPLY_TIMEOUT, &mut seen, fault, |seen| seen.mode == Some(mode)).await? {
         return Ok(None);
     }
-    watch(link, PLAN_SETTLE, &mut seen, fault, |_| false).await?;
-    Ok(Some(seen))
+    let settled = tokio::time::Instant::now() + PLAN_SETTLE;
+    loop {
+        // A `Fleet` report may have shown the mode first, with the `Status` still to come.
+        let until = seen.fleet_up.map_or(settled, |up| up.max(settled));
+        let Ok(event) = tokio::time::timeout_at(until, link.recv()).await else {
+            return Ok(Some(seen));
+        };
+        if let Some(message) = message(event, fault)? {
+            seen.note(&message);
+        }
+    }
 }
 
 /// Read the link for up to `wait`, noting each report in `seen`, until `done` holds, handing over

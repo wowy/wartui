@@ -5,9 +5,9 @@
 //! updates at once, and why the scan stops first. This command adds the flags, the link and the
 //! bridge, where each board's image comes from, the table, the question, the drawing and the exit.
 //!
-//! **It listens for `--listen` seconds**, 10 by default: long enough for an assigned node, which
-//! beats every 5 s, to be heard once, and for the last of 14 nodes, which the device powers 6.5 s
-//! after it boots.
+//! **It listens for `--listen` seconds**, 12 by default: long enough for an assigned node, which
+//! beats every 5 s, to be heard once, and for the last of 14 nodes, which is up about 10.5 s after
+//! the device is switched on (`ops::FLEET_BOOT`).
 //!
 //! **The table is shown before anything is sent**, and nothing is sent until the operator says
 //! yes, or `--yes` said it already.
@@ -21,7 +21,8 @@
 //! **A ctrl-c ends the run through `main`, which closes a Bluetooth link.** While connecting,
 //! listening, finding images, asking and stopping the scan, it ends the run at once
 //! ([`unless_stopped`]); once sessions run, it cancels them, so each node is told before the run
-//! ends.
+//! ends. While the nodes restart in turn after their update, it ends the wait, and the run ends as
+//! their updates did.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -32,14 +33,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args as ClapArgs;
 use wartui_app::export::node_name;
+use wartui_app::ops::RESTART_NODES_TIMEOUT;
 use wartui_app::update::image::NodeImage;
 use wartui_app::update::nodes::{
-    self, Action, CutShort, Failed, Plan, Progress as Said, Row, SelectError, Target,
+    self, Action, CutShort, Failed, Plan, Progress as Said, RestartFailure, Row, SelectError,
+    Target,
 };
 use wartui_bridge::LinkHandle;
 use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
 
 use crate::config::Link;
+use wartui_core::engine::nodes_restarted_text;
 use wartui_core::ota::{Outcome, Phase, Progress};
 use wartui_proto::bus::{Board, NODE_VERSION, NodeBoard, Slot, UpdateState};
 use wartui_proto::mac::{self, Mac};
@@ -78,7 +82,7 @@ pub struct Args {
     firmware_dir: Option<PathBuf>,
 
     /// How long to listen for heartbeats before choosing, in seconds.
-    #[arg(long, value_name = "SECS", default_value_t = 10)]
+    #[arg(long, value_name = "SECS", default_value_t = 12)]
     listen: u64,
 
     /// Also update a node already on the image's version, or on a newer one.
@@ -206,12 +210,54 @@ pub async fn run(args: Args) -> Result<()> {
                 view.finish(&outcomes);
             }
         }
+        Said::Restarting
+        | Said::Restarted
+        | Said::RestartFailed(_)
+        | Said::RestartSkipped { .. } => {
+            if let Some(text) = restart_text(&said) {
+                println!("{text}");
+            }
+        }
     };
     let ended = nodes::run(&mut link, &plan, &mut stop, say).await;
     if ended.cut_short == Some(CutShort::BeforeStart) {
         return Err(crate::Interrupted.into());
     }
     ended.verdict().map_err(|failed| anyhow!(failed_text(failed)))
+}
+
+/// What the operator reads of restarting the nodes after their update, `None` for the rest of a
+/// run's progress.
+fn restart_text(said: &Said) -> Option<String> {
+    let warning = |why: &str, todo: &str| {
+        format!(
+            "warning: the nodes were not restarted one after another: {why}. They may miss \
+             networks until they are restarted; {todo}"
+        )
+    };
+    match said {
+        Said::Restarting => Some("restarting the nodes one after another".to_owned()),
+        Said::Restarted => Some("restarted the nodes one after another".to_owned()),
+        Said::RestartFailed(failure) => {
+            let why = match failure {
+                RestartFailure::Refused(outcome) => nodes_restarted_text(*outcome).to_owned(),
+                RestartFailure::NoAnswer => {
+                    format!("the device did not answer within {}s", RESTART_NODES_TIMEOUT.as_secs())
+                }
+                RestartFailure::Link { detail } => detail.clone(),
+            };
+            Some(warning(&why, "switch the device off and on"))
+        }
+        Said::RestartSkipped { bridge } => Some(warning(
+            &format!("the device firmware {bridge} cannot do it"),
+            "run `wartui update-device`, then switch the device off and on",
+        )),
+        Said::ScanNotStopped
+        | Said::Fleet { .. }
+        | Said::Cached { .. }
+        | Said::Node { .. }
+        | Said::FleetEnded { .. } => None,
+    }
 }
 
 /// How a run that did not update every chosen node ended, as the operator reads it.
@@ -560,11 +606,36 @@ mod tests {
     use wartui_bridge::spec::BridgeSpec;
     use wartui_core::ota::Failure;
     use wartui_proto::bus::{Capabilities, Version};
+    use wartui_proto::link::PowerOutcome;
 
     const NEW: Version = Version::new(0, 1, 1);
 
     /// A bridge's address, locally administered.
     const BRIDGE: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+
+    #[test]
+    fn update_nodes_cmd_names_what_to_do_when_nodes_were_not_restarted() {
+        let text = |said| restart_text(&said).expect("a line");
+        assert_eq!(text(Said::Restarting), "restarting the nodes one after another");
+        assert_eq!(text(Said::Restarted), "restarted the nodes one after another");
+        assert_eq!(
+            text(Said::RestartFailed(RestartFailure::NoAnswer)),
+            "warning: the nodes were not restarted one after another: the device did not answer \
+             within 30s. They may miss networks until they are restarted; switch the device off \
+             and on"
+        );
+        assert_eq!(
+            text(Said::RestartSkipped { bridge: Version::new(3, 0, 7) }),
+            "warning: the nodes were not restarted one after another: the device firmware 3.0.7 \
+             cannot do it. They may miss networks until they are restarted; run `wartui \
+             update-device`, then switch the device off and on"
+        );
+        for outcome in [PowerOutcome::NoCarrier, PowerOutcome::NotDriven, PowerOutcome::Failed] {
+            let line = text(Said::RestartFailed(RestartFailure::Refused(outcome)));
+            assert!(!line.contains("bridge") && !line.contains("carrier"), "{line}");
+        }
+        assert_eq!(restart_text(&Said::ScanNotStopped), None);
+    }
 
     /// `update-nodes` as typed with `--device` and `--link`.
     fn args(bridge: Option<&str>, link: Option<Link>) -> Args {
@@ -575,7 +646,7 @@ mod tests {
             nodes: Vec::new(),
             image: None,
             firmware_dir: None,
-            listen: 10,
+            listen: 12,
             force: false,
             yes: true,
             sim: None,

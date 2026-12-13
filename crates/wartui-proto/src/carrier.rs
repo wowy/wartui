@@ -1,6 +1,7 @@
 //! The wartui-carrier's I/O expander as the P4 reads it at boot: which carrier this is, and
 //! which nodes to power. The firmware does the I2C around [`decide`]. [`DropWatch`] tells the
-//! firmware when the carrier's node supply was likely lost.
+//! firmware when the carrier's node supply was likely lost, and [`DipWatch`] when it likely
+//! dipped.
 //!
 //! The expander sits at [`ADDRESS`] with sixteen ports, and driving a port high powers its
 //! node ([`port`]). Each enable is pulled down on the board, so a port that is an input reads
@@ -28,8 +29,16 @@
 //! for its cycle has power and counts like any other. Nor does a lone node's drop count: one
 //! node has no inrush to stagger, and its drop is no different from a crash or an operator
 //! pulling it.
+//!
+//! **A short dip never reads as a drop.** Some nodes ride it out, or every node is back before the
+//! bus counts it absent, yet those it restarted started together, which can leave them deaf on some
+//! channels (`firmware/p4-bridge/src/carrier.rs`). Their heartbeats show it: a counter below the
+//! last one heard, and a reset cause of lost power. [`DipWatch`] looks for two of them close
+//! together. One alone says nothing of the supply: its own socket or cable may be at fault. A
+//! restart the P4 made itself, by switching the node's port, does not count.
 
-use crate::bus::{NodeBoard, Slot};
+use crate::bus::{MAX_SLOTS, NodeBoard, Slot};
+use crate::reset::ResetCause;
 
 /// The expander's I2C address.
 pub const ADDRESS: u8 = 0x20;
@@ -142,7 +151,8 @@ impl DropWatch {
         Self { present: 0, dropped: 0, since_ms: 0, cycled: 0, cycled_until_ms: 0 }
     }
 
-    /// Note that `present` hold a node at `now_ms`, while `cycling` are in a power-cycle now.
+    /// Note that `present` hold a node at `now_ms`, while `cycling` are in a power-cycle now, or
+    /// held off to restart every node.
     /// Returns the slots that were present before every node dropped, once the last
     /// of them goes within [`DROP_WINDOW_MS`] of the first, and only when there are two or more.
     pub fn note(&mut self, present: u16, cycling: u16, now_ms: u64) -> Option<u16> {
@@ -176,5 +186,80 @@ impl DropWatch {
         }
         self.cycled |= slots;
         self.cycled_until_ms = now_ms.saturating_add(DROP_WINDOW_MS);
+    }
+}
+
+/// How close together two nodes' restarts must be heard to read as one supply dip. An idle node
+/// heartbeats every second, and an absent slot is probed every 2 s, so nodes that lost power
+/// together are heard again well inside it.
+pub const DIP_WINDOW_MS: u64 = 10_000;
+
+/// How long after a dip no other is reported. The answer to one restarts every node, so a weak
+/// supply or two failing nodes must not keep the fleet down.
+pub const DIP_QUIET_MS: u64 = 60_000;
+
+/// Watches the nodes' heartbeats for two that lost power together, while the bus may never have
+/// counted them absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DipWatch {
+    /// The counter each slot's last heartbeat carried, by slot byte.
+    counters: [Option<u32>; MAX_SLOTS],
+    /// When each slot was last heard to have lost power and restarted.
+    restarted_ms: [Option<u64>; MAX_SLOTS],
+    /// Slots whose port was switched on since their last heartbeat: bit `n` is slot byte `n`.
+    raised: u32,
+    /// Until when no dip is reported.
+    quiet_until_ms: u64,
+}
+
+impl Default for DipWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DipWatch {
+    /// No node heard yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            counters: [None; MAX_SLOTS],
+            restarted_ms: [None; MAX_SLOTS],
+            raised: 0,
+            quiet_until_ms: 0,
+        }
+    }
+
+    /// The P4 switches `slot`'s port on, so the restart its next heartbeat may show is the P4's.
+    pub fn raised(&mut self, slot: Slot) {
+        self.raised |= slot.bit();
+    }
+
+    /// Note a heartbeat from `slot` at `now_ms`, with its `counter` and reset `cause`. Returns
+    /// whether the node supply likely dipped: two slots lost power and restarted within
+    /// [`DIP_WINDOW_MS`], and no dip was reported in the last [`DIP_QUIET_MS`].
+    ///
+    /// The first heartbeat heard from a new life may carry any low counter, since an absent slot
+    /// is probed only now and then, so a restart is a counter below the last one.
+    pub fn note(&mut self, slot: Slot, counter: u32, cause: ResetCause, now_ms: u64) -> bool {
+        let index = usize::from(slot.as_u8());
+        let fell = self.counters[index].replace(counter).is_some_and(|last| counter < last);
+        let excused = self.raised & slot.bit() != 0;
+        self.raised &= !slot.bit();
+        let lost_power = matches!(cause, ResetCause::PowerOn | ResetCause::Brownout);
+        if !fell || excused || !lost_power {
+            return false;
+        }
+        self.restarted_ms[index] = Some(now_ms);
+        if now_ms < self.quiet_until_ms {
+            return false;
+        }
+        let close = |at: &u64| now_ms.saturating_sub(*at) <= DIP_WINDOW_MS;
+        if self.restarted_ms.iter().flatten().filter(|at| close(at)).count() < 2 {
+            return false;
+        }
+        self.restarted_ms = [None; MAX_SLOTS];
+        self.quiet_until_ms = now_ms.saturating_add(DIP_QUIET_MS);
+        true
     }
 }

@@ -13,18 +13,18 @@
 //! this build sends: a node on another build.
 //!
 //! `fan` is the carrier's lid fan: the duty the bridge runs and keeps, and its speed. `supply`,
-//! shown only once the bridge has taken the node supply as lost since it booted, counts the losses
-//! and says when the last began and how long it lasted, or that it lasts still. A loss from before
-//! the radio's last restart has no time on the radio's clock, so it says only that. The line fits
-//! 58 columns, the Linux handheld's width. `sd card` is the bridge's microSD card: its size and
-//! free space, `not FAT32` for a card `wartui sd format` has to format first, `no card`, or
-//! `no slot` for a bridge that drives none. `sd log` is the bridge's log on that card: the
-//! setting, then what its writer is doing. `channels` is the channel pool the bridge holds, which
-//! its planner deals, and `planner` the deal it uses and the sparse node count the weighted deal
-//! takes. `slots` names the slots the bridge counts a node in, as the operator reads them on its
-//! board. `scan`, `bluetooth` and the `share` lines are the planner's: its mode, the node it
-//! picked for Bluetooth, and each node's share, from the `Fleet` report the bridge sends behind
-//! every `Status`.
+//! shown only once the bridge has taken the node supply as lost, or as dipped, since it booted,
+//! counts the losses and says when the last began and how long it lasted, or that it lasts still.
+//! A loss from before the radio's last restart has no time on the radio's clock, so it says only
+//! that. The line fits 58 columns, the Linux handheld's width. `sd card` is the bridge's microSD
+//! card: its size and free space, `not FAT32` for a card `wartui sd format` has to format first,
+//! `no card`, or `no slot` for a bridge that drives none. `sd log` is the bridge's log on that
+//! card: the setting, then what its writer is doing. `channels` is the channel pool the bridge
+//! holds, which its planner deals, and `planner` the deal it uses and the sparse node count the
+//! weighted deal takes. `slots` names the slots the bridge counts a node in, as the operator reads
+//! them on its board. `scan`, `bluetooth` and the `share` lines are the planner's: its mode, the
+//! node it picked for Bluetooth, and each node's share, from the `Fleet` report the bridge sends
+//! behind every `Status`.
 //!
 //! `host` and `pairing` are the Bluetooth host link, labeled apart from `bluetooth`, which is the
 //! node scanning Bluetooth. `host` is who the bridge serves, USB or a Bluetooth host, and the
@@ -554,6 +554,7 @@ const fn queueing(request: Request) -> &'static str {
         Request::SdLog | Request::SdSpeed | Request::WardriveEsp => "queueing the setting",
         Request::OpenPairing | Request::ClearBonds => "queueing the request",
         Request::PowerCycle => "queueing the power-cycle",
+        Request::RestartNodes => "queueing the restart of the nodes",
         Request::FormatSd => "queueing the format",
         Request::SdFiles => "queueing the listing",
         Request::SdRead => "queueing the read",

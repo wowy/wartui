@@ -293,6 +293,16 @@ pub fn power_cycled_text(board: NodeBoard, slot: Slot, outcome: PowerOutcome) ->
     }
 }
 
+/// What the operator reads of how restarting every node one after another went.
+#[must_use]
+pub const fn nodes_restarted_text(outcome: PowerOutcome) -> &'static str {
+    match outcome {
+        PowerOutcome::Done => "every node restarted, one after another",
+        PowerOutcome::NoCarrier | PowerOutcome::NotDriven => NO_CARRIER,
+        PowerOutcome::Failed => "the device's node power switch did not answer",
+    }
+}
+
 /// What carries the nodes, as `bridge` announced it: no carrier before any bridge has.
 pub(super) fn announced_board(bridge: Option<&BridgeInfo>) -> NodeBoard {
     bridge.map_or(NodeBoard::NoCarrier, |bridge| bridge.node_board)

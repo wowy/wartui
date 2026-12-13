@@ -794,7 +794,7 @@ wartui update-nodes --image wartui-node-app-esp32c5.bin --yes
 | `--node SLOT`           | every node heard | A node to update, by the name its node block shows (`N3`)     |
 | `--image BIN`           | —                | Send this app-only image, to the nodes of the board it is for |
 | `--firmware-dir DIR`    | the checkout's   | Build the image from the node firmware here                   |
-| `--listen SECS`         | `10`             | How long to gather heartbeats before choosing                 |
+| `--listen SECS`         | `12`             | How long to gather heartbeats before choosing                 |
 | `--force`               | off              | Also update a node on the image's version, or a newer one     |
 | `--yes`, `-y`           | off              | Update without asking                                         |
 | `--sim N`               | —                | Update fake nodes, running an older version, instead          |
@@ -863,6 +863,16 @@ fraction of a second when the slot holds an old image, during which it takes not
 The reboot and confirmation add a few seconds more. A node's first update after a USB flash writes
 into a blank slot, so its erases cost less ([`docs/ota-findings.md`](../../docs/ota-findings.md)).
 
+**The nodes then restart one after another.** They reboot into the image together, and nodes that
+start together can miss some channels until they restart. So once two or more have rebooted, the
+device switches every node off and powers them again in turn, which takes about 11 s with 14 nodes.
+`update-nodes` prints `restarting the nodes one after another`, then `restarted the nodes one after
+another`. Ctrl-c ends the wait, and the device finishes by itself. A `warning: the nodes were not
+restarted one after another: …` line says why it did not happen and what to do: the update stands
+and the exit code does not change, but the nodes may miss networks until they are restarted. A
+device on firmware older than 3.1 cannot do it, so run `wartui update-device`, then switch the
+device off and on.
+
 **Trial, confirmation and rollback.** A verified image is switched to at once, and the node
 reboots into it on trial: `update-nodes`'s plan table shows `;trial` after its version. The first record
 it hears from the device confirms it, and `update-nodes` sends one, so `done` means the node heartbeated the
@@ -904,10 +914,10 @@ It resolves one device as `wartui reset` does, and takes `--config PATH` as `sta
 takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the range
 (`"N12" is not a slot on this 10-node device: name one of N1 to N10`). A device with no node slots
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
-When the device takes the node supply to be lost, it switches every node off and powers them again
-one at a time
+When the device takes the node supply to be lost, or to have dipped, it switches every node off and
+powers them again one at a time, as it does at the end of `update-nodes`
 ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
-power-cycles a node on its own. Once it has, `wartui status` prints a `supply` line after `fan`:
+power-cycles a node on its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
 no node has answered. The supply is back once a node answers. A loss from before the radio last
 restarted has no time on the radio's clock, so the line says `last before radio restart` instead.
@@ -1246,7 +1256,8 @@ share      N3   bluetooth
 It resolves one device and takes `--config PATH` as `channels` does, and `--sim` as `status` does. Each
 action waits up to 5 s for the device to report the change and fails if it does not. `start` then
 reads the device's reports for 3 s, so nodes joining on their next heartbeat are in the plan it
-prints, under a `planner` line naming the deal that cut it. With one node that can scan,
+prints. A device switched on less than 12 s ago is still powering its nodes, so it reads until then.
+The plan comes under a `planner` line naming the deal that cut it. With one node that can scan,
 `bluetooth` reads `none yet: it needs two nodes that can scan, and a lone node stays on wifi`; the
 device gives Bluetooth to a node once a second joins.
 
@@ -2340,7 +2351,7 @@ host's link, and the C6's counters, as `status` prints them (§ "The Bluetooth l
 also keeps the device's own health: the P4's die temperature, and the C6's die temperature, rail
 and heap from its latest report, each NULL with no reading. Its `supply_*` columns keep the
 node supply as the device takes it to be: `supply_lost`, the losses since the device
-booted; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
+booted, dips included; `supply_lost_at_ms` and `supply_back_at_ms`, the last loss and the last return on
 `uptime_ms`'s clock; and `supply_out`, 1 while it is out. All four are NULL on a device with no node
 slots, or with node power out of reach.
 

@@ -10,7 +10,7 @@
 //! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
-use wartui_core::engine::{board_text, power_cycled_text};
+use wartui_core::engine::{board_text, nodes_restarted_text, power_cycled_text};
 use wartui_proto::bus::{Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, Version};
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
@@ -333,6 +333,9 @@ pub(crate) fn message_text(msg: &BridgeToHost, board: NodeBoard) -> MessageText 
         }
         BridgeToHost::PowerCycled { slot, outcome } => {
             ("power", power_cycled_text(board, *slot, *outcome))
+        }
+        BridgeToHost::NodesRestarted { outcome } => {
+            ("power", nodes_restarted_text(*outcome).to_owned())
         }
         BridgeToHost::CacheImage(status) => ("cache", hex(status)),
         BridgeToHost::Fleet(report) => (

@@ -221,7 +221,7 @@ the bottom one and a crate of its own.
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
   with them: `bus` (the SPI transfers between a P4 bridge and its nodes, their acknowledgment, the
   slots, and the messages a node and the P4 exchange), `carrier` (the carrier board's I/O expander
-  as the P4 reads it at boot), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
+  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
   `settings` (the records the P4 keeps its fan duty, channel pool, `wardrive esp` setting, SD log
   setting, planner, sparse node count and SD speed in), `bonds` (the Bluetooth bonds the P4 keeps for its
   C6, and their records),
@@ -276,7 +276,8 @@ the bottom one and a crate of its own.
   session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
-  and read back, the pairing window, the bonds cleared, a power-cycle, a format, the SD log's files
+  and read back, the pairing window, the bonds cleared, a power-cycle, every node
+  restarted in turn, a format, the SD log's files
   listed, read through a window of requests and deleted, the scan started, a Bluetooth pairing made
   over a `Pairer` and proved over the link (`ops/pair.rs`), and the link parked between captures,
   read so nothing backs up; typed, handing each fault the bridge reports to the caller, and refusing
@@ -290,7 +291,7 @@ the bottom one and a crate of its own.
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
   cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS`, the node plan and
-  its fleets, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
+  its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
   across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
@@ -458,7 +459,8 @@ the bottom one and a crate of its own.
   is linked, and no other kind. Its image carries the C6's, and
   updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
   `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
-  drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
+  powers the nodes one after another, and restarts them all so when they may have started together
+  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
   esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD
   speed (`C`) in the `nvs` partition, the settings the bridge rather than the host holds
   (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over

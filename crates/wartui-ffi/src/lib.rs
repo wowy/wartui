@@ -95,8 +95,8 @@ pub use update::{
     CutShort, FetchError, ImageError, LinkKind, NodeAction, NodeCapabilities, NodeEnded,
     NodeFailure, NodeImage, NodeOutcome, NodePlan, NodeTarget, NodeUpdateListener,
     NodeUpdateProgress, NodesFailed, NodesHeard, NodesUpdated, PlanRow, QueueFailure,
-    ReleaseFailure, SelectFailed, SenderFailure, SessionProgress, Stopper, UpdateError,
-    fetch_bridge_image, fetch_node_image,
+    ReleaseFailure, RestartFailure, SelectFailed, SenderFailure, SessionProgress, Stopper,
+    UpdateError, fetch_bridge_image, fetch_node_image,
 };
 #[cfg(feature = "testing")]
 pub use update::{fetch_bridge_image_from, fetch_node_image_from};

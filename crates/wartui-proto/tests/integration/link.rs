@@ -33,7 +33,7 @@ use wartui_proto::sd::SdSpeed;
 
 use crate::common::status::largest_status;
 
-fn sample_commands() -> Vec<HostToBridge, 24> {
+fn sample_commands() -> Vec<HostToBridge, 25> {
     let assign = Assign { epoch: 3, flags: 0, channels: wartui_proto::plan::ChannelSet::empty() };
     let body = ToNodeBody::from_slice(&assign.encode()).expect("an assignment fits");
 
@@ -80,6 +80,7 @@ fn sample_commands() -> Vec<HostToBridge, 24> {
     v.push(HostToBridge::ReadSdFile { file: 7, offset: 70_000, len: SD_READ_MAX - 368 })
         .expect("sample_commands has room");
     v.push(HostToBridge::DeleteSdFile { file: 12_345_678 }).expect("sample_commands has room");
+    v.push(HostToBridge::RestartNodes).expect("sample_commands has room");
     v
 }
 
@@ -360,6 +361,9 @@ fn sample_events() -> Vec<BridgeToHost, 48> {
     }
     for outcome in [SdFileOutcome::Done, SdFileOutcome::NoFile] {
         v.push(BridgeToHost::SdDeleted { file: 7, outcome }).expect("sample_events has room");
+    }
+    for outcome in [PowerOutcome::Done, PowerOutcome::NoCarrier, PowerOutcome::Failed] {
+        v.push(BridgeToHost::NodesRestarted { outcome }).expect("sample_events has room");
     }
     v
 }
@@ -800,7 +804,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
     // Postcard writes a variant as its index, so these are the wire.
     let mut buf = [0u8; MAX_HOST_FRAME];
     let commands = sample_commands();
-    assert_eq!(commands.len(), 23, "one of each");
+    assert_eq!(commands.len(), 24, "one of each");
     for (want, cmd) in (0u8..).zip(&commands) {
         assert_eq!(postcard::to_slice(cmd, &mut buf).expect("encodes")[0], want, "{cmd:?}");
     }
@@ -830,6 +834,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
         (14, BridgeToHost::SdData { file: 1, offset: 0, bytes: SdDataBytes::new() }),
         (15, BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Done }),
         (16, BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }),
+        (17, BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done }),
     ];
     for (want, event) in &events {
         assert_eq!(postcard::to_slice(event, &mut buf).expect("encodes")[0], *want, "{event:?}");
@@ -1049,6 +1054,26 @@ fn link_codec_pins_power_cycle_bytes_when_host_asks() {
     let mut out = [0u8; MAX_HOST_FRAME];
     let n = encode_host_frame(&cmd, &mut out).expect("encodes");
     assert_eq!(frame_body(&out[..n]), [6, 9]);
+}
+
+#[test]
+fn link_codec_pins_restart_nodes_bytes_when_host_asks() {
+    // Postcard's variant index alone.
+    let mut out = [0u8; MAX_HOST_FRAME];
+    let n = encode_host_frame(&HostToBridge::RestartNodes, &mut out).expect("encodes");
+    assert_eq!(frame_body(&out[..n]), [23]);
+}
+
+#[test]
+fn link_codec_pins_nodes_restarted_bytes_when_bridge_answers() {
+    let mut out = [0u8; MAX_FRAME];
+    for (outcome, code) in
+        [(PowerOutcome::Done, 0), (PowerOutcome::NoCarrier, 1), (PowerOutcome::Failed, 3)]
+    {
+        let event = BridgeToHost::NodesRestarted { outcome };
+        let n = encode_frame(&event, &mut out).expect("encodes");
+        assert_eq!(frame_body(&out[..n]), [17, code], "{outcome:?}");
+    }
 }
 
 #[test]

@@ -1,9 +1,12 @@
-//! The carrier's I/O expander as the P4 reads it at boot, and the watch for a lost node supply.
+//! The carrier's I/O expander as the P4 reads it at boot, and the watches for a lost node supply
+//! and for one that dipped.
 
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::carrier::{
-    ALL_INPUTS, DROP_WINDOW_MS, Decision, DropWatch, decide, port, ports, warm_board,
+    ALL_INPUTS, DIP_QUIET_MS, DIP_WINDOW_MS, DROP_WINDOW_MS, Decision, DipWatch, DropWatch, decide,
+    port, ports, warm_board,
 };
+use wartui_proto::reset::ResetCause;
 
 const CARRIERS: [NodeBoard; 3] = [NodeBoard::Carrier6, NodeBoard::Carrier10, NodeBoard::Carrier14];
 
@@ -198,4 +201,144 @@ fn drop_watch_reports_supply_loss_once_when_set_stays_empty() {
     let mut watch = watching(a1 | b1);
     assert_eq!(watch.note(0, 0, 10_000), Some(a1 | b1));
     assert_eq!(watch.note(0, 0, 10_100), None);
+}
+
+#[test]
+fn drop_watch_reports_supply_loss_when_it_follows_a_masked_restart() {
+    // The P4 switches every node off and masks the drops while it holds them off. Once it powers
+    // them again, a supply that dies is a loss at once.
+    let (a1, b1) = (bit(0, 0), bit(1, 0));
+    let mut watch = watching(a1 | b1);
+    assert_eq!(watch.note(b1, a1 | b1, 11_200), None);
+    assert_eq!(watch.note(0, a1 | b1, 11_300), None);
+    assert_eq!(watch.note(a1, 0, 12_500), None);
+    assert_eq!(watch.note(a1 | b1, 0, 13_000), None);
+    assert_eq!(watch.note(b1, 0, 13_100), None);
+    assert_eq!(watch.note(0, 0, 13_200), Some(a1 | b1));
+}
+
+/// Slot `index` of bus A.
+fn slot(index: u8) -> Slot {
+    Slot::new(0, index).unwrap()
+}
+
+/// A watch that heard slots A1 to A4 at time 0, each with its counter at 500.
+fn hearing() -> DipWatch {
+    let mut watch = DipWatch::new();
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 500, ResetCause::PowerOn, 0));
+    }
+    watch
+}
+
+#[test]
+fn dip_watch_reports_dip_once_when_two_nodes_lose_power_together() {
+    for cause in [ResetCause::PowerOn, ResetCause::Brownout] {
+        let mut watch = hearing();
+        assert!(!watch.note(slot(0), 1, cause, 100_000));
+        assert!(watch.note(slot(1), 1, cause, 100_400));
+        // The rest of the same dip.
+        assert!(!watch.note(slot(2), 1, cause, 100_500));
+        assert!(!watch.note(slot(3), 1, cause, 100_600));
+    }
+}
+
+#[test]
+fn dip_watch_reports_nothing_when_one_node_loses_power() {
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    assert!(!watch.note(slot(1), 501, ResetCause::PowerOn, 100_400));
+    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, 101_000));
+}
+
+#[test]
+fn dip_watch_reports_nothing_when_same_node_loses_power_twice() {
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 3, ResetCause::PowerOn, 100_000));
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 103_000));
+}
+
+#[test]
+fn dip_watch_reports_dip_when_first_counters_heard_are_past_one() {
+    // An absent slot is probed every 2 s, so the first heartbeat of a life may go unheard.
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, 100_000));
+    assert!(watch.note(slot(1), 3, ResetCause::PowerOn, 101_000));
+}
+
+#[test]
+fn dip_watch_reports_nothing_when_restarts_are_not_from_lost_power() {
+    // An update reboots every node by software.
+    let causes = [
+        ResetCause::Software,
+        ResetCause::Watchdog,
+        ResetCause::Lockup,
+        ResetCause::External,
+        ResetCause::Unknown,
+    ];
+    for cause in causes {
+        let mut watch = hearing();
+        for index in 0..4 {
+            assert!(!watch.note(slot(index), 1, cause, 100_000), "{cause}");
+        }
+    }
+}
+
+#[test]
+fn dip_watch_excuses_one_restart_when_port_was_raised() {
+    let mut watch = hearing();
+    for index in 0..2 {
+        watch.raised(slot(index));
+    }
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 100_500));
+    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, 101_000));
+    assert!(!watch.note(slot(1), 2, ResetCause::PowerOn, 101_500));
+    // The next is not the P4's.
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 103_000));
+    assert!(watch.note(slot(1), 1, ResetCause::PowerOn, 103_500));
+}
+
+#[test]
+fn dip_watch_spends_excuse_when_raised_node_did_not_restart() {
+    // A node on its own USB runs on while its port is switched.
+    let mut watch = hearing();
+    watch.raised(slot(0));
+    assert!(!watch.note(slot(0), 501, ResetCause::PowerOn, 100_000));
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 101_000));
+    assert!(watch.note(slot(1), 1, ResetCause::PowerOn, 101_500));
+}
+
+#[test]
+fn dip_watch_reports_dip_only_when_restarts_fall_within_window() {
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    assert!(watch.note(slot(1), 1, ResetCause::PowerOn, 100_000 + DIP_WINDOW_MS));
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, 100_000));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, 100_001 + DIP_WINDOW_MS));
+}
+
+#[test]
+fn dip_watch_holds_off_until_quiet_time_passes_when_dips_repeat() {
+    let mut watch = hearing();
+    assert!(!watch.note(slot(0), 3, ResetCause::PowerOn, 100_000));
+    assert!(watch.note(slot(1), 3, ResetCause::PowerOn, 100_000));
+    let again = 100_000 + DIP_QUIET_MS;
+    assert!(!watch.note(slot(0), 2, ResetCause::PowerOn, again - 2));
+    assert!(!watch.note(slot(1), 2, ResetCause::PowerOn, again - 1));
+    // Those two are still within the window of the next.
+    assert!(watch.note(slot(2), 1, ResetCause::PowerOn, again));
+    // And that one starts a quiet time of its own.
+    assert!(!watch.note(slot(0), 1, ResetCause::PowerOn, again + 1));
+    assert!(!watch.note(slot(1), 1, ResetCause::PowerOn, again + 2));
+}
+
+#[test]
+fn dip_watch_reports_nothing_when_slots_are_first_heard() {
+    // A P4 that boots under running nodes, or a node seated later, has no counter to compare.
+    let mut watch = DipWatch::new();
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 1, ResetCause::PowerOn, 1_000));
+    }
 }

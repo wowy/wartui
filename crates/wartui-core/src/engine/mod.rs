@@ -91,7 +91,7 @@ pub use node::NodeState;
 pub use scan::FIX_WAIT;
 pub use snapshot::{
     BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
-    TailEntry, board_text, power_cycled_text, sd_formatted_text,
+    TailEntry, board_text, nodes_restarted_text, power_cycled_text, sd_formatted_text,
 };
 
 pub(crate) use node::supply_dropped_from;
@@ -657,11 +657,11 @@ impl FleetEngine {
                 self.bridge_lacks_gps = false;
                 self.aid.forget_receiver();
             }
-            // `Ready` arrives as `LinkEvent::Connected`. An update status answers
-            // `update-device`, and a cache status and a send's outcome `update-nodes`, which `run`
-            // never is. GPS bytes are the runtime's, which feeds them to the position chain before
-            // the engine would see them. The SD log's files answer `wartui sd files`, outside a
-            // run.
+            // `Ready` arrives as `LinkEvent::Connected`. An update status answers `update-device`,
+            // and a cache status, a send's outcome and the nodes' restart `update-nodes`, which
+            // `run` never is. GPS bytes are the runtime's, which feeds them to the position chain
+            // before the engine would see them. The SD log's files answer `wartui sd files`,
+            // outside a run.
             BridgeToHost::Ready { .. }
             | BridgeToHost::Delivered { .. }
             | BridgeToHost::Undelivered { .. }
@@ -670,6 +670,7 @@ impl FleetEngine {
             | BridgeToHost::Gps { .. }
             | BridgeToHost::Update(_)
             | BridgeToHost::CacheImage(_)
+            | BridgeToHost::NodesRestarted { .. }
             | BridgeToHost::SdFiles { .. }
             | BridgeToHost::SdData { .. }
             | BridgeToHost::SdRead { .. }

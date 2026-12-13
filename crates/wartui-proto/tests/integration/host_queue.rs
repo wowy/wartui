@@ -239,6 +239,15 @@ fn host_queue_classifies_sd_file_answers_when_bridge_answers() {
 }
 
 #[test]
+fn host_queue_classifies_power_answers_as_priority_when_host_waits_on_them() {
+    use wartui_proto::{BridgeToHost, host_queue::is_priority, link::PowerOutcome};
+    let outcome = PowerOutcome::Done;
+    let slot = wartui_proto::bus::Slot::new(0, 0).expect("A1");
+    assert!(is_priority(&BridgeToHost::PowerCycled { slot, outcome }));
+    assert!(is_priority(&BridgeToHost::NodesRestarted { outcome }));
+}
+
+#[test]
 fn host_queue_reports_bulk_capacity_when_bulk_is_set() {
     let mut queue = HostQueueIn::<16, &'static mut [u8]>::with_bulk(&mut [][..]);
     assert_eq!(queue.bulk_capacity(), 0);

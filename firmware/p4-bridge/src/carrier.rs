@@ -13,59 +13,85 @@
 //!   node powered;
 //! - **broken**, inputs naming no carrier: an `Error`, nothing powered and no slot driven.
 //!
-//! An expander that answers and then fails is an `Error` too, and leaves power control lost:
-//! a power-cycle answers `Failed`. The board is then the one the registers named, or, when none
-//! had, the fourteen with no slot driven, which broken also reports: a carrier is there, so its
-//! fan runs. A fault goes with every announcement, as the GPS fault does, and so does a `Log`
-//! line naming a carrier that came up and what it powered at boot.
+//! An expander that answers and then fails is an `Error` too, and leaves power control lost: a
+//! power-cycle and a restart of every node answer `Failed`. The board is then the one the
+//! registers named, or, when none had, the fourteen with no slot driven, which broken also
+//! reports: a carrier is there, so its fan runs. A fault goes with every announcement, as the GPS
+//! fault does, and so does a `Log` line naming a carrier that came up and what it powered at boot.
 //!
 //! **[`run`] powers the nodes one at a time, [`STAGGER`] apart**, in slot order A1, B1, A2, B2,
-//! so no node's start leaves another deaf on a channel, and their inrush never adds up.
-//! Fourteen nodes take 6.5 s. Then it serves power-cycle requests forever, one at a time:
-//! output low, [`POWER_OFF`], output high, and `PowerCycled` once the node is powered again.
-//! Requests wait in a bitmask in [`Power`], so a request for a slot already waiting or cycling
-//! joins that cycle and is answered once. The host reader answers at once what needs no
-//! expander: `NoCarrier` with no carrier, `NotDriven` for a slot the board does not drive, and
-//! `Failed` once control is lost.
+//! so no node's start leaves another deaf on a channel, and their inrush never adds up. With every
+//! node off, the others wait for the first to answer, and then take 6.5 s for the thirteen of them.
+//! Then it serves power-cycle requests forever, one at a time: output low, [`POWER_OFF`], output
+//! high, and `PowerCycled` once the node is powered again. Requests wait in a bitmask in
+//! [`Power`], so a request for a slot already waiting or cycling joins that cycle and is answered
+//! once. The host reader answers at once what needs no expander: `NoCarrier` with no carrier,
+//! `NotDriven` for a slot the board does not drive, and `Failed` once control is lost.
 //!
-//! **After a lost node supply, [`run`] staggers the nodes again.** The P4 stays up on its own
+//! **Nodes that started together are all switched off and powered in turn again.** They can stay
+//! deaf on some channels until their next restart ([`STAGGER`]), and a node restarted alone beside
+//! running ones leaves a pair of them nearly deaf too, so [`run`] restarts every node
+//! ([`restart`]): after a lost node supply, after a dip in it, and when the host asks.
+//!
+//! **A lost node supply would start every node at once as it returns.** The P4 stays up on its own
 //! USB-C while the carrier's node supply is out, and the expander, on the P4's 3V3, keeps every
-//! node port high, so a returning supply would start every node at once. The P4 cannot sense
-//! the supply. Its sign is every present node dropping at once, two or more, which
-//! `wartui_proto::carrier::DropWatch` decides from each presence change. One node alone has no
-//! inrush to stagger, and its drop looks like a crash or a node pulled from its socket.
+//! node port high. The P4 cannot sense the supply. Its sign is every present node dropping at
+//! once, two or more, which `wartui_proto::carrier::DropWatch` decides from each presence change.
+//! One node alone has no inrush to stagger, and its drop looks like a crash or a node pulled from
+//! its socket.
 //!
-//! [`run`] then writes every node port low, between requests, and switches on one slot at a
-//! time, the scout, for up to [`SCOUT_WAIT`]: first the slots that were present, then every
-//! other slot the board drives, round and round. Only one node's inrush meets a supply that has
-//! just returned, and a node seated in any socket ends the wait. A scout that answers means the
-//! supply is back, and the other ports are powered [`STAGGER`] apart. A power-cycle request
-//! ends the wait the same way, so no request waits on the supply to return.
+//! **A short dip restarts nodes without every one dropping**: some ride it out, or they are back
+//! before the bus counts them absent. Its sign is in their heartbeats, two nodes restarted from
+//! lost power close together, which `wartui_proto::carrier::DipWatch` decides. It is told of each
+//! port switched on, so a restart the P4 made does not count. It reports at most one dip a minute,
+//! so a weak supply cannot keep the fleet down.
 //!
-//! **A power-up into a dead supply is a lost supply too.** The P4 may boot before the node
-//! supply, or a request may end the scouting while the supply is still out. Every port is then
-//! raised into nothing, the supply starts every node at once, and with no node present
-//! `DropWatch` never fires. So after a stagger that raises every port, [`run`] waits up to
-//! [`SCOUT_WAIT`] for any node to be present. A request is served at once, also during that
-//! wait, and the wait starts again after it, so no request waits out the check. Without a node,
-//! the supply is taken as out, and [`run`] scouts again: after a lost supply, the slots that were
-//! present first. A board with no node seated scouts forever, and a node seated later is powered
-//! when the scout reaches its socket.
+//! **The host asks with `RestartNodes`** after an update, which reboots the nodes together. It is
+//! answered `NodesRestarted` once every node is powered. One that arrives during a restart, for
+//! whatever reason that runs, joins it.
+//!
+//! **A restart writes every node port low, between requests, and holds it for [`RESTART_HOLD`].**
+//! Nodes may be running, and must lose power rather than ride the gap out. The bus must count them
+//! absent too, or a scout would seem to answer at once. The drops the hold causes are masked from
+//! `DropWatch`, and nothing after it is: a supply that dies as the nodes are powered is a lost one.
+//! Every restart holds, a lost supply's included: one that came back before the ports went low has
+//! nodes running, and with none running the hold costs only its 2 s.
+//!
+//! **With every node off, the first to answer says the supply is on** ([`power_in_turn`]). The P4
+//! may boot before the node supply, and ports raised into a dead one start every node together when
+//! it comes. So a restart, and a boot that finds every node port low, switch on one slot at a time,
+//! the scout, for up to [`SCOUT_WAIT`], and off again when it is silent: in a restart the slots
+//! that were present first, then every other slot the board drives, round and round. Only one
+//! node's inrush meets a supply that has just come on, and a node seated in any socket ends the
+//! wait. A scout that answers means the supply is on, and the other ports are powered [`STAGGER`]
+//! apart. A silent scout may be an empty socket, so only [`SILENT_SCOUTS`] in a row are logged and
+//! counted as a lost supply, when it is not already taken as out. A board with no node seated
+//! scouts forever, and a node seated later is powered when the scout reaches its socket.
+//!
+//! **A power-cycle request ends the scouting**, so no request waits on the supply, and every port
+//! is raised with nothing known of it. With no node present `DropWatch` never fires, so [`run`]
+//! then waits up to [`SCOUT_WAIT`] for any node to be present ([`answered`]). It does so after the
+//! two other power-ups no scout proved as well: a warm boot that powers only the nodes it found
+//! off, and an expander that did not switch the nodes off for a restart. A request is served at
+//! once, also during that wait, and the wait starts again after it. Without a node the supply is
+//! taken as out, and [`run`] restarts the nodes.
 //!
 //! A node powered over its own USB stays present while the node supply is out, so the P4 takes
-//! the supply as on: a lost supply is not seen, and a returning one starts the other nodes
-//! together.
+//! the supply as on, and sees no lost one. The other nodes start together when it returns, which
+//! reads as a dip, and they restart in turn beside the one that never stopped.
 //!
 //! **`Status` reports what the P4 takes the supply to be** ([`Power::stats`]): the losses since
 //! boot, when the last began and when a node last answered after one, and whether the supply is
-//! out now. A loss is counted where it is logged, except a power-up no node answers while the
-//! supply is already taken as out, as after a request ended the scouting: that is the same
-//! outage. The supply is back only once a node answers: a scout, or any node after a request.
+//! out now. A dip counts as a loss. A loss is counted where it is logged, except a power-up no node
+//! answers while the supply is already taken as out, as after a request ended the scouting: that
+//! is the same outage. A restart the host asked for, or a boot, is no loss until
+//! [`SILENT_SCOUTS`] are silent. The supply is back only once a node answers: a scout, or any node
+//! after a request.
 //!
 //! **I2C0 is shared with the GPS reader.** [`run`] locks the bus for each transaction and never
 //! across a timer, so the receiver's polls go on between the steps of a power-up or a cycle.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::fmt::{self, Write};
 use core::future::pending;
 
@@ -75,11 +101,12 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::Blocking;
 use esp_hal::i2c::master::{Error, I2c, SoftwareTimeout};
+use static_cell::ConstStaticCell;
 use wartui_firmware::gps::bus_config;
-use wartui_proto::bus::{BUSES, NodeBoard, Slot};
+use wartui_proto::bus::{BUSES, Heartbeat, NodeBoard, Slot};
 use wartui_proto::carrier::{
-    ADDRESS, ALL_INPUTS, Decision, DropWatch, REG_CONFIG, REG_INPUT, REG_OUTPUT, decide, port,
-    ports, warm_board,
+    ADDRESS, ALL_INPUTS, Decision, DipWatch, DropWatch, REG_CONFIG, REG_INPUT, REG_OUTPUT, decide,
+    port, ports, warm_board,
 };
 use wartui_proto::link::{BridgeToHost, LogStr, PowerOutcome, SupplyStats};
 
@@ -93,18 +120,27 @@ use crate::{I2cBus, Shared, now_ms};
 /// not measured, is that each node calibrates its radio at boot and a neighbor doing the same
 /// disturbs it.
 pub const STAGGER: Duration = Duration::from_millis(500);
-/// The gap between a cycle's tries at switching its node back on.
-const ON_RETRY: Duration = Duration::from_millis(200);
-/// How long a scout has to answer after a lost supply, and any node after a stagger that raised
-/// every port. A node boots in under a second, and an absent slot is probed every 2 s.
+/// The gap between tries at a write that must land.
+const WRITE_RETRY: Duration = Duration::from_millis(200);
+/// How long a restart holds every node off. The bus counts a node absent about 1.5 s after it
+/// loses power (`src/bus.rs`), and a scout must not be taken for the node it was before.
+const RESTART_HOLD: Duration = Duration::from_secs(2);
+/// How long a scout has to answer, and any node after a power-up no scout proved. A node boots in
+/// under a second, and an absent slot is probed every 2 s.
 const SCOUT_WAIT: Duration = Duration::from_secs(5);
+/// Logged when no node answers a power-up.
+const UNANSWERED: &str = "no node answered after power-up, so the node supply may be out";
+/// Scouts in a row that must be silent, about 15 s, before the node supply is taken as out. One or
+/// two are more likely empty sockets.
+const SILENT_SCOUTS: u8 = 3;
 /// How long a power-cycle holds a node off.
 pub const POWER_OFF: Duration = Duration::from_secs(1);
 /// The longest one expander transaction may take. Three bytes at 400 kHz take well under a
 /// millisecond.
 pub const TRANSACTION_TIMEOUT_MS: u64 = 10;
-/// Tries at switching a node back on before a cycle gives up and answers `Failed`.
-const ON_TRIES: u8 = 3;
+/// Tries at switching a node back on before a cycle gives up, or at switching every node off
+/// before a restart does, and answers `Failed`.
+const WRITE_TRIES: u8 = 3;
 /// Tries at each expander transaction at boot, so one glitch neither hides a carrier nor loses
 /// its power control. With no carrier, each of the first reads is NACKed at once, so they cost
 /// little.
@@ -248,20 +284,31 @@ fn write16(i2c: &mut I2c<'_, Blocking>, reg: u8, value: u16) -> Result<(), Error
     i2c.write(ADDRESS, &[reg, low, high])
 }
 
+/// The dip watch [`Power`] holds. Static, to keep its slot tables off the stack.
+static DIPS: ConstStaticCell<DipWatch> = ConstStaticCell::new(DipWatch::new());
+
 /// The carrier's state as the host reader and [`run`] share it.
 pub struct Power {
     board: NodeBoard,
     control: bool,
     /// Bit `n` is set while slot byte `n` waits for a cycle or is in one.
     requests: Cell<u16>,
-    /// The slot in a cycle now, by the same bits.
+    /// The slot in a cycle now, or every slot while a restart holds them off, by the same bits.
     cycling: Cell<u16>,
-    /// Raised by each request and each lost supply, so a waiting [`run`] looks again.
+    /// The host asked for every node to restart, and is owed the answer.
+    restart_asked: Cell<bool>,
+    /// Raised by each request, each lost supply and each dip, so a waiting [`run`] looks again.
     wake: Signal<NoopRawMutex, ()>,
     /// Watches presence for a lost supply.
     watch: Cell<DropWatch>,
-    /// The slots present before every node dropped, while [`run`] has yet to recover them.
+    /// The slots present before every node dropped, while [`run`] has yet to restart them.
     lost: Cell<u16>,
+    /// Watches heartbeats for a dip in the supply.
+    dips: RefCell<&'static mut DipWatch>,
+    /// The supply dipped, and [`run`] has yet to restart the nodes.
+    dipped: Cell<bool>,
+    /// The output registers as last written, or tried, which tells a write's newly high ports.
+    output: Cell<u16>,
     /// Raised by each presence change, so a waiting scout looks again.
     presence: Signal<NoopRawMutex, ()>,
     /// Said with every announcement while set.
@@ -273,7 +320,7 @@ pub struct Power {
 }
 
 impl Power {
-    /// The state `carrier` starts with.
+    /// The state `carrier` starts with. Called once, since it takes [`DIPS`].
     pub fn new(carrier: &Carrier) -> Self {
         let boot = carrier.control.then(|| {
             let powered = carrier.pending.count_ones() as u8;
@@ -284,9 +331,13 @@ impl Power {
             control: carrier.control,
             requests: Cell::new(0),
             cycling: Cell::new(0),
+            restart_asked: Cell::new(false),
             wake: Signal::new(),
             watch: Cell::new(DropWatch::new()),
             lost: Cell::new(0),
+            dips: RefCell::new(DIPS.take()),
+            dipped: Cell::new(false),
+            output: Cell::new(carrier.output),
             presence: Signal::new(),
             fault: Cell::new(carrier.fault),
             boot,
@@ -355,7 +406,39 @@ pub fn request(shared: &Shared, slot: Slot) {
     }
 }
 
-/// Note that the slots in `present` hold a node, a mask by slot byte, and have [`run`] recover
+/// Take the host's request to restart every node: leave it for [`run`], or answer at once. One
+/// that arrives while a restart runs is answered as that one ends.
+pub fn request_restart(shared: &Shared) {
+    let power = &shared.power;
+    let refused = if !power.board.is_carrier() {
+        Some(PowerOutcome::NoCarrier)
+    } else if !power.control {
+        Some(PowerOutcome::Failed)
+    } else {
+        None
+    };
+    power.restart_asked.set(true);
+    match refused {
+        Some(outcome) => answer_restart(shared, outcome),
+        None => power.wake.signal(()),
+    }
+}
+
+/// Note a heartbeat `body` from `slot`, and have [`run`] restart every node when it shows that the
+/// supply dipped. Nothing without power control, or for a body this build does not decode.
+pub fn heartbeat(shared: &Shared, slot: Slot, body: &[u8]) {
+    let power = &shared.power;
+    if !power.control {
+        return;
+    }
+    let Ok(beat) = Heartbeat::decode(body) else { return };
+    if power.dips.borrow_mut().note(slot, beat.counter, beat.reset_cause, now_ms()) {
+        power.dipped.set(true);
+        power.wake.signal(());
+    }
+}
+
+/// Note that the slots in `present` hold a node, a mask by slot byte, and have [`run`] restart
 /// them when every node dropped at once. Nothing without power control.
 pub fn presence(shared: &Shared, present: u32) {
     let power = &shared.power;
@@ -376,6 +459,14 @@ pub fn presence(shared: &Shared, present: u32) {
 #[inline(never)]
 fn answer(shared: &Shared, slot: Slot, outcome: PowerOutcome) {
     shared.push_host(&BridgeToHost::PowerCycled { slot, outcome });
+}
+
+/// Answer the host's request to restart every node, if it made one.
+#[inline(never)]
+fn answer_restart(shared: &Shared, outcome: PowerOutcome) {
+    if shared.power.restart_asked.take() {
+        shared.push_host(&BridgeToHost::NodesRestarted { outcome });
+    }
 }
 
 /// What the carrier has to tell a host: its fault, or the line naming it.
@@ -408,32 +499,43 @@ fn stagger(board: NodeBoard) -> impl Iterator<Item = Slot> + Clone {
     (0..board.per_bus()).flat_map(|index| (0..BUSES).filter_map(move |bus| Slot::new(bus, index)))
 }
 
-/// Power the nodes [`detect`] left to power, then serve power-cycle requests forever, and
-/// recover a lost supply between them. Waits forever with no carrier, or with power out of reach.
+/// Power the nodes [`detect`] left to power, then serve power-cycle requests forever, and between
+/// them restart every node after a lost supply or a dip, and when the host asks. Waits forever
+/// with no carrier, or with power out of reach.
 pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared) -> ! {
     let Some(i2c) = i2c.filter(|_| carrier.control) else { pending().await };
     let board = carrier.board;
-    let mut output = carrier.output;
-    let mut first = true;
-    for slot in stagger(board).filter(|&slot| carrier.pending & port(slot) != 0) {
-        if !first {
-            Timer::after(STAGGER).await;
-        }
-        first = false;
-        output |= port(slot);
-        let landed = write_output(i2c, output).await;
-        note_powered(shared, landed);
-    }
+    let output = carrier.output | carrier.pending;
+    let mut supply = if carrier.pending == 0 {
+        Supply::On
+    } else if carrier.pending == ports(board) {
+        power_in_turn(i2c, shared, board, output, 0, "").await
+    } else {
+        // A P4 reset under running nodes, some of them off: only those are powered.
+        let low = stagger(board).filter(|&slot| carrier.pending & port(slot) != 0);
+        raise(i2c, shared, carrier.output, low).await;
+        Supply::Unchecked(0)
+    };
     let power = &shared.power;
-    let mut supply = if carrier.pending != 0 { Supply::Unchecked(0) } else { Supply::On };
     loop {
-        let lost = power.lost.take();
-        if lost != 0 {
-            let why = "every node dropped at once, so the node supply was likely lost";
+        let (lost, dipped) = (power.lost.take(), power.dipped.take());
+        // The slots a restart scouts first.
+        let held = lost | shared.nodes.present() as u16;
+        if lost != 0 || dipped {
+            let why = if lost != 0 {
+                "every node dropped at once, so the node supply was likely lost"
+            } else {
+                "nodes lost power together, so the node supply likely dipped"
+            };
             log(shared, format_args!("{board}: {why}"));
             // Nodes were present, so this is a fresh loss even if one was taken as out.
             power.note_lost();
-            supply = recover(i2c, shared, board, output, lost).await;
+            supply = restart(i2c, shared, board, output, held).await;
+            continue;
+        }
+        if power.restart_asked.get() {
+            log(shared, format_args!("{board}: the host asked, so every node restarts in turn"));
+            supply = restart(i2c, shared, board, output, held).await;
             continue;
         }
         let requests = power.requests.get();
@@ -452,7 +554,7 @@ pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared
         // A fresh lost supply above replaces the slots carried here.
         supply = match supply {
             Supply::Unchecked(lost) => answered(shared, board, lost).await,
-            Supply::Out(lost) => recover(i2c, shared, board, output, lost).await,
+            Supply::Out(lost) => restart(i2c, shared, board, output, lost).await,
             Supply::On => {
                 power.wake.wait().await;
                 Supply::On
@@ -462,7 +564,7 @@ pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared
 }
 
 /// What [`run`] takes the node supply to be. `Unchecked` and `Out` carry the slots to scout
-/// first, by request bit: those present before a lost supply, or none.
+/// first, by request bit: those present before a restart, or none.
 #[derive(Clone, Copy)]
 enum Supply {
     /// On, as far as [`run`] knows: a node answered after the last power-up that raised every
@@ -470,12 +572,12 @@ enum Supply {
     On,
     /// Unknown: every port was raised and no node has answered yet, so [`answered`] decides.
     Unchecked(u16),
-    /// Out: [`recover`] scouts.
+    /// Out: [`restart`] scouts.
     Out(u16),
 }
 
 /// Whether a node is present within [`SCOUT_WAIT`], after a power-up that raised every port.
-/// A power-cycle request ends the wait unchecked, so [`run`] serves it and checks again after.
+/// A request ends the wait unchecked, so [`run`] serves it and checks again after.
 /// Neither within the wait takes the node supply as out, and that is logged. `lost` is carried
 /// through.
 async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
@@ -487,7 +589,7 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
                 power.note_back();
                 return Supply::On;
             }
-            if power.requests.get() != 0 {
+            if power.requests.get() != 0 || power.restart_asked.get() {
                 return Supply::Unchecked(lost);
             }
             // A stale signal only costs another look.
@@ -497,8 +599,7 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
     if let Ok(supply) = with_timeout(SCOUT_WAIT, wait).await {
         return supply;
     }
-    let why = "no node answered after power-up, so the node supply may be out";
-    log(shared, format_args!("{board}: {why}"));
+    log(shared, format_args!("{board}: {UNANSWERED}"));
     // Still out after a request ended the scouting is the loss already counted.
     if !power.supply.get().out {
         power.note_lost();
@@ -510,66 +611,116 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
 /// powers any node a failed write left off.
 async fn cycle(i2c: &I2cBus, shared: &Shared, output: u16, slot: Slot) -> PowerOutcome {
     let bit = port(slot);
-    if !write_output(i2c, output & !bit).await {
+    if !write_output(i2c, shared, output & !bit).await {
         return PowerOutcome::Failed;
     }
     Timer::after(POWER_OFF).await;
-    for _ in 0..ON_TRIES {
-        if write_output(i2c, output).await {
-            note_powered(shared, true);
-            return PowerOutcome::Done;
-        }
-        Timer::after(ON_RETRY).await;
-    }
-    note_powered(shared, false);
-    PowerOutcome::Failed
+    let landed = write_until_landed(i2c, shared, output).await;
+    note_powered(shared, landed);
+    if landed { PowerOutcome::Done } else { PowerOutcome::Failed }
 }
 
-/// Power `board`'s nodes again with the node supply taken as out: one scout at a time, the
-/// slots in `lost` first, then the rest the board drives, until one answers or a power-cycle
-/// request waits. Then the rest of `output`, the wanted state, [`STAGGER`] apart. A scout that
-/// answered shows the supply on. After a request it is unchecked, and `lost` is carried, so a
-/// later scouting starts at the same slots.
-async fn recover(
+/// Restart `board`'s nodes in turn: every one off for [`RESTART_HOLD`], then [`power_in_turn`] up
+/// to `output`, the wanted state, scouting the slots in `first` first. An expander that does not
+/// switch the nodes off leaves them as they were, with the supply unchecked and the host answered.
+async fn restart(
     i2c: &I2cBus,
     shared: &Shared,
     board: NodeBoard,
     output: u16,
-    lost: u16,
+    first: u16,
 ) -> Supply {
+    let power = &shared.power;
     let off = output & !ports(board);
-    // A write that fails leaves nodes on, and the scout's write settles them.
-    let _ = write_output(i2c, off).await;
-    let was_lost = move |slot: &Slot| lost & request_bit(*slot) != 0;
+    if !write_until_landed(i2c, shared, off).await {
+        // A write that timed out may have landed, so the wanted state goes out again.
+        note_powered(shared, write_output(i2c, shared, output).await);
+        answer_restart(shared, PowerOutcome::Failed);
+        return Supply::Unchecked(first);
+    }
+    power.cycling.set(board.slots().fold(0, |bits, slot| bits | request_bit(slot)));
+    Timer::after(RESTART_HOLD).await;
+    power.cycling.set(0);
+    // Every node is off, so this restart answers whatever was noticed until now.
+    let first = first | power.lost.take();
+    power.dipped.set(false);
+    power_in_turn(i2c, shared, board, output, first, " again").await
+}
+
+/// Power `board`'s nodes, every one of them off, up to `output`, the wanted state: one scout at a
+/// time, the slots in `first` first, then the rest the board drives, until one answers or a
+/// power-cycle request waits, then the others [`STAGGER`] apart. A scout that answered shows the
+/// supply on. After a request it is unchecked, and `first` is carried, so a later scouting starts
+/// at the same slots. The host is answered at the end if it asked for a restart, however late.
+/// `again` ends the log line: ` again` in a restart.
+async fn power_in_turn(
+    i2c: &I2cBus,
+    shared: &Shared,
+    board: NodeBoard,
+    output: u16,
+    first: u16,
+    again: &str,
+) -> Supply {
+    let power = &shared.power;
+    let off = output & !ports(board);
+    let is_first = move |slot: &Slot| first & request_bit(*slot) != 0;
     let scouts =
-        stagger(board).filter(was_lost).chain(stagger(board).filter(move |s| !was_lost(s)));
+        stagger(board).filter(is_first).chain(stagger(board).filter(move |s| !is_first(s)));
+    let mut silent = 0u8;
     let (scout, ended) = 'found: loop {
         for slot in scouts.clone() {
             match try_scout(i2c, shared, off, slot).await {
                 Scouted::Silent => {}
                 ended => break 'found (slot, ended),
             }
+            silent = silent.saturating_add(1);
+            // A supply already taken as out is the loss already counted.
+            if silent >= SILENT_SCOUTS && !power.supply.get().out {
+                log(shared, format_args!("{board}: {UNANSWERED}"));
+                power.note_lost();
+            }
         }
     };
+    let was_out = power.supply.get().out;
     if ended == Scouted::Answered {
-        shared.power.note_back();
+        power.note_back();
     }
-    let mut on = off | port(scout);
-    let mut powered = 1;
-    for slot in stagger(board).filter(|&slot| slot != scout && output & port(slot) != 0) {
-        Timer::after(STAGGER).await;
-        on |= port(slot);
-        note_powered(shared, write_output(i2c, on).await);
-        powered += 1;
-    }
+    let on = off | port(scout);
+    let rest = stagger(board).filter(move |&slot| slot != scout && output & port(slot) != 0);
+    Timer::after(STAGGER).await;
+    let powered = 1 + raise(i2c, shared, on, rest).await;
     let label = board.label(scout);
     let why = match ended {
-        Scouted::Answered => format_args!("{label} answered, so the node supply is back"),
+        Scouted::Answered if was_out => {
+            format_args!("{label} answered, so the node supply is back")
+        }
+        Scouted::Answered => format_args!("{label} answered"),
         _ => format_args!("a power-cycle request ended the wait"),
     };
-    log(shared, format_args!("{board}: {why}; {powered} node slots powered again"));
+    log(shared, format_args!("{board}: {why}; {powered} node slots powered{again}"));
+    let unpowered = power.fault.get() == Some(UNPOWERED);
+    answer_restart(shared, if unpowered { PowerOutcome::Failed } else { PowerOutcome::Done });
     // After a request, the supply may still be out, and `run` checks once it has served it.
-    if ended == Scouted::Answered { Supply::On } else { Supply::Unchecked(lost) }
+    if ended == Scouted::Answered { Supply::On } else { Supply::Unchecked(first) }
+}
+
+/// Switch on `slots` over `on`, [`STAGGER`] apart, and return how many there were.
+async fn raise(
+    i2c: &I2cBus,
+    shared: &Shared,
+    mut on: u16,
+    slots: impl Iterator<Item = Slot>,
+) -> u8 {
+    let mut raised = 0;
+    for slot in slots {
+        if raised != 0 {
+            Timer::after(STAGGER).await;
+        }
+        on |= port(slot);
+        note_powered(shared, write_output(i2c, shared, on).await);
+        raised += 1;
+    }
+    raised
 }
 
 /// How one scout's wait ended.
@@ -588,7 +739,7 @@ enum Scouted {
 async fn try_scout(i2c: &I2cBus, shared: &Shared, off: u16, slot: Slot) -> Scouted {
     let power = &shared.power;
     power.presence.reset();
-    note_powered(shared, write_output(i2c, off | port(slot)).await);
+    note_powered(shared, write_output(i2c, shared, off | port(slot)).await);
     let bit = request_bit(slot);
     let wait = async {
         loop {
@@ -598,13 +749,13 @@ async fn try_scout(i2c: &I2cBus, shared: &Shared, off: u16, slot: Slot) -> Scout
             if power.requests.get() != 0 {
                 return Scouted::Requested;
             }
-            // `run` reads the requests and the lost slots themselves, not the wake.
+            // `run` reads what was asked and noticed itself, not the wake.
             select(power.presence.wait(), power.wake.wait()).await;
         }
     };
     let ended = with_timeout(SCOUT_WAIT, wait).await.unwrap_or(Scouted::Silent);
     if ended == Scouted::Silent {
-        let _ = write_output(i2c, off).await;
+        let _ = write_output(i2c, shared, off).await;
     }
     ended
 }
@@ -622,8 +773,25 @@ fn note_powered(shared: &Shared, landed: bool) {
     }
 }
 
-/// Write both output registers, saying whether the expander took them in time.
-async fn write_output(i2c: &I2cBus, output: u16) -> bool {
+/// [`write_output`], tried up to [`WRITE_TRIES`] times until it lands.
+async fn write_until_landed(i2c: &I2cBus, shared: &Shared, output: u16) -> bool {
+    for _ in 0..WRITE_TRIES {
+        if write_output(i2c, shared, output).await {
+            return true;
+        }
+        Timer::after(WRITE_RETRY).await;
+    }
+    false
+}
+
+/// Write both output registers, saying whether the expander took them in time. The dip watch hears
+/// of each port this switches on, before the write, since one that times out may still land.
+async fn write_output(i2c: &I2cBus, shared: &Shared, output: u16) -> bool {
+    let power = &shared.power;
+    let raised = output & !power.output.replace(output);
+    for slot in power.board.slots().filter(|&slot| raised & port(slot) != 0) {
+        power.dips.borrow_mut().raised(slot);
+    }
     let [low, high] = output.to_le_bytes();
     let bytes = [REG_OUTPUT, low, high];
     let mut i2c = i2c.lock().await;
