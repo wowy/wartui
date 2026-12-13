@@ -153,7 +153,7 @@ fn upload_sends_to_both_sites_when_confirmed() {
     let confirm = upload.page();
     assert_eq!(confirm.title, "Upload?");
     assert!(has(&confirm, "WDGWars  2 sightings  2 deduped"), "{confirm:?}");
-    assert!(has(&confirm, "WiGLE  2 sightings  2 deduped"), "{confirm:?}");
+    assert!(has(&confirm, "WiGLE  2 sightings  no dedup"), "{confirm:?}");
     assert!(has(&confirm, "first upload"), "{confirm:?}");
 
     upload.send();

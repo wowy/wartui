@@ -12,7 +12,7 @@ use wartui_core::record::{Observation, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
-use super::{Credentials, PartsDir, Prepare, Prepared};
+use super::{Credentials, PartsDir, Prepare, Prepared, recapture_secs};
 use crate::export::parts::Built;
 
 /// The capture's start, and the time the sightings are stamped from.
@@ -75,7 +75,8 @@ fn capture_at(path: PathBuf, records: Vec<Record>, simulated: bool) -> PathBuf {
 }
 
 /// An upload to `site` of `parts` as [`super::prepare`] would build one, signed in with placeholder
-/// credentials, for a test that words one. Its summary totals the parts'.
+/// credentials and deduped as `site`'s is by default, for a test that words one. Its summary totals
+/// the parts'.
 #[must_use]
 pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadRecord>) -> Prepared {
     let credentials = match site {
@@ -89,7 +90,8 @@ pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadReco
     for part in &parts {
         summary.absorb(part.summary());
     }
-    Prepared { credentials, parts, summary, previous, dir: PartsDir::stand_in() }
+    let deduped = recapture_secs(site).is_some();
+    Prepared { credentials, parts, summary, deduped, previous, dir: PartsDir::stand_in() }
 }
 
 /// A part of `csv_bytes` of CSV in a file of `file_bytes`, holding `summary`, with no file on

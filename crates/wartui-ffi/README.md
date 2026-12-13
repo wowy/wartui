@@ -100,8 +100,9 @@ or saved. What a save came to is a `Saved`, its rule typed when the settings bre
 `prepareUpload` reads a capture and builds each site's upload, with the API keys the settings
 hold and without the networks they exclude, and contacts nothing. A site ready to send is a
 `PreparedUpload`, whose `shown` is what a confirm screen shows: the sightings and the rows they
-fold into, and the `parts` it goes in. A capture of test data, simulated or placed by a typed-in
-position, is refused for every site.
+make, and the `parts` it goes in. WDGWars' sightings fold into a row per network per hour. WiGLE is
+sent a row for each sighting with a position, so its `summary.rows` is the count to show. A capture
+of test data, simulated or placed by a typed-in position, is refused for every site.
 
 - **The upload is files in the temporary directory.** Each site's gzipped CSV is built in a
   directory of its own, made private, in the directory SQLite's temporary files go in (below), and

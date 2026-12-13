@@ -4,9 +4,14 @@
 //! sighting, with `FirstSeen` from the window's first sighting, positioned or not. Those can be
 //! different sightings, so the fold carries both. A window opens at its first sighting and closes
 //! on the first sighting more than [`ExportFilter::recapture_secs`] later. A network watched for
-//! three hours yields a row an hour. One row in all would score one capture on a leaderboard that
-//! counts re-captures, and a row per sighting WiGLE would deduplicate anyway. `0` gives one row per
-//! network for the whole capture.
+//! three hours yields a row an hour: one row in all would score one capture on a leaderboard that
+//! counts re-captures, and that leaderboard skips a re-capture within the hour. `Some(0)` gives one
+//! row per network for the whole capture.
+//!
+//! `None` folds nothing. Every positioned sighting is a row with its own time, signal, name and
+//! identifiers, and every unpositioned one is left out and counted. It is for a site that places a
+//! network from every observation it is sent, as WiGLE does: there a fold only discards
+//! observations. It takes the same path, with a window opened at every sighting.
 //!
 //! A network is an address and a kind. One address can be both a Wi-Fi network and a BLE
 //! advertiser, which WiGLE records as two things (the `Type` column), so each kind has its own
@@ -115,9 +120,9 @@ pub enum ExportError {
 /// What to export.
 #[derive(Debug, Clone)]
 pub struct ExportFilter {
-    /// How long after a window opened a sighting still belongs to it, in seconds. `0` folds a
-    /// network's whole capture into one row.
-    pub recapture_secs: u64,
+    /// How long after a window opened a sighting still belongs to it, in seconds. `Some(0)` folds a
+    /// network's whole capture into one row. `None` folds nothing: a row per positioned sighting.
+    pub recapture_secs: Option<u64>,
     /// Leave out sightings covered by the newest non-failed upload to this site. `None` by default,
     /// so `export` and `analyze` read the whole capture.
     pub after_uploads: Option<UploadSite>,
@@ -134,7 +139,7 @@ impl Default for ExportFilter {
     /// Every sighting, folded into [`DEFAULT_RECAPTURE_SECS`] windows.
     fn default() -> Self {
         Self {
-            recapture_secs: DEFAULT_RECAPTURE_SECS,
+            recapture_secs: Some(DEFAULT_RECAPTURE_SECS),
             after_uploads: None,
             after: None,
             through: None,
@@ -153,10 +158,12 @@ impl Default for ExportFilter {
 /// totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportSummary {
-    /// Rows written: one per network per window with a positioned sighting.
+    /// Rows written: one per network per window with a positioned sighting, or one per positioned
+    /// sighting when nothing is folded.
     pub rows: u64,
-    /// Rows left out because no sighting in their window had a position. Not an error, and not
-    /// silent: the operator should know how much is waiting on a GPS.
+    /// Rows left out because no sighting in their window had a position, or their one sighting when
+    /// nothing is folded. Not an error, and not silent: the operator should know how much is
+    /// waiting on a GPS.
     pub unpositioned: u64,
     /// Sightings left out because their stored kind is neither Wi-Fi nor BLE. They count towards
     /// nothing else here except [`Self::last_id`].
@@ -309,9 +316,10 @@ pub fn wigle_csv<W: Write>(
     )?;
     writeln!(out, "{COLUMNS}")?;
 
-    // A window wide enough to overflow the millisecond clock means no window.
-    let recapture_ms =
-        i64::try_from(filter.recapture_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
+    // A window too wide for the millisecond clock never closes, as zero's never does.
+    let recapture_ms = filter
+        .recapture_secs
+        .map(|secs| i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX));
 
     // Set before the table exists, since changing it discards temporary tables. It makes the
     // table a file, and the memory bound rests on it (the module's `//!`).
@@ -358,8 +366,10 @@ pub fn wigle_csv<W: Write>(
                 .is_none_or(|w| w.best.bssid != candidate.bssid || w.best.kind != candidate.kind);
             tally.see(&candidate, new_network, slot, pos_source, id);
             let opens_window = new_network
-                || window.as_ref().is_some_and(|w| {
-                    recapture_ms > 0 && candidate.rx_at - w.first_seen > recapture_ms
+                || window.as_ref().is_some_and(|w| match recapture_ms {
+                    // No fold: each sighting is a window of its own.
+                    None => true,
+                    Some(width) => width > 0 && candidate.rx_at - w.first_seen > width,
                 });
             if opens_window {
                 close(&mut window, &mut insert, &mut tally.summary)?;
@@ -383,8 +393,8 @@ pub fn wigle_csv<W: Write>(
             );
         }
 
-        // By window start, so a re-export after a decoder fix diffs cleanly. The network breaks
-        // ties.
+        // By window start, so a re-export after a decoder fix diffs cleanly. The network, then the
+        // order the fold submitted them, breaks ties.
         let mut sorted = tx.prepare(SELECT_EXPORT_ROWS)?;
         let mut rows = sorted.query([])?;
         while let Some(row) = rows.next()? {
@@ -587,13 +597,14 @@ CREATE TEMP TABLE export_row (
 const INSERT_EXPORT_ROW: &str = "INSERT INTO temp.export_row VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
 ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
 
-/// Two windows of one network never open at the same instant, but one address's Wi-Fi
-/// and BLE windows can, so `kind` breaks that tie and the order is total.
+/// One address's Wi-Fi and BLE windows can open at the same instant, so `kind` breaks that tie.
+/// With nothing folded, two nodes can also hear one network in the same millisecond, a row each.
+/// `rowid` breaks that one: rows are inserted in fold order, time then `id`, so the order is total.
 const SELECT_EXPORT_ROWS: &str = r"
 SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi, mfgr_id, rx_at,
        first_seen
 FROM temp.export_row
-ORDER BY first_seen, bssid, kind
+ORDER BY first_seen, bssid, kind, rowid
 ";
 
 /// Whether a Wi-Fi address can name an access point: a zero or group address cannot. Export and

@@ -58,9 +58,11 @@ pub struct Exported {
     /// The files written, in order: one unless the export passed 20 MB of CSV. Empty in an
     /// upload's summary.
     pub files: Vec<String>,
-    /// Rows written: one per network per window with a positioned sighting.
+    /// Rows written: one per network per window with a positioned sighting, or one per positioned
+    /// sighting in an upload that folds none.
     pub rows: u64,
-    /// Rows left out because no sighting in their window had a position.
+    /// Rows left out because they had no position: no sighting in their window had one, or their
+    /// one sighting in an upload that folds none.
     pub unpositioned: u64,
     /// Sightings left out because their stored kind is neither Wi-Fi nor Bluetooth.
     pub unknown_kind: u64,
@@ -244,7 +246,7 @@ pub async fn export_wigle_csv(
 ) -> Result<Exported, ExportError> {
     let excluded = settings.app().saved().excluded_ssids;
     let filter = ExportFilter {
-        recapture_secs: options.recapture_secs.map_or(DEFAULT_RECAPTURE_SECS, u64::from),
+        recapture_secs: Some(options.recapture_secs.map_or(DEFAULT_RECAPTURE_SECS, u64::from)),
         after_uploads: None,
         after: None,
         through: None,

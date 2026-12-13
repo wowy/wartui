@@ -257,16 +257,18 @@ pub fn not_sent(site: UploadSite, outcome: &Prepare) -> Option<String> {
 }
 
 /// A ready site on the confirm: `WDGWars  812,345 sightings  81,234 deduped`, the sightings and
-/// the rows they fold into. The size shows as each part goes ([`sending`]).
+/// the rows they fold into, or the sightings sent when nothing folds them,
+/// `WiGLE  143,789 sightings  no dedup`.
+/// The size shows as each part goes ([`sending`]).
 #[must_use]
 pub fn ready(prepared: &Prepared) -> String {
-    let summary = prepared.summary();
-    format!(
-        "{}  {} sightings  {} deduped",
-        site_name(prepared.site()),
-        thousands(summary.sightings()),
-        thousands(summary.rows)
-    )
+    let (site, summary) = (site_name(prepared.site()), prepared.summary());
+    let rows = thousands(summary.rows);
+    if prepared.deduped() {
+        format!("{site}  {} sightings  {rows} deduped", thousands(summary.sightings()))
+    } else {
+        format!("{site}  {rows} sightings  no dedup")
+    }
 }
 
 /// The upload a ready site's follows on from, `  last: job 42 12-01 14:30` or `  first upload`,
@@ -738,6 +740,15 @@ mod tests {
         assert!(last.starts_with("  last: job 42 "), "{last}");
         // The local time to the minute, whatever the zone.
         assert_eq!(last.len(), "  last: job 42 05-01 13:34".len(), "{last}");
+    }
+
+    #[test]
+    fn upload_words_count_sightings_sent_when_not_deduped() {
+        // One more was heard and left out, having no position: the count is what is sent.
+        let wifi = KindStats { networks: 2, sightings: 143_790, rows: 143_789 };
+        let sent = ExportSummary { rows: 143_789, unpositioned: 1, wifi, ..Default::default() };
+        let ready = prepared(G, vec![part(412_345, 55_001, sent)], None);
+        assert_eq!(super::super::ready(&ready), "WiGLE  143,789 sightings  no dedup");
     }
 
     #[test]

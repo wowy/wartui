@@ -190,7 +190,7 @@ async fn app_sends_to_local_listener_when_upload_is_confirmed() {
     assert_eq!(sites.len(), 1, "{sites:?}");
     assert!(sites[0].ready);
     assert_eq!(sites[0].site.text, "WiGLE");
-    assert_eq!(sites[0].lines[0].text, "WiGLE  2 sightings  2 deduped");
+    assert_eq!(sites[0].lines[0].text, "WiGLE  2 sightings  no dedup");
 
     send(&app, CapturesIntent::ConfirmUpload { ticket });
     let JobModel::Uploaded { outcome } =

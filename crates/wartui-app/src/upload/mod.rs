@@ -6,7 +6,7 @@
 //!
 //! **What is uploaded is the capture, not a CSV file.** The store is the system of record, and
 //! building the CSV from it at each upload means no CSV kept on disk can be stale: an upload after
-//! a decoder fix sends what `export` would write now, not what it wrote last week. Uploading a
+//! a decoder fix sends what the capture reads as now, not what it read as last week. Uploading a
 //! capture that is still being written is safe for the reason exporting one is: WAL gives the read
 //! a consistent snapshot.
 //!
@@ -38,8 +38,10 @@
 //! **Each site gets its own body.** An upload goes to every site with credentials, or to the one
 //! [`Options::to`] names. A site with half its credentials (a WiGLE name and no token) is refused
 //! by name rather than read as unset, since it is a mistake worth seeing, and the other site
-//! still goes. Each site folds rows over its own recapture window ([`recapture_secs`]) unless
-//! [`Options::recapture`] sets one for both.
+//! still goes. WDGWars' rows fold over its recapture window and WiGLE's fold over none
+//! ([`recapture_secs`]), unless [`Options::recapture`] sets a window for both.
+//! [`Prepared::deduped`] says whether a body's rows were folded, so a front end words what was
+//! built, whichever site it is for.
 //!
 //! **Nothing is sent without the operator's yes.** An upload cannot be taken back, so [`upload`]
 //! takes a [`Consent`], built once a front end has shown what will go and been told yes: by the
@@ -54,8 +56,8 @@
 //! The capture is opened for writing before anything is sent, so one this user cannot write is
 //! refused with nothing uploaded rather than uploaded and left unrecorded. A part the site reports
 //! failed imported nothing and is no cutoff. [`Options::resend`] ignores the record and sends
-//! everything, which is what a decoder fix needs: an upload then sends what `export` would write
-//! now.
+//! everything, which is what a decoder fix needs: an upload then sends the whole capture as it
+//! reads now.
 //!
 //! **Every ready site is sent to, whatever happened to the other.** A front end finishes each
 //! before starting the next, or runs them side by side, as [`batch`] does; WDGWars' jobs are
@@ -118,13 +120,15 @@ pub const CANCEL_WAIT: Duration = Duration::from_secs(10);
 /// The SQLite steps between reads of [`Options::cancel`] as a statement runs.
 const CANCEL_EVERY_STEPS: c_int = 1_000;
 
-/// How long a network's sightings fold into one row for `site` when no window is given.
+/// How long a network's sightings fold into one row for `site` when no window is given, or `None`
+/// when they are not folded.
 #[must_use]
-pub fn recapture_secs(site: UploadSite) -> u64 {
+pub fn recapture_secs(site: UploadSite) -> Option<u64> {
     match site {
         // The leaderboard's scan cooldown.
-        UploadSite::Wdgwars => DEFAULT_RECAPTURE_SECS,
-        UploadSite::Wigle => wigle::RECAPTURE_SECS,
+        UploadSite::Wdgwars => Some(DEFAULT_RECAPTURE_SECS),
+        // It places a network from every observation.
+        UploadSite::Wigle => None,
     }
 }
 
@@ -147,7 +151,8 @@ pub fn involved(keys: &ApiKeys) -> Vec<UploadSite> {
 pub struct Options {
     /// The one site to send to; every site with credentials when `None`.
     pub to: Option<UploadSite>,
-    /// The recapture window for every site, in seconds; each site's own when `None`.
+    /// The recapture window for every site, in seconds; each site's own default, which may be no
+    /// fold ([`recapture_secs`]), when `None`.
     pub recapture: Option<u64>,
     /// Send everything, ignoring what earlier uploads sent.
     pub resend: bool,
@@ -162,8 +167,8 @@ pub struct Options {
 }
 
 impl Options {
-    /// Every site with credentials, each over its own window, sending what is new, leaving out
-    /// no SSID, built in `parts_dir`.
+    /// Every site with credentials, each folded as [`recapture_secs`] has it, sending what is new,
+    /// leaving out no SSID, built in `parts_dir`.
     #[must_use]
     pub fn new(app_version: impl Into<String>, parts_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -220,6 +225,7 @@ pub struct Prepared {
     credentials: Credentials,
     parts: Vec<Built>,
     summary: ExportSummary,
+    deduped: bool,
     previous: Option<UploadRecord>,
     /// After `parts`, so it drops once they have emptied it.
     dir: PartsDir,
@@ -375,6 +381,13 @@ impl Prepared {
         &self.summary
     }
 
+    /// Whether its rows were folded over a recapture window. When not, each row is one positioned
+    /// sighting, so [`ExportSummary::rows`] is how many sightings are sent.
+    #[must_use]
+    pub fn deduped(&self) -> bool {
+        self.deduped
+    }
+
     /// The upload to this site this one follows on from. `None` with [`Options::resend`], which
     /// follows on from nothing.
     #[must_use]
@@ -391,6 +404,7 @@ impl std::fmt::Debug for Prepared {
             .field("file_bytes", &self.file_bytes())
             .field("csv_bytes", &self.csv_bytes())
             .field("summary", &self.summary)
+            .field("deduped", &self.deduped)
             .field("previous", &self.previous)
             .finish_non_exhaustive()
     }
@@ -587,7 +601,7 @@ fn prepare_site(
 ) -> Result<Prepare, Refusal> {
     let site = credentials.site();
     let filter = ExportFilter {
-        recapture_secs: options.recapture.unwrap_or_else(|| recapture_secs(site)),
+        recapture_secs: options.recapture.or_else(|| recapture_secs(site)),
         after_uploads: (!options.resend).then_some(site),
         excluded_ssids: options.excluded_ssids.clone(),
         ..ExportFilter::default()
@@ -611,7 +625,8 @@ fn prepare_site(
             None => Prepare::NoRows(summary),
         });
     }
-    Ok(Prepare::Ready(Prepared { credentials, parts, summary, previous, dir }))
+    let deduped = filter.recapture_secs.is_some();
+    Ok(Prepare::Ready(Prepared { credentials, parts, summary, deduped, previous, dir }))
 }
 
 /// A part's file in its site's directory: `{stem}.{site}.csv.gz`, or part `n` of a split,
@@ -1704,14 +1719,14 @@ mod tests {
     }
 
     #[test]
-    fn upload_prepare_folds_each_site_over_its_window_when_no_recapture_given() {
-        // One network seen twice, 10 s apart: past WiGLE's 5 s, inside WDGWars' hour.
+    fn upload_prepare_folds_wdgwars_alone_when_no_recapture_given() {
+        // One network seen twice, 1 s apart: one row in WDGWars' hour, and each a row for WiGLE.
         let dir = tempfile::tempdir().unwrap();
         let db = capture(
             dir.path(),
             vec![
                 sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, Some(37.0)),
-                sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS + 10_000, Some(37.1)),
+                sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS + 1_000, Some(37.1)),
             ],
         );
         let mut outcomes = outcomes_of(&both(), &db, &options_in(dir.path()));
@@ -1720,7 +1735,8 @@ mod tests {
             panic!("WDGWars not ready")
         };
         assert_eq!((wdgwars.summary().rows, wigle.summary().rows), (1, 2));
-        assert_eq!(wdgwars.summary().sightings(), 2);
+        assert_eq!((wdgwars.deduped(), wigle.deduped()), (true, false));
+        assert_eq!((wdgwars.summary().sightings(), wigle.summary().sightings()), (2, 2));
     }
 
     #[test]
@@ -1738,6 +1754,7 @@ mod tests {
             for (site, outcome) in outcomes_of(&both(), &db, &options) {
                 let Prepare::Ready(prepared) = outcome else { panic!("{site:?} not ready") };
                 assert_eq!(prepared.summary().rows, rows, "{site:?} at {recapture} s");
+                assert!(prepared.deduped(), "{site:?} at {recapture} s");
             }
         }
     }

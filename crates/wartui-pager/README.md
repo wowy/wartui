@@ -217,13 +217,15 @@ the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wd
 `wigle-name` with `wigle-token`. A site with no key is left out, and with none the page says where
 to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 
-An upload asks once, on a confirm that shows what each site would take, its sightings and the rows
-they fold into (`WDGWars  812,345 sightings  81,234 deduped`), and sends on A. "Upload all new"
-asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B while it
-sends leaves the page and stops the upload after the capture it is on; the rest are not sent. One
-that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
-`upload stopped: 2 captures not sent`. On Captures, a notice stays until A or B. Stopping a capture
-drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
+An upload asks once, on a confirm that shows what each site would take, and sends on A. For WDGWars
+that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  81,234 deduped`).
+WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
+new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
+while it sends leaves the page and stops the upload after the capture it is on; the rest are not
+sent. One that ends with its page closed says so on a notice: `upload finished`,
+`upload: WiGLE failed`, or `upload stopped: 2 captures not sent`. On Captures, a notice stays until
+A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
+data and is never uploaded.
 
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
