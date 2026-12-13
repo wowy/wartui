@@ -120,7 +120,7 @@ Driving a port high powers its node:
 - **The P4 reads the carrier from the expander at boot.** Each node enable is pulled down on the
   board, so with every port an input, a wired socket's port reads low and a spare one high. No
   answer at 0x20 is no carrier: the P4 reports an error and drives no slot.
-- **A cold boot powers every node, one every 100 ms**, in slot order A1, B1, A2, B2. The P4 makes
+- **A cold boot powers every node, one every 500 ms**, in slot order A1, B1, A2, B2. The P4 makes
   every port an input, which turns every node off, writes the outputs low, makes only the node ports
   outputs, then raises them in turn. At power-up every port is an input, so every node starts off.
 - **A P4 reset leaves running nodes running.** The expander keeps its registers through one, and the
@@ -133,7 +133,7 @@ Driving a port high powers its node:
   unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
   up on its own USB-C. It writes every node port low, then switches on one slot at a time, giving
   each 5 s to answer: the slots that were present first, in slot order, then every other slot.
-  Once a node answers, or the host asks for a power-cycle, it powers the rest, one every 100 ms.
+  Once a node answers, or the host asks for a power-cycle, it powers the rest, one every 500 ms.
 - **No node answering within 5 s of powering every node reads as a lost node supply too.** The P4
   may boot before the node supply, or a power-cycle request may end the wait while the supply is
   still out. A power-cycle request is served at once, also during those 5 s, and the 5 s start

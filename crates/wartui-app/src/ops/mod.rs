@@ -74,8 +74,8 @@ pub const BONDS_SETTLE: Duration = Duration::from_secs(1);
 pub const PLAN_SETTLE: Duration = Duration::from_secs(3);
 
 /// How long the bridge has to answer a power-cycle. The worst case, on a carrier whose node supply
-/// is out, is about 5 s: a cycle already running ahead of it (1 s off and its tries at power-on),
-/// up to 14 nodes powered 100 ms apart once the request ends the scouting, and its own 1 s off.
+/// is out, is about 10 s: a cycle already running ahead of it (1 s off and its tries at power-on),
+/// up to 14 nodes powered 500 ms apart once the request ends the scouting, and its own cycle.
 /// The rest is room, though not for a queue of several requests ahead of it.
 pub const POWER_CYCLE_TIMEOUT: Duration = Duration::from_secs(15);
 

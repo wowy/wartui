@@ -1175,10 +1175,11 @@ pub trait BridgeUpdateListener: Send + Sync {
 
 #[uniffi::export]
 impl Link {
-    /// Listen `period_ms` for the fleet's heartbeats. The link is in use while this runs. Six
-    /// seconds hears an assigned node, which beats every five. A link that holds no announcement
-    /// waits up to `period_ms` for one first, since the slots are labeled on the board it names.
-    /// A phone that stops awaiting ends the listen and has the link back idle.
+    /// Listen `period_ms` for the fleet's heartbeats. The link is in use while this runs. Ten
+    /// seconds hears an assigned node, which beats every five, and the last of 14 nodes, which
+    /// the device powers 6.5 s after it boots. A link that holds no announcement waits up to
+    /// `period_ms` for one first, since the slots are labeled on the board it names. A phone that
+    /// stops awaiting ends the listen and has the link back idle.
     ///
     /// # Errors
     /// [`UpdateError::NotPinned`] for a Bluetooth link pinned to no bridge,

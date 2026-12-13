@@ -5,8 +5,9 @@
 //! updates at once, and why the scan stops first. This command adds the flags, the link and the
 //! bridge, where each board's image comes from, the table, the question, the drawing and the exit.
 //!
-//! **It listens for `--listen` seconds**, 6 by default: long enough for an assigned node, which
-//! beats every 5 s, to be heard once.
+//! **It listens for `--listen` seconds**, 10 by default: long enough for an assigned node, which
+//! beats every 5 s, to be heard once, and for the last of 14 nodes, which the device powers 6.5 s
+//! after it boots.
 //!
 //! **The table is shown before anything is sent**, and nothing is sent until the operator says
 //! yes, or `--yes` said it already.
@@ -77,7 +78,7 @@ pub struct Args {
     firmware_dir: Option<PathBuf>,
 
     /// How long to listen for heartbeats before choosing, in seconds.
-    #[arg(long, value_name = "SECS", default_value_t = 6)]
+    #[arg(long, value_name = "SECS", default_value_t = 10)]
     listen: u64,
 
     /// Also update a node already on the image's version, or on a newer one.
@@ -574,7 +575,7 @@ mod tests {
             nodes: Vec::new(),
             image: None,
             firmware_dir: None,
-            listen: 6,
+            listen: 10,
             force: false,
             yes: true,
             sim: None,
@@ -638,7 +639,7 @@ mod tests {
             ]),
         };
         let board = NodeBoard::Carrier14;
-        let listened = Duration::from_secs(6);
+        let listened = Duration::from_secs(10);
         let pick = |names: &[&str]| {
             let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
             let named = slots_named(board, &names).map_err(anyhow::Error::msg)?;
@@ -650,7 +651,7 @@ mod tests {
         let chosen = pick(&["N1"]).unwrap();
         assert_eq!(chosen.iter().map(|target| target.node).collect::<Vec<_>>(), [nodes[0]]);
         let error = pick(&["N3"]).unwrap_err().to_string();
-        assert_eq!(error, "no node heartbeated from N3 in 6s");
+        assert_eq!(error, "no node heartbeated from N3 in 10s");
         let error = pick(&["N15"]).unwrap_err().to_string();
         assert!(error.contains("N1 to N14"), "{error}");
         let error = select_text(SelectError::NoneHeard, board, listened);

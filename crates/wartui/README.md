@@ -794,7 +794,7 @@ wartui update-nodes --image wartui-node-app-esp32c5.bin --yes
 | `--node SLOT`           | every node heard | A node to update, by the name its node block shows (`N3`)     |
 | `--image BIN`           | —                | Send this app-only image, to the nodes of the board it is for |
 | `--firmware-dir DIR`    | the checkout's   | Build the image from the node firmware here                   |
-| `--listen SECS`         | `6`              | How long to gather heartbeats before choosing                 |
+| `--listen SECS`         | `10`             | How long to gather heartbeats before choosing                 |
 | `--force`               | off              | Also update a node on the image's version, or a newer one     |
 | `--yes`, `-y`           | off              | Update without asking                                         |
 | `--sim N`               | —                | Update fake nodes, running an older version, instead          |
