@@ -65,12 +65,12 @@ At boot, before it builds the node buses, the P4 reads the carrier's I/O expande
 (`src/carrier.rs`). The carrier it finds picks the CS pins it drives, and `Ready` reports it to the
 host. No answer at 0x20 is no carrier: an error in every announcement, and no slot driven.
 
-- **A cold boot** powers every node, one every 100 ms.
+- **A cold boot** powers every node, one every 500 ms.
 - **A reset of the P4** leaves running nodes running, and powers only a node that is off.
 - **A power-cycle** from the host holds one node off for 1 s, then powers it again.
 - **Two or more present nodes dropping at once** read as a lost node supply. The P4 powers one
   slot at a time, any socket, until a node answers or the host asks for a power-cycle, then the
-  rest, one every 100 ms.
+  rest, one every 500 ms.
 - **No node answering within 5 s of powering every node**, at boot or after a power-cycle request
   ended that wait, reads as a lost node supply too, and the P4 powers one slot at a time again,
   first the slots present before a lost supply. With no node seated, it goes on doing so. A

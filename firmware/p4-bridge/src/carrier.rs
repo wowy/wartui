@@ -19,8 +19,9 @@
 //! fan runs. A fault goes with every announcement, as the GPS fault does, and so does a `Log`
 //! line naming a carrier that came up and what it powered at boot.
 //!
-//! **[`run`] powers the nodes one at a time, 100 ms apart**, in slot order A1, B1, A2, B2,
-//! so their inrush never adds up. Then it serves power-cycle requests forever, one at a time:
+//! **[`run`] powers the nodes one at a time, [`STAGGER`] apart**, in slot order A1, B1, A2, B2,
+//! so no node's start leaves another deaf on a channel, and their inrush never adds up.
+//! Fourteen nodes take 6.5 s. Then it serves power-cycle requests forever, one at a time:
 //! output low, [`POWER_OFF`], output high, and `PowerCycled` once the node is powered again.
 //! Requests wait in a bitmask in [`Power`], so a request for a slot already waiting or cycling
 //! joins that cycle and is answered once. The host reader answers at once what needs no
@@ -85,7 +86,13 @@ use wartui_proto::link::{BridgeToHost, LogStr, PowerOutcome, SupplyStats};
 use crate::{I2cBus, Shared, now_ms};
 
 /// The gap between powering one node and the next.
-pub const STAGGER: Duration = Duration::from_millis(100);
+///
+/// Inrush is not the only reason. Nodes that start too close together can stay deaf on some
+/// channels until their next restart: on the bench, 42% of node and channel pairs at 100 ms, 6% at
+/// 250 ms, and at 500 ms as few as when each node restarts alone (issue #649). The likely cause,
+/// not measured, is that each node calibrates its radio at boot and a neighbor doing the same
+/// disturbs it.
+pub const STAGGER: Duration = Duration::from_millis(500);
 /// The gap between a cycle's tries at switching its node back on.
 const ON_RETRY: Duration = Duration::from_millis(200);
 /// How long a scout has to answer after a lost supply, and any node after a stagger that raised
