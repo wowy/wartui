@@ -356,7 +356,7 @@ mod tests {
 
     /// Every sighting, one row per network.
     fn every_row() -> ExportFilter {
-        ExportFilter { recapture_secs: 0, ..ExportFilter::default() }
+        ExportFilter { recapture_secs: Some(0), ..ExportFilter::default() }
     }
 
     /// A capture on a 14-node carrier whose node heartbeats from N1 and saw one network.

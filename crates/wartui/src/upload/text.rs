@@ -63,7 +63,7 @@ pub(crate) fn names(db: &Path, outcomes: &[(UploadSite, Prepare)]) -> NodeNames 
     }
 }
 
-/// What the operator is asked to send: the sightings and the rows they fold into, the summary's
+/// What the operator is asked to send: the sightings, with the rows they fold into, the summary's
 /// details, the CSV's size, its compressed size and the upload this one follows on from, a line
 /// each.
 pub(crate) fn describe(prepared: &Prepared, names: &NodeNames) -> String {
@@ -80,15 +80,19 @@ pub(crate) fn brief(prepared: &Prepared) -> String {
     text
 }
 
-/// `812,345 sightings, 81,234 rows (deduped)`, and `, in 3 uploads` when it is split, so the
-/// fold's gain shows.
+/// `812,345 sightings, 81,234 rows (deduped)`, so the fold's gain shows, or the sightings sent
+/// when nothing folds them, `143,789 sightings (no dedup)`. Then `, in 3 uploads` when it is split.
 fn rows_line(prepared: &Prepared) -> String {
     let summary = prepared.summary();
-    let mut line = format!(
-        "{} sightings, {} rows (deduped)",
-        thousands(summary.sightings()),
-        thousands(summary.rows)
-    );
+    let mut line = if prepared.deduped() {
+        format!(
+            "{} sightings, {} rows (deduped)",
+            thousands(summary.sightings()),
+            thousands(summary.rows)
+        )
+    } else {
+        format!("{} sightings (no dedup)", thousands(summary.rows))
+    };
     let parts = prepared.parts().len();
     if parts > 1 {
         line.push_str(&format!(", in {parts} uploads"));
@@ -364,10 +368,12 @@ pub(crate) fn outcome(counts: &[Count]) -> String {
 mod tests {
     use std::path::Path;
 
-    use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
+    use wartui_app::settings::ApiKeys;
+    use wartui_app::upload::testing::{EPOCH_MS, capture, part, prepared, sighting};
     use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
     use wartui_app::upload::{
-        Missing, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal, wigle,
+        Missing, Options, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal,
+        prepare, wigle,
     };
     use wartui_core::export::{ExportSummary, KindStats};
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
@@ -393,6 +399,12 @@ mod tests {
         prepared(site, vec![part(3_343_178, 412_345, two_rows())], previous)
     }
 
+    /// `n` sightings sent, a row each, beside one left out for having no position.
+    fn unfolded(n: u64) -> ExportSummary {
+        let wifi = KindStats { networks: 2, sightings: n + 1, rows: n };
+        ExportSummary { rows: n, unpositioned: 1, wifi, ..Default::default() }
+    }
+
     fn bus_names() -> NodeNames {
         NodeNames::by_bus_name()
     }
@@ -415,7 +427,7 @@ mod tests {
             UploadRecord { job: "20261122-00017".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 };
         assert_eq!(
             brief(&ready(G, Some(previous))),
-            "5 sightings, 2 rows (deduped)\n  csv        3.3 MB\n  compressed 413 KB\n  \
+            "2 sightings (no dedup)\n  csv        3.3 MB\n  compressed 413 KB\n  \
              previously transaction 20261122-00017, 2026-05-01 13:34 UTC; sending what came after\n"
         );
     }
@@ -426,6 +438,36 @@ mod tests {
         let text = brief(&prepared(W, parts, None));
         assert!(text.starts_with("10 sightings, 4 rows (deduped), in 2 uploads\n"), "{text}");
         assert!(text.contains("  csv        19.0 MB\n"), "{text}");
+    }
+
+    #[test]
+    fn upload_brief_counts_sightings_sent_when_not_deduped() {
+        let whole = brief(&prepared(G, vec![part(10, 10, unfolded(143_789))], None));
+        assert!(whole.starts_with("143,789 sightings (no dedup)\n"), "{whole}");
+        let parts = [100_000, 43_000, 789].map(|n| part(10, 10, unfolded(n)));
+        let split = brief(&prepared(G, parts.into(), None));
+        assert!(split.starts_with("143,789 sightings (no dedup), in 3 uploads\n"), "{split}");
+    }
+
+    #[test]
+    fn upload_brief_says_deduped_when_recapture_folds_wigle() {
+        // The words follow what was built, not the site.
+        let dir = tempfile::tempdir().unwrap();
+        let heard = |at_ms| sighting([0x02, 0, 0, 0, 0, 1], at_ms, Some(37.0));
+        let db = capture(dir.path(), vec![heard(EPOCH_MS), heard(EPOCH_MS + 1_000)]);
+        let keys = ApiKeys {
+            wigle_name: "AIDexamplename".to_owned(),
+            wigle_token: "exampletoken789".to_owned(),
+            ..ApiKeys::default()
+        };
+        for (recapture, line) in
+            [(None, "2 sightings (no dedup)\n"), (Some(5), "2 sightings, 1 rows (deduped)\n")]
+        {
+            let options = Options { recapture, ..Options::new("test", dir.path()) };
+            let mut outcomes = prepare(&keys, &db, &options).unwrap();
+            let text = brief(&outcomes.remove(0).1.ready());
+            assert!(text.starts_with(line), "{text}");
+        }
     }
 
     /// WDGWars' part that ended as `waited`, as job `job`.

@@ -43,8 +43,8 @@ pub struct Selection {
     db: Option<PathBuf>,
 
     /// How long a network's sightings fold into one row, in seconds. One
-    /// hour by default, WDGWars' scan cooldown; an upload to WiGLE takes 5
-    /// seconds unless this is given. `0` writes one row per network.
+    /// hour by default, WDGWars' scan cooldown; an upload to WiGLE has no
+    /// dedup unless this is given. `0` writes one row per network.
     #[arg(long, value_name = "SECONDS")]
     recapture: Option<u64>,
 
@@ -87,7 +87,7 @@ impl Selection {
     /// `config`'s excluded SSIDs.
     pub(crate) fn filter(&self, config: &Config) -> ExportFilter {
         ExportFilter {
-            recapture_secs: self.recapture.unwrap_or(DEFAULT_RECAPTURE_SECS),
+            recapture_secs: Some(self.recapture.unwrap_or(DEFAULT_RECAPTURE_SECS)),
             after_uploads: None,
             after: None,
             through: None,
@@ -165,8 +165,8 @@ pub(crate) fn test_data_warning(db: &Path) -> String {
 pub(crate) fn note_unpositioned(summary: &ExportSummary) {
     if summary.unpositioned > 0 {
         eprintln!(
-            "{} rows were left out because no sighting in their window had a \
-             position. Capture with a GPS receiver attached to include them.",
+            "{} rows were left out because they had no position. Capture with a GPS receiver \
+             attached to include them.",
             thousands(summary.unpositioned)
         );
     }

@@ -169,8 +169,8 @@ pub struct UploadOptions {
     /// The one site to send to; every site with credentials when `None`.
     #[uniffi(default)]
     pub to: Option<UploadSite>,
-    /// How long a network's sightings fold into one row, in seconds, for every site; each site's
-    /// own window when `None`.
+    /// How long a network's sightings fold into one row, in seconds, for every site. `None` folds
+    /// WDGWars' over an hour and sends WiGLE every positioned sighting.
     #[uniffi(default)]
     pub recapture_secs: Option<u32>,
     /// Send everything, ignoring what earlier uploads sent.
@@ -221,8 +221,9 @@ pub struct UploadShown {
     pub site: UploadSite,
     /// What went into the CSV, every part's.
     pub summary: Exported,
-    /// The sightings the rows fold from, Wi-Fi and BLE, so a screen shows the fold's gain beside
-    /// `summary.rows`.
+    /// The sightings the rows come from, Wi-Fi and BLE, those with no position included. Beside
+    /// `summary.rows` they show the fold's gain. An upload to WiGLE folds none unless
+    /// `recapture_secs` is given, so there `summary.rows` is the sightings sent.
     pub sightings: u64,
     /// The files it goes in, sent in turn: one unless the upload passed 20 MB of CSV.
     pub parts: u32,

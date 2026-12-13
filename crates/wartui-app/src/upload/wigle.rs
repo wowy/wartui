@@ -3,7 +3,7 @@
 //! One multipart POST to `/api/v2/file/upload` hands over the file, and the answer names the
 //! transaction it was queued as. It is the endpoint WiGLE's own Android app uses
 //! (`UrlConfig.FILE_POST_URL` in wiglenet/wigle-wifi-wardriving). WiGLE's spec also lists
-//! `/api/v3/upload`, but the server answers 404 there. The file is the same gzipped CSV WDGWars
+//! `/api/v3/upload`, but the server answers 404 there. The file is a gzipped CSV, as WDGWars
 //! takes, under the same name: WiGLE gunzips a `.gz` name before reading it.
 //!
 //! The `donate` field, which offers the upload for commercial use, is not sent, so uploads are
@@ -17,7 +17,9 @@
 //! look. The upload is recorded `queued` as soon as WiGLE names the transaction.
 //!
 //! WiGLE places a network from every observation it is sent, rather than scoring one per
-//! cooldown as WDGWars does, so its rows fold over a far narrower window: [`RECAPTURE_SECS`].
+//! cooldown as WDGWars does. So every positioned sighting is a row of its own: a fold would only
+//! discard observations.
+//!
 //! WiGLE's size limit is on the file sent, so it counts the gzipped body, not the CSV inside it.
 //!
 //! Statuses are mapped here and redirects are not followed, as for WDGWars, so a refusal is
@@ -39,10 +41,6 @@ pub const BASE: &str = "https://api.wigle.net";
 
 /// The largest file WiGLE takes, counted on the file as sent: the gzipped body.
 pub const MAX_FILE: u64 = 180 * 1024 * 1024;
-
-/// How long a network's sightings fold into one row in an upload to WiGLE, in seconds: one row
-/// per network per ~70 m at 50 km/h.
-pub const RECAPTURE_SECS: u64 = 5;
 
 /// An upload WiGLE queued.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -258,8 +258,8 @@ range or more, which resets the `buffer full` baseline.
 ### Uploading
 
 `upload` sends a capture to every site it has credentials for: the [WDGWars](https://wdgwars.pl)
-leaderboard and [WiGLE](https://wigle.net). `--to` names one site. It builds the same CSV `export`
-would, gzipped, into a file per site, each site's in a directory of its own in the system's temp
+leaderboard and [WiGLE](https://wigle.net). `--to` names one site. It builds a CSV as `export`
+does, gzipped, into a file per site, each site's in a directory of its own in the system's temp
 directory, readable only by you. It deletes each file once it is sent or the upload ends, then the
 directory. Each site is sent the file under the capture's name, as
 `wartui-2026-09-18-14-30-07.csv.gz`. An upload that is killed leaves its directory,
@@ -286,25 +286,29 @@ wartui upload --db tonight.db -y  # another capture, without asking
 |-----------------------|-----------------------------|----------------------------------------------------------|
 | `--db PATH`           | newest in this directory    | The capture to read                                      |
 | `--to SITE`           | every site with credentials | `wdgwars` or `wigle`: send to this site only             |
-| `--recapture SECONDS` | `3600`, or `5` for WiGLE    | How wide each row's window is; given, it is every site's |
+| `--recapture SECONDS` | `3600`; no dedup for WiGLE  | How wide each row's window is; given, it is every site's |
 | `--config PATH`       | per-OS path                 | Where to read the settings                               |
 | `--yes`, `-y`         | off                         | Upload without asking                                    |
 | `--resend`            | off                         | Send everything, not just new                            |
 
 It prints each site's summary under the site's name, led by the sightings and the rows they fold
-into, `812,345 sightings, 81,234 rows (deduped)`, with `, in 3 uploads` when it is split. Then come
-the same counts as `export`, the CSV's size and its compressed size. Then it asks once for every
-site with something to send: `Upload to WDGWars and WiGLE? [y/N]`, or the one site's name. Without a
-terminal to ask on, it refuses before building anything unless given `--yes`. A site with no
-positioned rows is not sent. A capture made with `--sim` or `--lat`/`--lon` is never uploaded to any
-site; `export` warns about such a capture too. Sizes are printed in decimal units.
+into, `812,345 sightings, 81,234 rows (deduped)`. WiGLE's reads `143,789 sightings (no dedup)`, the
+sightings it is sent, unless `--recapture` is given. Either ends `, in 3 uploads` when it is split.
+Then come the same counts as `export`, the CSV's size and its compressed size. Then it asks once for
+every site with something to send: `Upload to WDGWars and WiGLE? [y/N]`, or the one site's name.
+Without a terminal to ask on, it refuses before building anything unless given `--yes`. A site with
+no positioned rows is not sent. A capture made with `--sim` or `--lat`/`--lon` is never uploaded to
+any site; `export` warns about such a capture too. Sizes are printed in decimal units.
 
 The sites differ in two ways:
 
 |                | WDGWars                                           | WiGLE                                                                |
 |----------------|---------------------------------------------------|----------------------------------------------------------------------|
-| Default window | 1 hour: it scores a network once an hour per user | 5 seconds: it places a network from every observation                |
+| Default window | 1 hour: it scores a network once an hour per user | No dedup: it places a network from every observation                 |
 | Once it queues | `upload` polls the job until the import ends      | `upload` records the transaction; wigle.net/uploads shows the result |
+
+Each row sent to WiGLE carries only what its own sighting heard, so a hidden network's row can have
+a blank name. A sighting with no position is left out and counted.
 
 A repeat upload sends a site only the sightings stored since its own last upload. An upload to one
 site is no cutoff for the other. Each part of a split is an upload of its own. The cutoff is the
@@ -313,8 +317,8 @@ the capture stored them, so uploading a capture that is still running loses noth
 site reports failed does not count. The summary names the site's last upload (`previously`, with
 its job or transaction), and `--resend` sends everything again, which a decoder fix needs. `upload`
 writes the capture to record each upload, and refuses before sending if it cannot. A network heard
-within the recapture width on both sides of the last upload gets a second row, which WDGWars skips
-when scoring. A sighting with no position counts as sent once an upload has covered it.
+within an hour on both sides of the last upload to WDGWars gets a second row, which it skips when
+scoring. A sighting with no position counts as sent once an upload has covered it.
 
 Every site with something to send is sent to, WDGWars first, whatever happened to the other.
 WDGWars' jobs are followed before the WiGLE send starts. Each error is printed and names its site.

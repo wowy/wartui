@@ -162,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lines: vec![
             ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
             (wording::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
-            ("WiGLE  812,345 sightings  412,345 deduped".to_owned(), Tone::Text),
+            ("WiGLE  798,120 sightings  no dedup".to_owned(), Tone::Text),
             (wording::previous(UploadSite::Wigle, None, 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,

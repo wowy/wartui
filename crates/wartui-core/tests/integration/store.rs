@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 use wartui_core::engine::{EngineConfig, FleetEngine, Now, StorePeaks};
-use wartui_core::export::{ExportFilter, wigle_csv};
+use wartui_core::export::{ExportFilter, KindStats, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
@@ -2093,7 +2093,7 @@ fn wigle_csv_takes_first_seen_from_unpositioned_when_window_zero() {
     );
 
     let (csv, summary) =
-        export_with(&conn, &ExportFilter { recapture_secs: 0, ..ExportFilter::default() });
+        export_with(&conn, &ExportFilter { recapture_secs: Some(0), ..ExportFilter::default() });
     assert_eq!(summary.rows, 1);
     assert!(
         csv.lines().nth(2).expect("a row").contains("2026-05-01 13:34:37"),
@@ -2207,6 +2207,92 @@ fn wigle_csv_interleaves_networks_by_window_start_when_windows_alternate() {
     assert_eq!(summary.rows, 3, "{csv}");
     let macs: Vec<&str> = csv.lines().skip(2).map(|row| &row[..17]).collect();
     assert_eq!(macs, ["AA:AA:AA:AA:AA:AA", "BA:BA:BA:BA:BA:BA", "AA:AA:AA:AA:AA:AA"]);
+}
+
+/// No fold: a row per positioned sighting.
+fn unfolded() -> ExportFilter {
+    ExportFilter { recapture_secs: None, ..ExportFilter::default() }
+}
+
+#[test]
+fn wigle_csv_writes_row_per_sighting_when_not_folded() {
+    // Every observation helps place the network, so each row carries its own sighting's time,
+    // signal and position, not the strongest's. The tallies still count one network.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            observation(SLOT, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -50, EPOCH_MS + 1_000, fixed(37.1, -122.1)),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 2_000, fixed(37.2, -122.2)),
+            observation(SLOT, [0xBA; 6], -80, EPOCH_MS + 1_500, fixed(38.0, -123.0)),
+        ],
+    );
+
+    let (csv, summary) = export_with(&conn, &unfolded());
+    let rows: Vec<&str> = csv.lines().skip(2).collect();
+    let [first, second, other, third] = rows[..] else { panic!("{csv}") };
+    for (row, mac, time, reading) in [
+        (first, "AA:AA:AA:AA:AA:AA,", "13:34:37", ",-70,37,-122,"),
+        (second, "AA:AA:AA:AA:AA:AA,", "13:34:38", ",-50,37.1,-122.1,"),
+        (other, "BA:BA:BA:BA:BA:BA,", "13:34:38", ",-80,38,-123,"),
+        (third, "AA:AA:AA:AA:AA:AA,", "13:34:39", ",-60,37.2,-122.2,"),
+    ] {
+        assert!(row.starts_with(mac) && row.contains(time) && row.contains(reading), "{row}");
+    }
+    assert_eq!((summary.rows, summary.unpositioned), (4, 0));
+    assert_eq!(summary.wifi, KindStats { networks: 2, sightings: 4, rows: 4 });
+}
+
+#[test]
+fn wigle_csv_keeps_stored_order_when_not_folded_and_heard_in_same_millisecond() {
+    // Two nodes heard one network at once. Both are rows, and the order of the file is total.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            observation(OTHER_SLOT, [0xAA; 6], -70, EPOCH_MS, fixed(37.0, -122.0)),
+            observation(SLOT, [0xAA; 6], -50, EPOCH_MS, fixed(37.1, -122.1)),
+        ],
+    );
+
+    let (csv, summary) = export_with(&conn, &unfolded());
+    assert_eq!(summary.rows, 2);
+    let rows: Vec<&str> = csv.lines().skip(2).collect();
+    assert!(rows[0].contains(",-70,37,-122,"), "{csv}");
+    assert!(rows[1].contains(",-50,37.1,-122.1,"), "{csv}");
+}
+
+#[test]
+fn wigle_csv_counts_unpositioned_sighting_when_not_folded_beside_positioned_one() {
+    // A fold lets the positioned sighting cover the other. Unfolded, nothing does.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            observation(SLOT, [0xAA; 6], -40, EPOCH_MS, Fix::none()),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS + 1_000, fixed(37.0, -122.0)),
+        ],
+    );
+
+    let (csv, summary) = export_with(&conn, &unfolded());
+    assert_eq!((summary.rows, summary.unpositioned, summary.sightings()), (1, 1, 2));
+    let row = csv.lines().nth(2).expect("a row");
+    assert!(row.contains("13:34:38"), "its own time, not the unpositioned one's: {row}");
+}
+
+#[test]
+fn wigle_csv_leaves_ssid_blank_when_not_folded_beside_named_sighting() {
+    // Each row reports what its own sighting heard, so a name crosses to no neighbor.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let blank = hidden_ap(-40, EPOCH_MS, fixed(38.0, -123.0), b"");
+    let named = hidden_ap(-80, EPOCH_MS + 1_000, fixed(37.0, -122.0), b"Hidden Home");
+    let conn = write(&dir, vec![blank, named]);
+
+    let (csv, _) = export_with(&conn, &unfolded());
+    let ssids: Vec<&str> =
+        csv.lines().skip(2).map(|row| row.split(',').nth(1).expect("an SSID")).collect();
+    assert_eq!(ssids, ["", "Hidden Home"], "{csv}");
 }
 
 #[test]
@@ -2843,9 +2929,9 @@ fn wigle_csv_counts_wifi_and_ble_apart_when_capture_holds_both() {
     );
 
     let (_, summary) = export(&conn);
-    assert_eq!(summary.wifi, wartui_core::export::KindStats { networks: 1, sightings: 1, rows: 1 });
+    assert_eq!(summary.wifi, KindStats { networks: 1, sightings: 1, rows: 1 });
     // AA's Bluetooth sighting is a network and a row of its own, beside its Wi-Fi one.
-    assert_eq!(summary.ble, wartui_core::export::KindStats { networks: 2, sightings: 3, rows: 2 });
+    assert_eq!(summary.ble, KindStats { networks: 2, sightings: 3, rows: 2 });
 }
 
 #[test]

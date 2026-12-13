@@ -660,7 +660,7 @@ mod tests {
         let rendered = rendered(&mut ui, &snapshot, 120, 40);
         assert!(rendered.contains("┌ upload ─"), "{rendered}");
         assert!(rendered.contains("WDGWars  2 sightings, 2 rows (deduped)"), "{rendered}");
-        assert!(rendered.contains("WiGLE    2 sightings, 2 rows (deduped)"), "{rendered}");
+        assert!(rendered.contains("WiGLE    2 sightings (no dedup)"), "{rendered}");
         assert!(rendered.contains("y upload both · any other key cancels"), "{rendered}");
         // The compact sections leave out the summary's details.
         assert!(!rendered.contains("positions"), "{rendered}");

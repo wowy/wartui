@@ -322,7 +322,7 @@ pub fn export(
 ) -> Result<ExportDone, ExportError> {
     let out = export_path(db);
     let filter = ExportFilter {
-        recapture_secs: DEFAULT_RECAPTURE_SECS,
+        recapture_secs: Some(DEFAULT_RECAPTURE_SECS),
         after_uploads: None,
         after: None,
         through: None,
