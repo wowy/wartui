@@ -3,13 +3,15 @@
 //! Every chip in the fleet carries a per-chip TSENS calibration in eFuse, which ESP-IDF's driver
 //! subtracts from each reading (`esp_driver_tsens/src/temperature_sensor.c`, `tsens_raw − deltaT /
 //! 10`). [`calibration_tenths`] reads the field as ESP-IDF's `esp_efuse_rtc_calib_get_tsens_val`
-//! does.
+//! does: nine bits, with the sign at bit 8. esp-hal 1.3 reads the P4's field as ten bits, with the
+//! sign at bit 9.
 //!
-//! The P4 bridge reads its sensor itself (`firmware/p4-bridge/src/tsens.rs`), and [`p4_tsens_c`]
-//! converts its code here so `cargo test` checks it. It follows ESP-IDF 5.5.4's driver: the
-//! sensor's DAC holds range index 2, offset 0, so `°C = 0.4386 · out − 20.52`, less the
-//! calibration. [`p4_die_temp`] encodes it, and reads code 0 as no reading: only a dead or
-//! unconverted sensor gives it, since it would mean about −21 °C, below anything the board runs at.
+//! On the P4 bridge esp-hal's driver brings the sensor up, and the bridge reads its raw code
+//! (`firmware/p4-bridge/src/tsens.rs`). [`p4_tsens_c`] converts the code here so `cargo test`
+//! checks it. It follows ESP-IDF 5.5.4's driver: the sensor's DAC holds range index 2, offset 0,
+//! so `°C = 0.4386 · out − 20.52`, less the calibration. [`p4_die_temp`] encodes it, and reads
+//! code 0 as no reading: only a dead or unconverted sensor gives it, since it would mean about
+//! −21 °C, below anything the board runs at.
 //!
 //! The C5 and C6 read through the PHY blob, whose conversion applies no calibration, so
 //! [`calibrated_c`] applies it to the PHY's whole degrees (`firmware/common/src/health.rs`).
@@ -122,7 +124,7 @@ mod tests {
 
     #[test]
     fn p4_tsens_ignores_bits_above_nine_when_efuse_wider() {
-        // esp-hal's field is ten bits wide; ESP-IDF reads nine.
+        // esp-hal reads the field as ten bits; ESP-IDF reads nine.
         assert_eq!(p4_tsens_c(100, 0x200 | 25), p4_tsens_c(100, 25));
     }
 

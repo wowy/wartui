@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-p4-bridge-fw"
-version = "3.0.5"
+version = "3.0.6"
 dependencies = [
  "aligned",
  "block-device-driver",
@@ -1846,7 +1846,6 @@ dependencies = [
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-rtos",
- "esp32p4",
  "sdio",
  "static_cell",
  "wartui-firmware",

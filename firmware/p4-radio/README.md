@@ -187,8 +187,7 @@ slot does not plug into. `block-device-driver` and `aligned`, which the P4 names
 held at the versions `sdio` builds against.
 
 Each chip's PAC resolves once: `esp-hal` 1.3.0 and `esp-radio` 1.0.0-rc.0 both build against
-`esp32c5` 0.5 and `esp32c6` 0.26, and the P4 names `esp32p4` 0.5, the version `esp-hal` builds
-against.
+`esp32c5` 0.5 and `esp32c6` 0.26, and the P4's `esp-hal` against `esp32p4` 0.5.
 
 `trouble-host` 0.8.0 is the newest release, and is outside the family: nothing in `esp-radio`
 depends on it. The release builds on `bt-hci` 0.10, and two of that version's bugs reached the
