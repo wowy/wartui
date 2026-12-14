@@ -140,6 +140,10 @@ async fn app_reconnects_over_usb_when_port_is_offered_again() {
     ports.unplug();
     let model = until(&app, |model| !model.link.up).await.value;
     assert_eq!(model.stage, Stage::Scanning, "the capture runs on");
+    // The open port fails first, and then the port list is without it. Which one a model catches
+    // is a matter of timing.
+    let words = [wording::USB_DROPPED, wording::UNPLUGGED].map(|why| format!("link down: {why}"));
+    assert!(words.contains(&model.link.line.text), "{}", model.link.line.text);
 
     let opened = ports.opens();
     ports.plug();

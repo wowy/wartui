@@ -10,7 +10,7 @@
 //! `wartui update-device` only where a computer is the remedy.
 //!
 //! **The USB transport names no cause**, only a reason worded for a terminal. [`unnamed`] finds
-//! the two a phone words its own way by the transport's own constants, so the two cannot drift.
+//! those a phone words its own way by the transport's own constants, so the wordings cannot drift.
 //! Every `DisconnectCause::Other` goes through it, so the link line, the fault and the Device
 //! tab's problem say the same.
 
@@ -23,7 +23,7 @@ use wartui_app::view::{
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
-use wartui_bridge::serial::ANSWERED;
+use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
@@ -88,6 +88,12 @@ pub const NO_ANSWER: &str = "the device did not answer";
 
 /// What [`NO_ANSWER`] asks of the operator.
 pub const NO_ANSWER_DETAIL: &str = "if it stays silent, power-cycle the device";
+
+/// Why a USB link is down whose port failed while it was open, as a pulled cable leaves it.
+pub const USB_DROPPED: &str = "the USB connection dropped";
+
+/// Why a USB link stays down while the device it was on is not plugged in.
+pub const UNPLUGGED: &str = "the device is unplugged";
 
 /// `n` with a comma between each group of three digits.
 #[must_use]
@@ -213,15 +219,25 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
     named.to_owned()
 }
 
-/// The transport's `reason` for a failure it names no cause for, in the phone's words: no device
-/// found and a silent one as [`NO_USB_DEVICE`] and [`NO_ANSWER`], whose own text names flags and
-/// commands a phone lacks, and any other as it is.
+/// The transport's `reason` for a failure it names no cause for, in the phone's words, or as it is
+/// when the phone has none:
+///
+/// - No device found is [`NO_USB_DEVICE`] and a silent one [`NO_ANSWER`]: the transport's text
+///   names flags and commands a phone lacks.
+/// - A port that failed a read or a write is [`USB_DROPPED`]: the transport's text is the driver's.
+/// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its full address.
+///
+/// Only the USB transport sends any of these.
 #[must_use]
 pub fn unnamed(reason: &str) -> &str {
     if reason == TransportError::NoBridgeFound.to_string() {
         NO_USB_DEVICE
     } else if reason.contains(ANSWERED) {
         NO_ANSWER
+    } else if reason.starts_with(READ_FAILED) || reason == WRITER_STOPPED {
+        USB_DROPPED
+    } else if reason.ends_with(NOT_ATTACHED) {
+        UNPLUGGED
     } else {
         reason
     }
@@ -1148,6 +1164,27 @@ mod tests {
         for text in [NO_ANSWER, NO_ANSWER_DETAIL, NO_USB_PORT, NO_USB_DEVICE, CONNECTING_USB] {
             assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
             assert_eq!(jargon_in(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn words_say_dropped_or_unplugged_when_usb_cable_is_pulled() {
+        let reasons = [
+            (format!("{READ_FAILED}: hardware fault or protocol violation"), USB_DROPPED),
+            (WRITER_STOPPED.to_owned(), USB_DROPPED),
+            (format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}"), UNPLUGGED),
+        ];
+        for (reason, words) in reasons {
+            let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+            let cause = DisconnectCause::Other;
+            let down = NotReady::Down { reason: reason.clone(), cause };
+            let retried = NotReady::Retried { reason: reason.clone(), cause };
+            for text in [link_fault(&fault), not_ready(&down), not_ready(&retried)] {
+                assert_eq!(text, words, "{reason}");
+                assert!(!text.contains("02:00:5E:10:44:C0"), "{text}");
+                assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
+                assert_eq!(jargon_in(&text), None, "{text}");
+            }
         }
     }
 

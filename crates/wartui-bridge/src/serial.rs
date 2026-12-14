@@ -99,6 +99,18 @@ const PORT_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 /// words of its own for a silent device finds it in the reason, so the two cannot drift.
 pub const ANSWERED: &str = "answered the link protocol";
 
+/// How the reason for a connection whose port failed a read starts, the OS's error after it: what
+/// a pulled cable gives first. Public for the same reason as [`ANSWERED`], as the next two are.
+pub const READ_FAILED: &str = "read failed";
+
+/// The whole reason for a connection whose writer ended before its reader said why: a pulled cable
+/// too, when a write meets it first.
+pub const WRITER_STOPPED: &str = "writer stopped";
+
+/// How the reason for a pass ends when the device this run settled on is off the port list, its
+/// full address before it.
+pub const NOT_ATTACHED: &str = "is no longer attached";
+
 /// Slowest retry after a sweep that opened several boards and found no bridge.
 ///
 /// A sweep costs an open and a wait per board, so repeating one every
@@ -610,7 +622,7 @@ async fn sweep(
     if candidates.is_empty() {
         let reason = match settled {
             Some(settled) => {
-                format!("the device {} is no longer attached", mac::full(&settled.mac))
+                format!("the device {} {NOT_ATTACHED}", mac::full(&settled.mac))
             }
             None => TransportError::NoBridgeFound.to_string(),
         };
@@ -998,7 +1010,7 @@ async fn connect(
                     && write_tx.send(Outgoing { cmd: HostToBridge::Identify, counted: false })
                         .is_err()
                 {
-                    break Err("writer stopped".to_owned());
+                    break Err(WRITER_STOPPED.to_owned());
                 }
             }
             _ = keepalive.tick(), if state.announced.load(Ordering::Relaxed) => {
@@ -1010,7 +1022,7 @@ async fn connect(
                 };
                 let keep = Outgoing { cmd, counted: false };
                 if write_tx.send(keep).is_err() {
-                    break Err("writer stopped".to_owned());
+                    break Err(WRITER_STOPPED.to_owned());
                 }
             }
             Some(()) = report_rx.recv() => {
@@ -1025,7 +1037,7 @@ async fn connect(
                     // Counted done on the writer's report, or at the end if it never comes.
                     tally.hand();
                     if write_tx.send(Outgoing { cmd, counted: true }).is_err() {
-                        break Err("writer stopped".to_owned());
+                        break Err(WRITER_STOPPED.to_owned());
                     }
                     keepalive.reset();
                 }
@@ -1164,7 +1176,7 @@ fn read_frames<R: Read>(
             // A timeout just means the fleet is quiet.
             Err(e) if e.kind() == ErrorKind::TimedOut => continue,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return format!("read failed: {e}"),
+            Err(e) => return format!("{READ_FAILED}: {e}"),
         };
 
         for (at, &byte) in buf[..read].iter().enumerate() {
