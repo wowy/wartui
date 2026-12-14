@@ -314,13 +314,15 @@ executor.
 | A card write's busy time, `wait_busy_async` | Every write | The controller's Busy Clear Interrupt, with the feature or without |
 | `sdio`'s ready check after a write | Every write | CMD13, then `embassy_time::Delay` while the card is not ready |
 | A card read | Every read | The transfer's own interrupt. It has no busy wait |
-| A no-data command's busy time, `wait_busy_poll` | CMD7, as a card is identified, and CMD12, before the transfer that follows a failed one | `wake_at`, the one SD wait the feature changes |
+| A no-data command's busy time, `wait_busy_poll` | CMD12, before the transfer that follows a failed one | `wake_at`, the one SD wait the feature changes |
 
-An empty slot fails at CMD8, before CMD7, so looking for a card every 5 s does not reach it either.
+Identifying a card does not reach it either. esp-hal's comment on `wait_busy_poll` names CMD7, but
+the driver polls only for a command whose response `sdio` marks busy, and `sdio` gives CMD7 a plain
+R1.
 
 **Without the feature the polled wait still yields.** The task wakes itself and returns `Pending`,
 so every other future joined in it runs on each pass. It costs CPU time, not a held executor. How
-long a card stays busy after CMD7 or CMD12 was not timed.
+long a card stays busy after CMD12 was not timed.
 
 **The I2C driver uses `wake_at` too, and I2C0 gains nothing.** It does so for a transaction with a
 software timeout, which the shared bus does not set (`bus_config`, `firmware/common/src/gps.rs`),
