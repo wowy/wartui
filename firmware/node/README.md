@@ -397,4 +397,4 @@ The console adds nothing to that set. It prints through `esp-hal`'s own USB Seri
 
 Updates write flash through `esp-hal`'s own flash driver, by way of `esp-bootloader-esp-idf`'s
 partition regions (`firmware/common/src/ota.rs`). The driver holds interrupts off across each flash
-operation, through the same `esp-sync`. `esp-storage` is not in this tree.
+operation, through the same `esp-sync`.

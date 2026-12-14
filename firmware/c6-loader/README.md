@@ -18,23 +18,33 @@ frequency and size.
 
 ## Order of writes
 
-The loader reads the factory table and `otadata`, finds the slot it booted from, and plans every
-write from p4-radio's table (`wartui_proto::first_flash`). A write that would land on the loader
-is refused before anything is written. A refusal, an embedded image whose SHA-256 is wrong, or an
-embedded bootloader or table without its magic erases the newest `otadata` entry, so the next
+The loader reads the factory table and `otadata`, finds the slot it booted from, checks that the
+bootloader mapped it from there, and plans every write from p4-radio's table
+(`wartui_proto::first_flash`). A write that would land on the loader is refused before anything is
+written. A refusal, a slot the mapping does not confirm, an embedded image whose SHA-256 is wrong,
+or an embedded bootloader or table without its magic erases the newest `otadata` entry, so the next
 reset boots ESP-Hosted again. The build refuses a bootloader or table without its magic too.
+
+Two kinds of failure are not undone:
+
+- **Before a slot is named**, with nothing written: the flash chip is not identified, the table or
+  `otadata` does not read, or the table has no `otadata` or no slot to boot. The next reset runs
+  the loader again.
+- **A failed step of the real run**, which leaves what a power cut in that step does.
 
 | Step | Writes | A power cut here |
 | --- | --- | --- |
 | 1 | p4-radio's app into our `ota_0` at 0x10000 | restarts the loader |
 | 2 | nothing: reads the app back and checks its SHA-256 | restarts the loader |
-| 3 | erases `trial` (0x3D0000) | restarts the loader |
+| 3 | erases `trial` (0x3D0000), read back as blank | restarts the loader |
 | 4 | **our bootloader at 0x0**, read back and compared | **needs the header** |
 | 5 | **our table at 0x8000**, read back and compared | **needs the header** |
-| 6 | erases `otadata`, so the C6 boots `ota_0` | restarts the loader |
+| 6 | erases `otadata`, read back as blank, so the C6 boots `ota_0` | boots p4-radio |
 
-Until step 6, the factory table and `otadata` still select the loader, and our bootloader runs it
-too. Steps 4 and 5 are the two risky windows, back to back and a few sectors long.
+Until step 5, the factory table and `otadata` select the loader, and our bootloader runs it too.
+From step 6 our table is in place. `otadata` still names `ota_1`, but ours starts at 0x1F0000, where
+no image starts: the loader is at 0x190000. The bootloader falls back to `ota_0`, the p4-radio that
+step 2 checked. Steps 4 and 5 are the two risky windows, back to back and a few sectors long.
 
 ## What it reports
 

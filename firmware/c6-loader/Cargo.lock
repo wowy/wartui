@@ -587,21 +587,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "esp-storage"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2799898c6cd8e92aa1ec2cc77337717d8c5535c8228b4aa48c998f608a12981"
-dependencies = [
- "document-features",
- "esp-hal",
- "esp-hal-procmacros",
- "esp-metadata-generated",
- "esp-rom-sys",
- "esp-sync",
- "esp32c6",
-]
-
-[[package]]
 name = "esp-sync"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1382,7 +1367,6 @@ version = "0.1.0"
 dependencies = [
  "esp-bootloader-esp-idf",
  "esp-hal",
- "esp-storage",
  "sha2",
  "wartui-proto",
  "wartui-radio-image",

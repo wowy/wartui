@@ -62,9 +62,10 @@ the C6 can be in:
 A rehearsal, and a C6 loader that refuses its plan, both select ESP-Hosted again, so a rerun
 after either starts over.
 
-A reset of a running C6 loader is a power cut at that step. Until its last step the factory
-table still selects the C6 loader, so the C6 boots it again and it starts over. Its lines from
-before ESP-Hosted stops are lost, and the rest are relayed. The
+A reset of a running C6 loader is a power cut at that step. Until it writes our table, the factory
+table still selects the C6 loader, so the C6 boots it again and it starts over. After that the C6
+boots p4-radio, and the rerun ends as the table's last row says. The C6 loader's lines from before
+ESP-Hosted stops are lost, and the rest are relayed. The
 [C6 loader's table](../c6-loader/README.md#order-of-writes) shows that only its bootloader and
 table writes need the header, and those take under a second.
 

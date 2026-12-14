@@ -169,8 +169,8 @@ as `radio-up`.
 ## Dependency versions
 
 `esp-radio 1.0.0-rc.0`, the node's, requires `esp-hal = "~1.3.0"`, and that one requirement
-fixes the whole family. `esp-rtos` 0.5, `esp-bootloader-esp-idf` 0.7 and `esp-storage` 0.11 require
-the same. It holds the family in two ways:
+fixes the whole family. `esp-rtos` 0.5 and `esp-bootloader-esp-idf` 0.7 require the same. It holds
+the family in two ways:
 
 - **Walled:** `esp-hal` and `esp-rtos`. Cargo enforces this one.
 - **Resolves, but doubles:** `esp-alloc`, the `esp-wifi-sys-*` bindings, `esp-sync`, and
@@ -255,9 +255,9 @@ firmware's because each owns its heap and declares its regions. The P4's allocat
 no heap.
 
 Updates on flash (`firmware/common/src/ota.rs`) go through `esp-hal`'s own flash driver, by way of
-`esp-bootloader-esp-idf`'s partition regions. `esp-storage` is deprecated upstream in favor of that
-driver, and remains only in `firmware/c6-loader`, at the version `esp-hal` 1.3 allows. Dependabot
-ignores its and `esp-bootloader-esp-idf`'s minor and major releases.
+`esp-bootloader-esp-idf`'s partition regions. `firmware/c6-loader` calls the driver itself, since
+no region covers all it writes (`firmware/c6-loader/src/flash.rs`). Dependabot ignores
+`esp-bootloader-esp-idf`'s minor and major releases.
 
 ### Embassy and `embedded-io-async`
 
