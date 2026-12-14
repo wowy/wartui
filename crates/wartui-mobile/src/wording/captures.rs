@@ -11,9 +11,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
 use wartui_app::capture::{Deleted, ExportDone, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
@@ -21,6 +19,7 @@ use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
     SiteRefusal,
 };
+use wartui_app::zone;
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -117,17 +116,13 @@ pub fn size(bytes: u64) -> String {
 /// Unix milliseconds as the phone's local time to the minute, `2026-12-01 14:30`.
 #[must_use]
 pub fn local_minute(ms: i64) -> String {
-    local(ms).strftime("%Y-%m-%d %H:%M").to_string()
+    zone::local(ms).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 /// A site's card line for an upload recorded at `ms`: `sent 2026-12-06`, the phone's local date.
 #[must_use]
 pub fn sent_on(ms: i64) -> String {
-    format!("sent {}", local(ms).strftime("%Y-%m-%d"))
-}
-
-fn local(ms: i64) -> DateTime {
-    TimeZone::system().to_datetime(Timestamp::from_millisecond(ms).unwrap_or_default())
+    format!("sent {}", zone::local(ms).strftime("%Y-%m-%d"))
 }
 
 /// A capture's start, `2026-12-07 18:02`, the local time its name was given for.

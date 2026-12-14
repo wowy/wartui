@@ -99,7 +99,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use jiff::ZonedDateTime;
 use pagerctl::{Buttons, Pager};
 use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
@@ -107,6 +106,7 @@ use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, PagerScreen, Settings, SettingsStore};
 use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
+use wartui_app::zone;
 use wartui_bridge::ble::BleTransport;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::SerialTransport;
@@ -1062,7 +1062,7 @@ fn start(
     let receiver = (!sim).then(capture::receiver);
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
-        ZonedDateTime::now().datetime(),
+        zone::now(),
         saved,
         sim,
         bluetooth,

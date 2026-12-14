@@ -56,8 +56,8 @@ const STAMP: &str = "%Y-%m-%d-%H-%M-%S";
 /// The name a capture started at `started`, the local time, is given.
 ///
 /// Takes the time rather than reading a clock, for the same reason the engine does:
-/// what it writes is then a fact a test can state. A civil time, because this crate
-/// reads no time zone: the caller passes the local clock's.
+/// what it writes is then a fact a test can state. The caller passes the local clock's time:
+/// [`crate::zone::now`], or a phone's own.
 pub fn dated_path(started: DateTime) -> PathBuf {
     PathBuf::from(format!("{PREFIX}{}{SUFFIX}", started.strftime(STAMP)))
 }

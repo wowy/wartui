@@ -24,12 +24,12 @@ use std::time::Duration;
 use crate::{config, tui};
 use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
-use jiff::ZonedDateTime;
 use wartui_app::capture;
 use wartui_app::position::{Fixed, Sources};
 use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
 use wartui_app::upload::Endpoints;
+use wartui_app::zone;
 use wartui_core::gps::Gps;
 use wartui_core::store::{StoreConfig, StoreError};
 use wartui_core::ubx;
@@ -176,7 +176,7 @@ pub async fn run(args: Args) -> Result<()> {
     // finds on its own, and one chosen by hand has to be given back.
     let named_db = args.db.is_some();
     let choice = gps_choice(args.no_gps, args.gps.as_deref(), args.gps_baud)?;
-    let db = args.db.unwrap_or_else(|| capture::dated_path(ZonedDateTime::now().datetime()));
+    let db = args.db.unwrap_or_else(|| capture::dated_path(zone::now()));
     // So a run doomed to be refused never transmits; `Store::create` is the atomic guard.
     if db.exists() {
         return Err(StoreError::Exists(db).into());

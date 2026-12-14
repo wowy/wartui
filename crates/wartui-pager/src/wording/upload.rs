@@ -7,9 +7,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
 use wartui_app::capture::{CaptureRow, ExportDone, Uploads, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
@@ -17,6 +15,7 @@ use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
     SiteRefusal,
 };
+use wartui_app::zone;
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -119,8 +118,7 @@ pub fn size(bytes: u64) -> String {
 /// Unix milliseconds as the Pager's local time to the minute, `12-01 14:30`.
 #[must_use]
 pub fn local_minute(ms: i64) -> String {
-    let at = Timestamp::from_millisecond(ms).unwrap_or_default();
-    TimeZone::system().to_datetime(at).strftime("%m-%d %H:%M").to_string()
+    zone::local(ms).strftime("%m-%d %H:%M").to_string()
 }
 
 /// A capture's date from its name, `2026-12-05 14:30:07`, or its file name when it is not named
