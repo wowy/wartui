@@ -20,7 +20,6 @@ paths:
   - "crates/wartui-proto/src/wardrive_esp/**"
   - "crates/wartui-desktop/src/bluez.rs"
   - "crates/wartui-desktop/src/radio.rs"
-  - "crates/wartui-desktop/src/radio_os.rs"
   - "crates/wartui-pager/src/adapter/**"
   - "crates/wartui-pager/src/pairing.rs"
   - "crates/wartui-pager/src/capture.rs"

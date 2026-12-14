@@ -14,7 +14,7 @@
 //! no daemon has touched since boot, a Raspberry Pi's on a stale fake-hwclock, has neither.
 //!
 //! It is read once, when a run starts, so a clock synchronized later in the run sends no time
-//! until the next one. macOS and Android set their clocks from the network, and are trusted.
+//! until the next one. macOS sets its clock from the network, and is trusted.
 
 /// Whether this host's clock can be given to the GPS receiver as the time.
 #[must_use]

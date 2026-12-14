@@ -52,9 +52,8 @@ cargo run --release -- bench --db bench.db --fresh           # store I/O, sim-dr
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-linux-android
-cargo check -p wartui -p wartui-desktop -p wartui-usb --target aarch64-linux-android  # the terminal binary, for Termux
+cargo check -p wartui-usb --target aarch64-linux-android    # the driver for the phone app's USB link
 
-tools/termux/build.sh                                      # wartui for a phone's terminal; says how to install it
 ./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree, and the sccache cache
 ```
 

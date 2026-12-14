@@ -11,10 +11,6 @@
 //! [`wartui_core::health::HealthReader`], and a host port's GPS reader drives a
 //! [`wartui_core::Gps`] from outside. This is the one host crate that names `serialport`,
 //! `btleplug`, `dbus` or `libc`, and the desktop front ends (`wartui`, `wartui-pager`) plug it in.
-//!
-//! On Android, where it runs in a terminal, [`radio`] is `radio_absent.rs`, which refuses every
-//! call: a terminal there, such as Termux, has no Bluetooth of its own. Its tests run on the host
-//! too.
 
 #[cfg(target_os = "linux")]
 pub mod bluez;
@@ -24,11 +20,7 @@ pub mod discover;
 pub mod gps;
 pub mod health;
 pub mod log;
-#[cfg_attr(target_os = "android", path = "radio_absent.rs")]
 pub mod radio;
-#[cfg(all(test, not(target_os = "android")))]
-mod radio_absent;
-mod radio_os;
 pub mod serial;
 pub mod terminate;
 

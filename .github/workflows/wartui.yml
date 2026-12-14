@@ -51,8 +51,8 @@ jobs:
             exit 1
           fi
 
-      # `wartui` is a terminal program on every target, Termux's included, and the phone's
-      # library and its app core are what an app loads, so no build of the binary carries them.
+      # `wartui` is a terminal program on every target. The phone's library and its app core are
+      # what an app loads, so no build of the binary carries them.
       - name: wartui links no phone library
         run: |
           tree=$(cargo tree -p wartui -e normal --prefix none --target all --locked)
@@ -184,19 +184,10 @@ jobs:
       - name: Check
         run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
 
-      # The terminal binary runs on Android too, as in Termux (`tools/termux/build.sh`); it does
-      # not build for iOS.
-      - name: Check the terminal binary
+      # The driver for the phone app's USB link. Nothing else compiles it for Android yet.
+      - name: Check the USB driver
         if: matrix.target == 'aarch64-linux-android'
-        run: cargo check -p wartui -p wartui-desktop -p wartui-usb --target ${{ matrix.target }} --locked
-
-      # The binary's Android-only code, which the workspace's clippy on a desktop never compiles.
-      # `--no-deps` keeps it to the binary.
-      - name: Lint the terminal binary
-        if: matrix.target == 'aarch64-linux-android'
-        run: |
-          rustup component add clippy
-          cargo clippy -p wartui --no-deps --target ${{ matrix.target }} --locked -- -D warnings
+        run: cargo check -p wartui-usb --target ${{ matrix.target }} --locked
 
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
   # It builds that target, so a dependency that stops compiling there fails the PR.

@@ -3909,7 +3909,6 @@ dependencies = [
  "wartui-core",
  "wartui-desktop",
  "wartui-proto",
- "wartui-usb",
 ]
 
 [[package]]

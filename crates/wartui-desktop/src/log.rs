@@ -20,11 +20,7 @@ use tracing_subscriber::{Layer, registry::LookupSpan};
 pub use tracing_appender::non_blocking::WorkerGuard;
 
 /// The filter a log file gets when `RUST_LOG` is unset.
-///
-/// Android refuses nusb's usbfs mmap, so nusb copies each transfer's buffer instead and warns for
-/// every buffer it allocates. No frame is lost, so that module logs at `error`; the rest of nusb
-/// keeps `info`, since its timeouts are worth reading.
-const DEFAULT_FILTER: &str = "info,nusb::platform::linux_usbfs::device=error";
+const DEFAULT_FILTER: &str = "info";
 
 /// The target ureq-proto logs under, capped at `debug` in the log file whatever `RUST_LOG` says.
 /// Its `debug` lines carry no header value.
