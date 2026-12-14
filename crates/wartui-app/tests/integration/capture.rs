@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use chrono::{NaiveDate, NaiveDateTime};
+use jiff::civil::{DateTime, date};
 use wartui_app::capture::{
     Exports, Uploads, dated_path, delete, export, export_path, exports, exports_of, list, newest,
     rows, started,
@@ -10,10 +10,8 @@ use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadRecord, UploadSite, open_readwrite, record_upload};
 
-fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(year, month, day)
-        .and_then(|day| day.and_hms_opt(hour, minute, second))
-        .expect("a real date")
+fn at(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> DateTime {
+    date(year, month, day).at(hour, minute, second, 0)
 }
 
 fn touch(dir: &Path, names: &[&str]) {
@@ -59,6 +57,8 @@ fn capture_locates_most_recent_valid_capture_file_when_querying_directory() {
             "wartui-notes.db",
             // Unpadded, so it would sort above every real one. Not a name `run` writes.
             "wartui-2026-9-8-9-5-0.db",
+            // Second 60, which the clock a run is named from never reads.
+            "wartui-2026-12-24-23-59-60.db",
             // No seconds. Not a name `run` writes either.
             "wartui-2026-12-24-00-00.db",
         ],

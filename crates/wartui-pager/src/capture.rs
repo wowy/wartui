@@ -49,7 +49,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use wartui_app::position::Sources;
 use wartui_app::session::{HostBuild, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings};
@@ -163,7 +163,7 @@ pub struct Summary {
 /// When `dir` cannot be created, naming it.
 pub fn session_config(
     dir: &Path,
-    now: NaiveDateTime,
+    now: DateTime,
     saved: &Config,
     sim: bool,
     bluetooth: bool,

@@ -5,14 +5,15 @@
 //! its site, so it reads whole wherever a phone puts it. The phone's differ where the phone does:
 //! the keys are set on the Settings tab, and only the simulator makes test data.
 //!
-//! Times are the phone's local time, through chrono's `Local`: an upload's date is read as which
-//! evening it was.
+//! Times are in the phone's system time zone: an upload's date is read as which evening it was.
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, NaiveDateTime};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use wartui_app::capture::{Deleted, ExportDone, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
@@ -116,23 +117,23 @@ pub fn size(bytes: u64) -> String {
 /// Unix milliseconds as the phone's local time to the minute, `2026-12-01 14:30`.
 #[must_use]
 pub fn local_minute(ms: i64) -> String {
-    local(ms).format("%Y-%m-%d %H:%M").to_string()
+    local(ms).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 /// A site's card line for an upload recorded at `ms`: `sent 2026-12-06`, the phone's local date.
 #[must_use]
 pub fn sent_on(ms: i64) -> String {
-    format!("sent {}", local(ms).format("%Y-%m-%d"))
+    format!("sent {}", local(ms).strftime("%Y-%m-%d"))
 }
 
-fn local(ms: i64) -> DateTime<Local> {
-    DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&Local)
+fn local(ms: i64) -> DateTime {
+    TimeZone::system().to_datetime(Timestamp::from_millisecond(ms).unwrap_or_default())
 }
 
 /// A capture's start, `2026-12-07 18:02`, the local time its name was given for.
 #[must_use]
-pub fn started_at(at: NaiveDateTime) -> String {
-    at.format("%Y-%m-%d %H:%M").to_string()
+pub fn started_at(at: DateTime) -> String {
+    at.strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 /// A capture's date from its name, as [`started_at`] words it, or its file name when it is not

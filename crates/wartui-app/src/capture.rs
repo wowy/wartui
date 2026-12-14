@@ -37,7 +37,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
 use wartui_core::store::{UploadRecord, UploadSite, is_simulated, last_upload, open_readonly};
 
@@ -56,10 +56,10 @@ const STAMP: &str = "%Y-%m-%d-%H-%M-%S";
 /// The name a capture started at `started`, the local time, is given.
 ///
 /// Takes the time rather than reading a clock, for the same reason the engine does:
-/// what it writes is then a fact a test can state. A naive time, because this crate's chrono
+/// what it writes is then a fact a test can state. A civil time, because this crate
 /// reads no time zone: the caller passes the local clock's.
-pub fn dated_path(started: NaiveDateTime) -> PathBuf {
-    PathBuf::from(format!("{PREFIX}{}{SUFFIX}", started.format(STAMP)))
+pub fn dated_path(started: DateTime) -> PathBuf {
+    PathBuf::from(format!("{PREFIX}{}{SUFFIX}", started.strftime(STAMP)))
 }
 
 /// The file a capture at `db` exports to: its own name, with `.csv.gz` where the `.db` was.
@@ -100,7 +100,7 @@ pub fn newest(dir: &Path) -> io::Result<Option<PathBuf>> {
 
 /// When the capture at `path` started, the local time its name was given for, or `None` when
 /// [`dated_path`] could not have named it.
-pub fn started(path: &Path) -> Option<NaiveDateTime> {
+pub fn started(path: &Path) -> Option<DateTime> {
     path.file_name()?.to_str().and_then(stamp)
 }
 
@@ -149,7 +149,7 @@ pub struct CaptureRow {
     pub bytes: u64,
     /// When it started, read from its name ([`started`]). Every row has one: [`rows`] lists only
     /// what [`list`] finds, and [`list`] admits only names [`dated_path`] could have written.
-    pub started: NaiveDateTime,
+    pub started: DateTime,
     /// What each site was last sent of it.
     pub uploads: Uploads,
     /// Its export's files, as the list was read: none when it was never exported.
@@ -338,7 +338,7 @@ fn is_capture_name(name: &str) -> bool {
 }
 
 /// The time in `name`, when [`dated_path`] could have produced it.
-fn stamp(name: &str) -> Option<NaiveDateTime> {
+fn stamp(name: &str) -> Option<DateTime> {
     parse_stamp(name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?)
 }
 
@@ -365,13 +365,13 @@ const EXPORT_SUFFIX: &str = ".csv.gz";
 
 /// The time `stamp` spells, when it is spelled as [`dated_path`] spells one.
 ///
-/// The stamp is parsed and written back out rather than only parsed: chrono reads an
-/// unpadded `2026-9-8` for `%Y-%m-%d` quite happily, and a name spelled that way sorts
-/// above every padded one. Only the canonical spelling is a capture.
-fn parse_stamp(stamp: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(stamp, STAMP)
+/// The stamp is parsed and written back out rather than only parsed: the parse takes an unpadded
+/// `2026-9-8` for `%Y-%m-%d`, and a name spelled that way sorts above every padded one. It also
+/// reads second 60 as 59, which no run is named for. Only the canonical spelling is a capture.
+fn parse_stamp(stamp: &str) -> Option<DateTime> {
+    DateTime::strptime(STAMP, stamp)
         .ok()
-        .filter(|parsed| parsed.format(STAMP).to_string() == stamp)
+        .filter(|parsed| parsed.strftime(STAMP).to_string() == stamp)
 }
 
 #[cfg(test)]

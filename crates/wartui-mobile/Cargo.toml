@@ -16,9 +16,10 @@ workspace = true
 testing = []
 
 [dependencies]
-# `clock` for `Local`: the Captures tab words upload dates in the phone's own zone.
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3.34"
+# The Captures tab words upload dates in the phone's own zone. `tzdb-concatenated` reads Android's
+# zone database, which is one file; without it a phone's times read in UTC.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-concatenated", "tzdb-zoneinfo"] }
 tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 wartui-app = { path = "../wartui-app" }

@@ -409,7 +409,7 @@ impl Reader<'_> {
             match port.read(&mut buf) {
                 Ok(0) => return Some("the receiver closed the port".to_owned()),
                 Ok(n) => {
-                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let now_ms = jiff::Timestamp::now().as_millisecond();
                     lines.push(&buf[..n], |line| self.gps.feed(line, now_ms));
                 }
                 // Silence does not break the port, but it still ages the retained fix.
@@ -417,7 +417,7 @@ impl Reader<'_> {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Some(e.to_string()),
             }
-            self.gps.tick(chrono::Utc::now().timestamp_millis());
+            self.gps.tick(jiff::Timestamp::now().as_millisecond());
         }
         None
     }

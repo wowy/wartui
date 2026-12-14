@@ -11,7 +11,7 @@
 
 use std::cmp::Reverse;
 
-use chrono::{Datelike, Timelike};
+use jiff::civil::Time;
 use wartui_core::engine::Snapshot;
 use wartui_core::gps::{GpsStatus, GpsView};
 use wartui_core::nmea::{Constellation, FixMode, Sky, accuracy_from_hdop};
@@ -293,12 +293,12 @@ fn sky(sky: &Sky) -> SkyView {
     SkyView {
         used: sky.used_count,
         date: sky.date.map(|date| SkyDate {
-            year: date.year(),
-            // A month is at most 12 and a day at most 31.
+            year: i32::from(date.year()),
+            // A month is 1 to 12 and a day 1 to 31.
             month: u8::try_from(date.month()).unwrap_or(u8::MAX),
             day: u8::try_from(date.day()).unwrap_or(u8::MAX),
         }),
-        time_secs: sky.time.map(|time| time.num_seconds_from_midnight()),
+        time_secs: sky.time.and_then(secs_of_day),
         lat: sky.lat,
         lon: sky.lon,
         alt_m: sky.alt,
@@ -307,4 +307,9 @@ fn sky(sky: &Sky) -> SkyView {
         accuracy_m: sky.hdop.map(accuracy_from_hdop),
         satellites,
     }
+}
+
+/// Whole seconds since midnight.
+fn secs_of_day(time: Time) -> Option<u32> {
+    u32::try_from(time.duration_since(Time::midnight()).as_secs()).ok()
 }

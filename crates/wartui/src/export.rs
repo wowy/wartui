@@ -23,8 +23,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
 use clap::Args as ClapArgs;
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use wartui_app::capture::{self, PREFIX, SUFFIX};
 use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
 use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
@@ -331,12 +332,12 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
 /// end carries its date only when it is not the start's. The length is measured between
 /// the minutes shown, so it agrees with them.
 fn span(first_ms: i64, last_ms: i64) -> String {
-    let at = |ms| DateTime::<Utc>::from_timestamp_millis(ms).unwrap_or_default();
+    let at = |ms| Offset::UTC.to_datetime(Timestamp::from_millisecond(ms).unwrap_or_default());
     let (first, last) = (at(first_ms), at(last_ms));
-    let end = if first.date_naive() == last.date_naive() {
-        last.format("%H:%M").to_string()
+    let end = if first.date() == last.date() {
+        last.strftime("%H:%M").to_string()
     } else {
-        last.format("%Y-%m-%d %H:%M").to_string()
+        last.strftime("%Y-%m-%d %H:%M").to_string()
     };
     let minutes = (last_ms.div_euclid(60_000) - first_ms.div_euclid(60_000)).max(0);
     let length = if minutes < 60 {
@@ -344,7 +345,7 @@ fn span(first_ms: i64, last_ms: i64) -> String {
     } else {
         format!("{}h {}m", minutes / 60, minutes % 60)
     };
-    format!("{} – {end} UTC ({length})", first.format("%Y-%m-%d %H:%M"))
+    format!("{} – {end} UTC ({length})", first.strftime("%Y-%m-%d %H:%M"))
 }
 
 /// Write the capture at `db` to the files `path` names (`wartui_app::export::wigle_csv`), each

@@ -99,7 +99,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use pagerctl::{Buttons, Pager};
 use tokio::sync::{mpsc, watch};
 use wartui_app::ops::{self, NotReady};
@@ -1062,7 +1062,7 @@ fn start(
     let receiver = (!sim).then(capture::receiver);
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
-        Local::now().naive_local(),
+        ZonedDateTime::now().datetime(),
         saved,
         sim,
         bluetooth,
