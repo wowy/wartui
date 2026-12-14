@@ -1,6 +1,8 @@
 //! What the integration tests share: the simulated fleet, an app over it, a radio that hears
-//! nothing, captures to list, the stores a phone keeps its settings in, a trail along a line, and
-//! the waits on its models and its trail.
+//! nothing, a USB port ([`usb`]), captures to list, the stores a phone keeps its settings in, a
+//! trail along a line, and the waits on its models and its trail.
+
+pub mod usb;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,11 +47,12 @@ pub fn fleet(nodes: u8) -> LinkHandle {
         .expect("starting the simulator")
 }
 
-/// What an app is given: captures in `dir`, no Bluetooth, the phone's location feed `location`,
-/// and upload sites no test reaches.
+/// What an app is given: captures in `dir`, no Bluetooth or USB, the phone's location feed
+/// `location`, and upload sites no test reaches.
 pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
     Deps {
         radio: None,
+        ports: None,
         settings: Settings::default(),
         location,
         health: None,

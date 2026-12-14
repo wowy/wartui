@@ -12,8 +12,12 @@
 //! **One problem, named by its cause.** [`problem`] matches every `DisconnectCause`, `NotReady`,
 //! `RadioErrorKind` and `Standing` with no wildcard arm, so a new cause fails to compile here until
 //! it is worded and given a [`Remedy`]. `SeveralAdvertising` alone gives none: the survey that
-//! follows fills the picker. The problem lasts until the next cause replaces it, a `FindBridges`
-//! or `Connect` clears it, or the device announces itself ([`ConnectModel::announced`]).
+//! follows fills the picker. The problem lasts until the next cause replaces it, a `FindBridges`,
+//! `Connect` or `ConnectUsb` clears it, or the device announces itself
+//! ([`ConnectModel::announced`]).
+//!
+//! **A problem names the link it was on** ([`Problem::over`]), so the phone tries the same one
+//! again, and no USB problem blames a USB host: this phone is the one.
 //!
 //! **A node's `slot` is the link's byte and its `tile` its place on the board**, counted across
 //! bus A and then bus B from 0, both from the carrier the device announced, so the phone derives
@@ -69,14 +73,15 @@ pub struct ConnectModel {
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
-    /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
+    /// Why the last connect or survey failed, until the next cause, `FindBridges`, `Connect` or
+    /// `ConnectUsb`.
     pub problem: Option<Problem>,
     /// Seconds until a scan start would not be held, while one would be: the buttons lock.
     pub retry_in_s: Option<u32>,
 }
 
 impl ConnectModel {
-    /// A `FindBridges` or a `Connect`: the last problem and steps go.
+    /// A `FindBridges`, a `Connect` or a `ConnectUsb`: the last problem and steps go.
     pub(crate) fn asked(&mut self) {
         self.problem = None;
         self.progress.clear();
@@ -111,7 +116,7 @@ pub struct Problem {
     pub remedy: Remedy,
     /// The [`NearbyBridge::key`] it was connecting to, if one.
     pub bridge: Option<String>,
-    /// The link it was on: Bluetooth for a connect, `None` for a survey.
+    /// The link a connect was on, which a retry opens again, or `None` for a survey.
     pub over: Option<LinkOver>,
 }
 
@@ -230,6 +235,9 @@ pub enum DeviceIntent {
         /// The device's key.
         bridge: Option<String>,
     },
+    /// Open the USB link to the device on the phone's port, which the phone has offered the app.
+    /// With none there it changes nothing, and a notice says so.
+    ConnectUsb,
     /// Stop any capture, close the link and go back to no device.
     Disconnect,
     /// Open the simulator with `nodes` nodes. Its captures are test data.
@@ -476,7 +484,7 @@ pub(crate) fn problem(
                 return disconnect(*cause, reason, bridge, over);
             }
             NotReady::Closed => (fault(wording::LINK_CLOSED), vec![], Remedy::Retry),
-            NotReady::SilentAfterPairing => not_answering(),
+            NotReady::SilentAfterPairing => not_answering(over),
             NotReady::PairingRanOut => {
                 (fault(wording::PAIRING_NOT_ACCEPTED), vec![], Remedy::Retry)
             }
@@ -497,7 +505,7 @@ pub(crate) fn problem(
             | RadioErrorKind::Other => (fault(&error.text), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
-        Cause::Silent | Cause::Through => not_answering(),
+        Cause::Silent | Cause::Through => not_answering(over),
         Cause::Pairing => accept_pairing(),
     };
     Some(Problem { line, detail, remedy, bridge, over })
@@ -521,7 +529,7 @@ fn disconnect(
         DisconnectCause::SeveralAdvertising => return None,
         DisconnectCause::AwaitingPairing => accept_pairing(),
         // A USB takeover comes only once the device has announced itself, never in the wait.
-        DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(),
+        DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(over),
         DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => (
             fault(wording::REFUSED),
             wording::refused_detail().into_iter().map(hint).collect(),
@@ -532,7 +540,12 @@ fn disconnect(
             vec![hint(wording::FORGOT_DETAIL)],
             Remedy::ForgetInSystemSettings,
         ),
-        DisconnectCause::Other => (fault(text), vec![], Remedy::Retry),
+        DisconnectCause::Other => {
+            let line = wording::unnamed(text);
+            let silent = line == wording::NO_ANSWER;
+            let detail = silent.then(|| hint(wording::NO_ANSWER_DETAIL));
+            (fault(line), detail.into_iter().collect(), Remedy::Retry)
+        }
     };
     Some(Problem { line, detail, remedy, bridge, over })
 }
@@ -549,10 +562,16 @@ fn accept_pairing() -> (TextLine, Vec<TextLine>, Remedy) {
     (line, vec![hint(wording::PAIRING_MAY_NOTIFY)], Remedy::AcceptPairing)
 }
 
-/// A link up and no announcement: a USB host may hold the device, so nothing to tap.
-fn not_answering() -> (TextLine, Vec<TextLine>, Remedy) {
-    let line = TextLine::new(wording::NOT_ANSWERING, Tone::Warning);
-    (line, vec![hint(wording::usb_may_hold())], Remedy::Wait)
+/// A link up and no announcement yet, so nothing to tap. Over Bluetooth a USB host may hold the
+/// device. Over USB this phone is that host, and the transport says soon if the device is silent.
+fn not_answering(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
+    let warning = |text| TextLine::new(text, Tone::Warning);
+    match over {
+        Some(LinkOver::Usb) => (warning(wording::NOT_ANSWERED), vec![], Remedy::Wait),
+        Some(LinkOver::Bluetooth | LinkOver::Simulated) | None => {
+            (warning(wording::NOT_ANSWERING), vec![hint(wording::usb_may_hold())], Remedy::Wait)
+        }
+    }
 }
 
 /// A device on firmware `bridge`, standing as `standing` against this app.
@@ -582,7 +601,8 @@ mod tests {
     use std::time::Instant;
 
     use wartui_app::settings::Link;
-    use wartui_bridge::{BridgeCore, BridgeInfo};
+    use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
+    use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
     use wartui_core::engine::{
         BridgeStatus, EngineConfig, FleetEngine, NodeState, NodeView, Now, Snapshot, StoreStats,
     };
@@ -843,6 +863,58 @@ mod tests {
             assert_eq!(problem.remedy, Remedy::Wait);
             let detail = texts(&problem.detail);
             assert_eq!(detail, ["a USB host may hold it: it answers 15 s after USB goes quiet"]);
+        }
+    }
+
+    #[test]
+    fn device_model_never_blames_a_usb_host_when_link_is_usb() {
+        let waiting = down("connected, waiting", DisconnectCause::AwaitingReady);
+        let taken = down("taken", DisconnectCause::UsbTookBridge);
+        let silent = NotReady::SilentAfterPairing;
+        let causes = [
+            Cause::Silent,
+            Cause::Through,
+            Cause::NotReady(&waiting),
+            Cause::NotReady(&taken),
+            Cause::NotReady(&silent),
+        ];
+        for cause in causes {
+            let problem = problem(cause, None, Some(LinkOver::Usb)).expect("a problem");
+            assert_eq!(problem.line.text, wording::NOT_ANSWERED, "{cause:?}");
+            assert_eq!(problem.detail, [], "{cause:?}");
+            assert_eq!(problem.remedy, Remedy::Wait, "{cause:?}");
+            assert_eq!(problem.over, Some(LinkOver::Usb), "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn device_model_offers_retry_when_usb_transport_names_no_cause() {
+        let silent = format!("nothing on usb:1a86:55d3 {ANSWERED} in 6s");
+        let gone = format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}");
+        let port = || "usb:1a86:55d3".to_owned();
+        let refused = TransportError::Forbidden { port: port() };
+        let source = std::io::Error::other("the last connection's handles are still open");
+        let failed = TransportError::Open { port: port(), source };
+        // The phone has no words of its own for this one, so it passes through.
+        let split = "could not split usb:1a86:55d3: refused";
+        let cases = [
+            (TransportError::NoBridgeFound.to_string(), wording::NO_USB_DEVICE, vec![]),
+            (silent, wording::NO_ANSWER, vec![wording::NO_ANSWER_DETAIL]),
+            (format!("{READ_FAILED}: gone"), wording::USB_DROPPED, vec![]),
+            (WRITER_STOPPED.to_owned(), wording::USB_DROPPED, vec![]),
+            (gone, wording::UNPLUGGED, vec![]),
+            (refused.to_string(), wording::USB_REFUSED, vec![]),
+            (failed.to_string(), wording::USB_NOT_OPENED, vec![]),
+            (split.to_owned(), split, vec![]),
+        ];
+        for (reason, line, detail) in cases {
+            let why = down(&reason, DisconnectCause::Other);
+            let problem =
+                problem(Cause::NotReady(&why), None, Some(LinkOver::Usb)).expect("a problem");
+            assert_eq!(problem.line, fault(line), "{reason}");
+            assert_eq!(texts(&problem.detail), detail, "{reason}");
+            assert_eq!(problem.remedy, Remedy::Retry, "{reason}");
+            assert_eq!(problem.over, Some(LinkOver::Usb), "{reason}");
         }
     }
 

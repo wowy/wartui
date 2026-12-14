@@ -16,8 +16,18 @@
 //! descriptor, would be released under it.
 //!
 //! **One open at a time.** The kernel grants a second claim of an interface on the same
-//! descriptor without complaint, so [`FdPorts`] counts its own: an open while the last one's
-//! handles are still alive is [`TransportError::Open`], and the driver opens again later.
+//! descriptor without complaint, so [`FdPorts`] counts its own ([`Turn`]). A link opened again at
+//! once arrives while the last one's threads still hold their handles, so an open waits up to
+//! [`HANDLES_CLOSE_WITHIN`] for them, and is [`TransportError::Open`] past that. The driver opens
+//! again later. The wait blocks the caller, one of the runtime's workers, as the rest of an open
+//! does. The last link ends on the other worker (`wartui-ffi`'s `runtime.rs`) and drops its
+//! handles on threads of their own, and `UsbPorts::open` holds no lock across the wait.
+//!
+//! **A device that names a serial number is offered with it or not at all.** A link finds its
+//! device again by that number (`wartui_bridge::serial`), so a replug offered without it would
+//! leave a running capture down for good. A read that fails is tried again ([`serial_number`]),
+//! and then [`FdPorts::new`] fails, which the phone can say. A device that names none is offered
+//! without one.
 //!
 //! **Transfer sizes.** A read queues [`READ_TRANSFERS`] transfers of [`READ_TRANSFER`] bytes,
 //! each a multiple of any bulk packet size, as `nusb` requires of an IN transfer. A transfer
@@ -27,6 +37,7 @@
 //! wait in a buffer for more.
 
 use std::io::{self, Read, Write};
+use std::num::NonZeroU8;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Arc;
@@ -36,13 +47,14 @@ use std::time::Duration;
 use nusb::descriptors::language_id::US_ENGLISH;
 use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, ControlOut, ControlType, In, Out, Recipient};
-use nusb::{Device, Interface, MaybeFuture};
+use nusb::{Device, GetDescriptorError, Interface, MaybeFuture};
 use wartui_bridge::TransportError;
 use wartui_bridge::pipe::{Abort, Ports, READ_TIMEOUT, SerialParts, SerialPipe};
 use wartui_bridge::ports::PortCandidate;
 use wartui_proto::link::HOST_BAUD;
 
-use crate::device::{self, settle};
+use crate::device::{self, CANCEL_WITHIN, settle};
+use crate::turn::{Taken, Turn};
 use crate::{
     Layout, LayoutError, SET_LINE_CODING, USB_DEVICE_MAJOR, candidate, choose, device_major,
     line_coding, open_failure,
@@ -60,8 +72,12 @@ const WRITE_TRANSFER: usize = 4 * 1024;
 /// The OUT transfers in flight before a write waits for one.
 const WRITE_TRANSFERS: usize = 4;
 
-/// The longest a string descriptor read waits. A failed one leaves the string out.
+/// The longest one string descriptor read waits. A failed one leaves the product or manufacturer
+/// out, and is tried again for the serial number ([`serial_number`]).
 const STRING_WAIT: Duration = Duration::from_millis(250);
+
+/// How many times a serial number is read before its device is refused.
+const SERIAL_TRIES: u32 = 3;
 
 /// The longest `SET_LINE_CODING` waits.
 const CONTROL_WAIT: Duration = Duration::from_secs(1);
@@ -70,11 +86,19 @@ const CONTROL_WAIT: Duration = Duration::from_secs(1);
 /// before it cancels them.
 const CLOSE_DRAIN: Duration = Duration::from_millis(500);
 
+/// The longest an open waits for the last one's handles to drop: a read or a write to return,
+/// the writer's drain, each endpoint's cancelled transfers, and a margin for the release.
+const HANDLES_CLOSE_WITHIN: Duration = READ_TIMEOUT
+    .saturating_add(CLOSE_DRAIN)
+    .saturating_add(CANCEL_WITHIN.saturating_mul(2))
+    .saturating_add(Duration::from_millis(250));
+
 /// Take ownership of descriptor `raw`, a usbfs node this process was handed open.
 ///
-/// The caller's side: `raw` names a descriptor Android's `UsbManager` opened, which the phone app
-/// detached from its own owner and passed on for this purpose. Nothing else in the process owns or
-/// will close it, and it is adopted once. A number refused here is left open.
+/// The caller is `wartui-ffi`'s `UsbPorts::attach`, whose docs ask the same of the phone: `raw`
+/// names a descriptor Android's `UsbManager` opened, which the phone app detached from its own
+/// owner and passed on for this purpose. Nothing else in the process owns or will close it, and it
+/// is adopted once. A number refused here is left open, and is still the phone's to close.
 ///
 /// # Errors
 /// [`io::ErrorKind::InvalidInput`] for a negative number, for 0, 1 or 2, which are the process's
@@ -162,9 +186,9 @@ fn usb_node(raw: RawFd) -> io::Result<()> {
 fn adopt_vetted(raw: RawFd) -> OwnedFd {
     // SAFETY: `raw` is open in this process and is not 0, 1 or 2 (`adopt` checked both, and that
     // it is a usbfs node unless the OS withheld its attributes). It names a descriptor Android's
-    // `UsbManager` opened, which the phone app detached from its own owner and passed on for this
-    // purpose. Nothing else in the process owns or closes it, and the caller adopts it once, so the
-    // `OwnedFd` is its only owner.
+    // `UsbManager` opened, which the phone app detached from its own owner and passed to
+    // `wartui-ffi`'s `UsbPorts::attach` for this purpose. Nothing else in the process owns or
+    // closes it, and `attach` adopts it once, so the `OwnedFd` is its only owner.
     unsafe { OwnedFd::from_raw_fd(raw) }
 }
 
@@ -180,6 +204,25 @@ pub enum FdError {
     /// The device is not CDC-ACM.
     #[error(transparent)]
     Layout(#[from] LayoutError),
+    /// The device names a serial number and would not give it. Worded for the phone that plugged
+    /// it in, which shows it.
+    #[error("the device did not give its serial number: unplug it and plug it back in")]
+    SerialNumber(#[source] GetDescriptorError),
+}
+
+/// The serial number string at `index`, by `read`, tried up to [`SERIAL_TRIES`] times: `None` for a
+/// device that names none, and the last try's error when every one fails.
+fn serial_number<E>(
+    index: Option<NonZeroU8>,
+    mut read: impl FnMut(NonZeroU8) -> Result<String, E>,
+) -> Result<Option<String>, E> {
+    let Some(index) = index else { return Ok(None) };
+    for _ in 1..SERIAL_TRIES {
+        if let Ok(serial) = read(index) {
+            return Ok(Some(serial));
+        }
+    }
+    read(index).map(Some)
 }
 
 /// The one USB device a descriptor reaches, as the host link's ports.
@@ -187,8 +230,8 @@ pub struct FdPorts {
     device: Device,
     layout: Layout,
     candidate: PortCandidate,
-    /// Whether an open's handles are alive.
-    held: Arc<AtomicBool>,
+    /// Held by an open until its handles drop.
+    turn: Turn,
 }
 
 impl std::fmt::Debug for FdPorts {
@@ -201,11 +244,14 @@ impl std::fmt::Debug for FdPorts {
 }
 
 impl FdPorts {
-    /// The device behind `fd`, an open usbfs descriptor: its layout, and its candidate with the
-    /// strings it answers within a quarter second.
+    /// The device behind `fd`, an open usbfs descriptor: its layout, and its candidate. The
+    /// candidate leaves out a product or manufacturer the device does not give within a quarter
+    /// second, and a serial number only when the device names none. The reads block for up to
+    /// 1.25 s.
     ///
     /// # Errors
-    /// [`FdError`] when `fd` is not a CDC-ACM device the OS will drive.
+    /// [`FdError`] when `fd` is not a CDC-ACM device the OS will drive, or one that names a serial
+    /// number and does not give it.
     pub fn new(fd: OwnedFd) -> Result<Self, FdError> {
         let device = Device::from_fd(fd).wait().map_err(FdError::Device)?;
         let layout = {
@@ -213,34 +259,33 @@ impl FdPorts {
             choose(&device::interfaces(&configuration))?
         };
         let descriptor = device.device_descriptor();
-        let string = |index: Option<std::num::NonZeroU8>| {
-            let index = index?;
-            device.get_string_descriptor(index, US_ENGLISH, STRING_WAIT).wait().ok()
-        };
+        let read = |index| device.get_string_descriptor(index, US_ENGLISH, STRING_WAIT).wait();
+        let string = |index: Option<NonZeroU8>| read(index?).ok();
+        // First, so a device already gone is refused before the others are waited for.
+        let serial = serial_number(descriptor.serial_number_string_index(), read)
+            .map_err(FdError::SerialNumber)?;
         let candidate = candidate(
             descriptor.vendor_id(),
             descriptor.product_id(),
             string(descriptor.product_string_index()),
             string(descriptor.manufacturer_string_index()),
-            string(descriptor.serial_number_string_index()),
+            serial,
         );
         tracing::info!(device = %candidate.path, ?layout, "USB descriptor adopted");
-        Ok(Self { device, layout, candidate, held: Arc::new(AtomicBool::new(false)) })
+        Ok(Self { device, layout, candidate, turn: Turn::default() })
     }
 
-    /// Claim both interfaces, set the line coding and open the data endpoints.
+    /// Claim both interfaces, set the line coding and open the data endpoints, once the last
+    /// open's handles have dropped (`//!`).
     fn open_pipe(&self, port: &str) -> Result<Pipe, TransportError> {
-        if self.held.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Err(TransportError::Open {
-                port: port.to_owned(),
-                source: io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    "the last connection's handles are still open",
-                ),
-            });
-        }
         // Declared first, so on an early return it is dropped after what was claimed.
-        let held = Held(Arc::clone(&self.held));
+        let held = self.turn.take(HANDLES_CLOSE_WITHIN).ok_or_else(|| TransportError::Open {
+            port: port.to_owned(),
+            source: io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "the last connection's handles are still open",
+            ),
+        })?;
         let claim = |number: u8| {
             // Detaching takes the interface from a kernel `cdc_acm` that holds it.
             self.device.detach_and_claim_interface(number).wait().map_err(|e| {
@@ -315,17 +360,8 @@ impl Ports for FdPorts {
     }
 }
 
-/// Clears [`FdPorts`]' `held` when dropped.
-struct Held(Arc<AtomicBool>);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 /// What one open claimed, shared by its handles. The interfaces are released as it drops, and
-/// `held` cleared after them, in field order.
+/// the turn given up after them, in field order.
 ///
 /// The data interface goes first. Releasing an interface taken with `detach_and_claim_interface`
 /// reattaches the kernel's driver to it, and `cdc_acm` binds from the communications interface
@@ -334,7 +370,7 @@ impl Drop for Held {
 struct Claim {
     _data: Interface,
     _communications: Interface,
-    _held: Held,
+    _held: Taken,
 }
 
 /// The data endpoint's IN half. `None` only inside its drop.
@@ -480,7 +516,50 @@ mod tests {
     use std::io::{ErrorKind, Write};
     use std::os::fd::{AsRawFd, IntoRawFd};
 
-    use super::{adopt, adopt_vetted};
+    use super::{
+        FdError, GetDescriptorError, NonZeroU8, SERIAL_TRIES, adopt, adopt_vetted, serial_number,
+    };
+
+    #[test]
+    fn usb_serial_number_is_read_again_when_a_read_fails() {
+        let index = NonZeroU8::new(3).unwrap();
+        for failures in 0..SERIAL_TRIES {
+            let mut reads = 0;
+            let serial = serial_number(Some(index), |asked| {
+                assert_eq!(asked, index);
+                reads += 1;
+                if reads > failures { Ok("AAAAAAAAAA".to_owned()) } else { Err("timed out") }
+            });
+            assert_eq!(serial, Ok(Some("AAAAAAAAAA".to_owned())), "after {failures} failures");
+            assert_eq!(reads, failures + 1);
+        }
+    }
+
+    #[test]
+    fn usb_serial_number_fails_when_every_read_does() {
+        let mut reads = 0;
+        let serial = serial_number(NonZeroU8::new(3), |_| {
+            reads += 1;
+            Err(reads)
+        });
+        assert_eq!(serial, Err(SERIAL_TRIES), "the last read's error");
+        assert_eq!(reads, SERIAL_TRIES);
+    }
+
+    #[test]
+    fn usb_serial_number_is_none_when_device_names_no_string() {
+        let serial = serial_number(None, |_| -> Result<String, ()> { panic!("nothing to read") });
+        assert_eq!(serial, Ok(None));
+    }
+
+    #[test]
+    fn usb_descriptor_error_says_what_to_do_when_serial_number_is_not_given() {
+        let error = FdError::SerialNumber(GetDescriptorError::InvalidDescriptor);
+        assert_eq!(
+            error.to_string(),
+            "the device did not give its serial number: unplug it and plug it back in"
+        );
+    }
 
     #[test]
     fn usb_adopt_refuses_standard_descriptors_when_given_0_1_or_2() {

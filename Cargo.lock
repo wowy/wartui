@@ -4042,6 +4042,7 @@ dependencies = [
  "wartui-ffi",
  "wartui-mobile",
  "wartui-proto",
+ "wartui-usb",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@
 //! | [`RadioDriver`] | [`Radio`]: `heard`, `completed`, `notified`, `dropped` |
 //! | | [`bridges_nearby`], every bridge the radio hears or the OS lists |
 //! | (nothing) | [`App`] (`WartuiApp`): `start`, `send`, `model`, `next_model`, `shutdown` |
+//! | | [`UsbPorts`]: `new`, `attach`, `detach`, the phone's USB port, which [`App`] opens |
 //! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved`, `place`, `saved`, `save` |
 //! | [`SecretStore`] | [`settings_limits`], [`check_excluded_ssid`] |
 //! | [`LogSink`] | [`log_to`] |
@@ -29,9 +30,9 @@
 //! | [`BridgeUpdateListener`] | [`Link`]'s bridge update: `update_bridge` |
 //! | | [`Stopper`]: `new`, `stop`, for either update |
 //!
-//! An app built on [`App`] calls only [`Radio`], [`Settings`]' `open`, the two feeds, [`log_to`],
-//! [`link_uuids`] and [`max_fix_accuracy_m`], and leaves the rest of the capture to [`App`]
-//! (`app.rs`).
+//! An app built on [`App`] calls only [`Radio`], [`UsbPorts`], [`Settings`]' `open`, the two feeds,
+//! [`log_to`], [`link_uuids`] and [`max_fix_accuracy_m`], and leaves the rest of the capture to
+//! [`App`] (`app.rs`).
 //!
 //! Kotlin calls `Link::close` `disconnect`. Both languages call the rule enum `Invalid`
 //! `BrokenRule`, the upload's `Missing` `MissingCredentials` and its `Unfollowed`
@@ -69,6 +70,7 @@ mod temp;
 mod testing;
 mod update;
 mod upload;
+mod usb;
 mod view;
 
 pub use app::{App, AppConfig, AppError, AppModelNumbered, Rejected};
@@ -107,5 +109,6 @@ pub use upload::{
 };
 #[cfg(feature = "testing")]
 pub use upload::{UploadEndpoints, prepare_upload_at};
+pub use usb::{UsbError, UsbPorts};
 
 uniffi::setup_scaffolding!();

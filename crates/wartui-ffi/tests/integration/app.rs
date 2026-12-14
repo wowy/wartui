@@ -8,11 +8,12 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
+use wartui_bridge::pipe::Ports as _;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
 use wartui_core::trail::{TrailPoint, TrailSegment};
-use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings};
+use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings, UsbError, UsbPorts};
 use wartui_mobile::{
     DeviceIntent, Group, Intent, LinkOver, MapIntent, RowCard, ScanIntent, Stage, Tone, TrailDelta,
     TrailState,
@@ -36,7 +37,7 @@ fn started(
     settings: Arc<Settings>,
     location: Option<Arc<LocationFeed>>,
 ) -> Arc<App> {
-    App::start(config(dir), radio, settings, location, None).expect("the app starts")
+    App::start(config(dir), radio, settings, location, None, None).expect("the app starts")
 }
 
 /// An app's files in `dir`.
@@ -444,4 +445,59 @@ async fn app_refuses_intent_when_shut_down() {
     app.shutdown().await;
 
     assert!(matches!(app.send(simulate(3)), Err(Rejected::ShutDown)));
+}
+
+#[tokio::test]
+async fn usb_ports_list_nothing_when_none_is_attached() {
+    let usb = UsbPorts::new();
+    assert_eq!(usb.list().expect("listing the ports").len(), 0);
+    // A phone that hears the cable go before it attached anything.
+    usb.detach();
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(config(dir.path()), None, Settings::unsaved(), None, None, Some(usb))
+        .expect("the app starts");
+    app.send(Intent::Device(DeviceIntent::ConnectUsb)).expect("the app takes it");
+    let model = until_model(&app, |model| model.notice.is_some()).await.value;
+    let notice = model.notice.expect("a notice").line.text;
+    assert_eq!(notice, "no device is on the phone's USB port");
+    assert_eq!(model.stage, Stage::NoBridge);
+    app.shutdown().await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[tokio::test]
+async fn usb_ports_refuse_descriptor_when_it_is_not_usb() {
+    use std::io::{Read as _, Seek as _, Write as _};
+    use std::os::fd::AsRawFd as _;
+
+    let usb = UsbPorts::new();
+    let mut file = tempfile::tempfile().expect("a temp file");
+    file.write_all(b"still open").expect("writing the file");
+
+    let refused = usb.attach(file.as_raw_fd()).await;
+    assert!(matches!(refused, Err(UsbError::NotUsb)), "{refused:?}");
+    // The library never took it, so it reads as before.
+    let mut text = String::new();
+    file.rewind().expect("the file is still open");
+    file.read_to_string(&mut text).expect("the file is still open");
+    assert_eq!(text, "still open");
+
+    for (fd, what) in [(-1, "a negative number"), (2, "standard error")] {
+        let refused = usb.attach(fd).await;
+        assert!(matches!(refused, Err(UsbError::NotUsb)), "{what}: {refused:?}");
+    }
+    // Far past any descriptor this process opens.
+    let refused = usb.attach(i32::MAX).await;
+    assert!(matches!(refused, Err(UsbError::NotFound)), "{refused:?}");
+    assert_eq!(usb.list().expect("listing the ports").len(), 0);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[tokio::test]
+async fn usb_ports_report_unsupported_when_platform_has_no_usb_link() {
+    let usb = UsbPorts::new();
+    let refused = usb.attach(3).await;
+    assert!(matches!(refused, Err(UsbError::Unsupported)), "{refused:?}");
+    assert_eq!(usb.list().expect("listing the ports").len(), 0);
 }

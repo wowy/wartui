@@ -7,3 +7,4 @@ mod app;
 mod captures;
 mod map;
 mod settings;
+mod usb;

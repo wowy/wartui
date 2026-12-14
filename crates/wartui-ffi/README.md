@@ -1,7 +1,7 @@
 # wartui-ffi
 
 The library an Android or iOS app loads: the app core (`wartui-mobile`), and `wartui-app`'s
-captures, settings, Bluetooth link, uploads and firmware updates, through
+captures, settings, Bluetooth and USB links, uploads and firmware updates, through
 [UniFFI](https://mozilla.github.io/uniffi-rs/)-generated Kotlin and Swift. The app's own types
 cross unchanged, so a phone shows a capture by the same rules as the terminal
 (`crates/wartui-app/src/view/mod.rs`).
@@ -13,6 +13,7 @@ cross unchanged, so a phone shows a capture by the same rules as the terminal
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | | `bridgesNearby`: every device the radio hears or the OS lists, for a picker |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `shutdown` |
+| | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
 | `LogSink` | `logTo` |
@@ -54,12 +55,40 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
 
 The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
 tests use the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an
 upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
 app sets `SQLITE_TMPDIR` (§ "Packaging").
+
+### The phone's USB port
+
+Make one `UsbPorts`, give it to `WartuiApp.start` as `usb`, and leave it there: `attach` offers the
+device on the phone's port, `DeviceIntent.ConnectUsb` opens it, and `detach` takes it away. A link
+over it runs the same flow as one over Bluetooth, and the model's `link.kind` says USB.
+`ConnectUsb` with nothing attached changes nothing, and a notice says so.
+
+`attach` takes the number of a descriptor that `UsbManager` opened for the device and that the app
+has detached from its owner (a duplicate's `ParcelFileDescriptor.detachFd()`). **How it ends says
+who closes the descriptor:**
+
+| `attach` ends in | Who closes it |
+|---|---|
+| Success | The library, at `detach` or the next `attach`, once any link over it has ended |
+| `Unsupported`, `NotUsb` or `NotFound` | The app: the library never took it |
+| `Device` | Nobody: the library took it, and has closed it |
+
+- **Let every `attach` finish.** It reads the device, which can take over a second. A canceled one
+  may already own the descriptor.
+- **Make the calls one at a time**, in the order the cable goes in and out.
+- **After a replug, call `detach`, then `attach` with the new descriptor.** A capture over the link
+  runs on, and the link finds the new port. A link that drops on its own leaves the port offered.
+
+The object exists on every platform. Only Android can hand over a descriptor, so on iOS `attach`
+always throws `Unsupported`.
+
+### A capture without `WartuiApp`
 
 A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
 device from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
@@ -138,7 +167,7 @@ and changes no node's outcome: the nodes may miss networks until the device is s
   to the one the settings remember when it opens, and its transport refuses every other, so the
   app moves to another device by naming it. With neither it takes the only device heard, whose
   fleet would take the image, and an update over it is refused with `NotPinned`.
-- **There is no USB fallback from a phone.** A device update that fails over Bluetooth is
+- **No update runs over USB from a phone.** A device update that fails over Bluetooth is
   recovered from a computer, so the app says so before it starts.
 - **Run either in a background task the OS does not suspend.** A device update can run several
   minutes and reads its outcome across reconnects. A `Stopper`, or an await the app cancels,

@@ -67,8 +67,13 @@
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
 //! round that ran out while the transport waited to retry. A survey sets it from how it failed,
-//! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect` and
-//! the device's announcement clear it.
+//! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect`,
+//! `ConnectUsb` and the device's announcement clear it.
+//!
+//! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a
+//! device is plugged in": whether one is, and whether the operator granted it, is the phone's to
+//! know and show. So with no port offered the notice says so, and the stage, a survey and a link
+//! being opened stay as they are.
 //!
 //! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
 //! link` saved as `bluetooth`, the task sends itself `Connect` before it takes anything else. The
@@ -112,7 +117,7 @@ use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble;
-use wartui_bridge::pipe::{Radio, RadioError, Sighting};
+use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
 use wartui_bridge::{BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
@@ -171,6 +176,8 @@ pub struct Seams {
 pub struct Deps {
     /// The phone's Bluetooth, or `None` where the app has none.
     pub radio: Option<Arc<dyn Radio>>,
+    /// The phone's USB port: the device offered on it, or nothing. `None` where the app has none.
+    pub ports: Option<Arc<dyn Ports>>,
     /// The saved settings, and the path that saves them.
     pub settings: Settings,
     /// The phone's location feed, or `None` where it has none.
@@ -542,6 +549,8 @@ struct Core {
     radio: Option<Arc<dyn Radio>>,
     /// The same radio, for what the budget holds.
     scans: Option<Arc<Budgeted>>,
+    /// The phone's USB port.
+    ports: Option<Arc<dyn Ports>>,
     settings: Settings,
     location: Option<FixFeed>,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
@@ -651,6 +660,7 @@ impl Core {
         let core = Self {
             radio: scans.clone().map(|scans| scans as Arc<dyn Radio>),
             scans,
+            ports: deps.ports,
             settings: deps.settings,
             location: deps.location,
             health: deps.health,
@@ -888,7 +898,17 @@ impl Core {
             self.say(why);
             return;
         }
-        if let Intent::Device(DeviceIntent::FindBridges | DeviceIntent::Connect { .. }) = intent {
+        if let Intent::Device(DeviceIntent::ConnectUsb) = intent
+            && matches!(self.at, At::NoBridge | At::Connecting)
+            && !self.usb_offered()
+        {
+            self.say(TextLine::new(wording::NO_USB_PORT, Tone::Warning));
+            return;
+        }
+        if let Intent::Device(
+            DeviceIntent::FindBridges | DeviceIntent::Connect { .. } | DeviceIntent::ConnectUsb,
+        ) = intent
+        {
             self.connect.asked();
         }
         if let Intent::Device(DeviceIntent::Connect { bridge: None }) = intent
@@ -898,6 +918,19 @@ impl Core {
             return;
         }
         self.feed(Event::Intent(intent)).await;
+    }
+
+    /// Whether the phone offers anything on its USB port. Whether that is the device is the
+    /// transport's to find out.
+    fn usb_offered(&self) -> bool {
+        let Some(ports) = &self.ports else { return false };
+        match ports.list() {
+            Ok(listed) => !listed.is_empty(),
+            Err(error) => {
+                tracing::warn!(%error, "listing the phone's USB port");
+                false
+            }
+        }
     }
 
     /// Take what the held thing said.
@@ -1258,7 +1291,8 @@ impl Core {
             flow::Opening::Bluetooth { bridge: None } => {
                 self.settings.memory().recall().map(device::key_of)
             }
-            flow::Opening::Simulated { .. } => None,
+            // A USB device's address is not known until it answers.
+            flow::Opening::Usb | flow::Opening::Simulated { .. } => None,
         };
         self.pairing_anchor = None;
         self.settings = match over {
@@ -1269,14 +1303,20 @@ impl Core {
         self.view = None;
         self.waiting = None;
         self.announced = None;
-        match link::open(opening, self.radio.as_ref(), &self.simulator, &self.settings) {
+        let (radio, ports) = (self.radio.as_ref(), self.ports.as_ref());
+        match link::open(opening, radio, ports, &self.simulator, &self.settings) {
             Ok(link) => {
                 self.over = Some(over);
                 self.held = Held::Opening { link, notices: Vec::new() };
-                if over == LinkOver::Bluetooth {
-                    let connecting = wording::connecting_to(self.connecting_to.as_deref());
-                    self.connect.progress.push(TextLine::new(connecting, Tone::Hint));
-                }
+                let connecting = match over {
+                    LinkOver::Bluetooth => {
+                        Some(wording::connecting_to(self.connecting_to.as_deref()))
+                    }
+                    LinkOver::Usb => Some(wording::CONNECTING_USB.to_owned()),
+                    LinkOver::Simulated => None,
+                };
+                let steps = connecting.map(|step| TextLine::new(step, Tone::Hint));
+                self.connect.progress.extend(steps);
                 None
             }
             Err(why) => {

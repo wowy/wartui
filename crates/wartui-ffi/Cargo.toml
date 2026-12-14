@@ -36,6 +36,11 @@ wartui-core = { path = "../wartui-core" }
 wartui-mobile = { path = "../wartui-mobile" }
 wartui-proto = { path = "../wartui-proto" }
 
+# A phone's USB port. A descriptor is the one way in, which only Linux and Android have, and
+# Android's app is the only one that hands one over.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+wartui-usb = { path = "../wartui-usb" }
+
 [dev-dependencies]
 # Reads an export back.
 flate2 = "1.1.10"

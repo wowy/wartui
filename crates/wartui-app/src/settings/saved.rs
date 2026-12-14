@@ -37,8 +37,8 @@
 //! bridge or stop waiting for a fix.
 //!
 //! **[`Settings::follow`], behind `Controls::follow`, saves what changed without the operator.** The transport remembers a
-//! bridge it connects to and forgets one that goes quiet, so a snapshot whose bridge no longer
-//! matches the saved copy is saved, silently. A failed save is tried again only once the bridge
+//! bridge it connects to and forgets one that goes quiet, or its port alone, so a snapshot whose
+//! bridge no longer matches the saved copy is saved, silently. A failed save is tried again only once the bridge
 //! changes, rather than every frame. The run's link is saved once, when the first bridge announces
 //! itself over it.
 

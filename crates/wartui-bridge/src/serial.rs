@@ -95,6 +95,22 @@ const KEEPALIVE: Duration = Duration::from_secs(10);
 /// kernel holds in `write` or `close` is left behind after this ([`connect`]).
 const PORT_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 
+/// What every reason a pass gives for silent boards says, worded for a terminal. A front end with
+/// words of its own for a silent device finds it in the reason, so the two cannot drift.
+pub const ANSWERED: &str = "answered the link protocol";
+
+/// How the reason for a connection whose port failed a read starts, the OS's error after it: what
+/// a pulled cable gives first. Public for the same reason as [`ANSWERED`], as the next two are.
+pub const READ_FAILED: &str = "read failed";
+
+/// The whole reason for a connection whose writer ended before its reader said why: a pulled cable
+/// too, when a write meets it first.
+pub const WRITER_STOPPED: &str = "writer stopped";
+
+/// How the reason for a pass ends when the device this run settled on is off the port list, its
+/// full address before it.
+pub const NOT_ATTACHED: &str = "is no longer attached";
+
 /// Slowest retry after a sweep that opened several boards and found no bridge.
 ///
 /// A sweep costs an open and a wait per board, so repeating one every
@@ -388,6 +404,8 @@ pub struct SerialTransport {
     ports: Arc<dyn Ports>,
     spec: Option<BridgeSpec>,
     memory: BridgeMemory,
+    /// Whether a silent remembered board costs [`Self::memory`] its port alone.
+    keep_address: bool,
     reconnect_delay: Duration,
     cadence: Cadence,
 }
@@ -400,6 +418,7 @@ impl SerialTransport {
             ports,
             spec: None,
             memory: BridgeMemory::none(),
+            keep_address: false,
             reconnect_delay: Duration::from_millis(750),
             cadence: Cadence::default(),
         }
@@ -424,6 +443,20 @@ impl SerialTransport {
     #[must_use]
     pub fn remember_in(mut self, memory: BridgeMemory) -> Self {
         self.memory = memory;
+        self
+    }
+
+    /// When the remembered board opens and stays silent, forget the port it was on and keep its
+    /// address and Bluetooth address, rather than forget it whole.
+    ///
+    /// For a front end that also reaches the device over Bluetooth and runs no `update-device`.
+    /// That command reads a remembered address as a device that still answers: it offers no set-up
+    /// of a silent board while one is held, and takes no other device in its place
+    /// (`crates/wartui/src/flash/setup.rs`, `blank_candidates`, and `bridge.rs` beside it). So the
+    /// default forgets everything.
+    #[must_use]
+    pub const fn keep_address_when_silent(mut self) -> Self {
+        self.keep_address = true;
         self
     }
 
@@ -606,7 +639,7 @@ async fn sweep(
     if candidates.is_empty() {
         let reason = match settled {
             Some(settled) => {
-                format!("the device {} is no longer attached", mac::full(&settled.mac))
+                format!("the device {} {NOT_ATTACHED}", mac::full(&settled.mac))
             }
             None => TransportError::NoBridgeFound.to_string(),
         };
@@ -680,19 +713,25 @@ async fn sweep(
     // seconds on some distributions, and a missing `dialout` group holds it for
     // ever. Forgetting the bridge over either would throw away the right answer for
     // a reason that has nothing to do with the board.
+    //
+    // The serial number alone orders a sweep, so forgetting the port is enough to spare later
+    // runs. The address goes with it unless the front end asked to keep it
+    // (`keep_address_when_silent`).
     if settled.is_none() && remembered_went_quiet {
-        transport.memory.forget();
+        if transport.keep_address {
+            transport.memory.forget_port();
+        } else {
+            transport.memory.forget();
+        }
     }
 
     // One reason for the whole pass. Reporting each would put a line per board per
     // retry into the log, and the view has one line to say any of it on.
     let reason = match reasons.as_slice() {
         [only] => only.clone(),
-        several => format!(
-            "swept {} boards and none answered the link protocol: {}",
-            several.len(),
-            several.join("; ")
-        ),
+        several => {
+            format!("swept {} boards and none {ANSWERED}: {}", several.len(), several.join("; "))
+        }
     };
     Pass::Failed { reason, opened }
 }
@@ -979,13 +1018,13 @@ async fn connect(
                     // the wrong board.
                     break Err(if proven {
                         format!(
-                            "nothing on {path} answered the link protocol in {}s; \
+                            "nothing on {path} {ANSWERED} in {}s; \
                              if it is the device, `wartui reset` reboots one that has \
                              stopped answering",
                             millis / 1000
                         )
                     } else {
-                        format!("nothing on {path} answered the link protocol in {millis}ms")
+                        format!("nothing on {path} {ANSWERED} in {millis}ms")
                     });
                 }
                 waited += 1;
@@ -996,7 +1035,7 @@ async fn connect(
                     && write_tx.send(Outgoing { cmd: HostToBridge::Identify, counted: false })
                         .is_err()
                 {
-                    break Err("writer stopped".to_owned());
+                    break Err(WRITER_STOPPED.to_owned());
                 }
             }
             _ = keepalive.tick(), if state.announced.load(Ordering::Relaxed) => {
@@ -1008,7 +1047,7 @@ async fn connect(
                 };
                 let keep = Outgoing { cmd, counted: false };
                 if write_tx.send(keep).is_err() {
-                    break Err("writer stopped".to_owned());
+                    break Err(WRITER_STOPPED.to_owned());
                 }
             }
             Some(()) = report_rx.recv() => {
@@ -1023,7 +1062,7 @@ async fn connect(
                     // Counted done on the writer's report, or at the end if it never comes.
                     tally.hand();
                     if write_tx.send(Outgoing { cmd, counted: true }).is_err() {
-                        break Err("writer stopped".to_owned());
+                        break Err(WRITER_STOPPED.to_owned());
                     }
                     keepalive.reset();
                 }
@@ -1162,7 +1201,7 @@ fn read_frames<R: Read>(
             // A timeout just means the fleet is quiet.
             Err(e) if e.kind() == ErrorKind::TimedOut => continue,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return format!("read failed: {e}"),
+            Err(e) => return format!("{READ_FAILED}: {e}"),
         };
 
         for (at, &byte) in buf[..read].iter().enumerate() {

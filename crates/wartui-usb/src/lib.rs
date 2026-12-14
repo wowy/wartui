@@ -6,8 +6,8 @@
 //!
 //! Android hands an app a USB descriptor and nothing else. `FdPorts` is the
 //! [`Ports`](wartui_bridge::pipe::Ports) adapter over it, beside `wartui-desktop`'s `SerialPorts`,
-//! so the link driver above it is the same code. It and `adopt` are for the phone app's USB link
-//! (#536), and nothing in the tree calls them yet.
+//! so the link driver above it is the same code. The phone's binding calls it and `adopt`, from
+//! `wartui-ffi`'s `UsbPorts::attach`.
 //!
 //! **A descriptor, because that is all Android gives.** No `/dev/ttyACM*` is reachable from an
 //! app's sandbox. The OS asks the operator for permission per device and per plug, opens the
@@ -58,6 +58,8 @@ mod device;
 mod fd;
 pub mod hci;
 pub mod mtk;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod turn;
 
 #[cfg(target_os = "linux")]
 pub use adapter::{Adapter, HciError, POWER_OFF_WITHIN, UsbHci, adapters};
