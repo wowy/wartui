@@ -1,7 +1,7 @@
 //! The wartui-carrier's I/O expander as the P4 reads it at boot: which carrier this is, and
 //! which nodes to power. The firmware does the I2C around [`decide`]. [`DropWatch`] tells the
 //! firmware when the carrier's node supply was likely lost, and [`DipWatch`] when it likely
-//! dipped.
+//! dipped. [`next`] decides what the firmware does about either, and about the host's requests.
 //!
 //! The expander sits at [`ADDRESS`] with sixteen ports, and driving a port high powers its
 //! node ([`port`]). Each enable is pulled down on the board, so a port that is an input reads
@@ -36,6 +36,11 @@
 //! last one heard, and a reset cause of lost power. [`DipWatch`] looks for two of them close
 //! together. One alone says nothing of the supply: its own socket or cable may be at fault. A
 //! restart the P4 made itself, by switching the node's port, does not count.
+//!
+//! **A restart of every node that could not switch them off stays owed** ([`Supply::Owed`]). The
+//! nodes run on as they started, or every port is high for a supply that returns, so only trying
+//! again answers it. [`next`] tries again after a while, for as long as it takes, serves
+//! power-cycles between the tries, and goes at once when something new asks for a restart.
 
 use crate::bus::{MAX_SLOTS, NodeBoard, Slot};
 use crate::reset::ResetCause;
@@ -189,6 +194,107 @@ impl DropWatch {
     }
 }
 
+/// What the P4 takes the node supply to be. The slots carried are the ones a restart switches on
+/// first, those that held a node before it or none. A mask's bit `n` is slot byte `n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Supply {
+    /// On, as far as the P4 knows: a node answered after the last power-up that raised every port,
+    /// or none has run.
+    On,
+    /// Unknown: ports were raised and no node has answered yet.
+    Unchecked(u16),
+    /// Out: no node answered.
+    Out(u16),
+    /// Unknown, with a restart of every node owed: the expander did not switch them off.
+    Owed {
+        /// The slots to switch on first.
+        first: u16,
+        /// When to try again.
+        at_ms: u64,
+    },
+}
+
+/// What has come up since the P4 last looked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Noticed {
+    /// The slots present before every node dropped, from [`DropWatch::note`], or none.
+    pub lost: u16,
+    /// [`DipWatch::note`] reported a dip.
+    pub dipped: bool,
+    /// The host asked for every node to restart.
+    pub asked: bool,
+    /// The slots waiting for a power-cycle.
+    pub cycles: u16,
+}
+
+/// What asked for a restart of every node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The node supply was likely lost.
+    Lost,
+    /// The node supply likely dipped.
+    Dipped,
+    /// The host.
+    Asked,
+}
+
+/// What the P4 does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Restart every node.
+    Restart {
+        /// The slots to switch on first.
+        first: u16,
+        /// What asked for it, to log and count. `None` for one that was already: a try again, or
+        /// an unanswered power-up.
+        why: Option<Why>,
+    },
+    /// Power-cycle this slot.
+    Cycle(Slot),
+    /// See whether a node answers, carrying these slots.
+    Check(u16),
+    /// Wait for something to come up, and no later than this time if there is one.
+    Wait(Option<u64>),
+}
+
+/// What to do next with the supply as `supply`, after `noticed`, with a node in the `present`
+/// slots, at `now_ms`.
+///
+/// Whatever newly asks for a restart goes first, an owed one's delay notwithstanding. An owed
+/// restart that is due goes before a power-cycle, so requests cannot hold it off, and its delay
+/// starts after the try, so they are served in between. A check, and a restart for a supply found
+/// out, wait for the power-cycles, since a waiting one would end either at once.
+#[must_use]
+pub fn next(supply: Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step {
+    let owed = if let Supply::Owed { first, .. } = supply { first } else { 0 };
+    let why = if noticed.lost != 0 {
+        Some(Why::Lost)
+    } else if noticed.dipped {
+        Some(Why::Dipped)
+    } else if noticed.asked {
+        Some(Why::Asked)
+    } else {
+        None
+    };
+    if why.is_some() {
+        return Step::Restart { first: noticed.lost | present | owed, why };
+    }
+    if let Supply::Owed { first, at_ms } = supply
+        && now_ms >= at_ms
+    {
+        return Step::Restart { first, why: None };
+    }
+    if let Some(slot) = (0..16).filter(|n| noticed.cycles & 1 << n != 0).find_map(Slot::from_u8) {
+        return Step::Cycle(slot);
+    }
+    match supply {
+        Supply::On => Step::Wait(None),
+        Supply::Unchecked(first) => Step::Check(first),
+        Supply::Out(first) => Step::Restart { first, why: None },
+        Supply::Owed { at_ms, .. } => Step::Wait(Some(at_ms)),
+    }
+}
+
 /// How close together two nodes' restarts must be heard to read as one supply dip. An idle node
 /// heartbeats every second, and an absent slot is probed every 2 s, so nodes that lost power
 /// together are heard again well inside it.
@@ -199,9 +305,28 @@ pub const DIP_WINDOW_MS: u64 = 10_000;
 /// started together, so it is kept, and reported once this has passed.
 pub const DIP_QUIET_MS: u64 = 60_000;
 
+/// How long after the last record of a node's update no dip is reported. The answer to one cuts
+/// every node's power, which must not land on a flash write, nor on the boots a new image has to
+/// prove itself in.
+///
+/// A host sends a node update records without a break until the commit: a lost status has it send
+/// again in half a second, past the slowest flash erase, and the node answers a commit at once. The
+/// long silence is after the node has switched images, while the host waits up to 60 s
+/// (`wartui_core::ota::REBOOT_TIMEOUT`) for the new one to heartbeat, and each heartbeat on trial
+/// then draws another record. The rest is room for the commit's answer and the first heartbeat.
+///
+/// Between a node's `begin` and its first chunk, the host may still be sending the image to the P4,
+/// for minutes over Bluetooth. A dip may then be reported, which costs only a new `begin`: the node
+/// has written nothing.
+pub const DIP_UPDATE_HOLD_MS: u64 = 65_000;
+
 /// Watches the nodes' heartbeats for two that lost power together, while the bus may never have
-/// counted them absent. It reports a dip at most once every [`DIP_QUIET_MS`], and keeps one that
-/// comes sooner until then, unless a restart of every node settles it first ([`Self::settle`]).
+/// counted them absent. It reports a dip at most once every [`DIP_QUIET_MS`], and none within
+/// [`DIP_UPDATE_HOLD_MS`] of a node's update. It keeps one that comes meanwhile until both have
+/// passed, unless a restart of every node settles it first ([`Self::settle`]).
+///
+/// A dip reported just before an update's first record may restart the nodes as the update starts,
+/// which costs only a new `begin` too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DipWatch {
     /// The counter each slot's last heartbeat carried, by slot byte.
@@ -212,6 +337,8 @@ pub struct DipWatch {
     raised: u32,
     /// Until when no dip is reported.
     quiet_until_ms: u64,
+    /// Until when an update holds a dip back.
+    update_until_ms: u64,
     /// Two slots lost power together, and no dip was reported since.
     pending: bool,
 }
@@ -231,6 +358,7 @@ impl DipWatch {
             restarted_ms: [None; MAX_SLOTS],
             raised: 0,
             quiet_until_ms: 0,
+            update_until_ms: 0,
             pending: false,
         }
     }
@@ -241,19 +369,28 @@ impl DipWatch {
     }
 
     /// Every node was switched off, to start in turn: forget the restarts noted so far and a dip
-    /// not yet reported, since none of those nodes runs as that left it. The quiet time stands.
-    /// Called once no node can still be heard from before, or its restart would count after all.
+    /// not yet reported, since none of those nodes runs as that left it. The quiet time and an
+    /// update's hold stand. Called once no node can still be heard from before, or its restart
+    /// would count after all.
     pub fn settle(&mut self) {
         self.restarted_ms = [None; MAX_SLOTS];
         self.pending = false;
     }
 
+    /// Note that a record of a node's update ([`is_update`]) goes to a node at `now_ms`.
+    ///
+    /// [`is_update`]: crate::bus::DownType::is_update
+    pub fn updating(&mut self, now_ms: u64) {
+        self.update_until_ms = now_ms.saturating_add(DIP_UPDATE_HOLD_MS);
+    }
+
     /// Note a heartbeat from `slot` at `now_ms`, with its `counter` and reset `cause`. Returns
     /// whether to restart every node, since the node supply likely dipped: two slots lost power and
-    /// restarted within [`DIP_WINDOW_MS`], now or while [`DIP_QUIET_MS`] ran.
+    /// restarted within [`DIP_WINDOW_MS`], now or while a dip was held back.
     ///
-    /// A dip kept through the quiet time is returned on the first heartbeat after it, from any slot.
-    /// Every running node heartbeats at least every 5 s, so that needs no timer.
+    /// A dip held back is returned on the first heartbeat after the quiet time and the update's
+    /// hold are both over, from any slot. A running node heartbeats about every 5 s, or every
+    /// second while idle or taking an update, so that needs no timer.
     ///
     /// The first heartbeat heard from a new life may carry any low counter, since an absent slot
     /// is probed only now and then, so a restart is a counter below the last one.
@@ -268,7 +405,7 @@ impl DipWatch {
             let close = |at: &u64| now_ms.saturating_sub(*at) <= DIP_WINDOW_MS;
             self.pending |= self.restarted_ms.iter().flatten().filter(|at| close(at)).count() >= 2;
         }
-        if !self.pending || now_ms < self.quiet_until_ms {
+        if !self.pending || now_ms < self.quiet_until_ms.max(self.update_until_ms) {
             return false;
         }
         self.settle();

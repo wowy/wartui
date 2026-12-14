@@ -662,7 +662,9 @@ pub enum BridgeToHost {
         outcome: SdFileOutcome,
     },
     /// The answer to [`HostToBridge::RestartNodes`]. A request that arrives while the nodes are
-    /// already being restarted in turn joins that restart, which answers once. A priority frame.
+    /// already being restarted in turn joins that restart, which answers once. After
+    /// [`PowerOutcome::Failed`] on a carrier whose node power the bridge controls, it tries again
+    /// by itself until the nodes switch off, and answers no more. A priority frame.
     NodesRestarted {
         /// How it went: never [`PowerOutcome::NotDriven`], since it names no slot.
         outcome: PowerOutcome,

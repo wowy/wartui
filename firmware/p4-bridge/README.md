@@ -75,7 +75,8 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   the P4 restarts them when two or more present nodes drop at once, which reads as a lost node
   supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
   minute, so a dip that comes sooner waits for the minute to pass; and when the host asks with
-  `RestartNodes`, as `wartui update-nodes` does.
+  `RestartNodes`, as `wartui update-nodes` does. A dip during a node's update waits until 65 s after
+  its last record.
 - **Three slots in a row that do not answer** read as a lost node supply too. With no node seated,
   the P4 goes on trying one slot at a time. A power-cycle request ends the wait and is served at
   once. The P4 then gives any node 5 s to answer before it restarts them all.
@@ -85,9 +86,10 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   when a node last answered after one, and whether the supply is out now. `wartui status` prints it,
   and a capture keeps it in each `bridge_status` row. The supply is back once a node answers.
 - **An expander that fails, or reads as no carrier,** is an error in every announcement. With
-  power out of reach, a power-cycle and a restart of every node answer `Failed`. When the registers
-  named no board, the device reports the fourteen-node carrier and drives no slot, and the fan still
-  runs.
+  power out of reach, a power-cycle and a restart of every node answer `Failed`. When the expander
+  fails later, the P4 tries a restart again every 2 s until the nodes switch off, though a host that
+  asked has its `Failed` at the first try. When the registers named no board, the device reports the
+  fourteen-node carrier and drives no slot, and the fan still runs.
 
 - **The lid fan** runs at the duty stored in the P4's settings (§ "Settings"), or 100 % with
   none, from boot and with no host present. A host's `SetFan` changes it at once. `Status` reports

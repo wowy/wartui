@@ -1015,6 +1015,7 @@ fn msg_types_number_each_direction_from_one_when_pinned() {
     for (byte, kind) in (1..).zip(down) {
         assert_eq!(kind.as_u8(), byte);
         assert_eq!(DownType::from_u8(byte), Some(kind));
+        assert_eq!(kind.is_update(), !matches!(kind, DownType::Assign | DownType::Stop));
     }
     assert_eq!(UpType::from_u8(0), None);
     assert_eq!(UpType::from_u8(6), None);

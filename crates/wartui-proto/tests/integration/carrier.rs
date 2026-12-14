@@ -1,10 +1,10 @@
-//! The carrier's I/O expander as the P4 reads it at boot, and the watches for a lost node supply
-//! and for one that dipped.
+//! The carrier's I/O expander as the P4 reads it at boot, the watches for a lost node supply and
+//! for one that dipped, and what the P4 does next about either.
 
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::carrier::{
-    ALL_INPUTS, DIP_QUIET_MS, DIP_WINDOW_MS, DROP_WINDOW_MS, Decision, DipWatch, DropWatch, decide,
-    port, ports, warm_board,
+    ALL_INPUTS, DIP_QUIET_MS, DIP_UPDATE_HOLD_MS, DIP_WINDOW_MS, DROP_WINDOW_MS, Decision,
+    DipWatch, DropWatch, Noticed, Step, Supply, Why, decide, next, port, ports, warm_board,
 };
 use wartui_proto::reset::ResetCause;
 
@@ -426,4 +426,159 @@ fn dip_watch_reports_nothing_when_slots_are_first_heard() {
     for index in 0..4 {
         assert!(!watch.note(slot(index), 1, ResetCause::PowerOn, 1_000));
     }
+}
+
+/// `watch` hears A1 and A2 restart from lost power at `at_ms`, each on counter `counter`.
+fn dip(watch: &mut DipWatch, counter: u32, at_ms: u64) -> bool {
+    let first = watch.note(slot(0), counter, ResetCause::PowerOn, at_ms);
+    first | watch.note(slot(1), counter, ResetCause::PowerOn, at_ms)
+}
+
+#[test]
+fn dip_watch_holds_dip_until_update_is_over_when_nodes_take_one() {
+    let mut watch = hearing();
+    watch.updating(100_000);
+    assert!(!dip(&mut watch, 1, 100_500));
+    // Each record starts the hold again.
+    watch.updating(150_000);
+    let over = 150_000 + DIP_UPDATE_HOLD_MS;
+    assert!(!watch.note(slot(2), 600, ResetCause::PowerOn, over - 1), "not before");
+    assert!(watch.note(slot(2), 601, ResetCause::PowerOn, over));
+    // Once.
+    let next = over + DIP_QUIET_MS;
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 700, ResetCause::PowerOn, next + u64::from(index)));
+    }
+}
+
+#[test]
+fn dip_watch_forgets_held_dip_when_every_node_restarts_after_update() {
+    let mut watch = hearing();
+    watch.updating(100_000);
+    assert!(!dip(&mut watch, 1, 100_500));
+    watch.settle();
+    let over = 100_000 + DIP_UPDATE_HOLD_MS;
+    assert!(!watch.note(slot(2), 600, ResetCause::PowerOn, over));
+}
+
+#[test]
+fn dip_watch_keeps_update_hold_when_every_node_restarts() {
+    let mut watch = hearing();
+    watch.updating(100_000);
+    watch.settle();
+    assert!(!dip(&mut watch, 1, 101_000));
+    assert!(watch.note(slot(2), 600, ResetCause::PowerOn, 100_000 + DIP_UPDATE_HOLD_MS));
+}
+
+#[test]
+fn dip_watch_waits_for_later_of_quiet_time_and_update_when_both_run() {
+    // The update ends last.
+    let (mut watch, quiet_over) = quiet();
+    watch.updating(140_000);
+    let update_over = 140_000 + DIP_UPDATE_HOLD_MS;
+    assert!(quiet_over < update_over);
+    assert!(!dip(&mut watch, 1, 144_000));
+    assert!(!watch.note(slot(2), 60, ResetCause::PowerOn, quiet_over));
+    assert!(!watch.note(slot(2), 61, ResetCause::PowerOn, update_over - 1));
+    assert!(watch.note(slot(2), 62, ResetCause::PowerOn, update_over));
+    // The quiet time ends last.
+    let mut watch = hearing();
+    watch.updating(90_000);
+    let update_over = 90_000 + DIP_UPDATE_HOLD_MS;
+    assert!(dip(&mut watch, 5, update_over));
+    let quiet_over = update_over + DIP_QUIET_MS;
+    watch.updating(quiet_over - 1 - DIP_UPDATE_HOLD_MS);
+    assert!(!dip(&mut watch, 1, quiet_over - 1));
+    assert!(watch.note(slot(2), 600, ResetCause::PowerOn, quiet_over));
+}
+
+#[test]
+fn dip_watch_reports_nothing_when_update_records_come_alone() {
+    let mut watch = hearing();
+    for at in [100_000, 100_500, 101_000] {
+        watch.updating(at);
+    }
+    let over = 101_000 + DIP_UPDATE_HOLD_MS;
+    for index in 0..4 {
+        assert!(!watch.note(slot(index), 600, ResetCause::PowerOn, over + u64::from(index)));
+    }
+}
+
+/// A restart owed since a try at time 100 000 failed, with A1 and B1 to switch on first.
+fn owed() -> Supply {
+    Supply::Owed { first: bit(0, 0) | bit(1, 0), at_ms: 102_000 }
+}
+
+/// Something noticed, that `set` sets.
+fn noticed(set: impl FnOnce(&mut Noticed)) -> Noticed {
+    let mut noticed = Noticed::default();
+    set(&mut noticed);
+    noticed
+}
+
+#[test]
+fn next_restarts_every_node_at_once_when_something_new_asks() {
+    let (a1, a2, b1) = (bit(0, 0), bit(0, 1), bit(1, 0));
+    let cases = [
+        (noticed(|n| n.lost = a2), 0, a2, Why::Lost),
+        (noticed(|n| n.dipped = true), a2, a2, Why::Dipped),
+        (noticed(|n| n.asked = true), a2, a2, Why::Asked),
+    ];
+    for (mut noticed, present, first, why) in cases {
+        // Ahead of a power-cycle.
+        noticed.cycles = b1;
+        for supply in [Supply::On, Supply::Unchecked(0), Supply::Out(0)] {
+            let step = Step::Restart { first, why: Some(why) };
+            assert_eq!(next(supply, noticed, present, 100_500), step, "{supply:?}");
+        }
+        // Without waiting for an owed one's delay, and with its slots.
+        let step = Step::Restart { first: a1 | a2 | b1, why: Some(why) };
+        assert_eq!(next(owed(), noticed, present, 100_500), step);
+    }
+}
+
+#[test]
+fn next_names_lost_supply_when_several_ask_at_once() {
+    let all = Noticed { lost: bit(0, 0), dipped: true, asked: true, cycles: 0 };
+    let Step::Restart { why, .. } = next(Supply::On, all, 0, 0) else { panic!("a restart") };
+    assert_eq!(why, Some(Why::Lost));
+    let Step::Restart { why, .. } = next(Supply::On, Noticed { lost: 0, ..all }, 0, 0) else {
+        panic!("a restart")
+    };
+    assert_eq!(why, Some(Why::Dipped));
+}
+
+#[test]
+fn next_tries_owed_restart_again_without_a_reason_when_its_delay_is_over() {
+    let none = Noticed::default();
+    assert_eq!(next(owed(), none, 0, 101_999), Step::Wait(Some(102_000)));
+    let again = Step::Restart { first: bit(0, 0) | bit(1, 0), why: None };
+    assert_eq!(next(owed(), none, 0, 102_000), again, "nothing new to log or count");
+    // Ahead of a power-cycle, so that requests cannot hold it off.
+    assert_eq!(next(owed(), noticed(|n| n.cycles = bit(0, 1)), 0, 102_000), again);
+}
+
+#[test]
+fn next_serves_power_cycles_when_owed_restart_is_not_due() {
+    let cycles = noticed(|n| n.cycles = bit(0, 1) | bit(1, 0));
+    assert_eq!(next(owed(), cycles, 0, 100_500), Step::Cycle(slot(1)));
+}
+
+#[test]
+fn next_serves_power_cycle_before_checking_or_scouting_when_one_waits() {
+    let b1 = bit(1, 0);
+    let cycles = noticed(|n| n.cycles = b1);
+    let cycle = Step::Cycle(Slot::new(1, 0).unwrap());
+    for supply in [Supply::On, Supply::Unchecked(b1), Supply::Out(b1)] {
+        assert_eq!(next(supply, cycles, b1, 0), cycle, "{supply:?}");
+    }
+}
+
+#[test]
+fn next_follows_supply_when_nothing_is_noticed() {
+    let (a1, b1) = (bit(0, 0), bit(1, 0));
+    let none = Noticed::default();
+    assert_eq!(next(Supply::On, none, a1, 0), Step::Wait(None));
+    assert_eq!(next(Supply::Unchecked(b1), none, a1, 0), Step::Check(b1));
+    assert_eq!(next(Supply::Out(b1), none, 0, 0), Step::Restart { first: b1, why: None });
 }

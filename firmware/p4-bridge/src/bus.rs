@@ -84,8 +84,8 @@ use esp_hal::spi::master::{Config, Spi, SpiDma};
 use esp_hal::time::Rate;
 use static_cell::{ConstStaticCell, StaticCell};
 use wartui_proto::bus::{
-    AckTracker, Downlink, Header, NodeBoard, SeqCheck, SeqNote, Slot as BusSlot, TRANSFER_LEN,
-    UpType, VerifyError, verify,
+    AckTracker, DownType, Downlink, Header, NodeBoard, SeqCheck, SeqNote, Slot as BusSlot,
+    TRANSFER_LEN, UpType, VerifyError, verify,
 };
 use wartui_proto::link::{BridgeToHost, FromNodeBody, LogStr, QueueId, QueueStat, Undelivered};
 
@@ -218,8 +218,13 @@ impl Nodes {
     }
 }
 
-/// Queue one record from the host for the node in `slot`, or answer at once why not.
+/// Queue one record from the host for the node in `slot`, or answer at once why not. One of a
+/// node's update holds back a restart of the nodes after a supply dip (`src/carrier.rs`), queued
+/// or not: a node that reboots into its new image takes none for a while, and is still updating.
 pub fn to_node(shared: &Shared, slot: BusSlot, id: u16, kind: u8, body: &[u8]) {
+    if DownType::from_u8(kind).is_some_and(DownType::is_update) {
+        crate::carrier::updating(shared);
+    }
     if let Err(reason) = push_down(shared, slot, id, kind, body) {
         shared.push_host(&BridgeToHost::Undelivered { id, reason });
     }

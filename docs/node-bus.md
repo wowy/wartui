@@ -145,8 +145,14 @@ Driving a port high powers its node:
     the last, and a reset cause of `power_on` or `brownout`. A restart of the P4's own making, a
     power-cycle included, does not count. The P4 answers at most one dip a minute, so a weak
     supply cannot keep the fleet down. It answers one that comes sooner once the minute is over,
-    unless every node restarts in turn for another reason first.
+    unless every node restarts in turn for another reason first. A dip during a node's update
+    waits too, until 65 s after the last update record the P4 queued, so that no node loses power
+    as it writes its flash or first boots the new image.
   - **The host asks**, as `wartui update-nodes` does once the nodes have rebooted into a new image.
+- **A restart the expander does not take stays owed.** When the P4 cannot write the node ports low,
+  it tries again every 2 s until it can, and leaves the ports as they are meanwhile. It logs and
+  counts the reason once, and a host that asked is answered `Failed` at the first try. Power-cycles
+  are served between tries, and a new loss, dip or request is tried at once.
 - **Three slots in a row that do not answer read as a lost node supply too**, about 15 s after a cold
   boot or a restart. The P4 goes on trying one slot at a time, round and round, so with no node
   seated a node seated later is powered when its slot's turn comes.
