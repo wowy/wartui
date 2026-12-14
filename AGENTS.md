@@ -1128,5 +1128,9 @@ edit stops; follow the pointer before changing the rule.
   Kotlin's coding conventions keep to tests. Main code keeps ordinary names.
 - All work happens on a branch and lands through a pull request; nothing is committed directly to
   `main`.
+- An agent asks the user before merging a pull request, and merges only after a yes to that one. It
+  asks once the PR is final: CI green, any bench done, the last commit pushed. It names any commits
+  added since the last review. A task or an approved plan that includes the merge is not that yes,
+  and neither is silence. A task written for another agent carries the same stop.
 - Commit messages are clear and concise: an imperative one-line subject, then a paragraph explaining
   what was wrong and why the fix is shaped as it is.
