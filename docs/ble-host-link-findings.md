@@ -790,8 +790,8 @@ during most of the 3.2 MB pull on `main`.
 | 578 KB, four times | queued | 24.7 to 25.7 s | 22 to 23 KB/s | 0 each time | 35 to 38 |
 
 - **The loss was in btleplug's 16 slots.** The queue held 35 to 38 notifications at its fullest,
-  more than twice what btleplug keeps. The device's own counters showed no loss across the 578 KB pulls:
-  nothing dropped, no packet failed its CRC, no sequence gap, no byte resynced.
+  more than twice what btleplug keeps. The device's own counters showed no loss across the 578 KB
+  pulls: nothing dropped, no packet failed its CRC, no sequence gap, no byte resynced.
 - **Every file was whole.** Each copy matched one pulled over USB, on `main` too: a pull asks again
   for what it lost, which is where the time went.
 - **The link was not saturated.** 22 KB/s is what this Mac gave the pull, against up to 113 KB/s on
