@@ -576,6 +576,22 @@ down to the device's `Ready`:
 
 So the C6's pool is 251 bytes and it serves an ATT MTU of 247.
 
+The production image, 3.1.2, then ran on the same bench:
+
+| Run | Result |
+| --- | --- |
+| `update-device --link bluetooth`, both chips, from a load build that served 247 | Installed and confirmed, 138 s in all |
+| The same, from a load build that served 182 | Installed and confirmed, 141 s in all |
+| `status --link bluetooth` | `host  bluetooth, encrypted and bonded, MTU 247, 2M PHY, 45 ms interval` |
+| `update-nodes --link bluetooth --force`, ten nodes | All ten ended `done 0.8.1 (confirmed)`, 157 s in all |
+| `wartui run --link bluetooth`, ten nodes scanning, 30.5 minutes | One connection. 8,457 frames, 0 dropped, 0 lost batches, 0 `resynced_bytes`, 0 `dropped_writes`, and no C6 restart |
+
+- **The nodes lost power once in that run,** 6 minutes in and for 3.8 s, and all ten came back with a
+  `power_on` reset. The P4, the C6 and the Bluetooth link stayed up, so the dip was in the
+  carrier's node supply. Its cause is not known.
+- **The capture loaded the link lightly,** at under 5 frames a second. The load runs above are what
+  filled it.
+
 ## macOS
 
 Measured on 2026-11-20 on D0:1C with its ten nodes, from a Mac: macOS 27.2.1, its built-in Apple
