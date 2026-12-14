@@ -1,10 +1,18 @@
 //! `wartui update-device` — device firmware onto exactly one wartui device.
 //!
+//! **No port is asked that the choice does not need**, since asking opens the port and writes into
+//! it, which disturbs a board another program is using. A `--device` path is the only port asked,
+//! and one that names no CH343 opens nothing. The remembered device, wanted when `--device` is
+//! omitted or gives its whole address, is asked for on its CH343 first, found by serial number, and
+//! the others are asked only when it does not answer there. Anything else asks every CH343. That
+//! includes the end of an address, even the remembered device's: another device may share it, and
+//! stopping at the first match would update one of the two on a guess.
+//!
 //! **The board is chosen before any image is sent, and only when the choice is certain.** Each
-//! attached CH343 is asked which device it is (`serial::probe`), and the choice is made among
-//! those that answered: a node beside one blocks nothing, and no node can be chosen. So the target
-//! is the device `--device` names, which must answer; else the device remembered in
-//! `wartui.toml`, which must answer; else, with none remembered, the only device that answered.
+//! port asked says which device it is (`serial::probe`), and the choice is made among those that
+//! answered: a node beside one blocks nothing, and no node can be chosen. So the target is the
+//! device `--device` names, which must answer; else the device remembered in `wartui.toml`, which
+//! must answer; else, with none remembered, the only device that answered.
 //! A remembered device that does not answer is a refusal even when another device does: that
 //! board is known not to be the device. A remembered address that a node carries is refused too,
 //! which is why the listing holds every fleet board: the refusal has to say which of the two it
@@ -34,12 +42,14 @@
 //! bridge firmware has none, so a build and a release image are the same.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args as ClapArgs;
 use wartui_bridge::RECOVERY_ADDRESS;
+use wartui_bridge::pipe::Ports;
 use wartui_bridge::ports::{PortCandidate, could_be_a_bridge};
-use wartui_bridge::serial::{Probed, discover_ports, probe_all};
+use wartui_bridge::serial::{Probed, discover_ports, is_remembered_port, probe, probe_all};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_proto::mac::{self, Mac};
 
@@ -50,10 +60,11 @@ use crate::{config, spec};
 #[derive(ClapArgs, Debug)]
 pub struct Args {
     /// Which device to update, by path, by address or by the end of it (`71:F4`), which must
-    /// match one wartui device that answers; a path to a USB serial port that does not answer is
-    /// offered for setup instead. It is not remembered. Without it, the device remembered
-    /// in `wartui.toml`, which must answer; else, with none remembered, the only wartui device that
-    /// answers. A board found without it is remembered as the device once flashed.
+    /// match one wartui device that answers. A path is the only port asked, and one that does not
+    /// answer is offered for setup instead; an address is matched by asking the USB serial ports
+    /// which device each is. A device named here is not remembered. Without it, the device
+    /// remembered in `wartui.toml`, which must answer; else, with none remembered, the only wartui
+    /// device that answers. A board found without it is remembered as the device once flashed.
     #[arg(long = "device", value_name = "PATH|MAC")]
     pub bridge: Option<String>,
 
@@ -78,8 +89,8 @@ pub struct Args {
     pub firmware_dir: Option<PathBuf>,
 
     /// Say where the image would come from and which board would be updated, then stop. Builds,
-    /// downloads and sends no image; over USB, each USB serial port that could be the device is
-    /// still asked which device it is.
+    /// downloads and sends no image; over USB, the ports an update would ask are still asked which
+    /// device they are.
     #[arg(long)]
     pub dry_run: bool,
 
@@ -101,31 +112,103 @@ pub async fn run(args: Args) -> Result<()> {
     }
     let named = args.bridge.as_deref().map(|given| (given, canonical(spec(given))));
     let ports = wartui_desktop::serial_ports();
-    let found = discover_ports(ports.as_ref()).context("listing serial ports")?;
-    let ch343s: Vec<PortCandidate> =
-        found.iter().filter(|c| could_be_a_bridge(c)).cloned().collect();
-    let probed = probe_all(&ports, &ch343s).await;
-    let (board, expected) = match target(
-        &found,
-        &probed,
-        named.as_ref().map(|(given, spec)| (*given, spec)),
-        remembered.mac,
-    ) {
-        Ok(chosen) => chosen,
-        Err(refusal) => {
-            let named_spec = named.as_ref().map(|(_, spec)| spec);
-            let silent = setup::blank_candidates(&probed, named_spec, remembered.mac);
-            if silent.is_empty() {
-                return Err(refusal);
-            }
-            return setup::run(&args, named.is_some(), silent).await;
-        }
+    let chosen = named.as_ref().map(|(given, spec)| (*given, spec));
+    let (board, expected) = match find(&ports, chosen, &remembered).await? {
+        Found::Update { board, mac } => (board, mac),
+        Found::SetUp(silent) => return setup::run(&args, named.is_some(), silent).await,
     };
     p4::run(&args, p4::Target::Usb { board: board.clone(), expected }).await?;
     if !args.dry_run {
         remember(&args, named.is_some(), &board, expected);
     }
     Ok(())
+}
+
+/// What `update-device` does with the board it found.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// Update this one, which answered at `mac`.
+    Update { board: PortCandidate, mac: Mac },
+    /// Offer the setup these, which did not answer.
+    SetUp(Vec<PortCandidate>),
+}
+
+/// Find the board to update among `ports`, or the silent ones to offer the setup.
+///
+/// `named` is `--device` as typed and as matched; `remembered` is the `[device]` table in
+/// `wartui.toml`.
+async fn find(
+    ports: &Arc<dyn Ports>,
+    named: Option<(&str, &BridgeSpec)>,
+    remembered: &config::Bridge,
+) -> Result<Found> {
+    let found = discover_ports(ports.as_ref()).context("listing serial ports")?;
+    let candidates = to_ask(&found, named)?;
+    let probed = ask(ports, candidates, named.map(|(_, spec)| spec), remembered).await;
+    let refusal = match target(&found, &probed, named, remembered.mac) {
+        Ok((board, mac)) => return Ok(Found::Update { board, mac }),
+        Err(refusal) => refusal,
+    };
+    let silent = setup::blank_candidates(&probed, named.map(|(_, spec)| spec), remembered.mac);
+    if silent.is_empty() { Err(refusal) } else { Ok(Found::SetUp(silent)) }
+}
+
+/// The ports that may be asked which device they are, out of the boards `found`: the one a
+/// `--device` path names, else every CH343. A path that names no CH343 is refused here, before
+/// anything is opened.
+fn to_ask(
+    found: &[PortCandidate],
+    named: Option<(&str, &BridgeSpec)>,
+) -> Result<Vec<PortCandidate>> {
+    let ch343s: Vec<PortCandidate> =
+        found.iter().filter(|board| could_be_a_bridge(board)).cloned().collect();
+    let Some((given, spec @ BridgeSpec::Path(_))) = named else { return Ok(ch343s) };
+    if let Some(board) = ch343s.iter().find(|board| matches(spec, board)) {
+        return Ok(vec![board.clone()]);
+    }
+    // Listed from here, since `wartui ports` asks every port.
+    let others = if ch343s.is_empty() {
+        "None is plugged in".to_owned()
+    } else {
+        let paths: Vec<&str> = ch343s.iter().map(|board| board.path.as_str()).collect();
+        format!("Those plugged in: {}", paths.join(", "))
+    };
+    bail!(
+        "--device {given} does not name a USB serial port that could be the device, so nothing \
+         was opened. {others}"
+    )
+}
+
+/// Ask `candidates` which device each is, none of them twice.
+///
+/// When the remembered device is wanted, by naming nothing or its whole address, its port is asked
+/// first, and the others only if it does not answer there. The end of an address asks them all,
+/// since another device may share it.
+async fn ask(
+    ports: &Arc<dyn Ports>,
+    mut candidates: Vec<PortCandidate>,
+    named: Option<&BridgeSpec>,
+    remembered: &config::Bridge,
+) -> Vec<Probed> {
+    let wanted = remembered.mac.filter(|mac| match named {
+        None => true,
+        Some(BridgeSpec::Mac(address)) => address == mac,
+        Some(BridgeSpec::Path(_) | BridgeSpec::Tail(_)) => false,
+    });
+    let known = wanted.and_then(|_| {
+        candidates.iter().position(|board| is_remembered_port(board, remembered.serial.as_deref()))
+    });
+    let mut probed = Vec::new();
+    if let Some(at) = known {
+        let first = probe(ports, candidates.remove(at)).await;
+        let answered = first.mac == wanted;
+        probed.push(first);
+        if answered {
+            return probed;
+        }
+    }
+    probed.extend(probe_all(ports, &candidates).await);
+    probed
 }
 
 /// The link the update goes over, given the `[device]` table `wartui.toml` holds.
@@ -188,7 +271,8 @@ fn names(spec: &BridgeSpec, board: &Probed) -> bool {
 }
 
 /// The one board to flash, and the address it answered with, out of the CH343s `probed`.
-/// `candidates` is every fleet board attached. Reads nothing and opens nothing.
+/// `candidates` is every fleet board attached. Reads nothing and opens nothing. A path that stays
+/// silent is refused here, and [`find`] goes on to offer it the setup.
 ///
 /// `named` is `--device` as typed and as matched; `remembered` is the device in `wartui.toml`.
 fn target(
@@ -257,8 +341,13 @@ fn target(
 mod tests {
     use wartui_bridge::ports::is_ch343;
 
-    use super::super::testing::{BRIDGE_MAC, NODE_MAC, board, bridge, silent};
+    use super::super::testing::{BRIDGE_MAC, FakePorts, NODE_MAC, board, bridge, ch343, silent};
     use super::*;
+    use crate::text::jargon_in;
+
+    /// Another device, and one whose address ends as [`BRIDGE_MAC`] does.
+    const OTHER_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x71, 0xF4];
+    const TWIN_MAC: Mac = [0x02, 0x00, 0x5E, 0x20, 0x44, 0xC0];
 
     fn named(given: &str) -> (&str, BridgeSpec) {
         (given, spec(given))
@@ -431,6 +520,209 @@ mod tests {
         let error = target(&found, &probed, None, None).unwrap_err().to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
         assert!(error.contains(RECOVERY_ADDRESS), "{error}");
+    }
+
+    /// A node on `device`, which no search for the device opens.
+    fn node(device: &str) -> Probed {
+        Probed { candidate: board(device, Some(&NODE_MAC)), opened: false, mac: None }
+    }
+
+    /// The `[device]` table that remembers [`BRIDGE_MAC`] on the CH343 listed at `device`.
+    fn remembered_on(device: &str) -> config::Bridge {
+        config::Bridge {
+            mac: Some(BRIDGE_MAC),
+            serial: ch343(device).serial,
+            ..config::Bridge::default()
+        }
+    }
+
+    /// [`find`] over `ports`, with `--device` matched as [`run`] matches it.
+    async fn find_among(
+        ports: &Arc<FakePorts>,
+        given: Option<&str>,
+        remembered: &config::Bridge,
+    ) -> Result<Found> {
+        let ports: Arc<dyn Ports> = ports.clone();
+        let named = given.map(|given| (given, canonical(spec(given))));
+        find(&ports, named.as_ref().map(|(given, spec)| (*given, spec)), remembered).await
+    }
+
+    /// What [`find`] returns for a `board` that answered.
+    fn update(board: &Probed) -> Found {
+        Found::Update { board: board.candidate.clone(), mac: board.mac.unwrap() }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_asks_only_named_port_when_several_are_attached() {
+        // Asking writes into the port, which disturbs a board another program is using.
+        let named = bridge("/dev/ttyACM1", &OTHER_MAC);
+        let ports = FakePorts::new([
+            bridge("/dev/ttyACM0", &BRIDGE_MAC),
+            named.clone(),
+            silent("/dev/ttyACM2"),
+        ]);
+        let remembered = remembered_on("/dev/ttyACM0");
+        let found = find_among(&ports, Some("/dev/ttyACM1"), &remembered).await.unwrap();
+        assert_eq!(ports.opened(), ["/dev/ttyACM1"]);
+        assert_eq!(found, update(&named));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn flash_bridge_asks_only_named_port_when_path_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        // macOS keeps its temporary directory behind a link of its own.
+        let dir = dir.path().canonicalize().unwrap();
+        let device = dir.join("ttyACM1");
+        std::fs::write(&device, "").unwrap();
+        let [listed, other] = ["by-id", "another"].map(|name| {
+            let link = dir.join(name);
+            std::os::unix::fs::symlink(&device, &link).unwrap();
+            link.to_str().unwrap().to_owned()
+        });
+        let mut named = bridge(device.to_str().unwrap(), &BRIDGE_MAC);
+        named.candidate.path = listed.clone();
+        for given in [&listed, &other] {
+            let ports = FakePorts::new([bridge("/dev/ttyACM0", &OTHER_MAC), named.clone()]);
+            let found = find_among(&ports, Some(given), &config::Bridge::default()).await.unwrap();
+            assert_eq!(ports.opened(), [listed.as_str()], "{given}");
+            assert_eq!(found, update(&named), "{given}");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_offers_only_named_port_for_setup_when_it_is_silent() {
+        let named = silent("/dev/ttyACM1");
+        let ports = FakePorts::new([
+            bridge("/dev/ttyACM0", &BRIDGE_MAC),
+            named.clone(),
+            silent("/dev/ttyACM2"),
+        ]);
+        let remembered = remembered_on("/dev/ttyACM0");
+        let found = find_among(&ports, Some("/dev/ttyACM1"), &remembered).await.unwrap();
+        assert_eq!(ports.opened(), ["/dev/ttyACM1"]);
+        assert_eq!(found, Found::SetUp(vec![named.candidate]));
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_opens_nothing_when_path_names_no_possible_device() {
+        // A node's path, and one nothing is attached at.
+        for given in ["/dev/ttyACM0", "/dev/ttyACM7"] {
+            let ports = FakePorts::new([
+                node("/dev/ttyACM0"),
+                bridge("/dev/ttyACM1", &BRIDGE_MAC),
+                silent("/dev/ttyACM2"),
+            ]);
+            let refused = find_among(&ports, Some(given), &remembered_on("/dev/ttyACM1")).await;
+            assert!(ports.opened().is_empty(), "{given}: {:?}", ports.opened());
+            let text = refused.unwrap_err().to_string();
+            assert!(text.contains(&format!("--device {given} does not name")), "{text}");
+            assert!(text.contains("Those plugged in: /dev/ttyACM1, /dev/ttyACM2"), "{text}");
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_says_none_is_plugged_in_when_path_names_the_only_node() {
+        let ports = FakePorts::new([node("/dev/ttyACM0")]);
+        let refused = find_among(&ports, Some("/dev/ttyACM0"), &config::Bridge::default()).await;
+        assert!(ports.opened().is_empty(), "{:?}", ports.opened());
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains("None is plugged in"), "{text}");
+        assert_eq!(jargon_in(&text), None, "{text}");
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_asks_every_ch343_when_named_by_the_end_of_an_address() {
+        // The remembered device's ending too: only asking them all shows whether another shares it.
+        for (given, at) in [("71:F4", 1), ("44:C0", 2)] {
+            let boards = [
+                node("/dev/ttyACM0"),
+                bridge("/dev/ttyACM1", &OTHER_MAC),
+                bridge("/dev/ttyACM2", &BRIDGE_MAC),
+            ];
+            let ports = FakePorts::new(boards.clone());
+            let remembered = remembered_on("/dev/ttyACM2");
+            let found = find_among(&ports, Some(given), &remembered).await.unwrap();
+            assert_eq!(ports.opened(), ["/dev/ttyACM1", "/dev/ttyACM2"], "{given}");
+            assert_eq!(found, update(&boards[at]), "{given}");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_refuses_shared_ending_when_one_is_the_remembered_device() {
+        let ports = FakePorts::new([
+            bridge("/dev/ttyACM0", &BRIDGE_MAC),
+            bridge("/dev/ttyACM1", &TWIN_MAC),
+        ]);
+        let refused = find_among(&ports, Some("44:C0"), &remembered_on("/dev/ttyACM0")).await;
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains("--device 44:C0 matches 2 attached wartui devices"), "{text}");
+        assert_eq!(ports.opened(), ["/dev/ttyACM0", "/dev/ttyACM1"]);
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_asks_every_ch343_when_another_address_is_named() {
+        let other = bridge("/dev/ttyACM1", &OTHER_MAC);
+        let ports = FakePorts::new([bridge("/dev/ttyACM0", &BRIDGE_MAC), other.clone()]);
+        let remembered = remembered_on("/dev/ttyACM0");
+        let found = find_among(&ports, Some("02:00:5E:10:71:F4"), &remembered).await.unwrap();
+        assert_eq!(ports.opened(), ["/dev/ttyACM0", "/dev/ttyACM1"]);
+        assert_eq!(found, update(&other));
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_asks_every_ch343_when_nothing_is_named_or_remembered() {
+        let only = bridge("/dev/ttyACM2", &BRIDGE_MAC);
+        let ports = FakePorts::new([node("/dev/ttyACM0"), silent("/dev/ttyACM1"), only.clone()]);
+        let found = find_among(&ports, None, &config::Bridge::default()).await.unwrap();
+        assert_eq!(ports.opened(), ["/dev/ttyACM1", "/dev/ttyACM2"]);
+        assert_eq!(found, update(&only));
+    }
+
+    /// The ways to mean the remembered device: naming nothing, and its whole address.
+    const REMEMBERED: [Option<&str>; 2] = [None, Some("02:00:5E:10:44:C0")];
+
+    #[tokio::test]
+    async fn flash_bridge_asks_only_remembered_port_when_it_answers() {
+        let known = bridge("/dev/ttyACM1", &BRIDGE_MAC);
+        for given in REMEMBERED {
+            let ports = FakePorts::new([
+                bridge("/dev/ttyACM0", &OTHER_MAC),
+                known.clone(),
+                silent("/dev/ttyACM2"),
+            ]);
+            let remembered = remembered_on("/dev/ttyACM1");
+            let found = find_among(&ports, given, &remembered).await.unwrap();
+            assert_eq!(ports.opened(), ["/dev/ttyACM1"], "{given:?}");
+            assert_eq!(found, update(&known), "{given:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_asks_each_other_port_once_when_remembered_port_is_not_the_device() {
+        // Silent, or another board on its adapter: the device answers on another port.
+        let moved = bridge("/dev/ttyACM2", &BRIDGE_MAC);
+        for port in [silent("/dev/ttyACM1"), bridge("/dev/ttyACM1", &OTHER_MAC)] {
+            for given in REMEMBERED {
+                let ports = FakePorts::new([silent("/dev/ttyACM0"), port.clone(), moved.clone()]);
+                let remembered = remembered_on("/dev/ttyACM1");
+                let found = find_among(&ports, given, &remembered).await.unwrap();
+                let asked = ["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyACM2"];
+                assert_eq!(ports.opened(), asked, "{given:?}: {port:?}");
+                assert_eq!(found, update(&moved), "{given:?}: {port:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_bridge_refuses_run_when_remembered_device_answers_on_no_port() {
+        // Every port is asked before the refusal says so, and no silent one is set up.
+        let ports = FakePorts::new([bridge("/dev/ttyACM0", &OTHER_MAC), silent("/dev/ttyACM1")]);
+        let refused = find_among(&ports, None, &remembered_on("/dev/ttyACM1")).await;
+        assert_eq!(ports.opened(), ["/dev/ttyACM1", "/dev/ttyACM0"]);
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains("did not answer on any USB serial port"), "{text}");
     }
 
     #[test]

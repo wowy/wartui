@@ -562,12 +562,23 @@ fn espflash<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Ran {
 /// Fixtures the tests of every flashing command share.
 #[cfg(test)]
 mod testing {
+    use std::io::{self, ErrorKind, Read, Write};
+    use std::sync::{Arc, Mutex};
+
     pub(super) use wartui_app::update::testing::{C5_HEADER, C6_HEADER, P4_APP_HEADER};
+    use wartui_bridge::TransportError;
+    use wartui_bridge::pipe::{Ports, SerialParts, SerialPipe};
     use wartui_bridge::ports::{
         CH343_PID, CH343_VID, ESPRESSIF_VID, PortCandidate, SERIAL_JTAG_PID, candidate,
     };
     use wartui_bridge::serial::Probed;
+    use wartui_proto::bus::NodeBoard;
+    use wartui_proto::link::{
+        BRIDGE_VERSION, BridgeToHost, LoopPhase, MAX_FRAME, Ready, ReadyCore, ReadyRest, ShortStr,
+        Trial, encode_frame,
+    };
     use wartui_proto::mac::{self, Mac};
+    use wartui_proto::reset::ResetCause;
 
     use super::Ran;
 
@@ -610,6 +621,95 @@ Chip ID: 23
     /// A CH343 whose probe heard nothing: a blank P4, or another device.
     pub(super) fn silent(device: &str) -> Probed {
         Probed { candidate: ch343(device), opened: true, mac: None }
+    }
+
+    /// Attached ports that answer a probe as each [`Probed`] says, and record every path opened.
+    #[derive(Debug)]
+    pub(super) struct FakePorts {
+        attached: Vec<Probed>,
+        opened: Mutex<Vec<String>>,
+    }
+
+    impl FakePorts {
+        pub(super) fn new(attached: impl Into<Vec<Probed>>) -> Arc<Self> {
+            Arc::new(Self { attached: attached.into(), opened: Mutex::default() })
+        }
+
+        /// Every path opened, in order.
+        pub(super) fn opened(&self) -> Vec<String> {
+            self.opened.lock().unwrap().clone()
+        }
+    }
+
+    impl Ports for FakePorts {
+        fn list(&self) -> Result<Vec<PortCandidate>, TransportError> {
+            Ok(self.attached.iter().map(|board| board.candidate.clone()).collect())
+        }
+
+        fn open(&self, candidate: &PortCandidate) -> Result<Box<dyn SerialPipe>, TransportError> {
+            let port = candidate.path.clone();
+            self.opened.lock().unwrap().push(port.clone());
+            let Some(board) = self.attached.iter().find(|board| board.candidate == *candidate)
+            else {
+                return Err(TransportError::Open { port, source: ErrorKind::NotFound.into() });
+            };
+            Ok(Box::new(FakePipe(io::Cursor::new(board.mac.map(ready).unwrap_or_default()))))
+        }
+    }
+
+    /// Holds the `Ready` a board answers with from the moment it opens, since a probe takes the
+    /// first one it decodes.
+    struct FakePipe(io::Cursor<Vec<u8>>);
+
+    impl Read for FakePipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buf)? {
+                // A probe retries `TimedOut` and `Interrupted` for 3 s, and any other error ends
+                // it, so a silent board costs a test no wait.
+                0 => Err(ErrorKind::BrokenPipe.into()),
+                read => Ok(read),
+            }
+        }
+    }
+
+    impl Write for FakePipe {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SerialPipe for FakePipe {
+        /// A probe never splits its port; only a connection does.
+        fn split(self: Box<Self>) -> io::Result<SerialParts> {
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// The `Ready` of a bridge at `mac`, framed.
+    fn ready(mac: Mac) -> Vec<u8> {
+        let message = BridgeToHost::Ready(Ready {
+            core: ReadyCore {
+                mac,
+                image: [0; 32],
+                version: BRIDGE_VERSION,
+                trial: Trial::Settled,
+                uptime_ms: 0,
+            },
+            rest: Some(ReadyRest {
+                fw_version: ShortStr::new(),
+                reset_cause: ResetCause::PowerOn,
+                last_phase: LoopPhase::Unknown,
+                node_board: NodeBoard::NoCarrier,
+                radio: None,
+            }),
+        });
+        let mut frame = [0; MAX_FRAME];
+        let len = encode_frame(&message, &mut frame).expect("a Ready fits a frame");
+        frame[..len].to_vec()
     }
 
     pub(super) fn c5_image() -> Vec<u8> {
