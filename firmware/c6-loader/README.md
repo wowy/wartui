@@ -24,6 +24,13 @@ is refused before anything is written. A refusal, an embedded image whose SHA-25
 embedded bootloader or table without its magic erases the newest `otadata` entry, so the next
 reset boots ESP-Hosted again. The build refuses a bootloader or table without its magic too.
 
+Two kinds of failure are not undone, and leave the loader selected:
+
+- **Before the plan**, with nothing written: the flash chip is not identified, the table or
+  `otadata` does not read, or the table has no `otadata` or no slot to boot. The next reset runs
+  the loader again.
+- **A failed step of the real run**, which leaves what a power cut in that step does.
+
 | Step | Writes | A power cut here |
 | --- | --- | --- |
 | 1 | p4-radio's app into our `ota_0` at 0x10000 | restarts the loader |

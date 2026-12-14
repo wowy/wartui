@@ -47,6 +47,8 @@ const APPROVED: &[Approved] = &[
     site("crates/wartui-usb/src/fd.rs", "adopt_vetted", 1, "adopt_vetted"),
     site("firmware/common/src/health.rs", "vdd_mv", 2, "health::vdd_mv"),
     site("firmware/common/src/health.rs", "die_temp_c", 2, "health::die_temp_c"),
+    site("firmware/c6-loader/src/flash.rs", "Nor::erase", 1, "Nor::erase"),
+    site("firmware/c6-loader/src/flash.rs", "Nor::write", 1, "Nor::write"),
     site("firmware/p4-bridge/src/cache.rs", "map", 1, "cache::map"),
     site(
         "firmware/p4-bridge/src/host_rx.rs",

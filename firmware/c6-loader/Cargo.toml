@@ -24,7 +24,6 @@ rehearse = []
 # (`firmware/p4-radio/README.md` § "Dependency versions").
 esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32c6"] }
 esp-hal = { version = "1.3.0", features = ["esp32c6", "unstable"] }
-esp-storage = { version = "0.11.0", features = ["esp32c6"] }
 sha2 = { version = "0.11.1", default-features = false }
 wartui-proto = { path = "../../crates/wartui-proto" }
 

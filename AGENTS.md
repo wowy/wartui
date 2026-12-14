@@ -213,7 +213,9 @@ is here rather than only in a `//!`.
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
   `firmware/p4-bridge` allows two: the slice over its mapped PSRAM (`cache::map`) and the
   `DmaRxBuffer` impl that hands the host UART's receive ring to UHCI
-  (`impl DmaRxBuffer for host_rx::Ring`). Avoid `unsafe` wherever a safe route exists. Any further
+  (`impl DmaRxBuffer for host_rx::Ring`). `firmware/c6-loader` allows two: esp-hal's flash erase
+  (`Nor::erase`) and write (`Nor::write`), each behind a check that refuses the running slot
+  (`firmware/c6-loader/src/flash.rs`). Avoid `unsafe` wherever a safe route exists. Any further
   `unsafe` — a new `#[allow(unsafe_code)]`, or a new `unsafe` block inside a function already
   allowed — is the
   user's decision, made in review, never a convenience, and committing it needs their approval
