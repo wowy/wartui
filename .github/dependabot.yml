@@ -11,8 +11,18 @@ updates:
     # `crates/wartui/src/tui/chart.rs`). `tui-bar-graph` itself is deliberately
     # not ignored — a pull request there is the signal that the two can move,
     # together and by hand. Patch releases move the one copy, so they stay.
+    #
+    # `bt-hci` and `embassy-sync` are held at the versions `trouble-host` builds against.
+    # `wartui-central` names both beside it, and its tests hand `trouble-host` a `NoopRawMutex`.
+    # A higher one is a second copy whose types `trouble-host`'s API does not take (for
+    # `embassy-sync`, E0277 in `crates/wartui-central/tests/support/device.rs`). Both move by
+    # hand, with a new `trouble-host`, which is not ignored, as in the firmwares below.
     ignore:
+      - dependency-name: "bt-hci"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "colorgrad"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "embassy-sync"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   # The firmwares are their own workspaces, and every crate `esp-radio` also
