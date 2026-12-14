@@ -823,6 +823,7 @@ connect takes. The 578 KB pulls alternated, three of each.
 | The device reset under a link, 0.13.6 | Connecting again 1.0 s after the drop with no scan, and served 1.3 s later |
 | The same with no fresh handle, 0.13.6 | 9 tries in 56 s, each `Peripheral no longer available` |
 | The device's power cut, 0.13.6 | The settled connect timed out at 10.0 s, the next try's scan heard nothing in 12 s, and the one after it found the device. Served 31.6 s after the drop |
+| The Mac's Bluetooth permission dialog left open for over 22 s, then allowed, once on each | One dialog on both, which stayed open. Three tries failed after 5 s each, and the fourth was served, 2.7 s after Bluetooth started on 0.13.6 and 2.1 s on 0.13.5 |
 
 - **0.13.6 still drops notifications read late,** at the rate 0.13.5 does. The queue stays.
 - **Its CoreBluetooth thread stops once a link's radio is dropped.** 0.13.5's runs until the process
@@ -832,8 +833,10 @@ connect takes. The 578 KB pulls alternated, three of each.
   disconnect leaves the peripheral in the adapter's table. After every drop here, on both versions,
   the adapter no longer listed it. The dead handle is the one the transport kept for its settled
   reconnect, so each connect still needs a fresh one.
-- **Not run:** Linux, a saturated link, the queue filling, and the Mac's first Bluetooth permission
-  dialog, where 0.13.6 releases a radio whose start timed out.
+- **A permission dialog outlives the try that raised it.** 0.13.6 releases the radio of each try that
+  times out, and the dialog stayed open all the same. 0.13.5 keeps those radios, and its three
+  each logged `Error dispatching event` once Bluetooth was allowed.
+- **Not run:** Linux, a saturated link, the queue filling, and refusing the permission dialog.
 
 ## What this settles
 
