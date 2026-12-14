@@ -8,15 +8,17 @@
 //! - **The running slot is refused first.** The only flash mapped as code or constants while the
 //!   loader runs is its own slot: the one the table and `otadata` name (`first_flash::booted`) and
 //!   the flash mapping confirms ([`mapped_from`]). The two can differ when the bootloader falls
-//!   back from a slot it cannot boot. [`Nor`] refuses an erase or a write that overlaps the slot,
-//!   and refuses all of flash until [`Nor::protect`] names it.
+//!   back from a slot it cannot boot, and an older bootloader confirms nothing. The slot is then
+//!   one of the table's app slots, since the bootloader boots no other, and all of them are kept.
+//!   [`Nor`] refuses an erase or a write that overlaps what [`Nor::protect`] names, and refuses
+//!   all of flash until then.
 //! - **Every write copies through RAM.** The embedded images live in flash, and the ROM's write
 //!   routine must not read flash while it programs it.
 //! - **Nothing here unlocks the chip.** The driver leaves the chip's block protection as it finds
 //!   it, so the loader relies on the bootloader, and ESP-IDF's clears it before it starts an app.
-//!   A chip ignores a write to a locked region. The app's SHA-256 check and the read-back of the
-//!   bootloader and the table catch that. Nothing reads back the erase of `trial` or `otadata`: a
-//!   locked `otadata` still selects the image it selected before.
+//!   A chip ignores a write or an erase of a locked region, and no error says so. Reading back
+//!   catches that: the app by its SHA-256, the bootloader and the table byte for byte, and an
+//!   erase that no write follows as 0xFF.
 
 use esp_hal::Blocking;
 use esp_hal::flash::{
@@ -41,25 +43,25 @@ pub fn mapped_from() -> Option<u32> {
     flash_mmu_drom_entries().next_back().and_then(flash_mmu_entry_offset)
 }
 
-/// The flash, with the running slot kept from every erase and write.
+/// The flash, with the loader's own code and constants kept from every erase and write.
 pub struct Nor<'d> {
     flash: Flash<'d, Blocking>,
-    /// The loader's own slot, and the whole address space until [`Nor::protect`] names it.
-    running: Span,
+    /// What no erase or write may touch: the whole address space until [`Nor::protect`].
+    protected: Span,
 }
 
 impl<'d> Nor<'d> {
     /// Open the flash. Every erase and write is refused until [`Nor::protect`].
     pub fn new(flash: FLASH<'d>) -> Result<Self, ConfigError> {
         let flash = Flash::new(flash, Config::default())?;
-        Ok(Self { flash, running: Span { start: 0, end: u32::MAX } })
+        Ok(Self { flash, protected: Span { start: 0, end: u32::MAX } })
     }
 
-    /// Name the slot the loader runs from, and allow erases and writes outside it. Soundness
-    /// rests on `running`, so it must be the slot `first_flash::booted` names, once
-    /// [`mapped_from`] gives its offset.
-    pub fn protect(&mut self, running: Span) {
-        self.running = running;
+    /// Allow erases and writes outside `span`. Soundness rests on it, so it must cover all flash
+    /// mapped as code or immutable data: the slot `first_flash::booted` names, once
+    /// [`mapped_from`] gives its offset, and otherwise every app slot of the table.
+    pub fn protect(&mut self, span: Span) {
+        self.protected = span;
     }
 
     /// Read `bytes.len()` bytes, any number, from `at`, a word-aligned offset.
@@ -84,9 +86,9 @@ impl<'d> Nor<'d> {
         reason = "esp-hal's flash erase is unsafe, and no safe region covers all the loader erases"
     )]
     pub fn erase(&mut self, at: Span) -> Result<(), Fault> {
-        self.refuse_running(at)?;
-        // SAFETY: the only flash mapped as code or immutable data is the loader's own slot, which
-        // `self.running` covers, and `at` does not overlap that.
+        self.refuse_protected(at)?;
+        // SAFETY: `self.protected` covers all flash mapped as code or immutable data, as `protect`
+        // requires, and `at` does not overlap it.
         unsafe { self.flash.erase(at.start, at.end) }.map_err(Fault::Erase)
     }
 
@@ -101,7 +103,7 @@ impl<'d> Nor<'d> {
             .ok()
             .and_then(|len| at.checked_add(len))
             .ok_or(Fault::Write(Error::OutOfBounds))?;
-        self.refuse_running(Span { start: at, end })?;
+        self.refuse_protected(Span { start: at, end })?;
         for (offset, chunk) in (at..end).step_by(SECTOR_LEN).zip(bytes.chunks(SECTOR_LEN)) {
             let mut words = [u32::MAX; SECTOR_WORDS];
             for (word, from) in words.iter_mut().zip(chunk.chunks(WORD)) {
@@ -110,18 +112,17 @@ impl<'d> Nor<'d> {
                 *word = u32::from_le_bytes(padded);
             }
             let words = &words[..chunk.len().div_ceil(WORD)];
-            // SAFETY: the only flash mapped as code or immutable data is the loader's own slot,
-            // which `self.running` covers, and `words` ends by `end`, in the range found clear of
-            // that above.
+            // SAFETY: `self.protected` covers all flash mapped as code or immutable data, as
+            // `protect` requires, and `words` ends by `end`, in the range found clear of it above.
             unsafe { self.flash.write(offset, words) }.map_err(Fault::Write)?;
         }
         Ok(())
     }
 
-    /// Refuse a range that overlaps the running slot.
-    fn refuse_running(&self, at: Span) -> Result<(), Fault> {
-        if at.start < self.running.end && self.running.start < at.end {
-            return Err(Fault::Overlaps(self.running));
+    /// Refuse a range that overlaps the protected span.
+    fn refuse_protected(&self, at: Span) -> Result<(), Fault> {
+        if at.start < self.protected.end && self.protected.start < at.end {
+            return Err(Fault::Overlaps(self.protected));
         }
         Ok(())
     }
