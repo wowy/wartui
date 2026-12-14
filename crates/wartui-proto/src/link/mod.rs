@@ -558,7 +558,7 @@ pub enum BridgeToHost {
         /// The bridge's own chips: the P4's die temperature, and the C6's latest health.
         health: BridgeHealth,
     },
-    /// Diagnostics, routed through the link rather than printed. `esp-println` would
+    /// Diagnostics, routed through the link rather than printed. A printed line would
     /// interleave into the same endpoint and corrupt the framing.
     Log {
         /// Message text.

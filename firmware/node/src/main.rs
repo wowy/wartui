@@ -55,6 +55,7 @@ use wartui_proto::plan::{ChannelSet, NUM_SCAN_CHANNELS, SCAN_CHANNELS};
 use wartui_proto::reset::ResetCause;
 
 mod ble;
+mod console;
 mod radio;
 mod sniff;
 
@@ -84,12 +85,11 @@ extern crate alloc;
 /// endpoint — but a node has that pipe to itself, so this is the one window into a
 /// device with no display, no buttons and no web interface.
 ///
-/// `esp-println`'s serial-JTAG writer gives the FIFO a bounded number of attempts
-/// and then remembers that nobody is draining it: losing a line is correct, losing
-/// the sweep is not.
+/// [`console`] gives the host a bounded time to take a line, and interrupts stay on
+/// while it waits: losing a line is correct, losing the sweep is not.
 macro_rules! note {
     ($($arg:tt)*) => {
-        esp_println::println!($($arg)*)
+        $crate::console::line(format_args!($($arg)*))
     };
 }
 
@@ -113,6 +113,10 @@ const POLL_MS: u64 = 2;
 /// touches only RTC memory and needs no stack buffer. The console line formats on whatever stack
 /// is left, so it comes second and only on the first entry: a fault inside it re-enters here and
 /// resets at once.
+///
+/// A panic inside a console line finds no transmitter, because that line holds it. A panic before
+/// [`console::start`] finds none either. Its text is then not printed, and the print returns at
+/// once, but the record still reaches the next boot, which prints it and sends it.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     if last_panic::record(info) {
@@ -319,6 +323,7 @@ static SCANNER: StaticCell<ble::Scanner<'static>> = StaticCell::new();
 #[esp_hal::main]
 fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    console::start(peripherals.USB_DEVICE, peripherals.GPIO14, peripherals.GPIO13);
     let cause = reset_cause();
     note!("reset reason: {:?} ({})", esp_hal::system::reset_reason(), cause);
 

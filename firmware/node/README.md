@@ -136,6 +136,10 @@ so espflash detects the part. Run it from this directory, since the table's path
 the P4's runner, which has no monitor, this one keeps it, because nothing but diagnostics goes
 down that pipe.
 
+A node with no monitor attached drops diagnostics rather than stalling mid-sweep. It waits 10 ms for
+the host to take a packet, then drops the rest of that line, and every later line at once until the
+host reads again. `src/console.rs` has the reasoning.
+
 The runner loads espflash's flasher stub, which `--erase-parts` needs. Some C5 boards hang on the
 stub until they are unplugged. Flash one of those with `wartui flash-nodes`, which builds this
 directory and loads no stub, then watch it with `espflash monitor --no-stub`.
@@ -388,20 +392,8 @@ would fill with copies of the loudest network and drop the ones not yet seen.
 Same set as the device's C6, pinned by the same thing. See
 [`firmware/p4-radio/README.md`](../p4-radio/README.md#dependency-versions).
 
-`esp-println` 0.19 is the one thing outside that set, and belongs beside it: it builds on
-`esp-metadata-generated` 0.7 and names `esp-sync` 0.4, the versions `esp-hal` 1.3 builds on, so it
-adds no copy. It depends on `esp-sync` only through its `critical-section` feature, a default that
-`Cargo.toml` turns off, so it pulls no `esp-sync` at all. Turning `critical-section` on would bring
-it in. Verify with:
-
-```sh
-cargo tree -e normal -i esp-sync | grep esp-println   # prints nothing
-```
-
-Its serial-JTAG writer tries the FIFO a bounded number of times, then sets a sticky flag saying
-nobody is draining it. So a node with no monitor attached drops diagnostics rather than stalling
-mid-sweep. That is the only property this firmware needs from it, and the reason it is allowed here.
-Upstream deprecates it in favor of `esp-log`. Dependabot ignores its minor and major releases.
+The console adds nothing to that set. It prints through `esp-hal`'s own USB Serial/JTAG driver
+(`src/console.rs`), with no logging crate.
 
 Updates write flash through `esp-hal`'s own flash driver, by way of `esp-bootloader-esp-idf`'s
 partition regions (`firmware/common/src/ota.rs`). The driver holds interrupts off across each flash
