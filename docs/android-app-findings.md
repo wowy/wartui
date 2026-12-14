@@ -39,6 +39,37 @@ touch:
 and the three short ones 36 together. `dropped` stays 0, since it counts only rows the phone did not
 save.
 
+### Connecting by itself
+
+At `501b5e97` the app connects to a device Android already allows. The operator cleared the stored
+"always", plugged in, and picked it again when Android offered the two apps. Each time below the
+link came up with no tap:
+
+| When | Device announced after the app listed it |
+|---|---|
+| Android opened the app from its offer | 0.10 s |
+| The app was closed and opened again with the cable in | 0.09 s |
+| A replug, after DISCONNECT | 0.04 s |
+
+After DISCONNECT the app went to the background and came back with the cable still in, and it stayed
+disconnected. No launch above started a Bluetooth connect, since the link used last was USB.
+
+**USB replaces the Bluetooth connect at launch.** The app was closed while connected over Bluetooth,
+and the cable plugged in. Android opened the app, which began its Bluetooth connect. USB replaced it
+about 20 ms later, and the device announced itself 0.10 s after the app listed it. No error and no
+pairing request showed.
+
+### Refusing, and no Bluetooth permission
+
+- **A refused replug is recovered by CONNECT.** With no "always" stored, Android asked again at a
+  replug during a capture. The operator refused twice and accepted the third time, and the link was
+  back 0.4 s later in the same capture.
+- **A capture over USB needs no Bluetooth permission.** With Nearby devices off, a capture ran 7 min
+  51 s, 6 min 12 s of it with the screen off. The device's reports came every 5 s throughout, and
+  3,602 rows were written with 0 dropped.
+
+Not run: a second phone trying the device over Bluetooth while this one holds it over USB.
+
 ### USB against Bluetooth
 
 Two captures back to back, each compared over its 29 minutes with the screen off and the link up:
@@ -62,3 +93,6 @@ and N10) each show one batch lost inside 0.13 s, about 3 s after the start and j
 the device's log, so the three frames were sightings. The device counted no drop and no UART error.
 Nothing else in that capture was garbled, the replugs included, and the other USB capture garbled
 nothing in 8,520 frames up to its unplug. The cause is not known.
+
+Five more USB captures of about 16 s each, started one after another on a link already up, showed no
+garbled frame on the phone's screen. Neither did one of 5 s, started 39 s after a fresh connect.
