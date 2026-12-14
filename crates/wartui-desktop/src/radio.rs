@@ -2,16 +2,19 @@
 //! already runs. It keeps [`Radio`]'s contract over BlueZ and CoreBluetooth, and holds every rule
 //! that is the OS's rather than the link's.
 //!
-//! **Each connect takes a fresh handle on macOS.** btleplug's CoreBluetooth backend drops a
-//! peripheral from its own table on every disconnect, and keeps it in the adapter's. So
-//! `peripheral(&id)`, `peripherals()` and a rescan all hand back a handle whose connect fails or
-//! whose notifications go nowhere (`docs/ble-host-link-findings.md` § "macOS"). Asking for the
-//! peripheral by its identifier (`retrieve_peripherals`) builds a live handle for one a disconnect
-//! dropped, as long as no rescan has re-added it to the backend's table, so every connect asks
-//! that way first (`fresh`), and a scan clears both of btleplug's tables before it starts. BlueZ
-//! keeps its device object across a disconnect, so Linux needs neither. The same clear leaves
-//! CoreBluetooth's listing empty, so [`Radio::recall`] finds nothing on macOS and the driver
-//! scans.
+//! **Each connect takes a fresh handle on macOS.** On every disconnect, btleplug drops the
+//! peripheral from all its CoreBluetooth tables. [`BleRadio`] still holds the handle from before,
+//! under the peer's key, and a settled run reconnects to that peer with no scan. That handle is
+//! dead. Its connect fails, or, once btleplug has built another handle for the device, its connect
+//! works and its notifications go to the other (`docs/ble-host-link-findings.md` § "macOS"). So
+//! every connect first asks CoreBluetooth for the peripheral by its identifier
+//! (`retrieve_peripherals`, in `fresh`), which gives the live handle btleplug holds, or builds one.
+//!
+//! A scan on macOS clears btleplug's tables before it starts. btleplug keeps a device's properties
+//! for as long as it holds the peripheral, and an RSSI left from an earlier scan would read as
+//! advertising now (`Read::live`). The clear leaves CoreBluetooth's listing empty, so
+//! [`Radio::recall`] finds nothing on macOS and the driver scans. BlueZ keeps its device object
+//! across a disconnect, so Linux needs neither the fresh handle nor the clear.
 //!
 //! **A scan reads what it hears.** Its listing is unfiltered, and in dense RF the OS hears
 //! hundreds of devices, so it reads the properties of a device only when the adapter reports it
@@ -150,8 +153,8 @@ impl Radio for BleRadio {
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
         async move {
             let adapter = self.adapter().await?;
-            // A scan's discovery builds a live handle only for a peripheral btleplug holds none
-            // for (§ "Each connect takes a fresh handle on macOS").
+            // An RSSI btleplug kept from an earlier scan would read as advertising now
+            // (§ "Each connect takes a fresh handle on macOS").
             if cfg!(target_os = "macos")
                 && let Err(e) = adapter.clear_peripherals().await
             {
@@ -253,9 +256,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A live handle for `peripheral`. On macOS, CoreBluetooth is asked for it by its identifier:
-/// that returns the same handle while it is live, and a new one once a disconnect has dropped it,
-/// unless a rescan has re-added it (§ "Each connect takes a fresh handle on macOS"). Elsewhere,
-/// and when CoreBluetooth returns none, it is `peripheral` itself.
+/// that returns the live handle btleplug holds, or a new one once a disconnect has dropped it
+/// (§ "Each connect takes a fresh handle on macOS"). Elsewhere, and when CoreBluetooth returns
+/// none, it is `peripheral` itself.
 async fn fresh(adapter: &Adapter, peripheral: Peripheral) -> Peripheral {
     if !cfg!(target_os = "macos") {
         return peripheral;

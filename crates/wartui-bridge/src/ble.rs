@@ -118,16 +118,16 @@
 //! A settled try makes no scan. So on macOS, once a settled try times out, every later try scans
 //! for the settled bridge and connects to the peer the scan heard, until the bridge answers with
 //! a `Ready`. A run whose bond the bridge dropped gets the stale bond's text from its second
-//! timeout on. The first keeps the power-and-range wording, since nothing has been heard yet. The
-//! scan cannot go inside the timed-out try, ahead of a settled reconnect: a rescan re-adds the
-//! peripheral, and `retrieve_peripherals` then builds no live handle (`wartui-desktop`'s
-//! `radio.rs` § "Each connect takes a fresh handle on macOS"). Every connect after a scan reaches
-//! the scanned handle, so a connect that completes and then drops before any `Ready` scans again.
-//! A `Ready` makes the settled reconnect sound again, as it is after a run's first scan. While it
-//! rescans, the run waits on the OS's pairing (§ "Waiting on the OS's pairing"). A try straight
-//! to the remembered address, which macOS never makes, keeps the power-and-range wording. On
-//! Linux BlueZ connects in this state and the bridge drops it, which `wartui`'s silence notice
-//! names, so Linux keeps the power-and-range wording and the settled reconnect.
+//! timeout on. The first keeps the power-and-range wording, since nothing has been heard yet. A
+//! settled reconnect needs no scan, since the radio takes a fresh handle for it
+//! (`wartui-desktop`'s `radio.rs` § "Each connect takes a fresh handle on macOS"), and a scan
+//! ahead of each would delay every ordinary reconnect. A connect that completes and then drops
+//! before any `Ready` has not shown that the bridge holds this host's bond, so the next try scans
+//! again. A `Ready` ends the rescanning. While it rescans, the run waits on the OS's pairing
+//! (§ "Waiting on the OS's pairing"). A try straight to the remembered address, which macOS never
+//! makes, keeps the power-and-range wording. On Linux BlueZ connects in this state and the bridge
+//! drops it, which `wartui`'s silence notice names, so Linux keeps the power-and-range wording and
+//! the settled reconnect.
 //!
 //! **Waiting on the OS's pairing.** Off Linux the OS pairs on the first connection inside the
 //! bridge's pairing window, behind a dialog of its own (Connect, on macOS), and the subscription
@@ -1433,7 +1433,7 @@ async fn pump(
                         Heard::Proved(mac) => {
                             ever_announced = true;
                             course.settled = Some(Settled { mac, peer: peer.to_owned() });
-                            // As after a run's first scan, the settled reconnect is sound again.
+                            // The bridge answered, so a settled reconnect needs no scan.
                             course.scan_settled = false;
                             transport.memory.remember_bluetooth(mac, peer.to_owned());
                         }
