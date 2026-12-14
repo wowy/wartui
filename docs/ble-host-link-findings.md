@@ -799,6 +799,42 @@ during most of the 3.2 MB pull on `main`.
   link (`crates/wartui-desktop/src/radio/incoming.rs` `//!`), and nothing here tested that.
 - **The queue never filled,** so the link's end on a full one ran only in the tests.
 
+### btleplug 0.13.6
+
+Measured on 2026-12-14 on 9D:6C, firmware 3.1.2 with its scan stopped, from a Mac on macOS 27.2.1:
+MTU 247, the 2M PHY, a 30 ms interval. The builds are one tree on btleplug 0.13.5 and on 0.13.6.
+Bench switches turned off the queue that keeps notifications (#622), or the fresh handle each
+connect takes. The 578 KB pulls alternated, three of each.
+
+| Pull | btleplug | Queue | Time | Undecodable frames | Most queued |
+| --- | --- | --- | --- | --- | --- |
+| 578 KB, three times | 0.13.5 | off | 91.3 to 97.2 s | 46, 50, 53 | |
+| 578 KB, three times | 0.13.6 | off | 92.1 to 96.1 s | 41, 52, 54 | |
+| 578 KB, three times | 0.13.5 | on | 22.9 to 24.5 s | 0 each time | 36 |
+| 578 KB, three times | 0.13.6 | on | 22.7 to 24.8 s | 0 each time | 36 to 37 |
+| 3.2 MB, once | 0.13.6 | on | 117.9 s | 0 | 37 |
+
+| Check | Result |
+| --- | --- |
+| `status`, 20 of each, interleaved | Medians of 2.03 s on 0.13.5 and 1.99 s on 0.13.6. Each ended within 5 ms of the link closing |
+| Ctrl-c during a scan and during a pull, three of each on both | Exit 130, within 0.6 s. No crash report |
+| Threads of a `sniff`, three of each | 7 while linked on both. Once the link closed, 6 on 0.13.6 and 7 on 0.13.5 |
+| The Mac's Bluetooth off and on, once on each | Both reconnected, 9.7 s after the drop on 0.13.6 and 9.9 s on 0.13.5 |
+| The device reset under a link, 0.13.6 | Connecting again 1.0 s after the drop with no scan, and served 1.3 s later |
+| The same with no fresh handle, 0.13.6 | 9 tries in 56 s, each `Peripheral no longer available` |
+| The device's power cut, 0.13.6 | The settled connect timed out at 10.0 s, the next try's scan heard nothing in 12 s, and the one after it found the device. Served 31.6 s after the drop |
+
+- **0.13.6 still drops notifications read late,** at the rate 0.13.5 does. The queue stays.
+- **Its CoreBluetooth thread stops once a link's radio is dropped.** 0.13.5's runs until the process
+  ends. A command opens one link, so the thread never piled up here.
+- **The dead handle is wartui's own, not btleplug's.**
+  [A run that lost its link never got it back](#a-run-that-lost-its-link-never-got-it-back) says a
+  disconnect leaves the peripheral in the adapter's table. After every drop here, on both versions,
+  the adapter no longer listed it. The dead handle is the one the transport kept for its settled
+  reconnect, so each connect still needs a fresh one.
+- **Not run:** Linux, a saturated link, the queue filling, and the Mac's first Bluetooth permission
+  dialog, where 0.13.6 releases a radio whose start timed out.
+
 ## What this settles
 
 - The production link passes every check the PC can run, on D0:1C with its ten nodes.
@@ -847,8 +883,8 @@ during most of the 3.2 MB pull on `main`.
   sends under 3 KB/s.
 - **Updates from another central,** a phone or the Pi. Only the bench PC ran them.
 - **A phone on the ATT MTU of 182.** Each phone's rates were measured at 247.
-- **A phone, a Mac or the Pager on the ATT MTU of 247 with esp-radio 1.0.0-rc.0,** and an adapter
-  that holds other connections.
+- **A phone or the Pager on the ATT MTU of 247 with esp-radio 1.0.0-rc.0,** and an adapter that
+  holds other connections.
 - **A node rollback over Bluetooth.** It was not run.
 - **Why the saturated rate moves between two levels.** It is not the build: both images held the
   upper level through a later session of runs.
