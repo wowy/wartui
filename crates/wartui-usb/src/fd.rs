@@ -1,11 +1,11 @@
 //! [`FdPorts`] on `nusb`, and [`adopt`], which takes the descriptor it is built from.
 //!
 //! **A number is adopted only once it names a usbfs node.** Adopting gives the descriptor an
-//! owner that closes it, and by the time `--usb-fd` is read the process holds descriptors of its
-//! own, such as the runtime's. A wrong number adopted, then refused by `nusb`, would close one of
-//! those under its real owner, so [`adopt`] refuses anything that is not a character device of
-//! major [`USB_DEVICE_MAJOR`] first. An OS that withholds the attributes is taken on trust: the
-//! check catches typos and is no security boundary. The one `unsafe` is in `adopt_vetted`, past
+//! owner that closes it, and a phone app's process holds many descriptors of its own, such as the
+//! runtime's. A wrong number adopted, then refused by `nusb`, would close one of those under its
+//! real owner, so [`adopt`] refuses anything that is not a character device of major
+//! [`USB_DEVICE_MAJOR`] first. An OS that withholds the attributes is taken on trust: the check
+//! catches a wrong number and is no security boundary. The one `unsafe` is in `adopt_vetted`, past
 //! that check.
 //!
 //! **Everything an open claims is released when its three handles are dropped, and not after.**
@@ -72,15 +72,15 @@ const CLOSE_DRAIN: Duration = Duration::from_millis(500);
 
 /// Take ownership of descriptor `raw`, a usbfs node this process was handed open.
 ///
-/// The caller's side: `raw` names a descriptor handed to this process for this purpose, by
-/// `termux-usb` or by a shell redirection, that nothing else in the process owns or will close,
-/// and it is adopted once. A number refused here is left open.
+/// The caller's side: `raw` names a descriptor Android's `UsbManager` opened, which the phone app
+/// detached from its own owner and passed on for this purpose. Nothing else in the process owns or
+/// will close it, and it is adopted once. A number refused here is left open.
 ///
 /// # Errors
-/// [`io::ErrorKind::InvalidInput`] for a negative number, for 0, 1 or 2, which are the
-/// terminal's, and for a descriptor that is not a USB device node: not a character device, or
-/// one whose major is not [`USB_DEVICE_MAJOR`]. [`io::ErrorKind::NotFound`] for a number no
-/// descriptor of this process has. Any other error reading what the descriptor is.
+/// [`io::ErrorKind::InvalidInput`] for a negative number, for 0, 1 or 2, which are the process's
+/// standard input, output and error, and for a descriptor that is not a USB device node: not a
+/// character device, or one whose major is not [`USB_DEVICE_MAJOR`]. [`io::ErrorKind::NotFound`]
+/// for a number no descriptor of this process has. Any other error reading what the descriptor is.
 pub fn adopt(raw: RawFd) -> io::Result<OwnedFd> {
     if raw < 0 {
         return Err(io::Error::new(
@@ -92,7 +92,7 @@ pub fn adopt(raw: RawFd) -> io::Result<OwnedFd> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "descriptor {raw} is the terminal's standard input, output or error, never a USB \
+                "descriptor {raw} is the process's standard input, output or error, never a USB \
                  device's"
             ),
         ));
@@ -101,7 +101,7 @@ pub fn adopt(raw: RawFd) -> io::Result<OwnedFd> {
     Ok(adopt_vetted(raw))
 }
 
-/// Refuse `raw` unless it is open and names a usbfs node, so a typo or a stale number is an error
+/// Refuse `raw` unless it is open and names a usbfs node, so a wrong or a stale number is an error
 /// that closes nothing.
 fn usb_node(raw: RawFd) -> io::Result<()> {
     let not_usb = |why: String| {
@@ -119,9 +119,9 @@ fn usb_node(raw: RawFd) -> io::Result<()> {
                 format!("no descriptor {raw} is open"),
             ));
         }
-        // The check guards against typos and is no security boundary. A policy that grants the
-        // device's read, write and ioctl but not its attributes, as an Android SELinux policy
-        // may, would refuse every real descriptor here, so the number is taken on trust.
+        // The check guards against a wrong number and is no security boundary. A policy that
+        // grants the device's read, write and ioctl but not its attributes, as an Android SELinux
+        // policy may, would refuse every real descriptor here, so the number is taken on trust.
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             tracing::debug!(descriptor = raw, error = %e, "descriptor not checked as a USB device");
             return Ok(());
@@ -161,10 +161,10 @@ fn usb_node(raw: RawFd) -> io::Result<()> {
 #[allow(unsafe_code, reason = "std adopts a descriptor by its number only through from_raw_fd")]
 fn adopt_vetted(raw: RawFd) -> OwnedFd {
     // SAFETY: `raw` is open in this process and is not 0, 1 or 2 (`adopt` checked both, and that
-    // it is a usbfs node unless the OS withheld its attributes). It names a descriptor this
-    // process was handed for this purpose, by `termux-usb` or a shell redirection, which nothing
-    // else in the process owns or closes, and the caller adopts it once, so the `OwnedFd` is its
-    // only owner.
+    // it is a usbfs node unless the OS withheld its attributes). It names a descriptor Android's
+    // `UsbManager` opened, which the phone app detached from its own owner and passed on for this
+    // purpose. Nothing else in the process owns or closes it, and the caller adopts it once, so the
+    // `OwnedFd` is its only owner.
     unsafe { OwnedFd::from_raw_fd(raw) }
 }
 
@@ -483,7 +483,7 @@ mod tests {
     use super::{adopt, adopt_vetted};
 
     #[test]
-    fn usb_adopt_refuses_terminal_descriptors_when_given_0_1_or_2() {
+    fn usb_adopt_refuses_standard_descriptors_when_given_0_1_or_2() {
         for raw in [0, 1, 2, -1] {
             let refused = adopt(raw).unwrap_err();
             assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{raw}");

@@ -117,13 +117,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
   `wartui-app`, `wartui-mobile` and `wartui-ffi` compile for a phone. CI checks on every PR that
   none of the five depends on those crates or on `wartui-central`'s Bluetooth stack, and builds all
-  five for `aarch64-linux-android` and `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On
-  Android, where `wartui` runs in a terminal such as Termux, its `radio` is a stub that refuses
-  every call: a terminal there has no Bluetooth of its own.
+  five for `aarch64-linux-android` and `aarch64-apple-ios` (`.github/workflows/wartui.yml`).
 - **`crates/wartui-usb`** — the USB devices wartui drives itself over usbfs, in two halves.
   `FdPorts` (`pipe::Ports`) is a userspace CDC-ACM driver for the bridge's CH343 over a USB
-  descriptor the OS handed over, for a host with no serial ports of its own: a terminal on Android
-  under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). `UsbHci`, on Linux alone, is a
+  descriptor the OS handed over. It is for the phone app's USB link (#536), since Android gives an
+  app no serial ports, and nothing in the tree calls it yet. `UsbHci`, on Linux alone, is a
   `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
   MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
   (`docs/pager-findings.md`). `wartui-pager` runs on it; `examples/hci_check.rs` is its bench check.
@@ -158,10 +156,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `power-cycle`/`fan`/`channels`/`sd`/`sd-log`/`scan`/`ports`/`flash-nodes`/`update-device`/
   `update-nodes`/`bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
   `sd files [pull|delete]` lists, copies and deletes its files over the link, and
-  `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
-  `--usb-fd`, with no Bluetooth (`crates/wartui/README.md` § "Android, in Termux"). CI checks on
-  every PR that `wartui`, on every target, depends on none of `wartui-ffi`, `wartui-mobile` and
-  UniFFI (`.github/workflows/wartui.yml`).
+  `sd-log <PATH>... [--verbose]` prints its files as text. CI checks on every PR that
+  `wartui`, on every target, depends on none of `wartui-ffi`, `wartui-mobile` and UniFFI
+  (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
   `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator

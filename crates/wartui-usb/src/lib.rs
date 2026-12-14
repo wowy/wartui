@@ -1,12 +1,13 @@
 //! The USB devices wartui drives itself, over usbfs on `nusb`. There are two: a bridge's CH343, for
-//! a host with no serial ports of its own, and a Bluetooth adapter, for a host whose kernel driver
-//! cannot carry its data.
+//! an Android app, which has no serial ports of its own, and a Bluetooth adapter, for a host whose
+//! kernel driver cannot carry its data.
 //!
 //! # The CH343
 //!
-//! A terminal on Android under `termux-usb` is handed a USB descriptor and nothing else. `FdPorts`
-//! is the [`Ports`](wartui_bridge::pipe::Ports) adapter over it, beside `wartui-desktop`'s
-//! `SerialPorts`, so the link driver above it is the same code.
+//! Android hands an app a USB descriptor and nothing else. `FdPorts` is the
+//! [`Ports`](wartui_bridge::pipe::Ports) adapter over it, beside `wartui-desktop`'s `SerialPorts`,
+//! so the link driver above it is the same code. It and `adopt` are for the phone app's USB link
+//! (#536), and nothing in the tree calls them yet.
 //!
 //! **A descriptor, because that is all Android gives.** No `/dev/ttyACM*` is reachable from an
 //! app's sandbox. The OS asks the operator for permission per device and per plug, opens the

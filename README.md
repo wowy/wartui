@@ -8,8 +8,7 @@ a Raspberry Pi 5 using a microSD card (like the [HackberryPi5](https://github.co
 Using an NVMe drive is preferred, but not a requirement. If you're running into poor performance on a microSD card,
 please open an [issue](https://github.com/wowy/wartui/issues).
 On an Android phone, the Wartui app runs the device over Bluetooth
-([§ "On an Android phone"](#on-an-android-phone)). wartui itself also runs on a phone in Termux,
-reaching the device over USB ([§ "Android, in Termux"](crates/wartui/README.md#android-in-termux)).
+([§ "On an Android phone"](#on-an-android-phone)).
 
 On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the device. Plugged straight in,
 the Pi garbles the device's longer bursts, and a full batch of sightings from a dense area is one

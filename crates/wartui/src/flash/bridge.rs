@@ -100,7 +100,7 @@ pub async fn run(args: Args) -> Result<()> {
         return over_bluetooth(&args, &remembered).await;
     }
     let named = args.bridge.as_deref().map(|given| (given, canonical(spec(given))));
-    let ports = crate::ports::attached();
+    let ports = wartui_desktop::serial_ports();
     let found = discover_ports(ports.as_ref()).context("listing serial ports")?;
     let ch343s: Vec<PortCandidate> =
         found.iter().filter(|c| could_be_a_bridge(c)).cloned().collect();
@@ -133,10 +133,8 @@ fn link(args: &Args, remembered: &config::Bridge) -> Result<Link> {
     crate::link_for(args.link, args.bridge.as_deref(), remembered.link)
 }
 
-/// Update the bridge named or remembered over Bluetooth, refused before the image is fetched
-/// where this program has no Bluetooth.
+/// Update the bridge named or remembered over Bluetooth.
 async fn over_bluetooth(args: &Args, remembered: &config::Bridge) -> Result<()> {
-    crate::refuse_absent_bluetooth()?;
     let bridge =
         crate::reset::bluetooth_target(args.bridge.as_deref(), remembered, "update-device")
             .map_err(anyhow::Error::msg)?;

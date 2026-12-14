@@ -30,10 +30,9 @@ cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
 
 The Android check compiles bundled SQLite, so it needs the NDK's API 33 clang,
 `aarch64-linux-android33-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
-`AR_aarch64_linux_android`). The AAR's build and `tools/termux/build.sh` share
-`tools/android/ndk.sh`, which finds the NDK and sets all of that. The AAR's on-device test runs
-what `package/build.sh` placed (`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs
-`ANDROID_HOME`.
+`AR_aarch64_linux_android`). The AAR's build sources `tools/android/ndk.sh`, which finds the NDK
+and sets all of that. The AAR's on-device test runs what `package/build.sh` placed
+(`crates/wartui-ffi/README.md` § "Packaging"), and Gradle needs `ANDROID_HOME`.
 
 See the phone app's Compose previews without a device, a PNG each, through the `android` CLI:
 

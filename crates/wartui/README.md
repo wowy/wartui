@@ -87,8 +87,7 @@ board, swapped while the device was off, and starts afresh.
 
 The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The
 channels have a command, `wartui channels`, and a settings row; see "Setting the channels".
-`--log-file PATH` is global; see "When nothing arrives". `--usb-fd N` is global too; see "Android,
-in Termux".
+`--log-file PATH` is global; see "When nothing arrives".
 
 ### Exporting
 
@@ -1530,15 +1529,15 @@ nothing and says how many networks it left out.
   position. A quit saves the position again. At the receiver's next power-up, or when it is plugged
   back in, `run` writes the database back with that position, unless the receiver already holds a
   fix. Orbits under about 4 h old give a near-hot start; older, the almanac and position still give
-  a warm one. The time goes too when the host's clock is trusted: macOS and Android are trusted,
-  and a Linux host is once an NTP client has synchronized or is disciplining its clock by the
-  run's start (`timedatectl`'s `System clock synchronized`, or busybox ntpd's `STA_PLL` on
-  OpenWrt). The ask waits while `g` is open or the run waits for a fix, since both have the
-  receiver send its sky. The log (`--log-file`) gets a `gps aiding sent` line: messages `sent`,
-  `acked` and `refused`, the database's age in `saved_age_s` (negative when the clock that saved
-  it ran ahead), and whether the `position` and `time` went. `gps fix held` says `aided=true`
-  after one. Another type of receiver on the same device refuses the database,
-  which the line counts, until it saves its own. `--no-gps` and `--sim` keep no database.
+  a warm one. The time goes too when the host's clock is trusted: macOS is trusted, and a Linux
+  host is once an NTP client has synchronized or is disciplining its clock by the run's start
+  (`timedatectl`'s `System clock synchronized`, or busybox ntpd's `STA_PLL` on OpenWrt). The ask
+  waits while `g` is open or the run waits for a fix, since both have the receiver send its sky. The
+  log (`--log-file`) gets a `gps aiding sent` line: messages `sent`, `acked` and `refused`, the
+  database's age in `saved_age_s` (negative when the clock that saved it ran ahead), and whether the
+  `position` and `time` went. `gps fix held` says `aided=true` after one. Another type of receiver on
+  the same device refuses the database, which the line counts, until it saves its own. `--no-gps` and
+  `--sim` keep no database.
 - **`--lat`/`--lon` is for testing only.** WDGWars and WiGLE ban fixed positions, so the capture is
   marked as test data: `upload` refuses it, and `export` warns.
 - **A receiver is found without being named.** Each serial port that is not the device or a node is tried
@@ -1843,10 +1842,6 @@ dropped cannot connect at all, and reads `could not connect to XX:YY in 10s, tho
 advertises`, a message that names the fix: forget the device in System Settings → Bluetooth, then
 pair again inside the window. Every disconnect on macOS logs `Shouldn't get anything but Ok!` from
 btleplug at error level; it is harmless.
-
-**On Android, a terminal cannot pair.** A terminal there, Termux included, has no Bluetooth of
-its own: `pair` opens the window and no more, and wartui reaches the device over USB with
-`--link usb` ("Android, in Termux").
 
 On a desktop with a Bluetooth agent, the first `--link bluetooth` connection inside the pairing
 window may raise the desktop's own pairing prompt. Accepting it pairs the PC. `wartui bluetooth
@@ -2237,7 +2232,7 @@ The workspace adapts to the target on its own:
 | libdbus                   | `wartui-desktop` turns on `libdbus-sys`'s `vendored`        | The target has no libdbus to link, so it builds from source                                                                   |
 | 64-bit atomics            | `wartui-bridge` and `wartui-core` use `portable-atomic`     | 32-bit MIPS has no `AtomicU64` in std; portable-atomic's is lock-based there                                                  |
 | A plain static executable | `.cargo/config.toml` sets `-C relocation-model=static`      | Zig's static-pie fails to link on MIPS when stripped, and unstripped dies with SIGILL at the first thread start               |
-| `nusb`                    | The root `Cargo.toml` patches it to a fork with a fix       | nusb 0.2.9's usbfs timer does not compile against rustix's libc backend there                                                 |
+| `nusb`, in the Pager app  | The root `Cargo.toml` patches it to a fork with a fix       | nusb 0.2.9's usbfs timer does not compile against rustix's libc backend there                                                 |
 
 A `RUSTFLAGS` in the environment replaces the config's flags rather than adding to them. Include
 `-C relocation-model=static` in it.
@@ -2250,69 +2245,6 @@ On this target the view does not start: `run` stops at `preparing the terminal` 
 `Not a tty (os error 25)`. rustix 1.1.6 cannot set a terminal's modes on 32-bit MIPS under musl.
 The commands that draw no view run. [`docs/pager-findings.md`](../../docs/pager-findings.md) has
 the cause and a WiFi Pineapple Pager bench.
-
-## Android, in Termux
-
-wartui runs on an Android phone, in Termux, with the device on the phone's USB port. It is for
-bench work with a phone as the host. It is a terminal program, not an app.
-
-A terminal on Android has no serial ports. `termux-usb` asks Android for the device's DATA port,
-opens it and hands wartui the open descriptor, and `tools/termux/wartui-usb` does that for you.
-wartui then drives the port's USB-serial chip itself. The global flag behind it is `--usb-fd N`, also read from
-`TERMUX_USB_FD`, the variable `termux-usb -E` sets.
-
-You need:
-
-- Termux and the Termux:API app, both from Termux's GitHub releases, and `pkg install termux-api`
-  in Termux. Take Termux's `apt-android-7` build. The two must come from the same source to work
-  together, and on Android 17 F-Droid's Termux is refused as too old. Android warns that each is
-  built for an older version: install anyway. Google Play's Termux is a different app, not the one
-  this is tested with;
-- Android 13 or later;
-- a USB-C cable from the phone to the device's DATA port. The phone powers what that port
-  powers.
-
-Build it on a computer with the Android NDK, then copy it and the script to the phone:
-
-```sh
-tools/termux/build.sh
-adb push target/aarch64-linux-android/release/wartui tools/termux/wartui-usb /sdcard/Download/
-```
-
-In Termux, after `termux-setup-storage` once:
-
-```sh
-cp ~/storage/downloads/wartui ~/storage/downloads/wartui-usb $PREFIX/bin/
-chmod +x $PREFIX/bin/wartui $PREFIX/bin/wartui-usb
-```
-
-Run every command through `wartui-usb`, with wartui's arguments:
-
-```sh
-wartui-usb status
-wartui-usb run --gps device
-```
-
-Android asks for permission to use the DATA port once per plug. With several USB devices attached,
-name the device's DATA port: `WARTUI_USB_DEVICE=/dev/bus/usb/001/002 wartui-usb status`
-(`termux-usb -l` lists them). Plain `wartui` with no descriptor says to run it through `wartui-usb`.
-
-| Works                                                   | Notes                                          |
-|---------------------------------------------------------|------------------------------------------------|
-| `ports`, `status`, `sniff`, `run`                       | `run --gps device` positions from the device   |
-| `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd` |                                                |
-| `update-nodes --image`, `update-device --image`         | Over the link, from an image file on the phone |
-| `bluetooth pair`, `bluetooth forget`                    | Over USB: `pair` opens the pairing window      |
-| `export`, `--sim`                                       | Need no device                                 |
-
-| Does not work                         | Why                                                               |
-|---------------------------------------|-------------------------------------------------------------------|
-| `--link bluetooth`                    | A terminal has no route to the phone's Bluetooth                  |
-| `flash-nodes`, a new board's setup    | Both need `espflash` and a serial port                            |
-| A GPS puck on the phone               | No serial ports; use `--gps device`                               |
-| Firmware built from a checkout        | The phone has no checkout; pass `--image`, or use a release build |
-
-Termux's extra-keys row has `ESC` and the arrow keys. `q` quits the view.
 
 ## Capture metadata
 
