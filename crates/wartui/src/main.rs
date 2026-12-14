@@ -46,6 +46,7 @@ use crate::config::Link;
 
 mod analyze;
 mod bench;
+mod ble_bench;
 mod bluetooth;
 mod channels;
 mod config;
@@ -143,6 +144,9 @@ enum Command {
     /// cost the disk.
     #[command(hide = true)]
     Bench(bench::Args),
+    /// Load the device's link, either way, and measure it.
+    #[command(hide = true)]
+    BleBench(ble_bench::Args),
     /// Cold-start the device's GPS receiver, or with `--dump` measure its navigation database.
     #[command(hide = true)]
     GpsColdStart(gps_bench::Args),
@@ -213,6 +217,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
         Some(Command::Ota(args)) => ota::run(args).await,
         Some(Command::Bluetooth(args)) => interruptible(bluetooth::run(args)).await,
         Some(Command::Bench(args)) => bench::run(args).await,
+        Some(Command::BleBench(args)) => interruptible(ble_bench::run(args)).await,
         Some(Command::GpsColdStart(args)) => interruptible(gps_bench::run(args)).await,
     };
     // Printed now, in the form std prints for a `main` returning `anyhow::Result`: what follows

@@ -494,7 +494,45 @@ pub enum HostToBridge {
     /// stay deaf on some channels until they restart, so a host asks after an update, which
     /// reboots them together.
     RestartNodes,
+    /// BENCH ONLY (issue #641): start, replace or stop a load of [`BridgeToHost::BenchRecord`]s.
+    /// It ends by itself, or when the host queue changes owner.
+    Bench {
+        /// Echoed by every record of the load, so a host skips what an earlier one left queued.
+        run: u8,
+        /// The load.
+        load: BenchLoad,
+    },
 }
+
+/// A bench load toward the host ([`HostToBridge::Bench`]). Both kinds wait for room in the bulk
+/// queue rather than evict, and end with one record whose `end` is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub enum BenchLoad {
+    /// End the running load. No `end` record follows.
+    Stop,
+    /// Keep the bulk queue near full.
+    Saturate {
+        /// For how long.
+        secs: u16,
+    },
+    /// Queue a fixed number of records at a fixed rate.
+    Burst {
+        /// How many, the `end` record among them.
+        records: u32,
+        /// How many a second.
+        rate: u32,
+    },
+}
+
+/// The padding of a [`BridgeToHost::BenchRecord`], which makes it [`BENCH_RECORD_LEN`] bytes.
+pub const BENCH_PAD: usize = 1015;
+
+/// An encoded [`BridgeToHost::BenchRecord`] without its framing: its code, `run`, `seq`, `end`,
+/// the padding's two-byte length and [`BENCH_PAD`].
+pub const BENCH_RECORD_LEN: usize = 1 + 1 + 4 + 1 + 2 + BENCH_PAD;
+
+/// A bench record's padding.
+pub type BenchPad = Vec<u8, BENCH_PAD>;
 
 /// How long [`HostToBridge::OpenPairing`] opens the pairing window.
 pub const PAIR_WINDOW_SECS: u16 = 120;
@@ -668,6 +706,20 @@ pub enum BridgeToHost {
     NodesRestarted {
         /// How it went: never [`PowerOutcome::NotDriven`], since it names no slot.
         outcome: PowerOutcome,
+    },
+    /// BENCH ONLY (issue #641): one record of a [`HostToBridge::Bench`] load, always
+    /// [`BENCH_RECORD_LEN`] bytes. A bulk frame, and never logged to the card.
+    BenchRecord {
+        /// Echoes the command's `run`.
+        run: u8,
+        /// Counts up from 0.
+        #[serde(with = "postcard::fixint::le")]
+        seq: u32,
+        /// Whether it is the load's last.
+        end: bool,
+        /// [`BENCH_PAD`] bytes of nothing.
+        #[serde(with = "bytes")]
+        pad: BenchPad,
     },
 }
 

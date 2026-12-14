@@ -25,6 +25,7 @@
 #![no_std]
 
 pub mod beacon;
+pub mod bench;
 pub mod ble;
 pub mod bonds;
 pub mod bus;

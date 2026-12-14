@@ -294,7 +294,7 @@ const fn trust_text(central: &Central) -> &'static str {
 }
 
 /// A connected Bluetooth host: whether it may be served, and its link.
-fn central_text(central: &Central) -> String {
+pub(crate) fn central_text(central: &Central) -> String {
     let mut text = format!("{}, MTU {}", trust_text(central), central.mtu);
     match central.phy {
         0 => {}

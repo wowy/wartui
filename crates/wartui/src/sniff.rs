@@ -294,6 +294,8 @@ fn message_line(message: &BridgeToHost, board: NodeBoard) -> String {
         | BridgeToHost::Undelivered { .. }
         | BridgeToHost::PowerCycled { .. }
         | BridgeToHost::NodesRestarted { .. } => "",
+        // `wartui ble-bench` alone asks for these.
+        BridgeToHost::BenchRecord { .. } => "bench ",
     };
     format!("# {label}{}", message_text(message, board).text)
 }

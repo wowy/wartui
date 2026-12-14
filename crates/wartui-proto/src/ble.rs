@@ -122,17 +122,24 @@ impl Rest {
 /// bytes in the first, so at this MTU none arrives as a chain (`docs/ble-host-link-findings.md`,
 /// "The host stop, found"). esp-radio 1.0.0-rc.0 copies a whole chain (esp-rs/esp-hal#6799),
 /// and no bench has run an MTU that lets one arrive, so the MTU stays (issue #641).
-pub const ATT_MTU: u16 = 182;
+pub const ATT_MTU: u16 = 247;
 
 /// The most value bytes one write to Down carries: [`ATT_MTU`] less the ATT opcode and handle.
 ///
 /// A central on the C6's MTU cannot write more. wartui's transport caps its pieces at it whatever
 /// the MTU, so it also updates a bridge whose C6 serves a larger one.
-pub const DOWN_VALUE_MAX: usize = ATT_MTU as usize - 3;
+///
+/// A constant of its own on the bench branch, so an arm of [`ATT_MTU`] leaves the write size alone.
+pub const DOWN_VALUE_MAX: usize = 179;
 
 const _: () = assert!(
-    ATT_MTU as usize + 8 <= 190,
-    "an ATT PDU of ATT_MTU bytes makes an ACL packet the C6's controller chains"
+    DOWN_VALUE_MAX <= ATT_MTU as usize - 3,
+    "a write to Down is longer than an ATT PDU of ATT_MTU bytes carries"
+);
+
+const _: () = assert!(
+    ATT_MTU as usize + 4 <= 255,
+    "an ATT PDU of ATT_MTU bytes makes more than 255 bytes of ACL data"
 );
 
 /// The host stream bytes the C6 holds until it notifies them: a byte ring, oldest first.

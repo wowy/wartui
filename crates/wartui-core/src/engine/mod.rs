@@ -674,7 +674,9 @@ impl FleetEngine {
             | BridgeToHost::SdFiles { .. }
             | BridgeToHost::SdData { .. }
             | BridgeToHost::SdRead { .. }
-            | BridgeToHost::SdDeleted { .. } => {}
+            | BridgeToHost::SdDeleted { .. }
+            // `wartui ble-bench` alone asks for these.
+            | BridgeToHost::BenchRecord { .. } => {}
         }
     }
 

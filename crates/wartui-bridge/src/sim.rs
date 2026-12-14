@@ -76,6 +76,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use wartui_proto::bench::{Due, Load};
 use wartui_proto::bus::{
     Assign, Board, Capabilities, DieTemp, DownMsg, DownType, Heartbeat, MAX_SLOTS, NODE_VERSION,
     NodeBoard, NodeBus, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
@@ -909,6 +910,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
     let mut sd = SimSd::new();
     // When the pairing window an `OpenPairing` opened closes.
     let mut pairing_until: Option<tokio::time::Instant> = None;
+    let mut bench: Option<tokio::task::JoinHandle<()>> = None;
 
     loop {
         // A format ending first, so a `Status` asked for after it shows the card ready.
@@ -1036,6 +1038,16 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 }
                 // It holds no bond to clear.
                 HostToBridge::ClearBonds => None,
+                // Its records follow from a task of their own, as the P4's do.
+                HostToBridge::Bench { run, load } => {
+                    if let Some(running) = bench.take() {
+                        running.abort();
+                    }
+                    bench = Load::start(run, load, elapsed_ms(started).into()).map(|load| {
+                        tokio::spawn(run_bench(plumbing.events.clone(), load, started))
+                    });
+                    None
+                }
                 // Answered when the format ends, or at once while one runs.
                 HostToBridge::FormatSd => sd.format(),
                 HostToBridge::Reset => Some(BridgeToHost::Log {
@@ -1140,6 +1152,25 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
             }
         }
         plumbing.commands.done(1);
+    }
+}
+
+/// Send `load`'s records, one a millisecond at most, so it saturates at about 1 MB/s.
+async fn run_bench(events: mpsc::Sender<LinkEvent>, mut load: Load, started: tokio::time::Instant) {
+    let now = || u64::from(elapsed_ms(started));
+    loop {
+        match load.due(now()) {
+            Due::Over => return,
+            Due::In(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+            Due::Now => {
+                let at = now();
+                if events.send(LinkEvent::Message(load.record(at))).await.is_err() {
+                    return;
+                }
+                load.sent(at);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
     }
 }
 

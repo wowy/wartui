@@ -166,6 +166,7 @@ pub fn own(shared: &Shared, input: Input) -> Effects {
     shared.owner.set(owner);
     let moved = owner.holder() != before;
     if moved {
+        crate::bench::end(shared);
         crate::sd_log::owner(shared, input, before, owner.holder());
     }
     for effect in &effects {

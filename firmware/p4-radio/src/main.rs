@@ -22,6 +22,7 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+mod bench;
 mod ble;
 mod config;
 mod last_panic;

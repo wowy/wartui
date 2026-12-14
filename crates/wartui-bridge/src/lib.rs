@@ -58,6 +58,7 @@
 //! `wartui-desktop`'s `BleRadio` is the adapter built on btleplug. A stack that pairs on request is
 //! a [`pairer::Pairer`]. This crate names no desktop I/O library, so it compiles for a phone.
 
+pub mod bench;
 pub mod ble;
 mod gate;
 pub mod pace;

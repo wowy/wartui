@@ -15,15 +15,16 @@ use wartui_proto::bus::{
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::link::{
-    BRIDGE_TO_HOST_CODES, BRIDGE_VERSION, BluetoothStatus, BridgeHealth, BridgeToHost, Central,
-    FRAME_VERSION, FrameAccumulator, FromNodeBody, GPS_FRAME, GPS_WRITE_MAX, GpsBytes,
-    GpsWriteBytes, HOST_TO_BRIDGE_CODES, HostOwner, HostToBridge, LinkError, LoopPhase, MAX_FRAME,
-    MAX_HOST_FRAME, MAX_NODE_DOWN, MAX_NODE_PAYLOAD, PairWindow, PowerOutcome, QueueId, QueueStat,
-    QueueStats, RadioInfo, RadioLinkStats, Reads, Ready, ReadyCore, ReadyRest, SD_DATA_MAX,
-    SD_FILES_MAX, SD_READ_MAX, SdDataBytes, SdFile, SdFileOutcome, SdFormatOutcome, SdLog,
-    SdLogState, SdState, SdStatus, SupplyStats, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered,
-    UpdateOp, UpdateStatusBytes, cache_chunk_body, crc16, decode_frame, decode_host_frame,
-    encode_frame, encode_host_frame, image_tag,
+    BENCH_PAD, BENCH_RECORD_LEN, BRIDGE_TO_HOST_CODES, BRIDGE_VERSION, BenchLoad, BenchPad,
+    BluetoothStatus, BridgeHealth, BridgeToHost, Central, FRAME_VERSION, FrameAccumulator,
+    FromNodeBody, GPS_FRAME, GPS_WRITE_MAX, GpsBytes, GpsWriteBytes, HOST_TO_BRIDGE_CODES,
+    HostOwner, HostToBridge, LinkError, LoopPhase, MAX_FRAME, MAX_HOST_FRAME, MAX_NODE_DOWN,
+    MAX_NODE_PAYLOAD, PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioInfo,
+    RadioLinkStats, Reads, Ready, ReadyCore, ReadyRest, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX,
+    SdDataBytes, SdFile, SdFileOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus,
+    SupplyStats, ToNodeBody, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateOp, UpdateStatusBytes,
+    cache_chunk_body, crc16, decode_frame, decode_host_frame, encode_frame, encode_host_frame,
+    image_tag,
 };
 use wartui_proto::plan::{PlanSettings, Planner, SparseNodes};
 use wartui_proto::radio_link::update::{OP_MAX, Op};
@@ -81,6 +82,8 @@ fn sample_commands() -> Vec<HostToBridge, 25> {
         .expect("sample_commands has room");
     v.push(HostToBridge::DeleteSdFile { file: 12_345_678 }).expect("sample_commands has room");
     v.push(HostToBridge::RestartNodes).expect("sample_commands has room");
+    v.push(HostToBridge::Bench { run: 3, load: BenchLoad::Burst { records: 500, rate: 2_000 } })
+        .expect("sample_commands has room");
     v
 }
 
@@ -365,6 +368,13 @@ fn sample_events() -> Vec<BridgeToHost, 48> {
     for outcome in [PowerOutcome::Done, PowerOutcome::NoCarrier, PowerOutcome::Failed] {
         v.push(BridgeToHost::NodesRestarted { outcome }).expect("sample_events has room");
     }
+    v.push(BridgeToHost::BenchRecord {
+        run: 3,
+        seq: 70_000,
+        end: true,
+        pad: BenchPad::from_slice(&[0x55; 4]).expect("fits"),
+    })
+    .expect("sample_events has room");
     v
 }
 
@@ -804,7 +814,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
     // Postcard writes a variant as its index, so these are the wire.
     let mut buf = [0u8; MAX_HOST_FRAME];
     let commands = sample_commands();
-    assert_eq!(commands.len(), 24, "one of each");
+    assert_eq!(commands.len(), 25, "one of each");
     for (want, cmd) in (0u8..).zip(&commands) {
         assert_eq!(postcard::to_slice(cmd, &mut buf).expect("encodes")[0], want, "{cmd:?}");
     }
@@ -835,6 +845,7 @@ fn link_codec_pins_variant_indices_when_encoded() {
         (15, BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Done }),
         (16, BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }),
         (17, BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done }),
+        (18, BridgeToHost::BenchRecord { run: 0, seq: 0, end: false, pad: BenchPad::new() }),
     ];
     for (want, event) in &events {
         assert_eq!(postcard::to_slice(event, &mut buf).expect("encodes")[0], *want, "{event:?}");
@@ -843,6 +854,19 @@ fn link_codec_pins_variant_indices_when_encoded() {
     assert_eq!(postcard::to_slice(&undelivered, &mut buf).expect("encodes"), [8, 1, 2]);
     let no_image = BridgeToHost::Undelivered { id: 1, reason: Undelivered::NoImage };
     assert_eq!(postcard::to_slice(&no_image, &mut buf).expect("encodes"), [8, 1, 3]);
+}
+
+#[test]
+fn link_encodes_bench_record_at_its_stated_length_whatever_the_sequence_number() {
+    for seq in [0, 127, 128, u32::MAX] {
+        let pad = BenchPad::from_slice(&[0x55; BENCH_PAD]).expect("fits");
+        let event = BridgeToHost::BenchRecord { run: 255, seq, end: false, pad };
+        let mut buf = [0u8; MAX_FRAME];
+        assert_eq!(postcard::to_slice(&event, &mut buf).expect("encodes").len(), BENCH_RECORD_LEN);
+        let mut out = [0u8; MAX_FRAME];
+        let n = encode_frame(&event, &mut out).expect("encodes");
+        assert_eq!(decode_bridge(&mut out[..n - 1]).expect("decodes"), event);
+    }
 }
 
 #[test]

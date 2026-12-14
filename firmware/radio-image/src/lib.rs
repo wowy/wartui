@@ -53,6 +53,9 @@ const RADIO_INPUTS: &[&str] = &[
     "../p4-radio/partitions.csv",
     "../p4-radio/rust-toolchain.toml",
     "../p4-radio/.cargo",
+    "../vendor-esp-radio/src",
+    "../vendor-esp-radio/build.rs",
+    "../vendor-esp-radio/Cargo.toml",
     "../common/src",
     "../common/Cargo.toml",
     "../../crates/wartui-proto/src",
@@ -60,7 +63,13 @@ const RADIO_INPUTS: &[&str] = &[
 ];
 
 /// The C6's build-time settings (`firmware/p4-radio/src/config.rs`), passed through.
-const RADIO_ENV: &[&str] = &["WARTUI_RADIO_UP_QUEUE_BYTES", "WARTUI_RADIO_CONN_INTERVAL_MS"];
+const RADIO_ENV: &[&str] = &[
+    "WARTUI_RADIO_UP_QUEUE_BYTES",
+    "WARTUI_RADIO_CONN_INTERVAL_MS",
+    // The bench's (`firmware/p4-radio/src/bench.rs`).
+    "WARTUI_BENCH_FIRST_MBUF_ONLY",
+    "WARTUI_BENCH_DROP_HOST_BYTES_EVERY",
+];
 
 /// The build time when git cannot say: 2026-11-28T00:00:00Z.
 const FALLBACK_EPOCH: &str = "1795824000";

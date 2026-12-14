@@ -84,6 +84,7 @@ use wartui_proto::radio_link::{
 };
 use wartui_proto::reset::ResetCause;
 
+use crate::bench::Bench;
 use crate::ble::Ble;
 use crate::config::UP_QUEUE_BYTES;
 
@@ -130,12 +131,14 @@ pub struct Shared {
     pub up_freed: Signal<NoopRawMutex, ()>,
     /// The Bluetooth side.
     pub ble: Ble,
+    /// The bench's counts (`src/bench.rs`).
+    pub bench: Bench,
 }
 
 impl Shared {
     /// Nothing queued yet. The ring is static, so it is never on the stack.
     pub fn new(up: &'static UpQueue, ble: Ble) -> Self {
-        Self { up, wake: Signal::new(), up_freed: Signal::new(), ble }
+        Self { up, wake: Signal::new(), up_freed: Signal::new(), ble, bench: Bench::new() }
     }
 
     /// Bytes the ring has free. The writer reads a record whole, so none is pinned.
@@ -417,6 +420,7 @@ impl Link {
         match down {
             Down::GetRadioStatus => shared.push(&Up::RadioStatus(self.status(shared))),
             Down::HostStart { at } => crate::ble::host_start(shared, at),
+            Down::HostBytes { .. } if shared.bench.discards() => {}
             Down::HostBytes { at, bytes } => crate::ble::host_bytes(shared, at, bytes),
             Down::Bonds { bonds, window_ms, wardrive_esp } => {
                 crate::ble::take_bonds(shared, bonds, window_ms, wardrive_esp);
@@ -564,6 +568,7 @@ async fn read_packets(
             crate::ble::repeat_credit(shared);
             crate::ble::repeat_bond(shared);
             crate::ble::repeat_health(shared);
+            crate::bench::say(shared);
         }
         // The stop bit is read before the drain: a stopped DMA lands nothing more, so the drain
         // took everything, and a restart, which resets every descriptor, loses only what is in

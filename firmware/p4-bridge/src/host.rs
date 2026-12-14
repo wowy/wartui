@@ -197,6 +197,7 @@ pub fn take_frame(frame: &mut [u8], source: Source, shared: &Shared) {
         HostToBridge::DeleteSdFile { file } => {
             crate::sd::request_files(shared, FileRequest::Delete { file: *file });
         }
+        HostToBridge::Bench { run, load } => crate::bench::set(shared, *run, *load),
     }
 }
 

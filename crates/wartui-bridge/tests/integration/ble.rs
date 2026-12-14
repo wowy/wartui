@@ -195,6 +195,56 @@ fn ble_writer_caps_piece_when_mtu_allows_more() {
     }
 }
 
+/// The size of each group's full writes, over `groups` groups of one long frame each, after
+/// checking that only the last write of a group is short and the frame is whole.
+fn swept(writer: &mut DownWriter, groups: usize) -> Vec<usize> {
+    let cmd = to_node(1000);
+    let mut sizes = Vec::new();
+    for _ in 0..groups {
+        let writes = alone(writer, &cmd);
+        let size = writes[0].bytes.len();
+        let (last, full) = writes.split_last().unwrap();
+        assert!(!full.is_empty());
+        assert!(full.iter().all(|w| w.bytes.len() == size));
+        assert!(last.bytes.len() <= size);
+        assert_eq!(frames(&writes), std::slice::from_ref(&cmd));
+        sizes.push(size);
+    }
+    sizes
+}
+
+#[test]
+fn ble_writer_steps_write_size_by_one_a_group_when_sweeping() {
+    let mut writer = DownWriter::sweeping(247, &(182..=185));
+    assert_eq!(swept(&mut writer, 6), [182, 183, 184, 185, 182, 183]);
+}
+
+#[test]
+fn ble_writer_holds_the_size_when_sweeping_a_group_of_one_write() {
+    let mut writer = DownWriter::sweeping(247, &(182..=185));
+    alone(&mut writer, &HostToBridge::GetStatus);
+    assert_eq!(swept(&mut writer, 2), [182, 183], "a short write is no write of 182");
+}
+
+#[test]
+fn ble_writer_keeps_within_the_mtu_when_sweeping_past_it() {
+    let mut writer = DownWriter::sweeping(182, &(178..=244));
+    assert_eq!(swept(&mut writer, 3), [178, 179, 178]);
+}
+
+#[test]
+fn ble_writer_never_leaves_more_than_a_group_unanswered_when_sweeping_small_sizes() {
+    let mut writer = DownWriter::sweeping(247, &(20..=24));
+    for _ in 0..5 {
+        let writes = alone(&mut writer, &to_node(1000));
+        assert!(writes.len() > 14, "the frame takes several groups' worth");
+        let unanswered =
+            writes.chunk_by(|a, _| a.kind == WriteKind::Command).map(<[DownWrite]>::len).max();
+        assert_eq!(unanswered, Some(7));
+        assert_eq!(writes.last().unwrap().kind, WriteKind::Request);
+    }
+}
+
 #[test]
 fn ble_writer_splits_frame_into_mtu_less_header_when_frame_is_long() {
     let cmd = to_node(1000);

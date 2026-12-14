@@ -926,8 +926,6 @@ dependencies = [
 [[package]]
 name = "esp-radio"
 version = "1.0.0-rc.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03d2d430202f8dfb1492bc37aed60c361e76279a74d62a843a2fb681c01a4d4f"
 dependencies = [
  "allocator-api2",
  "bt-hci 0.9.0",

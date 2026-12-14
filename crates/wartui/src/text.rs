@@ -356,6 +356,7 @@ pub(crate) fn message_text(msg: &BridgeToHost, board: NodeBoard) -> MessageText 
         BridgeToHost::SdDeleted { file, outcome } => {
             ("sd", format!("deleted LOG/{file:08}.BIN: {outcome:?}"))
         }
+        BridgeToHost::BenchRecord { seq, .. } => ("bench", format!("record {seq}")),
     };
     MessageText { kind, text }
 }

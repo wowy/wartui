@@ -182,6 +182,7 @@
 //! It fails with the radio's own error rather than a [`TransportError`], whose text would flatten
 //! the kind a phone names the remedy by.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -591,6 +592,8 @@ pub struct DownWrite {
 pub struct DownWriter {
     /// The most bytes one write carries.
     piece: usize,
+    /// The sizes `piece` steps through, one a group, when the bench sets them (`crate::bench`).
+    sweep: Option<RangeInclusive<usize>>,
     /// Whether the next frame offered is this connection's first, which goes behind a `0x00`.
     lead: bool,
     /// The frames offered since the last take, encoded end to end.
@@ -602,7 +605,23 @@ impl DownWriter {
     /// header, at most [`DOWN_VALUE_MAX`], and its first frame is encoded behind a `0x00`.
     #[must_use]
     pub fn new(mtu: u16) -> Self {
-        Self { piece: piece_for(mtu), lead: true, run: Vec::new() }
+        match crate::bench::write_sizes() {
+            Some(sizes) => Self::sweeping(mtu, &sizes),
+            None => Self { piece: piece_for(mtu), sweep: None, lead: true, run: Vec::new() },
+        }
+    }
+
+    /// [`Self::new`], cutting each group into pieces of the next of `sizes`, up to what `mtu`
+    /// carries, rather than at most [`DOWN_VALUE_MAX`].
+    ///
+    /// A frame can then take more writes than a group, so every [`GROUP_WRITES`]th is a request,
+    /// which keeps the C6's queue from overflowing.
+    #[must_use]
+    pub fn sweeping(mtu: u16, sizes: &RangeInclusive<usize>) -> Self {
+        let room = usize::from(mtu.saturating_sub(ATT_HEADER)).max(1);
+        let first = (*sizes.start()).clamp(1, room);
+        let last = (*sizes.end()).clamp(first, room);
+        Self { piece: first, sweep: Some(first..=last), lead: true, run: Vec::new() }
     }
 
     /// Add `cmd`'s frame to the group, encoded as on USB and, as the connection's first, behind a
@@ -633,6 +652,16 @@ impl DownWriter {
             .collect();
         if let Some(last) = writes.last_mut() {
             last.kind = WriteKind::Request;
+        }
+        if let Some(sizes) = &self.sweep {
+            for write in writes.iter_mut().skip(GROUP_WRITES - 1).step_by(GROUP_WRITES) {
+                write.kind = WriteKind::Request;
+            }
+            // A lone write carries a remainder, so its size has not gone out yet.
+            if writes.len() > 1 {
+                self.piece =
+                    if self.piece < *sizes.end() { self.piece + 1 } else { *sizes.start() };
+            }
         }
         writes
     }
@@ -1564,10 +1593,12 @@ async fn send(
     writes: Vec<DownWrite>,
     label: &str,
 ) -> Result<(), Failure> {
-    for write in writes {
+    let last = writes.len().saturating_sub(1);
+    for (i, write) in writes.into_iter().enumerate() {
         let written =
             tokio::time::timeout(WRITE_WITHIN, connection.write(&write.bytes, write.kind));
         match written.await {
+            Ok(Ok(())) if i < last => crate::bench::note_full(write.bytes.len()),
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 // Only a request carries the C6's answer; a write without response fails locally.

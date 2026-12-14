@@ -120,4 +120,7 @@ opt-level = 3
 # is fetchable only while a ref holds it. Back to crates.io once a `trouble-host` release builds
 # on `bt-hci` 0.11.
 [patch.crates-io]
+# BENCH ONLY (issue #641): the published 1.0.0-rc.0 with a count of received ACL packets and a
+# build switch that copies only the first buffer of a chained one.
+esp-radio = { path = "../vendor-esp-radio" }
 trouble-host = { git = "https://github.com/wowy/trouble", rev = "b048afad96c1aa9df3f0350b28e13ff94b7812f0" }

@@ -79,6 +79,7 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+mod bench;
 mod ble;
 mod bonds;
 mod cache;
@@ -100,7 +101,7 @@ mod wardrive_esp;
 
 use core::cell::{Cell, RefCell};
 
-use embassy_futures::join::{join, join4};
+use embassy_futures::join::{join, join3, join4};
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -305,6 +306,8 @@ pub struct Shared {
     sd_log: &'static sd_log::SdLog,
     /// The P4's temperature sensor, read for each `Status` (`src/tsens.rs`).
     tsens: tsens::Tsens,
+    /// The bench's load (`src/bench.rs`).
+    bench: bench::Bench,
 }
 
 impl Shared {
@@ -375,6 +378,7 @@ impl Shared {
             // After `Cache::new` mapped the PSRAM, the last of esp-hal's other analog I2C
             // writes (`src/tsens.rs`).
             tsens: tsens::init(tsens),
+            bench: bench::Bench::new(),
         }
     }
 
@@ -820,7 +824,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
                 fan::run(fan_pins, shared),
                 fleet::run(shared),
                 wardrive_esp::run(shared),
-                join(sd::run(sd_pins, shared), sd_log::run(shared)),
+                join3(sd::run(sd_pins, shared), sd_log::run(shared), bench::run(shared)),
             ),
         ),
     )

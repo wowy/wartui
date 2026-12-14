@@ -56,7 +56,8 @@ pub const fn is_priority(msg: &BridgeToHost) -> bool {
         | BridgeToHost::Gps { .. }
         | BridgeToHost::SdFiles { .. }
         | BridgeToHost::SdData { .. }
-        | BridgeToHost::SdRead { .. } => false,
+        | BridgeToHost::SdRead { .. }
+        | BridgeToHost::BenchRecord { .. } => false,
     }
 }
 
@@ -187,6 +188,12 @@ impl<const P: usize, S: AsRef<[u8]> + AsMut<[u8]>> HostQueueIn<P, S> {
     #[must_use]
     pub fn bulk_capacity(&self) -> usize {
         self.bulk.capacity()
+    }
+
+    /// How many of those bytes are in use, each frame counted with its two-byte length.
+    #[must_use]
+    pub fn bulk_len(&self) -> usize {
+        self.bulk.len_bytes()
     }
 
     /// Both rings' depth, deepest point and drops, priority first.

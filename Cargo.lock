@@ -3862,6 +3862,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "ratatui",
+ "sha2 0.11.3",
  "syn 3.0.10",
  "tempfile",
  "tokio",

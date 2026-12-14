@@ -8,9 +8,9 @@ use wartui_proto::crc::crc32;
 use wartui_proto::fleet::{Report, ScanMode};
 use wartui_proto::host_owner::{Holder, Input};
 use wartui_proto::link::{
-    BRIDGE_VERSION, BridgeToHost, GpsBytes, LinkError, LogStr, LoopPhase, MAX_FRAME, PowerOutcome,
-    Reads, Ready, ReadyCore, ReadyRest, SdFileOutcome, SdFormatOutcome, Trial, Undelivered,
-    UpdateStatusBytes, decode_frame, encode_frame,
+    BRIDGE_VERSION, BenchPad, BridgeToHost, GpsBytes, LinkError, LogStr, LoopPhase, MAX_FRAME,
+    PowerOutcome, Reads, Ready, ReadyCore, ReadyRest, SdFileOutcome, SdFormatOutcome, Trial,
+    Undelivered, UpdateStatusBytes, decode_frame, encode_frame,
 };
 use wartui_proto::plan::ChannelSet;
 use wartui_proto::reset::ResetCause;
@@ -375,6 +375,7 @@ fn sd_log_logged_pins_each_variant_when_bridge_sends_it() {
         (BridgeToHost::SdData { file: 1, offset: 0, bytes: heapless::Vec::new() }, false),
         (BridgeToHost::SdRead { file: 1, offset: 0, outcome: SdFileOutcome::Gone }, false),
         (BridgeToHost::SdDeleted { file: 1, outcome: SdFileOutcome::Done }, true),
+        (BridgeToHost::BenchRecord { run: 0, seq: 0, end: false, pad: BenchPad::new() }, false),
     ];
     for (msg, want) in &cases {
         assert_eq!(logged(msg), *want, "{msg:?}");

@@ -22,6 +22,7 @@ colorgrad = { version = "0.8", default-features = false, features = ["preset"] }
 # Named by its library, `md5`, so `cargo machete` matches it to `src/flash/fleet.rs`.
 md5 = { package = "md-5", version = "0.11" }
 ratatui = "0.30.2"
+sha2 = "0.11.1"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing = "0.1.44"

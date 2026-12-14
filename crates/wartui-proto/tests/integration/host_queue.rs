@@ -255,3 +255,23 @@ fn host_queue_reports_bulk_capacity_when_bulk_is_set() {
     queue.set_bulk(vec![0; 64].leak());
     assert_eq!(queue.bulk_capacity(), 64);
 }
+
+#[test]
+fn host_queue_reports_bulk_len_when_frames_are_queued_and_read() {
+    let mut queue = wartui_proto::host_queue::HostQueue::<64, 64>::new();
+    assert_eq!(queue.bulk_len(), 0);
+    assert!(queue.push(&[1, 2, 0], false));
+    assert!(queue.push(&[3, 0], true));
+    assert_eq!(queue.bulk_len(), 2 + 3, "a frame and its length, and no priority frame");
+    chunk(&mut queue);
+    assert_eq!(queue.bulk_len(), 0);
+}
+
+#[test]
+fn host_queue_classifies_bench_record_as_bulk_when_bridge_sends_one() {
+    use wartui_proto::host_queue::is_priority;
+    use wartui_proto::link::{BenchPad, BridgeToHost};
+
+    let record = BridgeToHost::BenchRecord { run: 0, seq: 0, end: true, pad: BenchPad::new() };
+    assert!(!is_priority(&record));
+}

@@ -229,7 +229,8 @@ pub const fn logged(msg: &BridgeToHost) -> bool {
         | BridgeToHost::Undelivered { .. }
         | BridgeToHost::SdFiles { .. }
         | BridgeToHost::SdData { .. }
-        | BridgeToHost::SdRead { .. } => false,
+        | BridgeToHost::SdRead { .. }
+        | BridgeToHost::BenchRecord { .. } => false,
         BridgeToHost::Ready { .. }
         | BridgeToHost::Status { .. }
         | BridgeToHost::Log { .. }

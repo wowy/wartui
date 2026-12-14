@@ -233,7 +233,7 @@ use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::pin::pin;
 
-use bt_hci::cmd::le::LeSetExtAdvEnable;
+use bt_hci::cmd::le::{LeReadBufferSize, LeSetExtAdvEnable};
 use bt_hci::param::AdvSet;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
@@ -1033,6 +1033,13 @@ async fn advertise(
     ));
     if sync_bonds(stack, shared) {
         Timer::after(RESOLVING_SETTLE).await;
+    }
+
+    // For the bench line (`src/bench.rs`): past it, TrouBLE cuts a notification into fragments.
+    if let Ok(size) = stack.command(LeReadBufferSize::new()).await {
+        let (data_len, packets) =
+            (size.le_acl_data_packet_length, size.total_num_le_acl_data_packets);
+        shared.bench.note_hci(data_len, packets);
     }
 
     // Raised when a start with the phones' set fails, so the next pass starts the link's alone.
