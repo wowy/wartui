@@ -18,9 +18,11 @@
 //! - **An erase is done when it reads back blank.** A chip ignores an erase of a locked region, so
 //!   [`clear`] reads back each erase that no write follows. Without that, a locked `otadata` would
 //!   report a switch that never happened.
-//! - **The writes follow #395's order.** Until the last step erases `otadata`, the factory table
-//!   and `otadata` still boot the loader, so a power cut restarts it. Only a cut while the
-//!   bootloader or the table is written needs the header.
+//! - **The writes follow #395's order.** Until our table is written, the factory table and
+//!   `otadata` boot the loader, so a power cut restarts it. After that a cut boots p4-radio:
+//!   `otadata` still names `ota_1`, no image starts where our table puts it, and the bootloader
+//!   falls back to `ota_0`. Only a cut while the bootloader or the table is written needs the
+//!   header.
 //! - **Every erase and write goes through [`Nor`]**, which refuses the running slot before its
 //!   `unsafe` call, so a wrong plan cannot reach the code that runs. `flash.rs` has the argument.
 //! - **A rehearsal runs the write path into free flash.** It erases, writes and reads back each

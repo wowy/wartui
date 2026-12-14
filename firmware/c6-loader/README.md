@@ -39,10 +39,12 @@ Two kinds of failure are not undone:
 | 3 | erases `trial` (0x3D0000), read back as blank | restarts the loader |
 | 4 | **our bootloader at 0x0**, read back and compared | **needs the header** |
 | 5 | **our table at 0x8000**, read back and compared | **needs the header** |
-| 6 | erases `otadata`, read back as blank, so the C6 boots `ota_0` | restarts the loader |
+| 6 | erases `otadata`, read back as blank, so the C6 boots `ota_0` | boots p4-radio |
 
-Until step 6, the factory table and `otadata` still select the loader, and our bootloader runs it
-too. Steps 4 and 5 are the two risky windows, back to back and a few sectors long.
+Until step 5, the factory table and `otadata` select the loader, and our bootloader runs it too.
+From step 6 our table is in place. `otadata` still names `ota_1`, but ours starts at 0x1F0000, where
+no image starts: the loader is at 0x190000. The bootloader falls back to `ota_0`, the p4-radio that
+step 2 checked. Steps 4 and 5 are the two risky windows, back to back and a few sectors long.
 
 ## What it reports
 
