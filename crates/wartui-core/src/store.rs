@@ -76,6 +76,11 @@ pub const SCHEMA_VERSION: i32 = 12;
 /// none whatever it lost.
 pub(crate) const ROWS_WRITE_FAILED: &str = "capture.rows_write_failed";
 
+/// The `kv` key holding the count of rows the full queue dropped, 0 included. Written with
+/// [`ROWS_WRITE_FAILED`] and never without it: failed writes take `host_status` rows too, so only
+/// the pair says what the capture lost in all. With no failed write, those rows say it.
+pub(crate) const ROWS_QUEUE_DROPPED: &str = "capture.rows_queue_dropped";
+
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
 -- The run this file holds, and the only one: `id` is always 1.
@@ -180,8 +185,9 @@ CREATE TABLE IF NOT EXISTS assignment (
 );
 
 -- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), its
--- settings history (`capture.settings.*`), and, written at the close and only when there were any,
--- the rows lost to failed writes (`capture.rows_write_failed`).
+-- settings history (`capture.settings.*`), and, written together at the close and only when a write
+-- failed, the rows lost to failed writes (`capture.rows_write_failed`) and to a full write queue
+-- (`capture.rows_queue_dropped`, 0 included).
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS observation (
@@ -1350,15 +1356,19 @@ fn writer(
     ) {
         tracing::warn!("could not close out the capture row: {e}");
     }
-    // A statement of its own, so one that finds no room does not cost the capture its end time.
-    let failed = stats.failed.load(Ordering::Relaxed);
+    // Apart from the end time, so a write that finds no room does not cost the capture that. One
+    // statement for both, so neither count is there without the other.
+    let StoreStats { dropped, failed, .. } = stats.read();
     if failed > 0
         && let Err(e) = conn.execute(
-            "INSERT INTO kv (k, v) VALUES (?1, ?2)",
-            params![ROWS_WRITE_FAILED, failed.to_string()],
+            "INSERT INTO kv (k, v) VALUES (?1, ?2), (?3, ?4)",
+            params![ROWS_WRITE_FAILED, failed.to_string(), ROWS_QUEUE_DROPPED, dropped.to_string()],
         )
     {
-        tracing::warn!("could not record the {failed} rows lost to failed writes: {e}");
+        tracing::warn!(
+            "could not record the {failed} rows lost to failed writes and the {dropped} the full \
+             queue dropped: {e}"
+        );
     }
     report
 }

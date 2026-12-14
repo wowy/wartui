@@ -51,8 +51,9 @@
 //! That line is the capture link's (`engine::behind_us`), wider over Bluetooth than over USB.
 //!
 //! A disk that fills stops `host_status` rows with the rest, so their count of lost rows can end
-//! short. [`LossSummary::write_failed`] is the store's own count of the rows lost to failed writes,
-//! written at the close.
+//! short. [`LossSummary::store`] is the store's own count, written at the close when a write failed:
+//! the rows lost to failed writes and those its full queue dropped, which together are every row
+//! lost.
 //!
 //! Every since-boot count is rebased by the engine's `advance_since_boot`, and the first row is a
 //! baseline only (per slot and board, for heartbeats): what was dropped before the capture is not
@@ -87,7 +88,7 @@ use wartui_proto::mac::Mac;
 
 use crate::engine::{advance_since_boot, behind_us, supply_dropped_from};
 use crate::record::HostLink;
-use crate::store::{ROWS_WRITE_FAILED, capture_link, parse_kind};
+use crate::store::{ROWS_QUEUE_DROPPED, ROWS_WRITE_FAILED, capture_link, parse_kind};
 
 /// What a capture lost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,9 +101,29 @@ pub struct LossSummary {
     pub nodes: Vec<NodeLoss>,
     /// The host's own figures, or `None` when the capture holds no `host_status` row.
     pub host: Option<HostLoss>,
-    /// Rows lost to failed writes, as the store counted them at the close. `None` when the capture
-    /// records none: there were none, the capture was cut off, or the disk was full at the close.
-    pub write_failed: Option<u64>,
+    /// What the store counted as lost at the close. `None` when the capture records no failed
+    /// write: there was none, the capture was cut off, or the disk was full at the close.
+    pub store: Option<StoreLoss>,
+}
+
+/// The rows a capture with failed writes lost, as its store counted them at the close.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StoreLoss {
+    /// Rows lost to failed writes.
+    pub write_failed: u64,
+    /// Rows the full write queue dropped, or `None` when the capture does not say.
+    pub queue_dropped: Option<u64>,
+}
+
+impl StoreLoss {
+    /// Every row the capture records as lost. Short of the truth when `queue_dropped` is `None`.
+    #[must_use]
+    pub const fn lost(&self) -> u64 {
+        match self.queue_dropped {
+            Some(dropped) => self.write_failed.saturating_add(dropped),
+            None => self.write_failed,
+        }
+    }
 }
 
 /// What the bridge received and dropped during the capture. Exact but for `link_lost`.
@@ -359,16 +380,19 @@ pub fn losses(conn: &Connection) -> rusqlite::Result<LossSummary> {
     heartbeats(conn, &mut nodes)?;
     batches(conn, &mut nodes)?;
     let nodes = nodes.into_values().collect();
-    let (host, write_failed) = (host(conn, link)?, write_failed(conn)?);
-    Ok(LossSummary { link, bridge, nodes, host, write_failed })
+    let (host, store) = (host(conn, link)?, store(conn)?);
+    Ok(LossSummary { link, bridge, nodes, host, store })
 }
 
-/// The rows the store recorded as lost to failed writes.
-fn write_failed(conn: &Connection) -> rusqlite::Result<Option<u64>> {
-    let value: Option<String> = conn
-        .query_row("SELECT v FROM kv WHERE k = ?1", [ROWS_WRITE_FAILED], |row| row.get(0))
-        .optional()?;
-    Ok(value.and_then(|rows| rows.parse().ok()))
+/// The rows the store recorded as lost, when it recorded a failed write.
+fn store(conn: &Connection) -> rusqlite::Result<Option<StoreLoss>> {
+    let rows = |key: &str| -> rusqlite::Result<Option<u64>> {
+        let value: Option<String> =
+            conn.query_row("SELECT v FROM kv WHERE k = ?1", [key], |row| row.get(0)).optional()?;
+        Ok(value.and_then(|rows| rows.parse().ok()))
+    };
+    let Some(write_failed) = rows(ROWS_WRITE_FAILED)? else { return Ok(None) };
+    Ok(Some(StoreLoss { write_failed, queue_dropped: rows(ROWS_QUEUE_DROPPED)? }))
 }
 
 /// What carried the capture's nodes, and the board each slot held last: its `node` row with the

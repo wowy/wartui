@@ -229,7 +229,8 @@ the most the queue held since the device booted, so it can predate the capture. 
 - `host_uart_errors` at zero in a capture over Bluetooth, where that UART is not the host's link
 - the `oversize (not a node's)` clause, when it is zero. It counts node records longer than any
   node of this build sends, which the device dropped and left out of `frames received`
-- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host row
+- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host
+  row; one that records failed writes still gets its `host` line
 - the `health` line, when nothing could be read; off a Pi it holds the temperature and
   `battery min`, whichever the host has
 - the `battery min` clause, when the host has no battery fuel gauge wartui reads: an hwmon
@@ -2284,6 +2285,7 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.release_tag` | Release tag, when the host was built with one |
 | `capture.bus_version` | The node-bus version the host understands |
 | `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
+| `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |
 

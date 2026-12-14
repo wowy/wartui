@@ -1795,19 +1795,27 @@ fn raw_frame() -> Record {
     Record::Raw(RawFrame { rx_at_ms: EPOCH_MS, slot: SLOT, kind: 1, bytes: vec![1, 2, 3] })
 }
 
-/// The capture's end time, and the rows it records as lost to failed writes.
-fn closed_out(path: &std::path::Path) -> (Option<i64>, Option<String>) {
+/// The capture's end time, and the counts of lost rows it records, by key in key order.
+fn closed_out(path: &std::path::Path) -> (Option<i64>, Vec<(String, String)>) {
     let conn = open_readonly(path).expect("reopening read-only");
     let ended = conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("a row");
-    let failed = conn
-        .prepare("SELECT v FROM kv WHERE k = 'capture.rows_write_failed'")
+    let lost = conn
+        .prepare("SELECT k, v FROM kv WHERE k LIKE 'capture.rows%' ORDER BY k")
         .expect("kv query")
-        .query_map([], |r| r.get(0))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .expect("kv rows")
-        .next()
-        .transpose()
+        .collect::<Result<_, _>>()
         .expect("text");
-    (ended, failed)
+    (ended, lost)
+}
+
+/// The counts [`closed_out`] reads from a capture that lost `dropped` rows to its queue and
+/// `failed` to failed writes.
+fn lost_keys(dropped: u64, failed: u64) -> Vec<(String, String)> {
+    vec![
+        ("capture.rows_queue_dropped".to_owned(), dropped.to_string()),
+        ("capture.rows_write_failed".to_owned(), failed.to_string()),
+    ]
 }
 
 #[test]
@@ -1827,9 +1835,9 @@ fn store_counts_failed_rows_as_full_and_closes_out_when_database_cannot_grow() {
     assert_eq!(report.written + report.failed, 512, "{report:?}");
     assert_eq!(report.lost(), report.failed);
 
-    let (ended, failed) = closed_out(&path);
+    let (ended, lost) = closed_out(&path);
     assert!(ended.is_some(), "an update of the capture row adds no page, so the cap lets it by");
-    assert_eq!(failed, Some(report.failed.to_string()));
+    assert_eq!(lost, lost_keys(0, report.failed), "the queue's count is there at 0");
     let conn = open_readonly(&path).expect("reopening read-only");
     let kept: i64 =
         conn.query_row("SELECT COUNT(*) FROM observation", [], |r| r.get(0)).expect("a count");
@@ -1846,7 +1854,31 @@ fn store_types_failure_as_other_when_write_fails_with_room_left() {
     let report = store.close();
     assert_eq!((report.failed, report.failure), (1, Some(WriteFailure::Other)));
     assert_eq!(report.dropped, 0);
-    assert_eq!(closed_out(&path).1.as_deref(), Some("1"));
+    assert_eq!(closed_out(&path).1, lost_keys(0, 1));
+}
+
+#[test]
+fn store_records_both_losses_when_queue_overflowed_and_a_write_failed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let store = store(&dir);
+    refuse_raw_frames(&path);
+    store.count_dropped(500);
+    assert_eq!(store.submit(vec![raw_frame()]), 0);
+    assert_eq!(store.close().lost(), 501);
+    assert_eq!(closed_out(&path).1, lost_keys(500, 1));
+}
+
+#[test]
+fn store_omits_lost_row_keys_when_only_the_queue_overflowed() {
+    // The last host row saved, and it has the count.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = store(&dir);
+    store.count_dropped(500);
+    assert_eq!(store.close().lost(), 500);
+    let (ended, lost) = closed_out(&dir.path().join("wartui.db"));
+    assert!(ended.is_some());
+    assert_eq!(lost, []);
 }
 
 #[test]
@@ -1871,14 +1903,14 @@ fn store_keeps_full_when_later_write_fails_otherwise() {
 }
 
 #[test]
-fn store_omits_failed_rows_key_when_every_write_lands() {
+fn store_omits_lost_row_keys_when_every_write_lands() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = store(&dir);
     assert_eq!(store.submit(vec![raw_frame()]), 0);
     assert_eq!(store.close().lost(), 0);
-    let (ended, failed) = closed_out(&dir.path().join("wartui.db"));
+    let (ended, lost) = closed_out(&dir.path().join("wartui.db"));
     assert!(ended.is_some());
-    assert_eq!(failed, None);
+    assert_eq!(lost, []);
 }
 
 #[test]

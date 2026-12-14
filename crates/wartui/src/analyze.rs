@@ -16,7 +16,8 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use wartui_app::export::NodeNames;
 use wartui_core::analyze::{
-    BridgeLoss, HostLoss, LossSummary, NodeLoss, Peak, PeakSummary, RadioLinkLoss, losses, peaks,
+    BridgeLoss, HostLoss, LossSummary, NodeLoss, Peak, PeakSummary, RadioLinkLoss, StoreLoss,
+    losses, peaks,
 };
 use wartui_core::engine::behind_us;
 use wartui_core::export::wigle_csv;
@@ -144,9 +145,9 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
         let _ = writeln!(text, "  {:<11}{}  no status reply", "host link", link.name());
     }
     // A disk full from the start keeps no host row, and the rows it lost are still the answer.
-    let host = loss.host.or_else(|| loss.write_failed.map(|_| HostLoss::default()));
+    let host = loss.host.or_else(|| loss.store.map(|_| HostLoss::default()));
     if let Some(host) = &host {
-        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.write_failed, loss.link));
+        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.store, loss.link));
         if let Some(health) = health_line(host) {
             let _ = writeln!(text, "  {:<11}{health}", "health");
         }
@@ -233,11 +234,12 @@ fn radio_link_line(radio_link: &RadioLinkLoss) -> String {
 }
 
 /// The host's figures, each clause only when non-zero but `not saved`, the rows the store lost,
-/// which is the answer even at 0. `write_failed` is how many of those failed writes took. The host
-/// rows a full disk refuses leave their own count short of it, so `not saved` is never the lower.
+/// which is the answer even at 0. `store` is its own count at the close, there when a write failed.
+/// A full disk refuses host rows too, so their count can end short of the store's, and `not saved`
+/// is the larger.
 /// `skipped` counts frames read and deliberately not stored. `behind` names the capture link's
 /// threshold.
-fn host_line(host: &HostLoss, write_failed: Option<u64>, link: Option<HostLink>) -> String {
+fn host_line(host: &HostLoss, store: Option<StoreLoss>, link: Option<HostLink>) -> String {
     let nonzero = |n: u64, what: &str| (n > 0).then(|| format!("{} {what}", thousands(n)));
     let mut clauses = Vec::new();
     let not_stored = host.duplicates + host.undecodable + host.incompatible;
@@ -252,11 +254,11 @@ fn host_line(host: &HostLoss, write_failed: Option<u64>, link: Option<HostLink>)
         .collect();
         clauses.push(format!("{} skipped: {}", thousands(not_stored), why.join("  ")));
     }
-    let failed = write_failed.unwrap_or(0);
-    let by_failure = nonzero(failed, "by failed writes").map(|by| format!(" ({by})"));
+    let store = store.unwrap_or_default();
+    let by_failure = nonzero(store.write_failed, "by failed writes").map(|by| format!(" ({by})"));
     clauses.push(format!(
         "{} not saved{}",
-        thousands(host.store_dropped.max(failed)),
+        thousands(host.store_dropped.max(store.lost())),
         by_failure.unwrap_or_default()
     ));
     clauses.extend(nonzero(host.garbled, "garbled"));
@@ -334,7 +336,7 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::link::QueueId;
 
-    use super::{losses_text, peaks_text};
+    use super::{StoreLoss, losses_text, peaks_text};
     use wartui_app::export::NodeNames;
 
     /// Bus A's first three sockets, which are `N1` to `N3` on any carrier.
@@ -814,19 +816,27 @@ mod tests {
     #[test]
     fn analyze_report_counts_failed_writes_when_capture_records_them() {
         let mut loss = drive();
-        loss.host.as_mut().unwrap().store_dropped = 1_300;
-        loss.write_failed = Some(1_204);
-        let text = loss_text(&loss);
+        let mut said = |store_dropped, queue_dropped| {
+            loss.host.as_mut().unwrap().store_dropped = store_dropped;
+            loss.store = Some(StoreLoss { write_failed: 1_204, queue_dropped });
+            loss_text(&loss)
+        };
+        // The last host row that saved holds the queue's drops and none of the failed writes.
+        let text = said(500, Some(500));
+        assert!(text.contains("  1,704 not saved (1,204 by failed writes)  behind"), "{text}");
+        let text = said(0, Some(0));
+        assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
+        // With no count of the queue's drops, the larger figure is the best there is.
+        let text = said(1_300, None);
         assert!(text.contains("  1,300 not saved (1,204 by failed writes)  behind"), "{text}");
-        // The host rows stopped saving before the last of the loss.
-        loss.host.as_mut().unwrap().store_dropped = 0;
-        let text = loss_text(&loss);
+        let text = said(500, None);
         assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
     }
 
     #[test]
     fn analyze_report_counts_failed_writes_when_no_host_rows() {
-        let loss = LossSummary { write_failed: Some(1_204), ..LossSummary::default() };
+        let store = Some(StoreLoss { write_failed: 1_204, queue_dropped: Some(0) });
+        let loss = LossSummary { store, ..LossSummary::default() };
         assert_eq!(loss_text(&loss), "  host       1,204 not saved (1,204 by failed writes)\n");
     }
 
