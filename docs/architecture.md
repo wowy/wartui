@@ -221,7 +221,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
   detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is
   over USB. It meets Android only through `UsbHost` (`AndroidUsbHost`), and which device is on the
-  port is its state, never the model's. The other adapters the core starts
+  port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
+  may give a replugged device the id it had. The other adapters the core starts
   with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`

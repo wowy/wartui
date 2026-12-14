@@ -25,8 +25,11 @@ import java.util.concurrent.ConcurrentHashMap
  * activity resumes. Accepting Android's offer to open the app grants the device with no broadcast,
  * and the activity's resume is what follows it.
  *
- * It claims no interface: the claim is Rust's. A log line names a device by its id alone, never by
- * its serial number.
+ * **A [UsbBridge.id] is a plug's number from [PlugNumbers], never Android's device id**, which a
+ * replugged device may have again. Android's id stays in this class.
+ *
+ * It claims no interface: the claim is Rust's. A log line names a device by its plug and Android's
+ * id, never by its serial number.
  */
 class AndroidUsbHost(
     private val context: Context,
@@ -34,14 +37,16 @@ class AndroidUsbHost(
 ) : UsbHost {
     private val manager: UsbManager? = context.getSystemService(UsbManager::class.java)
 
+    private val numbers = PlugNumbers()
+
     private val devices = MutableStateFlow(emptyList<UsbBridge>())
     override val attached: StateFlow<List<UsbBridge>> = devices.asStateFlow()
 
-    /** Who waits for the dialog's answer, by device id. */
+    /** Who waits for the dialog's answer, by plug. */
     private val asking = ConcurrentHashMap<Int, CompletableDeferred<Boolean>>()
 
-    /** Each opened device's connection, by device id, until it is released. */
-    private val connections = ConcurrentHashMap<Int, UsbDeviceConnection>()
+    /** Each opened device, by plug, until it is released. */
+    private val opened = ConcurrentHashMap<Int, Opened>()
 
     private val receiver =
         object : BroadcastReceiver() {
@@ -49,13 +54,16 @@ class AndroidUsbHost(
                 context: Context,
                 intent: Intent,
             ) {
+                val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                // Before the reading, which may already list the device's next plug under the same id.
+                if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) device?.let { numbers.unplugged(it.deviceId) }
                 // Before the answer is passed on, so whoever waited for it reads the grant.
                 refresh()
                 if (intent.action != ACTION_PERMISSION) return
-                val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+                val plug = intent.getIntExtra(EXTRA_PLUG, 0)
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                log.info("USB permission for device ${device.deviceId}: granted=$granted")
-                asking[device.deviceId]?.complete(granted)
+                log.info("USB permission for ${named(plug, device?.deviceId)}: granted=$granted")
+                asking[plug]?.complete(granted)
             }
         }
 
@@ -72,11 +80,21 @@ class AndroidUsbHost(
 
     /** Read the devices and their grants again. On the main thread alone, so no reading overwrites a later one. */
     fun refresh() {
-        val now = found().map { UsbBridge(it.deviceId, manager?.hasPermission(it) == true) }
-        if (now != devices.value) log.info("on the USB port: ${now.ifEmpty { "nothing" }}")
+        val found = found().associateBy { it.deviceId }
+        val plugs = numbers.read(found.keys.toList())
+        val now = plugs.map { (deviceId, plug) -> UsbBridge(plug, found[deviceId]?.let { manager?.hasPermission(it) } == true) }
+        if (now != devices.value) {
+            val listed = now.map { "${named(it.id, numbers.deviceId(it.id))} granted=${it.granted}" }
+            log.info("on the USB port: ${listed.ifEmpty { "nothing" }}")
+        }
         devices.value = now
     }
 
+    /**
+     * Each plug has an intent of its own, and the answer carries the plug back. Android may
+     * answer an unplugged device's dialog late, after the replug, and the device id it names may
+     * be the replugged device's too.
+     */
     override suspend fun requestPermission(bridge: UsbBridge): Boolean {
         val device = find(bridge) ?: return false
         val answer = CompletableDeferred<Boolean>()
@@ -84,8 +102,10 @@ class AndroidUsbHost(
         try {
             // Android fills the answer into this intent, so it is mutable, and so it must name
             // this app alone.
-            val intent = Intent(ACTION_PERMISSION).setPackage(context.packageName)
-            manager?.requestPermission(device, PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_MUTABLE))
+            val intent = Intent(ACTION_PERMISSION).setPackage(context.packageName).putExtra(EXTRA_PLUG, bridge.id)
+            // The request code keeps the plugs' intents apart: Android ignores the extras when it
+            // matches one to an earlier ask.
+            manager?.requestPermission(device, PendingIntent.getBroadcast(context, bridge.id, intent, PendingIntent.FLAG_MUTABLE))
             return answer.await()
         } finally {
             asking.remove(bridge.id, answer)
@@ -97,29 +117,34 @@ class AndroidUsbHost(
      * connection closes the other.
      */
     override fun open(bridge: UsbBridge): Int? {
-        val connection = connect(bridge) ?: return null
+        val device = find(bridge)
+        val name = named(bridge.id, device?.deviceId)
+        val connection = device?.let { connect(it, name) }
+        if (connection == null) {
+            log.warn("USB $name did not open")
+            return null
+        }
         return try {
             val fd = ParcelFileDescriptor.fromFd(connection.fileDescriptor).detachFd()
-            connections.put(bridge.id, connection)?.close()
+            opened.put(bridge.id, Opened(name, connection))?.connection?.close()
             fd
         } catch (failed: IOException) {
-            log.warn("USB device ${bridge.id} gave no descriptor: $failed")
+            log.warn("USB $name gave no descriptor: $failed")
             connection.close()
             null
         }
     }
 
-    private fun connect(bridge: UsbBridge): UsbDeviceConnection? {
-        val connection =
-            try {
-                find(bridge)?.let { manager?.openDevice(it) }
-            } catch (refused: SecurityException) {
-                log.warn("USB device ${bridge.id} refused: $refused")
-                null
-            }
-        if (connection == null) log.warn("USB device ${bridge.id} did not open")
-        return connection
-    }
+    private fun connect(
+        device: UsbDevice,
+        name: String,
+    ): UsbDeviceConnection? =
+        try {
+            manager?.openDevice(device)
+        } catch (refused: SecurityException) {
+            log.warn("USB $name refused: $refused")
+            null
+        }
 
     override fun close(fd: Int) {
         try {
@@ -130,11 +155,13 @@ class AndroidUsbHost(
     }
 
     override fun release(bridge: UsbBridge) {
-        connections.remove(bridge.id)?.close()
-        log.info("USB device ${bridge.id} released")
+        val released = opened.remove(bridge.id)
+        released?.connection?.close()
+        log.info("USB ${released?.name ?: named(bridge.id, null)} released")
     }
 
-    private fun find(bridge: UsbBridge): UsbDevice? = found().firstOrNull { it.deviceId == bridge.id }
+    /** The device of [bridge]'s plug, or null once the plug has ended. */
+    private fun find(bridge: UsbBridge): UsbDevice? = numbers.deviceId(bridge.id)?.let { id -> found().firstOrNull { it.deviceId == id } }
 
     private fun found(): List<UsbDevice> =
         manager
@@ -142,6 +169,18 @@ class AndroidUsbHost(
             ?.values
             .orEmpty()
             .filter { it.vendorId == VENDOR_ID && it.productId == PRODUCT_ID }
+
+    /** How a log line names a device. */
+    private fun named(
+        plug: Int,
+        deviceId: Int?,
+    ): String = "plug $plug (device ${deviceId ?: "gone"})"
+
+    /** An opened device's [connection], and the [name] its log lines give it after the unplug. */
+    private class Opened(
+        val name: String,
+        val connection: UsbDeviceConnection,
+    )
 
     private companion object {
         /**
@@ -152,5 +191,8 @@ class AndroidUsbHost(
         const val PRODUCT_ID = 0x55D3
 
         const val ACTION_PERMISSION = "racing.deadbear.wartui.action.USB_PERMISSION"
+
+        /** The plug a permission answer is for, beside the extras Android adds. */
+        const val EXTRA_PLUG = "racing.deadbear.wartui.extra.USB_PLUG"
     }
 }

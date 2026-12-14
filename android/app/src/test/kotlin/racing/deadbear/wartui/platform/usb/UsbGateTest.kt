@@ -448,6 +448,47 @@ class UsbGateTest {
             verify(host).release(REPLUGGED)
         }
 
+    /**
+     * The gate over the plugs [PlugNumbers] gives, with one granted device whose id never changes.
+     * [replug] takes it out and puts it back.
+     */
+    private fun TestScope.attachesAgain(replug: PlugNumbers.() -> Unit) {
+        val numbers = PlugNumbers()
+
+        whenever(host.open(any())).thenReturn(FD)
+        whenever { ports.attach(FD) }.thenReturn(AttachResult.Attached)
+        val gate = gate(*numbers.plugged(DEVICE_ID))
+        backgroundScope.launch { gate.connect() }
+        runCurrent()
+        assertEquals(UsbState.Attached, gate.state.value)
+        linkIsUsb = true
+
+        for (time in 1..2) {
+            numbers.replug()
+            plug(*numbers.plugged(DEVICE_ID))
+
+            assertEquals(UsbState.Attached, gate.state.value, "replug $time")
+            verify(ports, times(time)).detach()
+            verifyBlocking(ports, times(time + 1)) { attach(FD) }
+        }
+    }
+
+    /** What the host reports once a reading lists [deviceIds], each granted. */
+    private fun PlugNumbers.plugged(vararg deviceIds: Int): Array<UsbBridge> =
+        read(deviceIds.toList()).values.map { UsbBridge(it, granted = true) }.toTypedArray()
+
+    @Test
+    fun `usb gate connects again when android reuses the replugged device's id`() =
+        runTest {
+            attachesAgain { plug(*plugged()) }
+        }
+
+    @Test
+    fun `usb gate connects again when only the reported unplug tells a quick replug`() =
+        runTest {
+            attachesAgain { unplugged(DEVICE_ID) }
+        }
+
     @Test
     fun `usb gate detaches before it attaches when unplug and replug arrive as one`() =
         runTest {
@@ -642,11 +683,14 @@ class UsbGateTest {
     private companion object {
         const val FD = 41
 
+        /** Android's id for a device, which a replug may keep. */
+        const val DEVICE_ID = 1002
+
         val UNGRANTED = UsbBridge(id = 1, granted = false)
         val GRANTED = UsbBridge(id = 1, granted = true)
         val OTHER = UsbBridge(id = 2, granted = true)
 
-        /** The first device plugged in again: a new id, and the grant kept. */
+        /** The first device plugged in again: a plug of its own, and the grant kept. */
         val REPLUGGED = UsbBridge(id = 3, granted = true)
     }
 }

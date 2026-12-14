@@ -24,8 +24,8 @@ import kotlin.time.Duration.Companion.seconds
  * The [UsbGate]'s rules over a [UsbHost] and a [PortsSink]. One per process, in the process's
  * [scope].
  *
- * **The state is derived**, from what is plugged in and a [Record] of what became of it, by device
- * id. A replugged device has a new id, so what was noted of the last plug lapses by itself.
+ * **The state is derived**, from what is plugged in and a [Record] of what became of it, by
+ * [UsbBridge.id]. That id names one plug, so what was noted of the last plug lapses by itself.
  *
  * **Attaching runs in [scope], never in a caller's.** The binding needs every `attach` to finish,
  * and a ViewModel may go away during one.
@@ -88,7 +88,7 @@ class PlatformUsbGate(
     /**
      * Whether the operator lets the app use device [id], asking when they have not said. The
      * dialog's answer is not the only end of the wait. A grant made by accepting Android's offer
-     * to open the app sends no answer, and an unplugged device's dialog never gives one.
+     * to open the app sends no answer, and an unplugged device's dialog may give none.
      */
     private suspend fun permitted(id: Int): Boolean {
         if (plugged(id)?.granted == true) return true
@@ -228,7 +228,7 @@ private class Attempt(
     val answer: Deferred<Boolean>,
 )
 
-/** What the gate knows of the devices beyond what Android says, each by device id. */
+/** What the gate knows of the devices beyond what Android says, each by [UsbBridge.id]. */
 private data class Record(
     /** The device Rust has, whose connection the host keeps open. */
     val held: UsbBridge? = null,

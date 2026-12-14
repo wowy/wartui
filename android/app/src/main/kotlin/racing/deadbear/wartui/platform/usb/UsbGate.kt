@@ -3,8 +3,9 @@ package racing.deadbear.wartui.platform.usb
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * A wartui device on the phone's port. [id] is Android's for this plug: the same device plugged in
- * again has a new one. [granted] is whether the operator lets the app use it.
+ * A wartui device on the phone's port. [id] names this plug: the same device plugged in again has a
+ * new one. It is the host's own number, since Android may give a replugged device the id it had.
+ * [granted] is whether the operator lets the app use it.
  */
 data class UsbBridge(
     val id: Int,
