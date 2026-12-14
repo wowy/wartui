@@ -588,7 +588,8 @@ The production image, 3.1.2, then ran on the same bench:
 
 - **The nodes lost power once in that run,** 6 minutes in and for 3.8 s, and all ten came back with a
   `power_on` reset. The P4, the C6 and the Bluetooth link stayed up, so the dip was in the
-  carrier's node supply. Its cause is not known.
+  carrier's node supply. The bench's power supply is known to be unreliable and is the likely
+  cause. It will be replaced before the next bench.
 - **The capture loaded the link lightly,** at under 5 frames a second. The load runs above are what
   filled it.
 
