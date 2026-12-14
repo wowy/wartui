@@ -792,7 +792,7 @@ mod tests {
         log.record(&store, engine.capture_settings(), reversed);
         assert_eq!(log.next_sequence, 5);
         log.finish(&store);
-        assert_eq!(store.close().dropped, 0);
+        assert_eq!(store.close().lost(), 0);
         let conn = open_readonly(&path).expect("read-only");
         let mut stmt = conn
             .prepare("SELECT v FROM kv WHERE k LIKE 'capture.settings.%' ORDER BY k")
@@ -857,7 +857,7 @@ mod tests {
         log.record(&store, applied, Now { unix_ms: 2001, ..clock });
         log.finish(&store);
         assert_eq!(written(&rx), vec![(0, 1000, applied)], "first sighting's time is kept");
-        assert_eq!(store.close().dropped, 0);
+        assert_eq!(store.close().lost(), 0);
     }
 
     #[test]

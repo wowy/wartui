@@ -14,6 +14,11 @@
 //! from sitting unwritten. The queue is bounded and drops rather than blocks, because a lost
 //! observation is one row while a stalled engine misses everything. Drops are counted and shown.
 //!
+//! A batch that will not commit is lost whole, with no retry: behind a filling queue, retrying
+//! would turn a full disk into a wedged capture. Its rows are counted apart from the queue's
+//! drops, with what stopped them ([`WriteFailure`]), because the fixes differ: a full disk needs
+//! room, and a full queue a faster card.
+//!
 //! A second thread with its own connection copies the WAL back into the file after each commit
 //! ([`Checkpoint::Background`]), so no commit waits for the card. `docs/store-io-findings.md` has
 //! the measurements behind the batching, the checkpoint and the lack of any index on sightings.
@@ -39,15 +44,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use portable_atomic::{AtomicU64, Ordering};
+use portable_atomic::{AtomicU8, AtomicU64, Ordering};
 pub use rusqlite::Connection;
-use rusqlite::{OpenFlags, OptionalExtension, params};
+use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use wartui_proto::bus::{BUS_VERSION, RecordKind};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::PairWindow;
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner};
 use wartui_proto::reset::ResetCause;
 
+pub use crate::engine::WriteFailure;
 use crate::engine::{StorePeaks, StoreStats};
 use crate::record::{CaptureSettings, HostLink, Record};
 
@@ -64,6 +70,16 @@ use crate::record::{CaptureSettings, HostLink, Record};
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
 pub const SCHEMA_VERSION: i32 = 12;
+
+/// The `kv` key holding the count of rows lost to failed writes. Written at the close, and only
+/// when there were any. A capture that was cut off, or whose disk was still full at the close, has
+/// none whatever it lost.
+pub(crate) const ROWS_WRITE_FAILED: &str = "capture.rows_write_failed";
+
+/// The `kv` key holding the count of rows the full queue dropped, 0 included. Written with
+/// [`ROWS_WRITE_FAILED`] and never without it: failed writes take `host_status` rows too, so only
+/// the pair says what the capture lost in all. With no failed write, those rows say it.
+pub(crate) const ROWS_QUEUE_DROPPED: &str = "capture.rows_queue_dropped";
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -168,8 +184,10 @@ CREATE TABLE IF NOT EXISTS assignment (
   ble INTEGER NOT NULL
 );
 
--- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like) and its
--- settings history (`capture.settings.*`).
+-- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), its
+-- settings history (`capture.settings.*`), and, written together at the close and only when a write
+-- failed, the rows lost to failed writes (`capture.rows_write_failed`) and to a full write queue
+-- (`capture.rows_queue_dropped`, 0 included).
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS observation (
@@ -301,7 +319,8 @@ CREATE TABLE IF NOT EXISTS bridge_bluetooth (
 
 -- One row at the start, every 5 s, and at shutdown: the host's own state, sampled on a timer of
 -- its own so it carries on while the bridge is gone. `frames` through `incompatible`
--- and `store_written`/`store_dropped` are counts since the capture began. `lag_peak_us`,
+-- and `store_written`/`store_dropped` are counts since the capture began, and `store_dropped` is
+-- every row lost, to a full write queue or a failed write. `lag_peak_us`,
 -- `store_queue_peak` and `store_commit_peak_us` are the largest since the previous row.
 -- `throttled` is the Raspberry Pi firmware's `get_throttled` word, NULL off a Pi; `soc_temp_mc` is
 -- the host's temperature in milli-degrees Celsius, thermal zone 0 or the battery gauge's on a host
@@ -466,6 +485,12 @@ pub struct StoreConfig {
     /// Page size in bytes, taken only by a new file since WAL keeps its size. `None` leaves
     /// SQLite's 4096.
     pub page_size: Option<u32>,
+    /// The most pages the writer may grow the database to, past which a batch fails as it does on
+    /// a full disk. For tests, which cannot fill one. `None` leaves SQLite's limit. It holds for
+    /// the writer's connection alone, since SQLite keeps it per connection and not in the file. It
+    /// does not limit the WAL, so a write that adds no page still lands, where a full disk can
+    /// refuse even that.
+    pub max_pages: Option<u32>,
     /// Keep every batch's wall time for [`Store::close`]. Off unless `wartui bench` asks: it grows
     /// per commit.
     pub timings: bool,
@@ -544,6 +569,7 @@ impl StoreConfig {
             cache_kib: None,
             wal_autocheckpoint_pages: None,
             page_size: None,
+            max_pages: None,
             timings: false,
             // A pass after every commit. Truncation is a valve a one-commit WAL never reaches.
             checkpoint: Checkpoint::Background { every: Duration::ZERO, truncate_at: 64 << 20 },
@@ -557,12 +583,24 @@ impl StoreConfig {
 pub struct StoreReport {
     /// Rows written.
     pub written: u64,
-    /// Rows dropped, whether by a full queue or a failed batch.
+    /// Rows dropped by a full queue.
     pub dropped: u64,
+    /// Rows lost to a batch that would not commit.
+    pub failed: u64,
+    /// What stopped the batches in `failed`, or `None` when it is 0.
+    pub failure: Option<WriteFailure>,
     /// Every committed batch, in order, if [`StoreConfig::timings`] asked.
     pub batches: Vec<BatchTiming>,
     /// What the background checkpointer did, if there was one.
     pub checkpoints: CheckpointReport,
+}
+
+impl StoreReport {
+    /// Every row lost, whether to a full queue or a failed batch.
+    #[must_use]
+    pub const fn lost(&self) -> u64 {
+        self.dropped.saturating_add(self.failed)
+    }
 }
 
 /// One committed batch, as [`StoreReport`] keeps it.
@@ -615,16 +653,52 @@ pub struct CaptureProvenance {
     pub initial_settings: Option<CaptureSettings>,
 }
 
+/// [`Stats::failure`]'s values, in rank order, so keeping the largest keeps a full disk.
+const NO_FAILURE: u8 = 0;
+const FAILURE_OTHER: u8 = 1;
+const FAILURE_FULL: u8 = 2;
+
 #[derive(Debug, Default)]
 struct Stats {
     written: AtomicU64,
     dropped: AtomicU64,
+    failed: AtomicU64,
+    /// What stopped the batches in `failed`: [`NO_FAILURE`], [`FAILURE_OTHER`] or [`FAILURE_FULL`].
+    failure: AtomicU8,
     /// Records in the queue, counted in by [`Store::offer`] and out by the writer.
     queued: AtomicU64,
     /// The largest `queued` since [`Store::take_peaks`].
     queue_peak: AtomicU64,
     /// The slowest batch since [`Store::take_peaks`], in microseconds.
     commit_peak_us: AtomicU64,
+}
+
+impl Stats {
+    /// Count a batch of `rows` that would not commit. The kind goes first, so a reader that sees
+    /// the rows sees what stopped them.
+    fn count_failed(&self, rows: u64, failure: WriteFailure) {
+        let rank = match failure {
+            WriteFailure::Other => FAILURE_OTHER,
+            WriteFailure::Full => FAILURE_FULL,
+        };
+        self.failure.fetch_max(rank, Ordering::Relaxed);
+        self.failed.fetch_add(rows, Ordering::Release);
+    }
+
+    /// The running totals.
+    fn read(&self) -> StoreStats {
+        let failed = self.failed.load(Ordering::Acquire);
+        StoreStats {
+            written: self.written.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
+            failed,
+            failure: match self.failure.load(Ordering::Relaxed) {
+                NO_FAILURE => None,
+                FAILURE_FULL => Some(WriteFailure::Full),
+                _ => Some(WriteFailure::Other),
+            },
+        }
+    }
 }
 
 /// A handle to the writer thread.
@@ -779,13 +853,10 @@ impl Store {
         }
     }
 
-    /// Rows written and rows dropped so far.
+    /// Rows written and rows lost so far, and what stopped a batch that failed.
     #[must_use]
     pub fn stats(&self) -> StoreStats {
-        StoreStats {
-            written: self.stats.written.load(Ordering::Relaxed),
-            dropped: self.stats.dropped.load(Ordering::Relaxed),
-        }
+        self.stats.read()
     }
 
     /// The deepest queue and slowest batch since the last call, both then reset. Peaks, because a
@@ -843,9 +914,8 @@ impl Store {
                 Err(_) => tracing::error!("the store checkpoint thread panicked"),
             }
         }
-        report.written = self.stats.written.load(Ordering::Relaxed);
-        report.dropped = self.stats.dropped.load(Ordering::Relaxed);
-        report
+        let StoreStats { written, dropped, failed, failure } = self.stats.read();
+        StoreReport { written, dropped, failed, failure, ..report }
     }
 }
 
@@ -1132,6 +1202,9 @@ fn prepare(conn: &Connection, config: &StoreConfig) -> Result<(), rusqlite::Erro
         // Negative means KiB, not pages, whatever the page size.
         conn.pragma_update(None, "cache_size", -i64::from(kib))?;
     }
+    if let Some(pages) = config.max_pages {
+        conn.pragma_update(None, "max_page_count", pages)?;
+    }
     if matches!(config.checkpoint, Checkpoint::Background { .. }) {
         // The checkpointer's job now; a commit that ran one would wait for the card.
         conn.pragma_update(None, "wal_autocheckpoint", 0)?;
@@ -1283,6 +1356,20 @@ fn writer(
     ) {
         tracing::warn!("could not close out the capture row: {e}");
     }
+    // Apart from the end time, so a write that finds no room does not cost the capture that. One
+    // statement for both, so neither count is there without the other.
+    let StoreStats { dropped, failed, .. } = stats.read();
+    if failed > 0
+        && let Err(e) = conn.execute(
+            "INSERT INTO kv (k, v) VALUES (?1, ?2), (?3, ?4)",
+            params![ROWS_WRITE_FAILED, failed.to_string(), ROWS_QUEUE_DROPPED, dropped.to_string()],
+        )
+    {
+        tracing::warn!(
+            "could not record the {failed} rows lost to failed writes and the {dropped} the full \
+             queue dropped: {e}"
+        );
+    }
     report
 }
 
@@ -1313,11 +1400,19 @@ fn flush(
         }
         Err(e) => {
             // Retrying forever behind a filling queue would turn a full disk into a wedged capture.
-            stats.dropped.fetch_add(count as u64, Ordering::Relaxed);
+            stats.count_failed(count as u64, failure_of(&e));
             tracing::error!("dropping {count} rows: {e}");
         }
     }
     pending.clear();
+}
+
+/// What kind of failure `error` is.
+fn failure_of(error: &rusqlite::Error) -> WriteFailure {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DiskFull) => WriteFailure::Full,
+        _ => WriteFailure::Other,
+    }
 }
 
 /// A count as SQLite's signed integer, saturating: no count here comes near the limit.

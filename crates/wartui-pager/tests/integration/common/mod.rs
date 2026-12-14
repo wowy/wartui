@@ -11,7 +11,9 @@ use wartui_app::settings::Link;
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
 use wartui_bridge::ble::Advertiser;
 use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
-use wartui_core::engine::{BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats};
+use wartui_core::engine::{
+    BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats, WriteFailure,
+};
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
@@ -251,7 +253,7 @@ pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
             heartbeats: u64::from(n) * 500,
             ..Counters::default()
         },
-        store: StoreStats { written: sightings, dropped: 0 },
+        store: StoreStats { written: sightings, ..StoreStats::default() },
         unique_wifi_aps: sightings / 7,
         unique_ble_aps: sightings / 20,
         nodes,
@@ -302,7 +304,12 @@ pub fn longest() -> Snapshot {
             wifi_refused: u64::MAX,
             ble_refused: u64::MAX,
         },
-        store: StoreStats { written: u64::MAX, dropped: u64::MAX },
+        store: StoreStats {
+            written: u64::MAX,
+            dropped: u64::MAX,
+            failed: u64::MAX,
+            failure: Some(WriteFailure::Full),
+        },
         unique_wifi_aps: u64::MAX,
         unique_ble_aps: u64::MAX,
         unreachable: ChannelSet::from_run(IndexRun::new(0, 41)),
@@ -336,6 +343,8 @@ pub fn every_fault() -> Vec<Fault> {
         },
         Fault::BridgeIncompatible { bridge: v, host: v, standing: Standing::OtherBuild },
         Fault::LinkDown(LinkFault { kind: LinkFaultKind::Other, detail: LONG_REASON.to_owned() }),
+        Fault::WriteFailed { rows: u64::MAX, failure: WriteFailure::Full },
+        Fault::WriteFailed { rows: u64::MAX, failure: WriteFailure::Other },
         Fault::StoreDropped { rows: u64::MAX },
         Fault::Unswept { pool: ChannelPool::All, channels: vec![36, 40, 44, 48, 149, 153, 165] },
         Fault::GpsUnreadable { reason: "/dev/ttyACM1: device disconnected".to_owned() },

@@ -1089,15 +1089,11 @@ impl Core {
         let (link_back, ended) = match ended {
             Ok(Ok(end)) => {
                 let report = end.report;
-                tracing::info!(
-                    written = report.written,
-                    dropped = report.dropped,
-                    "capture stopped"
-                );
+                tracing::info!(written = report.written, lost = report.lost(), "capture stopped");
                 self.summary = Some(SummaryModel {
                     file: self.capture_file().unwrap_or_default(),
                     written: report.written,
-                    dropped: report.dropped,
+                    dropped: report.lost(),
                 });
                 let ended = end.link.ended();
                 self.held = Held::Linked { link: end.link, bridge: end.bridge };
@@ -1371,11 +1367,7 @@ impl Core {
         match ended {
             Ok(end) => {
                 let report = end.report;
-                tracing::info!(
-                    written = report.written,
-                    dropped = report.dropped,
-                    "capture stopped"
-                );
+                tracing::info!(written = report.written, lost = report.lost(), "capture stopped");
                 Some(end.link)
             }
             Err(error) => {

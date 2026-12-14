@@ -96,6 +96,10 @@ A capture holds one run. Each run names its capture for the second it started:
 the order they were made and `export` can pick the newest. `run` refuses a `--db` that exists rather
 than adding to it, so every export, analysis and upload covers exactly one run.
 
+When a run ends it prints `Capture written to PATH`. If any row was lost, the next line counts them,
+`1,204 rows not saved`, with `: the disk filled up` when the disk did. The count adds the
+footer's two, the failed writes and the full write queue.
+
 `export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
 | Flag                  | Default                     | What it is                          |
@@ -225,7 +229,8 @@ the most the queue held since the device booted, so it can predate the capture. 
 - `host_uart_errors` at zero in a capture over Bluetooth, where that UART is not the host's link
 - the `oversize (not a node's)` clause, when it is zero. It counts node records longer than any
   node of this build sends, which the device dropped and left out of `frames received`
-- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host row
+- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host
+  row; one that records failed writes still gets its `host` line
 - the `health` line, when nothing could be read; off a Pi it holds the temperature and
   `battery min`, whichever the host has
 - the `battery min` clause, when the host has no battery fuel gauge wartui reads: an hwmon
@@ -240,6 +245,7 @@ device at the first and last reply, since a reply overtakes them. On the `host` 
 |------------------------|--------------------------------------------------------------------------------|
 | `skipped`              | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
 | `not saved`            | Rows lost because the capture's write queue was full or a write failed         |
+| `(N by failed writes)` | How many of those failed writes took, as on a full disk; only when the capture records any |
 | `garbled`              | USB frames that failed their checksum while the link was up                    |
 | `behind`               | Samples read behind the device: from 100 ms over USB, 500 ms over Bluetooth    |
 | `slowest commit`       | The slowest batch written to the capture                                       |
@@ -1734,6 +1740,13 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   totals: the device runs another minor. Not a fault: the capture runs, and the older end lacks
   only what the other's minor added, which an update brings. **`update-device: device 0.1.0 is
   older than wartui 0.2.0`** is the other way round.
+- **`disk full: 1,204 rows not saved`**: the disk holding the capture has no room. Each write that
+  fails loses its rows, at most a second's, and the capture runs on. Make room and the writes that
+  follow are kept. **`write failed: 1,204 rows not saved`** is a write that failed for another
+  reason, which the log names ("When nothing arrives"). A full disk stays named once seen,
+  whatever fails after it.
+- **`not saved 1,204`**: rows dropped because the capture's write queue was full: the disk is too
+  slow for the rate of sightings. These are not in the count above.
 - **`lost N`**: whole batches missing between node and host, summed over every node, from gaps in
   each batch's sequence number. It appears once any node loses one, and each node's own count is
   its block's `lost` line. A sequence advances only when the P4 acknowledges a batch, so a gap is
@@ -2271,6 +2284,8 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.core_version` | Core crate version |
 | `capture.release_tag` | Release tag, when the host was built with one |
 | `capture.bus_version` | The node-bus version the host understands |
+| `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
+| `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |
 

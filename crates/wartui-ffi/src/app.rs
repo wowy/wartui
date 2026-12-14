@@ -650,7 +650,7 @@ pub struct SummaryModel {
     pub file: String,
     /// Rows written.
     pub written: u64,
-    /// Rows dropped.
+    /// Rows lost, whether to a full write queue or a failed write.
     pub dropped: u64,
 }
 

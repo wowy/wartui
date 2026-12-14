@@ -17,12 +17,13 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use wartui_app::view::{Fault, Note, RejectsFrom, View};
+use wartui_core::engine::WriteFailure;
 use wartui_proto::link::HOST_SILENCE_SECS;
 use wartui_proto::reset::ResetCause;
 
 use super::format::channel_set;
 use super::ui::Ui;
-use crate::text::{incompatible_text, minor_apart_text, thousands};
+use crate::text::{incompatible_text, minor_apart_text, rows_not_saved, thousands};
 
 /// Draw the footer into `area`. `faults` are already wrapped by [`fault_lines`].
 pub(super) fn draw_footer(
@@ -117,6 +118,13 @@ fn fault_line(fault: &Fault) -> String {
             incompatible_text(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link.detail),
+        Fault::WriteFailed { rows, failure } => {
+            let what = match failure {
+                WriteFailure::Full => "disk full",
+                WriteFailure::Other => "write failed",
+            };
+            format!("{what}: {}", rows_not_saved(*rows))
+        }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => format!(
             "channels {pool}: {} unswept, no node can tune them",
@@ -391,6 +399,8 @@ mod tests {
     fn fault_line_never_says_jargon_when_wording_any_fault_or_note() {
         let host = BRIDGE_VERSION;
         let mut faults = vec![
+            Fault::WriteFailed { rows: 7, failure: WriteFailure::Full },
+            Fault::WriteFailed { rows: 7, failure: WriteFailure::Other },
             Fault::StoreDropped { rows: 7 },
             Fault::Unswept { pool: ChannelPool::All, channels: vec![0] },
             Fault::GpsUnreadable { reason: "no such file".to_owned() },
@@ -459,6 +469,23 @@ mod tests {
             assert_eq!(crate::text::jargon_in(&line), None, "{line}");
         }
         assert!(wartui_bridge::NO_FIRMWARE_P4.ends_with(wartui_bridge::RECOVERY_ADDRESS));
+    }
+
+    #[test]
+    fn fault_line_names_cause_and_rows_when_writes_fail() {
+        let line = |rows, failure| fault_line(&Fault::WriteFailed { rows, failure });
+        assert_eq!(line(1_204, WriteFailure::Full), "disk full: 1,204 rows not saved");
+        assert_eq!(line(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
+        assert_eq!(line(1, WriteFailure::Full), "disk full: 1 row not saved");
+    }
+
+    #[test]
+    fn fault_lines_shows_write_failure_on_one_line_when_terminal_is_58_columns() {
+        for failure in [WriteFailure::Full, WriteFailure::Other] {
+            let fault = fault_line(&Fault::WriteFailed { rows: 999_999_999_999, failure });
+            let lines = fault_lines(std::slice::from_ref(&fault), 58);
+            assert_eq!(lines, [format!("  {fault}")]);
+        }
     }
 
     #[test]

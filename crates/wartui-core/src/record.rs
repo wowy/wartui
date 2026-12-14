@@ -156,7 +156,9 @@ pub struct HostStatus {
     pub lag_peak_us: u64,
     /// Rows the store has written.
     pub store_written: u64,
-    /// Rows the store has dropped.
+    /// Rows the store has lost, to a full queue or a failed batch ([`StoreStats::lost`]).
+    ///
+    /// [`StoreStats::lost`]: crate::engine::StoreStats::lost
     pub store_dropped: u64,
     /// The deepest the store's queue got since the previous row.
     pub store_queue_peak: u64,

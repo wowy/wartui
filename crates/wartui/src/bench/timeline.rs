@@ -24,7 +24,7 @@ pub struct Mark {
     pub observations: u64,
     /// Rows the store has written.
     pub written: u64,
-    /// Rows the store has dropped.
+    /// Rows the store has lost, to a full queue or a failed batch.
     pub dropped: u64,
     /// Node-windows that heard nothing.
     pub idle_windows: u64,
@@ -47,7 +47,7 @@ pub struct Slice {
     pub observations: u64,
     /// Rows written inside it.
     pub written: u64,
-    /// Rows dropped inside it.
+    /// Rows lost inside it.
     pub dropped: u64,
     /// Node-windows inside it that heard nothing.
     pub idle_windows: u64,

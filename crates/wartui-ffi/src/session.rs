@@ -41,7 +41,7 @@ use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::gps::Gps;
 use wartui_core::position::DEFAULT_MAX_AGE;
-use wartui_core::store::{StoreConfig, StoreError};
+use wartui_core::store::{StoreConfig, StoreError, StoreReport};
 use wartui_core::ubx;
 use wartui_proto::bus::{Slot, Version};
 use wartui_proto::link::{BRIDGE_VERSION, Standing};
@@ -118,8 +118,10 @@ pub struct Viewed {
 pub struct CaptureEnd {
     /// Rows written.
     pub written: u64,
-    /// Rows dropped, by a full queue or a failed batch.
+    /// Rows dropped by a full queue alone. The rows lost in all are these and `failed`.
     pub dropped: u64,
+    /// Rows lost to failed writes, as on a full disk.
+    pub failed: u64,
 }
 
 /// Why a capture did not start.
@@ -461,7 +463,8 @@ async fn stop(running: Running, link: Arc<Link>) -> Result<CaptureEnd, StopError
             if let Err(error) = running.viewing.await {
                 tracing::warn!(%error, "the view task panicked");
             }
-            Ok(CaptureEnd { written: end.report.written, dropped: end.report.dropped })
+            let StoreReport { written, dropped, failed, .. } = end.report;
+            Ok(CaptureEnd { written, dropped, failed })
         }
         Err(_) => {
             link.lose();
