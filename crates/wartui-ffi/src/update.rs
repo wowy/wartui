@@ -52,7 +52,7 @@ use wartui_app::view::SlotShown;
 use wartui_bridge::{BridgeCore, LinkHandle, SendError};
 use wartui_core::ota::{self, Failure, Outcome, Phase};
 use wartui_proto::bus::{Board, Capabilities, NodeBoard, Slot, UpdateState, Version};
-use wartui_proto::link::{BRIDGE_VERSION, Standing};
+use wartui_proto::link::{BRIDGE_VERSION, PowerOutcome, Standing};
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::ota::image::DIGEST_LEN;
 use wartui_proto::radio_link::update::Failure as AppSenderFailure;
@@ -873,6 +873,38 @@ pub enum NodeUpdateProgress {
     Node { node: String, progress: SessionProgress },
     /// The fleet ended: each node that has an outcome, with it.
     FleetEnded { outcomes: Vec<NodeEnded> },
+    /// The bridge was asked to restart the nodes one after another, which takes up to 30 s.
+    /// `Restarted` or `RestartFailed` follows, unless the update is stopped first.
+    Restarting,
+    /// The nodes were restarted one after another.
+    Restarted,
+    /// The nodes were not seen to restart one after another, so some may be deaf on some channels
+    /// until they restart. No node's outcome changes.
+    RestartFailed { failure: RestartFailure },
+    /// The bridge's firmware, at version `bridge`, is too old to restart them, so it was not
+    /// asked, and some nodes may be deaf as after `RestartFailed`.
+    RestartSkipped { bridge: Version },
+}
+
+/// Why the nodes were not seen to restart one after another.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RestartFailure {
+    /// The bridge answered that it did not. Never `Done`.
+    Refused { outcome: PowerOutcome },
+    /// No answer came in time.
+    NoAnswer,
+    /// The link failed first, with its reason.
+    Link { detail: String },
+}
+
+impl From<nodes::RestartFailure> for RestartFailure {
+    fn from(failure: nodes::RestartFailure) -> Self {
+        match failure {
+            nodes::RestartFailure::Refused(outcome) => Self::Refused { outcome },
+            nodes::RestartFailure::NoAnswer => Self::NoAnswer,
+            nodes::RestartFailure::Link { detail } => Self::Link { detail },
+        }
+    }
 }
 
 /// `duration` in milliseconds, saturating.
@@ -896,6 +928,12 @@ impl From<nodes::Progress> for NodeUpdateProgress {
             nodes::Progress::FleetEnded { outcomes } => {
                 Self::FleetEnded { outcomes: ended(outcomes) }
             }
+            nodes::Progress::Restarting => Self::Restarting,
+            nodes::Progress::Restarted => Self::Restarted,
+            nodes::Progress::RestartFailed(failure) => {
+                Self::RestartFailed { failure: failure.into() }
+            }
+            nodes::Progress::RestartSkipped { bridge } => Self::RestartSkipped { bridge },
         }
     }
 }
@@ -1175,11 +1213,11 @@ pub trait BridgeUpdateListener: Send + Sync {
 
 #[uniffi::export]
 impl Link {
-    /// Listen `period_ms` for the fleet's heartbeats. The link is in use while this runs. Ten
-    /// seconds hears an assigned node, which beats every five, and the last of 14 nodes, which
-    /// the device powers 6.5 s after it boots. A link that holds no announcement waits up to
-    /// `period_ms` for one first, since the slots are labeled on the board it names. A phone that
-    /// stops awaiting ends the listen and has the link back idle.
+    /// Listen `period_ms` for the fleet's heartbeats. The link is in use while this runs. Twelve
+    /// seconds hears an assigned node, which beats every five, and the last of 14 nodes, which is
+    /// up about 10.5 s after the device is switched on. A link that holds no announcement waits
+    /// up to `period_ms` for one first, since the slots are labeled on the board it names. A phone
+    /// that stops awaiting ends the listen and has the link back idle.
     ///
     /// # Errors
     /// [`UpdateError::NotPinned`] for a Bluetooth link pinned to no bridge,

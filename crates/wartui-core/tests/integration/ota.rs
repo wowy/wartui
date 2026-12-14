@@ -13,12 +13,14 @@ use wartui_core::engine::Now;
 use wartui_core::ota::{
     BEGIN_TIMEOUT, CONFIRM_TIMEOUT, Failure, Ids, MAX_RESTARTS, MAX_SEND_FAILURES,
     MAX_STATUS_TIMEOUTS, OtaEvent, OtaImage, OtaSession, Outcome, Phase, REBOOT_GRACE,
+    REBOOT_TIMEOUT, STATUS_TIMEOUT,
 };
 use wartui_core::runtime::{FleetError, FleetReport, drive_fleet, now};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, DownMsg, DownType, Heartbeat, MAX_SLOTS, NODE_VERSION, NodeBus,
     Slot, UPDATE_CHUNK, UPDATE_CHUNK_MAX, UpType, UpdateState, UpdateStatus, Vdd, Version,
 };
+use wartui_proto::carrier::DIP_UPDATE_HOLD_MS;
 use wartui_proto::link::{
     BridgeToHost, FromNodeBody, HostToBridge, UPDATE_STATUS_MAX, UpdateStatusBytes,
     cache_chunk_body, image_tag,
@@ -45,6 +47,14 @@ const fn slot(bus: u8, index: u8) -> Slot {
         Some(slot) => slot,
         None => panic!("not a slot"),
     }
+}
+
+#[test]
+fn ota_session_waits_end_within_dip_hold_when_node_is_silent() {
+    let hold = Duration::from_millis(DIP_UPDATE_HOLD_MS);
+    // The commit's answer, then the reboot.
+    assert!(hold > REBOOT_TIMEOUT + STATUS_TIMEOUT);
+    assert!(hold > CONFIRM_TIMEOUT);
 }
 
 fn image_bytes() -> Vec<u8> {

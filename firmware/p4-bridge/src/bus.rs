@@ -3,9 +3,9 @@
 //! five or seven on a carrier, and none without one.
 //!
 //! `wartui_proto::bus` has the framing, the handshake and the acknowledgment. The P4 checks
-//! framing, and reads heartbeats, which its fleet planner takes (`src/fleet.rs`), and sighting
-//! batches while a phone is linked, which its session turns into lines (`src/wardrive_esp.rs`).
-//! Each record
+//! framing, and reads heartbeats, which its fleet planner (`src/fleet.rs`) and its watch on the
+//! node supply (`src/carrier.rs`) take, and sighting batches while a phone is linked, which its
+//! session turns into lines (`src/wardrive_esp.rs`). Each record
 //! a node sends goes to the host as a `FromNode`, heartbeats included, and its transfer is
 //! acknowledged in the next one to that slot. Each `ToNode` the host sends, and each `Assign` and
 //! `Stop` the planner sends, waits in its slot's [`Downlink`] until a transfer carries it and the
@@ -84,8 +84,8 @@ use esp_hal::spi::master::{Config, Spi, SpiDma};
 use esp_hal::time::Rate;
 use static_cell::{ConstStaticCell, StaticCell};
 use wartui_proto::bus::{
-    AckTracker, Downlink, Header, NodeBoard, SeqCheck, SeqNote, Slot as BusSlot, TRANSFER_LEN,
-    UpType, VerifyError, verify,
+    AckTracker, DownType, Downlink, Header, NodeBoard, SeqCheck, SeqNote, Slot as BusSlot,
+    TRANSFER_LEN, UpType, VerifyError, verify,
 };
 use wartui_proto::link::{BridgeToHost, FromNodeBody, LogStr, QueueId, QueueStat, Undelivered};
 
@@ -218,8 +218,13 @@ impl Nodes {
     }
 }
 
-/// Queue one record from the host for the node in `slot`, or answer at once why not.
+/// Queue one record from the host for the node in `slot`, or answer at once why not. One of a
+/// node's update holds back a restart of the nodes after a supply dip (`src/carrier.rs`), queued
+/// or not: a node that reboots into its new image takes none for a while, and is still updating.
 pub fn to_node(shared: &Shared, slot: BusSlot, id: u16, kind: u8, body: &[u8]) {
+    if DownType::from_u8(kind).is_some_and(DownType::is_update) {
+        crate::carrier::updating(shared);
+    }
     if let Err(reason) = push_down(shared, slot, id, kind, body) {
         shared.push_host(&BridgeToHost::Undelivered { id, reason });
     }
@@ -960,14 +965,16 @@ impl Controller {
 }
 
 /// Send one record from the node in `slot` to the host, or count it dropped when it is longer
-/// than any node of this build sends. A heartbeat goes to the fleet planner too, and a sighting
-/// batch to a phone's session, and each to the host unchanged.
+/// than any node of this build sends. A heartbeat goes to the carrier, which reads a dip in the
+/// node supply from it, and to the fleet planner too, and a sighting batch to a phone's session,
+/// and each to the host unchanged.
 ///
 /// Out of line: a `FromNode` carries a kilobyte.
 #[inline(never)]
 fn forward(shared: &Shared, slot: BusSlot, rx_us: u32, kind: u8, body: &[u8]) {
     let nodes = &shared.nodes;
     if kind == UpType::Heartbeat.as_u8() {
+        crate::carrier::heartbeat(shared, slot, body);
         fleet::on_heartbeat(shared, slot, body);
     } else if kind == UpType::Sightings.as_u8() {
         crate::wardrive_esp::on_sightings(shared, slot, body);

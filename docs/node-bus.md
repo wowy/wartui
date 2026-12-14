@@ -120,31 +120,53 @@ Driving a port high powers its node:
 - **The P4 reads the carrier from the expander at boot.** Each node enable is pulled down on the
   board, so with every port an input, a wired socket's port reads low and a spare one high. No
   answer at 0x20 is no carrier: the P4 reports an error and drives no slot.
-- **A cold boot powers every node, one every 500 ms**, in slot order A1, B1, A2, B2. The P4 makes
-  every port an input, which turns every node off, writes the outputs low, makes only the node ports
-  outputs, then raises them in turn. At power-up every port is an input, so every node starts off.
+- **A cold boot powers one node, waits for it to answer, then powers the rest, one every 500 ms**,
+  in slot order A1, B1, A2, B2. The P4 makes every port an input, which turns every node off,
+  writes the outputs low, makes only the node ports outputs, then raises them in turn. At power-up
+  every port is an input, so every node starts off. The P4 may boot before the node supply, and
+  nodes raised into a dead one would start together as it comes, so a slot that does not answer
+  within 5 s is switched off again and the next one tried. An empty socket costs those 5 s.
 - **A P4 reset leaves running nodes running.** The expander keeps its registers through one, and the
-  P4 finds its own node ports set as outputs. It powers only a node whose output is low.
+  P4 finds its own node ports set as outputs. It powers only a node whose output is low, one every
+  500 ms. With every one low, it does as at a cold boot.
 - **Inputs that match no carrier are a broken board.** The P4 reports an error, powers nothing, and
   drives no slot.
 - **A power-cycle holds one node off for 1 s**, then powers it again. The host asks for it with `p`
   in the fleet view or `wartui power-cycle`. A node with its own USB plugged in stays powered.
-- **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
-  unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
-  up on its own USB-C. It writes every node port low, then switches on one slot at a time, giving
-  each 5 s to answer: the slots that were present first, in slot order, then every other slot.
-  Once a node answers, or the host asks for a power-cycle, it powers the rest, one every 500 ms.
-- **No node answering within 5 s of powering every node reads as a lost node supply too.** The P4
-  may boot before the node supply, or a power-cycle request may end the wait while the supply is
-  still out. A power-cycle request is served at once, also during those 5 s, and the 5 s start
-  again after it. Without a node, it writes every node port low and switches on one slot at a time
-  as above, first the slots present before a lost supply. With no node seated, it goes on doing
-  so, and a node seated later is powered when its slot's turn comes.
+- **Nodes that start together can stay deaf on some channels until they restart**, so the P4
+  restarts every node in turn when they may have. It writes every node port low and holds them for
+  2 s, so that a running node loses power and its slot reads as absent. Then it powers them as at a
+  cold boot, trying first the slots that were present. It does this in three cases:
+  - **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
+    unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
+    up on its own USB-C, with every node port high, so a returning supply starts every node at once.
+    The reboot that ends an update can drop every node too. So during an update, and until 65 s
+    after its last record, the P4 first gives any node 5 s to come back, and restarts them only
+    when none does.
+  - **Two nodes that restart from lost power within 10 s read as a dip in the node supply.** A dip
+    too short for the bus to count every node absent shows only in heartbeats: a counter lower than
+    the last, and a reset cause of `power_on` or `brownout`. A restart of the P4's own making, a
+    power-cycle included, does not count. The P4 answers at most one dip a minute, so a weak
+    supply cannot keep the fleet down. It answers one that comes sooner once the minute is over,
+    unless every node restarts in turn for another reason first. A dip during a node's update
+    waits too, until 65 s after the last update record the P4 queued, so that no node loses power
+    as it writes its flash or first boots the new image.
+  - **The host asks**, as `wartui update-nodes` does once the nodes have rebooted into a new image.
+- **A restart the expander does not take stays owed.** When the P4 cannot write the node ports low,
+  it tries again every 2 s until it can, and leaves the ports as they are meanwhile. It logs and
+  counts the reason once, and a host that asked is answered `Failed` at the first try. Power-cycles
+  are served between tries, and a new loss, dip or request is tried at once.
+- **Three slots in a row that do not answer read as a lost node supply too**, about 15 s after a cold
+  boot or a restart. The P4 goes on trying one slot at a time, round and round, so with no node
+  seated a node seated later is powered when its slot's turn comes.
+- **A power-cycle request is served at once, also while the P4 waits for a slot to answer.** It ends
+  the wait, and the P4 powers the rest, one every 500 ms. It then gives any node 5 s to answer,
+  starting again after each request. Without one, it restarts every node as above.
 - **A node powered over its own USB keeps the P4 from seeing a lost node supply**, since it stays
-  present, and a returning supply starts the other nodes together. Unplug it, or power the carrier
-  first.
-- **`Status` reports the node supply** as the P4 takes it to be: the losses since boot, when the
-  last began, when a node last answered after one, and whether it is out now
+  present. The other nodes start together when the supply returns, which reads as a dip. Unplug it,
+  or power the carrier first.
+- **`Status` reports the node supply** as the P4 takes it to be: the losses since boot, dips
+  included, when the last began, when a node last answered after one, and whether it is out now
   (`link::SupplyStats`). The supply is back once a node answers.
 - **IRQ is active low**, as [Pin behavior](#pin-behavior) says, and the carrier pulls it up.
 - **GPIO25 and GPIO24 are the 14-node carrier's slot 7 CS lines.** They are the P4's

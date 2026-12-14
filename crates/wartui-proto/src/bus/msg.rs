@@ -101,6 +101,19 @@ impl DownType {
         self as u8
     }
 
+    /// Whether it belongs to a node's update.
+    #[must_use]
+    pub const fn is_update(self) -> bool {
+        match self {
+            Self::Assign | Self::Stop => false,
+            Self::UpdateBegin
+            | Self::UpdateChunk
+            | Self::UpdateCommit
+            | Self::UpdateAbort
+            | Self::UpdateConfirm => true,
+        }
+    }
+
     /// The type a byte names, if this build knows it.
     #[must_use]
     pub const fn from_u8(byte: u8) -> Option<Self> {

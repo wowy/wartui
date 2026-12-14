@@ -47,6 +47,7 @@ pub const fn is_priority(msg: &BridgeToHost) -> bool {
         | BridgeToHost::Update(_)
         | BridgeToHost::CacheImage(_)
         | BridgeToHost::PowerCycled { .. }
+        | BridgeToHost::NodesRestarted { .. }
         | BridgeToHost::SdFormatted { .. }
         | BridgeToHost::SdDeleted { .. }
         | BridgeToHost::Fleet(_) => true,

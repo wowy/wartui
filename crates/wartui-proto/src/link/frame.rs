@@ -68,10 +68,10 @@ const BRIDGE_UPDATE: u8 = 5;
 
 /// The codes this build knows host to bridge: [`HostToBridge`]'s variants. A code at or past it
 /// is a later build's message, skipped.
-pub const HOST_TO_BRIDGE_CODES: u8 = 23;
+pub const HOST_TO_BRIDGE_CODES: u8 = 24;
 
 /// The codes this build knows bridge to host: [`BridgeToHost`]'s variants.
-pub const BRIDGE_TO_HOST_CODES: u8 = 17;
+pub const BRIDGE_TO_HOST_CODES: u8 = 18;
 
 /// What a decoder reads of a bridge's frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

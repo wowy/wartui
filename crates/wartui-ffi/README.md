@@ -130,6 +130,10 @@ which name the image it runs and whether it is still on trial. `fetchNodeImage` 
 `fetchBridgeImage` take a release's images, checked against its `SHA256SUMS`, for the release tag
 the app is built against.
 
+`updateNodes` ends with the device restarting every node in turn, once two or more have rebooted into
+the image, and tells the listener how that went. A `RestartFailed` or a `RestartSkipped` is a warning
+and changes no node's outcome: the nodes may miss networks until the device is switched off and on.
+
 - **Name the device, or remember it.** `Link.bluetooth` pins the link to the device named, else
   to the one the settings remember when it opens, and its transport refuses every other, so the
   app moves to another device by naming it. With neither it takes the only device heard, whose

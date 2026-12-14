@@ -117,9 +117,9 @@ pub enum Source {
 }
 
 /// Decode one host frame, give the queue's owner a UART0 frame, and carry out the command: on
-/// the P4, by queueing a record for a node, by passing a power-cycle to the carrier, or by
-/// telling the fleet planner, which sends what it owes before the next frame is read
-/// (`src/fleet.rs`).
+/// the P4, by queueing a record for a node, by passing a power-cycle or a restart of every node to
+/// the carrier, or by telling the fleet planner, which sends what it owes before the next frame is
+/// read (`src/fleet.rs`).
 ///
 /// Out of line: a decoded command is over 1 KB.
 #[inline(never)]
@@ -173,6 +173,7 @@ pub fn take_frame(frame: &mut [u8], source: Source, shared: &Shared) {
             crate::bus::to_node(shared, *slot, *id, *kind, body);
         }
         HostToBridge::PowerCycle { slot } => crate::carrier::request(shared, *slot),
+        HostToBridge::RestartNodes => crate::carrier::request_restart(shared),
         HostToBridge::CacheImage(op) => crate::cache::take(op, shared),
         HostToBridge::ToNodeChunk { slot, id, image, session, offset, len } => {
             crate::cache::to_node_chunk(shared, *slot, *id, *image, *session, *offset, *len);

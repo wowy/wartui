@@ -41,13 +41,15 @@ fn current_image() -> Arc<NodeImage> {
     NodeImage::parse(bytes).expect("the testing image passes")
 }
 
-/// Counts the progress an update reports, keeps each fleet's outcomes, and on the first node's
+/// Counts the progress an update reports, keeps each fleet's outcomes and how the nodes' restart
+/// went, and on the first node's
 /// progress stops `stopper` and notifies `started`.
 #[derive(Default)]
 struct Counted {
     calls: AtomicU32,
     nodes: Mutex<Vec<String>>,
     ended: Mutex<Vec<NodeEnded>>,
+    restart: Mutex<Vec<NodeUpdateProgress>>,
     stopper: Option<Arc<Stopper>>,
     started: Notify,
 }
@@ -66,7 +68,10 @@ impl NodeUpdateListener for Counted {
             NodeUpdateProgress::FleetEnded { outcomes } => {
                 self.ended.lock().unwrap_or_else(PoisonError::into_inner).extend(outcomes);
             }
-            _ => {}
+            NodeUpdateProgress::ScanNotStopped
+            | NodeUpdateProgress::Fleet { .. }
+            | NodeUpdateProgress::Cached { .. } => {}
+            restart => self.restart.lock().unwrap_or_else(PoisonError::into_inner).push(restart),
         }
         Ok(())
     }
@@ -171,6 +176,8 @@ async fn update_nodes_updates_the_fleet_when_forced_over_the_simulator() {
         assert_eq!(ended.outcome, NodeOutcome::Done { version: version.clone() }, "{ended:?}");
     }
     assert_eq!((updated.cut_short, updated.failed), (None, None));
+    let restart = listener.restart.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(restart, [NodeUpdateProgress::Restarting, NodeUpdateProgress::Restarted]);
     // Each node's progress was heard.
     let mut nodes = listener.nodes.lock().unwrap_or_else(PoisonError::into_inner).clone();
     nodes.sort();

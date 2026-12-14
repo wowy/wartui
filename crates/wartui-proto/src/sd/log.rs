@@ -236,6 +236,7 @@ pub const fn logged(msg: &BridgeToHost) -> bool {
         | BridgeToHost::Error { .. }
         | BridgeToHost::Update(_)
         | BridgeToHost::PowerCycled { .. }
+        | BridgeToHost::NodesRestarted { .. }
         | BridgeToHost::CacheImage(_)
         | BridgeToHost::Fleet(_)
         | BridgeToHost::SdFormatted { .. }

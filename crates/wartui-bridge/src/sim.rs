@@ -29,8 +29,9 @@
 //! report is sent before any record the core reads after it, so a host reads a plan ahead of
 //! the heartbeats that show nodes taking it. A `PowerCycle` restarts the node in
 //! that slot, which is answered `Done` at once, stays dark for the carrier's [`POWER_OFF`], and
-//! heartbeats again from a fresh boot, still on trial if it was. `Status` reports every node's slot
-//! present from the start, and a slot absent through a `PowerCycle`'s hold, when a record for it is
+//! heartbeats again from a fresh boot, still on trial if it was. A `RestartNodes` does the same to
+//! every node at once, where the P4 powers them one after another. `Status` reports every node's
+//! slot present from the start, and a slot absent through that hold, when a record for it is
 //! answered `NoNode` as on the P4.
 //!
 //! A node takes updates with the receiver the firmware links, into a slot held in memory,
@@ -181,6 +182,15 @@ pub struct SimConfig {
     /// a slow link writes one command at a time. Zero by default. A test knob, for a sender's
     /// pacing over Bluetooth.
     pub command_latency: Duration,
+    /// The version the bridge announces. [`BRIDGE_VERSION`] by default. A test knob, for what a
+    /// host leaves out with an older bridge.
+    pub bridge_version: Version,
+    /// Counts the `RestartNodes` the bridge takes. `None` by default. A test knob, for when a
+    /// host asks.
+    pub restart_requests: Option<Arc<AtomicU32>>,
+    /// Whether the bridge leaves a `RestartNodes` undone and unanswered. `false` by default. A
+    /// test knob, for a host's wait on the answer.
+    pub mute_restart: bool,
 }
 
 impl Default for SimConfig {
@@ -202,6 +212,9 @@ impl Default for SimConfig {
             pool: ChannelPool::All,
             planner: PlanSettings::DEFAULT,
             command_latency: Duration::ZERO,
+            bridge_version: BRIDGE_VERSION,
+            restart_requests: None,
+            mute_restart: false,
         }
     }
 }
@@ -625,6 +638,9 @@ impl SimTransport {
         let no_image = self.config.no_image_answers.clone();
         let drop_cache_after = self.config.drop_cache_after;
         let command_latency = self.config.command_latency;
+        let version = self.config.bridge_version;
+        let restart_requests = self.config.restart_requests.clone();
+        let mute_restart = self.config.mute_restart;
         tokio::spawn(run_uplink(up_rx, Arc::clone(&planner)));
         tokio::spawn(run_clock(Arc::clone(&planner)));
         tokio::spawn(run_bridge(
@@ -635,6 +651,9 @@ impl SimTransport {
                 no_image,
                 drop_cache_after,
                 command_latency,
+                version,
+                restart_requests,
+                mute_restart,
             },
         ));
         for (node, admin_rx) in fleet {
@@ -724,6 +743,26 @@ impl SimFleet {
         })
     }
 
+    /// Switch the nodes in `slots`, one bit a slot byte, off and on. Fails once the host is gone.
+    async fn power_cycle(&self, slots: u32) -> Result<(), ()> {
+        let cycled: Vec<&Route> =
+            self.routes.iter().filter(|route| route.slot.bit() & slots != 0).collect();
+        if cycled.is_empty() {
+            return Ok(());
+        }
+        let off = cycled.iter().fold(0, |bits, route| bits | route.slot.bit());
+        self.present.fetch_and(!off, Ordering::Relaxed);
+        let mut core = self.core.lock().await;
+        core.on_presence(self.present.load(Ordering::Relaxed), self.now_ms());
+        let report = self.after_input(&mut core);
+        self.say(report).await?;
+        drop(core);
+        for route in cycled {
+            let _ = route.tx.send(SimCommand::PowerCycle).await;
+        }
+        Ok(())
+    }
+
     /// Send `report` to the host, if there is one. Called with the core still held.
     async fn say(&self, report: Option<Report>) -> Result<(), ()> {
         let Some(report) = report else { return Ok(()) };
@@ -796,12 +835,24 @@ struct Bridge {
     no_image: Option<Arc<AtomicU32>>,
     drop_cache_after: Option<u32>,
     command_latency: Duration,
+    version: Version,
+    restart_requests: Option<Arc<AtomicU32>>,
+    mute_restart: bool,
 }
 
 /// The dongle half: announces itself, routes records to nodes, plans the fleet, answers status.
 /// Each command counts done once handled.
 async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
-    let Bridge { fleet, attached, no_image, mut drop_cache_after, command_latency } = bridge;
+    let Bridge {
+        fleet,
+        attached,
+        no_image,
+        mut drop_cache_after,
+        command_latency,
+        version,
+        restart_requests,
+        mute_restart,
+    } = bridge;
     let (routes, present, started) = (&fleet.routes, &*fleet.present, fleet.started);
     let info = BridgeInfo {
         mac: BRIDGE_MAC,
@@ -828,7 +879,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         }),
         // No image to name: it holds no slot to update.
         image: None,
-        version: BRIDGE_VERSION,
+        version,
         trial: Trial::Settled,
     };
     // What it answers each later `Identify` with, its uptime counted from its start.
@@ -1008,18 +1059,23 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 }
                 // An empty socket is switched off and on as well, so it is `Done` too.
                 HostToBridge::PowerCycle { slot } => {
-                    if let Some(route) = routes.iter().find(|route| route.slot == slot) {
-                        present.fetch_and(!slot.bit(), Ordering::Relaxed);
-                        let mut core = fleet.core.lock().await;
-                        core.on_presence(present.load(Ordering::Relaxed), fleet.now_ms());
-                        let report = fleet.after_input(&mut core);
-                        if fleet.say(report).await.is_err() {
-                            return;
-                        }
-                        drop(core);
-                        let _ = route.tx.send(SimCommand::PowerCycle).await;
+                    if fleet.power_cycle(slot.bit()).await.is_err() {
+                        return;
                     }
                     Some(BridgeToHost::PowerCycled { slot, outcome: PowerOutcome::Done })
+                }
+                HostToBridge::RestartNodes => {
+                    if let Some(count) = &restart_requests {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if mute_restart {
+                        None
+                    } else {
+                        if fleet.power_cycle(u32::MAX).await.is_err() {
+                            return;
+                        }
+                        Some(BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done })
+                    }
                 }
                 // Answered by the next `Status`, as the P4's is.
                 HostToBridge::SetFan { duty } => {

@@ -358,6 +358,7 @@ fn sd_log_logged_pins_each_variant_when_bridge_sends_it() {
             },
             true,
         ),
+        (BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done }, true),
         (BridgeToHost::CacheImage(status), true),
         (
             BridgeToHost::Fleet(Report {

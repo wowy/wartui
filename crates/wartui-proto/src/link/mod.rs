@@ -131,6 +131,11 @@
 //! [`crate::bus::UpdateChunk`] from it ([`cache_chunk_body`]), answered like a
 //! [`HostToBridge::ToNode`].
 //!
+//! The P4 switches the nodes' power through the carrier: one node for a
+//! [`HostToBridge::PowerCycle`], and every node, off together and on one after another, for a
+//! [`HostToBridge::RestartNodes`]. Each is answered once the nodes are powered again, or at once
+//! when the P4 cannot switch them.
+//!
 //! The SD log's files are listed, read and deleted over the link ([`HostToBridge::ListSdFiles`],
 //! [`HostToBridge::ReadSdFile`], [`HostToBridge::DeleteSdFile`]). Listings and reads answer as
 //! bulk, so each answer stays in order with the data before it, and a pull's 64 KiB in flight
@@ -484,6 +489,11 @@ pub enum HostToBridge {
         /// The file's number.
         file: u32,
     },
+    /// Switch every node off, then power them again one after another, answered by
+    /// [`BridgeToHost::NodesRestarted`] once the last is powered. Nodes that start together can
+    /// stay deaf on some channels until they restart, so a host asks after an update, which
+    /// reboots them together.
+    RestartNodes,
 }
 
 /// How long [`HostToBridge::OpenPairing`] opens the pairing window.
@@ -651,6 +661,14 @@ pub enum BridgeToHost {
         /// How it went.
         outcome: SdFileOutcome,
     },
+    /// The answer to [`HostToBridge::RestartNodes`]. A request that arrives while the nodes are
+    /// already being restarted in turn joins that restart, which answers once. After
+    /// [`PowerOutcome::Failed`] on a carrier whose node power the bridge controls, it tries again
+    /// by itself until the nodes switch off, and answers no more. A priority frame.
+    NodesRestarted {
+        /// How it went: never [`PowerOutcome::NotDriven`], since it names no slot.
+        outcome: PowerOutcome,
+    },
 }
 
 /// The most file bytes one [`BridgeToHost::SdData`] carries, so the frame fits [`MAX_FRAME`].
@@ -732,7 +750,7 @@ pub struct BridgeHealth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct SupplyStats {
     /// Times since boot the P4 took the node supply as out: every present node dropping at once,
-    /// or none answering after a power-up that raised every port.
+    /// two or more restarting together from lost power, or none answering once powered.
     pub lost: u16,
     /// Bridge uptime at the last loss, or `None` before any.
     pub lost_at_ms: Option<u32>,
@@ -796,10 +814,10 @@ pub struct Central {
     pub interval_us: u32,
 }
 
-/// How a [`HostToBridge::PowerCycle`] went.
+/// How a [`HostToBridge::PowerCycle`] or a [`HostToBridge::RestartNodes`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub enum PowerOutcome {
-    /// The node was switched off, then on again, and is powered now.
+    /// The node, or every node, was switched off, then on again, and is powered now.
     Done,
     /// The bridge has no carrier board, so nothing switches node power.
     NoCarrier,
