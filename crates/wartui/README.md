@@ -1115,8 +1115,8 @@ LOG/00000007.BIN  1.2 MB in 3.2 s, 384 KB/s
 pulled 2 of 2 files to logs
 ```
 
-A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux, against about
-380 KB/s at most over USB.
+A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux and about
+22 KB/s on a Mac, against about 380 KB/s at most over USB.
 
 `delete` asks no confirmation, as `sd format` does not. It deletes in number order, the open file
 last, a line each, then prints the card line. Deleting the open file is allowed: the device closes
@@ -1958,6 +1958,7 @@ names the last one when its wait runs out:
 | `dropped this PC over Bluetooth before serving it`                    | Try again: an unpaired PC, a P4 reset and a weak signal read the same. Then `pair` |
 | `nothing has identified itself as a wartui device … over Bluetooth after …` | A USB host holds the device, or it is starting. Quit the USB program, or wait 15 s after it goes quiet. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
 | `link down: the USB host took the device`                             | Nothing: the device comes back 15 s after USB goes quiet             |
+| `link down: wartui fell too far behind the device over Bluetooth`     | Nothing: the link comes back by itself. What the device reported meanwhile is lost |
 | `pairing: click Connect if macOS shows a dialog for XX:YY`            | Click Connect within 30 s of connecting, inside the pairing window   |
 | `waiting for XX:YY to answer`                                         | Nothing: the device answers at once, or 15 s after a USB host goes quiet |
 | `no answer after waiting on the OS's pairing dialog`                  | Run the command again, inside the pairing window                     |

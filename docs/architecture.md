@@ -107,7 +107,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
-  counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (BlueZ's pairing calls, and the
+  counts as a receiver), `radio::BleRadio` on btleplug, with a task that queues a link's
+  notifications for the driver (`radio::incoming`), `bluez` (BlueZ's pairing calls, and the
   `Pairer` over them that `wartui bluetooth pair` runs the flow on), `health` (the Raspberry Pi
   reader), `config` (the `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a
   front end keeps fetched images and the GPS receiver's saved databases), `clock` (whether the

@@ -47,4 +47,8 @@ libdbus-sys = { version = "0.2.7", features = ["vendored"] }
 # The log file's tests, which log as ureq-proto does and bridge it as `init` does.
 log = "0.4.34"
 tempfile = "3.27.0"
+# The Bluetooth queue's tests, on a paused clock.
+tokio = { version = "1.53.1", features = ["test-util"] }
+# Its `BroadcastStream` is the one btleplug hands notifications over through, lag swallowed.
+tokio-stream = { version = "0.1.19", features = ["sync"] }
 tracing-log = "0.2.0"
