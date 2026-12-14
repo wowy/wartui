@@ -195,10 +195,11 @@ While Wartui runs the device over USB, no other phone or computer can use it ove
 PAIRING works over USB, to pair a phone for later.
 
 **A cable pulled during a capture ends nothing.** The link reads down, and the phone buzzes with
-`vibrate on link drop` on. Plug the cable back in and the same capture runs on. Android may ask
-again whether to let Wartui use the device, and the link stays down until it is accepted. While the
-link is down and the cable is in, the connected screen shows the `device on USB` box too. After a
-refusal or a failure, tap its CONNECT to try again.
+`vibrate on link drop` on. Plug the cable back in and the same capture runs on, without what
+the nodes heard while the cable was out. Android may ask again whether to let Wartui use the device,
+and the link stays down until it is accepted. While the link is down and the cable is in, the
+connected screen shows the `device on USB` box too. After a refusal or a failure, tap its CONNECT to
+try again.
 
 The `device on USB` box says why the device is not in use:
 
