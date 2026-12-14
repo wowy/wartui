@@ -299,6 +299,38 @@ was not tested: the P4 reboots at once and a node sends its panic within a secon
 moment to cut. That a power-on forgets a stored panic rests on the code: the startup code zeroes
 the memory on power-on, and `last_panic::take` refuses on `PowerOn`.
 
+## The driver's busy waits
+
+Read from source on 2026-12-14, not measured: esp-hal 1.3.0, `sdio` 0.5.4 and bridge firmware
+3.1.2. esp-hal's `embassy-time-05` feature makes the driver's polled busy wait sleep on a timer. The
+question was whether it would shorten the longest stretch a log write or a file pull holds the
+executor.
+
+**Neither one reaches that wait.** The feature changes one function, `wake_at` in esp-hal's
+`src/asynch.rs`:
+
+| Wait | When it runs | What it waits on |
+| --- | --- | --- |
+| A card write's busy time, `wait_busy_async` | Every write | The controller's Busy Clear Interrupt, with the feature or without |
+| `sdio`'s ready check after a write | Every write | CMD13, then `embassy_time::Delay` while the card is not ready |
+| A card read | Every read | The transfer's own interrupt. It has no busy wait |
+| A no-data command's busy time, `wait_busy_poll` | CMD12, before the transfer that follows a failed one | `wake_at`, the one SD wait the feature changes |
+
+Identifying a card does not reach it either. esp-hal's comment on `wait_busy_poll` names CMD7, but
+the driver polls only for a command whose response `sdio` marks busy, and `sdio` gives CMD7 a plain
+R1.
+
+**Without the feature the polled wait still yields.** The task wakes itself and returns `Pending`,
+so every other future joined in it runs on each pass. It costs CPU time, not a held executor. How
+long a card stays busy after CMD12 was not timed.
+
+**The I2C driver uses `wake_at` too, and I2C0 gains nothing.** It does so for a transaction with a
+software timeout, which the shared bus does not set (`bus_config`, `firmware/common/src/gps.rs`),
+and for the 50 ms bound on clearing a busy bus, where the clear polls itself anyway.
+
+**Decided: `embassy-time-05` stays off.** A software timeout on the shared I2C0, a card erase
+(CMD38), or an esp-hal release whose writes wait in `wait_busy_poll` would reopen the question.
+
 ## Not answered here
 
 A real drive was not tested with the log, nor was a WardriveESP phone session, the case the log is
