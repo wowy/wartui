@@ -10,7 +10,7 @@ use nusb::transfer::{BulkOrInterrupt, EndpointDirection};
 use crate::{EndpointInfo, EndpointKind, InterfaceInfo};
 
 /// The longest a closing handle waits for the OS to return the transfers it cancelled.
-const CANCEL_WITHIN: Duration = Duration::from_millis(500);
+pub(crate) const CANCEL_WITHIN: Duration = Duration::from_millis(500);
 
 /// The interfaces of `configuration`, every alternate setting included, in descriptor order.
 pub(crate) fn interfaces(configuration: &ConfigurationDescriptor<'_>) -> Vec<InterfaceInfo> {

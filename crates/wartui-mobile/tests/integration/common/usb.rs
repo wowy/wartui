@@ -14,12 +14,17 @@ use wartui_bridge::ports::{CH343_PID, CH343_VID, PortCandidate, candidate};
 use wartui_bridge::sim::{SimConfig, WireDown, WireSim};
 use wartui_proto::ble::ATT_MTU;
 
+/// The serial number the device's CH343 gives.
+pub const SERIAL: &str = "AAAAAAAAAA";
+
 /// The one port a phone's USB offers, or nothing.
 #[derive(Debug)]
 pub struct FakePorts {
     /// Where the simulator runs: the driver opens ports from threads of its own.
     runtime: Handle,
     port: PortCandidate,
+    /// Whether what the simulated bridge sends reaches the port.
+    answers: bool,
     /// Whether the cable is in, as of the latest [`Self::plug`]. Each plug has a flag of its own,
     /// so a pipe from before a replug stays dead.
     plugged: Mutex<Option<Arc<AtomicBool>>>,
@@ -29,17 +34,17 @@ pub struct FakePorts {
 impl FakePorts {
     /// A port the device's CH343 is on. Call it inside a tokio runtime.
     pub fn bridge() -> Arc<Self> {
-        Self::offering(candidate(
-            "usb:1a86:55d3",
-            Some(CH343_VID),
-            Some(CH343_PID),
-            Some("AAAAAAAAAA"),
-        ))
+        Self::offering(ch343(), true)
+    }
+
+    /// A port the device's CH343 is on, with nothing heard from behind it.
+    pub fn silent() -> Arc<Self> {
+        Self::offering(ch343(), false)
     }
 
     /// A port something other than a CH343 is on, as a node's own USB-C port is.
     pub fn other() -> Arc<Self> {
-        Self::offering(candidate("usb:303a:1001", Some(0x303A), Some(0x1001), None))
+        Self::offering(candidate("usb:303a:1001", Some(0x303A), Some(0x1001), None), true)
     }
 
     /// A port with nothing on it until [`Self::plug`].
@@ -49,10 +54,11 @@ impl FakePorts {
         ports
     }
 
-    fn offering(port: PortCandidate) -> Arc<Self> {
+    fn offering(port: PortCandidate, answers: bool) -> Arc<Self> {
         let ports = Self {
             runtime: Handle::current(),
             port,
+            answers,
             plugged: Mutex::default(),
             opens: AtomicUsize::new(0),
         };
@@ -100,9 +106,10 @@ impl Ports for FakePorts {
         )?;
         let (down, mut up) = sim.split();
         let (bytes, arrived) = channel();
+        let answers = self.answers;
         self.runtime.spawn(async move {
             while let Some(value) = up.notified().await {
-                if bytes.send(value).is_err() {
+                if answers && bytes.send(value).is_err() {
                     return;
                 }
             }
@@ -110,6 +117,11 @@ impl Ports for FakePorts {
         let reader = Reader { arrived, left: Vec::new(), plugged: Arc::clone(&plugged) };
         Ok(Box::new(Pipe { reader, writer: Writer { down, plugged } }))
     }
+}
+
+/// The device's CH343, as the phone lists it.
+fn ch343() -> PortCandidate {
+    candidate("usb:1a86:55d3", Some(CH343_VID), Some(CH343_PID), Some(SERIAL))
 }
 
 /// The error every read and write gives once the cable is out.

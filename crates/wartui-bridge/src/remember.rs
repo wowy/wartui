@@ -10,8 +10,10 @@
 //!
 //! **Held in memory, kept by the caller.** The serial transport reads the serial number to
 //! order its first sweep, and the Bluetooth transport the Bluetooth address to connect without a
-//! scan. Each writes the address and its own value on every connection and clears them when the
-//! remembered board goes quiet, but it touches no file. Whoever seeds the handle
+//! scan. Each writes the address and its own value on every connection, but it touches no file.
+//! The serial transport clears the handle when the remembered board opens and stays silent, or
+//! the serial number alone for a front end that asks
+//! (`SerialTransport::keep_address_when_silent`). Whoever seeds the handle
 //! decides whether the values outlive the process: `wartui run` keeps them in
 //! `wartui.toml` as `[device] mac`, `serial` and `bluetooth-address`, and every other command lets them go at exit.
 //! `wartui update-device` writes that key too, for the board it found and flashed over USB, from
@@ -167,6 +169,12 @@ impl BridgeMemory {
     /// Forget whatever was there, so the next connection sweeps instead.
     pub fn forget(&self) {
         *self.slot() = Slot::default();
+    }
+
+    /// Forget the CH343 serial number alone, so the next USB connection sweeps and the Bluetooth
+    /// one still finds the bridge.
+    pub fn forget_port(&self) {
+        self.slot().serial = None;
     }
 
     /// The slot, even after a panic elsewhere: each value is written whole, so a

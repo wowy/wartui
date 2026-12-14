@@ -79,8 +79,8 @@ who closes the descriptor:**
 | `Unsupported`, `NotUsb` or `NotFound` | The app: the library never took it |
 | `Device` | Nobody: the library took it, and has closed it |
 
-- **Let every `attach` finish.** It reads the device, which can take a second. A canceled one may
-  already own the descriptor.
+- **Let every `attach` finish.** It reads the device, which can take over a second. A canceled one
+  may already own the descriptor.
 - **Make the calls one at a time**, in the order the cable goes in and out.
 - **After a replug, call `detach`, then `attach` with the new descriptor.** A capture over the link
   runs on, and the link finds the new port. A link that drops on its own leaves the port offered.

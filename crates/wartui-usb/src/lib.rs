@@ -58,6 +58,8 @@ mod device;
 mod fd;
 pub mod hci;
 pub mod mtk;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod turn;
 
 #[cfg(target_os = "linux")]
 pub use adapter::{Adapter, HciError, POWER_OFF_WITHIN, UsbHci, adapters};

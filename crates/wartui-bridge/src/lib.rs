@@ -356,6 +356,14 @@ pub const RECOVERY_ADDRESS: &str = recovery_address!();
 /// the reason it ends fits a 58-column screen's fault box.
 pub const NO_FIRMWARE_P4: &str = concat!("No firmware? See ", recovery_address!());
 
+/// How [`TransportError::Forbidden`] and [`TransportError::Open`] start, the port after it. Public
+/// for the same reason as [`serial::ANSWERED`], as the next is.
+pub const NOT_OPENED: &str = "could not open";
+
+/// How [`TransportError::Forbidden`] ends, after the port.
+pub const PORT_FORBIDDEN: &str = "permission denied. A serial port belongs to the `dialout` \
+                                  group: `sudo usermod -aG dialout $USER`, then log in again";
+
 /// Why the link could not be established or used.
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -393,16 +401,13 @@ pub enum TransportError {
         boards: String,
     },
     /// The OS refused the port.
-    #[error(
-        "could not open {port}: permission denied. A serial port belongs to the \
-             `dialout` group: `sudo usermod -aG dialout $USER`, then log in again"
-    )]
+    #[error("{} {port}: {}", NOT_OPENED, PORT_FORBIDDEN)]
     Forbidden {
         /// The port path.
         port: String,
     },
     /// Opening the port failed.
-    #[error("could not open {port}: {source}")]
+    #[error("{} {port}: {source}", NOT_OPENED)]
     Open {
         /// The port path.
         port: String,
@@ -1019,6 +1024,16 @@ mod tests {
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory"),
         };
         assert_eq!(error.to_string(), "could not open /dev/ttyACM0: No such file or directory");
+    }
+
+    #[test]
+    fn transport_error_names_the_group_when_the_os_refuses_the_port() {
+        let error = TransportError::Forbidden { port: "/dev/ttyACM0".into() };
+        assert_eq!(
+            error.to_string(),
+            "could not open /dev/ttyACM0: permission denied. A serial port belongs to the \
+             `dialout` group: `sudo usermod -aG dialout $USER`, then log in again"
+        );
     }
 
     #[test]

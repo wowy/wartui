@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::timeout;
+use wartui_app::settings::{Config, Settings};
 use wartui_bridge::pipe::Ports;
+use wartui_bridge::remember::BridgeMemory;
 use wartui_mobile::{
     App, Deps, DeviceIntent, Intent, LinkOver, Remedy, ScanIntent, Stage, Tone, wording,
 };
 
-use crate::common::usb::FakePorts;
+use crate::common::usb::{FakePorts, SERIAL};
 use crate::common::{Kept, WAIT, captures, deps, deps_kept, fleet, until};
 
 const CONNECT_USB: Intent = Intent::Device(DeviceIntent::ConnectUsb);
@@ -122,6 +124,35 @@ async fn app_says_check_the_data_port_when_no_bridge_answers_on_usb() {
     assert_eq!(problem.line.text, wording::NO_USB_DEVICE);
     assert_eq!((problem.remedy, problem.over), (Remedy::Retry, Some(LinkOver::Usb)));
     assert_eq!(model.stage, Stage::Connecting, "the link keeps looking");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_keeps_bluetooth_way_back_when_remembered_device_is_silent_on_usb() {
+    const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+    const BLUETOOTH: &str = "02:00:5E:10:44:C1";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let memory = BridgeMemory::holding(Some(DEVICE))
+        .on_port(Some(SERIAL.to_owned()))
+        .on_bluetooth(Some(BLUETOOTH.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory.clone());
+    let app = App::start(Deps { settings, ..over(dir.path(), &FakePorts::silent()) });
+
+    app.send(CONNECT_USB).expect("the app takes it");
+    // The driver asks for 6 s before it gives up on a lone board. The model says sooner that the
+    // device has not answered yet.
+    until(&app, |model| {
+        model
+            .device
+            .connect
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.line.text == wording::NO_ANSWER)
+    })
+    .await;
+    assert_eq!(memory.recall_serial(), None, "the port goes");
+    assert_eq!(memory.recall(), Some(DEVICE));
+    assert_eq!(memory.recall_bluetooth().as_deref(), Some(BLUETOOTH));
     app.shutdown().await;
 }
 

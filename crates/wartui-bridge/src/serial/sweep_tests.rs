@@ -215,6 +215,24 @@ async fn serial_sweep_forgets_remembered_board_when_it_opens_and_stays_silent() 
 }
 
 #[tokio::test]
+async fn serial_sweep_forgets_port_alone_when_silent_board_keeps_its_address() {
+    const BLUETOOTH: &str = "02:00:5E:10:44:C1";
+    let fake = FakePorts::default();
+    fake.attach(ch343(ACM0, SERIAL_A), Behavior::Silent);
+    let memory = BridgeMemory::holding(Some(bridge_mac(1)))
+        .on_port(Some(SERIAL_A.to_owned()))
+        .on_bluetooth(Some(BLUETOOTH.to_owned()));
+    let transport =
+        SerialTransport::new(fake.ports()).remember_in(memory.clone()).keep_address_when_silent();
+    let mut handle = start(transport);
+
+    disconnected(&mut handle).await;
+    assert_eq!(memory.recall_serial(), None);
+    assert_eq!(memory.recall(), Some(bridge_mac(1)));
+    assert_eq!(memory.recall_bluetooth().as_deref(), Some(BLUETOOTH));
+}
+
+#[tokio::test]
 async fn serial_sweep_keeps_remembered_board_when_its_port_will_not_open() {
     // It said nothing because nothing was asked of it.
     let fake = FakePorts::default();

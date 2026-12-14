@@ -9,7 +9,10 @@
 //! **USB goes through the ports the phone handed over**, as the terminal's does through the
 //! desktop's: `SerialTransport` lists them, asks the device to identify itself, and lists them
 //! again after a drop, so a device replugged under a capture is found. The settings remember it as
-//! they do over Bluetooth.
+//! they do over Bluetooth. A device silent on USB loses only the port it is remembered on, since
+//! Bluetooth is the phone's usual way back to it. The terminal forgets it whole, because
+//! `update-device` reads a remembered address as a device that still answers, and a phone runs no
+//! `update-device` (`SerialTransport::keep_address_when_silent`).
 //!
 //! **The simulator** is a `SimTransport`, which stands in for USB in the view, as it does for the
 //! terminal and the Pager.
@@ -111,6 +114,7 @@ pub(crate) fn open(
             let ports = ports.ok_or_else(|| wording::NO_USB_PORT.to_owned())?;
             SerialTransport::new(Arc::clone(ports))
                 .remember_in(settings.memory())
+                .keep_address_when_silent()
                 .start()
                 .map_err(|error| wording::not_opened(&error))
         }

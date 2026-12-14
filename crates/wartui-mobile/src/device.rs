@@ -891,6 +891,10 @@ mod tests {
     fn device_model_offers_retry_when_usb_transport_names_no_cause() {
         let silent = format!("nothing on usb:1a86:55d3 {ANSWERED} in 6s");
         let gone = format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}");
+        let port = || "usb:1a86:55d3".to_owned();
+        let refused = TransportError::Forbidden { port: port() };
+        let source = std::io::Error::other("the last connection's handles are still open");
+        let failed = TransportError::Open { port: port(), source };
         // The phone has no words of its own for this one, so it passes through.
         let split = "could not split usb:1a86:55d3: refused";
         let cases = [
@@ -899,6 +903,8 @@ mod tests {
             (format!("{READ_FAILED}: gone"), wording::USB_DROPPED, vec![]),
             (WRITER_STOPPED.to_owned(), wording::USB_DROPPED, vec![]),
             (gone, wording::UNPLUGGED, vec![]),
+            (refused.to_string(), wording::USB_REFUSED, vec![]),
+            (failed.to_string(), wording::USB_NOT_OPENED, vec![]),
             (split.to_owned(), split, vec![]),
         ];
         for (reason, line, detail) in cases {

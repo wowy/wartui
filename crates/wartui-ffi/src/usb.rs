@@ -19,9 +19,9 @@
 //! second when it lists the ports again. A detached descriptor closes once any link over it has
 //! ended, which a pulled cable ends at once.
 //!
-//! **An open never waits behind the lock, nor holds it.** It can take a second, and
-//! [`UsbPorts::detach`] comes from the phone's main thread, so what is attached is cloned out
-//! first.
+//! **An open never waits behind the lock, nor holds it.** It can take a few seconds, the wait for
+//! the last link's handles to close among them (`wartui_usb`'s `fd.rs`), and [`UsbPorts::detach`]
+//! comes from the phone's main thread, so what is attached is cloned out first.
 //!
 //! **The object exists on every platform**, so Kotlin and Swift share one generated binding. Only
 //! Linux and Android can open a device by its descriptor (`wartui_usb`'s `//!`). Elsewhere
@@ -49,8 +49,8 @@ pub enum UsbError {
     /// No descriptor of this process has the number, so there is none to close.
     #[error("no such descriptor is open")]
     NotFound,
-    /// The device is not one a link runs over. The library took the descriptor and has closed it,
-    /// so the phone must not.
+    /// The device is not one a link runs over, or it did not give its serial number, which a link
+    /// finds it again by. The library took the descriptor and has closed it, so the phone must not.
     #[error("the USB device cannot be used: {detail}")]
     Device { detail: String },
 }
@@ -76,7 +76,7 @@ impl UsbPorts {
 
     /// Offer the device behind `fd`, a descriptor Android's `UsbManager` opened and the phone has
     /// detached from its owner, in place of any offered before. It reads the device, which can
-    /// take a second. Let it finish: a canceled one may already own the descriptor.
+    /// take over a second. Let it finish: a canceled one may already own the descriptor.
     ///
     /// On success the library owns the descriptor, and closes it at [`Self::detach`] or the next
     /// `attach`, once any link over it has ended. A failure leaves the device offered before as

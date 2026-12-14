@@ -24,7 +24,7 @@ use wartui_app::view::{
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
 use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
-use wartui_bridge::{DisconnectCause, TransportError};
+use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -94,6 +94,13 @@ pub const USB_DROPPED: &str = "the USB connection dropped";
 
 /// Why a USB link stays down while the device it was on is not plugged in.
 pub const UNPLUGGED: &str = "the device is unplugged";
+
+/// Why a USB link is down whose port the phone would not let the app open.
+pub const USB_REFUSED: &str =
+    "the phone refused the USB port: unplug the device and plug it back in";
+
+/// Why a USB link is down whose port did not open, for any other reason.
+pub const USB_NOT_OPENED: &str = "the USB port did not open: unplug the device and plug it back in";
 
 /// `n` with a comma between each group of three digits.
 #[must_use]
@@ -226,7 +233,10 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 ///   names flags and commands a phone lacks.
 /// - A port that failed a read or a write is [`USB_DROPPED`]: the transport's text is the driver's.
 /// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its full address.
+/// - A port the OS refused is [`USB_REFUSED`], and one that did not open otherwise
+///   [`USB_NOT_OPENED`]: the transport's text names the port, and a desktop's commands.
 ///
+/// A silent device is looked for first, since a sweep's reason joins several boards' reasons.
 /// Only the USB transport sends any of these.
 #[must_use]
 pub fn unnamed(reason: &str) -> &str {
@@ -238,6 +248,9 @@ pub fn unnamed(reason: &str) -> &str {
         USB_DROPPED
     } else if reason.ends_with(NOT_ATTACHED) {
         UNPLUGGED
+    } else if reason.starts_with(NOT_OPENED) {
+        // Both start alike, so the refusal is told by its end.
+        if reason.ends_with(PORT_FORBIDDEN) { USB_REFUSED } else { USB_NOT_OPENED }
     } else {
         reason
     }
@@ -951,6 +964,8 @@ pub fn solution(sky: &SkyView, units: Units) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use wartui_app::view::SlotShown;
     use wartui_proto::plan::ChannelPool;
 
@@ -1186,6 +1201,43 @@ mod tests {
                 assert_eq!(jargon_in(&text), None, "{text}");
             }
         }
+    }
+
+    #[test]
+    fn words_say_replug_when_usb_port_does_not_open() {
+        let port = "usb:1a86:55d3";
+        let open = |kind, why: &str| TransportError::Open {
+            port: port.to_owned(),
+            source: std::io::Error::new(kind, why),
+        };
+        let forbidden = TransportError::Forbidden { port: port.to_owned() }.to_string();
+        let busy = open(ErrorKind::ResourceBusy, "the last connection's handles are still open");
+        let swept = format!("swept 2 boards and none {ANSWERED}: {busy}; {forbidden}");
+        let cases = [
+            (forbidden, USB_REFUSED),
+            (busy.to_string(), USB_NOT_OPENED),
+            // The OS's own word for a refusal, without the desktop's fix after it.
+            (open(ErrorKind::Other, "permission denied").to_string(), USB_NOT_OPENED),
+            (open(ErrorKind::NotFound, "the device was unplugged").to_string(), USB_NOT_OPENED),
+            (swept, NO_ANSWER),
+        ];
+        for (reason, words) in cases {
+            let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+            let down = NotReady::Down { reason: reason.clone(), cause: DisconnectCause::Other };
+            for text in [link_fault(&fault), not_ready(&down)] {
+                assert_eq!(text, words, "{reason}");
+                for terminal in ["dialout", "sudo", "`", port] {
+                    assert!(!text.contains(terminal), "{text}");
+                }
+                assert_eq!(jargon_in(&text), None, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn words_keep_transport_text_when_phone_has_none_of_its_own() {
+        let reason = "could not split usb:1a86:55d3: refused";
+        assert_eq!(unnamed(reason), reason);
     }
 
     #[test]

@@ -404,6 +404,8 @@ pub struct SerialTransport {
     ports: Arc<dyn Ports>,
     spec: Option<BridgeSpec>,
     memory: BridgeMemory,
+    /// Whether a silent remembered board costs [`Self::memory`] its port alone.
+    keep_address: bool,
     reconnect_delay: Duration,
     cadence: Cadence,
 }
@@ -416,6 +418,7 @@ impl SerialTransport {
             ports,
             spec: None,
             memory: BridgeMemory::none(),
+            keep_address: false,
             reconnect_delay: Duration::from_millis(750),
             cadence: Cadence::default(),
         }
@@ -440,6 +443,20 @@ impl SerialTransport {
     #[must_use]
     pub fn remember_in(mut self, memory: BridgeMemory) -> Self {
         self.memory = memory;
+        self
+    }
+
+    /// When the remembered board opens and stays silent, forget the port it was on and keep its
+    /// address and Bluetooth address, rather than forget it whole.
+    ///
+    /// For a front end that also reaches the device over Bluetooth and runs no `update-device`.
+    /// That command reads a remembered address as a device that still answers: it offers no set-up
+    /// of a silent board while one is held, and takes no other device in its place
+    /// (`crates/wartui/src/flash/setup.rs`, `blank_candidates`, and `bridge.rs` beside it). So the
+    /// default forgets everything.
+    #[must_use]
+    pub const fn keep_address_when_silent(mut self) -> Self {
+        self.keep_address = true;
         self
     }
 
@@ -696,8 +713,16 @@ async fn sweep(
     // seconds on some distributions, and a missing `dialout` group holds it for
     // ever. Forgetting the bridge over either would throw away the right answer for
     // a reason that has nothing to do with the board.
+    //
+    // The serial number alone orders a sweep, so forgetting the port is enough to spare later
+    // runs. The address goes with it unless the front end asked to keep it
+    // (`keep_address_when_silent`).
     if settled.is_none() && remembered_went_quiet {
-        transport.memory.forget();
+        if transport.keep_address {
+            transport.memory.forget_port();
+        } else {
+            transport.memory.forget();
+        }
     }
 
     // One reason for the whole pass. Reporting each would put a line per board per
