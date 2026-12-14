@@ -72,7 +72,7 @@ GPIO45 switches the card's VDD through a P-channel MOSFET, so low powers it. The
 ## What `sdio` does
 
 - `BlockDevice::new_uninit_sd_card(slot, Delay)`, then `reacquire(hz)`, identifies the card, and
-  `reacquire` identifies it again on the same slot, once the two fixes below are in.
+  `reacquire` identifies it again on the same slot, from 0.5.4, which has the two fixes below.
 - A 32-block write is one CMD25.
 - `csd.block_count()` is a `u64`.
 - `MmcError::Crc` covers response CRC, data CRC and start-bit errors. `Io` covers FIFO overrun,
@@ -89,7 +89,8 @@ pulled while the bridge ran, then put back about 15 s later.
 | `sdio` with the RCA fix only | The card was identified again, then every block read timed out |
 | `sdio` with both fixes | Found within one 5 s check: `FAT32, 60326 MiB free` |
 
-Each attempt dumped the SDMMC registers. Two faults in `sdio` 0.5.2 caused it, and 0.5.3 has both:
+Each attempt dumped the SDMMC registers. Two faults in `sdio` 0.5.2 caused it, and 0.5.3 has both.
+0.5.4 fixes both:
 
 - **The previous card's RCA.** After reinsertion, CMD8 was answered and the CMD55 before ACMD41
   timed out, every 5 s. `BusAdapter` keeps the RCA from the last CMD3, and nothing clears it, so
@@ -102,8 +103,22 @@ Each attempt dumped the SDMMC registers. Two faults in `sdio` 0.5.2 caused it, a
   same fault follows any failed read with the card in place, which the firmware then recovers by
   identifying it again.
 
-**Decided: the P4 bridge builds against a fork of `sdio`**, the published 0.5.2 plus those two
-changes, pinned by commit in `firmware/p4-bridge/Cargo.toml`. esp-hal builds against the same copy.
+Measured on 2026-12-14 with `sdio` 0.5.4 from crates.io, in bridge firmware 3.1.2, on a bare
+P4-WIFI6, `D5:10`, with a 29,820 MiB card at 8 MHz. The P4 did not restart during any of it but
+the reset:
+
+| Check | Result |
+| --- | --- |
+| Card identified after an update and after a reset | Found both times, FAT32 |
+| `wartui sd speed` to 20 and back to 8, five times, which identifies the same card again | Found all ten times |
+| Log on for 10 min, no nodes | 0 errors, 0 dropped |
+| Every log file pulled twice | Byte-identical, 0 unreadable |
+| Card pulled while the log ran, put back about 15 s later, three times | Found each time, within the 5 s check. The log went on in a new file, and each pull lost 2 records |
+| Card pulled during `wartui sd files pull`, once | The file in transfer failed and the rest said `no SD card`. The card was found again, and the next pull got every file |
+| Every log file pulled after that | 11 files, 0 unreadable |
+
+**Decided: the P4 bridge builds against `sdio` from crates.io, 0.5.4 or later**, the floor in
+`firmware/p4-bridge/Cargo.toml`. esp-hal builds against the same copy.
 
 ## The log writer on the bench
 

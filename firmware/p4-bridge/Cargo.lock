@@ -1458,8 +1458,9 @@ checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
 
 [[package]]
 name = "sdio"
-version = "0.5.2"
-source = "git+https://github.com/wowy/sdio?rev=a6fc7b596dadf9cccc50c85e75d167ac1507ab3e#a6fc7b596dadf9cccc50c85e75d167ac1507ab3e"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3ae94230c2a14b626111b605585540b18bbd7d57504b1d1bb881369c70779aa"
 dependencies = [
  "aligned",
  "block-device-driver",
@@ -1835,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-p4-bridge-fw"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "aligned",
  "block-device-driver",
