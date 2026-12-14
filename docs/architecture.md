@@ -84,7 +84,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
   their deletion with their exports, and one written as a WiGLE CSV) and `zone` (the local time, the
   only reader of the system's time zone: on Android, by the time zone module's rules rather than the
-  system image's). It words nothing for the operator, and names no desktop I/O and no terminal.
+  system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
+  names no desktop I/O and no terminal.
 - **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
   `flow` (the stages from no bridge to a capture's summary, and the pure step from a stage and an
   event to a stage and its effects), `app` (`App`, the one task that holds the link, the watch or

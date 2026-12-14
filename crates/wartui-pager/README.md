@@ -57,7 +57,9 @@ wartui-pager --log-file PATH                # the only way to see transport logs
 appended.
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
-one. The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL_TAKEOVER`, so the
+one. The time in the name is in the Pager's own time zone, as set on the Pager.
+
+The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL_TAKEOVER`, so the
 binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary
 takes the screen itself.
 

@@ -173,6 +173,12 @@ Wi-Fi off. At 105.9 s of uptime it read 22:28:28Z, within 1 s of the computer's.
   only `172.16.52.0/24` on `br-lan`, and `logread` shows no `ntpd` line. Its first lines are
   stamped 22:26:59Z, 17 s after boot and before the USB-C link came up.
 - The timezone is `<-06>6`.
+- **The zone is in `/etc/TZ` alone.** On 2026-12-14 the file, a symlink to `/tmp/TZ`, held
+  `<-06>6` and a newline. `TZ` was unset in an SSH session and in the firmware process that starts
+  payloads. `/etc/localtime` was a symlink to `/tmp/localtime`, which did not exist, and there was
+  no `/usr/share/zoneinfo`. So build v0.3.0-222-gfe78d532 read local time as UTC and
+  named captures six hours ahead: one started at 13:21:33 on 2026-12-12 is
+  `wartui-2026-12-12-19-21-33.db`.
 - **It drifted 64 ms.** Once the Pager had a network, at 23:39Z, a query-only `ntpd -n -q -w` put
   it 0.063 to 0.066 s behind a stratum-3 server, about 72 minutes after that offline boot. It
   set nothing.
