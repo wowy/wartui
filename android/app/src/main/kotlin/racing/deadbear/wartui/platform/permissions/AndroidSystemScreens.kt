@@ -21,10 +21,13 @@ import kotlinx.coroutines.withContext
  *
  * The enable-Bluetooth prompt needs `BLUETOOTH_CONNECT`, and the radio stack reports "not
  * authorized" before "radio off", so the grant comes first: without it the prompt is not shown.
+ * The prompt takes its turn in [prompts], since it can hide the USB dialog as a permission
+ * request can.
  */
 class AndroidSystemScreens(
     private val context: Context,
     private val gate: PermissionGate,
+    private val prompts: SystemPrompts,
     private val main: CoroutineDispatcher,
 ) : SystemScreens {
     @Volatile
@@ -71,16 +74,18 @@ class AndroidSystemScreens(
      * on when the prompt returns, and would read an accepted prompt as refused.
      */
     override suspend fun enableBluetooth(): Boolean =
-        withContext(main) {
-            if (gate.state.value.bluetooth != Grant.Granted) return@withContext false
-            val launcher = launcher ?: return@withContext false
-            val answer = CompletableDeferred<Boolean>()
-            pending = answer
-            try {
-                launcher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                answer.await()
-            } finally {
-                if (pending === answer) pending = null
+        prompts.alone {
+            withContext(main) {
+                if (gate.state.value.bluetooth != Grant.Granted) return@withContext false
+                val launcher = launcher ?: return@withContext false
+                val answer = CompletableDeferred<Boolean>()
+                pending = answer
+                try {
+                    launcher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    answer.await()
+                } finally {
+                    if (pending === answer) pending = null
+                }
             }
         }
 

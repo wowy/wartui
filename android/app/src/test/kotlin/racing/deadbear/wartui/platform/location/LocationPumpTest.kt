@@ -29,6 +29,7 @@ import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionPlatform
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
+import racing.deadbear.wartui.platform.permissions.SystemPrompts
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -118,7 +119,7 @@ class LocationPumpTest {
         // The operator picked approximate in the system's dialog: every fix would be refused as
         // coarse, so the gate reads it denied, and the pump says precise is what is missing.
         whenever(platform.granted(any())).thenAnswer { it.getArgument<String>(0) == Manifest.permission.ACCESS_COARSE_LOCATION }
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         pump(gate.state, MutableStateFlow(wanting))
 

@@ -16,7 +16,7 @@ import racing.deadbear.wartui.appcore.LogcatLog
  * capture state: the app core lives in the process, and [CaptureServiceController] starts and
  * stops this service as the core's model says.
  *
- * Each start carries the types to run as, worked out from the grants held then, and calls
+ * Each start carries the types to run as, worked out from the grants and the link, and calls
  * `startForeground` again, which changes the types of a service already running. Refused them
  * all, it tries each type alone before it gives up. It holds a partial wake lock while it runs.
  *

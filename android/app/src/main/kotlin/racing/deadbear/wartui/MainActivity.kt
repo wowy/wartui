@@ -44,7 +44,8 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * permission gate, the system's screens and the file launcher its result launchers while it lives.
  *
  * The capture's notification opens it with an action, read into [taps] until the tabs act on it.
- * It is single-top, so a tap while it is up arrives in [onNewIntent] rather than a second copy.
+ * Android opens it too, as the device is plugged in and the operator accepts. It is single-top, so
+ * either while it is up arrives in [onNewIntent] rather than a second copy.
  */
 class MainActivity : ComponentActivity() {
     private val app: WartuiApplication
@@ -100,6 +101,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // The operator may have changed a grant in system settings while away.
         permissions.refresh()
+        // Accepting Android's offer to open the app for a device plugged in grants the device and
+        // sends no answer. A resume follows it, whether it started this activity or reached
+        // `onNewIntent`.
+        app.usbHost.refresh()
     }
 
     override fun onDestroy() {
@@ -113,7 +118,7 @@ class MainActivity : ComponentActivity() {
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
-        val device = viewModel { DeviceViewModel(core, permissions, app.screens) }
+        val device = viewModel { DeviceViewModel(core, permissions, app.usb, app.screens) }
         val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache) }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }

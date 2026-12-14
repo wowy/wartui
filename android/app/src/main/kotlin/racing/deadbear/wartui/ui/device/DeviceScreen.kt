@@ -29,6 +29,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.core.BridgeCard
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
 import racing.deadbear.wartui.core.PairingShown
@@ -36,6 +37,7 @@ import racing.deadbear.wartui.core.ReceiverCard
 import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.SkyRow
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.platform.usb.UsbFailure
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.ConfirmSheet
@@ -58,6 +60,7 @@ data class DeviceActions(
     val onFind: () -> Unit,
     val onPick: (String) -> Unit,
     val onRemedy: (RemedyButton) -> Unit,
+    val onConnectUsb: () -> Unit,
     val onSimulate: () -> Unit,
     val onCancel: () -> Unit,
     val onOpenPairing: () -> Unit,
@@ -102,6 +105,7 @@ private fun Finding(
     actions: DeviceActions,
 ) {
     state.problem?.let { ProblemBox(it, actions.onRemedy) }
+    state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     TitledBox(title = stringResource(R.string.device_nearby_title), modifier = Modifier.fillMaxWidth()) {
         if (!state.searched) {
             StatusLine(stringResource(R.string.device_unsearched), KitTone.Hint, maxLines = Int.MAX_VALUE)
@@ -119,6 +123,51 @@ private fun Finding(
         BlockButton(text = stringResource(R.string.device_simulate), onClick = actions.onSimulate)
     }
 }
+
+/** The device on the phone's USB port: why it is not in use, when that is known, and CONNECT. */
+@Composable
+private fun UsbBox(
+    usb: UsbRow,
+    onConnect: () -> Unit,
+) {
+    val title =
+        when (usb) {
+            is UsbRow.Plugged, is UsbRow.Failed -> stringResource(R.string.device_usb_title)
+            UsbRow.Several -> stringResource(R.string.device_usb_several_title)
+        }
+    TitledBox(title = title, modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (usb) {
+                is UsbRow.Plugged -> {
+                    if (usb.refused) {
+                        StatusLine(stringResource(R.string.device_usb_refused), KitTone.Warning, maxLines = Int.MAX_VALUE)
+                    }
+                    BlockButton(text = stringResource(R.string.device_usb_connect), onClick = onConnect, enabled = !usb.locked)
+                }
+
+                UsbRow.Several -> {
+                    StatusLine(stringResource(R.string.device_usb_several), KitTone.Warning, maxLines = Int.MAX_VALUE)
+                }
+
+                is UsbRow.Failed -> {
+                    Column {
+                        StatusLine(usb.why.words(), KitTone.Fault, maxLines = Int.MAX_VALUE)
+                        usb.detail?.let { StatusLine(it, KitTone.Hint, maxLines = Int.MAX_VALUE) }
+                    }
+                    BlockButton(text = stringResource(R.string.device_usb_connect), onClick = onConnect)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsbFailure.words(): String =
+    when (this) {
+        UsbFailure.CouldNotOpen -> stringResource(R.string.device_usb_not_opened)
+        UsbFailure.NotABridgePort -> stringResource(R.string.device_usb_not_usable)
+        UsbFailure.DeviceRefused -> stringResource(R.string.device_usb_refused_by_device)
+    }
 
 /** A device to connect to. While [locked], it is drawn dim, as the kit draws a locked control. */
 @Composable
@@ -165,6 +214,7 @@ private fun Connecting(
     actions: DeviceActions,
 ) {
     state.problem?.let { ProblemBox(it, actions.onRemedy) }
+    state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     TitledBox(title = stringResource(R.string.device_connecting_title), modifier = Modifier.fillMaxWidth()) {
         state.progress.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
@@ -448,6 +498,7 @@ private val NoActions =
         onFind = {},
         onPick = {},
         onRemedy = {},
+        onConnectUsb = {},
         onSimulate = {},
         onCancel = {},
         onOpenPairing = {},
@@ -474,6 +525,7 @@ private val SampleFinding =
         retryInS = null,
         locked = false,
         problem = null,
+        usb = null,
         showSimulate = true,
     )
 
@@ -563,8 +615,9 @@ private fun findingProblem(
     remedy: Remedy,
     vararg lines: String,
     bridge: String? = SAMPLE_KEY,
+    over: LinkOver = LinkOver.BLUETOOTH,
     retryInS: UInt? = null,
-) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge))
+) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge, over))
 
 private const val SAMPLE_KEY = "44:C0"
 
@@ -619,6 +672,70 @@ private fun DeviceConnectingPreview() {
         DeviceUiState.Connecting(
             progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = null,
+            usb = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbPluggedPreview() {
+    DevicePreview(SampleFinding.copy(nearby = SampleNearby, searched = true, usb = UsbRow.Plugged(refused = false, locked = false)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbAskingPreview() {
+    DevicePreview(SampleFinding.copy(usb = UsbRow.Plugged(refused = false, locked = true)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbRefusedPreview() {
+    DevicePreview(SampleFinding.copy(usb = UsbRow.Plugged(refused = true, locked = false)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbSeveralPreview() {
+    DevicePreview(SampleFinding.copy(usb = UsbRow.Several))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbNotOpenedPreview() {
+    DevicePreview(SampleFinding.copy(usb = UsbRow.Failed(UsbFailure.CouldNotOpen, detail = null)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbFailedPreview() {
+    val detail = "the device did not give its serial number: unplug it and plug it back in"
+    DevicePreview(SampleFinding.copy(usb = UsbRow.Failed(UsbFailure.DeviceRefused, detail)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUsbProblemPreview() {
+    // A scan start is held, which locks FIND DEVICES alone.
+    DevicePreview(
+        SampleFinding.copy(
+            retryInS = 22u,
+            locked = true,
+            problem = findingProblem(Remedy.RETRY, "the USB connection dropped", bridge = null, over = LinkOver.USB),
+            usb = UsbRow.Plugged(refused = false, locked = false),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectingWithUsbPreview() {
+    DevicePreview(
+        DeviceUiState.Connecting(
+            progress = listOf(line("connecting to 44:C0", CoreTone.HINT)),
+            problem = null,
+            usb = UsbRow.Plugged(refused = false, locked = false),
         ),
     )
 }
@@ -660,6 +777,7 @@ private fun DeviceAcceptPairingPreview() {
                     "accept the pairing request on this phone",
                     "Android may show it as a notification: pull down to find it",
                 ),
+            usb = null,
         ),
     )
 }
@@ -712,6 +830,7 @@ private fun DeviceWaitPreview() {
         DeviceUiState.Connecting(
             progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = problem(Remedy.WAIT, "connected, but the device has not answered"),
+            usb = null,
         ),
     )
 }

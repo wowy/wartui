@@ -19,11 +19,13 @@ import racing.deadbear.wartui.core.FeedLoss
 import racing.deadbear.wartui.core.Health
 import racing.deadbear.wartui.core.HealthFeed
 import racing.deadbear.wartui.core.HostBuild
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationFeed
 import racing.deadbear.wartui.core.LocationFix
 import racing.deadbear.wartui.core.LogLevel
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.Settings
+import racing.deadbear.wartui.core.UsbPorts
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.linkUuids
 import racing.deadbear.wartui.core.logTo
@@ -48,6 +50,7 @@ import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
 import racing.deadbear.wartui.platform.permissions.PreferencesAskedStore
+import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
@@ -57,6 +60,11 @@ import racing.deadbear.wartui.platform.store.Boot
 import racing.deadbear.wartui.platform.store.FileSettingsStore
 import racing.deadbear.wartui.platform.store.KeystoreSecretStore
 import racing.deadbear.wartui.platform.store.SettingsGate
+import racing.deadbear.wartui.platform.store.SettingsGateState
+import racing.deadbear.wartui.platform.usb.AndroidUsbHost
+import racing.deadbear.wartui.platform.usb.BindingPortsSink
+import racing.deadbear.wartui.platform.usb.PlatformUsbGate
+import racing.deadbear.wartui.platform.usb.UsbGate
 import racing.deadbear.wartui.service.AndroidBuzz
 import racing.deadbear.wartui.service.AndroidServiceStarter
 import racing.deadbear.wartui.service.CaptureNotifications
@@ -72,7 +80,8 @@ import java.io.File
  * The app core lives as long as the process: an activity that is destroyed does not shut it
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
- * process's scope, and over the phone's location and health, which the pumps feed once it runs.
+ * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
+ * location and health, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, and the
  * operator's units are sent to it. The kept street tiles are deleted whenever streets are off.
  */
@@ -113,6 +122,14 @@ class WartuiApplication : Application() {
     lateinit var screens: SystemScreens
         private set
 
+    /** The device on the phone's USB port, for the Device tab. */
+    lateinit var usb: UsbGate
+        private set
+
+    /** The platform under [usb], which reads the grants again as the activity resumes. */
+    lateinit var usbHost: AndroidUsbHost
+        private set
+
     /** The platform under [permissions], which needs the activity's result launcher. */
     lateinit var androidPermissions: AndroidPermissionPlatform
         private set
@@ -134,7 +151,8 @@ class WartuiApplication : Application() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         androidPermissions = AndroidPermissionPlatform(this, Dispatchers.Main)
-        val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this))
+        val prompts = SystemPrompts()
+        val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this), prompts)
         permissions = gate
         prompter = LocationPrompter(gate)
         notifications = NotificationPrompter(gate)
@@ -152,7 +170,7 @@ class WartuiApplication : Application() {
         MapPrefsWatch(phonePrefs, tileCache, scope)
         notices = CaptureNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
-        androidScreens = AndroidSystemScreens(this, gate, Dispatchers.Main)
+        androidScreens = AndroidSystemScreens(this, gate, prompts, Dispatchers.Main)
         screens = androidScreens
         androidFiles = AndroidFileLauncher(this, "$packageName.files", Dispatchers.Main, Dispatchers.IO, LogcatLog())
 
@@ -161,6 +179,7 @@ class WartuiApplication : Application() {
         val captures = File(filesDir, "captures").apply { mkdirs() }
         val location = LocationFeed()
         val health = HealthFeed()
+        val usbPorts = UsbPorts()
         val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS)
         val store = FileSettingsStore(File(filesDir, SETTINGS_FILE))
         settings =
@@ -171,10 +190,13 @@ class WartuiApplication : Application() {
                     object : Boot<Settings> {
                         override fun settings(): Settings = Settings.open(store, secrets)
 
-                        override fun core(settings: Settings): AppCore = startCore(scope, captures, settings, location, health)
+                        override fun core(settings: Settings): AppCore = startCore(scope, captures, settings, location, health, usbPorts)
                     },
                 io = Dispatchers.IO,
             )
+        // Before the core starts, so the gate's first reading of the port comes before any link.
+        usbHost = AndroidUsbHost(this, LogcatLog())
+        usb = PlatformUsbGate(usbHost, BindingPortsSink(usbPorts), prompts, ::linkIsUsb, scope)
         // Off the main thread: the settings file's read and the keys' decryption come before the
         // first frame otherwise. The activity draws nothing until the gate opens or refuses.
         scope.launch { settings.open() }
@@ -203,12 +225,19 @@ class WartuiApplication : Application() {
         }
     }
 
+    /** Whether the app core's link is over USB, up or down. Not while no core runs. */
+    private fun linkIsUsb(): Boolean {
+        val open = settings.state.value as? SettingsGateState.Open ?: return false
+        return open.core.models.value.link.kind == LinkOver.USB
+    }
+
     private fun startCore(
         scope: CoroutineScope,
         captures: File,
         settings: Settings,
         location: LocationFeed,
         health: HealthFeed,
+        usb: UsbPorts,
     ): AppCore {
         val uuids = linkUuids()
         val driver =
@@ -230,6 +259,7 @@ class WartuiApplication : Application() {
                 settings = settings,
                 location = location,
                 health = health,
+                usb = usb,
             )
         val handle = BindingCoreHandle(app)
         val repository = ModelRepository(handle, scope, Dispatchers.Default)
