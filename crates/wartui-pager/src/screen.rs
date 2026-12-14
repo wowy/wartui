@@ -663,7 +663,7 @@ fn connecting(canvas: &mut Canvas<'_>, link: Link, notice: Option<&str>) {
     canvas.hint("B cancel");
 }
 
-/// Summary: the file, what it holds, and anything left to do.
+/// Summary: the file, what it holds, why the capture ended itself, and anything left to do.
 fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
     let mut y = canvas.title("Capture stopped") + 4;
     let body = canvas.fonts.line(Fonts::BODY);
@@ -678,6 +678,8 @@ fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
         y += body;
     }
     let mut after: Vec<(String, Color)> = Vec::new();
+    // First, since the last lines are the ones a full screen leaves out.
+    after.extend(summary.reason.map(|reason| (wording::capture_stopped(reason), palette::WARNING)));
     if summary.failed {
         after.push((
             "a session task panicked: the capture may not have closed out".to_owned(),

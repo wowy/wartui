@@ -5,7 +5,8 @@
 //! assembled, followed and stopped the same way whatever starts it ([`session`]), a bridge and its
 //! nodes shown before any capture, with no file ([`watch`]), what a capture is named, the
 //! captures in a directory, newest first, with their size, start, uploads and exports, deleted
-//! with their exports, and one written as a WiGLE CSV ([`capture`]), what it asks a bridge
+//! with their exports, and one written as a WiGLE CSV ([`capture`]), the space left on the disk
+//! holding one ([`disk`]), what it asks a bridge
 //! outside a capture: its status, a setting, a Bluetooth pairing, a power-cycle ([`ops`]),
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
@@ -20,6 +21,7 @@
 //! `wartui.toml` file is a [`settings::SettingsStore`] in `wartui-desktop`.
 
 pub mod capture;
+pub mod disk;
 pub mod export;
 pub mod ops;
 pub mod position;

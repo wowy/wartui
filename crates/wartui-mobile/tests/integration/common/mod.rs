@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use tokio::sync::watch;
 use tokio::time::timeout;
+use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
 use wartui_app::upload::Endpoints;
@@ -24,10 +25,12 @@ use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::feed::FixFeed;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{Observation, Record};
+use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, TrailDelta};
+use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta};
 use wartui_proto::bus::{RecordKind, Slot};
+use wartui_proto::link::HostToBridge;
 
 /// The longest any wait below may take, on the paused clock, before the test fails rather than
 /// hangs.
@@ -56,10 +59,17 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         settings: Settings::default(),
         location,
         health: None,
+        space: on(&FakeDisk::with(WARN)),
         dirs: Dirs { captures: dir.join("captures"), temp: dir.join("temp") },
         build: HostBuild::default(),
         endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },
     }
+}
+
+/// What reads every capture's free space from `disk`.
+pub fn on(disk: &FakeDisk) -> SpaceOf {
+    let disk = disk.clone();
+    Arc::new(move |_| Box::new(disk.clone()))
 }
 
 /// A phone's Bluetooth with no device in range: its scans hear nothing, and a connect never
@@ -290,6 +300,37 @@ pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
                     };
                     if plumbing.events.send(event).await.is_err() {
                         break;
+                    }
+                }
+            }
+        }
+    });
+    handle
+}
+
+/// A simulated fleet of `nodes` whose bridge never hears the stop that ends a scan it was told to
+/// start, so a capture waits out its whole quit. `asked` turns `true` at that stop.
+pub fn unstopped(nodes: u8, asked: watch::Sender<bool>) -> LinkHandle {
+    let mut sim = fleet(nodes);
+    let (handle, mut plumbing) = link_pair();
+    tokio::spawn(async move {
+        let mut scanning = false;
+        loop {
+            tokio::select! {
+                event = sim.recv() => {
+                    let Some(event) = event else { break };
+                    if plumbing.events.send(event).await.is_err() {
+                        break;
+                    }
+                }
+                command = plumbing.commands.recv() => {
+                    let Some(command) = command else { break };
+                    plumbing.commands.done(1);
+                    scanning |= matches!(command, HostToBridge::StartScan { .. });
+                    if scanning && matches!(command, HostToBridge::StopScan) {
+                        asked.send_replace(true);
+                    } else {
+                        let _ = sim.send_bulk(command);
                     }
                 }
             }

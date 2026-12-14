@@ -27,6 +27,9 @@
 //! rather than anything the store did, and counting it would put a number set on the
 //! command line into a figure about how the fleet kept up.
 //!
+//! A capture that ends itself when the disk runs short fails the run rather than reporting: the
+//! rates would be over a window the fleet did not fill.
+//!
 //! Hidden, because it is for judging changes to the store rather than for capturing.
 
 mod io;
@@ -41,6 +44,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Args as ClapArgs, ValueEnum};
 use tokio::sync::watch;
+use wartui_app::disk::DiskSpace;
 use wartui_app::session::{Refusal, Session, SessionConfig};
 use wartui_app::settings::Settings;
 use wartui_bridge::sim::{SimConfig, SimTransport};
@@ -277,6 +281,7 @@ pub async fn run(args: Args) -> Result<()> {
     let session = SessionConfig {
         // A copy, since the report names what the store was tuned with.
         store: store_config.clone(),
+        space: Box::new(DiskSpace::holding(&args.db)),
         notes: Some(format!("wartui bench, profile {}", args.profile.name())),
         test_data: true,
         // The simulator stands in for the link.
@@ -302,6 +307,7 @@ pub async fn run(args: Args) -> Result<()> {
             Refusal::Store(error) => anyhow::Error::new(error),
             // The simulator's bridge is this build's.
             Refusal::Incompatible(core) => anyhow::anyhow!("the simulator ran {}", core.version),
+            Refusal::NoSpace { free } => anyhow::anyhow!("{}", crate::text::no_space_text(free)),
         })
         .with_context(|| format!("creating {}", args.db.display()))?;
     let mut snapshot_rx = session.snapshots();
@@ -324,7 +330,12 @@ pub async fn run(args: Args) -> Result<()> {
             SETTLE_TIMEOUT.as_secs()
         );
     };
-    let before = settled.context("the capture stopped while the fleet was joining")?;
+    let Ok(before) = settled else {
+        if let Some(reason) = session.stop().await?.reason {
+            bail!("{}; nothing was measured", crate::text::stop_text(reason));
+        }
+        bail!("the capture stopped while the fleet was joining");
+    };
     let warmup = warmup.elapsed();
     let ble_node = before
         .nodes
@@ -355,8 +366,13 @@ pub async fn run(args: Args) -> Result<()> {
 
     // Includes the final flush and the checkpoint SQLite runs when the last connection
     // closes, both of which a real capture pays too.
-    let store_report = session.stop().await?.report;
+    let end = session.stop().await?;
     let elapsed = measured_from.elapsed();
+    // A capture that ended itself ran for less than the window its rates are worked out over.
+    if let Some(reason) = end.reason {
+        bail!("{}; the run was cut short, so it has no figures", crate::text::stop_text(reason));
+    }
+    let store_report = end.report;
 
     let process =
         process_before.zip(io::ProcessIo::read()).map(|(before, after)| after.since(before));
@@ -677,6 +693,10 @@ async fn watch_the_fleet(
         let step = SAMPLE.min(deadline - now);
         tokio::time::sleep(step).await;
         let snapshot = Arc::clone(&snapshots.borrow());
+        // The caller fails the run, so there is nothing to wait out.
+        if snapshot.stopping.is_some() {
+            break;
+        }
         let current = counts(&snapshot);
         // A trailing sliver shorter than a sweep would accuse a node doing its job.
         if step == SAMPLE {

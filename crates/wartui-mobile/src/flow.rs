@@ -24,6 +24,10 @@
 //! `NoBridge` once its last batch is committed, with no summary. `Disconnect` during `Stopping`
 //! takes effect when the stop ends, unless the transport's end began it, which it keeps.
 //!
+//! **A capture that ends itself is stopped as the operator stops one** ([`Event::StoppedItself`]):
+//! its storage ran short, and its link is as good as before. So it leads to the summary over a
+//! watch, where a transport's end leads to `NoBridge`.
+//!
 //! **An intent the stage does not allow is ignored**, with a notice ([`Said`]) where the operator
 //! should know why.
 //!
@@ -93,7 +97,7 @@ impl At {
 /// What follows a stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Then {
-    /// The summary, over a watch: the operator stopped the scan.
+    /// The summary, over a watch: the operator stopped the scan, or the capture ended itself.
     Summary,
     /// `NoBridge`: the operator disconnected.
     Disconnect,
@@ -125,6 +129,8 @@ pub(crate) enum Event {
     LinkBack,
     /// The transport ended.
     Ended,
+    /// The capture ended itself, with the link still open.
+    StoppedItself,
     /// The stop ended, with the link given back, or not when a capture task panicked. `ended`:
     /// the link given back has ended.
     Stopped { link_back: bool, ended: bool },
@@ -141,7 +147,7 @@ pub(crate) enum Event {
 /// Why a capture did not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Its file could not be created. No file is left.
+    /// Its file could not be created, or too little storage is left for one. No file is left.
     Store,
     /// The bridge shares only the frozen core with this app.
     Incompatible,
@@ -244,6 +250,9 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
             // A stop under way ends on its own, and there is nothing open to end.
             At::Stopping(_) | At::NoBridge => (at, vec![]),
         },
+        Event::StoppedItself if matches!(at, At::WaitingForFix | At::Scanning) => {
+            (At::Stopping(Then::Summary), vec![Effect::StopCapture])
+        }
         Event::Stopped { link_back, ended } => match at {
             At::Stopping(then) => stopped(then, link_back, ended),
             At::NoBridge
@@ -274,6 +283,8 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::Started { .. }
         | Event::Refused(_)
         | Event::FixHeld
+        // A stop the operator began first goes on.
+        | Event::StoppedItself
         | Event::WatchFailed
         | Event::Surveyed { .. }
         | Event::SeveralAdvertising => (at, vec![]),
@@ -451,6 +462,42 @@ mod tests {
         let (at, effects) = step(at, Event::Stopped { link_back: true, ended: false });
         assert_eq!(at, At::NoBridge);
         assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_reaches_summary_over_a_watch_when_capture_stops_itself() {
+        for at in [At::WaitingForFix, At::Scanning] {
+            let (at, effects) = step(at, Event::StoppedItself);
+            assert_eq!((at, effects), (At::Stopping(Then::Summary), vec![Effect::StopCapture]));
+            let (at, effects) = step(at, Event::Stopped { link_back: true, ended: false });
+            assert_eq!((at, effects), (At::Summary, vec![Effect::Watch]));
+        }
+    }
+
+    #[test]
+    fn flow_disconnects_after_stop_when_disconnect_comes_while_capture_stops_itself() {
+        let (at, _) = step(At::Scanning, Event::StoppedItself);
+        let (at, effects) = step(at, device(DeviceIntent::Disconnect));
+        assert_eq!((at, effects), (At::Stopping(Then::Disconnect), vec![]));
+        let (at, effects) = step(at, Event::Stopped { link_back: true, ended: false });
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::CaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_says_capture_saved_when_link_ends_while_capture_stops_itself() {
+        let (at, _) = step(At::Scanning, Event::StoppedItself);
+        let (at, effects) = step(at, Event::Stopped { link_back: true, ended: true });
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosedCaptureSaved)]);
+    }
+
+    #[test]
+    fn flow_ignores_capture_stopping_itself_when_a_stop_is_under_way() {
+        for then in [Then::Summary, Then::Disconnect, Then::Ended] {
+            let (at, effects) = step(At::Stopping(then), Event::StoppedItself);
+            assert_eq!((at, effects), (At::Stopping(then), vec![]));
+        }
     }
 
     #[test]

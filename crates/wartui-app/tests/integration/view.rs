@@ -23,6 +23,7 @@ use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
+use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
 };
@@ -930,6 +931,25 @@ fn view_notes_pairing_and_ready_waits_and_not_faults_when_transport_waits() {
     // A wait with nothing to say is neither.
     let silent = down(None, Some(DisconnectCause::AwaitingPairing));
     assert!(silent.notes.is_empty() && silent.faults.is_empty());
+}
+
+#[test]
+fn view_notes_low_space_first_when_it_is_below_the_warning() {
+    let mut snapshot = running(Vec::new());
+    snapshot.free_bytes = Some(WARN - 1);
+    snapshot.counters.ble_refused = 4;
+    let low = Note::LowSpace { free: WARN - 1, reserve: RESERVE };
+    assert_eq!(usb(&snapshot).notes, [low, Note::BufferFull { wifi: 0, bluetooth: 4 }]);
+    assert!(usb(&snapshot).faults.is_empty(), "nothing is wrong with the capture yet");
+}
+
+#[test]
+fn view_notes_no_low_space_when_it_is_at_the_warning_or_unread() {
+    let mut snapshot = running(Vec::new());
+    for free in [Some(WARN), None] {
+        snapshot.free_bytes = free;
+        assert_eq!(usb(&snapshot).notes, [], "{free:?}");
+    }
 }
 
 #[test]

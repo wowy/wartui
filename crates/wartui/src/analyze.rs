@@ -3,7 +3,8 @@
 //! The report has three parts. The first is what `export` reports, from the same fold run into
 //! nothing, so the counts match what an export of the same selection would write. The second is
 //! the peak arrival rates and the third the losses, both from `wartui_core::analyze`, whose `//!`
-//! says how each figure is counted. Standard output, because nothing else is written there.
+//! says how each figure is counted. A last line says why, when wartui ended the capture itself.
+//! Standard output, because nothing else is written there.
 //!
 //! Nodes go by slot label, as on the main screen, one line per slot wherever they appear in the
 //! report.
@@ -22,7 +23,7 @@ use wartui_core::analyze::{
 use wartui_core::engine::behind_us;
 use wartui_core::export::wigle_csv;
 use wartui_core::record::HostLink;
-use wartui_core::store::open_readonly;
+use wartui_core::store::{EndedBy, ended_by, open_readonly};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -38,19 +39,31 @@ pub fn run(args: Args) -> Result<()> {
     let summary = wigle_csv(&conn, &filter, &mut std::io::sink(), env!("CARGO_PKG_VERSION"))?;
     let loss = losses(&conn).context("reading what the capture lost")?;
     let peak = peaks(&conn).context("reading how fast sightings arrived")?;
+    let ended = ended_by(&conn).context("reading why the capture ended")?;
     let names = NodeNames::of(&conn);
     print!(
-        "{} rows to export\n{}{}{}",
+        "{} rows to export\n{}{}{}{}",
         thousands(summary.rows),
         details(&summary, &names),
         peaks_text(&peak, &names),
-        losses_text(&loss, &names)
+        losses_text(&loss, &names),
+        ended.map(ended_text).unwrap_or_default()
     );
     note_unpositioned(&summary);
     note_unknown_kind(&summary);
     note_excluded(&summary);
     note_quality(&summary);
     Ok(())
+}
+
+/// Why wartui ended the capture itself, in the layout of [`details`]. A capture that somebody
+/// stopped has no such line.
+fn ended_text(ended: EndedBy) -> String {
+    let why = match ended {
+        EndedBy::LowSpace => "disk nearly full",
+        EndedBy::DiskFull => "disk full",
+    };
+    format!("  {:<11}by wartui: {why}\n", "ended")
 }
 
 /// `names`, padded to the widest so the figures after them line up.
@@ -336,7 +349,7 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::link::QueueId;
 
-    use super::{StoreLoss, losses_text, peaks_text};
+    use super::{EndedBy, StoreLoss, ended_text, losses_text, peaks_text};
     use wartui_app::export::NodeNames;
 
     /// Bus A's first three sockets, which are `N1` to `N3` on any carrier.
@@ -831,6 +844,12 @@ mod tests {
         assert!(text.contains("  1,300 not saved (1,204 by failed writes)  behind"), "{text}");
         let text = said(500, None);
         assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
+    }
+
+    #[test]
+    fn analyze_report_says_why_when_wartui_ended_the_capture() {
+        assert_eq!(ended_text(EndedBy::LowSpace), "  ended      by wartui: disk nearly full\n");
+        assert_eq!(ended_text(EndedBy::DiskFull), "  ended      by wartui: disk full\n");
     }
 
     #[test]

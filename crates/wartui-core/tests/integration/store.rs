@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use rusqlite::Connection;
-use wartui_core::engine::{EngineConfig, FleetEngine, Now, StorePeaks};
+use rusqlite::{Connection, OptionalExtension};
+use wartui_core::engine::{EngineConfig, FleetEngine, Now, StopReason, StorePeaks};
 use wartui_core::export::{ExportFilter, KindStats, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
@@ -20,9 +20,9 @@ use wartui_core::record::{
     NodeSeen, Observation, RawFrame, Record, ShareChange,
 };
 use wartui_core::store::{
-    CaptureInfo, CaptureProvenance, Checkpoint, SCHEMA_VERSION, Store, StoreConfig, StoreError,
-    UploadSite, WriteFailure, capture_link, fold_wal, is_simulated, last_upload, open_readonly,
-    open_readwrite, record_upload, set_upload_result,
+    CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, SCHEMA_VERSION, Store, StoreConfig,
+    StoreError, UploadSite, WriteFailure, capture_link, ended_by, fold_wal, is_simulated,
+    last_upload, open_readonly, open_readwrite, record_upload, set_upload_result,
 };
 use wartui_proto::bus::{
     BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
@@ -1879,6 +1879,28 @@ fn store_omits_lost_row_keys_when_only_the_queue_overflowed() {
     let (ended, lost) = closed_out(&dir.path().join("wartui.db"));
     assert!(ended.is_some());
     assert_eq!(lost, []);
+}
+
+#[test]
+fn store_records_why_capture_ended_when_it_ended_itself() {
+    let reasons = [
+        (Some(StopReason::LowSpace { free: 7 }), Some("low_space"), Some(EndedBy::LowSpace)),
+        (Some(StopReason::DiskFull), Some("disk_full"), Some(EndedBy::DiskFull)),
+        // Somebody else ended it, so the file keeps no key.
+        (None, None, None),
+    ];
+    for (reason, token, read) in reasons {
+        let dir = tempfile::tempdir().expect("temp dir");
+        store(&dir).close_for(reason);
+        let conn = open_readonly(&dir.path().join("wartui.db")).expect("reopening read-only");
+        let stored: Option<String> = conn
+            .query_row("SELECT v FROM kv WHERE k = 'capture.ended_by'", [], |r| r.get(0))
+            .optional()
+            .expect("kv query");
+        assert_eq!(stored.as_deref(), token);
+        assert_eq!(ended_by(&conn).expect("the reason"), read);
+        assert!(closed_out(&dir.path().join("wartui.db")).0.is_some(), "beside its end time");
+    }
 }
 
 #[test]

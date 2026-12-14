@@ -91,3 +91,12 @@ Which tier answered is stored per row.
   holds only the start, until a receiver has held a fix for `FIX_WAIT` or the operator presses
   `Enter`. After that the run restarts a P4 found stopped at once, which is how a P4 that resets
   mid-run comes back. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
+- **A capture that ends itself takes the quit's path, and does so while there is still room.** The
+  engine asks once, on the host sample after a write found the disk full, or else on one with less
+  than `space::RESERVE` free, and `runtime::run` answers with the function a quit calls: the scan
+  is stopped, the last batch committed and `ended_at` written. On a disk already full at the close,
+  the last two are lost, so the reserve covers the close, and the writer never waits or retries for
+  room. A second way to end a capture would have to repeat each of those steps. A quit or a closed
+  link that came first is given no reason. → `crates/wartui-core/src/space.rs` `//!`,
+  `crates/wartui-core/src/engine/mod.rs`, `check_space`; `crates/wartui-core/src/runtime.rs` `//!`,
+  `quit`

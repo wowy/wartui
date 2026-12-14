@@ -87,6 +87,9 @@ pub(super) fn draw_footer(
 /// normal in a dense area.
 pub(super) fn note_line(note: &Note) -> String {
     match note {
+        Note::LowSpace { free, reserve } => {
+            format!("  {}", crate::text::low_space_text(*free, *reserve))
+        }
         Note::BufferFull { wifi, bluetooth } => {
             let line = crate::text::buffer_full(*wifi, *bluetooth).unwrap_or_default();
             format!("  {line}")
@@ -297,6 +300,7 @@ mod tests {
     use wartui_core::engine::{Counters, Snapshot};
     use wartui_core::gps::{GpsCounters, GpsStatus};
     use wartui_core::position::PositionSource;
+    use wartui_core::space::{RESERVE, WARN};
     use wartui_proto::bus::Version;
     use wartui_proto::fan::{FanDuty, FanStats};
     use wartui_proto::link::{BRIDGE_VERSION, End, Standing, Trial, USB_TOOK_BRIDGE};
@@ -458,6 +462,7 @@ mod tests {
         let mut lines: Vec<String> = faults.iter().map(fault_line).collect();
         lines.extend(reasons.iter().map(|reason| format!("link down: {reason}")));
         let notes = [
+            Note::LowSpace { free: 812 << 20, reserve: RESERVE },
             Note::BufferFull { wifi: 3, bluetooth: 1 },
             Note::UsbHoldsBridge,
             Note::BridgeMinorApart { bridge: host, host, older: End::Bridge },
@@ -477,6 +482,17 @@ mod tests {
         assert_eq!(line(1_204, WriteFailure::Full), "disk full: 1,204 rows not saved");
         assert_eq!(line(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
         assert_eq!(line(1, WriteFailure::Full), "disk full: 1 row not saved");
+    }
+
+    #[test]
+    fn note_line_gives_both_figures_within_58_columns_when_space_is_low() {
+        let line = |free| note_line(&Note::LowSpace { free, reserve: RESERVE });
+        assert_eq!(line(812 << 20), "  disk 812 MB free: the capture stops at 256 MB");
+        // Rounded down, so just under the reserve never reads as at it.
+        assert_eq!(line(RESERVE - 1), "  disk 255 MB free: the capture stops at 256 MB");
+        let widest = line(WARN - 1);
+        assert_eq!(widest, "  disk 1023 MB free: the capture stops at 256 MB");
+        assert!(widest.chars().count() <= 58, "{widest}");
     }
 
     #[test]

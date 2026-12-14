@@ -101,6 +101,9 @@ afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exc
 (`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them. A file at the single name or the first
 split name is refused with `Exists`, even when the export would not split, and a name that is the
 capture itself with `IsCapture`.
+The library reads the free space where the capture goes, so the app supplies nothing. With under
+256 MB free `Session.start` is refused with `StartError.NoSpace` and creates no file; a capture that
+falls under it ends itself, its views end, and `stop` gives the link back with `CaptureEnd.reason`.
 `smoke/kotlin/Smoke.kt` and `smoke/swift/main.swift` do exactly that. Under `Link.simulated` the
 view's `link.host` shows the simulator as a device on USB, as the terminal does: it describes no
 real link.

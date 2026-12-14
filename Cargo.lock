@@ -3919,6 +3919,7 @@ dependencies = [
  "futures-util",
  "iana-time-zone",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",

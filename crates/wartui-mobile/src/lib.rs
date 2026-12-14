@@ -49,7 +49,7 @@ pub mod wording;
 
 #[cfg(feature = "testing")]
 pub use app::Seams;
-pub use app::{App, Deps, Dirs, Rejected};
+pub use app::{App, Deps, Dirs, Rejected, SpaceOf};
 pub use captures::{
     Allowed, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
     SiteProgress, SiteSummary, UploadWhich,
