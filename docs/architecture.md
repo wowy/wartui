@@ -1,0 +1,300 @@
+# Architecture
+
+Every crate and firmware, module by module. AGENTS.md § "Architecture" has the one-line map.
+
+## Host crates
+
+- **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
+  with them: `bus` (the SPI transfers between a P4 bridge and its nodes, their acknowledgment, the
+  slots, and the messages a node and the P4 exchange), `carrier` (the carrier board's I/O expander
+  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
+  `settings` (the records the P4 keeps its fan duty, channel pool, `wardrive esp` setting, SD log
+  setting, planner, sparse node count and SD speed in), `bonds` (the Bluetooth bonds the P4 keeps for its
+  C6, and their records),
+  `host_owner` (who holds the P4's host queue: USB, a Bluetooth central, a phone or no one), `crc`,
+  `beacon`, `hci`, `dedup`, `link` (the host link's frames and messages, their frozen core, the
+  hand-laid `Ready`, and what the bridge firmware's version means), `radio_link` (the UART packets
+  between the P4 and its C6, and their frozen core), `ble` (the GATT identity of the C6's Bluetooth host link, the id a host
+  finds a bridge by, the address its set advertises from, and the rest of the phones' set after a
+  silent central),
+  `wardrive_esp` (the WardriveESP protocol a phone app reads the bridge in: its frames, commands,
+  lines and session), `mac` (the `Mac` type and its text form), `plan` (channel pools, and the
+  `Dealer` trait with its two deals, even and weighted, that cut a set of channels), `fleet` (the
+  P4's fleet planner: membership, the
+  cut, the Bluetooth pick and the records that tell each node), `node` (a node's timings and
+  sweep cursor), `pending` (the buffers sightings wait in on a node), `sd` (the FAT32 layout the
+  P4 formats its microSD card with, and the reading of a card it did not format; `sd::log`, the
+  log's records, `COBS(kind | uptime_ms | payload | crc32) 0x00` in eight kinds;
+  `sd::append`, the sans-IO append-only FAT32 writer and its named delete, tested against `fatfs`
+  with a power-cut replay; and `sd::read`, the sans-IO reader that lists and reads the log's files
+  for a host and writes nothing),
+  `ota` (the update receiver a node and both halves of the P4 bridge share, `ota::trial`, the
+  record of an image on trial, and `ota::image`, the digest that names an image), and `tsens`
+  (each chip's eFuse temperature calibration, applied, and the P4's sensor's code, converted).
+  Compiled into *both* the host and the firmware by path dependency, which is the only thing
+  keeping the ends in step — and the reason a node's parsers are testable with
+  `cargo test --workspace` rather than a reflash, and the P4's planner testable without one.
+- **`crates/wartui-bridge`** — host side of the link. Everything above talks to a `LinkHandle`
+  and cannot tell a real bridge, over USB (`serial`) or Bluetooth (`ble`), from the fake
+  fleet (`sim`). The two transports differ only where their links do; what a connection admits
+  from the bridge's stream, and whether its last `Ready` was readable, is one rule both read
+  through (`gate`), and the handle's sends refuse an incompatible bridge all but the frozen
+  messages (`src/lib.rs`); both take a bridge's name (`spec`) and write host frames (`wire`) the
+  same way (`src/lib.rs` `//!`). `wartui`'s
+  `main.rs::open` is the one place a link is picked. It also owns what the OS says a serial port
+  is (`ports`) and the judgments made on that, so anything else that opens a device shares one
+  description. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
+  `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
+  `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
+  `wartui-desktop`, and `wartui-central`'s `CentralRadio`.
+- **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
+  serial port. It reads the host's health through an injected `health::HealthReader`, and a host
+  GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
+  receiver's navigation database between runs and writes it back at the receiver's power-up
+  (`aid`, `engine/aid.rs`), through a directory the runtime alone opens.
+- **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
+  (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
+  keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
+  and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
+  screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
+  phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
+  lists whether or not a view draws, and gives the link back, open, when it stops) and `watch` (a
+  session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
+  a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
+  front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
+  and read back, the pairing window, the bonds cleared, a power-cycle, every node
+  restarted in turn, a format, the SD log's files
+  listed, read through a window of requests and deleted, the scan started, a Bluetooth pairing made
+  over a `Pairer` and proved over the link (`ops/pair.rs`), and the link parked between captures,
+  read so nothing backs up; typed, handing each fault the bridge reports to the caller, and refusing
+  an incompatible bridge alike) and `view` (what a fleet view shows of a
+  snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
+  the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
+  phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
+  format) and `export` (a capture written as a WiGLE CSV, and what a report calls its nodes) and
+  `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
+  consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
+  rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
+  cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
+  images and their checks, a release's image fetched against its `SHA256SUMS`, the node plan and
+  its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
+  across its reboot) and
+  `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
+  desktop and a phone alike) and `capture` (what a capture is named, the captures in a
+  directory, newest first, as rows of size, start, last upload per site, test data and exports,
+  their deletion with their exports, and one written as a WiGLE CSV). It words nothing for the
+  operator, and names no desktop I/O and no terminal.
+- **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
+  `flow` (the stages from no bridge to a capture's summary, and the pure step from a stage and an
+  event to a stage and its effects), `app` (`App`, the one task that holds the link, the watch or
+  the capture, runs the effects and publishes a numbered `AppModel` on each change; the only module
+  that spawns, runs the Captures tab's one export, delete, share or upload at a time, and spawns
+  the map's follower beside its task), `map` (the Map tab's model, and the follower's body: the
+  capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
+  by epoch and rev), `scan`
+  (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
+  model: finding and connecting a device, one problem named by its cause with a remedy, and the
+  device, node and receiver cards, built purely), `captures` (the Captures tab's cards, what each
+  locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
+  radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
+  (a link opened over the phone's radio or the simulator, and the wait for the bridge in rounds),
+  the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
+  carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
+  compile there until it is worded. It names no UniFFI, which CI checks
+  (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
+- **`crates/wartui-desktop`** — what only a desktop does, under those seams:
+  `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
+  search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
+  counts as a receiver), `radio::BleRadio` on btleplug, `bluez` (BlueZ's pairing calls, and the
+  `Pairer` over them that `wartui bluetooth pair` runs the flow on), `health` (the Raspberry Pi
+  reader), `config` (the `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a
+  front end keeps fetched images and the GPS receiver's saved databases), `clock` (whether the
+  host's clock may be given to the GPS receiver), `log` (the `--log-file` a front end writes,
+  and its cap on ureq-proto's lines) and `Terminate` (the stop signals a front end exits cleanly
+  on: `SIGTERM`, `SIGHUP` and `SIGINT`). It is the only host crate that names
+  `serialport`, `btleplug`, `dbus` or `libc`, so `wartui-bridge`, `wartui-core`,
+  `wartui-app`, `wartui-mobile` and `wartui-ffi` compile for a phone. CI checks on every PR that
+  none of the five depends on those crates or on `wartui-central`'s Bluetooth stack, and builds all
+  five for `aarch64-linux-android` and `aarch64-apple-ios` (`.github/workflows/wartui.yml`). On
+  Android, where `wartui` runs in a terminal such as Termux, its `radio` is a stub that refuses
+  every call: a terminal there has no Bluetooth of its own.
+- **`crates/wartui-usb`** — the USB devices wartui drives itself over usbfs, in two halves.
+  `FdPorts` (`pipe::Ports`) is a userspace CDC-ACM driver for the bridge's CH343 over a USB
+  descriptor the OS handed over, for a host with no serial ports of its own: a terminal on Android
+  under `termux-usb` (`wartui --usb-fd`, `tools/termux/wartui-usb`). `UsbHci`, on Linux alone, is a
+  `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
+  MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
+  (`docs/pager-findings.md`). `wartui-pager` runs on it; `examples/hci_check.rs` is its bench check.
+  `hci` and `mtk` hold what the adapter's bytes mean, tested on every host. It is the only host
+  crate that names `nusb`, which the root `Cargo.toml` patches for 32-bit MIPS, and it holds one
+  `unsafe`, the descriptor's adoption (`src/fd.rs`, `adopt_vetted`), behind `adopt`'s check that the
+  number names a usbfs node.
+- **`crates/wartui-central`** — a Bluetooth central of wartui's own, for the same Pager: TrouBLE as
+  a GATT central over any `bt_hci_transport::Transport`, on a thread of its own, behind
+  `pipe::Radio` (`CentralRadio`), so `wartui-bridge`'s `ble` driver runs on it unchanged. It pairs
+  (`CentralRadio::pair`, and as a `Pairer`) and keeps the bonds in a file its caller names
+  (`BondStore`). Its tests join it to a TrouBLE peripheral over two virtual controllers
+  (`tests/support`). It is the only host crate that names `trouble-host`, and no phone crate depends
+  on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
+- **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
+  UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
+  intents and draws from its models. The crate and its generator are the only crates that name
+  UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
+  field list, so a field added on one side only fails to compile. It holds no hand-written
+  `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
+  it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth
+  stack answers each request later, by its id (`src/radio.rs`, an adapter under `pipe::Radio`'s
+  contract). `smoke/run.sh` runs a capture through the generated Kotlin and Swift
+  (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on, an Android AAR
+  (`:wartui-core`, in the Gradle project at the repository's `android/`) and the Swift package in
+  `swift/` over an XCFramework, each with a test that runs on an emulator or a simulator. Nothing
+  generated is committed.
+- **`crates/wartui-bindgen`** — `uniffi-bindgen`, the generator that makes the binding's Kotlin and
+  Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
+  nothing of the binding's, and building it for the host compiles none of that stack.
+- **`crates/wartui`** — clap CLI (`run`/`export`/`analyze`/`upload`/`sniff`/`status`/`reset`/
+  `power-cycle`/`fan`/`channels`/`sd`/`sd-log`/`scan`/`ports`/`flash-nodes`/`update-device`/
+  `update-nodes`/`bluetooth`) and the ratatui view. `sd log [on|off]` reads or sets the SD log,
+  `sd files [pull|delete]` lists, copies and deletes its files over the link, and
+  `sd-log <PATH>... [--verbose]` prints its files as text. On Android it runs in Termux, over
+  `--usb-fd`, with no Bluetooth (`crates/wartui/README.md` § "Android, in Termux"). CI checks on
+  every PR that `wartui`, on every target, depends on none of `wartui-ffi`, `wartui-mobile` and
+  UniFFI (`.github/workflows/wartui.yml`).
+- **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
+  `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
+  `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
+  (`--sim N`), and run on the device by `payload/payload.sh`.
+  `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
+  what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
+  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` moves Hak5's `pineapd`
+  off that port for a capture, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
+  Hak5's `blue5` and the kernel, through a helper process that gives it back, and changes the Pager
+  through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
+  turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
+  `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
+  its backlight behind `Panel`;
+  `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
+  own, in
+  the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
+  words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
+  WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words
+  the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
+
+## The phone app and the brand files
+
+- **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
+  its emulator test. `:app` is the phone app, `racing.deadbear.wartui`. Package `appcore` is its
+  one boundary to the binding: `AppCore`, the seam its ViewModels hold, over `CoreHandle`, the
+  binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
+  `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
+  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
+  its nodes and its receiver, and a debug build's simulator), `ui/map` the Map tab (the trail the
+  core streams, followed by `TrailFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a
+  `MapSurface`, whose one implementation, `MapLibreSurface`, is the only UI code that names
+  MapLibre; its street tiles come from OpenFreeMap through an OkHttp client whose `wartui-map`
+  log line names each request's kind and host, never its tile), `ui/settings` the Settings tab (the
+  phone's and the device's settings, the map page, the API keys, the excluded SSIDs and the
+  licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
+  an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),
+  `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
+  whose yes is the upload sheet's UPLOAD alone); the app's emulator tests run a simulated scan by
+  touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never
+  uploading, load the Map tab's grid style (`MapTabTest`), type in the Settings pages' fields
+  (`SettingsFieldsTest`), and swipe, press back and tap outside the kit's bottom sheet, which
+  refuses all three while undismissable and takes them after, and opens whole, with no half-open
+  stop (`WartuiSheetTest`).
+  Package `gatt`'s `GattDriver` is Android's Bluetooth as the binding's `RadioDriver`, which
+  `WartuiApplication` starts the core with, its work on one coroutine queue (`CoroutineSerial`).
+  It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
+  scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
+  gate a ViewModel asks, its rules over a platform interface the project owns, and the system's
+  own screens. Its `LocationPrompter` asks for location only on an operator's action that needs
+  it (Start, Start without a fix, opening the Map tab, and the Scan tab's remedy), never at
+  launch and never on a model change: a remembered device connects at launch and wants location
+  with nobody having acted. Connect asks for Bluetooth only. The other adapters the core starts
+  with each sit behind an interface the project owns, so their rules run in JVM tests:
+  `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
+  GPS where a phone has none, with no Google Play services library), `platform/store`
+  (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
+  starts no core over settings that do not open) and `platform/health` (the battery, into
+  `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
+  `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
+  storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
+  in DataStore, and sends the core the operator's units. `platform/map` keeps MapLibre's tile
+  cache in step with them: the cache holds the streets the map has shown, up to the operator's
+  choice of 50, 100 or 200 MB (100 by default), and `MapPrefsWatch` sets that size and MapLibre's
+  error lines, a switch off by default, and deletes the cache whenever "streets on the map" is
+  off; the Map tab deletes it again each time its grid style loads, after any street tile still
+  in flight. The Settings tab's map page holds those settings and a button that clears the cache.
+  None of them sets MapLibre up: they wait for a map or a clear to.
+  Package `service` keeps a capture alive with the screen off: a foreground service that follows
+  `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
+  and a partial wake lock, and the buzz when the link to the device drops during a capture. The
+  service holds no capture state, and its rules run in JVM tests behind interfaces the project
+  owns. The phases of #511 bring the rest of the app. `:app` signs every debug build with the
+  committed `app/debug.keystore`, Android's public debug credentials, so a debug APK from any
+  machine or from CI updates the last in place (`android/README.md`).
+- **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
+  font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
+  uses into its generated resources byte for byte, so `android/` keeps no copy.
+
+## Firmware
+
+- **`firmware/p4-bridge`** — the bridge, on the P4 of a Waveshare ESP32-P4-WIFI6: COBS framing over
+  a DMA UART to the host, through the board's CH343, the node bus's two SPI controllers, and a FIFO
+  UART with RTS/CTS to its C6. It plans the fleet, so a board scans with no host attached: it
+  reads heartbeats, decides what every node scans and sends every `Assign` and `Stop`
+  (`src/fleet.rs`). The planner itself is `wartui_proto::fleet`, because a fix in firmware costs
+  a reflash and a fix there is tested with `cargo test --workspace` first. It forwards every node
+  record to the host, heartbeats included. It reads heartbeats, and sighting batches while a phone
+  is linked, and no other kind. Its image carries the C6's, and
+  updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
+  `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
+  powers the nodes one after another, and restarts them all so when they may have started together
+  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
+  esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD
+  speed (`C`) in the `nvs` partition, the settings the bridge rather than the host holds
+  (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over
+  Bluetooth, through the C6, can be its host instead of USB (`src/ble.rs`): it keeps the C6's
+  bonds in `nvs` too (`src/bonds.rs`), and the host bulk ring in PSRAM, past the node image cache.
+  With `wardrive esp` on, a phone on the C6's WardriveESP service can hold the queue instead: the
+  P4 runs its session, scans for it and sends it text lines (`src/wardrive_esp.rs`). It reports
+  the board's microSD card in `Status` and formats it FAT32 on a host's `FormatSd` (`src/sd.rs`),
+  the layout `wartui_proto::sd`'s. It logs its diagnostics to the card (`src/sd_log.rs`, and the
+  writer in `src/sd.rs`), from a ring in PSRAM past the host bulk ring. The log keeps every node
+  heartbeat and panic record it forwards, and each file opens with the P4's own last panic,
+  which the first host it announces to also hears (`src/sd_log.rs`). It lists, reads and deletes
+  the log's files for a host, between the writer's tasks (`src/sd.rs`).
+  Every `Status` carries the bridge's own health: the P4's die temperature, read from its
+  temperature sensor (`src/tsens.rs`), and the C6's latest die temperature, rail and heap.
+- **`firmware/p4-radio`** — the board's C6, behind a DMA UART: its hello, its status, its health
+  every 10 s and its updates.
+  It runs the Bluetooth host link, a TrouBLE GATT peripheral that only a bonded central reaches
+  (`src/ble.rs`), and beside it the open WardriveESP service, which it frames for a phone while
+  the P4 admits one. Each service advertises as its own set.
+- **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
+  and owns the channel (`firmware/node/README.md` § "What it does differently"). Hops from one
+  assigned channel to the next, reporting each dwell over the node bus, and idles servicing the
+  bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both. The node
+  given the Bluetooth scan sniffs nothing and runs one scan after another, back to back. Same rule
+  as the bridge: the logic lives in `wartui-proto`, and this crate is the conversation with the
+  radio and the bus.
+- **`firmware/c6-loader`** — a one-shot app for a factory P4-WIFI6's C6, landed through the OTA
+  of ESP-Hosted, the firmware the C6 ships with. It writes what a wired flash of p4-radio writes,
+  in an order a power cut survives, and plans every write from the table it boots under
+  (`wartui_proto::first_flash`). Built with `rehearse`, it writes only into flash no table uses.
+- **`firmware/p4-c6-loader`** — the P4 half of that first flash: an ESP-IDF C app, built with
+  `build.sh` and ESP-IDF v5.5.4, that pushes the C6 loader over SDIO and relays its lines to
+  `wartui update-device`'s setup of a new board (`crates/wartui/src/flash/setup.rs`).
+- **`firmware/radio-image`** — the host-side crate both the P4 bridge's and the C6 loader's build
+  scripts build p4-radio through, so both embed the same app.
+- **`firmware/common`** (`wartui-firmware`) — chip-level code the firmwares need and that needs
+  `esp-hal`, so it cannot live in `wartui-proto`: the reset funnel `reboot()` and `reset_cause()`,
+  the bridge's reset-surviving phase marker (`phase`), every firmware's last panic kept across the
+  reset (`last_panic`), the P4's u-blox I2C GPS reader behind the `gps` feature (`gps`), the
+  supply and die readings a node's heartbeat and the C6's health report carry, the die less the
+  chip's eFuse calibration (`health`), and
+  updates on flash, the slot, the switch and the trial, and the P4's settings sector (`ota`).
+  Each firmware depends on it by path and selects its chip feature in that dependency. It is its
+  own workspace so its own clippy lints it; a firmware's clippy compiles it without linting it.

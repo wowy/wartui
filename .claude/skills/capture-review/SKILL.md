@@ -95,8 +95,9 @@ For every flag or anomaly worth mentioning:
    same node misbehaves in them as well. A pattern that repeats across drives is worth more than one
    capture's numbers.
 2. **Read the code that owns it** before naming a cause. `references/checks.md` maps each symptom
-   to the module and findings doc to read; AGENTS.md § "Invariants that are easy to break" says
-   which behaviors are deliberate. Cite `path:line`.
+   to the module and findings doc to read; AGENTS.md § "Invariants that are easy to break" and
+   the area files it lists (`.claude/rules/`) say which behaviors are deliberate. Cite
+   `path:line`.
 3. **Classify** it as one of:
    - *environment* — RF, distance, mounting, GPS sky view, power supply
    - *host software* — fixable with a `cargo run`
