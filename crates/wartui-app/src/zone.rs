@@ -6,11 +6,15 @@
 //! **On Android the rules come from the time zone module, not the system image.** Governments
 //! change their zones' rules, and Android ships the change in the module at
 //! `/apex/com.android.tzdata`, which Play system updates refresh. The image's own copy is as old as
-//! the phone's last full update. jiff opens only the image's, so its answer names the zone and the
-//! module's copy supplies that zone's rules. The image's rules stand when the module has none.
+//! the phone's last full update, and may lack a newer zone altogether. jiff opens only the image's,
+//! and gives no name for a zone it cannot find there. So the zone's name is read from Android's own
+//! setting and looked up in the module first. jiff's answer stands when the module has no such zone.
 //!
-//! The image's copy still has to know the zone's name, since jiff finds the system's zone through
-//! it. A zone the image lacks reads as UTC, whatever the module holds.
+//! **`TZ` decides when it is set**, as a terminal's user expects. jiff follows it, so Android's
+//! setting is passed over, and the module still supplies the rules of a zone `TZ` names.
+//!
+//! Local times read in UTC when neither copy can be read or neither has the zone. They do too when
+//! `TZ` names a zone the image's copy lacks, since jiff reads `TZ` through that copy alone.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -34,13 +38,34 @@ pub fn local(ms: i64) -> DateTime {
 
 /// The system's time zone, by the newest rules it has.
 fn zone() -> TimeZone {
-    newest(TimeZone::system(), module())
+    let tz_set = env::var_os("TZ").is_some();
+    newest(tz_set, android_setting().as_deref(), TimeZone::system(), module())
 }
 
-/// `system`, by `module`'s rules for its name when it has them.
-fn newest(system: TimeZone, module: Option<&TimeZoneDatabase>) -> TimeZone {
-    let updated = module.zip(system.iana_name()).and_then(|(module, name)| module.get(name).ok());
-    updated.unwrap_or(system)
+/// The zone to go by: `module`'s for the name in Android's `setting`, then its zone for `system`'s
+/// name, then `system` itself. `system` is jiff's answer, which follows `TZ`, so the setting is
+/// passed over when `tz_set`.
+fn newest(
+    tz_set: bool,
+    setting: Option<&str>,
+    system: TimeZone,
+    module: Option<&TimeZoneDatabase>,
+) -> TimeZone {
+    let in_module = |name: &str| module?.get(name).ok();
+    let setting = setting.filter(|_| !tz_set);
+    setting.and_then(in_module).or_else(|| system.iana_name().and_then(in_module)).unwrap_or(system)
+}
+
+/// The name of the zone Android is set to.
+#[cfg(target_os = "android")]
+fn android_setting() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+/// No other system has the setting.
+#[cfg(not(target_os = "android"))]
+fn android_setting() -> Option<String> {
+    None
 }
 
 /// The database of Android's time zone module, or `None` anywhere else.
@@ -137,13 +162,42 @@ mod tests {
     #[test]
     fn zone_takes_the_modules_rules_when_both_know_the_name() {
         let (_root, module) = module_with(NAME, 2);
-        let zone = newest(named(NAME, 1), Some(&module));
+        let zone = newest(false, Some(NAME), named(NAME, 1), Some(&module));
         assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 2));
     }
 
     #[test]
+    fn zone_comes_from_the_module_when_the_system_lacks_androids_zone() {
+        let (_root, module) = module_with(NAME, 2);
+        let zone = newest(false, Some(NAME), TimeZone::unknown(), Some(&module));
+        assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 2));
+    }
+
+    #[test]
+    fn zone_follows_tz_when_android_is_set_to_another_zone() {
+        let (_root, module) = module_with(NAME, 2);
+        // The module has the setting's zone and not `TZ`'s.
+        let zone = newest(true, Some(NAME), named("Test/Tz", 1), Some(&module));
+        assert_eq!((zone.iana_name(), hour(&zone)), (Some("Test/Tz"), 1));
+    }
+
+    #[test]
+    fn zone_takes_the_modules_rules_when_tz_names_the_zone() {
+        let (_root, module) = module_with(NAME, 2);
+        let zone = newest(true, Some("Test/Other"), named(NAME, 1), Some(&module));
+        assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 2));
+    }
+
+    #[test]
+    fn zone_is_unknown_when_neither_copy_has_it() {
+        let (_root, module) = module_with("Test/Other", 2);
+        let zone = newest(false, Some(NAME), TimeZone::unknown(), Some(&module));
+        assert_eq!((zone.is_unknown(), hour(&zone)), (true, 0));
+    }
+
+    #[test]
     fn zone_keeps_the_systems_rules_when_there_is_no_module() {
-        let zone = newest(named(NAME, 1), None);
+        let zone = newest(false, Some(NAME), named(NAME, 1), None);
         assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 1));
     }
 
@@ -151,7 +205,7 @@ mod tests {
     fn zone_keeps_the_systems_rules_when_the_module_lacks_the_name() {
         let (_root, module) = module_with("Test/Other", 2);
         assert!(module.get("Test/Other").is_ok(), "the database reads");
-        let zone = newest(named(NAME, 1), Some(&module));
+        let zone = newest(false, Some(NAME), named(NAME, 1), Some(&module));
         assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 1));
     }
 
@@ -160,7 +214,7 @@ mod tests {
         // A `TZ` set to a rule rather than a name, as the Pager's is.
         let system = TimeZone::posix("<+01>-1").expect("a zone");
         let (_root, module) = module_with(NAME, 2);
-        let zone = newest(system, Some(&module));
+        let zone = newest(false, None, system, Some(&module));
         assert_eq!((zone.iana_name(), hour(&zone)), (None, 1));
     }
 

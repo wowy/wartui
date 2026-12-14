@@ -38,6 +38,11 @@ wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
 
+# The name of the zone Android is set to, for `zone`: jiff gives no name for a zone the system
+# image's database lacks.
+[target.'cfg(target_os = "android")'.dependencies]
+iana-time-zone = "0.1.65"
+
 [dev-dependencies]
 # The fake radio the pairing's tests run on.
 futures-util = "0.3.34"
