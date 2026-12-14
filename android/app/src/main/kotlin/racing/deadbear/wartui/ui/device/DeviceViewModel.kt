@@ -44,7 +44,8 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
  * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
  * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
- * Nothing is sent at construction either: the core connects a remembered device itself.
+ * Nothing is sent at construction either: the core connects a remembered device itself, and
+ * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
  * Bluetooth turning granted while the problem asks for it retries, whether ALLOW BLUETOOTH's
  * prompt granted it or the operator did in Android's settings, which the app learns only on

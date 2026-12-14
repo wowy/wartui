@@ -216,14 +216,15 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
   `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
   without a fix, opening the Map tab, and the Scan tab's remedy), never at launch and never on a
-  model change: a remembered device connects at launch and wants location with nobody having acted.
+  model change: a device connects at launch and wants location with nobody having acted.
   Connect asks for Bluetooth only. Package `platform/usb` is the phone's USB port: `PlatformUsbGate`
   asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
   detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is
   over USB. It meets Android only through `UsbHost` (`AndroidUsbHost`), and which device is on the
   port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
-  may give a replugged device the id it had. The other adapters the core starts
-  with each sit behind an interface the project owns, so their rules run in JVM tests:
+  may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
+  the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
+  the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which

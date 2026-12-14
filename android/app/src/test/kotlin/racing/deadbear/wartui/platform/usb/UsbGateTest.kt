@@ -414,6 +414,69 @@ class UsbGateTest {
         }
 
     @Test
+    fun `usb gate attaches a granted bridge when it was never tried`() =
+        runTest {
+            attaches(GRANTED)
+            val gate = gate(GRANTED)
+
+            assertTrue(gate.connectUntried(GRANTED.id))
+            runCurrent()
+
+            assertEquals(UsbState.Attached, gate.state.value)
+        }
+
+    @Test
+    fun `usb gate asks nothing when the untried bridge is not granted`() =
+        runTest {
+            val gate = gate(UNGRANTED)
+
+            assertFalse(gate.connectUntried(UNGRANTED.id))
+
+            assertEquals(plugged(), gate.state.value)
+            verifyBlocking(host, never()) { requestPermission(any()) }
+            verify(host, never()).open(any())
+        }
+
+    @Test
+    fun `usb gate leaves the untried bridge when another is beside it`() =
+        runTest {
+            val gate = gate(GRANTED, OTHER)
+
+            assertFalse(gate.connectUntried(GRANTED.id))
+
+            verify(host, never()).open(any())
+        }
+
+    @Test
+    fun `usb gate leaves a tried bridge to the operator when their connect attached it`() =
+        runTest {
+            attaches(GRANTED)
+            val gate = gate(GRANTED)
+            assertTrue(gate.connect())
+
+            assertFalse(gate.connectUntried(GRANTED.id))
+        }
+
+    @Test
+    fun `usb gate leaves the link to the operator when their connect joins an attach`() =
+        runTest {
+            val attaching = CompletableDeferred<AttachResult>()
+            whenever(host.open(GRANTED)).thenReturn(FD)
+            whenever { ports.attach(FD) }.doSuspendableAnswer { attaching.await() }
+            val gate = gate(GRANTED)
+            val untried = async { gate.connectUntried(GRANTED.id) }
+            runCurrent()
+            val connected = async { gate.connect() }
+            runCurrent()
+
+            attaching.complete(AttachResult.Attached)
+
+            assertTrue(connected.await())
+            assertFalse(untried.await())
+            verify(host, times(1)).open(any())
+        }
+
+    @Test
     fun `usb gate connects nothing when a bridge is plugged in at launch`() =
         runTest {
             linkIsUsb = true

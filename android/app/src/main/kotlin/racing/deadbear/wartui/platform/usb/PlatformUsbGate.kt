@@ -37,8 +37,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * **A replug connects by itself while [linkIsUsb]**, so the link that lost the cable finds the port
  * again. Only a device that newly appears does: one already on a hub was not the operator's pick,
- * and one plugged in at launch waits for CONNECT. One that appears beside another waits until it
- * is the only one.
+ * and what is plugged in at launch is no replug. One that appears beside another waits until it is
+ * the only one. Connecting where no link is over USB is [UsbAutoConnect]'s.
  */
 class PlatformUsbGate(
     private val host: UsbHost,
@@ -65,14 +65,33 @@ class PlatformUsbGate(
     }
 
     override suspend fun connect(): Boolean {
-        val answer =
+        val tried =
             starting.withLock {
                 val id = target()?.id ?: return false
                 val running = attempt?.takeIf { it.id == id && it.answer.isActive }
-                (running ?: Attempt(id, scope.async { run(id) }).also { attempt = it }).answer
+                // One that began by itself is the operator's from here on.
+                if (running != null) Attempt(id, byOperator = true, running.answer).also { attempt = it } else start(id, byOperator = true)
             }
-        return answer.await()
+        return tried.answer.await()
     }
+
+    override suspend fun connectUntried(id: Int): Boolean {
+        val tried =
+            starting.withLock {
+                if (target()?.id != id || plugged(id)?.granted != true) return false
+                // A replug's own attempt does not say that a link follows. The link it was for may
+                // have ended since [linkIsUsb] was read.
+                attempt?.takeIf { it.id == id } ?: start(id, byOperator = false)
+            }
+        // Read again after the wait, which the operator's CONNECT may have joined.
+        return tried.answer.await() && starting.withLock { attempt?.let { it.id == id && !it.byOperator } == true }
+    }
+
+    /** Begin an attempt at device [id]. Called under [starting]. */
+    private fun start(
+        id: Int,
+        byOperator: Boolean,
+    ) = Attempt(id, byOperator, scope.async { run(id) }).also { attempt = it }
 
     /** The device a connect is for: the attached one, else the only one. */
     private fun target(): UsbBridge? {
@@ -196,8 +215,11 @@ class PlatformUsbGate(
         withTimeoutOrNull(GRANT_WAIT) { settled(id) }
         if (!leftAlone(id)) return
         // The operator may have tapped CONNECT meanwhile, and been asked, or have disconnected.
-        val tried = starting.withLock { attempt?.id == id }
-        if (!tried && linkIsUsb() && target()?.id == id) connect()
+        val started =
+            starting.withLock {
+                if (attempt?.id != id && linkIsUsb() && target()?.id == id) start(id, byOperator = false) else null
+            }
+        started?.answer?.await()
     }
 
     /**
@@ -222,9 +244,13 @@ class PlatformUsbGate(
     }
 }
 
-/** A connect to device [id], which every call for that device shares. */
+/**
+ * A connect to device [id], which every call for that device shares. [byOperator] is whether the
+ * operator's CONNECT began or joined it.
+ */
 private class Attempt(
     val id: Int,
+    val byOperator: Boolean,
     val answer: Deferred<Boolean>,
 )
 

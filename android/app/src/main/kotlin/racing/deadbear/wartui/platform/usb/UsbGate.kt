@@ -98,16 +98,26 @@ sealed interface UsbState {
 }
 
 /**
- * The phone's USB port, for a ViewModel: the operator's grant, and the device handed to the app
- * core. Opening the link over it is the app core's, by `ConnectUsb`.
+ * The phone's USB port, for a ViewModel and [UsbAutoConnect]: the operator's grant, and the device
+ * handed to the app core. Opening the link over it is the app core's, by `ConnectUsb`.
  */
 interface UsbGate {
     val state: StateFlow<UsbState>
 
     /**
-     * Ask for the device on the port if it is not granted, and attach it. Returns whether it is
-     * attached, at once when it already was. A call during another for the same device waits for
-     * that one's answer.
+     * The operator's CONNECT: ask for the device on the port if it is not granted, and attach it.
+     * Returns whether it is attached, at once when it already was. A call during another for the
+     * same device waits for that one's answer.
      */
     suspend fun connect(): Boolean
+
+    /**
+     * Attach the device of plug [id] with nobody having asked, for a caller that calls once a plug.
+     * It asks Android for nothing, so a device not granted is left alone, and so is one beside
+     * another.
+     *
+     * Returns whether the device is attached and its `ConnectUsb` is the caller's to send. False
+     * where the operator's [connect] tried this plug, or joined this attach: what follows is theirs.
+     */
+    suspend fun connectUntried(id: Int): Boolean
 }

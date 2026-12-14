@@ -156,7 +156,8 @@ the networks the operator excluded.
    PAIRING on its Device tab).
    Android then shows a pairing request, sometimes only as a notification. Accept it.
 4. Once the device answers, its card shows. With `remember device` on, Wartui connects to it at
-   each launch, when it was last used over Bluetooth. After USB, it waits for a tap.
+   each launch, when it was last used over Bluetooth. A device on USB connects by itself too, once
+   Android lets Wartui use it ([§ "Over USB"](#over-usb)).
 
 When a connection fails, the `not connected` box says why
 ([§ "Over USB"](#over-usb) has a USB connection's own lines):
@@ -182,14 +183,23 @@ A phone that can host USB devices runs the device over a cable, with no pairing.
 
 1. Power the device from its own supply. The phone's port is for data only.
 2. Plug the cable into the phone and into the device's DATA port. Android may offer to open Wartui
-   for the device, and accepting also lets Wartui use it. Another app on the phone that handles USB
-   serial devices may be offered too: pick Wartui, or dismiss it.
-3. On the Device tab, `device on USB` shows with CONNECT. Tap it. If Android asks whether to let
-   Wartui use the device, accept.
+   for the device. Another app on the phone that handles USB serial devices may be offered too: pick
+   Wartui. Accepting lets Wartui use the device, and Wartui connects to it.
+3. If Android offers nothing, or you dismissed the offer, `device on USB` shows on the Device tab
+   with CONNECT. Tap it, and accept if Android asks whether to let Wartui use the device.
 
-Nothing connects over USB at launch, even with the cable in: tap CONNECT. It also works while a
-Bluetooth connection is being made, which it replaces. To move a connected device from
-Bluetooth to USB, DISCONNECT first.
+**To have each plug connect with no tap, pick Wartui and "always" when Android offers it.** Without
+"always", Android may ask again at the next plug.
+
+**Wartui connects over USB by itself whenever Android already lets it use the device**: at launch
+with the cable in, at a plug, and as you accept Android's offer.
+
+- It never raises Android's question by itself while no device is connected. That is CONNECT's.
+- It replaces a Bluetooth connection being made, the one at launch included.
+- It leaves a connected device alone. To move from Bluetooth to USB, DISCONNECT, then tap CONNECT.
+- It tries once each time the device is plugged in. After DISCONNECT, CANCEL or a failure, tap
+  CONNECT, or unplug the device and plug it back in.
+- With two devices plugged in it waits until you unplug one.
 
 While Wartui runs the device over USB, no other phone or computer can use it over Bluetooth. OPEN
 PAIRING works over USB, to pair a phone for later.
@@ -201,7 +211,8 @@ and the link stays down until it is accepted. While the link is down and the cab
 connected screen shows the `device on USB` box too. After a refusal or a failure, tap its CONNECT to
 try again.
 
-The `device on USB` box says why the device is not in use:
+The `device on USB` box says why the device is not in use. Once you plug the device in again, Wartui
+may connect by itself before you tap:
 
 | It says | What to do |
 |---|---|
@@ -232,7 +243,8 @@ TRY AGAIN with nothing plugged in answers `no device is on the phone's USB port`
 ## Permissions
 
 Wartui asks for a permission only when the operator does something that needs it, never at
-launch. A remembered device connects at launch with nobody having acted, so that asks for nothing.
+launch. A remembered device, or one on USB that Android already lets Wartui use, connects at launch
+with nobody having acted, so that asks for nothing.
 
 | Permission | Why | When it is asked |
 |---|---|---|

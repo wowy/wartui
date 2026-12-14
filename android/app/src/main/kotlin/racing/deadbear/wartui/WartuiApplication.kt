@@ -64,6 +64,7 @@ import racing.deadbear.wartui.platform.store.SettingsGateState
 import racing.deadbear.wartui.platform.usb.AndroidUsbHost
 import racing.deadbear.wartui.platform.usb.BindingPortsSink
 import racing.deadbear.wartui.platform.usb.PlatformUsbGate
+import racing.deadbear.wartui.platform.usb.UsbAutoConnect
 import racing.deadbear.wartui.platform.usb.UsbGate
 import racing.deadbear.wartui.service.AndroidBuzz
 import racing.deadbear.wartui.service.AndroidServiceStarter
@@ -82,8 +83,9 @@ import java.io.File
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
  * location and health, which the pumps feed once it runs.
- * Once it runs, the capture service follows its model, the link-drop buzz watches it, and the
- * operator's units are sent to it. The kept street tiles are deleted whenever streets are off.
+ * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
+ * operator's units are sent to it, and a device on USB that Android already lets the app use is
+ * connected. The kept street tiles are deleted whenever streets are off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -222,6 +224,7 @@ class WartuiApplication : Application() {
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
             UnitsSync(phonePrefs, core, scope)
+            UsbAutoConnect(usbHost, usb, core, scope)
         }
     }
 
