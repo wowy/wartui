@@ -230,3 +230,33 @@ and counters on both ends: 25 pulls of the whole card, 1.5 GB over 1 h 11 m.
 A `flash-bridge` update received by the ring finished in 28 s, building and the C6's update
 included, with no receive restart. The host logs no resent update chunks, so this run does not
 show whether host→P4 bytes still drop during the P4's own flash writes.
+
+## esp-hal's uncached RAM holds the ring
+
+Measured on 2026-12-13 on the 10-node device E6:A0, issue #645. esp-hal 1.3.0's
+`#[ram(unstable(uncached))]` places a static in the same non-cacheable alias the ring computed for
+itself. From its sources and the built image:
+
+| Question | Answer |
+| --- | --- |
+| The same alias? | Yes: RAM's address plus `0x4000_0000`. The ring links at `0x8FF4_0000`, 34,816 bytes |
+| A cache line between the DMA and the reader? | None. The linker script reserves the RAM under the section in whole 64-byte lines, and start-up zeroes it through the alias |
+| The same alignment? | Only by placement. The section is 4-byte aligned and starts at RAM's origin, so the ring, its only static, starts a line. The firmware asserts that at boot |
+| `unsafe` sites removed | Two, `Ring::load` and `Ring::store`. The `DmaRxBuffer` impl stays, and `cache::map` is PSRAM, which the attribute does not reach |
+
+The same host binary ran the same steps against each build. The benched 3.0.8 is this change on
+3.0.7. It ships in 3.1.1, whose other changes these runs did not carry.
+
+| Step | 3.0.7, alias by hand | 3.0.8, the attribute |
+| --- | --- | --- |
+| `run` over USB, 10 min, ten nodes | 2,731 frames, 0 dropped, 0 `host_uart_errors` | 2,747 frames, 0 dropped, 0 `host_uart_errors` |
+| `sd files pull --all`, twice | 244.7 MB at 386 KB/s, 0 `host_uart_errors` | 247.7 MB at 386 KB/s, 0 `host_uart_errors` |
+| `run --link bluetooth`, 10 min, ten nodes | 2,659 frames, 0 dropped, 0 `resynced_bytes` | 2,646 frames, 0 dropped, 0 `resynced_bytes` |
+| `update-device` received by this build | installed | installed |
+
+- The 38 log files closed before either bench read back byte for byte the same on both builds.
+- No receive restarted on either build.
+- The room was quiet, so the captures loaded the link lightly. The pulls are what loaded the
+  receive ring, with `ReadSdFile` requests.
+
+Not measured: a nearly full ring, and so the DMA's resume on a relinked tail.
