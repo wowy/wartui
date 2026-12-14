@@ -5,10 +5,11 @@
 //!
 //! **On Android the rules come from the time zone module, not the system image.** Governments
 //! change their zones' rules, and Android ships the change in the module at
-//! `/apex/com.android.tzdata`, which Play system updates refresh. The image's own copy is as old as
-//! the phone's last full update, and may lack a newer zone altogether. jiff opens only the image's,
-//! and gives no name for a zone it cannot find there. So the zone's name is read from Android's own
-//! setting and looked up in the module first. jiff's answer stands when the module has no such zone.
+//! `/apex/com.android.tzdata`. OS updates refresh it, and so do Play system updates on a phone that
+//! takes them. The image's own copy is as old as the phone's last OS update, and may lack a newer
+//! zone altogether. jiff opens only the image's, and gives no name for a zone it cannot find there.
+//! So the zone's name is read from Android's own setting and looked up in the module first. jiff's
+//! answer stands when the module has no such zone.
 //!
 //! **`TZ` decides when it is set**, as a terminal's user expects. jiff follows it, so Android's
 //! setting is passed over, and the module still supplies the rules of a zone `TZ` names.
