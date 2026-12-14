@@ -6,8 +6,10 @@
 //!   on flash. The factory table has none for the bootloader, the table, our `trial` or a
 //!   rehearsal's scratch span.
 //! - **The running slot is refused first.** The only flash mapped as code or constants while the
-//!   loader runs is its own slot, the one `first_flash::booted` names. [`Nor`] refuses an erase or
-//!   a write that overlaps it, and refuses all of flash until [`Nor::protect`] names it.
+//!   loader runs is its own slot: the one the table and `otadata` name (`first_flash::booted`) and
+//!   the flash mapping confirms ([`mapped_from`]). The two can differ when the bootloader falls
+//!   back from a slot it cannot boot. [`Nor`] refuses an erase or a write that overlaps the slot,
+//!   and refuses all of flash until [`Nor::protect`] names it.
 //! - **Every write copies through RAM.** The embedded images live in flash, and the ROM's write
 //!   routine must not read flash while it programs it.
 //! - **Nothing here unlocks the chip.** The driver leaves the chip's block protection as it finds
@@ -17,7 +19,9 @@
 //!   locked `otadata` still selects the image it selected before.
 
 use esp_hal::Blocking;
-use esp_hal::flash::{Config, ConfigError, Error, Flash};
+use esp_hal::flash::{
+    Config, ConfigError, Error, Flash, flash_mmu_drom_entries, flash_mmu_entry_offset,
+};
 use esp_hal::peripherals::FLASH;
 use wartui_proto::first_flash::{SECTOR, Span};
 
@@ -25,6 +29,17 @@ use crate::{Fault, SECTOR_LEN};
 
 const WORD: usize = size_of::<u32>();
 const SECTOR_WORDS: usize = SECTOR_LEN / WORD;
+
+/// The flash offset the bootloader mapped the running app's first page from, or `None` when that
+/// entry maps no flash.
+///
+/// ESP-IDF's bootloader maps the page its first flash segment starts in a second time, at the last
+/// entry of the data window, for the app to find its slot by. The loader's image starts with that
+/// segment, so the page is the slot's first. An ESP-IDF bootloader from before May 2024 maps
+/// nothing there.
+pub fn mapped_from() -> Option<u32> {
+    flash_mmu_drom_entries().next_back().and_then(flash_mmu_entry_offset)
+}
 
 /// The flash, with the running slot kept from every erase and write.
 pub struct Nor<'d> {
@@ -41,7 +56,8 @@ impl<'d> Nor<'d> {
     }
 
     /// Name the slot the loader runs from, and allow erases and writes outside it. Soundness
-    /// rests on `running`, so it must be the slot `first_flash::booted` found.
+    /// rests on `running`, so it must be the slot `first_flash::booted` names, once
+    /// [`mapped_from`] gives its offset.
     pub fn protect(&mut self, running: Span) {
         self.running = running;
     }
@@ -69,8 +85,8 @@ impl<'d> Nor<'d> {
     )]
     pub fn erase(&mut self, at: Span) -> Result<(), Fault> {
         self.refuse_running(at)?;
-        // SAFETY: the only flash mapped as code or immutable data is the running slot, and `at`
-        // does not overlap it.
+        // SAFETY: the only flash mapped as code or immutable data is the loader's own slot, which
+        // `self.running` covers, and `at` does not overlap that.
         unsafe { self.flash.erase(at.start, at.end) }.map_err(Fault::Erase)
     }
 
@@ -94,8 +110,9 @@ impl<'d> Nor<'d> {
                 *word = u32::from_le_bytes(padded);
             }
             let words = &words[..chunk.len().div_ceil(WORD)];
-            // SAFETY: the only flash mapped as code or immutable data is the running slot, and
-            // `words` ends by `end`, in the range found clear of it above.
+            // SAFETY: the only flash mapped as code or immutable data is the loader's own slot,
+            // which `self.running` covers, and `words` ends by `end`, in the range found clear of
+            // that above.
             unsafe { self.flash.write(offset, words) }.map_err(Fault::Write)?;
         }
         Ok(())

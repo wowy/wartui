@@ -2,17 +2,19 @@
 //!
 //! - **It plans from the table it boots under.** The factory table and `otadata` say which slot
 //!   holds the loader, and `wartui_proto::first_flash::plan` refuses any write of ours that lands
-//!   on it. All reads and checks come before the first write.
-//! - **A refusal undoes the switch.** Once the factory table and `otadata` are read and name the
-//!   running slot, every refusal before the first write erases the newest `otadata` entry. That
-//!   boots ESP-Hosted again, so a C6 this loader cannot set up is left as it shipped. A refused
-//!   plan, a damaged embedded image, and a bootloader or table without its magic all end there: a
-//!   write of either at 0x0 or 0x8000 would leave a C6 that boots nothing. So does a rehearsal's
-//!   failed write test. The `failed` line says when there is no entry to erase, or the erase fails.
-//! - **Any other failure leaves the loader selected.** Before the running slot is named, nothing
-//!   is written: the driver cannot identify the flash chip, the table or `otadata` does not read,
-//!   or the table has no `otadata` or no slot to boot. A failed step of the real run is not undone
-//!   either, and leaves what a power cut in that step would.
+//!   on it. The live flash mapping has to confirm that slot. All reads and checks come before the
+//!   first write.
+//! - **A refusal undoes the switch.** Once the running slot is known, every refusal before the
+//!   first write erases the newest `otadata` entry. That boots ESP-Hosted again, so a C6 this
+//!   loader cannot set up is left as it shipped. A refused plan, a damaged embedded image and a
+//!   rehearsal's failed write test all end there. So does a bootloader or table without its magic:
+//!   a write of either at 0x0 or 0x8000 would leave a C6 that boots nothing. The `failed` line
+//!   says when there is no entry to erase, or the erase fails.
+//! - **No other failure is undone.** Before the running slot is known, nothing is written, and the
+//!   next reset runs the loader again: the driver cannot identify the flash chip, the table or
+//!   `otadata` does not read, the table has no `otadata` or no slot to boot, or the slot they name
+//!   is not the one the loader is mapped from. A failed step of the real run leaves what a power
+//!   cut in that step would.
 //! - **The writes follow #395's order.** Until the last step erases `otadata`, the factory table
 //!   and `otadata` still boot the loader, so a power cut restarts it. Only a cut while the
 //!   bootloader or the table is written needs the header.
@@ -101,6 +103,10 @@ fn main() -> ! {
 fn run(flash: &mut Nor<'_>, link: &mut Link) -> Result<Done, Failure> {
     let factory = Factory::read(flash)?;
     let running = first_flash::booted(&factory.table, &factory.entries).ok_or(Failure::NoSlot)?;
+    let mapped = flash::mapped_from();
+    if mapped != Some(running.offset) {
+        return Err(Failure::NotMapped { named: running.span(), mapped });
+    }
     flash.protect(running.span());
     let app_len = u32::try_from(APP.len()).unwrap_or(u32::MAX);
     let plan = match first_flash::plan(TABLE, running, app_len) {
@@ -398,6 +404,12 @@ enum Failure {
     Chip(ConfigError),
     NoOtadata,
     NoSlot,
+    /// The table and `otadata` name the slot `named`, and the bootloader mapped the loader from
+    /// `mapped`.
+    NotMapped {
+        named: Span,
+        mapped: Option<u32>,
+    },
     NoEntry,
     Refused(Refusal, Undo),
     Damaged(Undo),
@@ -414,6 +426,14 @@ impl fmt::Display for Failure {
             Failure::Chip(e) => write!(f, "the flash chip was not identified ({e:?})"),
             Failure::NoOtadata => f.write_str("the running partition table has no otadata"),
             Failure::NoSlot => f.write_str("no app slot boots under this table"),
+            Failure::NotMapped { named, mapped: Some(at) } => {
+                write!(f, "otadata selects the slot at {named}, and this loader runs from {at:#x}")
+            }
+            Failure::NotMapped { named, mapped: None } => write!(
+                f,
+                "otadata selects the slot at {named}, and no flash mapping says this loader runs \
+                 there"
+            ),
             Failure::NoEntry => f.write_str("otadata holds no entry to erase"),
             Failure::Refused(refusal, undo) => write!(f, "{refusal}{undo}"),
             Failure::Damaged(undo) => write!(f, "the embedded image is damaged{undo}"),
