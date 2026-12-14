@@ -810,7 +810,7 @@ async fn ble_link_ends_group_with_request_when_commands_are_written() {
     connected(&mut handle).await;
     let before = writes(&fake).len();
 
-    let sent = [to_node(150), to_node(150), to_node(150)];
+    let sent = [to_node(200), to_node(200), to_node(200)];
     for cmd in &sent {
         handle.send_bulk(cmd.clone()).expect("queued");
     }

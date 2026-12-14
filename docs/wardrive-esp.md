@@ -109,7 +109,7 @@ The advert extras are 6 bytes of service data under `0x5744`, frame A and frame 
 | TX, device to phone | `0247686F-7374-4553-5042-726964675854` | notify |
 | CTRL, phone to device | `0347686F-7374-4553-5042-72694C525443` | write, write without response |
 
-RX and CTRL are read alike. There is no OTA characteristic. The C6 serves an ATT MTU of 182.
+RX and CTRL are read alike. There is no OTA characteristic. The C6 serves an ATT MTU of 247.
 
 **Linking.** Subscribing to TX links the phone and starts the scan, in Wi-Fi. A subscription lasts
 for its connection only: a phone subscribes again each time it connects. A central reads one stream:
@@ -146,7 +146,7 @@ The document leaves these open, and the device settles them so:
 - One write is one command. A command is never joined from several frames.
 - Every DATA frame carries the id of the latest framed command, stream lines included. Before
   any, it is 1.
-- A DATA frame carries at most the MTU less 15 bytes: 167 at the served MTU, 8 at the minimum
+- A DATA frame carries at most the MTU less 15 bytes: 232 at the served MTU, 8 at the minimum
   of 23. A reader joins payloads and splits on `\n`.
 - END and ERR frames (types 4 and 5) are never sent. `WD:END` and `WD:ERR` are text lines.
 

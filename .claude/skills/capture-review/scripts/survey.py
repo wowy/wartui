@@ -68,7 +68,11 @@ HCI_REASONS = {
 }
 
 # Mirrors ble::ATT_MTU in crates/wartui-proto/src/ble.rs: the ATT MTU the C6 serves.
-WANTED_MTU = 182
+WANTED_MTU = 247
+
+# The first device firmware whose C6 serves WANTED_MTU, and the MTU an earlier one serves.
+WANTED_MTU_SINCE = (3, 1, 2)
+EARLIER_MTU = 182
 
 # Mirrors plan::SCAN_CHANNELS in crates/wartui-proto/src/plan/channels.rs.
 SCAN_CHANNELS = [
@@ -339,6 +343,7 @@ def provenance(db, ctx):
         flag("WARN", "capture",
              "node_board='no carrier': the P4 found no wartui-carrier at boot and drove no node",
              "SELECT node_board FROM capture")
+    ctx["bridge_fw"] = row.get("bridge_fw")
     link = row.get("link")
     ctx["link"] = link
     print(f"  link      {link or 'NULL (--sim)'}")
@@ -1178,6 +1183,17 @@ BLUETOOTH_COUNTERS = ("pairings", "failed_pairings", "unbonded_kicks", "resynced
                       "dropped_writes")
 
 
+def served_mtu(bridge_fw):
+    """The ATT MTU the C6 serves on device firmware `bridge_fw`, `capture.bridge_fw`.
+
+    WANTED_MTU for a capture that names no version.
+    """
+    version = re.match(r"(\d+)\.(\d+)\.(\d+)", bridge_fw or "")
+    if version and tuple(map(int, version.groups())) < WANTED_MTU_SINCE:
+        return EARLIER_MTU
+    return WANTED_MTU
+
+
 def bridge_bluetooth(db, ctx, lives):
     """The Bluetooth host link, from `bridge_bluetooth`: the central and the C6's counters over
     the capture.
@@ -1265,13 +1281,14 @@ def bridge_bluetooth(db, ctx, lives):
              "last disconnect reason(s) "
              + ", ".join(f"0x{c:02X} {HCI_REASONS.get(c, 'unnamed')}" for c in seen), sql)
 
-    slow = [m for m in mtus if m < WANTED_MTU]
+    served = served_mtu(ctx.get("bridge_fw"))
+    slow = [m for m in mtus if m < served]
     if slow:
         flag("WARN", "bluetooth",
-             f"a central at MTU {', '.join(map(str, slow))}, below the {WANTED_MTU} the C6 "
+             f"a central at MTU {', '.join(map(str, slow))}, below the {served} the C6 "
              "serves: smaller writes and notifications, so a slower link",
              "SELECT s.id, s.rx_at, b.central_mtu FROM bridge_status s JOIN bridge_bluetooth b "
-             f"ON b.status_id = s.id WHERE b.central_mtu < {WANTED_MTU} ORDER BY s.id")
+             f"ON b.status_id = s.id WHERE b.central_mtu < {served} ORDER BY s.id")
 
 
 def host(db, ctx):

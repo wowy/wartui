@@ -173,7 +173,7 @@ and changes no node's outcome: the nodes may miss networks until the device is s
   library's threads; on Kotlin, JNA may use a new one for each call. Keep the methods short and
   thread-safe, and hand work to the stack's own queue.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;
-  the device serves 182, and the transport cuts its writes to the MTU it reads from `mtu`.
+  the device serves 247, and the transport cuts its writes to the MTU it reads from `mtu`.
 - **A fix is stamped on this device's clock.** `LocationFix.atMs` is when it was taken, in Unix
   milliseconds; where the platform stamps satellite time, give the wall clock less the fix's age.
   Mock fixes, and fixes without an accuracy or worse than `maxFixAccuracyM()`, are refused
