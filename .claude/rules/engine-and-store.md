@@ -1,0 +1,99 @@
+---
+paths:
+  - "crates/wartui-core/**"
+  - "crates/wartui-app/src/session.rs"
+  - "crates/wartui-app/src/position.rs"
+  - "crates/wartui-app/src/watch.rs"
+  - "crates/wartui/src/tui/**"
+  - "crates/wartui-pager/src/steer.rs"
+  - "crates/wartui-mobile/src/app.rs"
+  - "crates/wartui-ffi/src/session.rs"
+  - "crates/wartui-bridge/src/gate.rs"
+  - "crates/wartui-proto/src/fleet.rs"
+  - "crates/wartui-proto/tests/integration/fleet.rs"
+  - "firmware/p4-bridge/src/fleet.rs"
+  - "firmware/common/src/gps.rs"
+---
+
+# The engine and the store
+
+The shape of `wartui-core`, and the invariants of its engine. Each is enforced in one place and
+explained there at length. The claim is here so an edit stops; follow the pointer before changing
+the rule.
+
+## The engine/runtime split is load-bearing
+
+`wartui_core::engine::FleetEngine::handle` is a **pure synchronous state machine**: `Event` in,
+`ActionBatch` out. It reads no clock (time arrives as `Now`, carrying both a monotonic `Instant`
+and unix millis), touches no socket, opens no file. `wartui_core::runtime::drive` is the only
+place that reads a clock and performs actions. This is what makes liveness aging, reboot
+detection, adoption against the P4's reported plan and the run's scan start and restart rules
+testable in microseconds against a clock the test invents
+(`crates/wartui-core/tests/integration/engine.rs`). Do not reach for `Instant::now()`, I/O or
+`async` inside `engine`. An over-the-air update is split the same way: `ota::OtaSession` is the
+pure state machine and `runtime::drive_fleet` its driver, running every node's session at once
+(`crates/wartui-core/tests/integration/ota.rs`). So is the P4's planner:
+`wartui_proto::fleet::Fleet` is pure, `firmware/p4-bridge/src/fleet.rs` drives it, and
+`crates/wartui-proto/tests/integration/fleet.rs` tests it.
+
+Operator keypresses are `Event::Command`, not methods — a keypress and a heartbeat have to be
+ordered against each other. Only `c`, `p` and the waiting-for-GPS pop-up's `Enter` get that
+far, beside the `StopScan` a quit sends and the `SetGpsSky` the session sends as the GPS modal
+opens or closes (`wartui_app::session::Controls`); channels are the P4's.
+
+## Store is the system of record
+
+`store` is SQLite behind one owner thread with batched transactions and a bounded queue that
+**drops rather than blocks** (a stalled engine misses everything, the bridge's reports and every
+node's heartbeats included). A capture file holds one run: `Store::create` refuses a path that
+exists. `export` (WiGLE CSV) is a view over the store, re-runnable against a finished or
+still-running capture. Each bridge status is a `bridge_status` row, with a `bridge_queue` row per
+queue and a `bridge_bluetooth` row for its Bluetooth host link: owner, bonds, pairing window,
+central and the C6's counters, kept over either link. The `bridge_status` row also keeps the
+bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap, and the
+carrier's node supply as the P4 takes it to be.
+`capture.link` is the link the host used,
+written once at creation (`store.rs` `//!`). `SCHEMA` changes shape as freely as the work needs.
+Each change bumps `store::SCHEMA_VERSION`, and a capture stamped anything else is refused rather
+than migrated.
+
+Positions resolve fresh per record through `PositionChain`, trying its tiers in the order the
+caller builds them, which `wartui_app::position::Sources` decides for every front end: a host GPS
+pinned with `--gps` → the bridge's GPS (its bytes fed in by `runtime::drive`; only the receiver's
+aiding replies reach the engine) →
+a phone's location services (standing down while a tier above holds a fix run) → a host GPS found
+by `discover` (NMEA on its own thread, standing down while the bridge's receiver is sending
+sentences, or on the Pager only while it holds a fix run) → static `--lat`/`--lon` (test only: it
+marks the capture as test data, which is never uploaded) → nothing. `wartui run` has no phone tier.
+A `FixFeed` tier takes typed fixes from a phone's location services and stores `platform`,
+and refuses a fix whose reported accuracy is missing or worse than 100 m: that keeps cell-tower
+fixes out and takes Wi-Fi-assisted ones, since a sighting left unplaced is lost to the game.
+`runtime::drive` calls `PositionChain::stand_down`, which applies each tier's stand-down rule.
+Which tier answered is stored per row.
+
+## Invariants
+
+- **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
+  the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the
+  lag. How much lag counts as behind depends on the link: Bluetooth clumps delivery by its
+  connection interval, so its line is wider than USB's. Such a heartbeat's epoch is not believed:
+  it does not set what the node holds, so the view never shows a node adopting from one, and its
+  epoch 0 never reads as a restart. A falling counter in it still does. Delete the check and the
+  symptom is a plausible-looking lie rather than an error.
+  A connection starts caught up, which is safe only because nothing older than it reaches the
+  engine: a bridge clears its queue when a host connects, and the transport drops what decodes
+  ahead of a connection's first `Ready`.
+  → `crates/wartui-core/src/engine/lag.rs`, `note_arrival` / `reading_live` / `behind_us`;
+  `crates/wartui-core/src/engine/rx.rs`, `on_heartbeat`; `crates/wartui-bridge/src/gate.rs`,
+  which both transports read through
+- **One receiver write in flight: none within 50 ms of the last.** The bridge holds one host write
+  for its GPS receiver and drops a write that finds it full, so the engine sends no `GpsWrite`
+  within `aid::WRITE_GAP` of the last, across batches. A replayed database or a dump's poll waits
+  for a later tick or answer; a rate that would break the gap goes at the first tick it clears.
+  → `crates/wartui-core/src/engine/aid.rs` `//!`, `firmware/common/src/gps.rs`, `write`
+- **A run stops a P4 found scanning before it starts the scan**, and starts only once the P4
+  reports stopped, so each capture begins with every node's dedup ring empty: a start that reached
+  the P4 first would replace the `Stop`. A run that waits for a GPS fix still stops at once, and
+  holds only the start, until a receiver has held a fix for `FIX_WAIT` or the operator presses
+  `Enter`. After that the run restarts a P4 found stopped at once, which is how a P4 that resets
+  mid-run comes back. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
