@@ -4,10 +4,6 @@ paths:
   - "crates/wartui-app/src/session.rs"
   - "crates/wartui-app/src/position.rs"
   - "crates/wartui-app/src/watch.rs"
-  - "crates/wartui/src/tui/**"
-  - "crates/wartui-pager/src/steer.rs"
-  - "crates/wartui-mobile/src/app.rs"
-  - "crates/wartui-ffi/src/session.rs"
   - "crates/wartui-bridge/src/gate.rs"
   - "crates/wartui-proto/src/fleet.rs"
   - "crates/wartui-proto/tests/integration/fleet.rs"
@@ -36,10 +32,8 @@ pure state machine and `runtime::drive_fleet` its driver, running every node's s
 `wartui_proto::fleet::Fleet` is pure, `firmware/p4-bridge/src/fleet.rs` drives it, and
 `crates/wartui-proto/tests/integration/fleet.rs` tests it.
 
-Operator keypresses are `Event::Command`, not methods — a keypress and a heartbeat have to be
-ordered against each other. Only `c`, `p` and the waiting-for-GPS pop-up's `Enter` get that
-far, beside the `StopScan` a quit sends and the `SetGpsSky` the session sends as the GPS modal
-opens or closes (`wartui_app::session::Controls`); channels are the P4's.
+How a keypress reaches the engine binds every front end, so that rule is in AGENTS.md §
+"Invariants that are easy to break".
 
 ## Store is the system of record
 

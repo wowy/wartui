@@ -201,6 +201,10 @@ is here rather than only in a `//!`.
   `Debug`, `read_key`, `read_api_keys` and `TomlError`; `crates/wartui-mobile/src/settings.rs`,
   `KeysShown`'s `Debug`, since a masked key still shows part of it, and `SettingsIntent`'s, which
   prints neither a key nor an SSID; `crates/wartui-desktop/src/log.rs`, `UREQ_PROTO`
+- **Operator keypresses are `Event::Command`, not methods** — a keypress and a heartbeat have to
+  be ordered against each other. Only `c`, `p` and the waiting-for-GPS pop-up's `Enter` get that
+  far, beside the `StopScan` a quit sends and the `SetGpsSky` the session sends as the GPS modal
+  opens or closes (`wartui_app::session::Controls`); channels are the P4's.
 - **`clippy::all` is denied workspace-wide, in every firmware too, and so is `unsafe_code`.** The
   host allows it on four functions, the Raspberry Pi firmware mailbox ioctl
   (`crates/wartui-desktop/src/health.rs`, `mailbox_call`), the kernel clock's synchronization
