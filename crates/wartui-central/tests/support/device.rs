@@ -310,6 +310,8 @@ async fn run(
         _ = runner.run() => {}
         () = serving => {}
     }
+    // Takes this task's timer out of embassy's queue, as the radio's `run` does (`src/actor.rs`).
+    embassy_time::Timer::at(embassy_time::Instant::MIN).await;
 }
 
 /// Sends nothing to a central that has not subscribed.

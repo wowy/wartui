@@ -472,8 +472,9 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
 ///
 /// It is polled a few times at rest, and tens of thousands when it wakes itself, which only an
 /// optimized build shows (`src/waker.rs`). A slow host polls no more often. It has some tries:
-/// embassy's timer queue is one to a process, and the other tests' tasks can overfill it, which
-/// wakes them all early. They end, and a task that wakes itself does not.
+/// embassy's timer queue is one to a process, and a host that runs many tests at once can fill it
+/// with their live tasks, which wakes them all early. Those end and take their timers with them,
+/// and a task that wakes itself does not.
 async fn rests(rig: &Rig) {
     assert!(rig.controller.polls() > 0, "nothing counts the polls");
     let mut busy = Vec::new();
@@ -501,4 +502,15 @@ async fn radio_sleeps_when_its_link_is_idle() {
     let _incoming = within(connection.subscribe()).await.unwrap();
     rests(&rig).await;
     assert!(connection.is_connected().await);
+}
+
+#[tokio::test]
+async fn radio_sleeps_when_many_before_it_have_ended() {
+    // A radio and its device hold an entry each in embassy's timer queue, which has room for 32.
+    // Forty rigs fill it if either's outlives them.
+    for _ in 0..40 {
+        let rig = Rig::paired().await;
+        within(rig.radio.stop()).await;
+    }
+    rests(&Rig::paired().await).await;
 }
