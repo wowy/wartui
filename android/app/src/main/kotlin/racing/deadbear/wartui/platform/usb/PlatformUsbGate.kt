@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -36,7 +37,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * **A replug connects by itself while [linkIsUsb]**, so the link that lost the cable finds the port
  * again. Only a device that newly appears does: one already on a hub was not the operator's pick,
- * and one plugged in at launch waits for CONNECT.
+ * and one plugged in at launch waits for CONNECT. One that appears beside another waits until it
+ * is the only one.
  */
 class PlatformUsbGate(
     private val host: UsbHost,
@@ -192,10 +194,26 @@ class PlatformUsbGate(
      */
     private suspend fun reconnect(id: Int) {
         withTimeoutOrNull(GRANT_WAIT) { settled(id) }
+        if (!leftAlone(id)) return
         // The operator may have tapped CONNECT meanwhile, and been asked, or have disconnected.
         val tried = starting.withLock { attempt?.id == id }
         if (!tried && linkIsUsb() && target()?.id == id) connect()
     }
+
+    /**
+     * Wait until device [id] is the only one plugged in, for as long as the operator leaves two.
+     * False once it is unplugged, or once another is held: the link has its device then, and [id]
+     * was not the one it lost.
+     */
+    private suspend fun leftAlone(id: Int): Boolean =
+        combine(host.attached, record) { attached, record ->
+            when {
+                attached.byId(id) == null -> false
+                record.held != null && record.held.id != id -> false
+                attached.size == 1 -> true
+                else -> null
+            }
+        }.filterNotNull().first()
 
     private fun plugged(id: Int): UsbBridge? = host.attached.value.byId(id)
 

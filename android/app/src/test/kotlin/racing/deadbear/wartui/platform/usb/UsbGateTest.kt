@@ -508,6 +508,77 @@ class UsbGateTest {
             verify(host, times(1)).open(any())
         }
 
+    /** The attached device was pulled while [OTHER] sat on the hub, and came back beside it. */
+    private suspend fun TestScope.replugBesideAnother(): PlatformUsbGate {
+        attaches(GRANTED)
+        linkIsUsb = true
+        val gate = gate(GRANTED)
+        gate.connect()
+        plug(GRANTED, OTHER)
+        plug(OTHER)
+        plug(OTHER, REPLUGGED)
+        // Two plugged is the operator's to settle, however long they take.
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(UsbState.Several, gate.state.value)
+        verify(host, times(1)).open(any())
+        return gate
+    }
+
+    @Test
+    fun `usb gate attaches the replugged bridge when the other one is unplugged`() =
+        runTest {
+            attaches(REPLUGGED, fd = FD + 1)
+            val gate = replugBesideAnother()
+
+            plug(REPLUGGED)
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            verify(host, times(1)).open(REPLUGGED)
+        }
+
+    @Test
+    fun `usb gate leaves the replugged bridge when link is not usb once the other one is unplugged`() =
+        runTest {
+            val gate = replugBesideAnother()
+
+            linkIsUsb = false
+            plug(REPLUGGED)
+
+            assertEquals(plugged(granted = true), gate.state.value)
+            verify(host, never()).open(REPLUGGED)
+        }
+
+    @Test
+    fun `usb gate leaves the replugged bridge when operator connected another one meanwhile`() =
+        runTest {
+            attaches(GRANTED)
+            linkIsUsb = true
+            val gate = gate(GRANTED)
+            gate.connect()
+            // The operator taps CONNECT for the other one, and the first comes back beside it
+            // before they answer Android.
+            val other = OTHER.copy(granted = false)
+            plug(GRANTED, other)
+            plug(other)
+            val answer = CompletableDeferred<Boolean>()
+            whenever { host.requestPermission(other) }.doSuspendableAnswer { answer.await() }
+            attaches(other, fd = FD + 1)
+            val connected = async { gate.connect() }
+            runCurrent()
+            plug(other, REPLUGGED)
+            answer.complete(true)
+            assertTrue(connected.await())
+            runCurrent()
+
+            plug(REPLUGGED)
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            assertEquals(plugged(granted = true), gate.state.value)
+            verify(host, never()).open(REPLUGGED)
+        }
+
     @Test
     fun `usb gate does not ask when a replugged bridge is granted within a second`() =
         runTest {

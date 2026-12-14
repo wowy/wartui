@@ -793,6 +793,256 @@ class DeviceViewModelTest {
             assertTrue(device.connectingState().problem?.enables(RemedyButton.TryAgain) == true)
         }
 
+    /** The app core's link over [kind], up unless a test says not. */
+    private fun link(
+        kind: LinkOver,
+        up: Boolean = true,
+    ) = LinkModel(kind, up, TextLine(if (up) "44:C0 up" else "link down", Tone.TEXT))
+
+    /** A device linked over USB whose cable was pulled, with a capture running. */
+    private fun droppedOverUsb() =
+        appModel(stage = Stage.SCANNING, link = link(LinkOver.USB, up = false), device = deviceModel(bridge = bridgeCard()))
+
+    private fun sentAlone(intent: DeviceIntent) {
+        sent(intent)
+        verify(core, times(1)).send(any())
+    }
+
+    @Test
+    fun `device view model hides usb row when the link being opened is usb and the port is attached`() =
+        runTest(dispatcher) {
+            port.value = UsbState.Attached
+            val device = viewModel(appModel(stage = Stage.CONNECTING, link = link(LinkOver.USB, up = false)))
+
+            assertNull(device.connectingState().usb)
+
+            // Any other state is news of the port that the link being opened needs.
+            port.value = pluggedIn(granted = false, refused = true)
+            advanceUntilIdle()
+            assertEquals(UsbRow.Plugged(refused = true, locked = false), device.connectingState().usb)
+        }
+
+    @Test
+    fun `device view model shows usb row when the link being opened is bluetooth and the port is attached`() =
+        runTest(dispatcher) {
+            port.value = UsbState.Attached
+            val device = viewModel(appModel(stage = Stage.CONNECTING, link = link(LinkOver.BLUETOOTH, up = false)))
+
+            assertEquals(UsbRow.Plugged(refused = false, locked = false), device.connectingState().usb)
+        }
+
+    @Test
+    fun `device view model shows usb row on connected when a usb reattach failed`() =
+        runTest(dispatcher) {
+            port.value = UsbState.Failed(UsbFailure.CouldNotOpen, null)
+            val device = viewModel(droppedOverUsb())
+
+            assertEquals(UsbRow.Failed(UsbFailure.CouldNotOpen, null), device.connectedState().usb)
+        }
+
+    @Test
+    fun `device view model shows no usb row on connected when port is attached or empty or link is bluetooth`() =
+        runTest(dispatcher) {
+            val device = viewModel(droppedOverUsb())
+            for (state in listOf(UsbState.Attached, UsbState.Absent)) {
+                port.value = state
+                advanceUntilIdle()
+                assertNull(device.connectedState().usb, "$state")
+            }
+
+            port.value = UsbState.Failed(UsbFailure.CouldNotOpen, null)
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().usb)
+        }
+
+    @Test
+    fun `device view model attaches and sends nothing when connect is tapped with a usb link down`() =
+        runTest(dispatcher) {
+            // The link finds the port itself, and the core would answer the intent with a notice.
+            port.value = pluggedIn(granted = false, refused = true)
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel(droppedOverUsb())
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            verifyBlocking(usb) { connect() }
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends connect usb when the usb link closed during the connect`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false)
+            val attached = CompletableDeferred<Boolean>()
+            whenever { usb.connect() }.doSuspendableAnswer { attached.await() }
+            val device = viewModel(droppedOverUsb())
+
+            device.connectUsb()
+            advanceUntilIdle()
+            models.value = appModel()
+            attached.complete(true)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    /** The operator taps CONNECT on USB, then [tap] while Android's dialog is up, then accepts. */
+    private fun TestScope.tapDuringUsbConnect(tap: DeviceViewModel.() -> Unit) {
+        port.value = pluggedIn(granted = false)
+        val attached = CompletableDeferred<Boolean>()
+        whenever { usb.connect() }.doSuspendableAnswer { attached.await() }
+        val device = viewModel(appModel(stage = Stage.CONNECTING))
+        device.connectUsb()
+        advanceUntilIdle()
+
+        device.tap()
+        advanceUntilIdle()
+        attached.complete(true)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `device view model sends disconnect alone when cancel is tapped during a usb connect`() =
+        runTest(dispatcher) {
+            tapDuringUsbConnect { cancel() }
+
+            sentAlone(DeviceIntent.Disconnect)
+        }
+
+    @Test
+    fun `device view model sends disconnect alone when disconnect is tapped during a usb connect`() =
+        runTest(dispatcher) {
+            tapDuringUsbConnect { disconnect() }
+
+            sentAlone(DeviceIntent.Disconnect)
+        }
+
+    @Test
+    fun `device view model sends find devices alone when tapped during a usb connect`() =
+        runTest(dispatcher) {
+            tapDuringUsbConnect { find() }
+
+            sentAlone(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model sends connect alone when a device is picked during a usb connect`() =
+        runTest(dispatcher) {
+            tapDuringUsbConnect { pick("44:C0") }
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model sends simulate alone when tapped during a usb connect`() =
+        runTest(dispatcher) {
+            tapDuringUsbConnect { simulate() }
+
+            sentAlone(DeviceIntent.Simulate(14u))
+        }
+
+    @Test
+    fun `device view model sends one find devices when tapped again during a held request`() =
+        runTest(dispatcher) {
+            // A USB dialog lost out of sight holds the request back, so the operator taps again.
+            bluetoothReads(Grant.NotAsked)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
+            val device = viewModel()
+
+            repeat(3) {
+                device.find()
+                advanceUntilIdle()
+            }
+            answer.complete(Grant.Granted)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model sends connect usb alone when tapped during a held bluetooth request`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            port.value = pluggedIn()
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+            device.connectUsb()
+            advanceUntilIdle()
+            answer.complete(Grant.Granted)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model does not retry over bluetooth when it is granted during a usb connect`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            port.value = pluggedIn(granted = false)
+            val attached = CompletableDeferred<Boolean>()
+            whenever { usb.connect() }.doSuspendableAnswer { attached.await() }
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.connectUsb()
+            advanceUntilIdle()
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+            attached.complete(true)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model retries once when the grant shows before allow bluetooth is answered`() =
+        runTest(dispatcher) {
+            // The gate's state turns before its request returns, with ALLOW BLUETOOTH still waiting.
+            bluetoothReads(Grant.Denied)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            answer.complete(Grant.Granted)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model sends find devices alone when its request clears a grant problem`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
+            val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.find()
+            advanceUntilIdle()
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+            answer.complete(Grant.Granted)
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.FindBridges)
+        }
+
     @Test
     fun `remedy buttons give an entry when asked for any remedy`() {
         val expected =

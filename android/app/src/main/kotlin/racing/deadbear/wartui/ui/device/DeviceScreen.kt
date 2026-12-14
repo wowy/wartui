@@ -274,6 +274,7 @@ private fun Connected(
     state: DeviceUiState.Connected,
     actions: DeviceActions,
 ) {
+    state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     state.card?.let { DeviceCard(it, actions.onOpenPairing) }
     TitledBox(title = state.nodesLine.text, modifier = Modifier.fillMaxWidth()) {
         NodeGrid(state.tiles, state.picked, actions.onPickTile)
@@ -588,6 +589,7 @@ private val SampleConnected =
         skyOpen = false,
         faults = listOf(line("N4 restarted: brownout (x3)", CoreTone.FAULT)),
         notes = emptyList(),
+        usb = null,
         confirming = null,
     )
 
@@ -857,6 +859,21 @@ private fun DeviceConnectedLinkDownPreview() {
                     link = line("link down: the device disconnected", CoreTone.FAULT),
                     pairingLock = line("link down", CoreTone.HINT),
                 ),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceConnectedUsbFailedPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            card =
+                SampleCard.copy(
+                    link = line("link down: the device is unplugged", CoreTone.FAULT),
+                    pairingLock = line("link down", CoreTone.HINT),
+                ),
+            usb = UsbRow.Failed(UsbFailure.CouldNotOpen, detail = null),
         ),
     )
 }

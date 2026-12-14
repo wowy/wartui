@@ -13,9 +13,10 @@ import racing.deadbear.wartui.platform.usb.UsbFailure
  * case only picks the fields its stage shows. The USB row is the exception: what is on the phone's
  * port is the phone's to know, as a permission is, so it comes from the USB gate.
  *
- * [Connected] offers no find, nearby list or connect. While a device is linked, the core refuses
- * a Connect even with the link down and retrying, so the tab offers only the link line and
- * DISCONNECT.
+ * [Connected] offers no find, nearby list or connect to another device. While a device is linked,
+ * the core refuses a Connect even with the link down and retrying, so the tab offers the link line
+ * and DISCONNECT. A link over USB also needs its device back on the port, which Android may ask the
+ * operator for, so a device plugged in and not attached gets its row and a CONNECT there too.
  */
 @Immutable
 sealed interface DeviceUiState {
@@ -40,7 +41,8 @@ sealed interface DeviceUiState {
 
     /**
      * The ready wait: its steps, newest last, and a problem that came during it. [usb] offers the
-     * device on USB in place of the link being opened.
+     * device on USB in place of the link being opened. It is null once that link is the USB one and
+     * the device is attached: CONNECT would only open it again from the start.
      */
     data class Connecting(
         val progress: List<TextLine>,
@@ -51,7 +53,8 @@ sealed interface DeviceUiState {
     /**
      * A device linked, whether its link is up or down. [tiles] holds a tile per slot, each the
      * node at that place on the board or `null` for an empty one. [picked], [skyOpen] and
-     * [confirming] are the ViewModel's own state.
+     * [confirming] are the ViewModel's own state. [usb] is the device on the port while the link is
+     * over USB and has lost it. CONNECT attaches it, and the link finds it by itself.
      */
     data class Connected(
         val card: BridgeCard?,
@@ -62,6 +65,7 @@ sealed interface DeviceUiState {
         val skyOpen: Boolean,
         val faults: List<TextLine>,
         val notes: List<TextLine>,
+        val usb: UsbRow?,
         val confirming: Confirming?,
     ) : DeviceUiState
 }

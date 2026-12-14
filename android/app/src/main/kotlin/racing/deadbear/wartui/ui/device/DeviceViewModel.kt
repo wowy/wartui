@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.device
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,7 +53,12 @@ import racing.deadbear.wartui.platform.usb.UsbState
  *
  * CONNECT on the USB row, and TRY AGAIN on a USB problem, go through [usb], which asks for the
  * device where it is not granted, and send `ConnectUsb` once it is attached. The core swaps a link
- * being opened for it in one step, so nothing is disconnected first.
+ * being opened for it in one step, so nothing is disconnected first. With a link over USB already,
+ * down for want of its device, attaching is all: the link finds the port by itself.
+ *
+ * The operator's last choice of link is the only one that waits ([choose]). A choice can wait long:
+ * for a prompt's answer, or behind a USB dialog lost out of sight, which holds every other prompt
+ * back. One left waiting would otherwise send its intent later, over what the operator chose since.
  *
  * [debug] shows SIMULATE: a simulated capture is test data, so a release build offers none.
  */
@@ -65,8 +71,8 @@ class DeviceViewModel(
 ) : ViewModel() {
     private val local = MutableStateFlow(Local())
 
-    /** The USB connect under way or the last one. Read and written on the main thread alone. */
-    private var connectingUsb: Job? = null
+    /** The choice of link that waits, or the last one that did. Read and written on the main thread alone. */
+    private var choice: Choice? = null
 
     val uiState: StateFlow<DeviceUiState> =
         combine(core.models, usb.state, local) { model, usb, local -> deviceUiState(model, usb, local, debug) }
@@ -91,13 +97,15 @@ class DeviceViewModel(
                 .filter { it == Grant.Granted }
                 .collect {
                     val problem = core.models.value.device.connect.problem
-                    if (problem?.remedy == Remedy.GRANT_BLUETOOTH) retry(problem.bridge)
+                    // Any other choice that waits sends an intent of its own, if any is due.
+                    val superseded = waiting(Choosing.Bluetooth) || waiting(Choosing.Usb)
+                    if (problem?.remedy == Remedy.GRANT_BLUETOOTH && !superseded) retry(problem.bridge)
                 }
         }
     }
 
     fun find() {
-        viewModelScope.launch {
+        choose(Choosing.Bluetooth) {
             askBluetoothIfNeverAsked()
             send(DeviceIntent.FindBridges)
         }
@@ -105,7 +113,7 @@ class DeviceViewModel(
 
     /** Connect to the nearby device keyed [key]. */
     fun pick(key: String) {
-        viewModelScope.launch {
+        choose(Choosing.Bluetooth) {
             askBluetoothIfNeverAsked()
             send(DeviceIntent.Connect(key))
         }
@@ -113,8 +121,18 @@ class DeviceViewModel(
 
     /** Connect to the device on USB. A tap during one connect is ignored: its dialog may be up. */
     fun connectUsb() {
-        if (connectingUsb?.isActive == true) return
-        connectingUsb = viewModelScope.launch { if (usb.connect()) send(DeviceIntent.ConnectUsb) }
+        if (waiting(Choosing.Usb)) return
+        choose(Choosing.Usb) { if (usb.connect() && !linkFindsPort()) send(DeviceIntent.ConnectUsb) }
+    }
+
+    /**
+     * Whether a device is linked over USB, so its link opens the port again once the device is
+     * attached. The core refuses a `ConnectUsb` then, with a notice that would only puzzle.
+     */
+    private fun linkFindsPort(): Boolean {
+        val model = core.models.value
+        val linked = model.stage != Stage.NO_BRIDGE && model.stage != Stage.CONNECTING
+        return linked && model.link.kind == LinkOver.USB
     }
 
     /**
@@ -126,24 +144,31 @@ class DeviceViewModel(
         val bridge = problem?.bridge
         when (button) {
             RemedyButton.TurnOn -> {
-                viewModelScope.launch { if (screens.enableBluetooth()) retry(bridge) }
+                choose(Choosing.Bluetooth) { if (screens.enableBluetooth()) retry(bridge) }
             }
 
             RemedyButton.Allow -> {
                 when (gate.state.value.bluetooth) {
                     // Granted already, no change comes for the watch in init to retry on.
-                    Grant.Granted -> viewModelScope.launch { retry(bridge) }
+                    Grant.Granted -> {
+                        choose(Choosing.Bluetooth) { retry(bridge) }
+                    }
 
                     // A grant turns the gate's state, and the watch in init retries.
-                    Grant.NotAsked, Grant.Denied -> viewModelScope.launch { gate.request(AppPermission.Bluetooth) }
+                    Grant.NotAsked, Grant.Denied -> {
+                        choose(Choosing.Grant) { gate.request(AppPermission.Bluetooth) }
+                    }
 
                     // Refused for good, the system shows no dialog: only the app's settings grant it.
-                    Grant.DeniedForGood -> screens.appSettings()
+                    Grant.DeniedForGood -> {
+                        choice?.wait?.cancel()
+                        screens.appSettings()
+                    }
                 }
             }
 
             RemedyButton.TryAgain -> {
-                if (problem?.over == LinkOver.USB) retryUsb() else viewModelScope.launch { retry(bridge) }
+                if (problem?.over == LinkOver.USB) retryUsb() else choose(Choosing.Bluetooth) { retry(bridge) }
             }
 
             RemedyButton.BluetoothSettings -> {
@@ -153,21 +178,21 @@ class DeviceViewModel(
     }
 
     /** Leave the ready wait. */
-    fun cancel() = send(DeviceIntent.Disconnect)
+    fun cancel() = sendNow(DeviceIntent.Disconnect)
 
     /** Ask first while the model says what a disconnect would end. */
     fun disconnect() {
         if (core.models.value.device.disconnectConfirm != null) {
             local.update { it.copy(asked = Asked.Disconnect) }
         } else {
-            send(DeviceIntent.Disconnect)
+            sendNow(DeviceIntent.Disconnect)
         }
     }
 
     fun confirmDisconnect() {
         if (local.value.asked != Asked.Disconnect) return
         local.update { it.copy(asked = null) }
-        send(DeviceIntent.Disconnect)
+        sendNow(DeviceIntent.Disconnect)
     }
 
     fun openPairing() = send(DeviceIntent.OpenPairing)
@@ -201,7 +226,7 @@ class DeviceViewModel(
     }
 
     /** Open the simulator with a full device's nodes. */
-    fun simulate() = send(DeviceIntent.Simulate(SIMULATED_NODES))
+    fun simulate() = sendNow(DeviceIntent.Simulate(SIMULATED_NODES))
 
     fun showSky(open: Boolean) {
         local.update { it.copy(skyOpen = open) }
@@ -217,8 +242,31 @@ class DeviceViewModel(
 
     /** With nothing on the port the gate has nothing to ask for, and the core's own notice answers the tap. */
     private fun retryUsb() {
-        if (usb.state.value == UsbState.Absent) send(DeviceIntent.ConnectUsb) else connectUsb()
+        if (usb.state.value == UsbState.Absent && !waiting(Choosing.Usb)) sendNow(DeviceIntent.ConnectUsb) else connectUsb()
     }
+
+    /**
+     * Run [act], the operator's latest choice of link, in place of any that still waits. Only the
+     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there.
+     */
+    private fun choose(
+        choosing: Choosing,
+        act: suspend () -> Unit,
+    ) {
+        choice?.wait?.cancel()
+        // Started once noted: on the main thread it runs at once, and the grant watch reads the note.
+        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) { act() }
+        choice = Choice(choosing, wait)
+        wait.start()
+    }
+
+    /** Send [intent], a choice of link that waits for nothing, in place of any that still waits. */
+    private fun sendNow(intent: DeviceIntent) {
+        choice?.wait?.cancel()
+        send(intent)
+    }
+
+    private fun waiting(choosing: Choosing): Boolean = choice?.let { it.choosing == choosing && it.wait.isActive } ?: false
 
     private suspend fun retry(bridge: String?) {
         askBluetoothIfNeverAsked()
@@ -261,6 +309,23 @@ fun remedyButtons(remedy: Remedy): List<RemedyButton> =
         Remedy.FORGET_IN_SYSTEM_SETTINGS -> listOf(RemedyButton.BluetoothSettings)
         Remedy.UPDATE_BRIDGE, Remedy.UPDATE_APP, Remedy.WAIT -> emptyList()
     }
+
+/** What a choice of link waits for, and so who sends its intent. */
+private enum class Choosing {
+    /** A Bluetooth prompt, if any, and then the choice's own intent. */
+    Bluetooth,
+
+    /** ALLOW BLUETOOTH's answer alone: the watch on the grant retries. */
+    Grant,
+
+    /** The device on USB, attached. */
+    Usb,
+}
+
+private class Choice(
+    val choosing: Choosing,
+    val wait: Job,
+)
 
 /** The ViewModel's own state. */
 private data class Local(
@@ -319,7 +384,9 @@ private fun deviceUiState(
 
         Stage.CONNECTING -> {
             val problem = connect.problem?.shown(connect.retryInS, locked = connect.retryInS != null, usb)
-            DeviceUiState.Connecting(connect.progress, problem, usbRow(usb))
+            // Already what is being opened: CONNECT would open it again from the start.
+            val opening = model.link.kind == LinkOver.USB && usb == UsbState.Attached
+            DeviceUiState.Connecting(connect.progress, problem, usbRow(usb).takeUnless { opening })
         }
 
         Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY -> {
@@ -333,6 +400,7 @@ private fun deviceUiState(
                 skyOpen = local.skyOpen,
                 faults = device.faults,
                 notes = device.notes,
+                usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
                 confirming =
                     when (val asked = local.asked) {
                         is Asked.PowerCycle -> node(asked.slot)?.let { Confirming.PowerCycle(it.label) }
@@ -361,7 +429,7 @@ private fun Problem.shown(
 
 private fun UsbState.asking(): Boolean = this is UsbState.Plugged && asking
 
-/** An attached device draws as a plugged one: the port holds it, and no link is open over it. */
+/** An attached device draws as a plugged one, where its row is drawn at all: no link is open over it. */
 private fun usbRow(state: UsbState): UsbRow? =
     when (state) {
         UsbState.Absent -> null

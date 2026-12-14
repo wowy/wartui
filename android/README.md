@@ -127,7 +127,7 @@ device. A simulated capture is test data: no site takes it.
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. |
+| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. It says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
@@ -196,8 +196,9 @@ PAIRING works over USB, to pair a phone for later.
 
 **A cable pulled during a capture ends nothing.** The link reads down, and the phone buzzes with
 `vibrate on link drop` on. Plug the cable back in and the same capture runs on. Android may ask
-again whether to let Wartui use the device, and the link stays down until it is accepted. After a
-refusal, unplug the cable and plug it back in to be asked again.
+again whether to let Wartui use the device, and the link stays down until it is accepted. While the
+link is down and the cable is in, the connected screen shows the `device on USB` box too. After a
+refusal or a failure, tap its CONNECT to try again.
 
 The `device on USB` box says why the device is not in use:
 
