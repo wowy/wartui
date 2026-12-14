@@ -8,6 +8,11 @@
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
+//!
+//! **The USB transport names no cause**, only a reason worded for a terminal. [`unnamed`] finds
+//! the two a phone words its own way by the transport's own constants, so the two cannot drift.
+//! Every `DisconnectCause::Other` goes through it, so the link line, the fault and the Device
+//! tab's problem say the same.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -18,7 +23,8 @@ use wartui_app::view::{
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
-use wartui_bridge::DisconnectCause;
+use wartui_bridge::serial::ANSWERED;
+use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -69,6 +75,19 @@ const USB_TOOK_DEVICE: &str = wartui_bridge::USB_TOOK_DEVICE;
 
 /// The notice for Connect on a phone that gave the app no Bluetooth.
 pub const NO_RADIO: &str = "Bluetooth is not available to the app";
+
+/// The notice for `ConnectUsb` with nothing on the phone's USB port.
+pub const NO_USB_PORT: &str = "no device is on the phone's USB port";
+
+/// Why the USB link is down with no device's DATA port among what is plugged in.
+pub const NO_USB_DEVICE: &str =
+    "no device on the USB port: check its cable goes to the device's DATA port";
+
+/// Why a link is down that opened and heard nothing back.
+pub const NO_ANSWER: &str = "the device did not answer";
+
+/// What [`NO_ANSWER`] asks of the operator.
+pub const NO_ANSWER_DETAIL: &str = "if it stays silent, power-cycle the device";
 
 /// `n` with a comma between each group of three digits.
 #[must_use]
@@ -174,8 +193,8 @@ pub fn link_fault(fault: &LinkFault) -> String {
 }
 
 /// Why the link went down, by its cause, so the connected screen's fault and the connect's link
-/// line say the same. Only [`DisconnectCause::Other`] gives the transport's `reason`: the rest is
-/// worded for a terminal.
+/// line say the same. Only [`DisconnectCause::Other`] gives the transport's `reason`, as
+/// [`unnamed`] words it: the rest is worded for a terminal.
 #[must_use]
 pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
     let named = match cause {
@@ -189,9 +208,23 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
         DisconnectCause::AwaitingPairing => ACCEPT_PAIRING,
         DisconnectCause::AwaitingReady => "waiting for the device to answer",
         DisconnectCause::UsbTookBridge => return usb_took(),
-        DisconnectCause::Other => reason,
+        DisconnectCause::Other => unnamed(reason),
     };
     named.to_owned()
+}
+
+/// The transport's `reason` for a failure it names no cause for, in the phone's words: no device
+/// found and a silent one as [`NO_USB_DEVICE`] and [`NO_ANSWER`], whose own text names flags and
+/// commands a phone lacks, and any other as it is.
+#[must_use]
+pub fn unnamed(reason: &str) -> &str {
+    if reason == TransportError::NoBridgeFound.to_string() {
+        NO_USB_DEVICE
+    } else if reason.contains(ANSWERED) {
+        NO_ANSWER
+    } else {
+        reason
+    }
 }
 
 /// Why the link is down while a USB host holds the device, and when it comes back.
@@ -323,7 +356,7 @@ pub fn not_ready(why: &NotReady) -> String {
             disconnect_cause(*cause, reason)
         }
         NotReady::Closed => "the link closed".to_owned(),
-        NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
+        NotReady::SilentAfterPairing => NO_ANSWER.to_owned(),
         NotReady::PairingRanOut => "the pairing wait ran out".to_owned(),
         NotReady::Incompatible(core) => incompatible(core.version, BRIDGE_VERSION, core.standing),
     }
@@ -659,6 +692,9 @@ pub const FLASH_THIS_BUILD: &str =
 pub fn connecting_to(key: Option<&str>) -> String {
     key.map_or_else(|| "connecting to a device".to_owned(), |key| format!("connecting to {key}"))
 }
+
+/// What a connect over USB is doing. The device's address is not known until it answers.
+pub const CONNECTING_USB: &str = "connecting over USB";
 
 /// A device heard nearby, by its two advertised octets: `wartui 96:C4`.
 #[must_use]
@@ -1079,6 +1115,40 @@ mod tests {
         let other =
             NotReady::Retried { reason: "timed out".to_owned(), cause: DisconnectCause::Other };
         assert_eq!(not_ready(&other), "timed out", "the transport's text when it names nothing");
+    }
+
+    #[test]
+    fn words_spot_no_bridge_found_when_transport_says_so() {
+        let reason = TransportError::NoBridgeFound.to_string();
+        let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+        let cause = DisconnectCause::Other;
+        for text in [link_fault(&fault), not_ready(&NotReady::Down { reason, cause })] {
+            assert_eq!(text, NO_USB_DEVICE);
+            assert!(!text.contains("--device"), "{text}");
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn words_name_no_command_when_device_is_silent_on_usb() {
+        // The transport's own account of a lone silent board, and of one passed over in a sweep.
+        let reasons = [
+            format!(
+                "nothing on usb:1a86:55d3 {ANSWERED} in 6s; if it is the device, `wartui reset` \
+                 reboots one that has stopped answering"
+            ),
+            format!("swept 2 boards and none {ANSWERED}: nothing on usb:1a86:55d3"),
+        ];
+        for reason in reasons {
+            let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+            let down = NotReady::Down { reason, cause: DisconnectCause::Other };
+            assert_eq!(link_fault(&fault), NO_ANSWER);
+            assert_eq!(not_ready(&down), NO_ANSWER);
+        }
+        for text in [NO_ANSWER, NO_ANSWER_DETAIL, NO_USB_PORT, NO_USB_DEVICE, CONNECTING_USB] {
+            assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
+            assert_eq!(jargon_in(text), None, "{text}");
+        }
     }
 
     #[test]

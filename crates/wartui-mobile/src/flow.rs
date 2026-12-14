@@ -34,6 +34,9 @@
 //! devices and was named none is stopped, and the same survey fills the picker
 //! ([`Event::SeveralAdvertising`]).
 //!
+//! **One link at a time.** With a device connected, another link is refused with a notice, so a
+//! capture never changes link mid-run. One still being opened is dropped for the next.
+//!
 //! **`OpenPairing` and `PowerCycle` go to the device held**, from `Idle` to `Scanning`; with no
 //! device, before it answers, or while a capture stops, they are refused with a notice.
 
@@ -176,6 +179,8 @@ pub(crate) enum Effect {
 pub(crate) enum Opening {
     /// Bluetooth, to the bridge named, else the one remembered, else the only one nearby.
     Bluetooth { bridge: Option<String> },
+    /// USB, to the device on the phone's port.
+    Usb,
     /// The simulator.
     Simulated { nodes: u8 },
 }
@@ -187,7 +192,7 @@ pub(crate) enum Said {
     NeedsBridge,
     /// Start, `OpenPairing` or `PowerCycle`, before the bridge has answered.
     StillConnecting,
-    /// Connect, Simulate or `FindBridges`, with a bridge already connected.
+    /// `Connect`, `ConnectUsb`, `Simulate` or `FindBridges`, with a bridge already connected.
     BridgeConnected,
     /// Start, while a capture runs.
     ScanRunning,
@@ -295,6 +300,7 @@ fn stopped(then: Then, link_back: bool, ended: bool) -> (At, Vec<Effect>) {
 fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
     let opening = match intent {
         DeviceIntent::Connect { bridge } => Opening::Bluetooth { bridge },
+        DeviceIntent::ConnectUsb => Opening::Usb,
         DeviceIntent::Simulate { nodes } => Opening::Simulated { nodes },
         DeviceIntent::Disconnect => return disconnect(at),
         DeviceIntent::FindBridges => return find(at, false),
@@ -581,6 +587,25 @@ mod tests {
         {
             let (stays, effects) = step(at, device(DeviceIntent::ShowSky(true)));
             assert_eq!((stays, effects), (at, vec![Effect::ShowSky(true)]));
+        }
+    }
+
+    #[test]
+    fn flow_opens_usb_when_connect_usb_comes_with_no_device_connected() {
+        let opening = Effect::Open(Opening::Usb);
+        let (at, effects) = step(At::NoBridge, device(DeviceIntent::ConnectUsb));
+        assert_eq!((at, effects), (At::Connecting, vec![opening.clone()]));
+        let (at, effects) = step(At::Connecting, device(DeviceIntent::ConnectUsb));
+        assert_eq!((at, effects), (At::Connecting, vec![Effect::Close, opening]));
+    }
+
+    #[test]
+    fn flow_refuses_usb_when_a_device_is_connected() {
+        for at in
+            [At::Idle, At::WaitingForFix, At::Scanning, At::Stopping(Then::Summary), At::Summary]
+        {
+            let (stays, effects) = step(at, device(DeviceIntent::ConnectUsb));
+            assert_eq!((stays, effects), (at, vec![Effect::Say(Said::BridgeConnected)]));
         }
     }
 

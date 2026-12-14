@@ -52,7 +52,6 @@ cargo run --release -- bench --db bench.db --fresh           # store I/O, sim-dr
 
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-apple-ios
 cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target aarch64-linux-android
-cargo check -p wartui-usb --target aarch64-linux-android    # the driver for the phone app's USB link
 
 ./clean.sh                                                 # cargo, ESP-IDF, Gradle and SwiftPM clean across the tree, and the sccache cache
 ```
@@ -125,7 +124,8 @@ the bottom one and a crate of its own.
 - `crates/wartui-mobile` — the app core the Android and iOS apps share. Names no UniFFI.
 - `crates/wartui-desktop` — what only a desktop does. The only host crate that names `serialport`,
   `btleplug`, `dbus` or `libc`.
-- `crates/wartui-usb` — USB devices driven over usbfs. The only host crate that names `nusb`.
+- `crates/wartui-usb` — USB devices driven over usbfs: the device for a phone, through
+  `wartui-ffi`, and the Pager's Bluetooth adapter. The only host crate that names `nusb`.
 - `crates/wartui-central` — a Bluetooth central on TrouBLE, for the Pager. The only host crate that
   names `trouble-host`.
 - `crates/wartui-ffi` — the library a phone app loads, through UniFFI. It and `wartui-bindgen` are

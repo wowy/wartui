@@ -36,6 +36,7 @@ on:
       - crates/wartui-bridge/**
       - crates/wartui-core/**
       - crates/wartui-app/**
+      - crates/wartui-usb/**
       - .cargo/**
       - '!**/*.md'
   pull_request:

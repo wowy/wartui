@@ -2,10 +2,10 @@
 //! the flow from no bridge to a capture's summary, and publishes a numbered [`AppModel`].
 //!
 //! **An app built on [`App`] calls little else.** It makes a [`Radio`] over its `RadioDriver`,
-//! opens [`Settings`] over its stores, feeds [`LocationFeed`] and [`HealthFeed`], sets
-//! [`log_to`](crate::log_to), and reads [`link_uuids`](crate::link_uuids) and
-//! [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). It leaves to [`App`] the `Link`,
-//! [`bridges_nearby`](crate::bridges_nearby), the `Session`,
+//! offers the device on its USB port through [`UsbPorts`], opens [`Settings`] over its stores,
+//! feeds [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
+//! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). It
+//! leaves to [`App`] the `Link`, [`bridges_nearby`](crate::bridges_nearby), the `Session`,
 //! [`export_wigle_csv`](crate::export_wigle_csv), [`prepare_upload`](crate::prepare_upload), and
 //! the settings' `save` and `saved`. The binding keeps them: the updates take a `Link`, and the
 //! tests use the rest.
@@ -59,6 +59,7 @@ use crate::settings::Settings;
 use crate::temp;
 #[cfg(feature = "testing")]
 use crate::upload::UploadEndpoints;
+use crate::usb::UsbPorts;
 
 /// What the app is started with.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -120,19 +121,21 @@ pub struct App {
 #[uniffi::export(name = "WartuiApp")]
 impl App {
     /// Start the app, with nothing open. `radio` is `None` where the phone has no Bluetooth, and
-    /// `location` and `health` where it gives neither.
+    /// `location` and `health` where it gives neither. `usb` is the phone's USB port, which
+    /// `ConnectUsb` opens, or `None` where the app offers none.
     ///
     /// # Errors
     /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
-    #[uniffi::constructor]
+    #[uniffi::constructor(default(usb = None))]
     pub fn start(
         config: AppConfig,
         radio: Option<Arc<Radio>>,
         settings: Arc<Settings>,
         location: Option<Arc<LocationFeed>>,
         health: Option<Arc<HealthFeed>>,
+        usb: Option<Arc<UsbPorts>>,
     ) -> Result<Arc<Self>, AppError> {
-        starting(config, radio, &settings, location, health, Endpoints::live())
+        starting(config, radio, usb, &settings, location, health, Endpoints::live())
     }
 
     /// Queue `intent`, and return at once.
@@ -190,7 +193,7 @@ impl App {
         endpoints: UploadEndpoints,
     ) -> Result<Arc<Self>, AppError> {
         let UploadEndpoints { wdgwars, wigle } = endpoints;
-        starting(config, radio, &settings, location, health, Endpoints { wdgwars, wigle })
+        starting(config, radio, None, &settings, location, health, Endpoints { wdgwars, wigle })
     }
 }
 
@@ -210,7 +213,7 @@ impl App {
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
         let settings = Settings::unsaved();
-        let deps = deps(config, None, &settings, location, None, Endpoints::live())?;
+        let deps = deps(config, None, None, &settings, location, None, Endpoints::live())?;
         // The app core spawns its tasks here.
         let _inside = runtime().enter();
         let app = wartui_mobile::App::start_with_simulator(deps, simulator);
@@ -222,12 +225,13 @@ impl App {
 fn starting(
     config: AppConfig,
     radio: Option<Arc<Radio>>,
+    usb: Option<Arc<UsbPorts>>,
     settings: &Settings,
     location: Option<Arc<LocationFeed>>,
     health: Option<Arc<HealthFeed>>,
     endpoints: Endpoints,
 ) -> Result<Arc<App>, AppError> {
-    let deps = deps(config, radio, settings, location, health, endpoints)?;
+    let deps = deps(config, radio, usb, settings, location, health, endpoints)?;
     // The app core spawns its tasks here.
     let _inside = runtime().enter();
     Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
@@ -237,6 +241,7 @@ fn starting(
 fn deps(
     config: AppConfig,
     radio: Option<Arc<Radio>>,
+    usb: Option<Arc<UsbPorts>>,
     settings: &Settings,
     location: Option<Arc<LocationFeed>>,
     health: Option<Arc<HealthFeed>>,
@@ -252,6 +257,7 @@ fn deps(
     });
     Ok(Deps {
         radio: radio.map(|radio| radio as Arc<dyn pipe::Radio>),
+        ports: usb.map(|usb| usb as Arc<dyn pipe::Ports>),
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
         health,
@@ -422,7 +428,8 @@ pub struct ConnectModel {
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
-    /// Why the last connect or survey failed, until the next cause, `FindBridges` or `Connect`.
+    /// Why the last connect or survey failed, until the next cause, `FindBridges`, `Connect` or
+    /// `ConnectUsb`.
     pub problem: Option<Problem>,
     /// Seconds until a scan start would not be held, while one would be: the buttons lock.
     pub retry_in_s: Option<u32>,
@@ -450,7 +457,7 @@ pub struct Problem {
     pub remedy: Remedy,
     /// The `NearbyBridge.key` it was connecting to, if one.
     pub bridge: Option<String>,
-    /// The link it was on: Bluetooth for a connect, `None` for a survey.
+    /// The link a connect was on, which a retry opens again, or `None` for a survey.
     pub over: Option<LinkOver>,
 }
 
@@ -566,6 +573,9 @@ pub enum DeviceIntent {
     /// Open the Bluetooth link to `bridge`, a `NearbyBridge.key` (`96:C4`), or with `None`, to
     /// the device remembered, else the only one nearby.
     Connect { bridge: Option<String> },
+    /// Open the USB link to the device on the phone's port, which the phone has offered through
+    /// `UsbPorts.attach`. With none there it changes nothing, and a notice says so.
+    ConnectUsb,
     /// Stop any capture, close the link and go back to no device.
     Disconnect,
     /// Open the simulator with `nodes` nodes. Its captures are test data.

@@ -99,7 +99,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   device, node and receiver cards, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
-  (a link opened over the phone's radio or the simulator, and the wait for the bridge in rounds),
+  (a link opened over the phone's radio, the USB ports it offers or the simulator, and the wait
+  for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
   compile there until it is worded. It names no UniFFI, which CI checks
@@ -121,8 +122,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   five for `aarch64-linux-android` and `aarch64-apple-ios` (`.github/workflows/wartui.yml`).
 - **`crates/wartui-usb`** — the USB devices wartui drives itself over usbfs, in two halves.
   `FdPorts` (`pipe::Ports`) is a userspace CDC-ACM driver for the bridge's CH343 over a USB
-  descriptor the OS handed over. It is for the phone app's USB link (#536), since Android gives an
-  app no serial ports, and nothing in the tree calls it yet. `UsbHci`, on Linux alone, is a
+  descriptor the OS handed over, since Android gives an app no serial ports. `wartui-ffi`'s
+  `UsbPorts` is its caller. `UsbHci`, on Linux alone, is a
   `bt_hci_transport::Transport` over a Bluetooth adapter taken from the kernel's driver, with a
   MediaTek controller's power on and off, for the WiFi Pineapple Pager, whose btusb carries no data
   (`docs/pager-findings.md`). `wartui-pager` runs on it; `examples/hci_check.rs` is its bench check.
@@ -145,7 +146,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
   it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth
   stack answers each request later, by its id (`src/radio.rs`, an adapter under `pipe::Radio`'s
-  contract). `smoke/run.sh` runs a capture through the generated Kotlin and Swift
+  contract). `UsbPorts` (`src/usb.rs`) is the phone's USB port: the phone hands it a descriptor,
+  `wartui-usb`'s `FdPorts` drives the device behind it on Linux and Android, and the app core opens
+  it as a `pipe::Ports`. `smoke/run.sh` runs a capture through the generated Kotlin and Swift
   (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on, an Android AAR
   (`:wartui-core`, in the Gradle project at the repository's `android/`) and the Swift package in
   `swift/` over an XCFramework, each with a test that runs on an emulator or a simulator. Nothing

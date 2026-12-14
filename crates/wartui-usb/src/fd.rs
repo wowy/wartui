@@ -72,9 +72,10 @@ const CLOSE_DRAIN: Duration = Duration::from_millis(500);
 
 /// Take ownership of descriptor `raw`, a usbfs node this process was handed open.
 ///
-/// The caller's side: `raw` names a descriptor Android's `UsbManager` opened, which the phone app
-/// detached from its own owner and passed on for this purpose. Nothing else in the process owns or
-/// will close it, and it is adopted once. A number refused here is left open.
+/// The caller is `wartui-ffi`'s `UsbPorts::attach`, whose docs ask the same of the phone: `raw`
+/// names a descriptor Android's `UsbManager` opened, which the phone app detached from its own
+/// owner and passed on for this purpose. Nothing else in the process owns or will close it, and it
+/// is adopted once. A number refused here is left open, and is still the phone's to close.
 ///
 /// # Errors
 /// [`io::ErrorKind::InvalidInput`] for a negative number, for 0, 1 or 2, which are the process's
@@ -162,9 +163,9 @@ fn usb_node(raw: RawFd) -> io::Result<()> {
 fn adopt_vetted(raw: RawFd) -> OwnedFd {
     // SAFETY: `raw` is open in this process and is not 0, 1 or 2 (`adopt` checked both, and that
     // it is a usbfs node unless the OS withheld its attributes). It names a descriptor Android's
-    // `UsbManager` opened, which the phone app detached from its own owner and passed on for this
-    // purpose. Nothing else in the process owns or closes it, and the caller adopts it once, so the
-    // `OwnedFd` is its only owner.
+    // `UsbManager` opened, which the phone app detached from its own owner and passed to
+    // `wartui-ffi`'s `UsbPorts::attach` for this purpose. Nothing else in the process owns or
+    // closes it, and `attach` adopts it once, so the `OwnedFd` is its only owner.
     unsafe { OwnedFd::from_raw_fd(raw) }
 }
 

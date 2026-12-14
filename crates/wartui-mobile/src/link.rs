@@ -4,8 +4,15 @@
 //! the settings remember, else the only one nearby, as the binding's `Link::bluetooth` opens it.
 //! The settings remember the bridge it connects to. The radio is the one `crate::app` holds to the
 //! scan budget (`crate::scan_budget`), so the transport's scan starts count against it, and the
-//! transport awaits `Radio::scan_slot` before it times each one. **The simulator** is a
-//! `SimTransport`, which stands in for USB in the view, as it does for the terminal and the Pager.
+//! transport awaits `Radio::scan_slot` before it times each one.
+//!
+//! **USB goes through the ports the phone handed over**, as the terminal's does through the
+//! desktop's: `SerialTransport` lists them, asks the device to identify itself, and lists them
+//! again after a drop, so a device replugged under a capture is found. The settings remember it as
+//! they do over Bluetooth.
+//!
+//! **The simulator** is a `SimTransport`, which stands in for USB in the view, as it does for the
+//! terminal and the Pager.
 //!
 //! **The wait runs in rounds of at most [`READY_ROUND`]**, so the app's loop hears an intent
 //! between them; a round dropped for one is safe, since the handle keeps what it reads. Each round
@@ -20,7 +27,8 @@ use std::time::Duration;
 use wartui_app::ops::{self, ReadyNotice, ReadyWaited};
 use wartui_app::settings::{Link, Settings};
 use wartui_bridge::ble::BleTransport;
-use wartui_bridge::pipe::Radio;
+use wartui_bridge::pipe::{Ports, Radio};
+use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{LinkHandle, TransportError};
@@ -47,6 +55,7 @@ pub(crate) fn simulator() -> Simulator {
 pub(crate) const fn over(opening: &Opening) -> LinkOver {
     match opening {
         Opening::Bluetooth { .. } => LinkOver::Bluetooth,
+        Opening::Usb => LinkOver::Usb,
         Opening::Simulated { .. } => LinkOver::Simulated,
     }
 }
@@ -68,14 +77,15 @@ pub(crate) const fn host_link(over: LinkOver) -> Option<HostLink> {
     }
 }
 
-/// Open `opening`, over `radio` for Bluetooth, remembering the bridge in `settings`. Call it
-/// inside a tokio runtime.
+/// Open `opening`, over `radio` for Bluetooth and `ports` for USB, remembering the bridge in
+/// `settings`. Call it inside a tokio runtime.
 ///
 /// # Errors
 /// Why it did not open, in the operator's words.
 pub(crate) fn open(
     opening: &Opening,
     radio: Option<&Arc<dyn Radio>>,
+    ports: Option<&Arc<dyn Ports>>,
     simulator: &Simulator,
     settings: &Settings,
 ) -> Result<LinkHandle, String> {
@@ -93,6 +103,13 @@ pub(crate) fn open(
                 None => BleTransport::new(Arc::clone(radio)),
             };
             transport
+                .remember_in(settings.memory())
+                .start()
+                .map_err(|error| wording::not_opened(&error))
+        }
+        Opening::Usb => {
+            let ports = ports.ok_or_else(|| wording::NO_USB_PORT.to_owned())?;
+            SerialTransport::new(Arc::clone(ports))
                 .remember_in(settings.memory())
                 .start()
                 .map_err(|error| wording::not_opened(&error))

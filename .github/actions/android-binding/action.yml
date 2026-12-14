@@ -31,7 +31,7 @@ runs:
       shell: bash
       run: |
         ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-none}}
-        echo "key=android-binding-${{ runner.os }}-$(basename "$ndk")-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', 'android/gradle/libs.versions.toml', '!**/*.md') }}" >> "$GITHUB_OUTPUT"
+        echo "key=android-binding-${{ runner.os }}-$(basename "$ndk")-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-usb/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', 'android/gradle/libs.versions.toml', '!**/*.md') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the generated binding
       id: restore

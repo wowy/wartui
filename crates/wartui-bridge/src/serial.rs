@@ -95,6 +95,10 @@ const KEEPALIVE: Duration = Duration::from_secs(10);
 /// kernel holds in `write` or `close` is left behind after this ([`connect`]).
 const PORT_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 
+/// What every reason a pass gives for silent boards says, worded for a terminal. A front end with
+/// words of its own for a silent device finds it in the reason, so the two cannot drift.
+pub const ANSWERED: &str = "answered the link protocol";
+
 /// Slowest retry after a sweep that opened several boards and found no bridge.
 ///
 /// A sweep costs an open and a wait per board, so repeating one every
@@ -688,11 +692,9 @@ async fn sweep(
     // retry into the log, and the view has one line to say any of it on.
     let reason = match reasons.as_slice() {
         [only] => only.clone(),
-        several => format!(
-            "swept {} boards and none answered the link protocol: {}",
-            several.len(),
-            several.join("; ")
-        ),
+        several => {
+            format!("swept {} boards and none {ANSWERED}: {}", several.len(), several.join("; "))
+        }
     };
     Pass::Failed { reason, opened }
 }
@@ -979,13 +981,13 @@ async fn connect(
                     // the wrong board.
                     break Err(if proven {
                         format!(
-                            "nothing on {path} answered the link protocol in {}s; \
+                            "nothing on {path} {ANSWERED} in {}s; \
                              if it is the device, `wartui reset` reboots one that has \
                              stopped answering",
                             millis / 1000
                         )
                     } else {
-                        format!("nothing on {path} answered the link protocol in {millis}ms")
+                        format!("nothing on {path} {ANSWERED} in {millis}ms")
                     });
                 }
                 waited += 1;

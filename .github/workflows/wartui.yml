@@ -27,7 +27,8 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
 
-      # The `phone-targets` job below builds the same crates for the phones.
+      # The `phone-targets` job below builds the same crates for the phones. `nusb` is allowed: it
+      # is `wartui-usb`'s, which the binding links on Linux and Android for the phone's USB port.
       - name: Portable crates name no desktop I/O
         run: |
           tree=$(cargo tree -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile -e normal --prefix none --target all --locked)
@@ -183,11 +184,6 @@ jobs:
 
       - name: Check
         run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
-
-      # The driver for the phone app's USB link. Nothing else compiles it for Android yet.
-      - name: Check the USB driver
-        if: matrix.target == 'aarch64-linux-android'
-        run: cargo check -p wartui-usb --target ${{ matrix.target }} --locked
 
   # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
   # It builds that target, so a dependency that stops compiling there fails the PR.
