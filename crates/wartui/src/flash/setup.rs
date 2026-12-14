@@ -125,9 +125,11 @@ pub(super) fn judge_p4(probe: &Ran) -> Result<BoardInfo, Skip> {
 }
 
 /// The one P4 to set up out of the judged candidates, or the refusal to print. `judged` holds a
-/// board at least: [`run`] is called only once [`blank_candidates`] has found one.
+/// board at least: [`run`] is called only once [`blank_candidates`] has found one. `named` is
+/// whether `--device` named it, so it is the only port asked and the refusal speaks for no other.
 pub(super) fn choose(
     judged: Vec<(PortCandidate, Result<BoardInfo, Skip>)>,
+    named: bool,
 ) -> Result<(PortCandidate, BoardInfo)> {
     let mut p4s = Vec::new();
     let mut refused = Vec::new();
@@ -139,6 +141,12 @@ pub(super) fn choose(
     }
     match p4s.len() {
         1 => Ok(p4s.remove(0)),
+        0 if named => bail!(
+            "the port --device names did not answer as a wartui device, and does not reach an \
+             ESP32-P4: {}. No other port was asked. See {}",
+            refused.join("; "),
+            RECOVERY_ADDRESS
+        ),
         0 => bail!(
             "no wartui device answered, and no silent USB serial port reaches an ESP32-P4: {}. \
              See {}",
@@ -437,7 +445,7 @@ pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) ->
             (board, judged)
         })
         .collect();
-    let (board, info) = choose(judged)?;
+    let (board, info) = choose(judged, named)?;
     let path = board.path.clone();
     let label = mac::short(&info.mac).to_string();
     println!("found  {path}: an ESP32-P4 ({label}) that did not answer as a wartui device");
@@ -717,7 +725,7 @@ mod tests {
     fn setup_chooses_only_p4_when_one_silent_ch343_is_a_p4() {
         let (a, b) = (ch343("/dev/ttyACM0"), ch343("/dev/ttyACM1"));
         let judged = vec![(a.clone(), Ok(p4_info())), (b, Err(Skip::ProbeFailed("busy".into())))];
-        let (chosen, info) = choose(judged).unwrap();
+        let (chosen, info) = choose(judged, false).unwrap();
         assert_eq!(chosen, a);
         assert_eq!(info.mac, P4_MAC);
     }
@@ -726,7 +734,7 @@ mod tests {
     fn setup_refuses_when_several_silent_ch343s_are_p4s() {
         let judged =
             vec![(ch343("/dev/ttyACM0"), Ok(p4_info())), (ch343("/dev/ttyACM1"), Ok(p4_info()))];
-        let error = choose(judged).unwrap_err().to_string();
+        let error = choose(judged, false).unwrap_err().to_string();
         assert!(error.contains("/dev/ttyACM0") && error.contains("/dev/ttyACM1"), "{error}");
         assert!(error.contains("--device"), "{error}");
     }
@@ -735,10 +743,24 @@ mod tests {
     fn setup_refuses_when_no_silent_ch343_is_a_p4() {
         // A port another program holds reads as a failed board-info, and says so.
         let a = ch343("/dev/ttyACM0");
-        let error = choose(vec![(a, Err(Skip::ProbeFailed("port is busy".into())))])
+        let error = choose(vec![(a, Err(Skip::ProbeFailed("port is busy".into())))], false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("no wartui device answered"), "{error}");
+        assert!(error.contains("/dev/ttyACM0") && error.contains("port is busy"), "{error}");
+        assert!(error.contains(RECOVERY_ADDRESS), "{error}");
+    }
+
+    #[test]
+    fn setup_refuses_for_named_port_alone_when_it_is_no_p4() {
+        // No other port was asked, so the text may not say that no device answered.
+        let a = ch343("/dev/ttyACM0");
+        let error = choose(vec![(a, Err(Skip::ProbeFailed("port is busy".into())))], true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the port --device names did not answer"), "{error}");
+        assert!(error.contains("No other port was asked"), "{error}");
+        assert!(!error.contains("no wartui device answered"), "{error}");
         assert!(error.contains("/dev/ttyACM0") && error.contains("port is busy"), "{error}");
         assert!(error.contains(RECOVERY_ADDRESS), "{error}");
     }

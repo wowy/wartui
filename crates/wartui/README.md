@@ -637,9 +637,17 @@ wartui update-device --link bluetooth --device 44:C0
 | `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a main board"              |
 | `--loader BIN`          | —               | The merged P4 C6 loader for a blank P4; a rehearsal one stops after the C6   |
 
-**Over USB, the board is chosen before any image is sent.** Each USB serial port that could be the
-device is asked which device it is, as `wartui ports` asks, and the choice is made among those that
-answered, from the first that applies. A node beside the device changes nothing.
+**Over USB, the board is chosen before any image is sent.** The run asks a USB serial port which
+device it is, as `wartui ports` asks, and only the ports it needs:
+
+| `--device`                                                              | Ports asked                                                                 |
+|-------------------------------------------------------------------------|-----------------------------------------------------------------------------|
+| A path                                                                  | That one. None when it is not a USB serial port that could be the device    |
+| The remembered device's whole address, or omitted with one remembered   | The port it last answered on; the others only when it does not answer there |
+| The end of an address, another address, or omitted with none remembered | Every one that could be the device                                          |
+
+The end of an address asks every port because two devices can share it. The choice is made among the
+devices that answered, from the first that applies. A node beside the device changes nothing.
 
 1. The board `--device` names.
 2. The device remembered in `wartui.toml`, which must answer.
@@ -649,10 +657,14 @@ The run is refused when:
 
 - The remembered device does not answer, because the device present is known not to be it.
 - The remembered address is a node's. Name the device with `--device`.
-- `--device` matches no device that answered, or several. Naming a node is the first of these.
+- `--device` is a path that is not a USB serial port that could be the device, such as a node's.
+  Nothing is opened, and the refusal lists the ports that could be.
+- `--device` is an address that matches no device that answered, or several. A node's address is the
+  first of these.
 - Several devices answer and none is known. The refusal lists their addresses; pick one with
   `--device`.
-- No device answers, and no silent USB serial port is left to set up ("Setting up a main board").
+- No device answers, and no silent USB serial port is left to set up ("Setting up a main board"). A
+  path whose port is silent and is no blank main board is refused for that port alone.
 
 A board found without `--device` is saved to `wartui.toml` as the device once updated, so `run` and
 the next `update-device` open it first; with `remember device` off, nothing is saved. A board
@@ -2149,11 +2161,12 @@ After that, every update goes over the DATA cable or Bluetooth ("Updating").
 ### Setting up a main board
 
 A blank P4 is a DATA port that does not answer. When no device answers, none is remembered and
-none is named by address, `update-device` offers to set it up; a `--device` path is offered
-whenever its port is silent. Each silent DATA port is asked `espflash board-info`, and only one
-that names an `esp32p4` is offered. Several are refused: name one with `--device PATH`. A P4 that
-answers is never set up; it takes the ordinary update. `board-info` resets the board, `--dry-run`
-included, and on a P4 holding the loader that reset reruns the loader.
+none is named by address, `update-device` offers to set it up; a `--device` path is the only port
+asked, and is offered whenever it is silent. Each silent DATA port is asked `espflash board-info`,
+and only one that names an `esp32p4` is offered. Several are refused: name one with
+`--device PATH`. A P4 that answers is never set up; it takes the ordinary update. `board-info`
+resets the board, `--dry-run` included, and on a P4 holding the loader that reset reruns the
+loader.
 
 The prompt names the board by its path and the last two octets of its P4's address, and says the
 setup replaces both chips' firmware, takes about two minutes, clears the board's settings and
