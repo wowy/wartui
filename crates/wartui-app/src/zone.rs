@@ -14,10 +14,17 @@
 //! **`TZ` decides when it is set**, as a terminal's user expects. jiff follows it, so Android's
 //! setting is passed over, and the module still supplies the rules of a zone `TZ` names.
 //!
-//! Local times read in UTC when neither copy can be read or neither has the zone. They do too when
-//! `TZ` names a zone the image's copy lacks, since jiff reads `TZ` through that copy alone.
+//! **On OpenWrt the zone is the rule in `/etc/TZ`**, such as `<-06>6`. The WiFi Pineapple Pager is
+//! one: it sets no `TZ`, and it has no zoneinfo, so its `/etc/localtime` points at nothing and jiff
+//! finds no zone. The file is read only then, so a zone jiff does find stands.
+//!
+//! Local times read in UTC when none of these gives a zone: on Android when neither copy can be
+//! read or neither has the zone, and elsewhere when `/etc/localtime` gives none and `/etc/TZ` holds
+//! no rule. They do too when `TZ` is set to a zone jiff cannot find, which on Android is one the
+//! image's copy lacks, since `TZ` decides even then.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -40,7 +47,8 @@ pub fn local(ms: i64) -> DateTime {
 /// The system's time zone, by the newest rules it has.
 fn zone() -> TimeZone {
     let tz_set = env::var_os("TZ").is_some();
-    newest(tz_set, android_setting().as_deref(), TimeZone::system(), module())
+    let zone = newest(tz_set, android_setting().as_deref(), TimeZone::system(), module());
+    or_rule_in(Path::new("/etc/TZ"), tz_set, zone)
 }
 
 /// The zone to go by: `module`'s for the name in Android's `setting`, then its zone for `system`'s
@@ -55,6 +63,16 @@ fn newest(
     let in_module = |name: &str| module?.get(name).ok();
     let setting = setting.filter(|_| !tz_set);
     setting.and_then(in_module).or_else(|| system.iana_name().and_then(in_module)).unwrap_or(system)
+}
+
+/// `zone`, or when it is unknown, the zone of the POSIX rule in the file at `path`. An unknown
+/// `zone` stands when `tz_set`, since `TZ` decides, and when the file holds no rule.
+fn or_rule_in(path: &Path, tz_set: bool, zone: TimeZone) -> TimeZone {
+    if tz_set || !zone.is_unknown() {
+        return zone;
+    }
+    let rule = fs::read_to_string(path).ok();
+    rule.and_then(|rule| TimeZone::posix(rule.trim_ascii()).ok()).unwrap_or(zone)
 }
 
 /// The name of the zone Android is set to.
@@ -98,7 +116,8 @@ fn open(root: &Path) -> Option<TimeZoneDatabase> {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::TempDir;
+    use jiff::civil::date;
+    use tempfile::{NamedTempFile, TempDir};
 
     use super::*;
 
@@ -212,11 +231,58 @@ mod tests {
 
     #[test]
     fn zone_keeps_the_systems_rules_when_the_system_zone_has_no_name() {
-        // A `TZ` set to a rule rather than a name, as the Pager's is.
+        // An `/etc/localtime` that is a file of rules rather than a link to a named one.
         let system = TimeZone::posix("<+01>-1").expect("a zone");
         let (_root, module) = module_with(NAME, 2);
         let zone = newest(false, None, system, Some(&module));
         assert_eq!((zone.iana_name(), hour(&zone)), (None, 1));
+    }
+
+    /// A file holding `text`, as OpenWrt's `/etc/TZ` holds its zone's rule.
+    fn rule_file(text: &str) -> NamedTempFile {
+        let file = NamedTempFile::new().expect("a file");
+        fs::write(file.path(), text).expect("the rule is written");
+        file
+    }
+
+    #[test]
+    fn zone_follows_the_rule_file_when_the_system_zone_is_unknown() {
+        // The Pager's, as it holds it.
+        let file = rule_file("<-06>6\n");
+        let zone = or_rule_in(file.path(), false, TimeZone::unknown());
+        assert_eq!(zone.to_datetime(Timestamp::UNIX_EPOCH), date(1969, 12, 31).at(18, 0, 0, 0));
+    }
+
+    #[test]
+    fn zone_passes_over_the_rule_file_when_the_system_zone_is_known() {
+        let file = rule_file("<-06>6\n");
+        let zone = or_rule_in(file.path(), false, named(NAME, 1));
+        assert_eq!((zone.iana_name(), hour(&zone)), (Some(NAME), 1));
+        // UTC is a zone like any other, not a missing one.
+        assert_eq!(or_rule_in(file.path(), false, TimeZone::UTC), TimeZone::UTC);
+    }
+
+    #[test]
+    fn zone_passes_over_the_rule_file_when_tz_is_set() {
+        let file = rule_file("<-06>6\n");
+        let zone = or_rule_in(file.path(), true, TimeZone::unknown());
+        assert!(zone.is_unknown(), "{zone:?}");
+    }
+
+    #[test]
+    fn zone_stays_unknown_when_the_rule_file_holds_no_rule() {
+        for text in ["", "\n", "America/Denver\n", "<-06>\n"] {
+            let file = rule_file(text);
+            let zone = or_rule_in(file.path(), false, TimeZone::unknown());
+            assert!(zone.is_unknown(), "{text:?} gave {zone:?}");
+        }
+    }
+
+    #[test]
+    fn zone_stays_unknown_when_the_rule_file_is_missing() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let zone = or_rule_in(&dir.path().join("TZ"), false, TimeZone::unknown());
+        assert!(zone.is_unknown(), "{zone:?}");
     }
 
     #[test]
