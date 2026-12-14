@@ -30,6 +30,13 @@
 //! node has no inrush to stagger, and its drop is no different from a crash or an operator
 //! pulling it.
 //!
+//! **Nodes that take an update reboot together, which looks the same.** So while an update holds
+//! dips back ([`DIP_UPDATE_HOLD_MS`]), every node dropping at once is not taken as a lost supply
+//! yet ([`Supply::Dropped`]). One that comes back shows it was the reboot, and only when none does
+//! is the supply taken as out. Cutting power on the drop alone would cost the new images one of
+//! the boots they have to prove themselves in. A supply that did go and came back meanwhile shows
+//! in the heartbeats, as a dip.
+//!
 //! **A short dip never reads as a drop.** Some nodes ride it out, or every node is back before the
 //! bus counts it absent, yet those it restarted started together, which can leave them deaf on some
 //! channels (`firmware/p4-bridge/src/carrier.rs`). Their heartbeats show it: a counter below the
@@ -133,8 +140,9 @@ pub fn decide(config: u16, output: u16, input: u16) -> Decision {
 /// absent about 1.5 s after it loses power.
 pub const DROP_WINDOW_MS: u64 = 2_000;
 
-/// Watches which slots hold a node, for every one dropping at once. A mask's bit `n` is slot
-/// byte `n` ([`Slot::as_u8`]).
+/// Watches which slots hold a node, for every one dropping at once. It does not know why they did:
+/// [`next`] allows for the reboot that ends an update. A mask's bit `n` is slot byte `n`
+/// ([`Slot::as_u8`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DropWatch {
     /// The slots present at the last change.
@@ -203,6 +211,8 @@ pub enum Supply {
     On,
     /// Unknown: ports were raised and no node has answered yet.
     Unchecked(u16),
+    /// Unknown: every node dropped at once during an update, and none has come back yet.
+    Dropped(u16),
     /// Out: no node answered.
     Out(u16),
     /// Unknown, with a restart of every node owed: the expander did not switch them off.
@@ -219,6 +229,8 @@ pub enum Supply {
 pub struct Noticed {
     /// The slots present before every node dropped, from [`DropWatch::note`], or none.
     pub lost: u16,
+    /// An update holds dips back, from [`DipWatch::holds`], so a drop may be its reboot.
+    pub updating: bool,
     /// [`DipWatch::note`] reported a dip.
     pub dipped: bool,
     /// The host asked for every node to restart.
@@ -260,14 +272,29 @@ pub enum Step {
 /// What to do next with the supply as `supply`, after `noticed`, with a node in the `present`
 /// slots, at `now_ms`.
 ///
+/// Every node dropping at once during an update makes the supply [`Supply::Dropped`], to be checked
+/// rather than restarted. A restart already owed stays so, and due when it was.
+///
 /// Whatever newly asks for a restart goes first, an owed one's delay notwithstanding. An owed
 /// restart that is due goes before a power-cycle, so requests cannot hold it off, and its delay
 /// starts after the try, so they are served in between. A check, and a restart for a supply found
 /// out, wait for the power-cycles, since a waiting one would end either at once.
 #[must_use]
-pub fn next(supply: Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step {
-    let owed = if let Supply::Owed { first, .. } = supply { first } else { 0 };
-    let why = if noticed.lost != 0 {
+pub fn next(supply: &mut Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step {
+    let mut lost = noticed.lost;
+    if lost != 0 && noticed.updating {
+        match supply {
+            Supply::Dropped(first) | Supply::Owed { first, .. } => *first |= lost,
+            Supply::On | Supply::Unchecked(_) | Supply::Out(_) => *supply = Supply::Dropped(lost),
+        }
+        lost = 0;
+    }
+    let supply = *supply;
+    let carried = match supply {
+        Supply::Dropped(first) | Supply::Owed { first, .. } => first,
+        Supply::On | Supply::Unchecked(_) | Supply::Out(_) => 0,
+    };
+    let why = if lost != 0 {
         Some(Why::Lost)
     } else if noticed.dipped {
         Some(Why::Dipped)
@@ -277,7 +304,7 @@ pub fn next(supply: Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step
         None
     };
     if why.is_some() {
-        return Step::Restart { first: noticed.lost | present | owed, why };
+        return Step::Restart { first: lost | present | carried, why };
     }
     if let Supply::Owed { first, at_ms } = supply
         && now_ms >= at_ms
@@ -289,7 +316,7 @@ pub fn next(supply: Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step
     }
     match supply {
         Supply::On => Step::Wait(None),
-        Supply::Unchecked(first) => Step::Check(first),
+        Supply::Unchecked(first) | Supply::Dropped(first) => Step::Check(first),
         Supply::Out(first) => Step::Restart { first, why: None },
         Supply::Owed { at_ms, .. } => Step::Wait(Some(at_ms)),
     }
@@ -384,6 +411,12 @@ impl DipWatch {
         self.update_until_ms = now_ms.saturating_add(DIP_UPDATE_HOLD_MS);
     }
 
+    /// Whether a node's update holds a dip back at `now_ms`.
+    #[must_use]
+    pub const fn holds(&self, now_ms: u64) -> bool {
+        now_ms < self.update_until_ms
+    }
+
     /// Note a heartbeat from `slot` at `now_ms`, with its `counter` and reset `cause`. Returns
     /// whether to restart every node, since the node supply likely dipped: two slots lost power and
     /// restarted within [`DIP_WINDOW_MS`], now or while a dip was held back.
@@ -405,7 +438,7 @@ impl DipWatch {
             let close = |at: &u64| now_ms.saturating_sub(*at) <= DIP_WINDOW_MS;
             self.pending |= self.restarted_ms.iter().flatten().filter(|at| close(at)).count() >= 2;
         }
-        if !self.pending || now_ms < self.quiet_until_ms.max(self.update_until_ms) {
+        if !self.pending || now_ms < self.quiet_until_ms || self.holds(now_ms) {
             return false;
         }
         self.settle();

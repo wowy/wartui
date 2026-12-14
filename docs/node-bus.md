@@ -140,6 +140,9 @@ Driving a port high powers its node:
   - **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
     unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
     up on its own USB-C, with every node port high, so a returning supply starts every node at once.
+    The reboot that ends an update can drop every node too. So during an update, and until 65 s
+    after its last record, the P4 first gives any node 5 s to come back, and restarts them only
+    when none does.
   - **Two nodes that restart from lost power within 10 s read as a dip in the node supply.** A dip
     too short for the bus to count every node absent shows only in heartbeats: a counter lower than
     the last, and a reset cause of `power_on` or `brownout`. A restart of the P4's own making, a

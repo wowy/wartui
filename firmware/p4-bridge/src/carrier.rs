@@ -40,15 +40,21 @@
 //! One node alone has no inrush to stagger, and its drop looks like a crash or a node pulled from
 //! its socket.
 //!
+//! **The reboot that ends an update can drop every node at once too.** So while nodes take one, and
+//! for about a minute after its last record ([`updating`]), [`run`] leaves the ports alone on such
+//! a drop and gives any node [`SCOUT_WAIT`] to come back ([`answered`]). When one does, it was the
+//! reboot, and nothing is logged or counted. When none does, the supply is taken as lost. One that
+//! was lost and came back meanwhile restarted its nodes together, which reads as a dip.
+//!
 //! **A short dip restarts nodes without every one dropping**: some ride it out, or they are back
 //! before the bus counts them absent. Its sign is in their heartbeats, two nodes restarted from
 //! lost power close together, which `wartui_proto::carrier::DipWatch` decides. It is told of each
 //! port switched on, so a restart the P4 made does not count. It reports at most one dip a minute,
 //! so a weak supply cannot keep the fleet down, and keeps one that comes sooner until the minute is
 //! over. It also keeps one while nodes take an update, and for about a minute after the last update
-//! record ([`updating`]), so no node loses power as it writes its flash or boots the new image.
-//! Only a dip waits: a lost supply has every node off, and the host asks once its update is over.
-//! A restart for any other reason settles a kept dip, since every node then starts in turn.
+//! record ([`updating`]), so no node loses power as it writes its flash or boots the new image. The
+//! host's own request does not wait, since it asks once its update is over. A restart for any other
+//! reason settles a kept dip, since every node then starts in turn.
 //!
 //! **The host asks with `RestartNodes`** after an update, which reboots the nodes together. It is
 //! answered `NodesRestarted` once every node is powered. One that arrives during a restart, for
@@ -139,11 +145,14 @@ const WRITE_RETRY: Duration = Duration::from_millis(200);
 const RESTART_HOLD: Duration = Duration::from_secs(2);
 /// How long after a restart could not switch the nodes off it is tried again.
 const RESTART_RETRY: Duration = Duration::from_secs(2);
-/// How long a scout has to answer, and any node after a power-up no scout proved. A node boots in
-/// under a second, and an absent slot is probed every 2 s.
+/// How long a scout has to answer, any node after a power-up no scout proved, and any node to come
+/// back after every one dropped during an update. A node boots in under a second, and an absent
+/// slot is probed every 2 s.
 const SCOUT_WAIT: Duration = Duration::from_secs(5);
 /// Logged when no node answers a power-up.
 const UNANSWERED: &str = "no node answered after power-up, so the node supply may be out";
+/// Logged when every node dropped during an update and none came back.
+const NONE_BACK: &str = "every node dropped and none came back, so the node supply was likely lost";
 /// Scouts in a row that must be silent, about 15 s, before the node supply is taken as out. One or
 /// two are more likely empty sockets.
 const SILENT_SCOUTS: u8 = 3;
@@ -452,7 +461,8 @@ pub fn heartbeat(shared: &Shared, slot: Slot, body: &[u8]) {
     }
 }
 
-/// Note that a record of a node's update goes to a node, which holds a dip's restart back.
+/// Note that a record of a node's update goes to a node, which holds a dip's restart back, and has
+/// every node dropping at once checked before it is taken as a lost supply.
 pub fn updating(shared: &Shared) {
     shared.power.dips.borrow_mut().updating(now_ms());
 }
@@ -539,11 +549,12 @@ pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared
     loop {
         let noticed = Noticed {
             lost: power.lost.take(),
+            updating: power.dips.borrow().holds(now_ms()),
             dipped: power.dipped.take(),
             asked: power.restart_asked.get(),
             cycles: power.requests.get(),
         };
-        supply = match next(supply, noticed, shared.nodes.present() as u16, now_ms()) {
+        supply = match next(&mut supply, noticed, shared.nodes.present() as u16, now_ms()) {
             Step::Restart { first, why } => {
                 if let Some(why) = why {
                     note_restart(shared, board, why);
@@ -561,7 +572,7 @@ pub async fn run(carrier: Carrier, i2c: Option<&'static I2cBus>, shared: &Shared
                 answer(shared, slot, outcome);
                 supply
             }
-            Step::Check(first) => answered(shared, board, first).await,
+            Step::Check(first) => answered(shared, board, supply, first).await,
             Step::Wait(until) => {
                 // With a restart owed, a node that answers still shows the supply on.
                 if shared.nodes.present() != 0 {
@@ -593,11 +604,11 @@ fn note_restart(shared: &Shared, board: NodeBoard, why: Why) {
     }
 }
 
-/// Whether a node is present within [`SCOUT_WAIT`], after a power-up that raised every port.
-/// A request ends the wait unchecked, so [`run`] serves it and checks again after.
-/// Neither within the wait takes the node supply as out, and that is logged. `lost` is carried
-/// through.
-async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
+/// Whether a node is present within [`SCOUT_WAIT`], after a power-up that raised every port, or
+/// after every node dropped during an update, as `supply` says. A request ends the wait with
+/// `supply` as it was, so [`run`] serves it and checks again after. Neither within the wait takes
+/// the node supply as out, and that is logged. `first` is carried through.
+async fn answered(shared: &Shared, board: NodeBoard, supply: Supply, first: u16) -> Supply {
     let power = &shared.power;
     let wait = async {
         loop {
@@ -607,7 +618,7 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
                 return Supply::On;
             }
             if power.requests.get() != 0 || power.restart_asked.get() {
-                return Supply::Unchecked(lost);
+                return supply;
             }
             // A stale signal only costs another look.
             select(power.presence.wait(), power.wake.wait()).await;
@@ -616,12 +627,15 @@ async fn answered(shared: &Shared, board: NodeBoard, lost: u16) -> Supply {
     if let Ok(supply) = with_timeout(SCOUT_WAIT, wait).await {
         return supply;
     }
-    log(shared, format_args!("{board}: {UNANSWERED}"));
-    // Still out after a request ended the scouting is the loss already counted.
-    if !power.supply.get().out {
+    let dropped = matches!(supply, Supply::Dropped(_));
+    let said = if dropped { NONE_BACK } else { UNANSWERED };
+    log(shared, format_args!("{board}: {said}"));
+    // Still out after a request ended the scouting is the loss already counted. Nodes that dropped
+    // were present, so that is a fresh one.
+    if dropped || !power.supply.get().out {
         power.note_lost();
     }
-    Supply::Out(lost)
+    Supply::Out(first)
 }
 
 /// Switch `slot`'s node off, then back to `output`, the registers' wanted state, which also
