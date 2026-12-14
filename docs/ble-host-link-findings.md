@@ -773,6 +773,32 @@ re-subscribed checked the reconnect after it.
 - **Not read:** the `Ready` after the reset. The run was quit 10 s after it subscribed, while the
   bridge was still starting.
 
+### Notifications lost while the host writes
+
+Measured on 2026-12-14 on 9D:6C, firmware 3.1.0 with its scan stopped, from a Mac on macOS 27.2.0:
+MTU 182, the 2M PHY, a 30 ms interval. The load was `wartui sd files pull` over Bluetooth, which
+sends a write request for each 16 KiB while the bytes of the last ones arrive. The two hosts are
+`main` at `7535e59e`, where the driver reads btleplug's stream itself, and the same tree with a
+task that queues it (#622). The 578 KB pulls alternated, four of each. Other builds ran on the Mac
+during most of the 3.2 MB pull on `main`.
+
+| Pull | Host | Time | Rate | Undecodable frames | Most queued |
+| --- | --- | --- | --- | --- | --- |
+| 3.2 MB, once | `main` | 723.8 s | 4 KB/s | 343 | |
+| 3.2 MB, once | queued | 145.1 s | 22 KB/s | 0 | 37 |
+| 578 KB, four times | `main` | 116.6 to 122.7 s | 4 KB/s | 51, 56, 58, 63 | |
+| 578 KB, four times | queued | 24.7 to 25.7 s | 22 to 23 KB/s | 0 each time | 35 to 38 |
+
+- **The loss was in btleplug's 16 slots.** The queue held 35 to 38 notifications at its fullest,
+  more than twice what btleplug keeps. The device's own counters showed no loss across the 578 KB pulls:
+  nothing dropped, no packet failed its CRC, no sequence gap, no byte resynced.
+- **Every file was whole.** Each copy matched one pulled over USB, on `main` too: a pull asks again
+  for what it lost, which is where the time went.
+- **The link was not saturated.** 22 KB/s is what this Mac gave the pull, against up to 113 KB/s on
+  Linux. Why was not looked into. btleplug's own task can still overrun its 16 slots on a faster
+  link (`crates/wartui-desktop/src/radio/incoming.rs` `//!`), and nothing here tested that.
+- **The queue never filled,** so the link's end on a full one ran only in the tests.
+
 ## What this settles
 
 - The production link passes every check the PC can run, on D0:1C with its ten nodes.

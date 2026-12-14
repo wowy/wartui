@@ -1103,8 +1103,8 @@ LOG/00000007.BIN  1.2 MB in 3.2 s, 384 KB/s
 pulled 2 of 2 files to logs
 ```
 
-A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux, against about
-380 KB/s at most over USB.
+A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux and about
+22 KB/s on a Mac, against about 380 KB/s at most over USB.
 
 `delete` asks no confirmation, as `sd format` does not. It deletes in number order, the open file
 last, a line each, then prints the card line. Deleting the open file is allowed: the device closes
