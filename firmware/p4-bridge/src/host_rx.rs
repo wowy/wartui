@@ -16,22 +16,37 @@
 //! DMA closes inside that window is written back as the stale DMA-owned copy, and the reader
 //! waits on it for good. On 9D:6C the receive died that way after about 88,000 closes
 //! (`docs/p4-host-uart-findings.md`). The C6 has no data cache, so the same buffer is sound there.
+//! Placing that buffer in non-cacheable SRAM would end the race and leave four faults:
+//!
+//! - It never resumes the DMA on a relinked tail, so a DMA that fetched the old null stops and the
+//!   receive restarts.
+//! - It does not check that the reader has kept its place.
+//! - It edits descriptors with plain stores. With no cache write-back to publish them together, the
+//!   compiler may reorder them under a running DMA.
+//! - It gives the DMA the alias's addresses, where ESP-IDF's `gdma_link.c` gives it cached ones.
 //!
 //! **The DMA sees the ring's cached addresses, and the CPU only its non-cacheable alias.** HP L2MEM
 //! at `0x4FF0_0000..0x4FFC_0000` is also mapped at the same address plus [`UNCACHED`], which the
 //! CPU reaches without the cache (ESP32-P4 TRM v1.0, § 9.3.1, Table 9.3-1; ESP-IDF v6.1
 //! `SOC_NON_CACHEABLE_OFFSET_SRAM`, and its `gdma_link.c`, which reaches GDMA descriptors the same
-//! way). The link register and every descriptor's `buffer` and `next` hold the cached address,
-//! which the DMA reads past the cache. Every CPU access to a descriptor or a byte is one volatile
-//! word through the alias, so a descriptor write touches only its own word, and nothing needs
-//! cache maintenance while the link runs. The DMA writes back only a descriptor's first word, so
-//! the reader's write to a `next` never meets it.
+//! way). esp-hal's linker script places [`WORDS`] in the alias, and [`Ring::take`] works the cached
+//! address back from it. The link register and every descriptor's `buffer` and `next` hold the
+//! cached address, which the DMA reads past the cache. A descriptor write touches only its own
+//! word, and nothing needs cache maintenance. The DMA writes back only a descriptor's first word,
+//! so the reader's write to a `next` never meets it.
 //!
-//! **The ring's cache lines are written back and invalidated once, before the first arm.** The
-//! statics are zeroed through the cache at boot, so a dirty line for the ring could sit in the
-//! cache and be evicted later over what the DMA wrote. After [`Ring::take`] nothing reaches the
-//! ring through its cached address, so no line of it turns dirty again. The ring is aligned to
-//! and sized in whole 64-byte lines, so it shares none with another static.
+//! **The ring's words are atomics.** The DMA writes them while the CPU reads, and a shared static
+//! of atomics allows that with no `unsafe`. Each access is a relaxed load or store, one `lw` or
+//! `sw`, and the fences order them. Whether the alias takes an atomic read-modify-write is unknown,
+//! so none is used.
+//!
+//! **No cache line of the ring is ever dirty**, so none can be evicted over what the DMA wrote. A
+//! software or watchdog reset drops whatever the last image left dirty there
+//! (`docs/p4-host-uart-findings.md`), the bootloader runs and loads elsewhere, start-up zeroes the
+//! ring through the alias, and the CPU never uses its cached address. The linker script reserves the same RAM in whole 64-byte lines,
+//! so no cached static shares one. The linker aligns the alias's section to only 4 bytes: the ring
+//! sits on a 64-byte line because it is the only static there, at the start of RAM. [`Ring::take`]
+//! asserts that at boot.
 //!
 //! **A relinked tail is announced with the GDMA's restart.** The DMA reads a descriptor's `next`
 //! when it fetches the descriptor, so one parked on the old tail keeps the null it read after the
@@ -84,15 +99,14 @@
 
 use core::fmt::Write as _;
 use core::mem::{offset_of, size_of};
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 
 use embassy_time::{Duration, Timer};
 use esp_hal::Async;
-use esp_hal::dma::aligned::InternalMemory;
 use esp_hal::dma::{DmaDescriptor, DmaRxBuffer, Preparation};
 use esp_hal::peripherals::{DMA, UART0};
+use esp_hal::ram;
 use esp_hal::uart::uhci::UhciRx;
-use static_cell::ConstStaticCell;
 use wartui_firmware::phase::mark;
 use wartui_proto::link::{FrameAccumulator, LogStr, LoopPhase, MAX_HOST_FRAME};
 
@@ -136,7 +150,7 @@ const LENGTH_MASK: u32 = 0xFFF;
 /// DW0 of a descriptor handed to the DMA: its own, its buffer's size, no length and no EOF.
 const DW0_EMPTY: u32 = OWNER_DMA | RX_CHUNK as u32;
 
-/// The ring's descriptors and the bytes they point at, in one static.
+/// The layout of [`WORDS`]: the ring's descriptors, then the bytes they point at.
 #[repr(C)]
 struct Memory {
     descriptors: [DmaDescriptor; RX_DESCRIPTORS],
@@ -145,6 +159,12 @@ struct Memory {
 
 const _: () = assert!(size_of::<Memory>().is_multiple_of(64), "whole cache lines");
 const _: () = assert!(RX_CHUNK.is_multiple_of(4) && RX_CHUNK <= LENGTH_MASK as usize);
+
+/// The ring, laid out as [`Memory`], at its non-cacheable address. Only [`Ring`] touches it, and
+/// only with loads and stores. A second `uncached` static could put it off its cache line.
+#[ram(unstable(uncached, zeroed))]
+static WORDS: [AtomicU32; size_of::<Memory>() / 4] =
+    [const { AtomicU32::new(0) }; size_of::<Memory>() / 4];
 
 /// The receive ring, handed to UHCI as its read buffer. The reader's place lives here too, so a
 /// re-arm starts it at the first descriptor.
@@ -156,22 +176,18 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// Take the ring's static, write back and invalidate its cache lines, and keep only its
-    /// address. Panics on a second call.
+    /// Take the one ring there is. Panics on a second call, and when the linker put [`WORDS`]
+    /// outside HP L2MEM's alias or off a cache line.
     pub fn take() -> Self {
-        static MEMORY: ConstStaticCell<InternalMemory<Memory>> =
-            ConstStaticCell::new(InternalMemory::new(Memory {
-                descriptors: [DmaDescriptor::EMPTY; RX_DESCRIPTORS],
-                bytes: [[0; RX_CHUNK]; RX_DESCRIPTORS],
-            }));
-        let mut memory = MEMORY.take().get_mut();
-        memory.writeback();
-        memory.invalidate();
-        let base = core::ptr::from_mut(memory.into_inner()).addr();
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        assert!(!TAKEN.swap(true, Ordering::Relaxed), "the receive ring is taken once");
+        // Exposed, since the DMA writes there.
+        let base = WORDS.as_ptr().expose_provenance().wrapping_sub(UNCACHED);
         assert!(
-            L2MEM.start <= base && base + size_of::<Memory>() <= L2MEM.end,
+            L2MEM.contains(&base) && base + size_of::<Memory>() <= L2MEM.end,
             "the receive ring is in HP L2MEM"
         );
+        assert!(base.is_multiple_of(64), "the receive ring starts a cache line");
         Self { base, head: 0 }
     }
 
@@ -251,46 +267,26 @@ impl Ring {
         (self.base + descriptor(at)) as u32
     }
 
-    /// The word at `offset` into the ring, read through the non-cacheable alias.
-    #[allow(
-        unsafe_code,
-        reason = "the ring's CPU accesses go through an alias no reference covers"
-    )]
+    /// The word at `offset` into the ring.
     fn load(&self, offset: usize) -> u32 {
-        assert!(offset.is_multiple_of(4) && offset < size_of::<Memory>());
-        let alias = core::ptr::with_exposed_provenance::<u32>(self.base + offset + UNCACHED);
-        // SAFETY: `base` is the ring's static, which `take` proved lies inside HP L2MEM, and
-        // `offset` is a word inside it, so `alias` is an aligned word of HP L2MEM's non-cacheable
-        // mapping (TRM Table 9.3-1), the same bytes without the cache. The static was taken once,
-        // and its reference given up in `take`, so no Rust reference reads or writes those bytes:
-        // only this `Ring`, through the alias, and the DMA. Any bit pattern is a valid `u32`, so a
-        // word the DMA is writing reads as one value or the other.
-        unsafe { alias.read_volatile() }
+        assert!(offset.is_multiple_of(4));
+        WORDS[offset / 4].load(Ordering::Relaxed)
     }
 
-    /// Write the word at `offset` into the ring through the non-cacheable alias. Only the
-    /// descriptors are written, and only with this ring's own sizes and addresses.
-    #[allow(
-        unsafe_code,
-        reason = "the ring's CPU accesses go through an alias no reference covers"
-    )]
+    /// Write the word at `offset` into the ring. Only the descriptors are written, and only with
+    /// this ring's own sizes and addresses.
     fn store(&self, offset: usize, value: u32) {
-        assert!(offset.is_multiple_of(4) && offset < size_of::<Memory>());
-        let alias = core::ptr::with_exposed_provenance_mut::<u32>(self.base + offset + UNCACHED);
-        // SAFETY: as in `load`: `alias` is an aligned word of the ring's static through HP
-        // L2MEM's non-cacheable mapping, and no Rust reference covers those bytes. What the word
-        // tells the DMA is this module's to keep in bounds: every caller writes a descriptor's
-        // DW0 with `RX_CHUNK` as its size, or its `buffer` or `next` with an address inside the
-        // ring (`prepare`, `recycle`).
-        unsafe { alias.write_volatile(value) }
+        assert!(offset.is_multiple_of(4));
+        WORDS[offset / 4].store(value, Ordering::Relaxed);
     }
 }
 
 // SAFETY: every descriptor the DMA can reach is one of the ring's, and points at its own
 // `RX_CHUNK` bytes of the same static with `RX_CHUNK` as its size, so the DMA writes nowhere
-// else. The static lives for the program and belongs to this `Ring` alone (`take`), which the
-// transfer holds while the DMA runs. `prepare` links every descriptor before the DMA starts, and
-// the reader hands one back only once it has copied out what the DMA wrote.
+// else. That static, `WORDS`, lives for the program, and only a `Ring` touches it, through atomics.
+// `take` hands out one `Ring`, which the transfer holds while the DMA runs. `prepare` links every
+// descriptor before the DMA starts, and the reader hands one back only once it has copied out what
+// the DMA wrote.
 #[allow(unsafe_code, reason = "UHCI reads only into an unsafe `DmaRxBuffer`")]
 unsafe impl DmaRxBuffer for Ring {
     type View = Ring;

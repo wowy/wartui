@@ -48,8 +48,6 @@ const APPROVED: &[Approved] = &[
     site("firmware/common/src/health.rs", "vdd_mv", 2, "health::vdd_mv"),
     site("firmware/common/src/health.rs", "die_temp_c", 2, "health::die_temp_c"),
     site("firmware/p4-bridge/src/cache.rs", "map", 1, "cache::map"),
-    site("firmware/p4-bridge/src/host_rx.rs", "Ring::load", 1, "host_rx::Ring::load"),
-    site("firmware/p4-bridge/src/host_rx.rs", "Ring::store", 1, "Ring::store"),
     site(
         "firmware/p4-bridge/src/host_rx.rs",
         "impl DmaRxBuffer for Ring",
