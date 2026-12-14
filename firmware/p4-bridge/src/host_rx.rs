@@ -40,9 +40,10 @@
 //! `sw`, and the fences order them. Whether the alias takes an atomic read-modify-write is unknown,
 //! so none is used.
 //!
-//! **No cache line of the ring is ever dirty**, so none can be evicted over what the DMA wrote. The
-//! bootloader runs and loads elsewhere, start-up zeroes the ring through the alias, and the CPU
-//! never uses its cached address. The linker script reserves the same RAM in whole 64-byte lines,
+//! **No cache line of the ring is ever dirty**, so none can be evicted over what the DMA wrote. A
+//! software or watchdog reset drops whatever the last image left dirty there
+//! (`docs/p4-host-uart-findings.md`), the bootloader runs and loads elsewhere, start-up zeroes the
+//! ring through the alias, and the CPU never uses its cached address. The linker script reserves the same RAM in whole 64-byte lines,
 //! so no cached static shares one. The linker aligns the alias's section to only 4 bytes: the ring
 //! sits on a 64-byte line because it is the only static there, at the start of RAM. [`Ring::take`]
 //! asserts that at boot.

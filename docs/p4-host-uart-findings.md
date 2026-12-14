@@ -259,4 +259,17 @@ The same host binary ran the same steps against each build. The benched 3.0.8 is
 - The room was quiet, so the captures loaded the link lightly. The pulls are what loaded the
   receive ring, with `ReadSdFile` requests.
 
+The ring gets no cache maintenance at boot, so a line the last image left dirty over it would be
+evicted onto what the DMA wrote. A throwaway build checked whether a reset leaves one. It wrote
+all 8,704 of the ring's words through their cached address and reset at once. The next boot wrote
+the cache back over that range and counted the words that reached the ring:
+
+| Before the write-back | Boots read | Words that reached the ring |
+| --- | --- | --- |
+| A software reset | 4 | 0 |
+| An RTC watchdog reset | 2 | 0 |
+| No reset, the control on every boot | 6 | 8,704 |
+
+So neither reset keeps a dirty line.
+
 Not measured: a nearly full ring, and so the DMA's resume on a relinked tail.
