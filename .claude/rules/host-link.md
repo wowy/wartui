@@ -14,7 +14,10 @@ paths:
   - "firmware/p4-bridge/src/ble.rs"
   - "crates/wartui-app/src/ops/**"
   - "crates/wartui-app/src/view/**"
-  - "crates/wartui/src/main.rs"
+  - "crates/wartui/src/*.rs"
+  - "crates/wartui/src/flash/**"
+  - "crates/wartui-desktop/src/gps.rs"
+  - "crates/wartui-pager/src/capture.rs"
 ---
 
 # The host link

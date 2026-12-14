@@ -23,6 +23,13 @@ paths:
   - "crates/wartui-desktop/src/radio_os.rs"
   - "crates/wartui-pager/src/adapter/**"
   - "crates/wartui-pager/src/pairing.rs"
+  - "crates/wartui-pager/src/capture.rs"
+  - "crates/wartui/src/main.rs"
+  - "crates/wartui/src/bluetooth.rs"
+  - "crates/wartui-app/src/ops/pair.rs"
+  - "crates/wartui-ffi/src/radio.rs"
+  - "crates/wartui-mobile/src/link.rs"
+  - "android/app/src/main/kotlin/racing/deadbear/wartui/gatt/**"
   - "docs/wardrive-esp.md"
 ---
 

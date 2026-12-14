@@ -10,6 +10,9 @@ paths:
   - "crates/wartui-core/src/ota.rs"
   - "crates/wartui-app/src/session.rs"
   - "crates/wartui-app/src/view/**"
+  - "crates/wartui-app/src/ops/**"
+  - "crates/wartui/src/channels.rs"
+  - "crates/wartui/src/scan.rs"
 ---
 
 # The fleet planner
