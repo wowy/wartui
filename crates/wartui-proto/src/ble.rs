@@ -22,10 +22,9 @@
 //! longest an opened app waits to link. The run ends when none is dropped for [`REST_MAX_MS`]
 //! after a rest.
 //!
-//! **The C6 serves an ATT MTU of [`ATT_MTU`]**, so no write to Down carries more than
-//! [`DOWN_VALUE_MAX`] value bytes, and a central's own stack keeps to it. wartui's transport caps
-//! its pieces at [`DOWN_VALUE_MAX`] whatever the MTU, so it also updates a bridge whose C6 serves
-//! a larger one.
+//! **The C6 serves an ATT MTU of [`ATT_MTU`]**, the largest whose notification fits one link-layer
+//! packet. So no write to Down carries more than [`DOWN_VALUE_MAX`] value bytes: a central's own
+//! stack keeps to it, and wartui's transport caps its pieces there whatever the MTU.
 //!
 //! The C6 holds the stream it has yet to notify in a [`ByteRing`] of
 //! [`HOST_WINDOW_BYTES`](crate::radio_link::HOST_WINDOW_BYTES), which the P4's credit window
@@ -114,25 +113,35 @@ impl Rest {
     }
 }
 
-/// The ATT MTU the C6 serves.
+/// The most an L2CAP PDU can be and still go out as one link-layer packet: the data length the C6
+/// asks for, the largest there is.
+const LINK_LAYER_DATA_MAX: usize = 251;
+
+/// The L2CAP header ahead of every ATT PDU.
+const L2CAP_HEADER: usize = 4;
+
+/// The ATT MTU the C6 serves: the largest whose full notification fits one link-layer packet.
 ///
-/// A conforming central sends the C6 no ATT PDU over 182 bytes, so no L2CAP PDU over 186, and no
-/// ACL packet, nor any fragment its controller cuts from one, over 190 with its 4-byte header.
-/// The C6's controller hands over a packet of 193 to 198 bytes as a chain of two buffers, 190
-/// bytes in the first, so at this MTU none arrives as a chain (`docs/ble-host-link-findings.md`,
-/// "The host stop, found"). esp-radio 1.0.0-rc.0 copies a whole chain (esp-rs/esp-hal#6799),
-/// and no bench has run an MTU that lets one arrive, so the MTU stays (issue #641).
-pub const ATT_MTU: u16 = 182;
+/// A larger one is slower, since each notification is split on air
+/// (`docs/ble-host-link-findings.md`, "The packet pool at 251"). A notification must also fit one
+/// ACL packet, since esp-radio 1.0.0-rc.0's `send_packet` breaks a fragmented one
+/// (`docs/c6-ble-host-findings.md`, "Workarounds a production build needs"), and at this MTU it
+/// does.
+///
+/// A packet toward the C6 can arrive from its controller as a chain of buffers at this MTU.
+/// esp-radio 1.0.0-rc.0 copies the whole chain (esp-rs/esp-hal#6799), and an older one must not be
+/// used with it (`docs/ble-host-link-findings.md`, "The host stop, found").
+pub const ATT_MTU: u16 = 247;
 
 /// The most value bytes one write to Down carries: [`ATT_MTU`] less the ATT opcode and handle.
 ///
 /// A central on the C6's MTU cannot write more. wartui's transport caps its pieces at it whatever
-/// the MTU, so it also updates a bridge whose C6 serves a larger one.
+/// the MTU.
 pub const DOWN_VALUE_MAX: usize = ATT_MTU as usize - 3;
 
 const _: () = assert!(
-    ATT_MTU as usize + 8 <= 190,
-    "an ATT PDU of ATT_MTU bytes makes an ACL packet the C6's controller chains"
+    ATT_MTU as usize + L2CAP_HEADER <= LINK_LAYER_DATA_MAX,
+    "a notification of ATT_MTU bytes overflows one link-layer packet"
 );
 
 /// The host stream bytes the C6 holds until it notifies them: a byte ring, oldest first.

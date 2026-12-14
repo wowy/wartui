@@ -519,6 +519,63 @@ The production image then ran on the same bench:
   line.
 - **Not run:** a phone on the MTU of 182, and a central that sends more than the MTU it agreed.
 
+### The packet pool at 251
+
+Measured on 2026-12-13 and 14 on E6:A0, another carrier-10 P4 with its ten nodes, after the C6
+moved to esp-radio 1.0.0-rc.0, which copies a whole chained packet (esp-rs/esp-hal#6799). The host
+was a Mac mini (`Macmini9,1`) on Fedora Asahi 45, kernel 7.3.4, BlueZ 5.88, its built-in Broadcom
+adapter holding no other connection: 2M PHY and a 45 ms interval. D0:1C ran at 30 ms on another
+adapter, so these rates compare with each other and not with the ones above.
+
+The load ran on the branch `bench/ble-pool-mtu` (`64ccd195`), never merged. It adds a load
+generator to the P4, `wartui ble-bench`, and a copy of esp-radio that counts the chained packets
+and can put the old first-buffer copy back. 1 KB is 1,000 bytes.
+
+**The chain is safe on rc.0.** Both images served an ATT MTU of 247:
+
+| C6 image | Writes to Down | Result |
+| --- | --- | --- |
+| rc.0 as it is | 170 to 200 value bytes, 741 KB | 690 packets came as chains, all of 193 to 198 bytes. Digest verified, no restart |
+| rc.0 as it is | 182 to 187 value bytes, 741 KB | About 3,600 more chains. Digest verified, no restart |
+| First buffer only, as beta.1 copied | 170 to 200 value bytes | The link dropped after 1.9 s, and the P4 reported `C6 panicked: … the Bluetooth host stopped: Err(Controller(Unknown))` |
+
+**The rates**, each size flashed twice, in the order 182, 247, 251, 251, 247, 182:
+
+| ATT MTU | Pool | To the host, 60 s, four runs | Burst of 500 records, two runs | 1.5 MB to the device, full writes | The same, 179-byte writes |
+| --- | --- | --- | --- | --- | --- |
+| 182 | 186 | 134.6 to 137.9 KB/s | 138.4 and 141.5 KB/s | 135.4 to 137.2 s | the same writes |
+| 247 | 251 | 145.3 to 149.1 KB/s | 154.4 and 155.8 KB/s | 133.4 to 134.0 s | 137.0 and 137.6 s |
+| 251 | 255 | 111.5 to 117.3 KB/s | 119.2 and 110.2 KB/s | 132.8 to 133.5 s | 135.6 and 135.7 s |
+
+No run lost a record, re-sent an operation, failed a digest or restarted the C6.
+
+- **247 is about 9% faster toward the host than 182**, and its slowest run beats the fastest at 182.
+- **251 is the slowest.** Its notification makes a 255-byte L2CAP PDU, over the 251 bytes one
+  link-layer packet carries, so the controller splits each one on air (inferred). 255 is also the
+  largest pool the C6 can use, since `send_packet` still marks every ACL fragment a start.
+- **Toward the device the size hardly matters.** Writes of 244 bytes are about 2% faster than
+  writes of 179.
+
+**At 247, under longer load and lost links:**
+
+| Run | Result |
+| --- | --- |
+| 1.5 MB in writes of every size from 20 to 244 bytes | Digest verified, nothing re-sent |
+| 7.5 MB in writes of 170 to 244 bytes, 11.5 minutes | Five digests verified, nothing re-sent. The C6 stayed up, with 3,263 chains since its boot |
+| One `Down::HostBytes` in 50 discarded, 30 s | 147.8 KB/s, so the credit window did not shrink. 214 records lost in 102 gaps |
+
+A live `wartui run` came back from each lost link alike at both sizes. Times are from the link going
+down to the device's `Ready`:
+
+| Event | 182 | 247 |
+| --- | --- | --- |
+| `bluetoothctl disconnect` | 2.5 s | 2.4 s |
+| `wartui status` over USB (a takeover) | 15.1 s | 15.0 s |
+| `wartui reset` over USB | 14.8 s | 14.8 s |
+| Adapter off for 4 s, then on | 5.2 s after it came back | 5.2 s after it came back |
+
+So the C6's pool is 251 bytes and it serves an ATT MTU of 247.
+
 ## macOS
 
 Measured on 2026-11-20 on D0:1C with its ten nodes, from a Mac: macOS 27.2.1, its built-in Apple
@@ -721,6 +778,9 @@ re-subscribed checked the reconnect after it.
   esp-radio passes on only its first buffer. The C6 serves an ATT MTU of 182, so no packet a
   conforming central sends reaches that size, and wartui caps its own writes at 179 value bytes.
 - An ATT MTU of 182 costs about 4% of the saturated rate toward the bench PC.
+- esp-radio 1.0.0-rc.0 passes on the whole chain, so the C6 serves an ATT MTU of 247 since
+  2026-12-14, and wartui caps its writes at 244: see
+  [The packet pool at 251](#the-packet-pool-at-251).
 - A Mac pairs from its own dialog, scans ten nodes for 10 minutes with nothing lost, recovers
   from a takeover, a reset and its own Bluetooth going off, and runs both updates, with the
   reconnect fix.
@@ -744,6 +804,8 @@ re-subscribed checked the reconnect after it.
   sends under 3 KB/s.
 - **Updates from another central,** a phone or the Pi. Only the bench PC ran them.
 - **A phone on the ATT MTU of 182.** Each phone's rates were measured at 247.
+- **A phone, a Mac or the Pager on the ATT MTU of 247 with esp-radio 1.0.0-rc.0,** and an adapter
+  that holds other connections.
 - **A node rollback over Bluetooth.** It was not run.
 - **Why the saturated rate moves between two levels.** It is not the build: both images held the
   upper level through a later session of runs.

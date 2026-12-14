@@ -70,14 +70,17 @@
 //! "Reconnecting on a BE200"). TrouBLE reports only whether a request went out: an accepted one
 //! shows in `BleCounters`' `phy` and `interval_us`, and a refusal as no change.
 //!
-//! **Two esp-radio bugs set the packet pool** (`docs/c6-ble-host-findings.md`, "Workarounds a
-//! production build needs"). The packet pool holds 186 bytes, so the C6 serves an ATT MTU of
-//! [`ATT_MTU_MAX`], 182, and a notification carries at most [`VALUE_MAX`], 179 bytes. That keeps
-//! every notification in one ACL packet, so none fragments: esp-radio 1.0.0-rc.0 still marks every
-//! ACL fragment a start (`Cargo.toml`). 186 also keeps every central's packet under the 193 bytes
-//! the controller hands over as a chain of buffers (`docs/ble-host-link-findings.md`, "The host
-//! stop, found"). rc.0 copies a whole chain (esp-rs/esp-hal#6799), and no bench has run a pool
-//! that lets one arrive, so the pool stays at 186 (issue #641).
+//! **A full notification fills one link-layer packet.** The packet pool holds 251 bytes, so the C6
+//! serves an ATT MTU of [`ATT_MTU_MAX`], 247, and a notification carries at most [`VALUE_MAX`], 244
+//! bytes. A larger pool is slower, since each notification is split on air
+//! (`docs/ble-host-link-findings.md`, "The packet pool at 251"). A notification must also fit one
+//! ACL packet, since esp-radio 1.0.0-rc.0 marks every ACL fragment a start and a central drops a
+//! fragmented one (`docs/c6-ble-host-findings.md`, "Workarounds a production build needs").
+//!
+//! **A received packet may arrive as a chain of buffers**, at 193 to 198 bytes with its ACL header
+//! (`docs/ble-host-link-findings.md`, "The host stop, found"). esp-radio 1.0.0-rc.0 copies the
+//! whole chain (esp-rs/esp-hal#6799). An older one cuts it short, which stops TrouBLE's host, so
+//! it must not be used with this pool.
 //!
 //! **A central's parameter request never reaches the host.** `trouble-host`'s
 //! `connection-params-update` stays off, by choice, so the controller answers the request itself
@@ -271,9 +274,7 @@ const RESYNC_MAX: usize = 16;
 const OUTBOX_BYTES: usize = HOST_WINDOW_BYTES as usize + RESYNC_MAX;
 
 /// The ATT MTU the C6 serves: TrouBLE's packet pool less the 4-byte L2CAP header. No notification
-/// fragments, which esp-radio 1.0.0-rc.0 still breaks, and no central's packet reaches the size
-/// the controller hands over as a chain, which rc.0 handles but no bench has run yet, issue #641
-/// (`Cargo.toml`).
+/// fragments, which esp-radio 1.0.0-rc.0 breaks (`README.md`).
 const ATT_MTU_MAX: usize = wartui_proto::ble::ATT_MTU as usize;
 
 const _: () = assert!(

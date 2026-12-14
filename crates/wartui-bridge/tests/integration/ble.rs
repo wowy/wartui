@@ -185,8 +185,8 @@ fn ble_writer_keeps_lead_when_nothing_was_offered() {
 
 #[test]
 fn ble_writer_caps_piece_when_mtu_allows_more() {
-    // A write of more than 179 value bytes can reach the C6's host cut short (`wartui_proto::ble`).
-    for mtu in [247, 517] {
+    // The cap holds above the MTU the C6 serves (`wartui_proto::ble`).
+    for mtu in [251, 517] {
         let mut writer = DownWriter::new(mtu);
         let writes = alone(&mut writer, &to_node(1000));
         assert!(writes.len() > 1);

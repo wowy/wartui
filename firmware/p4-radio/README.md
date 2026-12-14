@@ -55,22 +55,23 @@ advertises the WardriveESP status beacon.
 - **The heap is 96 KB:** 64 KB of reclaimed bootloader RAM and 32 KB more. The Bluetooth controller
   and the scheduler under it are all that allocate.
 
-TrouBLE's packet pool is 186 bytes (`TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU` in
-`.cargo/config.toml`), so the ATT MTU is 182 (`wartui_proto::ble::ATT_MTU`). Two esp-radio bugs
-set that size
-([`c6-ble-host-findings.md`](../../docs/c6-ble-host-findings.md#workarounds-a-production-build-needs)).
+TrouBLE's packet pool is 251 bytes (`TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU` in
+`.cargo/config.toml`), so the ATT MTU is 247 (`wartui_proto::ble::ATT_MTU`). A full notification
+then fills one link-layer packet, and a larger pool is slower, since each is split on air
+([`ble-host-link-findings.md`](../../docs/ble-host-link-findings.md#the-packet-pool-at-251)).
 
-The first is still in esp-radio 1.0.0-rc.0: `send_packet` zeroes the high byte of every outgoing
-ACL header, which marks every ACL fragment as a start, so a central drops a fragmented notification
-and the stream stalls. A pool of at most 251 bytes keeps every notification in one ACL packet.
+Two things about esp-radio bear on that size:
 
-The second sets 186: the controller hands over a received ACL packet of 193 to 198 bytes, its
-4-byte header included, as a chain of buffers, and a chain that reaches TrouBLE short stops its
-host and restarts the C6. On a 182-byte MTU a central writes at most 179 value bytes to Down, and
-no packet it sends passes 190 bytes
-([`ble-host-link-findings.md`](../../docs/ble-host-link-findings.md#the-host-stop-found)).
-esp-radio 1.0.0-rc.0 copies a whole chain (esp-rs/esp-hal#6799), and no bench has run a pool that
-lets one arrive, so the pool stays at 186 (issue #641).
+- **A notification must fit one ACL packet.** esp-radio 1.0.0-rc.0's `send_packet` zeroes the high
+  byte of every outgoing ACL header, which marks every ACL fragment as a start, so a central drops
+  a fragmented notification and the stream stalls
+  ([`c6-ble-host-findings.md`](../../docs/c6-ble-host-findings.md#workarounds-a-production-build-needs)).
+  A pool of at most 251 bytes keeps every notification in one.
+- **Never use an esp-radio older than 1.0.0-rc.0 with this pool.** The controller hands over a
+  received ACL packet of 193 to 198 bytes, its 4-byte header included, as a chain of buffers. rc.0
+  copies the whole chain (esp-rs/esp-hal#6799). An older one passes on the first buffer alone,
+  which stops TrouBLE's host and restarts the C6
+  ([`ble-host-link-findings.md`](../../docs/ble-host-link-findings.md#the-host-stop-found)).
 
 Build from this directory, whose `.cargo/config.toml` sizes the pool; `src/ble.rs` fails the
 build when the pool and the MTU disagree.

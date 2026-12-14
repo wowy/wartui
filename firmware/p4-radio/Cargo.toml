@@ -49,16 +49,9 @@ static_cell = "2.1.1"
 # `esp-radio`'s `BleConnector` implements it from, so the connector plugs in as it is. `bt-hci`
 # resolves twice, 0.9 for `esp-radio` and 0.11 here: plain types with no global symbols.
 #
-# The packet pool holds an L2CAP PDU of 186 bytes, an ATT MTU of 182, set by
-# `TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU` in `.cargo/config.toml`. At most 251, every notification
-# fits one ACL packet at data length 251. That cap is still needed: esp-radio 1.0.0-rc.0's
-# `send_packet` zeroes the high byte of every outgoing ACL header, which marks each fragment a
-# start, so a central drops a fragmented notification and the stream stalls
-# (`docs/c6-ble-host-findings.md`, "Workarounds a production build needs"). 186 keeps every
-# central's packet under the 193 bytes the controller hands over as a chain of buffers
-# (`docs/ble-host-link-findings.md`, "The host stop, found"). rc.0 copies a whole chain
-# (esp-rs/esp-hal#6799), and no bench has run a pool that lets one arrive, so the pool stays at
-# 186 (issue #641).
+# The packet pool holds an L2CAP PDU of 251 bytes, an ATT MTU of 247, set by
+# `TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU` in `.cargo/config.toml`. `README.md` has why, and why an
+# `esp-radio` older than 1.0.0-rc.0 must not be used with it.
 #
 # `connection-params-update` stays off, by choice. Off, the controller answers a central's
 # parameter request itself and never waits on the host. On, the host must answer every one, and

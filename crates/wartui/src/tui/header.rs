@@ -3,7 +3,7 @@
 //!
 //! The first line names the link the run uses, `over usb` or `over bluetooth`, apart from
 //! `bluetooth` alone, which is the node that scans Bluetooth. Over Bluetooth it adds the link's
-//! MTU from the device's latest `Status`, since less than the C6's 182 is a slower link. It does
+//! MTU from the device's latest `Status`, since less than the C6's 247 is a slower link. It does
 //! not say the link is encrypted and bonded: the device serves no other, so a `Status` that
 //! arrived says so. Over USB it adds a bonded Bluetooth host connected to the C6, which waits
 //! while USB holds the device: that is why a phone goes unserved.
@@ -70,7 +70,7 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
 /// | `over usb` | the run reaches the device over USB |
 /// | `over usb; Bluetooth waits` | a host the device would serve is connected to the C6, and USB holds the device |
 /// | `over bluetooth` | over Bluetooth, before the device has reported the link |
-/// | `over bluetooth, MTU 182` | the link as the device last reported it |
+/// | `over bluetooth, MTU 247` | the link as the device last reported it |
 ///
 /// A central the device would not serve, one with no bond or no encryption, is not waiting for
 /// USB: the C6 drops it. `wartui status` names it.
@@ -509,7 +509,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(150, 20)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle_with(settings))).expect("drawing");
         let screen = terminal.backend().to_string();
-        assert!(screen.contains("— over bluetooth, MTU 182, connected"), "{screen}");
+        assert!(screen.contains("— over bluetooth, MTU 247, connected"), "{screen}");
     }
 
     #[test]

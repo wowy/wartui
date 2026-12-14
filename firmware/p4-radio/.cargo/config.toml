@@ -16,7 +16,7 @@ rustflags = [
 runner = "espflash flash --before no-reset --after no-reset --partition-table partitions.csv --erase-parts otadata --flash-mode dio --flash-freq 40mhz --flash-size 4mb"
 
 [env]
-# TrouBLE's packet pool, in bytes of L2CAP PDU: the ATT MTU of 182 (`wartui_proto::ble::ATT_MTU`)
-# and the 4-byte L2CAP header. No `default-packet-pool-mtu-*` feature offers that size, and
-# TrouBLE's build script reads this variable over a feature. `src/ble.rs` asserts the two agree.
-TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU = "186"
+# TrouBLE's packet pool, in bytes of L2CAP PDU: the ATT MTU of 247 (`wartui_proto::ble::ATT_MTU`)
+# and the 4-byte L2CAP header. It is set here, whatever TrouBLE's default, because its build script
+# reads this variable over a `default-packet-pool-mtu-*` feature. `src/ble.rs` asserts the two agree.
+TROUBLE_HOST_DEFAULT_PACKET_POOL_MTU = "251"

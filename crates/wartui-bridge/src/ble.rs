@@ -62,10 +62,8 @@
 //! **Writes.** Each host frame is encoded as on USB (`wire::encode_for_wire`). Down is a byte
 //! stream: the C6 forwards each write's bytes, and the P4 reassembles frames at each `0x00`. So
 //! the frames queued together go as one run, a write group ([`DownWriter`]), cut into pieces of the
-//! ATT MTU less its 3-byte header, and at most `ble::DOWN_VALUE_MAX`: 179 bytes at the C6's MTU of
-//! 182. A longer write can reach the C6's host cut short and stop it. The C6's MTU keeps every
-//! central to that size, and the transport caps its pieces too, for a bridge whose C6 serves more
-//! (`wartui_proto::ble` `//!`). A write is a stream fragment, so the first frame after every
+//! ATT MTU less its 3-byte header, and at most `ble::DOWN_VALUE_MAX`: 244 bytes at the C6's MTU of
+//! 247 (`wartui_proto::ble` `//!`). A write is a stream fragment, so the first frame after every
 //! connect goes behind a `0x00`, which ends whatever partial frame the P4's accumulator held from
 //! an earlier attachment. The byte shares that frame's first write (`wire::encode_for_wire`).
 //!
@@ -78,7 +76,7 @@
 //! which carry the largest frame and the leading `0x00`. A frame that would take a group past that
 //! waits for the next group. One larger than a whole group goes alone, in more writes than a group
 //! holds: that takes an ATT MTU under 168, and BlueZ asks for 517, so the link runs at the C6's
-//! 182. Every write as a request held the link too, at about 3.4 KB/s on a 30 ms interval. A
+//! 247. Every write as a request held the link too, at about 3.4 KB/s on a 30 ms interval. A
 //! request the C6 answers with an ATT error fails as any write does, and ends the connection. The
 //! transport is done with a group's commands once its request is answered or a write fails
 //! (`crate` docs), which is what paces an update's sender to the link (`crate::pace`).

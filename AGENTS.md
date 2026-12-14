@@ -942,15 +942,16 @@ edit stops; follow the pointer before changing the rule.
   a write short of that queue. A group carries the frames queued together, since Down is a byte
   stream. A request whose write the C6 dropped is refused, and the transport ends the connection.
   → `crates/wartui-bridge/src/ble.rs` `//!` § "Writes", `firmware/p4-radio/src/ble.rs` `//!`
-- **The C6 serves an ATT MTU of `ble::ATT_MTU` (182)**, so a write toward the bridge carries at
-  most `ble::DOWN_VALUE_MAX` (179) value bytes. That keeps every write under the size the C6's
-  controller hands over as a chain of buffers. esp-radio 1.0.0-rc.0 copies a whole chain
-  (esp-rs/esp-hal#6799), and no bench has run a size that lets one arrive, so the size stays
-  (issue #641). The size is TrouBLE's packet pool, set in
-  `firmware/p4-radio/.cargo/config.toml`, so the C6
-  builds from that directory, and `src/ble.rs` fails a build whose pool disagrees. wartui's
-  transport caps its writes at 179 whatever the MTU, so it updates a C6 that serves more.
-  → `crates/wartui-proto/src/ble.rs`, `ATT_MTU`
+- **The C6 serves an ATT MTU of `ble::ATT_MTU` (247)**, so a write toward the bridge carries at
+  most `ble::DOWN_VALUE_MAX` (244) value bytes, and wartui's transport caps its writes there
+  whatever the MTU. The size is TrouBLE's packet pool, 251 bytes, set in
+  `firmware/p4-radio/.cargo/config.toml`, so the C6 builds from that directory, and `src/ble.rs`
+  fails a build whose pool disagrees. One notification then fills one link-layer packet and fits
+  one ACL packet, which esp-radio 1.0.0-rc.0's `send_packet` still requires, so the pool goes no
+  higher. A received packet may arrive as a chain of buffers, which rc.0 copies whole
+  (esp-rs/esp-hal#6799): never use an esp-radio older than rc.0 with this pool.
+  → `crates/wartui-proto/src/ble.rs`, `ATT_MTU`; `firmware/p4-radio/README.md`;
+  `docs/ble-host-link-findings.md#the-packet-pool-at-251`
 - **A host matches the bridge's advertised id, never its name or address, and the wartui set
   advertises from its own static random address.** A phone that has linked reconnects by address,
   so on a shared address it lands on the wartui set and holds the C6's one connection. The set

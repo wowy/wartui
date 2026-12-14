@@ -937,7 +937,7 @@ mod tests {
         };
         assert_eq!(
             host_text(&status),
-            "bluetooth, encrypted and bonded, MTU 182, 2M PHY, 30 ms interval"
+            "bluetooth, encrypted and bonded, MTU 247, 2M PHY, 30 ms interval"
         );
     }
 
@@ -951,7 +951,7 @@ mod tests {
         };
         assert_eq!(
             host_text(&status),
-            "usb; a Bluetooth host is connected, encrypted, not bonded, MTU 182, 7.5 ms interval"
+            "usb; a Bluetooth host is connected, encrypted, not bonded, MTU 247, 7.5 ms interval"
         );
     }
 
