@@ -17,6 +17,7 @@ use wartui_app::view::{
     RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SettingsShown,
     Severity, ShareShown, SkyDate, SkyView, SlotShown, Totals, View,
 };
+use wartui_core::engine::WriteFailure;
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -568,7 +569,9 @@ pub enum Fault {
     BridgeIncompatible { bridge: Version, host: Version, standing: Standing },
     /// The link is down.
     LinkDown(LinkFault),
-    /// The store fell behind and dropped rows.
+    /// Writes to the capture failed, and their `rows` are lost. `failure` is what stopped them.
+    WriteFailed { rows: u64, failure: WriteFailure },
+    /// The store fell behind and its full queue dropped rows.
     StoreDropped { rows: u64 },
     /// Channels of the pool in no share of the bridge's plan, as channel numbers.
     Unswept { pool: ChannelPool, channels: Vec<u8> },
@@ -590,6 +593,15 @@ pub enum Fault {
     FanStopped { duty_pct: u8 },
     /// A node restarted from a fault. `node` is its name: its slot's label.
     NodeRestarted { node: String, cause: ResetCause, times: u32 },
+}
+
+/// What stopped the capture's writes.
+#[uniffi::remote(Enum)]
+pub enum WriteFailure {
+    /// The disk is full. It stands once seen, whatever fails after it.
+    Full,
+    /// Anything else the store reported. The log has its account.
+    Other,
 }
 
 /// Why the link is down.

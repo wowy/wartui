@@ -16,7 +16,8 @@ use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
     AidAction, AidEvent, Command, Counters, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, EngineConfig,
     Event, FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M,
-    StorePeaks, StoreStats, TIME_ACC, board_text, power_cycled_text, sd_formatted_text,
+    StorePeaks, StoreStats, TIME_ACC, WriteFailure, board_text, power_cycled_text,
+    sd_formatted_text,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
@@ -3358,7 +3359,7 @@ fn engine_records_host_status_when_host_sample_arrives() {
     engine.handle(Event::Link(LinkEvent::Garbled(LinkError::Corrupt)), clock.at(1));
 
     let sample = HostSample {
-        store: StoreStats { written: 40, dropped: 2 },
+        store: StoreStats { written: 40, dropped: 2, failed: 3, failure: Some(WriteFailure::Full) },
         peaks: StorePeaks { queue: 17, commit_us: 5_300 },
         health: Health {
             throttled: Some(0x50005),
@@ -3377,7 +3378,8 @@ fn engine_records_host_status_when_host_sample_arrives() {
             duplicate_batches: 1,
             garbled: 1,
             store_written: 40,
-            store_dropped: 2,
+            // Every row lost, whichever way.
+            store_dropped: 5,
             store_queue_peak: 17,
             store_commit_peak_us: 5_300,
             throttled: Some(0x50005),

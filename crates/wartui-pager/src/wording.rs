@@ -36,6 +36,7 @@ use wartui_app::view::{
     ShareShown, View,
 };
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
+use wartui_core::engine::WriteFailure;
 use wartui_core::nmea::Constellation;
 use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
@@ -361,6 +362,14 @@ pub fn fault(fault: &Fault) -> String {
         Fault::LinkDown(link) => {
             let named = bluetooth::link_fault(link.kind, &link.detail);
             format!("link down: {}", named.as_ref().unwrap_or(&link.detail))
+        }
+        Fault::WriteFailed { rows, failure } => {
+            let what = match failure {
+                WriteFailure::Full => "disk full",
+                WriteFailure::Other => "write failed",
+            };
+            let plural = if *rows == 1 { "" } else { "s" };
+            format!("{what}: {} row{plural} not saved", thousands(*rows))
         }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {

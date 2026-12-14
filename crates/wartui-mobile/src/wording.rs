@@ -2,9 +2,9 @@
 //! `wartui_app::view` decides what to say; this only words it.
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
-//! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`, `FeedLoss`,
-//! `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or `DisconnectCause` fails to compile
-//! here until it is worded.
+//! `Fault`, `WriteFailure`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`,
+//! `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or `DisconnectCause` fails to
+//! compile here until it is worded.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
@@ -25,6 +25,7 @@ use wartui_app::view::{
 };
 use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
+use wartui_core::engine::WriteFailure;
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -280,6 +281,14 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link_fault(link)),
+        Fault::WriteFailed { rows, failure } => {
+            let what = match failure {
+                WriteFailure::Full => "storage full",
+                WriteFailure::Other => "write failed",
+            };
+            let plural = if *rows == 1 { "" } else { "s" };
+            format!("{what}: {} row{plural} not saved", thousands(*rows))
+        }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
@@ -989,6 +998,8 @@ mod tests {
                 standing: Standing::Apart { older: End::Bridge },
             },
             Fault::LinkDown(link(LinkFaultKind::Other)),
+            Fault::WriteFailed { rows: 1_204, failure: WriteFailure::Full },
+            Fault::WriteFailed { rows: 1_204, failure: WriteFailure::Other },
             Fault::StoreDropped { rows: 1_200 },
             Fault::Unswept { pool: ChannelPool::All, channels: vec![165] },
             Fault::GpsUnreadable { reason: "unplugged".to_owned() },
@@ -1098,6 +1109,14 @@ mod tests {
             assert_eq!(jargon_in(text), None, "{text}");
         }
         assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
+    }
+
+    #[test]
+    fn wording_names_cause_and_rows_when_writes_fail() {
+        let said = |rows, failure| fault(&Fault::WriteFailed { rows, failure });
+        assert_eq!(said(1_204, WriteFailure::Full), "storage full: 1,204 rows not saved");
+        assert_eq!(said(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
+        assert_eq!(said(1, WriteFailure::Full), "storage full: 1 row not saved");
     }
 
     #[test]

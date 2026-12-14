@@ -85,7 +85,9 @@ pub use aid::{
     POSITION_ACC_M, TIME_ACC,
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
-pub use event::{ActionBatch, Command, Event, HostSample, Now, StorePeaks, StoreStats};
+pub use event::{
+    ActionBatch, Command, Event, HostSample, Now, StorePeaks, StoreStats, WriteFailure,
+};
 pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
 pub use node::NodeState;
 pub use scan::FIX_WAIT;
@@ -405,7 +407,7 @@ impl FleetEngine {
             incompatible: c.incompatible,
             lag_peak_us: std::mem::take(&mut self.lag_peak_us),
             store_written: sample.store.written,
-            store_dropped: sample.store.dropped,
+            store_dropped: sample.store.lost(),
             store_queue_peak: sample.peaks.queue,
             store_commit_peak_us: sample.peaks.commit_us,
             throttled: health.throttled,

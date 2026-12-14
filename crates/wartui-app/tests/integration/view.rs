@@ -16,6 +16,7 @@ use wartui_app::view::{
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
     EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot, StoreStats,
+    WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
 use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
@@ -856,6 +857,24 @@ fn view_lists_link_fault_first_when_link_is_down() {
 }
 
 #[test]
+fn view_lists_failed_writes_before_dropped_rows_when_store_loses_either() {
+    let faults = |dropped, failed, failure| {
+        let mut snapshot = running(Vec::new());
+        snapshot.store = StoreStats { written: 40, dropped, failed, failure };
+        usb(&snapshot).faults
+    };
+    let (full, other) = (WriteFailure::Full, WriteFailure::Other);
+    assert_eq!(faults(0, 0, None), []);
+    assert_eq!(faults(7, 0, None), [Fault::StoreDropped { rows: 7 }]);
+    assert_eq!(faults(0, 9, Some(full)), [Fault::WriteFailed { rows: 9, failure: full }]);
+    assert_eq!(faults(0, 9, Some(other)), [Fault::WriteFailed { rows: 9, failure: other }]);
+    assert_eq!(
+        faults(7, 9, Some(full)),
+        [Fault::WriteFailed { rows: 9, failure: full }, Fault::StoreDropped { rows: 7 }]
+    );
+}
+
+#[test]
 fn view_lists_link_fault_of_kind_other_when_transport_names_no_cause() {
     for cause in [Some(DisconnectCause::Other), None] {
         let view = down(Some("no device found"), cause);
@@ -936,6 +955,7 @@ fn view_lists_every_fault_most_urgent_first_when_all_are_raised() {
     snapshot.link_error = Some("unplugged".to_owned());
     snapshot.link_cause = Some(DisconnectCause::NotBonded);
     snapshot.store.dropped = 7;
+    (snapshot.store.failed, snapshot.store.failure) = (8, Some(WriteFailure::Full));
     snapshot.pool = Some(ChannelPool::Us);
     snapshot.unreachable = ChannelSet::from_run(IndexRun::new(14, 16));
     let mut gps = receiver(GpsStatus::Failed("gone".to_owned()), &snapshot);
@@ -956,6 +976,7 @@ fn view_lists_every_fault_most_urgent_first_when_all_are_raised() {
         faults,
         [
             Fault::LinkDown(link),
+            Fault::WriteFailed { rows: 8, failure: WriteFailure::Full },
             Fault::StoreDropped { rows: 7 },
             Fault::Unswept { pool: ChannelPool::Us, channels: vec![36, 40, 44] },
             Fault::GpsUnreadable { reason: "gone".to_owned() },

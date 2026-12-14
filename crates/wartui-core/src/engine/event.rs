@@ -199,9 +199,30 @@ impl ActionBatch {
 pub struct StoreStats {
     /// Rows written.
     pub written: u64,
-    /// Rows dropped because the store fell behind. Losing an observation beats stalling the engine,
-    /// but it must show.
+    /// Rows dropped because the store fell behind and its queue was full. Losing an observation
+    /// beats stalling the engine, but it must show.
     pub dropped: u64,
+    /// Rows lost to a batch that would not commit.
+    pub failed: u64,
+    /// What stopped the batches in `failed`, or `None` while it is 0.
+    pub failure: Option<WriteFailure>,
+}
+
+impl StoreStats {
+    /// Every row lost, whether to a full queue or a failed batch.
+    #[must_use]
+    pub const fn lost(&self) -> u64 {
+        self.dropped.saturating_add(self.failed)
+    }
+}
+
+/// What stopped the store's batches from committing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFailure {
+    /// The disk is full. It outranks [`Self::Other`] once seen, because it names the fix.
+    Full,
+    /// Anything else SQLite reported. The log has its account.
+    Other,
 }
 
 /// The store's largest figures since they were last taken, for a [`HostSample`].

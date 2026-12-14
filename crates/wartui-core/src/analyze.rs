@@ -50,6 +50,10 @@
 //! and counts the rows whose lag peak reached the line that makes a heartbeat too stale to answer.
 //! That line is the capture link's (`engine::behind_us`), wider over Bluetooth than over USB.
 //!
+//! A disk that fills stops `host_status` rows with the rest, so their count of lost rows can end
+//! short. [`LossSummary::write_failed`] is the store's own count of the rows lost to failed writes,
+//! written at the close.
+//!
 //! Every since-boot count is rebased by the engine's `advance_since_boot`, and the first row is a
 //! baseline only (per slot and board, for heartbeats): what was dropped before the capture is not
 //! the capture's. Analyze infers restarts from `counter`. Live, the engine also reads a heartbeat's
@@ -83,7 +87,7 @@ use wartui_proto::mac::Mac;
 
 use crate::engine::{advance_since_boot, behind_us, supply_dropped_from};
 use crate::record::HostLink;
-use crate::store::{capture_link, parse_kind};
+use crate::store::{ROWS_WRITE_FAILED, capture_link, parse_kind};
 
 /// What a capture lost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,6 +100,9 @@ pub struct LossSummary {
     pub nodes: Vec<NodeLoss>,
     /// The host's own figures, or `None` when the capture holds no `host_status` row.
     pub host: Option<HostLoss>,
+    /// Rows lost to failed writes, as the store counted them at the close. `None` when the capture
+    /// records none: there were none, the capture was cut off, or the disk was full at the close.
+    pub write_failed: Option<u64>,
 }
 
 /// What the bridge received and dropped during the capture. Exact but for `link_lost`.
@@ -247,7 +254,8 @@ pub struct HostLoss {
     pub undecodable: u64,
     /// Frames from a build speaking another wire version or layout.
     pub incompatible: u64,
-    /// Rows the store dropped.
+    /// Rows the store lost, to a full queue or a failed write. Read off the rows that did save, so
+    /// what was lost after the last of them is not in it.
     pub store_dropped: u64,
     /// Rows whose lag peak reached the capture link's threshold (`engine::behind_us`): samples in
     /// which the host fell behind the bridge.
@@ -351,7 +359,16 @@ pub fn losses(conn: &Connection) -> rusqlite::Result<LossSummary> {
     heartbeats(conn, &mut nodes)?;
     batches(conn, &mut nodes)?;
     let nodes = nodes.into_values().collect();
-    Ok(LossSummary { link, bridge, nodes, host: host(conn, link)? })
+    let (host, write_failed) = (host(conn, link)?, write_failed(conn)?);
+    Ok(LossSummary { link, bridge, nodes, host, write_failed })
+}
+
+/// The rows the store recorded as lost to failed writes.
+fn write_failed(conn: &Connection) -> rusqlite::Result<Option<u64>> {
+    let value: Option<String> = conn
+        .query_row("SELECT v FROM kv WHERE k = ?1", [ROWS_WRITE_FAILED], |row| row.get(0))
+        .optional()?;
+    Ok(value.and_then(|rows| rows.parse().ok()))
 }
 
 /// What carried the capture's nodes, and the board each slot held last: its `node` row with the

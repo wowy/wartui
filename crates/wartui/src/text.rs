@@ -31,6 +31,12 @@ pub(crate) fn thousands(n: u64) -> String {
     out
 }
 
+/// `1,204 rows not saved`.
+pub(crate) fn rows_not_saved(rows: u64) -> String {
+    let plural = if rows == 1 { "" } else { "s" };
+    format!("{} row{plural} not saved", thousands(rows))
+}
+
 /// `buffer full` and the non-zero counts of sightings a full pending buffer refused, or
 /// `None` when both are zero. The TUI footer prints the same text.
 pub(crate) fn buffer_full(wifi: u64, ble: u64) -> Option<String> {

@@ -14,7 +14,7 @@ use wartui_app::view::{
     ReceiverSummary, ReceiverView, View,
 };
 use wartui_bridge::{DisconnectCause, TransportError};
-use wartui_core::engine::{NO_CARRIER, power_cycled_text};
+use wartui_core::engine::{NO_CARRIER, WriteFailure, power_cycled_text};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
@@ -80,6 +80,14 @@ fn wording_never_says_jargon_when_given_any_fault() {
     for fault in every_fault().iter().chain(&restarts) {
         assert_plain(&wording::fault(fault));
     }
+}
+
+#[test]
+fn wording_names_cause_and_rows_when_writes_fail() {
+    let said = |rows, failure| wording::fault(&Fault::WriteFailed { rows, failure });
+    assert_eq!(said(1_204, WriteFailure::Full), "disk full: 1,204 rows not saved");
+    assert_eq!(said(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
+    assert_eq!(said(1, WriteFailure::Full), "disk full: 1 row not saved");
 }
 
 #[test]

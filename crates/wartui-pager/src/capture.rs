@@ -144,7 +144,7 @@ pub struct Summary {
     pub file: String,
     /// Rows written.
     pub written: u64,
-    /// Rows dropped.
+    /// Rows lost, whether to a full write queue or a failed write.
     pub dropped: u64,
     /// Ports still held after the stop.
     pub held: Vec<String>,
@@ -258,11 +258,11 @@ pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandl
         Ok(end) => {
             tracing::info!(
                 written = end.report.written,
-                dropped = end.report.dropped,
+                lost = end.report.lost(),
                 "capture stopped"
             );
             summary.written = end.report.written;
-            summary.dropped = end.report.dropped;
+            summary.dropped = end.report.lost();
             (summary, Some(end.link))
         }
         Err(error) => {

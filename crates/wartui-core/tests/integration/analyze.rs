@@ -13,7 +13,7 @@ use wartui_core::record::{
     BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodeSeen, Observation,
     Record,
 };
-use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
+use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly, open_readwrite};
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
 use wartui_proto::link::{BluetoothStatus, QueueId, QueueStat, QueueStats, RadioLinkStats};
 use wartui_proto::mac::Mac;
@@ -865,6 +865,18 @@ fn analyze_reads_host_deltas_and_peaks_when_host_rows_present() {
             battery_min_mv: Some(3_620),
         }
     );
+}
+
+#[test]
+fn analyze_reads_failed_writes_only_when_capture_records_them() {
+    let (dir, conn) = capture(vec![host_row(10, 0, None, None, None)]);
+    assert_eq!(losses(&conn).unwrap().write_failed, None);
+    // The key the store writes at the close.
+    let writer = open_readwrite(&dir.path().join("wartui.db")).expect("a second connection");
+    writer
+        .execute("INSERT INTO kv (k, v) VALUES ('capture.rows_write_failed', '1204')", [])
+        .expect("the key");
+    assert_eq!(losses(&conn).unwrap().write_failed, Some(1_204));
 }
 
 #[test]

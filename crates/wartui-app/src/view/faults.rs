@@ -16,7 +16,7 @@
 //! has been added since 0.1, so nothing the capture does is gated by the bridge's minor yet.
 
 use wartui_bridge::DisconnectCause;
-use wartui_core::engine::Snapshot;
+use wartui_core::engine::{Snapshot, WriteFailure};
 use wartui_core::gps::{GpsStatus, GpsView};
 use wartui_proto::bus::Version;
 use wartui_proto::fan::FanDuty;
@@ -81,7 +81,15 @@ pub enum Fault {
     },
     /// The link is down. First, because with the link down nothing else updates.
     LinkDown(LinkFault),
-    /// The store fell behind and dropped rows.
+    /// Writes to the capture failed, and their rows are lost. Ahead of [`Self::StoreDropped`],
+    /// since a full disk loses every row until it has room.
+    WriteFailed {
+        /// Rows lost.
+        rows: u64,
+        /// What stopped the writes.
+        failure: WriteFailure,
+    },
+    /// The store fell behind and its full queue dropped rows.
     StoreDropped {
         /// Rows dropped.
         rows: u64,
@@ -215,6 +223,11 @@ pub(super) fn of(snapshot: &Snapshot, nodes: &[NodeRow]) -> (Vec<Note>, Vec<Faul
         && let Standing::Fewer { older } = bridge.standing()
     {
         notes.push(Note::BridgeMinorApart { bridge: bridge.version, host: BRIDGE_VERSION, older });
+    }
+    if snapshot.store.failed > 0 {
+        // The store names a kind with every failed row. Without one the loss still shows.
+        let failure = snapshot.store.failure.unwrap_or(WriteFailure::Other);
+        faults.push(Fault::WriteFailed { rows: snapshot.store.failed, failure });
     }
     if snapshot.store.dropped > 0 {
         faults.push(Fault::StoreDropped { rows: snapshot.store.dropped });

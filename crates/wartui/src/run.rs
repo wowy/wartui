@@ -30,8 +30,9 @@ use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
 use wartui_app::upload::Endpoints;
 use wartui_app::zone;
+use wartui_core::engine::WriteFailure;
 use wartui_core::gps::Gps;
-use wartui_core::store::{StoreConfig, StoreError};
+use wartui_core::store::{StoreConfig, StoreError, StoreReport};
 use wartui_core::ubx;
 use wartui_desktop::config::ConfigFile;
 use wartui_desktop::gps::GpsConfig;
@@ -298,7 +299,7 @@ pub async fn run(args: Args) -> Result<()> {
     let outcome = tui::run(session.snapshots(), session.controls(), upload).await;
     // Always stopped, even when the view failed: this is what commits the last batch and writes
     // the capture's end time. The link it gives back closes as `main` returns.
-    session.stop().await?;
+    let report = session.stop().await?.report;
     if let Some(gps) = &gps {
         // Worth having even though the reader's timeout is short: a thread left
         // reading a port the next run wants to open is a confusing failure.
@@ -307,6 +308,9 @@ pub async fn run(args: Args) -> Result<()> {
 
     outcome?;
     println!("Capture written to {}", db.display());
+    if let Some(line) = loss_line(&report) {
+        println!("{line}");
+    }
     if holds_test_data {
         println!(
             "It holds test data (made with --sim or --lat/--lon), so it is never uploaded. \n\
@@ -366,9 +370,46 @@ pub async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// What the capture did not keep, and why when the disk filled up, or `None` when it kept every
+/// row.
+fn loss_line(report: &StoreReport) -> Option<String> {
+    let lost = report.lost();
+    let why = match report.failure {
+        Some(WriteFailure::Full) => ": the disk filled up",
+        Some(WriteFailure::Other) | None => "",
+    };
+    (lost > 0).then(|| format!("{}{why}", crate::text::rows_not_saved(lost)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GpsChoice, gps_choice, test_data};
+    use super::{GpsChoice, StoreReport, WriteFailure, gps_choice, loss_line, test_data};
+
+    #[test]
+    fn run_cmd_says_nothing_lost_when_every_row_is_saved() {
+        let report = StoreReport { written: 48_211, ..StoreReport::default() };
+        assert_eq!(loss_line(&report), None);
+    }
+
+    #[test]
+    fn run_cmd_counts_both_losses_when_rows_are_not_saved() {
+        let mut report = StoreReport { dropped: 204, ..StoreReport::default() };
+        assert_eq!(loss_line(&report).as_deref(), Some("204 rows not saved"));
+        (report.failed, report.failure) = (1_000, Some(WriteFailure::Other));
+        assert_eq!(loss_line(&report).as_deref(), Some("1,204 rows not saved"));
+        report = StoreReport { dropped: 1, ..StoreReport::default() };
+        assert_eq!(loss_line(&report).as_deref(), Some("1 row not saved"));
+    }
+
+    #[test]
+    fn run_cmd_names_full_disk_within_58_columns_when_writes_failed_on_one() {
+        let failure = Some(WriteFailure::Full);
+        let full = |failed| StoreReport { failed, failure, ..StoreReport::default() };
+        let line = loss_line(&full(1_204));
+        assert_eq!(line.as_deref(), Some("1,204 rows not saved: the disk filled up"));
+        let longest = loss_line(&full(999_999_999_999)).expect("a loss");
+        assert!(longest.chars().count() <= 58, "{longest}");
+    }
 
     #[test]
     fn run_cmd_reads_only_device_receiver_when_gps_is_device() {

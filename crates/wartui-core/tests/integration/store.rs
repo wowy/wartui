@@ -21,8 +21,8 @@ use wartui_core::record::{
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, SCHEMA_VERSION, Store, StoreConfig, StoreError,
-    UploadSite, capture_link, fold_wal, is_simulated, last_upload, open_readonly, open_readwrite,
-    record_upload, set_upload_result,
+    UploadSite, WriteFailure, capture_link, fold_wal, is_simulated, last_upload, open_readonly,
+    open_readwrite, record_upload, set_upload_result,
 };
 use wartui_proto::bus::{
     BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
@@ -183,7 +183,7 @@ fn store_records_initial_provenance_when_capture_created() {
         settings.ends_with(";ble_slot=none;ble_node=none;planner=none;sparse_nodes=none"),
         "{settings}"
     );
-    assert_eq!(store.close().dropped, 0);
+    assert_eq!(store.close().lost(), 0);
 }
 
 #[test]
@@ -1754,7 +1754,131 @@ fn store_drops_without_blocking_when_queue_full() {
     let dropped = store.submit(flood);
 
     assert!(dropped > 0, "a depth-1 queue and no draining should overflow");
-    assert_eq!(store.stats().dropped, dropped as u64, "and say so in the stats");
+    let stats = store.stats();
+    assert_eq!(stats.dropped, dropped as u64, "and say so in the stats");
+    assert_eq!((stats.failed, stats.failure), (0, None), "no write failed");
+    assert_eq!(stats.lost(), dropped as u64);
+}
+
+/// A store of small batches whose writer may grow the database no further than `max_pages`.
+fn capped(path: &std::path::Path, max_pages: u32) -> Store {
+    let mut config = StoreConfig::new(path);
+    config.batch_rows = 8;
+    config.batch_interval = Duration::from_millis(10);
+    config.max_pages = Some(max_pages);
+    Store::create(&config, &CaptureInfo::default(), EPOCH_MS).expect("creating the store")
+}
+
+/// Sightings past what [`capped`]'s 64 pages hold, each with a 1 KiB body.
+fn overfill() -> Vec<Record> {
+    (0..512)
+        .map(|n| {
+            let mut record = observation(SLOT, [n as u8; 6], -60, EPOCH_MS, Fix::none());
+            let Record::Observation(obs) = &mut record else { unreachable!() };
+            obs.raw_body = vec![0xA5; 1024];
+            record
+        })
+        .collect()
+}
+
+/// Make every `raw_frame` insert into the capture at `path` fail, for a reason that is not room.
+fn refuse_raw_frames(path: &std::path::Path) {
+    let conn = open_readwrite(path).expect("a second connection");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON raw_frame
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .expect("the trigger");
+}
+
+fn raw_frame() -> Record {
+    Record::Raw(RawFrame { rx_at_ms: EPOCH_MS, slot: SLOT, kind: 1, bytes: vec![1, 2, 3] })
+}
+
+/// The capture's end time, and the rows it records as lost to failed writes.
+fn closed_out(path: &std::path::Path) -> (Option<i64>, Option<String>) {
+    let conn = open_readonly(path).expect("reopening read-only");
+    let ended = conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("a row");
+    let failed = conn
+        .prepare("SELECT v FROM kv WHERE k = 'capture.rows_write_failed'")
+        .expect("kv query")
+        .query_map([], |r| r.get(0))
+        .expect("kv rows")
+        .next()
+        .transpose()
+        .expect("text");
+    (ended, failed)
+}
+
+#[test]
+fn store_counts_failed_rows_as_full_and_closes_out_when_database_cannot_grow() {
+    // The page cap makes SQLite answer SQLITE_FULL, as a full disk does.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let store = capped(&path, 64);
+    assert_eq!(store.submit(overfill()), 0, "the queue holds them all");
+    wait_for("a batch to fail", || store.stats().failed > 0);
+    assert_eq!(store.stats().failure, Some(WriteFailure::Full), "named while it runs");
+
+    let report = store.close();
+    assert_eq!(report.failure, Some(WriteFailure::Full));
+    assert_eq!(report.dropped, 0);
+    assert!(report.written > 0, "what fitted before the cap is kept: {report:?}");
+    assert_eq!(report.written + report.failed, 512, "{report:?}");
+    assert_eq!(report.lost(), report.failed);
+
+    let (ended, failed) = closed_out(&path);
+    assert!(ended.is_some(), "an update of the capture row adds no page, so the cap lets it by");
+    assert_eq!(failed, Some(report.failed.to_string()));
+    let conn = open_readonly(&path).expect("reopening read-only");
+    let kept: i64 =
+        conn.query_row("SELECT COUNT(*) FROM observation", [], |r| r.get(0)).expect("a count");
+    assert_eq!(kept as u64, report.written, "a failed batch leaves no row behind");
+}
+
+#[test]
+fn store_types_failure_as_other_when_write_fails_with_room_left() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let store = store(&dir);
+    refuse_raw_frames(&path);
+    assert_eq!(store.submit(vec![raw_frame()]), 0);
+    let report = store.close();
+    assert_eq!((report.failed, report.failure), (1, Some(WriteFailure::Other)));
+    assert_eq!(report.dropped, 0);
+    assert_eq!(closed_out(&path).1.as_deref(), Some("1"));
+}
+
+#[test]
+fn store_keeps_full_when_later_write_fails_otherwise() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let store = capped(&path, 64);
+    // Made while there is room, and met only once there is none.
+    refuse_raw_frames(&path);
+    assert_eq!(store.submit(overfill()), 0);
+    let settled = || {
+        let stats = store.stats();
+        stats.written + stats.failed == 512
+    };
+    wait_for("every sighting to be written or lost", settled);
+    let full = store.stats();
+    assert_eq!(full.failure, Some(WriteFailure::Full));
+
+    assert_eq!(store.submit(vec![raw_frame()]), 0);
+    wait_for("the refused frame", || store.stats().failed == full.failed + 1);
+    assert_eq!(store.close().failure, Some(WriteFailure::Full), "it names the fix");
+}
+
+#[test]
+fn store_omits_failed_rows_key_when_every_write_lands() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = store(&dir);
+    assert_eq!(store.submit(vec![raw_frame()]), 0);
+    assert_eq!(store.close().lost(), 0);
+    let (ended, failed) = closed_out(&dir.path().join("wartui.db"));
+    assert!(ended.is_some());
+    assert_eq!(failed, None);
 }
 
 #[test]
@@ -1796,7 +1920,7 @@ fn store_reports_batch_timings_on_close_when_asked() {
     let report = store.close();
 
     assert_eq!(report.written, 20);
-    assert_eq!(report.dropped, 0);
+    assert_eq!(report.lost(), 0);
     // Two full batches of eight, then the four left over at close.
     let rows: Vec<usize> = report.batches.iter().map(|b| b.rows).collect();
     assert_eq!(rows, [8, 8, 4], "{report:?}");

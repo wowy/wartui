@@ -68,7 +68,7 @@ async fn drive_stores_sightings_that_export_when_fleet_simulated() {
     assert_eq!(snapshot.nodes.len(), 3, "every simulated node should have been seen");
     assert!(snapshot.counters.observations > 0, "and should have reported something");
     assert_eq!(snapshot.counters.undecodable, 0, "the decoder agrees with the simulator");
-    assert_eq!(snapshot.store.dropped, 0, "nothing should be dropped at this rate");
+    assert_eq!(snapshot.store.lost(), 0, "nothing should be lost at this rate");
 
     let conn = open_readonly(&path).expect("reopening the capture");
     let stored: i64 =
@@ -210,7 +210,7 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
         .expect("the device takes the planner");
     tokio::time::sleep(Duration::from_secs(1)).await;
     stop_tx.send(()).expect("stop");
-    assert_eq!(capture.await.expect("capture").dropped, 0);
+    assert_eq!(capture.await.expect("capture").lost(), 0);
     let conn = open_readonly(&path).expect("read-only capture");
     let mut stmt = conn
         .prepare("SELECT v FROM kv WHERE k LIKE 'capture.settings.%' ORDER BY k")

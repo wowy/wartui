@@ -392,7 +392,7 @@ pub async fn run(args: Args) -> Result<()> {
     let batches: Vec<_> =
         store_report.batches.iter().filter(|b| b.committed_at >= measured_from).collect();
     let rows_written: u64 = batches.iter().map(|b| b.rows as u64).sum();
-    let rows_dropped = store_report.dropped.saturating_sub(before.store.dropped);
+    let rows_dropped = store_report.lost().saturating_sub(before.store.lost());
 
     let timeline: Vec<Report> = slices
         .iter()
@@ -708,7 +708,7 @@ fn mark(
         at,
         observations: snapshot.counters.observations,
         written: snapshot.store.written,
-        dropped: snapshot.store.dropped,
+        dropped: snapshot.store.lost(),
         idle_windows,
         process: io::ProcessIo::read(),
         device: device.and_then(io::Device::stat),

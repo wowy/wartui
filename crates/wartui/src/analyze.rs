@@ -143,8 +143,10 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
         // No status reply at all, where the link is the first suspect.
         let _ = writeln!(text, "  {:<11}{}  no status reply", "host link", link.name());
     }
-    if let Some(host) = &loss.host {
-        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.link));
+    // A disk full from the start keeps no host row, and the rows it lost are still the answer.
+    let host = loss.host.or_else(|| loss.write_failed.map(|_| HostLoss::default()));
+    if let Some(host) = &host {
+        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.write_failed, loss.link));
         if let Some(health) = health_line(host) {
             let _ = writeln!(text, "  {:<11}{health}", "health");
         }
@@ -230,10 +232,12 @@ fn radio_link_line(radio_link: &RadioLinkLoss) -> String {
     line
 }
 
-/// The host's figures, each clause only when non-zero but `not saved`, the rows the store
-/// dropped, which is the answer even at 0. `skipped` counts frames read and deliberately not
-/// stored. `behind` names the capture link's threshold.
-fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
+/// The host's figures, each clause only when non-zero but `not saved`, the rows the store lost,
+/// which is the answer even at 0. `write_failed` is how many of those failed writes took. The host
+/// rows a full disk refuses leave their own count short of it, so `not saved` is never the lower.
+/// `skipped` counts frames read and deliberately not stored. `behind` names the capture link's
+/// threshold.
+fn host_line(host: &HostLoss, write_failed: Option<u64>, link: Option<HostLink>) -> String {
     let nonzero = |n: u64, what: &str| (n > 0).then(|| format!("{} {what}", thousands(n)));
     let mut clauses = Vec::new();
     let not_stored = host.duplicates + host.undecodable + host.incompatible;
@@ -248,7 +252,13 @@ fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
         .collect();
         clauses.push(format!("{} skipped: {}", thousands(not_stored), why.join("  ")));
     }
-    clauses.push(format!("{} not saved", thousands(host.store_dropped)));
+    let failed = write_failed.unwrap_or(0);
+    let by_failure = nonzero(failed, "by failed writes").map(|by| format!(" ({by})"));
+    clauses.push(format!(
+        "{} not saved{}",
+        thousands(host.store_dropped.max(failed)),
+        by_failure.unwrap_or_default()
+    ));
     clauses.extend(nonzero(host.garbled, "garbled"));
     if host.lag_behind > 0 {
         let plural = if host.lag_behind == 1 { "" } else { "s" };
@@ -799,6 +809,25 @@ mod tests {
         let text = loss_text(&loss);
         assert!(text.contains("\n  host       0 not saved\n"), "{text}");
         assert!(!text.contains("health "), "no health column was read: {text}");
+    }
+
+    #[test]
+    fn analyze_report_counts_failed_writes_when_capture_records_them() {
+        let mut loss = drive();
+        loss.host.as_mut().unwrap().store_dropped = 1_300;
+        loss.write_failed = Some(1_204);
+        let text = loss_text(&loss);
+        assert!(text.contains("  1,300 not saved (1,204 by failed writes)  behind"), "{text}");
+        // The host rows stopped saving before the last of the loss.
+        loss.host.as_mut().unwrap().store_dropped = 0;
+        let text = loss_text(&loss);
+        assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
+    }
+
+    #[test]
+    fn analyze_report_counts_failed_writes_when_no_host_rows() {
+        let loss = LossSummary { write_failed: Some(1_204), ..LossSummary::default() };
+        assert_eq!(loss_text(&loss), "  host       1,204 not saved (1,204 by failed writes)\n");
     }
 
     #[test]
