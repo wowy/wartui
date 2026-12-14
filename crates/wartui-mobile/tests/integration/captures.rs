@@ -203,7 +203,7 @@ async fn app_sends_to_local_listener_when_upload_is_confirmed() {
     let request = String::from_utf8_lossy(&request);
     assert!(request.contains("wartui-2026-05-01-18-00-00.csv.gz"), "{request}");
 
-    let today = format!("sent {}", chrono::Local::now().format("%Y-%m-%d"));
+    let today = format!("sent {}", wartui_app::zone::now().strftime("%Y-%m-%d"));
     until(&app, |model| model.captures.rows[0].wigle.text == today).await;
     app.shutdown().await;
 }

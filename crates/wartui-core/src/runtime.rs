@@ -75,7 +75,7 @@ pub const HOST_SAMPLE: Duration = Duration::from_secs(5);
 pub fn now() -> Now {
     Now {
         mono: tokio::time::Instant::now().into_std(),
-        unix_ms: chrono::Utc::now().timestamp_millis(),
+        unix_ms: jiff::Timestamp::now().as_millisecond(),
     }
 }
 
@@ -232,7 +232,7 @@ async fn run(
         match &event {
             // The engine ignores these, so what it last said about the bridge still holds.
             Event::Link(LinkEvent::Message(BridgeToHost::Gps { bytes })) => {
-                let now_ms = chrono::Utc::now().timestamp_millis();
+                let now_ms = jiff::Timestamp::now().as_millisecond();
                 if let Some(gps) = &bridge_gps {
                     let replies = gps.feed_bytes(bytes, now_ms);
                     if !replies.is_empty() && aid_files.is_some() {
@@ -254,7 +254,7 @@ async fn run(
             // A quiet receiver sends nothing to age its fix by, nor to resume the host's search.
             Event::Tick => {
                 if let Some(gps) = &bridge_gps {
-                    gps.tick(chrono::Utc::now().timestamp_millis());
+                    gps.tick(jiff::Timestamp::now().as_millisecond());
                 }
             }
             _ => {}
@@ -305,7 +305,7 @@ async fn run(
             }
         }
         if restands {
-            let now_ms = chrono::Utc::now().timestamp_millis();
+            let now_ms = jiff::Timestamp::now().as_millisecond();
             engine.position().stand_down(now_ms, engine.bridge_connected());
         }
 

@@ -476,7 +476,7 @@ fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::NaiveDate;
+    use jiff::civil::date;
     use wartui_app::upload::Missing;
     use wartui_app::upload::batch::Found;
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
@@ -487,9 +487,7 @@ mod tests {
     const BOTH: &[UploadSite] = &[UploadSite::Wdgwars, UploadSite::Wigle];
 
     fn row(stamp: &str, uploads: Uploads, exports: &[&str]) -> CaptureRow {
-        let started = NaiveDate::from_ymd_opt(2026, 12, 7)
-            .and_then(|day| day.and_hms_opt(18, 2, 0))
-            .expect("a time");
+        let started = date(2026, 12, 7).at(18, 2, 0, 0);
         let dir = PathBuf::from("/data/captures");
         CaptureRow {
             path: dir.join(format!("wartui-{stamp}.db")),

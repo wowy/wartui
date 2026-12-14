@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use chrono::{NaiveDate, NaiveTime};
+use jiff::civil::{date, time};
 use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired, Refusal};
 use wartui_app::settings::Link;
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
@@ -411,8 +411,8 @@ pub fn with_sky(in_view: u16) -> Snapshot {
             quality: Some(2),
             mode: Some(FixMode::ThreeD),
             used_count: Some(8),
-            time: NaiveTime::from_hms_opt(15, 40, 12),
-            date: NaiveDate::from_ymd_opt(2026, 10, 10),
+            time: Some(time(15, 40, 12, 0)),
+            date: Some(date(2026, 10, 10)),
             lat: Some(48.1173),
             lon: Some(11.5167),
             alt: Some(545.4),

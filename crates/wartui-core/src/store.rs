@@ -1279,7 +1279,7 @@ fn writer(
     flush(&mut conn, &mut pending);
     if let Err(e) = conn.execute(
         "UPDATE capture SET ended_at = ?1 WHERE id = 1",
-        params![chrono::Utc::now().timestamp_millis()],
+        params![jiff::Timestamp::now().as_millisecond()],
     ) {
         tracing::warn!("could not close out the capture row: {e}");
     }

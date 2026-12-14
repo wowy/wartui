@@ -25,7 +25,8 @@
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Timelike};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 /// The update rates [`valset_rate`] accepts, in hertz. Out-of-range rates clamp to it.
 pub const RATE_HZ: RangeInclusive<u8> = 1..=5;
@@ -146,18 +147,14 @@ pub fn mga_dbd_poll() -> Vec<u8> {
     encode(CLASS_MGA, ID_MGA_DBD, &[])
 }
 
-/// The latest instant [`mga_ini_time_utc`] sends, the end of year 9999. A later one is clamped.
-const MAX_UNIX_MS: i64 = 253_402_300_799_999;
-
-/// `UBX-MGA-INI-TIME_UTC`: the time as of the receipt of this message, `unix_ms` (clamped to
-/// years 1970 through 9999), within `tacc`. The leap seconds are sent as unknown, so the receiver
-/// takes its own.
+/// `UBX-MGA-INI-TIME_UTC`: the time as of the receipt of this message, `unix_ms` (clamped between
+/// 1970 and [`Timestamp::MAX`], late in 9999), within `tacc`. The leap seconds are sent as unknown,
+/// so the receiver takes its own.
 #[must_use]
 pub fn mga_ini_time_utc(unix_ms: i64, tacc: Duration) -> Vec<u8> {
-    let at = DateTime::from_timestamp_millis(unix_ms.clamp(0, MAX_UNIX_MS)).unwrap_or_default();
+    let unix_ms = unix_ms.clamp(0, Timestamp::MAX.as_millisecond());
+    let at = Offset::UTC.to_datetime(Timestamp::from_millisecond(unix_ms).unwrap_or_default());
     let year = u16::try_from(at.year()).unwrap_or(u16::MAX);
-    // `chrono` counts a leap second as a second 59 past a billion nanoseconds.
-    let ns = at.nanosecond().min(999_999_999);
     // Reference 0: the time is that of this message's receipt, with no external source.
     let mut payload = vec![INI_TIME_UTC, 0x00, 0x00, LEAP_SECS_UNKNOWN];
     payload.extend_from_slice(&year.to_le_bytes());
@@ -165,7 +162,7 @@ pub fn mga_ini_time_utc(unix_ms: i64, tacc: Duration) -> Vec<u8> {
         payload.push(u8::try_from(field).unwrap_or(u8::MAX));
     }
     payload.push(0x00);
-    payload.extend_from_slice(&ns.to_le_bytes());
+    payload.extend_from_slice(&at.subsec_nanosecond().to_le_bytes());
     let tacc_s = u16::try_from(tacc.as_secs()).unwrap_or(u16::MAX);
     payload.extend_from_slice(&tacc_s.to_le_bytes());
     payload.extend_from_slice(&[0x00, 0x00]);
@@ -551,6 +548,19 @@ mod tests {
             0xCD, 0x1D, 0x5A, 0x05,
         ];
         assert_eq!(mga_ini_time_utc(1_796_560_496_789, Duration::from_millis(2_500)), expected);
+    }
+
+    #[test]
+    fn ubx_clamps_time_when_past_either_end_of_its_range() {
+        let encode_at = |unix_ms| mga_ini_time_utc(unix_ms, Duration::from_secs(2));
+        // The payload's bytes 4 and 5.
+        let year = |frame: &[u8]| u16::from_le_bytes([frame[HEADER + 4], frame[HEADER + 5]]);
+        assert_eq!(year(&encode_at(i64::MAX)), 9999);
+
+        let epoch = encode_at(0);
+        assert_eq!(year(&epoch), 1970);
+        assert_eq!(encode_at(-1), epoch);
+        assert_eq!(encode_at(i64::MIN), epoch);
     }
 
     #[test]

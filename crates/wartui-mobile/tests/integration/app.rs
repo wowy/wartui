@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
@@ -36,9 +38,10 @@ async fn idle(dir: &Path, nodes: u8, location: Option<FixFeed>) -> App {
     app
 }
 
-/// The local time `offset_s` from UTC at `at`, as a naive time.
-fn local(at: SystemTime, offset_s: i32) -> chrono::NaiveDateTime {
-    (DateTime::<Utc>::from(at) + TimeDelta::seconds(i64::from(offset_s))).naive_utc()
+/// The local time `offset_s` from UTC at `at`, as a civil time.
+fn local(at: SystemTime, offset_s: i32) -> DateTime {
+    let at = Timestamp::try_from(at).expect("a time in range");
+    Offset::from_seconds(offset_s).expect("a real offset").to_datetime(at)
 }
 
 #[tokio::test(start_paused = true)]

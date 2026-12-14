@@ -19,11 +19,13 @@ testing = []
 [dependencies]
 # The version `ureq` resolves, so the lockfile holds one copy; WiGLE's Basic auth.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # The zlib-rs backend compresses an export in about half the CPU time or less of the default
 # miniz_oxide (`docs/gzip-findings.md`). `runtime_detection` lets it use the CPU's SIMD and CRC
 # instructions.
 flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
+# `zone` reads the system's time zone, the one place that does. `tzdb-concatenated` reads Android's
+# zone database, which is one file; without it a phone's times read in UTC.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-concatenated", "tzdb-zoneinfo"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
@@ -35,6 +37,11 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls", "mul
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
+
+# The name of the zone Android is set to, for `zone`: jiff gives no name for a zone the system
+# image's database lacks.
+[target.'cfg(target_os = "android")'.dependencies]
+iana-time-zone = "0.1.65"
 
 [dev-dependencies]
 # The fake radio the pairing's tests run on.

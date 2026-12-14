@@ -90,9 +90,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -743,7 +744,7 @@ impl Core {
     /// Where the phone is: the view's position, else the phone's own fix run, as of now.
     fn here(&self) -> Option<map::Here> {
         let position = self.view.as_ref().map(|view| &view.position);
-        map::here(position, self.location.as_ref(), Utc::now().timestamp_millis())
+        map::here(position, self.location.as_ref(), Timestamp::now().as_millisecond())
     }
 
     /// The Captures tab's model: the cards as last built, and the job.
@@ -1446,12 +1447,12 @@ impl Core {
     }
 
     /// A new capture's path in the captures directory, created first, for the local second
-    /// `utc_offset_s` from UTC now.
+    /// `utc_offset_s` from UTC now, or UTC's own when that is no real offset.
     fn capture_path(&self, utc_offset_s: i32) -> Result<PathBuf, String> {
         std::fs::create_dir_all(&self.captures)
             .map_err(|error| wording::creating(&self.captures, &error))?;
-        let utc = DateTime::<Utc>::from(SystemTime::now());
-        let local = (utc + TimeDelta::seconds(i64::from(utc_offset_s))).naive_utc();
+        let offset = Offset::from_seconds(utc_offset_s).unwrap_or(Offset::UTC);
+        let local = offset.to_datetime(Timestamp::now());
         Ok(self.captures.join(capture::dated_path(local)))
     }
 

@@ -7,7 +7,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, NaiveDateTime};
+use jiff::civil::DateTime;
 use wartui_app::capture::{CaptureRow, ExportDone, Uploads, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
@@ -15,6 +15,7 @@ use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
     SiteRefusal,
 };
+use wartui_app::zone;
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -117,8 +118,7 @@ pub fn size(bytes: u64) -> String {
 /// Unix milliseconds as the Pager's local time to the minute, `12-01 14:30`.
 #[must_use]
 pub fn local_minute(ms: i64) -> String {
-    let at = DateTime::from_timestamp_millis(ms).unwrap_or_default();
-    at.with_timezone(&Local).format("%m-%d %H:%M").to_string()
+    zone::local(ms).strftime("%m-%d %H:%M").to_string()
 }
 
 /// A capture's date from its name, `2026-12-05 14:30:07`, or its file name when it is not named
@@ -135,8 +135,8 @@ pub fn row_date(row: &CaptureRow) -> String {
 }
 
 /// `at` as a capture's date is shown, `2026-12-05 14:30:07`.
-fn date(at: NaiveDateTime) -> String {
-    at.format("%Y-%m-%d %H:%M:%S").to_string()
+fn date(at: DateTime) -> String {
+    at.strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// A capture's row on the Captures list, `2026-12-05 14:30:07  12.3 MB`.

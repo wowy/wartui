@@ -38,18 +38,6 @@ ignore = true
 # ship. The checksum covers the text between `start` and `end`, so a release that changes the text
 # fails the build until the clarification is read and updated.
 
-# chrono's one file holds both licenses, which harvesting cannot split, and the canonical MIT text
-# it falls back to has no copyright line. Its header and MIT text are the notice.
-[chrono.clarify]
-license = "MIT OR Apache-2.0"
-
-[[chrono.clarify.files]]
-path = "LICENSE.txt"
-license = "MIT"
-start = "Rust-chrono is dual-licensed"
-end = "THE SOFTWARE."
-checksum = "8f62e89f5d579c48175357a870e1e8096ad2c3ef95b0655d9344d1e112a4d207"
-
 # aws-lc-rs's one file holds the Apache and ISC texts. ISC satisfies its expression alone, and
 # its section carries Amazon's copyright line.
 [aws-lc-rs.clarify]

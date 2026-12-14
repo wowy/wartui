@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use chrono::DateTime;
+use jiff::Timestamp;
 use wartui_app::export::NodeNames;
 use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
@@ -184,8 +184,8 @@ pub(crate) fn size(bytes: u64) -> String {
 
 /// Unix milliseconds in UTC to the minute, as the summary's span line gives times.
 pub(crate) fn utc_minute(ms: i64) -> String {
-    let at = DateTime::from_timestamp_millis(ms).unwrap_or_default();
-    at.format("%Y-%m-%d %H:%M UTC").to_string()
+    let at = Timestamp::from_millisecond(ms).unwrap_or_default();
+    at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 /// Where the settings live, as a refusal names them: `config`, or the default file's name.

@@ -11,8 +11,9 @@
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
 //! to WDGWars and WiGLE once the operator has said yes, alone or with every capture's new rows,
 //! from prepare to each site's outcome ([`upload`]), a capture written out as a
-//! WiGLE CSV and what its reports call its nodes ([`export`]), and the nodes and the bridge
-//! updated over the link, from images checked before they are sent ([`update`]).
+//! WiGLE CSV and what its reports call its nodes ([`export`]), the nodes and the bridge
+//! updated over the link, from images checked before they are sent ([`update`]), and the local
+//! time, by the system's newest zone rules ([`zone`]).
 //! It words nothing for the operator, so each front end says what happened in its own way.
 //!
 //! It compiles for a phone, so it names no desktop I/O library and no terminal. The desktop's
@@ -28,3 +29,4 @@ pub mod update;
 pub mod upload;
 pub mod view;
 pub mod watch;
+pub mod zone;

@@ -81,7 +81,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, Row, Statement};
 use wartui_proto::beacon::{rcoi_text, visible_ssid};
 use wartui_proto::bus::{MAX_SLOTS, RecordKind, Slot};
@@ -774,12 +774,10 @@ fn meters(value: f64) -> f64 {
 }
 
 /// Zero-padded UTC, to the second. Built from a real timestamp, not by reformatting the firmware's
-/// `2026-5-1 13:34:37`, which WiGLE rejects.
+/// `2026-5-1 13:34:37`, which WiGLE rejects. A time past the range of dates is the epoch.
 fn timestamp(unix_ms: i64) -> String {
-    DateTime::<Utc>::from_timestamp_millis(unix_ms).map_or_else(
-        || "1970-01-01 00:00:00".to_owned(),
-        |dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true).replace('T', " ").replace('Z', ""),
-    )
+    let at = Timestamp::from_millisecond(unix_ms).unwrap_or_default();
+    at.strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// RFC-4180: quote only when necessary, and double any embedded quote.

@@ -74,7 +74,7 @@ async fn session_places_rows_by_platform_when_a_fix_is_pushed() {
         lon: -40.0,
         alt_msl: None,
         accuracy_m: Some(5.0),
-        at_ms: chrono_now_ms(),
+        at_ms: unix_now_ms(),
         mock: false,
     };
     assert_eq!(feed.push(fix), Pushed::Taken);
@@ -296,7 +296,7 @@ async fn session_shows_no_receiver_when_bridge_has_none_and_phone_places_rows() 
         lon: -40.0,
         alt_msl: None,
         accuracy_m: Some(5.0),
-        at_ms: chrono_now_ms(),
+        at_ms: unix_now_ms(),
         mock: false,
     };
     assert_eq!(feed.push(fix), Pushed::Taken);
@@ -449,6 +449,6 @@ async fn session_power_cycle_refuses_slot_when_it_names_none() {
 }
 
 /// Unix milliseconds now, the clock a phone stamps a fix with.
-fn chrono_now_ms() -> i64 {
+fn unix_now_ms() -> i64 {
     wartui_core::runtime::now().unix_ms
 }

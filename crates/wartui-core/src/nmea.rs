@@ -28,7 +28,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::from_utf8;
 
-use chrono::{NaiveDate, NaiveTime};
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
 
 /// Why a line was not a usable sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -98,9 +99,9 @@ pub struct Sky {
     /// Satellites in the solution, from `GGA`.
     pub used_count: Option<u8>,
     /// UTC time of the last `GGA` or `RMC`, fix or not.
-    pub time: Option<NaiveTime>,
+    pub time: Option<Time>,
     /// The last `RMC` date.
-    pub date: Option<NaiveDate>,
+    pub date: Option<Date>,
     /// Degrees north, from the current `GGA`.
     pub lat: Option<f64>,
     /// Degrees east, from the current `GGA`.
@@ -254,7 +255,7 @@ const HALF_DAY_MS: i64 = DAY_MS / 2;
 /// Holds the date, which arrives in `RMC` and stamps the `GGA` sentences between, and the [`Sky`].
 #[derive(Debug, Clone)]
 pub struct Nmea {
-    date: Option<NaiveDate>,
+    date: Option<Date>,
     last_stamp_ms: Option<i64>,
     sky: Sky,
     gsv: BTreeMap<(Constellation, Option<u8>), GsvGroup>,
@@ -497,16 +498,15 @@ impl Nmea {
     /// Combine the date carried from the last `RMC` with a sentence's time.
     fn stamp(&mut self, time: &str) -> Option<i64> {
         let date = self.date?;
-        let hour: u32 = time.get(0..2)?.parse().ok()?;
-        let minute: u32 = time.get(2..4)?.parse().ok()?;
+        let start = date.to_datetime(hour_minute(time)?);
         let second: f64 = time.get(4..)?.parse().ok()?;
         let milli = u32::try_from((second * 1000.0).round() as i64).ok()?;
-        // A leap second arrives as :60, which chrono represents as :59 with
-        // more than a thousand milliseconds rather than as a sixtieth second.
-        let (secs, millis) =
-            if milli >= 60_000 { (59, milli - 59_000) } else { (milli / 1000, milli % 1000) };
-        let at_ms =
-            date.and_hms_milli_opt(hour, minute, secs, millis)?.and_utc().timestamp_millis();
+        // A leap second arrives as :60, which a civil time cannot hold, so the seconds are added to
+        // the minute's own timestamp: second 60 is the next minute's first.
+        if milli >= 61_000 {
+            return None;
+        }
+        let at_ms = Offset::UTC.to_timestamp(start).ok()?.as_millisecond() + i64::from(milli);
         // A `GGA` borrows the previous `RMC`'s date, so sentences between midnight and that cycle's
         // `RMC` land a day early. Only that runs time backwards by hours.
         let at_ms = match self.last_stamp_ms {
@@ -518,12 +518,27 @@ impl Nmea {
     }
 }
 
-/// `hhmmss.ss`, or `None` when empty or unreadable.
-fn time(text: &str) -> Option<NaiveTime> {
-    let hour = text.get(0..2)?.parse().ok()?;
-    let minute = text.get(2..4)?.parse().ok()?;
+/// `hhmmss.ss`, or `None` when empty or unreadable, or at a leap second, which has no time of day.
+fn time(text: &str) -> Option<Time> {
+    let minute = hour_minute(text)?;
     let second: f64 = text.get(4..)?.parse().ok()?;
-    NaiveTime::from_hms_milli_opt(hour, minute, second as u32, (second.fract() * 1000.0) as u32)
+    let millis = (second.fract() * 1000.0) as u32;
+    Time::new(
+        minute.hour(),
+        minute.minute(),
+        i8::try_from(second as u32).ok()?,
+        i32::try_from(millis * 1_000_000).ok()?,
+    )
+    .ok()
+}
+
+/// The `hhmm` that `text` starts with, at its first second.
+///
+/// Each is read unsigned, so a field with a minus sign is unreadable even when it is `-0`.
+fn hour_minute(text: &str) -> Option<Time> {
+    let hour: u8 = text.get(0..2)?.parse().ok()?;
+    let minute: u8 = text.get(2..4)?.parse().ok()?;
+    Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0).ok()
 }
 
 /// Verify the `*HH` checksum and hand back the part it covers.
@@ -605,7 +620,7 @@ fn coord(fields: &[&str], index: usize) -> Result<Option<f64>, NmeaError> {
 
 /// `ddmmyy`: a two-digit year, so a choice of century. These receivers are not from the 1900s, nor
 /// is this program for the 2100s.
-fn date(text: &str) -> Result<Option<NaiveDate>, NmeaError> {
+fn date(text: &str) -> Result<Option<Date>, NmeaError> {
     if text.is_empty() {
         return Ok(None);
     }
@@ -613,10 +628,12 @@ fn date(text: &str) -> Result<Option<NaiveDate>, NmeaError> {
     let (Some(day), Some(month), Some(year)) = parts else {
         return Err(NmeaError::Malformed);
     };
-    let read = |t: &str| t.parse::<u32>().map_err(|_| NmeaError::Malformed);
+    // Unsigned first, so a minus sign is malformed.
+    let read = |t: &str| {
+        t.parse::<u8>().ok().and_then(|n| i8::try_from(n).ok()).ok_or(NmeaError::Malformed)
+    };
     let (day, month, year) = (read(day)?, read(month)?, read(year)?);
-    let year = i32::try_from(year).map_err(|_| NmeaError::Malformed)? + 2000;
-    NaiveDate::from_ymd_opt(year, month, day).map(Some).ok_or(NmeaError::Malformed)
+    Date::new(i16::from(year) + 2000, month, day).map(Some).map_err(|_| NmeaError::Malformed)
 }
 
 #[cfg(test)]
@@ -897,8 +914,8 @@ mod tests {
         feed(&mut nmea, &["GNRMC,123519.00,A,4807.038,N,01131.000,E,10.0,31.66,050926,,,A"]);
         let sky = nmea.sky();
         assert!((sky.speed_kmh.expect("a speed") - 18.52).abs() < 1e-9);
-        assert_eq!(sky.time, NaiveTime::from_hms_opt(12, 35, 19));
-        assert_eq!(sky.date, NaiveDate::from_ymd_opt(2026, 9, 5));
+        assert_eq!(sky.time, Some(Time::constant(12, 35, 19, 0)));
+        assert_eq!(sky.date, Some(Date::constant(2026, 9, 5)));
         assert_eq!(nmea.parse(RMC_NO_FIX), Ok(Report::NoFix));
         assert_eq!(nmea.sky().speed_kmh, None);
     }
@@ -930,6 +947,28 @@ mod tests {
         let Ok(Report::Fix(fix)) = nmea.parse(after) else { panic!("a fix") };
         // 2026-09-06T00:00:01Z — the next day, not the previous one.
         assert_eq!(fix.at_ms, Some(1_788_652_801_000));
+    }
+
+    #[test]
+    fn nmea_stamps_next_day_when_second_is_a_leap_second() {
+        let mut nmea = Nmea::new();
+        let leap = "GNRMC,235960.00,A,4807.038,N,01131.000,E,0.06,31.66,050926,,,A";
+        let Ok(Report::Fix(fix)) = nmea.parse(&sentence(leap)) else { panic!("a fix") };
+        // 2026-09-06T00:00:00Z: Unix time counts no leap second, so it is the next day's first.
+        assert_eq!(fix.at_ms, Some(1_788_652_800_000));
+        // The time of day has no second 60 to show.
+        assert_eq!(nmea.sky().time, None);
+    }
+
+    #[test]
+    fn nmea_leaves_fix_unstamped_when_second_is_past_a_leap_second() {
+        let last = "GNRMC,235960.99,A,4807.038,N,01131.000,E,0.06,31.66,050926,,,A";
+        let Ok(Report::Fix(fix)) = Nmea::new().parse(&sentence(last)) else { panic!("a fix") };
+        assert_eq!(fix.at_ms, Some(1_788_652_800_990));
+
+        let past = "GNRMC,235961.00,A,4807.038,N,01131.000,E,0.06,31.66,050926,,,A";
+        let Ok(Report::Fix(fix)) = Nmea::new().parse(&sentence(past)) else { panic!("a fix") };
+        assert_eq!(fix.at_ms, None);
     }
 
     #[test]
