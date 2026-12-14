@@ -254,7 +254,7 @@ const LIST_WITHIN: Duration = Duration::from_secs(5);
 /// How long one write to Down may take. A write request is answered within a few connection
 /// intervals. The C6 holds its answer only while its queue to the P4 is full, and refuses each
 /// write that waits there past a second.
-const WRITE_WITHIN: Duration = Duration::from_secs(5);
+pub const WRITE_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long a subscription waits for its `Ready` before warning that a USB host may hold the
 /// bridge. Past the P4's handback ([`HOST_SILENCE_SECS`]), so a USB host that just let go is not

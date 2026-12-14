@@ -24,6 +24,11 @@
 //! bridge, one the driver's spec does not name included: the radio knows no spec, and a second
 //! bridge costs a few reads. [`Radio::known`] reads the OS's listing against the same rationing as
 //! the scan under way.
+//!
+//! **A task reads the notifications**, not the driver, which stops reading for seconds at a time
+//! while btleplug holds 16 (`incoming.rs`).
+
+mod incoming;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -32,7 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use btleplug::api::bleuuid::uuid_from_u16;
 use btleplug::api::{
     BDAddr, Central as _, CentralEvent, Characteristic, Manager as _, Peripheral as _,
-    PeripheralProperties, RetrievePeripheralsOptions, ScanFilter, ValueNotification, WriteType,
+    PeripheralProperties, RetrievePeripheralsOptions, ScanFilter, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
 use futures_util::future::BoxFuture;
@@ -44,6 +49,8 @@ use wartui_bridge::pipe::{
     Sighting, WriteKind,
 };
 use wartui_proto::ble::{DOWN_UUID, ID_UUID, UP_UUID, advertised_octets};
+
+use incoming::{QUEUE, queued};
 
 /// How many times a scan reads a device that carries no id before it leaves it alone.
 const ID_READS: u8 = 3;
@@ -442,6 +449,18 @@ struct BleConnection {
     down: Option<Characteristic>,
 }
 
+/// The drops `events` report of the peripheral `id`, then one for the events ending.
+fn drops(events: Events, id: PeripheralId) -> impl Stream<Item = RadioError> + Send + 'static {
+    let disconnects = events.filter_map(move |event| {
+        let ours = matches!(event, CentralEvent::DeviceDisconnected(gone) if gone == id);
+        std::future::ready(
+            ours.then(|| RadioError::new(RadioErrorKind::Disconnected, "the device disconnected")),
+        )
+    });
+    let ended = RadioError::new(RadioErrorKind::Other, "the Bluetooth adapter stopped reporting");
+    disconnects.chain(stream::iter([ended]))
+}
+
 fn no_service() -> RadioError {
     RadioError::new(RadioErrorKind::NoService, "the device offers no wartui link service")
 }
@@ -464,11 +483,16 @@ impl Connection for BleConnection {
     fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
         async move {
             let up = self.up.clone().ok_or_else(no_service)?;
-            // Both open before the subscription, so the `Ready` its answer brings is heard.
             let notes = self.peripheral.notifications().await.map_err(other)?;
             let events = self.adapter.events().await.map_err(other)?;
+            let (uuid, id) = (up.uuid, self.peripheral.id());
+            let values = notes.filter_map(move |note| {
+                std::future::ready((note.uuid == uuid).then_some(note.value))
+            });
+            // Read from before the subscription, so the `Ready` its answer brings is heard.
+            let incoming = queued(values, drops(events, id), QUEUE);
             self.peripheral.subscribe(&up).await.map_err(refused_or_other)?;
-            Ok(incoming(notes, events, &up, self.peripheral.id()))
+            Ok(incoming)
         }
         .boxed()
     }
@@ -510,60 +534,6 @@ impl Connection for BleConnection {
         }
         .boxed()
     }
-}
-
-/// The notifications stream.
-type Notes = std::pin::Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
-
-/// What a subscription to `up` carries: its notifications, then the link's drop once `events`
-/// report this peripheral `id` disconnected or end. It ends when the notifications do.
-fn incoming(
-    notes: Notes,
-    events: Events,
-    up: &Characteristic,
-    id: PeripheralId,
-) -> BoxStream<'static, Incoming> {
-    struct Feed {
-        notes: Notes,
-        events: Events,
-        up: u128,
-        id: PeripheralId,
-        dropped: bool,
-    }
-    let feed = Feed { notes, events, up: up.uuid.as_u128(), id, dropped: false };
-    stream::unfold(feed, |mut feed| async move {
-        if feed.dropped {
-            return None;
-        }
-        loop {
-            tokio::select! {
-                // A notification ready beside the drop goes first.
-                biased;
-                note = feed.notes.next() => match note {
-                    Some(note) if note.uuid.as_u128() == feed.up => {
-                        return Some((Incoming::Notified(note.value), feed));
-                    }
-                    Some(_) => {}
-                    None => return None,
-                },
-                event = feed.events.next() => {
-                    let dropped = match event {
-                        Some(CentralEvent::DeviceDisconnected(gone)) if gone == feed.id => {
-                            RadioError::new(RadioErrorKind::Disconnected, "the device disconnected")
-                        }
-                        Some(_) => continue,
-                        None => RadioError::new(
-                            RadioErrorKind::Other,
-                            "the Bluetooth adapter stopped reporting",
-                        ),
-                    };
-                    feed.dropped = true;
-                    return Some((Incoming::Dropped(dropped), feed));
-                }
-            }
-        }
-    })
-    .boxed()
 }
 
 #[cfg(test)]

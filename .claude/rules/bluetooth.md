@@ -20,6 +20,7 @@ paths:
   - "crates/wartui-proto/src/wardrive_esp/**"
   - "crates/wartui-desktop/src/bluez.rs"
   - "crates/wartui-desktop/src/radio.rs"
+  - "crates/wartui-desktop/src/radio/**"
   - "crates/wartui-pager/src/adapter/**"
   - "crates/wartui-pager/src/pairing.rs"
   - "crates/wartui-pager/src/capture.rs"
@@ -77,6 +78,11 @@ pointer before changing the rule.
   a write short of that queue. A group carries the frames queued together, since Down is a byte
   stream. A request whose write the C6 dropped is refused, and the transport ends the connection.
   → `crates/wartui-bridge/src/ble.rs` `//!` § "Writes", `firmware/p4-radio/src/ble.rs` `//!`
+- **A task reads btleplug's notifications into a fixed queue, and a full queue ends the link.** On
+  macOS btleplug holds 16 and silently drops the oldest past that, and the driver reads none while a
+  write waits for its answer or the engine's queue is full. Up is a byte stream, so a loss cuts a
+  frame: never read those streams from the driver, and never drop a notification to make room.
+  → `crates/wartui-desktop/src/radio/incoming.rs` `//!`
 - **The C6 serves an ATT MTU of `ble::ATT_MTU` (247)**, so a write toward the bridge carries at
   most `ble::DOWN_VALUE_MAX` (244) value bytes, and wartui's transport caps its writes there
   whatever the MTU. The size is TrouBLE's packet pool, 251 bytes, set in

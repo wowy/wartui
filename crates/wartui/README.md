@@ -1946,6 +1946,7 @@ names the last one when its wait runs out:
 | `dropped this PC over Bluetooth before serving it`                    | Try again: an unpaired PC, a P4 reset and a weak signal read the same. Then `pair` |
 | `nothing has identified itself as a wartui device … over Bluetooth after …` | A USB host holds the device, or it is starting. Quit the USB program, or wait 15 s after it goes quiet. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
 | `link down: the USB host took the device`                             | Nothing: the device comes back 15 s after USB goes quiet             |
+| `link down: wartui fell too far behind the device over Bluetooth`     | Nothing: the link comes back by itself. What the device reported meanwhile is lost |
 | `pairing: click Connect if macOS shows a dialog for XX:YY`            | Click Connect within 30 s of connecting, inside the pairing window   |
 | `waiting for XX:YY to answer`                                         | Nothing: the device answers at once, or 15 s after a USB host goes quiet |
 | `no answer after waiting on the OS's pairing dialog`                  | Run the command again, inside the pairing window                     |

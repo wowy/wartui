@@ -44,6 +44,10 @@
 //!   its answer is missed. A notification ready beside a drop is yielded first.
 //!   [`Incoming::Dropped`] comes at most once, with kind [`RadioErrorKind::Disconnected`] for the
 //!   peer's own drop.
+//! - The driver does not read that stream while a write waits for its answer or while the engine's
+//!   queue is full. An adapter holds what arrives meanwhile, in order. One that cannot hold it
+//!   ends the stream with an [`Incoming::Dropped`], never with a silent gap, which would cut a
+//!   frame.
 //! - [`RadioErrorKind::NotBonded`] is the peer's ATT Insufficient Authentication or Encryption
 //!   answer to a subscription or a write request.
 //! - [`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`] and
