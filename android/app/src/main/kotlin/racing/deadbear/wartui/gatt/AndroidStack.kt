@@ -38,31 +38,16 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
  *
  * Every call needs a permission the operator grants. [unusable] reads them, and the driver asks
  * it before each request.
- *
- * [linkId] is the 16-bit UUID of the service data a bridge advertises (`LinkUuids.id`), which
- * tells a bridge's advertisement from any other.
  */
 @SuppressLint("MissingPermission")
 class AndroidStack(
     private val context: Context,
-    private val linkId: Int,
 ) : Stack {
     private val manager: BluetoothManager? = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? = manager?.adapter
 
     @Volatile
     private var scan: ScanCallback? = null
-
-    /**
-     * The bridges a scan in this process heard, by address, as the scan handed them over.
-     *
-     * A bridge advertises from a random address, which is reachable only with the address type
-     * its advertisement gave. Android's own record of the device keeps that type, but removing
-     * the bond in Settings deletes the record, and a device built from the address alone then
-     * connects to a public address nothing answers. Only bridges are kept, so the map is bounded
-     * by the bridges nearby rather than every device a scan hears.
-     */
-    private val heard = ConcurrentHashMap<String, BluetoothDevice>()
 
     /** The links made here and not yet closed, by address, for what Android says of a device. */
     private val links = ConcurrentHashMap.newKeySet<AndroidLink>()
@@ -124,12 +109,23 @@ class AndroidStack(
         return null
     }
 
+    /**
+     * The device at [peer], built with the random address type. Every peer the app connects to is
+     * a link address, and every link address is static random. A device built without its address
+     * type connects to a public address, which nothing answers, once Android holds no record of
+     * the device. The check comes first because the call throws on a malformed address.
+     */
     private fun device(peer: String): BluetoothDevice? =
-        heard[peer] ?: if (BluetoothAdapter.checkBluetoothAddress(peer)) adapter?.getRemoteDevice(peer) else null
+        if (BluetoothAdapter.checkBluetoothAddress(peer)) {
+            adapter?.getRemoteLeDevice(peer, BluetoothDevice.ADDRESS_TYPE_RANDOM)
+        } else {
+            null
+        }
 
-    // Not the device's type: Android keeps it after the bond is removed, but not the address
-    // type, so a connect by address alone goes to the wrong one.
-    override fun knows(peer: String): Boolean = heard.containsKey(peer) || bonded(peer)
+    // Only a bond: a typed device would connect without one, but a peer this phone holds no bond
+    // for is scanned for, so a run that may not pair reaches a bonded device that advertises
+    // rather than end on a remembered one the operator removed.
+    override fun knows(peer: String): Boolean = bonded(peer)
 
     override fun listed(): List<Listed> {
         val bonded = adapter?.bondedDevices.orEmpty()
@@ -178,7 +174,6 @@ class AndroidStack(
         val record = result.scanRecord
         val data = HashMap<Int, ByteArray>()
         record?.serviceData?.forEach { (uuid, bytes) -> shortUuid(uuid.uuid)?.let { data[it] = bytes } }
-        if (linkId in data) heard[result.device.address] = result.device
         return Advert(result.device.address, record?.deviceName, data)
     }
 

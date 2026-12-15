@@ -210,9 +210,9 @@ random static address, and `dumpsys bluetooth_manager` showed what followed:
 - **A fresh process that scanned first connected to `random`**, Android showed its pairing
   request, and the phone bonded.
 
-The stack now connects with the device a scan heard advertising the link's id, which carries the
-advertisement's address type, and counts a peer as known only when it is bonded or a scan in
-this process heard it.
+The stack builds each device with `getRemoteLeDevice` and the random address type, so a connect
+reaches the device whether or not Android holds a record of it. A device this phone holds no bond
+for is still scanned for first, so a run takes a bonded device that advertises.
 
 ## Every GATT status seen
 
