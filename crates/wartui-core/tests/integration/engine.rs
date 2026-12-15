@@ -16,7 +16,7 @@ use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
     AidAction, AidEvent, Command, Counters, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, EngineConfig,
     Event, FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M,
-    StorePeaks, StoreStats, TIME_ACC, WriteFailure, board_text, power_cycled_text,
+    StopReason, StorePeaks, StoreStats, TIME_ACC, WriteFailure, board_text, power_cycled_text,
     sd_formatted_text,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
@@ -27,6 +27,7 @@ use wartui_core::record::{
     BatchGap, BridgeStatusSeen, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Record,
     ShareChange,
 };
+use wartui_core::space::{RESERVE, WARN};
 use wartui_core::ubx::{
     AidReply, DEFAULT_RATE_HZ, Packet, mga_dbd_poll, mga_ini_pos_llh, mga_ini_time_utc, valset_rate,
 };
@@ -3368,6 +3369,7 @@ fn engine_records_host_status_when_host_sample_arrives() {
             battery_ma: Some(-21),
             battery_pct: Some(76),
         },
+        free_bytes: None,
     };
     let row = host_status(&engine.handle(Event::HostSample(sample), clock.at(5)));
     assert_eq!(
@@ -3407,6 +3409,7 @@ fn engine_records_no_battery_pct_when_sample_reads_past_100() {
             battery_pct: Some(pct),
             ..Health::default()
         },
+        free_bytes: None,
     };
     let past = host_status(&engine.handle(Event::HostSample(sample(150)), clock.at(1)));
     assert_eq!(
@@ -3444,6 +3447,85 @@ fn engine_shows_no_battery_pct_in_snapshot_when_sample_reads_past_100() {
     let host = engine.snapshot(clock.at(1), StoreStats::default()).host;
     assert_eq!((host.soc_temp_mc, host.battery_pct), (Some(56_600), None));
     assert_eq!(row.battery_pct, None);
+}
+
+/// What a capture's engine asks for on a host sample with `free_bytes` left, its writes having
+/// failed as `failure` says.
+fn stop_asked(
+    engine: &mut FleetEngine,
+    now: Now,
+    free_bytes: Option<u64>,
+    failure: Option<WriteFailure>,
+) -> Option<StopReason> {
+    let store = StoreStats { failed: u64::from(failure.is_some()), failure, ..Default::default() };
+    let sample = HostSample { store, free_bytes, ..HostSample::default() };
+    let batch = engine.handle(Event::HostSample(sample), now);
+    assert_eq!(batch.records.len(), 1, "the host row is written either way");
+    assert_eq!(engine.snapshot(now, store).free_bytes, free_bytes);
+    batch.stop
+}
+
+/// An engine that drives a capture.
+fn capturing(clock: &Clock) -> FleetEngine {
+    engine(EngineConfig { auto_start: true, ..EngineConfig::default() }, clock)
+}
+
+#[test]
+fn engine_asks_for_no_stop_when_space_is_at_or_above_the_reserve() {
+    let clock = Clock::new();
+    let mut engine = capturing(&clock);
+    assert_eq!(stop_asked(&mut engine, clock.at(5), Some(WARN), None), None);
+    assert_eq!(stop_asked(&mut engine, clock.at(10), Some(RESERVE), None), None);
+    assert_eq!(engine.snapshot(clock.at(10), StoreStats::default()).stopping, None);
+}
+
+#[test]
+fn engine_asks_for_one_stop_when_space_falls_below_the_reserve() {
+    let clock = Clock::new();
+    let mut engine = capturing(&clock);
+    let reason = StopReason::LowSpace { free: RESERVE - 1 };
+    assert_eq!(stop_asked(&mut engine, clock.at(5), Some(RESERVE - 1), None), Some(reason));
+    // The first reason stands, whatever the samples during the stop read.
+    assert_eq!(stop_asked(&mut engine, clock.at(6), Some(0), Some(WriteFailure::Full)), None);
+    assert_eq!(stop_asked(&mut engine, clock.at(7), Some(WARN), None), None);
+    assert_eq!(engine.snapshot(clock.at(7), StoreStats::default()).stopping, Some(reason));
+}
+
+#[test]
+fn engine_asks_for_stop_when_a_write_found_the_disk_full() {
+    let clock = Clock::new();
+    // Unreadable, with room made since the write failed, or under the reserve after something else
+    // took the space between two samples: the write already failed, so the disk is full rather than
+    // nearly so.
+    for free in [None, Some(WARN), Some(RESERVE - 1), Some(0)] {
+        let mut engine = capturing(&clock);
+        let asked = stop_asked(&mut engine, clock.at(5), free, Some(WriteFailure::Full));
+        assert_eq!(asked, Some(StopReason::DiskFull), "{free:?}");
+    }
+}
+
+#[test]
+fn engine_asks_for_no_stop_when_space_is_unread_or_write_failed_otherwise() {
+    let clock = Clock::new();
+    let mut engine = capturing(&clock);
+    assert_eq!(stop_asked(&mut engine, clock.at(5), None, None), None);
+    assert_eq!(stop_asked(&mut engine, clock.at(10), None, Some(WriteFailure::Other)), None);
+}
+
+#[test]
+fn engine_asks_for_no_stop_when_it_drives_no_capture() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    assert_eq!(stop_asked(&mut engine, clock.at(5), Some(0), Some(WriteFailure::Full)), None);
+}
+
+#[test]
+fn engine_asks_for_no_stop_when_run_is_ending_already() {
+    let clock = Clock::new();
+    let mut engine = capturing(&clock);
+    engine.end();
+    assert_eq!(stop_asked(&mut engine, clock.at(5), Some(0), Some(WriteFailure::Full)), None);
+    assert_eq!(engine.snapshot(clock.at(5), StoreStats::default()).stopping, None);
 }
 
 fn garbled() -> Event {

@@ -278,6 +278,8 @@ pub(super) fn busy() -> Snapshot {
         sd_answer: None,
         awaiting_fix: false,
         host: wartui_core::health::Health::default(),
+        free_bytes: Some(58 << 30),
+        stopping: None,
     }
 }
 

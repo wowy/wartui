@@ -24,6 +24,12 @@
 //! told why ([`Refusal::Incompatible`]) with no capture file left behind, the link dropped since or
 //! not (`LinkHandle::heard_incompatible`). A link not yet read, as `run` hands one, has heard
 //! nothing: there the capture starts, and its engine shows the fault.
+//!
+//! **A start on a nearly full disk is refused before the store exists too** ([`Refusal::NoSpace`]):
+//! it would end at its first sample. A capture whose disk runs short later ends itself, through the
+//! path a stop takes (`wartui_core::runtime`), so its snapshots end unasked.
+//! [`Session::stop`] then waits for the same close and says why ([`SessionEnd::reason`]), so a front
+//! end calls it however the capture ended.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,11 +39,12 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkHandle};
 use wartui_core::aid::AidFiles;
-use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StoreStats};
+use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StopReason, StoreStats};
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
 use wartui_core::record::HostLink;
-use wartui_core::runtime::{COMMAND_QUEUE, drive, now};
+use wartui_core::runtime::{COMMAND_QUEUE, Ended, drive, now};
+use wartui_core::space::{FreeSpace, RESERVE};
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Store, StoreConfig, StoreError, StoreReport,
 };
@@ -62,6 +69,8 @@ pub struct HostBuild {
 pub struct SessionConfig {
     /// Where the capture goes, and the store's tuning.
     pub store: StoreConfig,
+    /// The free space on the disk the capture goes on ([`DiskSpace`](crate::disk::DiskSpace)).
+    pub space: Box<dyn FreeSpace>,
     /// The operator's notes on the capture.
     pub notes: Option<String>,
     /// Whether the capture holds test data, which is never uploaded.
@@ -98,7 +107,7 @@ pub struct Session {
     snapshots: watch::Receiver<Arc<Snapshot>>,
     controls: Controls,
     stop: oneshot::Sender<()>,
-    capture: JoinHandle<(StoreReport, LinkHandle)>,
+    capture: JoinHandle<(Ended, LinkHandle)>,
     follow: JoinHandle<()>,
 }
 
@@ -112,6 +121,8 @@ pub struct SessionEnd {
     /// The bridge the link still had announced when the capture stopped, or `None` when the link
     /// was down. Hand it to the next [`Session::start`] with the link.
     pub bridge: Option<BridgeInfo>,
+    /// Why the capture ended itself, or `None` when it was stopped or its link closed.
+    pub reason: Option<StopReason>,
 }
 
 /// A capture that did not start, and the link it would have run over, still open.
@@ -131,6 +142,11 @@ pub enum Refusal {
     /// The link's last `Ready` was a bridge's this host reads only for its frozen core: another
     /// major, or another build of this one. No store was created.
     Incompatible(BridgeCore),
+    /// The disk has less free than a capture leaves ([`RESERVE`]). No store was created.
+    NoSpace {
+        /// The bytes free.
+        free: u64,
+    },
 }
 
 /// A session's task panicked, so its capture may not have closed out, or a
@@ -153,10 +169,10 @@ impl Session {
     ///
     /// # Errors
     /// [`Refused`], with the link, when the link was heard as incompatible
-    /// ([`Refusal::Incompatible`]) or the store cannot be created ([`Refusal::Store`]). A capture
-    /// that exists already is refused.
+    /// ([`Refusal::Incompatible`]), the disk is nearly full ([`Refusal::NoSpace`]) or the store
+    /// cannot be created ([`Refusal::Store`]). A capture that exists already is refused.
     pub fn start(
-        config: SessionConfig,
+        mut config: SessionConfig,
         link: LinkHandle,
         announced: Option<BridgeInfo>,
         health: Option<HealthReader>,
@@ -166,6 +182,9 @@ impl Session {
             && let Some(&core) = link.heard_incompatible()
         {
             return Err(Refused { reason: Refusal::Incompatible(core), link: Box::new(link) });
+        }
+        if let Some(free) = config.space.free_bytes().filter(|free| *free < RESERVE) {
+            return Err(Refused { reason: Refusal::NoSpace { free }, link: Box::new(link) });
         }
         let started = now();
         let info =
@@ -215,7 +234,7 @@ impl Session {
         let controls = Controls::new(commands, settings);
         let capture = tokio::spawn(async move {
             let mut link = link;
-            let report = drive(
+            let ended = drive(
                 &mut link,
                 announced,
                 store,
@@ -224,9 +243,10 @@ impl Session {
                 command_rx,
                 stop_rx,
                 health,
+                Some(config.space),
             )
             .await;
-            (report, link)
+            (ended, link)
         });
         let follow = tokio::spawn(follow(controls.clone(), snapshots.clone()));
         Ok(Self { snapshots, controls, stop, capture, follow })
@@ -246,20 +266,21 @@ impl Session {
     }
 
     /// Stop the capture, whose engine stops the scan first, wait for the last batch to commit,
-    /// and give the link back with the bridge it still has announced.
+    /// and give the link back with the bridge it still has announced. A capture that ended already,
+    /// or is ending itself, is waited for the same way.
     ///
     /// # Errors
     /// [`Panicked`] when a session task panicked.
     pub async fn stop(self) -> Result<SessionEnd, Panicked> {
-        // A capture whose link closed has ended already, and has nothing to stop.
+        // A capture whose link closed, or that ended itself, has nothing to stop.
         let _ = self.stop.send(());
-        let (report, link) = self.capture.await.map_err(Panicked)?;
+        let (Ended { report, reason }, link) = self.capture.await.map_err(Panicked)?;
         // The capture dropped its snapshot channel on the way out, which ends this one.
         self.follow.await.map_err(Panicked)?;
         // The capture's last snapshot, which it publishes on the way out.
         let last = self.snapshots.borrow().clone();
         let bridge = last.bridge.clone().filter(|_| last.link_up);
-        Ok(SessionEnd { report, link, bridge })
+        Ok(SessionEnd { report, link, bridge, reason })
     }
 }
 

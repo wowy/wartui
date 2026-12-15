@@ -26,6 +26,9 @@ flate2 = { version = "1.1.10", default-features = false, features = ["runtime_de
 # `zone` reads the system's time zone, the one place that does. `tzdb-concatenated` reads Android's
 # zone database, which is one file; without it a phone's times read in UTC.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-concatenated", "tzdb-zoneinfo"] }
+# `statvfs`, for the space left on the capture's disk (`disk`), with no `unsafe` here. The major
+# `tempfile` and `nusb` resolve, so the lockfile holds one copy.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"

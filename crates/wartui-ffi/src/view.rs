@@ -17,7 +17,7 @@ use wartui_app::view::{
     RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SettingsShown,
     Severity, ShareShown, SkyDate, SkyView, SlotShown, Totals, View,
 };
-use wartui_core::engine::WriteFailure;
+use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
@@ -547,6 +547,8 @@ pub struct PlatformView {
 /// Something the operator should know that is no fault.
 #[uniffi::remote(Enum)]
 pub enum Note {
+    /// `free` bytes of storage are left, and the capture stops itself below `reserve`.
+    LowSpace { free: u64, reserve: u64 },
     /// Sightings a full pending buffer turned away. At least one count is non-zero.
     BufferFull { wifi: u64, bluetooth: u64 },
     /// The link is down because a USB host took the bridge from this Bluetooth host.
@@ -602,6 +604,15 @@ pub enum WriteFailure {
     Full,
     /// Anything else the store reported. The log has its account.
     Other,
+}
+
+/// Why a capture ended itself.
+#[uniffi::remote(Enum)]
+pub enum StopReason {
+    /// `free` bytes of storage were left, under the reserve.
+    LowSpace { free: u64 },
+    /// A write failed on full storage.
+    DiskFull,
 }
 
 /// Why the link is down.

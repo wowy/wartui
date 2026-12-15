@@ -34,6 +34,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use wartui_app::disk::DiskSpace;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
 use wartui_app::upload::Endpoints;
@@ -261,6 +262,7 @@ fn deps(
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
         health,
+        space: Arc::new(|capture| Box::new(DiskSpace::holding(capture))),
         dirs: Dirs { captures: PathBuf::from(captures_dir), temp: PathBuf::from(temp_dir) },
         build,
         endpoints,

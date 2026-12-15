@@ -21,24 +21,29 @@
 //! outside its settings modal: [`Session::start_without_fix`], [`Session::power_cycle`] and
 //! [`Session::format_sd`]. The bridge's answer to the last two arrives in `View::answers`.
 //!
+//! **A capture ends itself when its storage runs short**, read from the directory its file goes in,
+//! so the phone supplies nothing. Its views end as a closed link's do, and [`Session::stop`] says
+//! why in [`CaptureEnd::reason`].
+//!
 //! **The link goes back on every way out.** [`Session::stop`] commits the last batch and gives
 //! the `Link` back, parked, with the bridge it still had announced, so the next capture starts on
 //! the one connection. A start the store refuses gives it back too. A session the phone lets go
 //! of without `stop` is stopped the same way in the background. Its stop channel's sender
 //! dropped would end the capture as a stop does, but the link would go with it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use wartui_app::disk::DiskSpace;
 use wartui_app::position::{Fixed, Sources};
 use wartui_app::session::{
     Controls, HostBuild, Refusal, Refused, Session as Capture, SessionConfig,
 };
 use wartui_app::settings::{self as app, Busy, Link as Over, SsidRefusal};
 use wartui_app::view::View;
-use wartui_core::engine::{Command, Snapshot};
+use wartui_core::engine::{Command, Snapshot, StopReason};
 use wartui_core::gps::Gps;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::store::{StoreConfig, StoreError, StoreReport};
@@ -122,6 +127,8 @@ pub struct CaptureEnd {
     pub dropped: u64,
     /// Rows lost to failed writes, as on a full disk.
     pub failed: u64,
+    /// Why the capture ended itself, or `None` when it did not.
+    pub reason: Option<StopReason>,
 }
 
 /// Why a capture did not start.
@@ -139,6 +146,9 @@ pub enum StartError {
     /// The store could not be created.
     #[error("the store did not open: {detail}")]
     Store { detail: String },
+    /// `free` bytes of storage are left, under what a capture stops at. No file was created.
+    #[error("too little space to start a capture: {free} bytes free")]
+    NoSpace { free: u64 },
     /// The link's bridge shares only the frozen core with this library: `bridge` is its firmware,
     /// `host` the one this library builds, and `standing` another major or another build. No store
     /// was created; `updateBridge` updates it.
@@ -225,7 +235,8 @@ impl Session {
     ///
     /// # Errors
     /// [`StartError::LinkInUse`] or [`StartError::LinkClosed`] for a link not idle, and
-    /// [`StartError::Exists`] or [`StartError::Store`] when the store cannot be created, and
+    /// [`StartError::Exists`] or [`StartError::Store`] when the store cannot be created,
+    /// [`StartError::NoSpace`] when too little storage is left for one, and
     /// [`StartError::Incompatible`] for a link whose bridge this library cannot capture over,
     /// each of which leaves the link as it was. [`StartError::LinkClosed`] too when the start's
     /// work panicked, which takes the link with it.
@@ -403,6 +414,7 @@ async fn start(
     let saved = settings.saved();
     let capture = SessionConfig {
         store: StoreConfig::new(&config.db_path),
+        space: Box::new(DiskSpace::holding(Path::new(&config.db_path))),
         notes: config.notes,
         test_data: simulated || sources.is_test_data(),
         link: (!simulated).then_some(Over::Bluetooth.into()),
@@ -424,17 +436,7 @@ async fn start(
         Ok(capture) => capture,
         Err(Refused { reason, link: handle }) => {
             link.give_back(*handle);
-            return Err(match reason {
-                Refusal::Store(StoreError::Exists(path)) => {
-                    StartError::Exists { path: path.display().to_string() }
-                }
-                Refusal::Store(error) => StartError::Store { detail: chain(&error) },
-                Refusal::Incompatible(core) => StartError::Incompatible {
-                    bridge: core.version,
-                    host: BRIDGE_VERSION,
-                    standing: core.standing,
-                },
-            });
+            return Err(refused(reason));
         }
     };
     // The simulator stands in for a bridge on USB, as the terminal shows it.
@@ -444,6 +446,22 @@ async fn start(
     let snapshots = capture.snapshots();
     let running = Mutex::new(Some(Running { capture, viewing }));
     Ok(Arc::new(Session { link, running, controls, snapshots, views }))
+}
+
+/// Why a capture did not start, as the phone is told it.
+fn refused(reason: Refusal) -> StartError {
+    match reason {
+        Refusal::Store(StoreError::Exists(path)) => {
+            StartError::Exists { path: path.display().to_string() }
+        }
+        Refusal::Store(error) => StartError::Store { detail: chain(&error) },
+        Refusal::NoSpace { free } => StartError::NoSpace { free },
+        Refusal::Incompatible(core) => StartError::Incompatible {
+            bridge: core.version,
+            host: BRIDGE_VERSION,
+            standing: core.standing,
+        },
+    }
 }
 
 /// A capture under way, and the task numbering its views.
@@ -464,7 +482,7 @@ async fn stop(running: Running, link: Arc<Link>) -> Result<CaptureEnd, StopError
                 tracing::warn!(%error, "the view task panicked");
             }
             let StoreReport { written, dropped, failed, .. } = end.report;
-            Ok(CaptureEnd { written, dropped, failed })
+            Ok(CaptureEnd { written, dropped, failed, reason: end.reason })
         }
         Err(_) => {
             link.lose();
@@ -491,4 +509,15 @@ fn follow(capture: &Capture, over: Over) -> (watch::Receiver<Viewed>, JoinHandle
         }
     });
     (views, viewing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_error_carries_free_bytes_when_space_is_short() {
+        let error = refused(Refusal::NoSpace { free: 96 << 20 });
+        assert!(matches!(error, StartError::NoSpace { free: 100_663_296 }), "{error:?}");
+    }
 }

@@ -25,12 +25,13 @@ use crate::{config, tui};
 use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use wartui_app::capture;
+use wartui_app::disk::DiskSpace;
 use wartui_app::position::{Fixed, Sources};
 use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
 use wartui_app::upload::Endpoints;
 use wartui_app::zone;
-use wartui_core::engine::WriteFailure;
+use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::gps::Gps;
 use wartui_core::store::{StoreConfig, StoreError, StoreReport};
 use wartui_core::ubx;
@@ -246,6 +247,7 @@ pub async fn run(args: Args) -> Result<()> {
         .flatten();
     let session = SessionConfig {
         store: StoreConfig::new(&db),
+        space: Box::new(DiskSpace::holding(&db)),
         notes: args.notes.clone(),
         test_data: holds_test_data,
         link: args.sim.is_none().then_some(over.into()),
@@ -285,6 +287,9 @@ pub async fn run(args: Args) -> Result<()> {
                 Refusal::Store(e) => {
                     anyhow::Error::new(e).context(format!("creating {}", db.display()))
                 }
+                Refusal::NoSpace { free } => {
+                    anyhow::anyhow!("{}", crate::text::no_space_text(free))
+                }
                 // A link not yet read has heard no `Ready`; the engine shows this one's fault.
                 Refusal::Incompatible(core) => anyhow::anyhow!(
                     "{}",
@@ -296,10 +301,8 @@ pub async fn run(args: Args) -> Result<()> {
                 ),
             }
         })?;
-    let outcome = tui::run(session.snapshots(), session.controls(), upload).await;
-    // Always stopped, even when the view failed: this is what commits the last batch and writes
-    // the capture's end time. The link it gives back closes as `main` returns.
-    let report = session.stop().await?.report;
+    let (outcome, end) = tui::run(session, upload).await;
+    let tui::End { report, reason } = end?;
     if let Some(gps) = &gps {
         // Worth having even though the reader's timeout is short: a thread left
         // reading a port the next run wants to open is a confusing failure.
@@ -307,6 +310,9 @@ pub async fn run(args: Args) -> Result<()> {
     }
 
     outcome?;
+    if let Some(reason) = reason {
+        println!("{}", stop_line(reason));
+    }
     println!("Capture written to {}", db.display());
     if let Some(line) = loss_line(&report) {
         println!("{line}");
@@ -370,6 +376,13 @@ pub async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+/// Why the capture ended itself, as a line of its own: `Stopped: disk nearly full, 254 MB free`.
+fn stop_line(reason: StopReason) -> String {
+    let text = crate::text::stop_text(reason);
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// What the capture did not keep, and why when the disk filled up, or `None` when it kept every
 /// row.
 fn loss_line(report: &StoreReport) -> Option<String> {
@@ -383,7 +396,19 @@ fn loss_line(report: &StoreReport) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpsChoice, StoreReport, WriteFailure, gps_choice, loss_line, test_data};
+    use super::{
+        GpsChoice, StopReason, StoreReport, WriteFailure, gps_choice, loss_line, stop_line,
+        test_data,
+    };
+
+    #[test]
+    fn run_cmd_says_why_within_58_columns_when_capture_stopped_itself() {
+        let low = |free| stop_line(StopReason::LowSpace { free });
+        assert_eq!(low(254 << 20), "Stopped: disk nearly full, 254 MB free");
+        assert_eq!(low((256 << 20) - 1), "Stopped: disk nearly full, 255 MB free");
+        assert_eq!(stop_line(StopReason::DiskFull), "Stopped: disk full");
+        assert!(low(254 << 20).chars().count() <= 58);
+    }
 
     #[test]
     fn run_cmd_says_nothing_lost_when_every_row_is_saved() {

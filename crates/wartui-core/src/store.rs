@@ -39,8 +39,8 @@
 //! offer, so the fix for a refused file is a new `--db` path.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,7 @@ use wartui_proto::plan::{ChannelPool, PlanSettings, Planner};
 use wartui_proto::reset::ResetCause;
 
 pub use crate::engine::WriteFailure;
-use crate::engine::{StorePeaks, StoreStats};
+use crate::engine::{StopReason, StorePeaks, StoreStats};
 use crate::record::{CaptureSettings, HostLink, Record};
 
 /// The schema version this build writes and reads, and the only thing that names a file's shape.
@@ -80,6 +80,50 @@ pub(crate) const ROWS_WRITE_FAILED: &str = "capture.rows_write_failed";
 /// [`ROWS_WRITE_FAILED`] and never without it: failed writes take `host_status` rows too, so only
 /// the pair says what the capture lost in all. With no failed write, those rows say it.
 pub(crate) const ROWS_QUEUE_DROPPED: &str = "capture.rows_queue_dropped";
+
+/// The `kv` key holding why wartui ended the capture, an [`EndedBy::name`]. Written at the close, and
+/// only when it did. Without it the reason is unknown: somebody stopped the capture, it was cut off,
+/// or the key found no room.
+const ENDED_BY: &str = "capture.ended_by";
+
+/// Why wartui ended a capture, as the file keeps it: a [`StopReason`] without its figures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    /// [`StopReason::LowSpace`].
+    LowSpace,
+    /// [`StopReason::DiskFull`].
+    DiskFull,
+}
+
+impl EndedBy {
+    /// The token stored for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LowSpace => "low_space",
+            Self::DiskFull => "disk_full",
+        }
+    }
+
+    /// The reason a stored token names, or `None` for one [`Self::name`] never writes.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "low_space" => Some(Self::LowSpace),
+            "disk_full" => Some(Self::DiskFull),
+            _ => None,
+        }
+    }
+}
+
+impl From<StopReason> for EndedBy {
+    fn from(reason: StopReason) -> Self {
+        match reason {
+            StopReason::LowSpace { .. } => Self::LowSpace,
+            StopReason::DiskFull => Self::DiskFull,
+        }
+    }
+}
 
 /// The schema, applied to every capture [`Store::create`] makes.
 const SCHEMA: &str = r"
@@ -187,7 +231,8 @@ CREATE TABLE IF NOT EXISTS assignment (
 -- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), its
 -- settings history (`capture.settings.*`), and, written together at the close and only when a write
 -- failed, the rows lost to failed writes (`capture.rows_write_failed`) and to a full write queue
--- (`capture.rows_queue_dropped`, 0 included).
+-- (`capture.rows_queue_dropped`, 0 included). Why wartui ended the capture itself
+-- (`capture.ended_by`) is written after them, and only when it did.
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS observation (
@@ -638,6 +683,16 @@ pub fn capture_link(conn: &Connection) -> rusqlite::Result<Option<HostLink>> {
     Ok(name.as_deref().and_then(HostLink::from_name))
 }
 
+/// Why wartui ended this capture itself, or `None` when it did not or the file does not say.
+///
+/// # Errors
+/// If the query fails.
+pub fn ended_by(conn: &Connection) -> rusqlite::Result<Option<EndedBy>> {
+    let name: Option<String> =
+        conn.query_row("SELECT v FROM kv WHERE k = ?1", [ENDED_BY], |row| row.get(0)).optional()?;
+    Ok(name.as_deref().and_then(EndedBy::from_name))
+}
+
 /// Host identity and applied initial settings, supplied by the executable creating a capture.
 ///
 /// Missing values are unknown, never inferred from a shared package or firmware version.
@@ -671,6 +726,8 @@ struct Stats {
     queue_peak: AtomicU64,
     /// The slowest batch since [`Store::take_peaks`], in microseconds.
     commit_peak_us: AtomicU64,
+    /// Why the capture ended itself, set ahead of the close for the writer to record.
+    ended_by: OnceLock<EndedBy>,
 }
 
 impl Stats {
@@ -879,7 +936,16 @@ impl Store {
 
     /// Flush the queue, record the capture's end and stop the writer. Explicit, not `Drop`, so a
     /// failed last transaction is reported. Returns what the writer did, for the benchmark.
-    pub fn close(mut self) -> StoreReport {
+    pub fn close(self) -> StoreReport {
+        self.close_for(None)
+    }
+
+    /// [`Self::close`], recording why the capture ended itself when it did.
+    pub fn close_for(mut self, reason: Option<StopReason>) -> StoreReport {
+        if let Some(reason) = reason {
+            // `self` is consumed, so nothing has set it before.
+            let _ = self.stats.ended_by.set(reason.into());
+        }
         self.shutdown()
     }
 
@@ -1357,7 +1423,8 @@ fn writer(
         tracing::warn!("could not close out the capture row: {e}");
     }
     // Apart from the end time, so a write that finds no room does not cost the capture that. One
-    // statement for both, so neither count is there without the other.
+    // statement for both counts, so neither is there without the other, and then one for the reason,
+    // which is owed whether or not a write failed.
     let StoreStats { dropped, failed, .. } = stats.read();
     if failed > 0
         && let Err(e) = conn.execute(
@@ -1369,6 +1436,12 @@ fn writer(
             "could not record the {failed} rows lost to failed writes and the {dropped} the full \
              queue dropped: {e}"
         );
+    }
+    if let Some(ended_by) = stats.ended_by.get()
+        && let Err(e) = conn
+            .execute("INSERT INTO kv (k, v) VALUES (?1, ?2)", params![ENDED_BY, ended_by.name()])
+    {
+        tracing::warn!(reason = ended_by.name(), "could not record why the capture ended: {e}");
     }
     report
 }
@@ -1407,7 +1480,8 @@ fn flush(
     pending.clear();
 }
 
-/// What kind of failure `error` is.
+/// What kind of failure `error` is. A spent quota is [`WriteFailure::Other`]: SQLite reports it as
+/// an I/O error, and only a disk with no room left as full.
 fn failure_of(error: &rusqlite::Error) -> WriteFailure {
     match error.sqlite_error_code() {
         Some(ErrorCode::DiskFull) => WriteFailure::Full,

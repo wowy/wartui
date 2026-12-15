@@ -7,14 +7,17 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::{Controls, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings, SettingsStore};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, LinkHandle, link_pair};
-use wartui_core::engine::{Command, Snapshot};
+use wartui_core::engine::{Command, Snapshot, StopReason};
 use wartui_core::gps::Gps;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
+use wartui_core::runtime::HOST_SAMPLE;
+use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{StoreConfig, StoreError, open_readonly};
 use wartui_core::ubx;
 use wartui_proto::bus::Version;
@@ -36,6 +39,7 @@ fn fleet(nodes: u8) -> LinkHandle {
 fn config(db: &Path) -> SessionConfig {
     SessionConfig {
         store: StoreConfig::new(db),
+        space: Box::new(FakeDisk::default()),
         notes: None,
         test_data: true,
         link: None,
@@ -173,6 +177,68 @@ async fn session_refuses_start_when_capture_exists() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn session_refuses_start_when_space_is_under_the_reserve() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let config = SessionConfig { space: Box::new(FakeDisk::with(RESERVE - 1)), ..config(&db) };
+
+    let refused = Session::start(config, fleet(1), None, None, Settings::default());
+
+    let Err(Refused { reason: Refusal::NoSpace { free }, link }) = refused else {
+        panic!("started with too little space")
+    };
+    assert_eq!(free, RESERVE - 1);
+    let left = std::fs::read_dir(dir.path()).expect("the directory").count();
+    assert_eq!(left, 0, "no capture file is left behind");
+    link.send_bulk(HostToBridge::GetStatus).expect("the link comes back, still open");
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_runs_until_stopped_when_space_is_between_reserve_and_warning() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let config = SessionConfig { space: Box::new(FakeDisk::with(RESERVE)), ..config(&db) };
+    let session =
+        Session::start(config, fleet(1), None, None, Settings::default()).expect("starting");
+
+    // The first sample says so.
+    seen(&session, |snapshot| snapshot.free_bytes == Some(RESERVE)).await;
+    tokio::time::sleep(HOST_SAMPLE * 2).await;
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    assert_eq!(end.reason, None, "somebody stopped it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_gives_reason_link_and_report_when_capture_ended_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let disk = FakeDisk::with(WARN);
+    let config = SessionConfig { space: Box::new(disk.clone()), ..config(&db) };
+    let session =
+        Session::start(config, fleet(2), None, None, Settings::default()).expect("starting");
+    seen(&session, |snapshot| snapshot.counters.observations > 0).await;
+    disk.set(RESERVE - 1);
+    let mut snapshots = session.snapshots();
+    timeout(WAIT, async { while snapshots.changed().await.is_ok() {} })
+        .await
+        .expect("the capture ends unasked");
+    let reason = Some(StopReason::LowSpace { free: RESERVE - 1 });
+    assert_eq!(snapshots.borrow().stopping, reason, "the last snapshot says why");
+
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    assert_eq!(end.reason, reason);
+    assert!(end.report.written > 0, "{:?}", end.report);
+    assert!(end.bridge.is_some(), "the link still had its device announced");
+    end.link.send_bulk(HostToBridge::GetStatus).expect("the link comes back, still open");
+    let conn = open_readonly(&db).expect("reopening the capture");
+    let ended: Option<i64> =
+        conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
+    assert!(ended.is_some(), "the capture is closed out");
+}
+
+#[tokio::test(start_paused = true)]
 async fn session_refuses_start_when_link_dropped_after_incompatible_ready() {
     // The handle no longer reaches the bridge, and still knows it is one this host cannot read.
     let dir = tempfile::tempdir().expect("temp dir");
@@ -223,7 +289,9 @@ async fn session_refuses_start_when_announced_bridge_is_incompatible() {
     plumbing.events.send(LinkEvent::Incompatible { core, fresh: true }).await.expect("read");
     link.recv().await.expect("the unread `Ready`");
 
-    let refused = Session::start(config(&db), link, None, None, Settings::default());
+    // Too little space as well: the device is the first reason given.
+    let config = SessionConfig { space: Box::new(FakeDisk::with(0)), ..config(&db) };
+    let refused = Session::start(config, link, None, None, Settings::default());
 
     let Err(Refused { reason: Refusal::Incompatible(refused), link }) = refused else {
         panic!("started over an incompatible device")

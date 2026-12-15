@@ -48,8 +48,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
   `wartui-desktop`, and `wartui-central`'s `CentralRadio`.
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
-  serial port. It reads the host's health through an injected `health::HealthReader`, and a host
-  GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
+  serial port. It reads the host's health through an injected `health::HealthReader` and the
+  disk's free space through an injected `space::FreeSpace`, which says when a capture ends itself,
+  and a host GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
   receiver's navigation database between runs and writes it back at the receiver's power-up
   (`aid`, `engine/aid.rs`), through a directory the runtime alone opens.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
@@ -82,7 +83,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
-  their deletion with their exports, and one written as a WiGLE CSV) and `zone` (the local time, the
+  their deletion with their exports, and one written as a WiGLE CSV) and `disk` (core's
+  `FreeSpace` over `statvfs`, for the directory a capture goes in) and `zone` (the local time, the
   only reader of the system's time zone: on Android, by the time zone module's rules rather than the
   system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
   names no desktop I/O and no terminal.

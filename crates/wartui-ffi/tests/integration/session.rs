@@ -115,7 +115,8 @@ async fn session_gives_link_back_when_stopped() {
     let link = Link::simulated(3);
     let first = start(&dir.path().join("first.db"), &link).await;
     until(&first, |view| view.bridge.is_some()).await;
-    first.stop().await.expect("stopped");
+    let end = first.stop().await.expect("stopped");
+    assert_eq!(end.reason, None, "the phone stopped it");
 
     // The link announced its bridge once; the second capture is handed the announcement.
     let second = start(&dir.path().join("second.db"), &link).await;

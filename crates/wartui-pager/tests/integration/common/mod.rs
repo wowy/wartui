@@ -18,6 +18,7 @@ use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
+use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
 };
@@ -230,6 +231,8 @@ pub fn running(board: NodeBoard) -> Snapshot {
         awaiting_fix: false,
         // The Pager's battery gauge, as its About menu shows it.
         host: Health { battery_pct: Some(56), soc_temp_mc: Some(56_600), ..Health::default() },
+        free_bytes: Some(3 << 30),
+        stopping: None,
     }
 }
 
@@ -368,6 +371,7 @@ pub fn every_fault() -> Vec<Fault> {
 /// Every kind of note.
 pub fn every_note() -> Vec<Note> {
     vec![
+        Note::LowSpace { free: WARN - 1, reserve: RESERVE },
         Note::BufferFull { wifi: 1_234_567, bluetooth: 89 },
         Note::UsbHoldsBridge,
         Note::WaitingOnPairing { notice: "pairing: click Connect if a dialog shows".to_owned() },
