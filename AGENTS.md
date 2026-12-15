@@ -82,6 +82,9 @@ covers `wartui upload`, with or without `--yes` or `--to`, the phone binding's
 endpoints (`wdgwars.pl`, `api.wigle.net`), such as curl. An upload publishes to the user's profile
 and cannot be taken back. Approval for one upload, or for one site, is not approval for the next.
 Tests use a local listener, never the real sites.
+**Ask the user before any real request to `wdgwars.pl` for territories, every time**: the
+`/api/member-territories` fetch, a retry, or a probe without a key. Tests use a local listener and a
+synthetic fixture, never the real site.
 
 Each firmware, and `firmware/common` beside them, is a **separate workspace**
 (`exclude = ["firmware"]`): different target, own toolchain pin, own lockfile. `cargo test --workspace` never touches them.
