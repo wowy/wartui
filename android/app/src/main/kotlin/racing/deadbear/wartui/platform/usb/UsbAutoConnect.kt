@@ -45,8 +45,10 @@ class UsbAutoConnect(
     private suspend fun act(id: Int) {
         acted = id
         if (!models.value.takesUsb()) return
-        // A device may have connected during the attach.
-        if (usb.connectUntried(id) && models.value.takesUsb()) core.send(WartuiIntent.Device(DeviceIntent.ConnectUsb))
+        usb.connectUntried(id) {
+            // A device may have connected during the attach.
+            if (models.value.takesUsb()) core.send(WartuiIntent.Device(DeviceIntent.ConnectUsb))
+        }
     }
 }
 

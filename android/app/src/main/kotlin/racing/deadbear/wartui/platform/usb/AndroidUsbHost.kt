@@ -10,12 +10,12 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.ParcelFileDescriptor
 import androidx.core.content.IntentCompat
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import racing.deadbear.wartui.appcore.AppLog
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -42,8 +42,7 @@ class AndroidUsbHost(
     private val devices = MutableStateFlow(emptyList<UsbBridge>())
     override val attached: StateFlow<List<UsbBridge>> = devices.asStateFlow()
 
-    /** Who waits for the dialog's answer, by plug. */
-    private val asking = ConcurrentHashMap<Int, CompletableDeferred<Boolean>>()
+    private val answers = PermissionAnswers(UUID.randomUUID().toString())
 
     /** Each opened device, by plug, until it is released. */
     private val opened = ConcurrentHashMap<Int, Opened>()
@@ -63,7 +62,7 @@ class AndroidUsbHost(
                 val plug = intent.getIntExtra(EXTRA_PLUG, 0)
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                 log.info("USB permission for ${named(plug, device?.deviceId)}: granted=$granted")
-                asking[plug]?.complete(granted)
+                answers.answer(intent.identifier, plug, granted)
             }
         }
 
@@ -94,21 +93,23 @@ class AndroidUsbHost(
      * Each plug has an intent of its own, and the answer carries the plug back. Android may
      * answer an unplugged device's dialog late, after the replug, and the device id it names may
      * be the replugged device's too.
+     *
+     * The intent's identifier is this process's ([PermissionAnswers]). Android ignores the extras
+     * when it matches an intent to an earlier ask, so a token among them could hand this process a
+     * killed one's intent, token and all. The identifier takes part in the match.
      */
     override suspend fun requestPermission(bridge: UsbBridge): Boolean {
         val device = find(bridge) ?: return false
-        val answer = CompletableDeferred<Boolean>()
-        asking[bridge.id] = answer
-        try {
+        return answers.await(bridge.id) {
             // Android fills the answer into this intent, so it is mutable, and so it must name
             // this app alone.
-            val intent = Intent(ACTION_PERMISSION).setPackage(context.packageName).putExtra(EXTRA_PLUG, bridge.id)
-            // The request code keeps the plugs' intents apart: Android ignores the extras when it
-            // matches one to an earlier ask.
+            val intent =
+                Intent(ACTION_PERMISSION)
+                    .setPackage(context.packageName)
+                    .setIdentifier(answers.identifier)
+                    .putExtra(EXTRA_PLUG, bridge.id)
+            // The request code keeps the plugs' intents apart, since the extras do not.
             manager?.requestPermission(device, PendingIntent.getBroadcast(context, bridge.id, intent, PendingIntent.FLAG_MUTABLE))
-            return answer.await()
-        } finally {
-            asking.remove(bridge.id, answer)
         }
     }
 

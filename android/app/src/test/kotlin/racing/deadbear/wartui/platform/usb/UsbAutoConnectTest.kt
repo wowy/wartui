@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -296,6 +297,101 @@ class UsbAutoConnectTest {
             sent(0)
         }
 
+    /** The Device tab over [gate], with Bluetooth granted. */
+    private fun viewModel(gate: UsbGate): DeviceViewModel {
+        val permissions = mock<PermissionGate>()
+        whenever(permissions.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)))
+        return DeviceViewModel(core, permissions, gate, mock())
+    }
+
+    /** The operator makes [choice] on the Device tab while a granted device at launch is attached. */
+    private fun TestScope.chosenDuringAttach(choice: DeviceViewModel.() -> Unit) {
+        val attaching = CompletableDeferred<AttachResult>()
+        whenever(host.open(any())).thenReturn(FD)
+        whenever { ports.attach(FD) }.doSuspendableAnswer { attaching.await() }
+        val gate = launched(GRANTED)
+        viewModel(gate).choice()
+        settle()
+
+        attaching.complete(AttachResult.Attached)
+        settle()
+
+        attachedTimes(1)
+        sent(0)
+    }
+
+    @Test
+    fun `usb auto connect sends nothing when operator cancels during the attach`() =
+        runTest {
+            chosenDuringAttach { cancel() }
+        }
+
+    @Test
+    fun `usb auto connect sends nothing when operator picks a nearby device during the attach`() =
+        runTest {
+            chosenDuringAttach { pick("44:C0") }
+        }
+
+    @Test
+    fun `usb auto connect sends nothing when operator finds devices during the attach`() =
+        runTest {
+            chosenDuringAttach { find() }
+        }
+
+    @Test
+    fun `usb auto connect sends nothing when operator simulates during the attach`() =
+        runTest {
+            chosenDuringAttach { simulate() }
+        }
+
+    @Test
+    fun `usb auto connect connects a replug after operator chose another link`() =
+        runTest {
+            chosenDuringAttach { cancel() }
+
+            plug()
+            plug(REPLUGGED)
+
+            attachedTimes(2)
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect leaves the gate to attach a capture's replug when operator chooses another link`() =
+        runTest {
+            val attaching = CompletableDeferred<AttachResult>()
+            attaches()
+            whenever(host.open(REPLUGGED)).thenReturn(FD + 1)
+            whenever { ports.attach(FD + 1) }.doSuspendableAnswer { attaching.await() }
+            val gate = launched(GRANTED)
+            reads(model(Stage.SCANNING, LinkOver.USB))
+            plug()
+            plug(REPLUGGED)
+
+            viewModel(gate).find()
+            settle()
+            attaching.complete(AttachResult.Attached)
+            settle()
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect connects when the grant follows operator's refusal`() =
+        runTest {
+            attaches()
+            whenever { host.requestPermission(UNGRANTED) }.thenReturn(false)
+            val gate = launched(UNGRANTED)
+            viewModel(gate).connectUsb()
+            settle()
+
+            plug(GRANTED)
+
+            attachedTimes(1)
+            sent(1)
+        }
+
     @Test
     fun `usb auto connect leaves the link to the operator when their connect brought the grant`() =
         runTest {
@@ -303,9 +399,7 @@ class UsbAutoConnectTest {
             val answer = CompletableDeferred<Boolean>()
             whenever { host.requestPermission(UNGRANTED) }.doSuspendableAnswer { answer.await() }
             val gate = launched(UNGRANTED)
-            val permissions = mock<PermissionGate>()
-            whenever(permissions.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)))
-            val device = DeviceViewModel(core, permissions, gate, mock())
+            val device = viewModel(gate)
 
             device.connectUsb()
             settle()

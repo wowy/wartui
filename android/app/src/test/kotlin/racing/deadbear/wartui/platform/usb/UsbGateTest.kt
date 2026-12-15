@@ -67,6 +67,13 @@ class UsbGateTest {
         whenever { host.requestPermission(bridge) }.doSuspendableAnswer { awaitCancellation() }
     }
 
+    /** Whether [connectUntried] left the device's `ConnectUsb` to its caller. */
+    private suspend fun UsbGate.untried(id: Int): Boolean {
+        var followed = false
+        connectUntried(id) { followed = true }
+        return followed
+    }
+
     private fun plugged(
         granted: Boolean = false,
         refused: Boolean = false,
@@ -419,7 +426,7 @@ class UsbGateTest {
             attaches(GRANTED)
             val gate = gate(GRANTED)
 
-            assertTrue(gate.connectUntried(GRANTED.id))
+            assertTrue(gate.untried(GRANTED.id))
             runCurrent()
 
             assertEquals(UsbState.Attached, gate.state.value)
@@ -430,7 +437,7 @@ class UsbGateTest {
         runTest {
             val gate = gate(UNGRANTED)
 
-            assertFalse(gate.connectUntried(UNGRANTED.id))
+            assertFalse(gate.untried(UNGRANTED.id))
 
             assertEquals(plugged(), gate.state.value)
             verifyBlocking(host, never()) { requestPermission(any()) }
@@ -442,7 +449,7 @@ class UsbGateTest {
         runTest {
             val gate = gate(GRANTED, OTHER)
 
-            assertFalse(gate.connectUntried(GRANTED.id))
+            assertFalse(gate.untried(GRANTED.id))
 
             verify(host, never()).open(any())
         }
@@ -454,7 +461,7 @@ class UsbGateTest {
             val gate = gate(GRANTED)
             assertTrue(gate.connect())
 
-            assertFalse(gate.connectUntried(GRANTED.id))
+            assertFalse(gate.untried(GRANTED.id))
         }
 
     @Test
@@ -464,7 +471,7 @@ class UsbGateTest {
             whenever(host.open(GRANTED)).thenReturn(FD)
             whenever { ports.attach(FD) }.doSuspendableAnswer { attaching.await() }
             val gate = gate(GRANTED)
-            val untried = async { gate.connectUntried(GRANTED.id) }
+            val untried = async { gate.untried(GRANTED.id) }
             runCurrent()
             val connected = async { gate.connect() }
             runCurrent()
@@ -741,6 +748,171 @@ class UsbGateTest {
 
             assertEquals(plugged(refused = true), gate.state.value)
             verifyBlocking(host, times(1)) { requestPermission(any()) }
+        }
+
+    /** A replug over a USB link, whose dialog the operator refuses while Android's offer stays up. */
+    private fun TestScope.replugRefused(): PlatformUsbGate {
+        val ungranted = REPLUGGED.copy(granted = false)
+        whenever { host.requestPermission(ungranted) }.thenReturn(false)
+        linkIsUsb = true
+        val gate = gate()
+        plug(ungranted)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(plugged(refused = true), gate.state.value)
+        return gate
+    }
+
+    @Test
+    fun `usb gate attaches a refused replug when android's offer grants it`() =
+        runTest {
+            attaches(REPLUGGED)
+            val gate = replugRefused()
+
+            plug(REPLUGGED)
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            verifyBlocking(host, times(1)) { requestPermission(any()) }
+        }
+
+    @Test
+    fun `usb gate attaches a replug that operator refused within the wait once it is granted`() =
+        runTest {
+            val ungranted = REPLUGGED.copy(granted = false)
+            whenever { host.requestPermission(ungranted) }.thenReturn(false)
+            attaches(REPLUGGED)
+            linkIsUsb = true
+            val gate = gate()
+            plug(ungranted)
+            assertFalse(gate.connect())
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            plug(REPLUGGED)
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            verifyBlocking(host, times(1)) { requestPermission(any()) }
+        }
+
+    @Test
+    fun `usb gate leaves a refused replug when the link is no longer over usb at the grant`() =
+        runTest {
+            val gate = replugRefused()
+
+            linkIsUsb = false
+            plug(REPLUGGED)
+
+            assertEquals(plugged(granted = true), gate.state.value)
+            verify(host, never()).open(any())
+        }
+
+    @Test
+    fun `usb gate stops watching a refused replug when it is unplugged`() =
+        runTest {
+            val gate = replugRefused()
+
+            plug()
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            assertEquals(UsbState.Absent, gate.state.value)
+            verify(host, never()).open(any())
+        }
+
+    @Test
+    fun `usb gate attaches once when the grant comes while its dialog is up`() =
+        runTest {
+            val ungranted = REPLUGGED.copy(granted = false)
+            leavesDialogUp(ungranted)
+            attaches(REPLUGGED)
+            linkIsUsb = true
+            val gate = gate()
+            plug(ungranted)
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(plugged(asking = true), gate.state.value)
+
+            plug(REPLUGGED)
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            verify(host, times(1)).open(any())
+        }
+
+    @Test
+    fun `usb gate attaches once when the grant comes during operator's connect after a refusal`() =
+        runTest {
+            attaches(REPLUGGED)
+            val gate = replugRefused()
+            leavesDialogUp(REPLUGGED.copy(granted = false))
+            backgroundScope.launch { gate.connect() }
+            runCurrent()
+            assertEquals(plugged(asking = true), gate.state.value)
+
+            plug(REPLUGGED)
+
+            assertEquals(UsbState.Attached, gate.state.value)
+            verify(host, times(1)).open(any())
+        }
+
+    @Test
+    fun `usb gate clears the refusal when bridge reads granted`() =
+        runTest {
+            whenever { host.requestPermission(UNGRANTED) }.thenReturn(false)
+            val gate = gate(UNGRANTED)
+            assertFalse(gate.connect())
+            runCurrent()
+            assertEquals(plugged(refused = true), gate.state.value)
+
+            plug(GRANTED)
+
+            assertEquals(plugged(granted = true), gate.state.value)
+        }
+
+    @Test
+    fun `usb gate attaches untried when operator's refusal was outgrown by a grant`() =
+        runTest {
+            whenever { host.requestPermission(UNGRANTED) }.thenReturn(false)
+            attaches(GRANTED)
+            val gate = gate(UNGRANTED)
+            assertFalse(gate.connect())
+            plug(GRANTED)
+
+            assertTrue(gate.untried(GRANTED.id))
+            runCurrent()
+
+            assertEquals(UsbState.Attached, gate.state.value)
+        }
+
+    @Test
+    fun `usb gate leaves untried to the operator when their attach failed`() =
+        runTest {
+            whenever(host.open(GRANTED)).thenReturn(null)
+            val gate = gate(GRANTED)
+            assertFalse(gate.connect())
+
+            assertFalse(gate.untried(GRANTED.id))
+
+            verify(host, times(1)).open(any())
+        }
+
+    @Test
+    fun `usb gate leaves untried to the operator when they chose another link during the attach`() =
+        runTest {
+            val attaching = CompletableDeferred<AttachResult>()
+            whenever(host.open(GRANTED)).thenReturn(FD)
+            whenever { ports.attach(FD) }.doSuspendableAnswer { attaching.await() }
+            val gate = gate(GRANTED)
+            val untried = async { gate.untried(GRANTED.id) }
+            runCurrent()
+
+            gate.otherLinkChosen()
+            attaching.complete(AttachResult.Attached)
+
+            assertFalse(untried.await())
+            runCurrent()
+            assertEquals(UsbState.Attached, gate.state.value)
         }
 
     private companion object {

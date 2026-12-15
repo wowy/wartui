@@ -112,12 +112,23 @@ interface UsbGate {
     suspend fun connect(): Boolean
 
     /**
-     * Attach the device of plug [id] with nobody having asked, for a caller that calls once a plug.
-     * It asks Android for nothing, so a device not granted is left alone, and so is one beside
-     * another.
+     * Attach the device of plug [id] with nobody having asked, for a caller that calls once a plug,
+     * and run [then], which sends its `ConnectUsb`. It asks Android for nothing, so a device not
+     * granted is left alone, and so is one beside another.
      *
-     * Returns whether the device is attached and its `ConnectUsb` is the caller's to send. False
-     * where the operator's [connect] tried this plug, or joined this attach: what follows is theirs.
+     * [then] does not run where what follows is the operator's: where their [connect] tried this
+     * plug, short of a refusal the device has since outgrown, or joined this attach, or where they
+     * chose another link meanwhile ([otherLinkChosen]).
      */
-    suspend fun connectUntried(id: Int): Boolean
+    suspend fun connectUntried(
+        id: Int,
+        then: () -> Unit,
+    )
+
+    /**
+     * The operator chose a link other than USB, so an attach that [connectUntried] has under way
+     * ends with no `ConnectUsb`. Call it before the intent is sent. It does not suspend, so the
+     * main thread calls it in order with its taps. The attach itself runs to its end.
+     */
+    fun otherLinkChosen()
 }

@@ -38,7 +38,12 @@ import kotlin.time.Duration.Companion.seconds
  * **A replug connects by itself while [linkIsUsb]**, so the link that lost the cable finds the port
  * again. Only a device that newly appears does: one already on a hub was not the operator's pick,
  * and what is plugged in at launch is no replug. One that appears beside another waits until it is
- * the only one. Connecting where no link is over USB is [UsbAutoConnect]'s.
+ * the only one. A replug refused is watched until it is unplugged: Android's own offer may still be
+ * up behind the app's dialog, and accepting it grants the device with no answer. Connecting where
+ * no link is over USB is [UsbAutoConnect]'s.
+ *
+ * **A refusal lasts until the device reads granted.** Whoever tried, a grant from anywhere since
+ * makes the plug one to attach again.
  */
 class PlatformUsbGate(
     private val host: UsbHost,
@@ -60,6 +65,15 @@ class PlatformUsbGate(
     /** Held while a device is opened and attached, or detached and released. */
     private val cable = Mutex()
 
+    /**
+     * Guards [chosen]. A JVM lock rather than a [Mutex], so [otherLinkChosen] writes it from the
+     * main thread without suspending, before the intent it precedes is sent.
+     */
+    private val choosing = Any()
+
+    /** How many times the operator chose a link other than USB. */
+    private var chosen = 0
+
     init {
         scope.launch { watch() }
     }
@@ -75,17 +89,35 @@ class PlatformUsbGate(
         return tried.answer.await()
     }
 
-    override suspend fun connectUntried(id: Int): Boolean {
+    override suspend fun connectUntried(
+        id: Int,
+        then: () -> Unit,
+    ) {
+        val since = synchronized(choosing) { chosen }
         val tried =
             starting.withLock {
-                if (target()?.id != id || plugged(id)?.granted != true) return false
+                if (target()?.id != id || plugged(id)?.granted != true) return
                 // A replug's own attempt does not say that a link follows. The link it was for may
                 // have ended since [linkIsUsb] was read.
-                attempt?.takeIf { it.id == id } ?: start(id, byOperator = false)
+                standing(id) ?: start(id, byOperator = false)
             }
+        if (!tried.answer.await()) return
         // Read again after the wait, which the operator's CONNECT may have joined.
-        return tried.answer.await() && starting.withLock { attempt?.let { it.id == id && !it.byOperator } == true }
+        if (starting.withLock { attempt?.let { it.id == id && !it.byOperator } != true }) return
+        // Held across [then], so an operator's choice comes wholly before it or wholly after.
+        synchronized(choosing) { if (chosen == since) then() }
     }
+
+    override fun otherLinkChosen() {
+        synchronized(choosing) { chosen++ }
+    }
+
+    /**
+     * The attempt at device [id] that still stands. One that ended in a refusal stands no longer
+     * once the device reads granted. Called under [starting].
+     */
+    private fun standing(id: Int): Attempt? =
+        attempt?.takeIf { it.id == id && (it.answer.isActive || record.value.refused != id || plugged(id)?.granted != true) }
 
     /** Begin an attempt at device [id]. Called under [starting]. */
     private fun start(
@@ -215,11 +247,29 @@ class PlatformUsbGate(
         withTimeoutOrNull(GRANT_WAIT) { settled(id) }
         if (!leftAlone(id)) return
         // The operator may have tapped CONNECT meanwhile, and been asked, or have disconnected.
-        val started =
+        val tried =
             starting.withLock {
-                if (attempt?.id != id && linkIsUsb() && target()?.id == id) start(id, byOperator = false) else null
+                attempt?.takeIf { it.id == id } ?: if (linkIsUsb() && target()?.id == id) start(id, byOperator = false) else null
+            } ?: return
+        if (tried.answer.await() || record.value.refused != id) return
+        grantedLater(id)
+    }
+
+    /**
+     * Attach the refused device [id] once it reads granted, without asking again, while the link
+     * is over USB. Whether it is, is read as the grant comes: the link cannot turn to USB without
+     * this device, which is not granted until then.
+     */
+    private suspend fun grantedLater(id: Int) {
+        host.attached.first { attached -> attached.byId(id)?.granted != false }
+        if (!leftAlone(id)) return
+        val tried =
+            starting.withLock {
+                // A grant during an attempt is that attempt's.
+                if (!linkIsUsb() || target()?.id != id || plugged(id)?.granted != true) return
+                standing(id) ?: start(id, byOperator = false)
             }
-        started?.answer?.await()
+        tried.answer.await()
     }
 
     /**
@@ -284,7 +334,7 @@ private fun usbState(
     if (record.failed?.id == bridge.id) return record.failed.state
     return UsbState.Plugged(
         granted = bridge.granted,
-        refused = record.refused == bridge.id,
+        refused = record.refused == bridge.id && !bridge.granted,
         asking = record.asking == bridge.id,
     )
 }

@@ -60,6 +60,8 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * The operator's last choice of link is the only one that waits ([choose]). A choice can wait long:
  * for a prompt's answer, or behind a USB dialog lost out of sight, which holds every other prompt
  * back. One left waiting would otherwise send its intent later, over what the operator chose since.
+ * Any choice but USB also tells [usb] first, so a USB device it is attaching by itself does not
+ * then take the link over the operator's choice.
  *
  * [debug] shows SIMULATE: a simulated capture is test data, so a release build offers none.
  */
@@ -255,6 +257,7 @@ class DeviceViewModel(
         act: suspend () -> Unit,
     ) {
         choice?.wait?.cancel()
+        if (choosing != Choosing.Usb) usb.otherLinkChosen()
         // Started once noted: on the main thread it runs at once, and the grant watch reads the note.
         val wait = viewModelScope.launch(start = CoroutineStart.LAZY) { act() }
         choice = Choice(choosing, wait)
@@ -264,6 +267,7 @@ class DeviceViewModel(
     /** Send [intent], a choice of link that waits for nothing, in place of any that still waits. */
     private fun sendNow(intent: DeviceIntent) {
         choice?.wait?.cancel()
+        if (intent != DeviceIntent.ConnectUsb) usb.otherLinkChosen()
         send(intent)
     }
 
