@@ -156,6 +156,19 @@ pub fn serve_sequence(answers: &[(&str, &str)]) -> (String, std::thread::JoinHan
     (base, handle)
 }
 
+/// Every value of header `name` in `request`, matched case-insensitively, as a listener read it.
+#[must_use]
+pub fn header_values<'a>(request: &'a str, name: &str) -> Vec<&'a str> {
+    request
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(header, _)| header.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+        .collect()
+}
+
 fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     let mut response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}\

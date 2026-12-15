@@ -351,7 +351,7 @@ mod tests {
         Client, Count, CountValue, JobState, JobStatus, Last, Unfollowed, Waited, give_up,
         next_delay, parse_job, parse_submit, wait,
     };
-    use crate::upload::testing::{serve_once, serve_once_with};
+    use crate::upload::testing::{header_values, serve_once, serve_once_with, serve_sequence};
     use crate::upload::{Progress, SiteError};
 
     /// `bytes` in a file, as a part is built.
@@ -467,6 +467,23 @@ mod tests {
         assert!(request.contains("filename=\"wartui-2026-09-30-19-02-11.csv.gz\""), "{request}");
         assert!(request.contains("application/gzip"), "{request}");
         assert!(request.contains("gzipped bytes"), "{request}");
+    }
+
+    #[test]
+    fn upload_client_sends_user_agent_when_submitting_and_polling() {
+        let (base, server) = serve_sequence(&[
+            ("202 Accepted", r#"{"ok":true,"job_id":42,"poll_url":"/api/v2/upload-job/42"}"#),
+            ("200 OK", r#"{"ok":true,"job_id":42,"status":"queued"}"#),
+        ]);
+        let client = Client::new(&base, "secret".to_owned());
+        let job = client.submit(file(b"gzipped bytes").path(), "x.csv.gz").unwrap();
+        assert_eq!(client.poll(job).unwrap(), JobStatus::Queued);
+
+        for request in server.join().unwrap() {
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let expected = [concat!("wartui/", env!("CARGO_PKG_VERSION"))];
+            assert_eq!(header_values(&request, "user-agent"), expected, "{request}");
+        }
     }
 
     #[test]

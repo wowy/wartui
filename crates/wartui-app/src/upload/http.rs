@@ -72,12 +72,13 @@ pub enum SiteError {
     UnknownState { quoted: String },
 }
 
-/// An agent for a site's API. Statuses are mapped by each client rather than by `ureq`, so a
-/// refusal is reported in the site's own terms, and redirects reach the client rather than being
-/// followed. Sending the body has no deadline: a large file over a slow tether takes as long as it
-/// takes.
+/// An agent for a site's API. Every request names wartui and its version. Statuses are mapped by
+/// each client rather than by `ureq`, so a refusal is reported in the site's own terms, and
+/// redirects reach the client rather than being followed. Sending the body has no deadline: a
+/// large file over a slow tether takes as long as it takes.
 pub(super) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .user_agent(crate::USER_AGENT)
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(30)))
