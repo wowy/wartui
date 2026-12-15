@@ -117,6 +117,17 @@ runner images carry it.
 so one bump moves every front end. The About box in Settings shows the version and the commit
 built.
 
+### Supported build hosts
+
+- macOS and x86-64 Linux build everything.
+- An arm64 Linux host needs NDK r31 or later, unpacked by hand under `$ANDROID_HOME/ndk/`:
+  sdkmanager offers only the x86-64 Linux NDK. Its tools abort on a kernel with 16 KB pages, such
+  as Asahi Linux's, so there step 1 runs on another host and its `wartui-core/generated/` is
+  copied across. Gradle's `:app` tasks and unit tests run.
+- On arm64 Linux, adb comes from the distribution, such as Fedora's `android-tools`. The SDK's
+  `platform-tools/` is x86-64 only on Linux.
+- The emulator tests and `tools/android/previews.sh` need macOS or an x86-64 Linux host.
+
 ### On an emulator
 
 Use an arm64 or x86_64 emulator on API 33 or later: the binding ships for those two ABIs. A debug

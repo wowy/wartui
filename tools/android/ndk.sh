@@ -16,27 +16,63 @@ catalog_version() {
 }
 
 # Find the NDK: `ANDROID_NDK_HOME`, else `ANDROID_NDK_LATEST_HOME`, else the newest under the SDK.
-# Sets `android_sdk`, `ndk`, `ndk_bin` and `min_sdk`. A missing SDK is no failure here, since a
-# named NDK is enough to build a binary: a build that runs Gradle checks `android_sdk` itself.
+# Sets `android_sdk`, `ndk`, `ndk_bin` and `min_sdk`, and fails unless the NDK has tools for this
+# host and they run. A missing SDK is no failure here, since a named NDK is enough to build a
+# binary: a build that runs Gradle checks `android_sdk` itself.
 find_ndk() {
   local default_sdk host
-  # The SDK's default directory and the NDK's prebuilt tools differ by host OS.
+  # The SDK's default directory and the NDK's prebuilt tools differ by host.
   case "$(uname -s)" in
+    # The macOS NDK's tools are universal binaries under this tag, so it holds on Apple silicon.
     Darwin) default_sdk=$HOME/Library/Android/sdk host=darwin-x86_64 ;;
-    Linux) default_sdk=$HOME/Android/Sdk host=linux-x86_64 ;;
+    Linux)
+      default_sdk=$HOME/Android/Sdk
+      case "$(uname -m)" in
+        x86_64) host=linux-x86_64 ;;
+        aarch64) host=linux-arm64 ;;
+        *) fail "no Android NDK runs on a $(uname -m) Linux host" ;;
+      esac
+      ;;
     *) fail "the Android build runs on macOS and Linux" ;;
   esac
   android_sdk=${ANDROID_HOME:-$default_sdk}
   ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
   if [[ -z $ndk ]]; then
-    # A missing SDK fails the `find`, which is left to the message below.
-    ndk=$(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null |
-      sort -V | tail -n 1) || true
+    # The newest NDK with tools for this host. sdkmanager installs only the x86-64 Linux NDK, so
+    # an arm64 host may hold one newer than the NDK unpacked by hand. With none fit, the newest is
+    # taken, and the check below names what it lacks. A missing SDK fails the `find`, which is
+    # left to the message below.
+    local candidate newest=
+    while IFS= read -r candidate; do
+      newest=${newest:-$candidate}
+      if [[ -d $candidate/toolchains/llvm/prebuilt/$host/bin ]]; then
+        ndk=$candidate
+        break
+      fi
+    done < <(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort -rV)
+    ndk=${ndk:-$newest}
   fi
   [[ -n $ndk && -d $ndk ]] ||
     fail "no NDK: set ANDROID_NDK_HOME, or install one under $android_sdk/ndk"
   echo "using the NDK at $ndk"
   ndk_bin=$ndk/toolchains/llvm/prebuilt/$host/bin
+  if [[ ! -d $ndk_bin ]]; then
+    local hint=
+    [[ $host == linux-arm64 ]] && hint=": an arm64 Linux host needs NDK r31 or later"
+    fail "the NDK at $ndk has no $host tools$hint"
+  fi
+  # NDK r31 beta 1's arm64 tools abort on a kernel with 16 KB pages (jemalloc). Without this probe
+  # that surfaces as noise at the first clang call, deep in a cargo build. The group's own
+  # redirection also hides the shell's report of the abort.
+  if ! { "$ndk_bin/llvm-readelf" --version > /dev/null; } 2> /dev/null; then
+    local page
+    page=$(getconf PAGESIZE)
+    if [[ $page != 4096 ]]; then
+      fail "the NDK at $ndk cannot run its $host tools on this host's $page-byte pages:" \
+        "build the AAR on another host"
+    fi
+    fail "the NDK at $ndk cannot run its $host tools"
+  fi
   # The AAR's minimum, and so the clang every Android build here links with.
   min_sdk=$(catalog_version minSdk)
 }
