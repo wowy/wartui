@@ -541,10 +541,13 @@ fn disconnect(
             vec![hint(wording::FORGOT_DETAIL)],
             Remedy::ForgetInSystemSettings,
         ),
-        // The operator's TRY AGAIN connects as their Connect does, which may pair.
-        DisconnectCause::NoBond => {
-            (fault(wording::PHONE_FORGOT), vec![hint(wording::PHONE_FORGOT_DETAIL)], Remedy::Retry)
-        }
+        // The operator's TRY AGAIN connects as their Connect does, which may pair, and the device
+        // takes the pairing inside its window.
+        DisconnectCause::NoBond => (
+            fault(wording::PHONE_FORGOT),
+            vec![hint(wording::phone_forgot_detail())],
+            Remedy::Retry,
+        ),
         DisconnectCause::Other => {
             let line = wording::unnamed(text);
             let silent = line == wording::NO_ANSWER;
@@ -766,7 +769,7 @@ mod tests {
         // TRY AGAIN connects to the device named, as the operator's Connect does, which may pair.
         let problem = ended(&down("no bond", DisconnectCause::NoBond));
         assert_eq!(problem.line.text, wording::PHONE_FORGOT);
-        assert_eq!(texts(&problem.detail), [wording::PHONE_FORGOT_DETAIL]);
+        assert_eq!(texts(&problem.detail), [wording::phone_forgot_detail()]);
         assert_eq!(problem.remedy, Remedy::Retry);
         assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
         assert_eq!(problem.over, Some(LinkOver::Bluetooth));

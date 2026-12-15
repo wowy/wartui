@@ -817,7 +817,8 @@ private fun DevicePhoneForgotPairingPreview() {
         findingProblem(
             Remedy.RETRY,
             "this phone no longer has a pairing with the device",
-            "tap TRY AGAIN to pair again, then accept the pairing request on this phone",
+            "power-cycle the device, then tap TRY AGAIN within 2 minutes and accept the pairing request, " +
+                "or open pairing from a paired host first",
         ),
     )
 }

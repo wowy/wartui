@@ -75,7 +75,8 @@
 //! (`wartui_bridge::ble`, § "Only the operator's Connect pairs"). In the wait for the device that
 //! is a failure that ends the wait at once. Under a watch or a capture the last view's link fault
 //! names it, read as the held thing ends and before the flow closes the link, which clears the
-//! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair. Neither
+//! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair, though
+//! the device takes a new pairing only inside its pairing window, which its detail says. Neither
 //! closing the link nor a capture's stop touches it.
 //!
 //! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a

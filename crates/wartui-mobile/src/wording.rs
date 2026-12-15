@@ -737,9 +737,16 @@ pub const FORGOT_DETAIL: &str = "the device no longer has a pairing with this ph
 /// pairing request nobody asked for.
 pub const PHONE_FORGOT: &str = "this phone no longer has a pairing with the device";
 
-/// How to pair again after [`PHONE_FORGOT`]: the problem's TRY AGAIN button pairs.
-pub const PHONE_FORGOT_DETAIL: &str =
-    "tap TRY AGAIN to pair again, then accept the pairing request on this phone";
+/// How to pair again after [`PHONE_FORGOT`]. The problem's TRY AGAIN button pairs, but the device
+/// takes a new pairing only inside its pairing window, though it still holds this phone's old one.
+#[must_use]
+pub fn phone_forgot_detail() -> String {
+    let minutes = PAIR_WINDOW_SECS / 60;
+    format!(
+        "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
+         pairing request, or open pairing from a paired host first"
+    )
+}
 
 /// A problem's line: the pairing request went unanswered.
 pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted in time";
@@ -1322,8 +1329,8 @@ mod tests {
         let fault = LinkFault { kind: LinkFaultKind::NoBond, detail: "no bond".to_owned() };
         assert_eq!(link_fault(&fault), PHONE_FORGOT);
         assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::NoBond, "no bond"));
-        for text in [PHONE_FORGOT, PHONE_FORGOT_DETAIL] {
-            assert_eq!(jargon_in(text), None, "{text}");
+        for text in [PHONE_FORGOT.to_owned(), phone_forgot_detail()] {
+            assert_eq!(jargon_in(&text), None, "{text}");
             assert!(!text.contains("bond"), "{text}");
         }
     }
