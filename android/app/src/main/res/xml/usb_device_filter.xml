@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The CH343 behind the device's DATA port, 1A86:55D3 in the decimal Android reads here.
+    `AndroidUsbHost` names the same two.
+-->
+<resources>
+    <usb-device
+        product-id="21971"
+        vendor-id="6790" />
+</resources>

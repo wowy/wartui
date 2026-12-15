@@ -21,7 +21,11 @@ import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.LinkModel
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.Wants
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionState
@@ -172,6 +176,26 @@ class CaptureServiceControllerTest {
                 verify(starter).start(setOf(ServiceType.Location))
             }
         }
+
+    @Test
+    fun `capture service controller keeps service when link drops over usb`() =
+        runTest {
+            // Nothing is granted but the USB device, so the link's kind alone permits the service.
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
+            val models = MutableStateFlow(overUsb(up = true))
+            controller(models)
+
+            models.value = overUsb(up = false)
+            runCurrent()
+            models.value = overUsb(up = true)
+            runCurrent()
+
+            verify(starter, times(1)).start(setOf(ServiceType.ConnectedDevice))
+            verify(starter, never()).stop()
+        }
+
+    private fun overUsb(up: Boolean) =
+        capturing.copy(link = LinkModel(LinkOver.USB, up, TextLine(if (up) "USB 44:C0 up" else "link down", Tone.TEXT)))
 
     private fun keptAlive(model: AppModel) = model.copy(wants = Wants(location = true, keepAlive = true))
 }

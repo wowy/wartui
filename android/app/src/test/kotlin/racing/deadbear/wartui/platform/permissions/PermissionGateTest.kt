@@ -1,6 +1,11 @@
 package racing.deadbear.wartui.platform.permissions
 
 import android.Manifest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -12,8 +17,10 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
 class PermissionGateTest {
     @Mock private lateinit var platform: PermissionPlatform
@@ -38,7 +45,7 @@ class PermissionGateTest {
                 granted.addAll(bluetooth)
                 true
             }
-            val gate = PlatformPermissionGate(platform, asked)
+            val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
             val grant = gate.request(AppPermission.Bluetooth)
 
@@ -48,12 +55,33 @@ class PermissionGateTest {
         }
 
     @Test
+    fun `permission gate waits to ask when another system prompt is up`() =
+        runTest {
+            grantsFromSet()
+            whenever { platform.request(bluetooth) }.thenReturn(true)
+            // Android's USB dialog, which a request opened over it would hide.
+            val prompts = SystemPrompts()
+            val answered = CompletableDeferred<Unit>()
+            launch { prompts.alone { answered.await() } }
+            runCurrent()
+            val gate = PlatformPermissionGate(platform, asked, prompts)
+
+            val grant = async { gate.request(AppPermission.Bluetooth) }
+            runCurrent()
+            verifyBlocking(platform, never()) { request(any()) }
+            answered.complete(Unit)
+
+            grant.await()
+            verifyBlocking(platform) { request(bluetooth) }
+        }
+
+    @Test
     fun `permission gate keeps not asked when the system dialog was dismissed`() =
         runTest {
             grantsFromSet()
             // The operator backs out of the system's request, which answers nothing.
             whenever { platform.request(bluetooth) }.thenReturn(false)
-            val gate = PlatformPermissionGate(platform, asked)
+            val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
             val grant = gate.request(AppPermission.Bluetooth)
 
@@ -67,7 +95,7 @@ class PermissionGateTest {
         // The operator picked approximate in the system's request.
         granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(Grant.Denied, gate.state.value.location)
     }
@@ -79,7 +107,7 @@ class PermissionGateTest {
         granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         whenever(asked.asked(any())).thenAnswer { it.getArgument<AppPermission>(0) == AppPermission.Location }
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(Grant.DeniedForGood, gate.state.value.location)
     }
@@ -91,7 +119,7 @@ class PermissionGateTest {
         granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         whenever(platform.showsRationale(any())).thenAnswer { it.getArgument<String>(0) == Manifest.permission.ACCESS_FINE_LOCATION }
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(Grant.Denied, gate.state.value.location)
     }
@@ -101,7 +129,7 @@ class PermissionGateTest {
         grantsFromSet()
         granted.add(Manifest.permission.ACCESS_COARSE_LOCATION)
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertTrue(gate.state.value.approximate)
     }
@@ -111,7 +139,7 @@ class PermissionGateTest {
         grantsFromSet()
         granted.addAll(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertFalse(gate.state.value.approximate)
     }
@@ -120,14 +148,14 @@ class PermissionGateTest {
     fun `permission gate reads not approximate when no location is granted`() {
         grantsFromSet()
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertFalse(gate.state.value.approximate)
     }
 
     @Test
     fun `permission gate reports not asked when nothing was asked yet`() {
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked), gate.state.value)
     }
@@ -137,7 +165,7 @@ class PermissionGateTest {
         // Android reads this the same as never asked: not granted, and no rationale.
         whenever(asked.asked(any())).thenAnswer { it.getArgument<AppPermission>(0) == AppPermission.Bluetooth }
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(Grant.DeniedForGood, gate.state.value.bluetooth)
     }
@@ -147,7 +175,7 @@ class PermissionGateTest {
         grantsFromSet()
         granted.add(Manifest.permission.POST_NOTIFICATIONS)
 
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
 
         assertEquals(Grant.Granted, gate.state.value.notifications)
     }
@@ -155,7 +183,7 @@ class PermissionGateTest {
     @Test
     fun `permission gate reads grants again when refreshed`() {
         grantsFromSet()
-        val gate = PlatformPermissionGate(platform, asked)
+        val gate = PlatformPermissionGate(platform, asked, SystemPrompts())
         assertEquals(Grant.NotAsked, gate.state.value.bluetooth)
 
         // The operator allows Nearby devices in system settings.

@@ -214,11 +214,19 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   It meets Android only through `gatt/Stack.kt`, so its tests run the adapter contract against a
   scripted phone (`GattDriverTest`, `Fakes.kt`). Package `platform/permissions` is the permission
   gate a ViewModel asks, its rules over a platform interface the project owns, and the system's
-  own screens. Its `LocationPrompter` asks for location only on an operator's action that needs
-  it (Start, Start without a fix, opening the Map tab, and the Scan tab's remedy), never at
-  launch and never on a model change: a remembered device connects at launch and wants location
-  with nobody having acted. Connect asks for Bluetooth only. The other adapters the core starts
-  with each sit behind an interface the project owns, so their rules run in JVM tests:
+  own screens. Its `SystemPrompts` is the one lock every system prompt of the app takes, Android's
+  USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
+  `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
+  without a fix, opening the Map tab, and the Scan tab's remedy), never at launch and never on a
+  model change: a device connects at launch and wants location with nobody having acted.
+  Connect asks for Bluetooth only. Package `platform/usb` is the phone's USB port: `PlatformUsbGate`
+  asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
+  detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is
+  over USB. It meets Android only through `UsbHost` (`AndroidUsbHost`), and which device is on the
+  port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
+  may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
+  the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
+  the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`
   (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
@@ -234,12 +242,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   in flight. The Settings tab's map page holds those settings and a button that clears the cache.
   None of them sets MapLibre up: they wait for a map or a clear to.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
-  `wants.keepAlive`, its types worked out from the grants held, with the capture's notification
-  and a partial wake lock, and the buzz when the link to the device drops during a capture. The
-  service holds no capture state, and its rules run in JVM tests behind interfaces the project
-  owns. The phases of #511 bring the rest of the app. `:app` signs every debug build with the
-  committed `app/debug.keystore`, Android's public debug credentials, so a debug APK from any
-  machine or from CI updates the last in place (`android/README.md`).
+  `wants.keepAlive`, its types worked out from the grants held and whether the link is over USB,
+  with the capture's notification and a partial wake lock, and the buzz when the link to the device
+  drops during a capture. The service holds no capture state, and its rules run in JVM tests behind
+  interfaces the project owns. The phases of #511 bring the rest of the app. `:app` signs every
+  debug build with the committed `app/debug.keystore`, Android's public debug credentials, so a
+  debug APK from any machine or from CI updates the last in place (`android/README.md`).
 - **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
   font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
   uses into its generated resources byte for byte, so `android/` keeps no copy.

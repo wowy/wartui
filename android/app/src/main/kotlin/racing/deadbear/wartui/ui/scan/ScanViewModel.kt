@@ -45,8 +45,8 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * operator's act, so the wait offers the grant. Idle offers none: a remembered device reaches it
  * at launch, with nobody having acted.
  *
- * The tab says the scan runs only in the foreground when no grant lets the capture's service run,
- * or when [serviceRefused] says Android refused it.
+ * The tab says the scan runs only in the foreground when no grant and no USB link lets the
+ * capture's service run, or when [serviceRefused] says Android refused it.
  *
  * [utcOffsetS] reads the phone's offset from UTC at the tap, which names the capture for its local
  * second; it is injected so the ViewModel needs no clock or `Context` of its own.
@@ -161,7 +161,7 @@ private fun scanUiState(
     // Ungranted wins when both hold: it is the one the operator can act on.
     val foregroundOnly =
         when {
-            serviceTypes(permissions).isEmpty() -> ForegroundOnly.Ungranted
+            serviceTypes(permissions, model.link.kind).isEmpty() -> ForegroundOnly.Ungranted
             serviceRefused -> ForegroundOnly.Refused
             else -> null
         }

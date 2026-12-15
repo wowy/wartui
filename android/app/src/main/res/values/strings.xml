@@ -57,6 +57,18 @@
     <string name="device_find_in">FIND DEVICES IN %1$d s</string>
     <string name="device_remembered">remembered</string>
     <string name="device_simulate">SIMULATE</string>
+    <!--
+        A device on the phone's USB port, and why it is not in use. Under `device_usb_refused_by_device`
+        the app core's own account may follow.
+    -->
+    <string name="device_usb_title">device on USB</string>
+    <string name="device_usb_connect">CONNECT</string>
+    <string name="device_usb_refused">Android\'s permission was refused: CONNECT asks again</string>
+    <string name="device_usb_several_title">two devices on USB</string>
+    <string name="device_usb_several">unplug one to connect the other</string>
+    <string name="device_usb_not_opened">the phone did not open the device: unplug it and plug it back in</string>
+    <string name="device_usb_not_usable">the USB connection cannot be used: unplug the device and plug it back in</string>
+    <string name="device_usb_refused_by_device">the device cannot be used over USB</string>
     <!-- The ready wait. -->
     <string name="device_connecting_title">connecting</string>
     <string name="device_cancel">CANCEL</string>
@@ -110,7 +122,7 @@
     <string name="scan_grant_location">GRANT LOCATION</string>
     <string name="scan_turn_on_location">TURN ON LOCATION</string>
     <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
-    <!-- The scan stops with the screen: no grant lets the capture's service run, or Android refused it. -->
+    <!-- The scan stops with the screen: no grant or USB link lets the capture's service run, or Android refused it. -->
     <string name="scan_foreground_only">screen off stops this scan: grant location to keep it</string>
     <string name="scan_foreground_refused">screen off stops this scan: Android refused to keep it running</string>
 

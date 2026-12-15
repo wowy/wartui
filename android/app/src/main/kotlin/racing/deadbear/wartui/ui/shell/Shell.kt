@@ -243,6 +243,7 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onFind = device::find,
                 onPick = device::pick,
                 onRemedy = device::remedy,
+                onConnectUsb = device::connectUsb,
                 onSimulate = device::simulate,
                 onCancel = device::cancel,
                 onOpenPairing = device::openPairing,

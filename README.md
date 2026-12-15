@@ -7,7 +7,7 @@ Wartui runs on Linux and macOS, with the goal being good performance on somethin
 a Raspberry Pi 5 using a microSD card (like the [HackberryPi5](https://github.com/ZitaoTech/HackberryPi5)).
 Using an NVMe drive is preferred, but not a requirement. If you're running into poor performance on a microSD card,
 please open an [issue](https://github.com/wowy/wartui/issues).
-On an Android phone, the Wartui app runs the device over Bluetooth
+On an Android phone, the Wartui app runs the device over Bluetooth or USB
 ([§ "On an Android phone"](#on-an-android-phone)).
 
 On a Raspberry Pi 5 or CM5, put a USB 2.0 hub between the Pi and the device. Plugged straight in,
@@ -103,8 +103,8 @@ Bluetooth. Each release carries it as a payload, `wartui-pager-payload-vX.Y.Z.ta
 ### On an Android phone
 
 Wartui, the Android app, runs a capture from a phone with Android 13 or later, over the device's
-Bluetooth link. Each release carries it as `wartui-android-vX.Y.Z-debug.apk`: check it against
-`SHA256SUMS`, then install it with `adb install -r` or by opening it on the phone.
+Bluetooth link or a USB cable. Each release carries it as `wartui-android-vX.Y.Z-debug.apk`:
+check it against `SHA256SUMS`, then install it with `adb install -r` or by opening it on the phone.
 [Its manual](android/README.md) covers the tabs, the permissions it asks for and why, and where
 captures go.
 

@@ -1,9 +1,10 @@
 # Wartui for Android
 
-Wartui, package `racing.deadbear.wartui`, runs a wartui device from an Android phone over the
-device's Bluetooth link: it finds and pairs the device, runs a capture, draws its trail on a map,
-and exports, shares and uploads the captures. It needs Android 13 (API 33, `minSdk` in
-`gradle/libs.versions.toml`) or later. The [root `README.md`](../README.md) introduces the device.
+Wartui, package `racing.deadbear.wartui`, runs a wartui device from an Android phone, over the
+device's Bluetooth link or a USB cable: it finds and pairs the device, runs a capture, draws its
+trail on a map, and exports, shares and uploads the captures. It needs Android 13 (API 33, `minSdk`
+in `gradle/libs.versions.toml`) or later. The [root `README.md`](../README.md) introduces the
+device.
 
 This directory is the Gradle project: `:app` is the phone app, and `:wartui-core` the AAR over the
 generated binding it builds against ([`crates/wartui-ffi/README.md`](../crates/wartui-ffi/README.md)).
@@ -126,7 +127,7 @@ device. A simulated capture is test data: no site takes it.
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices nearby, FIND DEVICES, and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. |
+| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
@@ -155,9 +156,11 @@ the networks the operator excluded.
    PAIRING on its Device tab).
    Android then shows a pairing request, sometimes only as a notification. Accept it.
 4. Once the device answers, its card shows. With `remember device` on, Wartui connects to it at
-   each launch.
+   each launch, when it was last used over Bluetooth. A device on USB connects by itself too, once
+   Android lets Wartui use it ([§ "Over USB"](#over-usb)).
 
-When a connection fails, the `not connected` box says why:
+When a connection fails, the `not connected` box says why
+([§ "Over USB"](#over-usb) has a USB connection's own lines):
 
 | It says | What to do |
 |---|---|
@@ -174,17 +177,82 @@ When a connection fails, the `not connected` box says why:
 | `the device runs firmware …, and this app …` | Update the older end: the device with `wartui update-device` from a computer, or the app. |
 | Any other line, such as `the link ended: the link timed out (GATT status 8)` | Android's own account of the failure. TRY AGAIN. |
 
+## Over USB
+
+A phone that can host USB devices runs the device over a cable, with no pairing.
+
+1. Power the device from its own supply. The phone's port is for data only.
+2. Plug the cable into the phone and into the device's DATA port. Android may offer to open Wartui
+   for the device. Another app on the phone that handles USB serial devices may be offered too: pick
+   Wartui. Accepting lets Wartui use the device, and Wartui connects to it.
+3. If Android offers nothing, or you dismissed the offer, `device on USB` shows on the Device tab
+   with CONNECT. Tap it, and accept if Android asks whether to let Wartui use the device.
+
+**To have each plug connect with no tap, pick Wartui and "always" when Android offers it.** Without
+"always", Android may ask again at the next plug.
+
+**Wartui connects over USB by itself whenever Android already lets it use the device**: at launch
+with the cable in, at a plug, and as you accept Android's offer.
+
+- It never raises Android's question by itself while no device is connected. That is CONNECT's.
+- It replaces a Bluetooth connection being made, the one at launch included.
+- It leaves a connected device alone. To move from Bluetooth to USB, DISCONNECT, then tap CONNECT.
+- It tries once each time the device is plugged in. After DISCONNECT, CANCEL or a failure, tap
+  CONNECT, or unplug the device and plug it back in.
+- With two devices plugged in it waits until you unplug one.
+
+While Wartui runs the device over USB, no other phone or computer can use it over Bluetooth. OPEN
+PAIRING works over USB, to pair a phone for later.
+
+**A cable pulled during a capture ends nothing.** The link reads down, and the phone buzzes with
+`vibrate on link drop` on. Plug the cable back in and the same capture runs on, without what
+the nodes heard while the cable was out. Android may ask again whether to let Wartui use the device,
+and the link stays down until it is accepted. While the link is down and the cable is in, the
+connected screen shows the `device on USB` box too. After a refusal or a failure, tap its CONNECT to
+try again.
+
+The `device on USB` box says why the device is not in use. Once you plug the device in again, Wartui
+may connect by itself before you tap:
+
+| It says | What to do |
+|---|---|
+| `Android's permission was refused: CONNECT asks again` | CONNECT, and accept. |
+| `unplug one to connect the other`, under `two devices on USB` | Leave one device plugged in. |
+| `the phone did not open the device: unplug it and plug it back in` | Plug it in again, then CONNECT. |
+| `the USB connection cannot be used: unplug the device and plug it back in` | Plug it in again, then CONNECT. |
+| `the device cannot be used over USB` | The line under it says why. CONNECT tries again. |
+
+**CONNECT stays dim while Android's question is up.** If the question is out of sight, as when
+Wartui was left with it up, unplug the device and plug it back in, then CONNECT. Until then Wartui
+holds back its other permission requests, so a button that needs one may seem to do nothing.
+
+When a USB connection fails, the `not connected` box says why, with TRY AGAIN, which connects over
+USB again:
+
+| It says | What to do |
+|---|---|
+| `no device on the USB port: check its cable goes to the device's DATA port` | Move the cable to DATA, then TRY AGAIN. |
+| `the USB connection dropped` | Check the cable, then TRY AGAIN. |
+| `the device is unplugged` | Plug it in, then TRY AGAIN. |
+| `the phone refused the USB port: unplug the device and plug it back in` | Plug it in again, then TRY AGAIN. |
+| `the USB port did not open: unplug the device and plug it back in` | Plug it in again, then TRY AGAIN. |
+| `the device did not answer` | TRY AGAIN. If it stays silent, power-cycle the device. |
+
+TRY AGAIN with nothing plugged in answers `no device is on the phone's USB port`.
+
 ## Permissions
 
 Wartui asks for a permission only when the operator does something that needs it, never at
-launch. A remembered device connects at launch with nobody having acted, so that asks for nothing.
+launch. A remembered device, or one on USB that Android already lets Wartui use, connects at launch
+with nobody having acted, so that asks for nothing.
 
 | Permission | Why | When it is asked |
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
 | `POST_NOTIFICATIONS` | The capture's notification. The capture runs without it. | Start and Start without a fix, after location. |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture running with the screen off. Its types follow the grants held: location while precise location is granted, connected device while Bluetooth is. With neither, the scan stops with the screen, and the Scan tab says so. | Never: granted at install. |
+| The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. | Never: granted at install. |
 | `WAKE_LOCK` | The service's partial wake lock while a capture runs. | Never: granted at install. |
 | `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
 | `INTERNET` | Street tiles and uploads. | Never: it is not a runtime permission. |
@@ -236,7 +304,7 @@ artifact `wartui-app-previews`.
 
 | Command, in `android/` | What it runs |
 |---|---|
-| `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, service and map rules, and the GATT driver against a scripted phone |
+| `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, USB, service and map rules, and the GATT driver against a scripted phone |
 | `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), and the Keystore's key store (`KeystoreSecretStoreTest`). Nothing uploads. |
 | `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
 | `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |

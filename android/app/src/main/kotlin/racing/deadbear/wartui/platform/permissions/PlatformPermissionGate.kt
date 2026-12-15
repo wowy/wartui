@@ -4,8 +4,6 @@ import android.Manifest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * What the operator grants as "Nearby devices", asked together. The radio stack reads the same
@@ -29,23 +27,23 @@ internal val BLUETOOTH_PERMISSIONS = listOf(Manifest.permission.BLUETOOTH_SCAN, 
  * grant it. Android tells that apart by precise's rationale alone, since approximate is granted.
  * The state marks that partial grant as [PermissionState.approximate], so the app can ask for
  * precise rather than for location.
+ *
+ * Each request takes its turn in [prompts], which every system prompt of the app does.
  */
 class PlatformPermissionGate(
     private val platform: PermissionPlatform,
     private val asked: AskedStore,
+    private val prompts: SystemPrompts,
 ) : PermissionGate {
     private val mutableState = MutableStateFlow(read())
     override val state: StateFlow<PermissionState> = mutableState.asStateFlow()
-
-    /** The system shows one request at a time. */
-    private val asking = Mutex()
 
     override suspend fun request(permission: AppPermission): Grant {
         if (grant(permission) == Grant.Granted) {
             refresh()
             return Grant.Granted
         }
-        return asking.withLock {
+        return prompts.alone {
             // Another request may have granted it while this one waited.
             if (grant(permission) != Grant.Granted && platform.request(asks(permission))) {
                 asked.markAsked(permission)

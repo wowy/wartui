@@ -11,6 +11,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -29,6 +31,8 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.FixWaitModel
+import racing.deadbear.wartui.core.LinkModel
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
@@ -330,6 +334,17 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(ForegroundOnly.Ungranted, (model.uiState.value as? ScanUiState.FixWait)?.foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model says no foreground only when link is usb and nothing is granted`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Denied, Grant.Granted)
+            val usb = LinkModel(LinkOver.USB, up = true, line = TextLine("USB 44:C0 up", Tone.OK))
+            val model = viewModel(appModel(stage = Stage.SCANNING, link = usb))
+            advanceUntilIdle()
+
+            assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).foregroundOnly)
         }
 
     @Test

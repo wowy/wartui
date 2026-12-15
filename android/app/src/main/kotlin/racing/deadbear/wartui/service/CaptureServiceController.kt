@@ -29,7 +29,9 @@ interface ServiceStarter {
  * It follows the grants as well as the model. Start sends its intent before the location dialog
  * answers, so the model wants keeping alive while the dialog is still up: the service starts, or
  * gains location, once the grant arrives. The gate's state changes only on a request's answer or
- * on the activity's resume, so every start comes while the app is visible, as Android requires.
+ * on the activity's resume, and the link's kind only on the operator's connect, so every start
+ * comes while the app is visible, as Android requires. `wants` and the link's kind are read from
+ * one model, so the types never mix two.
  *
  * A refused service is stopped with its notifier, and not started again as the same types: the
  * same grants would be refused again. It starts again when the permitted types change, or with
@@ -50,8 +52,9 @@ class CaptureServiceController(
     /** The controller's loop. It ends only when its scope is cancelled. */
     val job: Job =
         scope.launch {
-            combine(models.map { it.wants.keepAlive }, permissions.map(::serviceTypes), starter.refused, ::Triple)
-                .distinctUntilChanged()
+            combine(models.map { it.wants.keepAlive to it.link.kind }, permissions, starter.refused) { (keepAlive, link), state, refused ->
+                Triple(keepAlive, serviceTypes(state, link), refused)
+            }.distinctUntilChanged()
                 .collect { (keepAlive, types, refused) ->
                     if (!keepAlive) {
                         // The next capture tries afresh.

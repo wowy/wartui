@@ -70,9 +70,9 @@ sealed interface ScanUiState {
 
 /** Why a capture runs only in the foreground: the Scan tab words each case differently. */
 enum class ForegroundOnly {
-    /** No grant permits a service type: the operator can grant location to fix it. */
+    /** Neither a grant nor a USB link permits a service type: the operator can grant location to fix it. */
     Ungranted,
 
-    /** Android refused the service for every type the grants permit: no grant fixes it. */
+    /** Android refused the service for every type permitted: no grant fixes it. */
     Refused,
 }

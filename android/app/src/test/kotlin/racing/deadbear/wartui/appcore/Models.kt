@@ -192,17 +192,18 @@ fun connectModel(
         retryInS = retryInS,
     )
 
-/** A problem with [remedy], connecting to [bridge] when it names one. */
+/** A problem with [remedy], connecting to [bridge] when it names one. One over USB names none. */
 fun problem(
     remedy: Remedy,
     bridge: String? = null,
+    over: LinkOver? = bridge?.let { LinkOver.BLUETOOTH },
 ): Problem =
     Problem(
         line = TextLine("the device refused this phone", Tone.FAULT),
         detail = emptyList(),
         remedy = remedy,
         bridge = bridge,
-        over = bridge?.let { LinkOver.BLUETOOTH },
+        over = over,
     )
 
 /** A device's card, its link up and its pairing closed. */
