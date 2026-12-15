@@ -811,6 +811,19 @@ private fun DeviceForgetInSystemSettingsPreview() {
 
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
+private fun DevicePhoneForgotPairingPreview() {
+    // The phone forgot the device: TRY AGAIN is the operator's connect, which may pair.
+    RemedyPreview(
+        findingProblem(
+            Remedy.RETRY,
+            "this phone no longer has a pairing with the device",
+            "tap TRY AGAIN to pair again, then accept the pairing request on this phone",
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
 private fun DeviceUpdateBridgePreview() {
     RemedyPreview(
         findingProblem(Remedy.UPDATE_BRIDGE, "the device runs firmware 0.6.0, and this app 0.7.0", "update the device"),

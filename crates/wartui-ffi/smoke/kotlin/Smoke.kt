@@ -145,6 +145,7 @@ class LoopbackDriver(
     override fun connect(
         request: ULong,
         peer: String,
+        mayPair: Boolean,
     ) = answer(request, Completion.Connected(made = true))
 
     override fun abandon(peer: String) {}

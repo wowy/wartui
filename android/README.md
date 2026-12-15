@@ -159,6 +159,11 @@ the networks the operator excluded.
    each launch, when it was last used over Bluetooth. A device on USB connects by itself too, once
    Android lets Wartui use it ([§ "Over USB"](#over-usb)).
 
+Wartui never pairs on a connect it makes by itself: its connect at launch, or a reconnect after the
+link drops. Only tapping a device, or TRY AGAIN, may bring up a pairing request. If the device is
+forgotten in Android's Bluetooth settings, the link ends, and the Device tab says this phone no
+longer has a pairing with the device. TRY AGAIN pairs again.
+
 When a connection fails, the `not connected` box says why
 ([§ "Over USB"](#over-usb) has a USB connection's own lines):
 
@@ -173,6 +178,7 @@ When a connection fails, the `not connected` box says why
 | `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open pairing from a paired host. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
+| `this phone no longer has a pairing with the device` | TRY AGAIN, and accept the pairing request. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | Update the older end: the device with `wartui update-device` from a computer, or the app. |
 | Any other line, such as `the link ended: the link timed out (GATT status 8)` | Android's own account of the failure. TRY AGAIN. |
