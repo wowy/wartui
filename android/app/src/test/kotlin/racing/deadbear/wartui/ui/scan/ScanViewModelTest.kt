@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -371,14 +372,125 @@ class ScanViewModelTest {
         }
 
     @Test
-    fun `scan view model shows summary when stage is summary`() =
+    fun `scan view model starts next scan without stop confirmation when capture stopped itself`() =
         runTest(dispatcher) {
-            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL)
+            val models = MutableStateFlow(appModel(stage = Stage.SCANNING))
+            val model = viewModel(models)
+            model.stop()
+            advanceUntilIdle()
+
+            // The capture stops itself with the confirmation up, then the operator starts again.
+            models.value = appModel(stage = Stage.SUMMARY)
+            advanceUntilIdle()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model opens no stop confirmation when stop lands as the capture stops itself`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(stage = Stage.SCANNING))
+            val model = viewModel(models)
+            // The notification's Stop lands after the stage clears the flag and before the tab's
+            // state catches up: this collector subscribes after the view model's own and before
+            // the tab state's, so it runs between them.
+            backgroundScope.launch {
+                models.collect { if (it.stage == Stage.SUMMARY) model.stop() }
+            }
+            advanceUntilIdle()
+
+            models.value = appModel(stage = Stage.SUMMARY)
+            advanceUntilIdle()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model opens no stop confirmation when capture is stopping`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(stage = Stage.STOPPING))
+            val model = viewModel(models)
+
+            model.stop()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model clears stop confirmation when wifi is started`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(stage = Stage.SCANNING))
+            val model = viewModel(models)
+            model.stop()
+            advanceUntilIdle()
+
+            // The capture ends and the next starts before the stage's collector runs.
+            models.value = idle
+            model.startWifi()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model clears stop confirmation when wifi bt is started`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(stage = Stage.SCANNING))
+            val model = viewModel(models)
+            model.stop()
+            advanceUntilIdle()
+
+            models.value = idle
+            model.startWifiBt()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model clears stop confirmation when started without a fix`() =
+        runTest(dispatcher) {
+            val models = MutableStateFlow(appModel(stage = Stage.WAITING_FOR_FIX))
+            val model = viewModel(models)
+            model.stop()
+            advanceUntilIdle()
+
+            model.startWithoutFix()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model shows summary without reason when operator stopped`() =
+        runTest(dispatcher) {
+            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = null)
             val scan = scanModel().copy(summary = summary)
             val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL), model.uiState.value)
+            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason = null), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model shows summary reason when capture stopped itself`() =
+        runTest(dispatcher) {
+            val reason = TextLine("stopped: storage full", Tone.WARNING)
+            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = reason)
+            val scan = scanModel().copy(summary = summary)
+            val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason), model.uiState.value)
         }
 
     private companion object {

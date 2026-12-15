@@ -47,6 +47,7 @@ object ScanTags {
     const val START_WIFI_BT = "scan_start_wifi_bt"
     const val START_WITHOUT_FIX = "scan_start_without_fix"
     const val STOP = "scan_stop"
+    const val SUMMARY_REASON = "scan_summary_reason"
     const val SUMMARY_FILE = "scan_summary_file"
     const val DONE = "scan_done"
     const val FOREGROUND_ONLY = "scan_foreground_only"
@@ -131,6 +132,9 @@ fun ScanScreen(
             }
 
             is ScanUiState.Summary -> {
+                state.reason?.let {
+                    StatusLine(it, Modifier.testTag(ScanTags.SUMMARY_REASON), maxLines = Int.MAX_VALUE)
+                }
                 state.file?.let {
                     SummaryRow(R.string.scan_summary_file, it, Modifier.testTag(ScanTags.SUMMARY_FILE))
                 }
@@ -452,6 +456,19 @@ private fun ScanStoppingPreview() {
 @Composable
 private fun ScanSummaryPreview() {
     ScanPreview(
-        ScanUiState.Summary(file = "wartui-2026-12-08-142233.db", written = 48211UL, dropped = 0UL),
+        ScanUiState.Summary(file = "wartui-2026-12-08-142233.db", written = 48211UL, dropped = 0UL, reason = null),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanSummaryReasonPreview() {
+    ScanPreview(
+        ScanUiState.Summary(
+            file = "wartui-2026-12-08-142233.db",
+            written = 48211UL,
+            dropped = 0UL,
+            reason = line("stopped: storage nearly full, 254 MB free", CoreTone.WARNING),
+        ),
     )
 }

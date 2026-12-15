@@ -1151,6 +1151,9 @@ impl Core {
                     file: self.capture_file().unwrap_or_default(),
                     written: report.written,
                     dropped: report.lost(),
+                    reason: end.reason.map(|reason| {
+                        TextLine::new(wording::capture_stopped(reason), Tone::Warning)
+                    }),
                 });
                 let ended = end.link.ended();
                 self.held = Held::Linked { link: end.link, bridge: end.bridge };
@@ -2335,7 +2338,8 @@ fn shared(
     }
 }
 
-/// Log what a stopped capture wrote, and why when it ended itself. No model carries the reason.
+/// Log what a stopped capture wrote, and why when it ended itself, which the Summary shows too
+/// when the capture leads to one.
 fn log_stop(end: &SessionEnd) {
     let (written, lost) = (end.report.written, end.report.lost());
     tracing::info!(written, lost, "capture stopped");

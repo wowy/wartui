@@ -141,7 +141,7 @@ fn parse_upload(text: &str) -> Result<Queued, SiteError> {
 mod tests {
     use super::{Client, Queued};
     use crate::upload::SiteError;
-    use crate::upload::testing::{serve_once, serve_once_with};
+    use crate::upload::testing::{header_values, serve_once, serve_once_with};
 
     /// `bytes` in a file, as a part is built.
     fn file(bytes: &[u8]) -> tempfile::NamedTempFile {
@@ -184,6 +184,16 @@ mod tests {
         assert!(!request.to_ascii_lowercase().contains("x-api-key"), "{request}");
         // Uploads are not donated for commercial use.
         assert!(!request.contains("name=\"donate\""), "{request}");
+    }
+
+    #[test]
+    fn wigle_client_sends_user_agent_when_submitting() {
+        let (base, server) = serve_once("200 OK", &accepted("null"));
+        client(&base).submit(file(b"gzipped bytes").path(), "x.csv.gz").unwrap();
+
+        let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
+        let expected = [concat!("wartui/", env!("CARGO_PKG_VERSION"))];
+        assert_eq!(header_values(&request, "user-agent"), expected, "{request}");
     }
 
     #[test]

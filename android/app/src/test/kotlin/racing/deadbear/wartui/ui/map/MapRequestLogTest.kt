@@ -40,7 +40,7 @@ class MapRequestLogTest {
                 .message("OK")
                 .build()
         }
-        MapRequestLog("Wartui/0.0.0", log).intercept(chain)
+        MapRequestLog("wartui/0.0.0", log).intercept(chain)
         verify(chain).proceed(sent.capture())
         return sent.firstValue
     }
@@ -67,6 +67,6 @@ class MapRequestLogTest {
     fun `map request log sends the app user agent when a request is sent`() {
         val sent = fetch("https://tiles.example.org/planet")
 
-        assertEquals("Wartui/0.0.0", sent.header("User-Agent"))
+        assertEquals("wartui/0.0.0", sent.header("User-Agent"))
     }
 }

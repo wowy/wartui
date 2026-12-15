@@ -189,10 +189,13 @@ fn verify(bytes: &[u8], sums: &str, asset: &str) -> Result<(), ReleaseError> {
     Ok(())
 }
 
-/// Get `url`, following redirects, reading at most [`BODY_LIMIT`].
+/// Get `url` as wartui, following redirects, reading at most [`BODY_LIMIT`].
 fn http_get(url: &str) -> Result<Vec<u8>, ReleaseError> {
     let failed = |error: ureq::Error| error.to_string();
-    let mut response = ureq::get(url)
+    let agent: ureq::Agent =
+        ureq::Agent::config_builder().user_agent(crate::USER_AGENT).build().into();
+    let mut response = agent
+        .get(url)
         .call()
         .map_err(|error| ReleaseError::Fetch { url: url.to_owned(), error: failed(error) })?;
     response
@@ -209,6 +212,10 @@ mod tests {
 
     use super::super::testing::fixture;
     use super::*;
+    use crate::upload::testing::{header_values, serve_once, serve_once_with, serve_sequence};
+
+    /// The `User-Agent` every request carries, spelled out so a typo in the constant fails.
+    const USER_AGENT: [&str; 1] = [concat!("wartui/", env!("CARGO_PKG_VERSION"))];
 
     fn test_releases() -> Releases {
         Releases { base: "http://test".to_owned() }
@@ -288,6 +295,36 @@ mod tests {
         let cached = fetch_with(&test_releases(), "v1", "x.bin", cache.path(), &offline).unwrap();
         assert_eq!(cached.path(), dir.join("x.bin"));
         assert_eq!(cached.into_bytes(), image());
+    }
+
+    #[test]
+    fn update_release_sends_user_agent_when_fetching() {
+        let cache = tempfile::tempdir().unwrap();
+        let sums = format!("{}  x.bin\n", sha256_hex(b"image"));
+        let (base, server) = serve_sequence(&[("200 OK", &sums), ("200 OK", "image")]);
+        let cached = fetch(&Releases { base }, "v1", "x.bin", cache.path()).unwrap();
+        assert_eq!(cached.bytes(), b"image");
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            let request = String::from_utf8_lossy(&request).into_owned();
+            assert_eq!(header_values(&request, "user-agent"), USER_AGENT, "{request}");
+        }
+    }
+
+    #[test]
+    fn update_release_follows_redirect_when_asset_is_moved() {
+        // A release download redirects to where its assets are stored.
+        let (second, stored) = serve_once("200 OK", "bytes");
+        let location = format!("Location: {second}/x.bin\r\n");
+        let (first, moved) = serve_once_with("302 Found", &location, b"");
+        assert_eq!(http_get(&format!("{first}/x.bin")).unwrap(), b"bytes");
+
+        moved.join().unwrap();
+        let request = String::from_utf8_lossy(&stored.join().unwrap()).into_owned();
+        assert!(request.starts_with("GET /x.bin "), "{request}");
+        assert_eq!(header_values(&request, "user-agent"), USER_AGENT, "{request}");
     }
 
     #[test]

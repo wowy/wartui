@@ -22,7 +22,7 @@ use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, Remedy, ScanIntent, Stage,
-    wording,
+    TextLine, Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
@@ -181,6 +181,7 @@ async fn app_returns_to_watch_when_capture_stops() {
     let summary = model.scan.summary.expect("the summary is shown");
     assert_eq!(captures(&dir.path().join("captures")), vec![summary.file.clone()]);
     assert!(summary.written > 0, "{summary:?}");
+    assert_eq!(summary.reason, None, "the operator stopped it");
     assert!(!model.wants.keep_alive);
     // The watch runs again on the link the capture gave back.
     until(&app, |model| model.link.up && model.scan.nodes_ok == 3).await;
@@ -217,6 +218,8 @@ async fn app_reaches_summary_with_link_kept_when_capture_stops_itself() {
 
     let summary = model.scan.summary.expect("the summary is shown");
     assert!(summary.written > 0, "{summary:?}");
+    let why = TextLine::new("stopped: storage nearly full, 255 MB free", Tone::Warning);
+    assert_eq!(summary.reason, Some(why));
     assert_eq!(model.notice, None, "the link did not close");
     assert!(!model.wants.keep_alive);
     let conn = open_readonly(&dir.path().join("captures").join(&summary.file)).expect("reopening");
