@@ -60,11 +60,15 @@ sealed interface ScanUiState {
     /** The capture committing its last batch. */
     data object Stopping : ScanUiState
 
-    /** The stopped capture's report, absent while the model carries none. */
+    /**
+     * The stopped capture's report, absent while the model carries none. [reason] says why the
+     * capture stopped itself, and is null when the operator stopped the scan.
+     */
     data class Summary(
         val file: String?,
         val written: ULong?,
         val dropped: ULong?,
+        val reason: TextLine?,
     ) : ScanUiState
 }
 

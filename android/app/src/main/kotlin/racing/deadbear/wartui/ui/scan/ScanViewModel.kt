@@ -76,6 +76,24 @@ class ScanViewModel(
                 scanUiState(core.models.value, gate.state.value, serviceRefused.value, confirmingStop.value),
             )
 
+    init {
+        // A scan can end with the confirmation up: the capture stops itself, or the device goes.
+        // The sheet leaves with the stage, so the flag leaves with it here, where the stage is
+        // read. Hiding it in `scanUiState` alone would keep it true, and the next scan would open
+        // with the confirmation already up.
+        viewModelScope.launch {
+            core.models.collect { model ->
+                when (model.stage) {
+                    Stage.WAITING_FOR_FIX, Stage.SCANNING -> {}
+
+                    Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY -> {
+                        confirmingStop.value = false
+                    }
+                }
+            }
+        }
+    }
+
     fun startWifi() = start(bluetooth = false)
 
     fun startWifiBt() = start(bluetooth = true)
@@ -200,7 +218,8 @@ private fun scanUiState(
         }
 
         Stage.SUMMARY -> {
-            ScanUiState.Summary(scan.summary?.file, scan.summary?.written, scan.summary?.dropped)
+            val summary = scan.summary
+            ScanUiState.Summary(summary?.file, summary?.written, summary?.dropped, summary?.reason)
         }
     }
 }

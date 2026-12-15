@@ -371,14 +371,43 @@ class ScanViewModelTest {
         }
 
     @Test
-    fun `scan view model shows summary when stage is summary`() =
+    fun `scan view model starts next scan without stop confirmation when capture stopped itself`() =
         runTest(dispatcher) {
-            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL)
+            val models = MutableStateFlow(appModel(stage = Stage.SCANNING))
+            val model = viewModel(models)
+            model.stop()
+            advanceUntilIdle()
+
+            // The capture stops itself with the confirmation up, then the operator starts again.
+            models.value = appModel(stage = Stage.SUMMARY)
+            advanceUntilIdle()
+            models.value = appModel(stage = Stage.SCANNING)
+            advanceUntilIdle()
+
+            assertEquals(false, (model.uiState.value as? ScanUiState.Scanning)?.confirmingStop)
+        }
+
+    @Test
+    fun `scan view model shows summary without reason when operator stopped`() =
+        runTest(dispatcher) {
+            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = null)
             val scan = scanModel().copy(summary = summary)
             val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL), model.uiState.value)
+            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason = null), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model shows summary reason when capture stopped itself`() =
+        runTest(dispatcher) {
+            val reason = TextLine("stopped: storage full", Tone.WARNING)
+            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = reason)
+            val scan = scanModel().copy(summary = summary)
+            val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason), model.uiState.value)
         }
 
     private companion object {
