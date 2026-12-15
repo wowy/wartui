@@ -245,7 +245,7 @@ class WartuiApplication : Application() {
         val uuids = linkUuids()
         val driver =
             GattDriver(
-                AndroidStack(this, uuids.id.toInt()),
+                AndroidStack(this),
                 CoroutineSerial(scope, Dispatchers.Default, LogcatLog()),
                 uuids,
             )

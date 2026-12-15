@@ -26,7 +26,7 @@ interface Stack {
     /** Why Bluetooth cannot be used now, or nothing when it can. */
     fun unusable(): RadioError?
 
-    /** Whether Android can connect to [peer] without a scan now: a bond, or a scan this process ran heard it. */
+    /** Whether Android can connect to [peer] without a scan, which holds for any valid address: a link address carries its type. */
     fun knows(peer: String): Boolean
 
     /** The devices Android holds a bond with or a link to. */
