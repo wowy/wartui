@@ -501,6 +501,12 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
             pair,
         ),
         (
+            DisconnectCause::NoBond,
+            LinkFaultKind::NoBond,
+            "could not connect to 9D:6C: no bond for the device".to_owned(),
+            pair,
+        ),
+        (
             DisconnectCause::NotAdvertising,
             LinkFaultKind::NotAdvertising,
             none_near.to_string(),

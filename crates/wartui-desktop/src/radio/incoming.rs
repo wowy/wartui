@@ -219,7 +219,11 @@ mod tests {
             async { Ok(Vec::new()) }.boxed()
         }
 
-        fn connect<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        fn connect<'a>(
+            &'a self,
+            _: &'a str,
+            _: bool,
+        ) -> BoxFuture<'a, Result<Connected, RadioError>> {
             async { Ok(Connected { connection: Box::new(self.clone()), made: true }) }.boxed()
         }
 

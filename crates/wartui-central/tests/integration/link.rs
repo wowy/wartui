@@ -55,7 +55,7 @@ impl Rig {
 
     /// A link with Up and Down found.
     async fn connect(&self) -> Box<dyn Connection> {
-        let connected = within(self.radio.connect(PEER)).await.unwrap();
+        let connected = within(self.radio.connect(PEER, true)).await.unwrap();
         assert!(connected.made);
         let mut connection = connected.connection;
         within(connection.discover()).await.unwrap();
@@ -115,7 +115,7 @@ async fn radio_encrypts_with_the_saved_bond_when_another_process_made_it() {
         if device.seen().pairings == 0 {
             within(radio.pair(PEER)).await.unwrap();
         } else {
-            let mut connection = within(radio.connect(PEER)).await.unwrap().connection;
+            let mut connection = within(radio.connect(PEER, true)).await.unwrap().connection;
             within(connection.discover()).await.unwrap();
             drop(within(connection.subscribe()).await.unwrap());
         }
@@ -144,7 +144,7 @@ async fn radio_connect_says_the_bond_is_forgotten_when_the_device_lost_it() {
     rig.device.forget_bonds().await;
 
     for _ in 0..2 {
-        let failed = within(rig.radio.connect(PEER)).await.unwrap_err();
+        let failed = within(rig.radio.connect(PEER, true)).await.unwrap_err();
         assert_eq!(failed.kind, RadioErrorKind::PeerForgotBond, "{failed}");
         assert!(!rig.controller.linked());
     }
@@ -163,7 +163,7 @@ async fn radio_connect_never_pairs_when_the_encryption_is_refused() {
     let rig = Rig::paired().await;
     let held = rig.bonds.get(PEER);
     rig.controller.refuse_keys();
-    let failed = within(rig.radio.connect(PEER)).await.unwrap_err();
+    let failed = within(rig.radio.connect(PEER, true)).await.unwrap_err();
     assert_eq!(failed.kind, RadioErrorKind::PeerForgotBond, "{failed}");
     assert!(!rig.controller.linked());
     assert_eq!(rig.device.seen().pairings, 1, "it paired by itself");
@@ -336,7 +336,7 @@ async fn radio_serves_again_when_a_connect_is_given_up() {
     until(|| !rig.controller.hears()).await;
 
     // Abandoned by a call, then by its future's drop. The device is silent through both.
-    let connecting = rig.radio.connect(PEER);
+    let connecting = rig.radio.connect(PEER, true);
     let abandoning = async {
         until(|| rig.controller.connecting()).await;
         within(rig.radio.abandon(PEER)).await;
@@ -346,7 +346,7 @@ async fn radio_serves_again_when_a_connect_is_given_up() {
     assert_eq!(connected.unwrap_err().kind, RadioErrorKind::Other);
 
     tokio::select! {
-        _ = rig.radio.connect(PEER) => panic!("nothing advertises"),
+        _ = rig.radio.connect(PEER, true) => panic!("nothing advertises"),
         () = until(|| rig.controller.connecting()) => {}
     }
     until(|| !rig.controller.connecting()).await;
@@ -368,7 +368,7 @@ async fn radio_hangs_up_when_the_connection_is_dropped_unclosed() {
 async fn radio_refuses_a_second_link_when_one_is_up() {
     let rig = Rig::paired().await;
     let connection = rig.connect().await;
-    let refused = within(rig.radio.connect(PEER)).await.unwrap_err();
+    let refused = within(rig.radio.connect(PEER, true)).await.unwrap_err();
     assert_eq!(refused.kind, RadioErrorKind::Other);
     let refused = within(rig.radio.pair(PEER)).await.unwrap_err();
     assert!(matches!(refused, PairError::Radio(_)), "{refused}");
@@ -387,7 +387,7 @@ async fn radio_stop_releases_the_transport_when_a_link_is_up() {
     assert_eq!(next(&mut incoming).await, None);
     assert!(!connection.is_connected().await);
     within(connection.close(true)).await;
-    assert!(within(rig.radio.connect(PEER)).await.is_err());
+    assert!(within(rig.radio.connect(PEER, true)).await.is_err());
     assert!(within(rig.radio.scan()).await.is_err());
     assert!(within(rig.radio.known()).await.is_err());
     within(rig.radio.stop()).await;
@@ -412,7 +412,7 @@ async fn radio_fails_every_call_in_the_adapters_words_when_it_is_gone() {
     assert!(!connection.is_connected().await);
     assert_eq!(within(connection.write(b"x", WriteKind::Command)).await, Err(gone.clone()));
     within(connection.close(true)).await;
-    assert_eq!(within(rig.radio.connect(PEER)).await.unwrap_err(), gone);
+    assert_eq!(within(rig.radio.connect(PEER, true)).await.unwrap_err(), gone);
     assert_eq!(within(rig.radio.scan()).await.err(), Some(gone.clone()));
     assert_eq!(within(rig.radio.recall(PEER)).await, Err(gone.clone()));
     assert_eq!(within(rig.radio.pair(PEER)).await, Err(PairError::Radio(gone)));
@@ -427,7 +427,7 @@ async fn radio_fails_the_pending_connect_when_the_adapter_goes() {
         until(|| rig.controller.connecting()).await;
         rig.controller.unplug();
     };
-    let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER)), unplugging);
+    let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER, true)), unplugging);
     assert_eq!(connected.unwrap_err().text, "the virtual adapter is gone");
 }
 
@@ -463,7 +463,7 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
     let malformed = "not an address";
     // Another host's key is a device this one does not list, and the driver goes on to scan.
     assert_eq!(within(rig.radio.recall(malformed)).await, Ok(None));
-    assert!(within(rig.radio.connect(malformed)).await.is_err());
+    assert!(within(rig.radio.connect(malformed, true)).await.is_err());
     assert!(within(rig.radio.pair(malformed)).await.is_err());
     within(rig.radio.abandon(malformed)).await;
 }

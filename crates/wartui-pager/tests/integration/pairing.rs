@@ -106,7 +106,11 @@ impl Radio for Bench {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn connect<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         Box::pin(async { Err(RadioError::new(RadioErrorKind::Other, "no answer")) })
     }
 

@@ -141,10 +141,19 @@
 //! [`DisconnectCause::AwaitingReady`]. The host's deadline starts after the C6's, so a dialog left
 //! unanswered ends with the C6's drop. CoreBluetooth then fails the subscription with an ATT
 //! authentication or encryption error, which reads as [`DisconnectCause::NotBonded`] (D0:1C,
-//! 2026-11-20). A run that has settled heard a `Ready` from this bridge, so this host is bonded,
-//! and its subscription keeps [`CONNECT_WITHIN`] and sends no notice ([`awaits_pairing`]). A run
-//! rescanning after a macOS timeout waits on pairing as an unsettled one does, because the
-//! timeout's text told the operator to pair again.
+//! 2026-11-20). Only a try that may pair waits so ([`awaits_pairing`]). Any other keeps
+//! [`CONNECT_WITHIN`] and sends no notice: a settled run, which heard a `Ready` from this bridge
+//! and so is bonded, and a run the library started by itself (§ "Only the operator's Connect
+//! pairs"). A run rescanning after a macOS timeout waits on pairing as an unsettled one does,
+//! because the timeout's text told the operator to pair again.
+//!
+//! **Only the operator's Connect pairs.** An operator who removes the pairing in the OS's settings
+//! did so on purpose, and on an OS that pairs on connect, a connect to a peer it holds no bond for
+//! shows a pairing request. So a settled reconnect, and every try of a run the library started by
+//! itself ([`BleTransport::may_pair`]), asks the radio not to pair ([`may_pair`]). An adapter that
+//! can tell then fails the connect as [`RadioErrorKind::NoBond`], and the run ends with
+//! [`DisconnectCause::NoBond`] rather than retry, since only a new transport from the operator's
+//! Connect may pair.
 //!
 //! **Causes a front end acts on.** A phone asks the operator to turn Bluetooth on, to grant the
 //! app's permission, to forget a stale bond or to name a bridge, so a try that ends on what an OS
@@ -152,7 +161,8 @@
 //! [`RadioErrorKind::PeerForgotBond`]), or on a search that heard no bridge or several, reports
 //! its own cause (`cause_of`). Its reason is worded as for any failure at that call.
 //! Each is retried as [`DisconnectCause::Other`] is, since the operator's remedy needs no
-//! restart, and the unbonded-drop timing reclassifies only an `Other`.
+//! restart, and the unbonded-drop timing reclassifies only an `Other`. [`DisconnectCause::NoBond`]
+//! is the exception: its remedy is the operator's Connect, a new run, so it ends this one.
 //!
 //! **The search's calls are timed too.** A phone's stack answers when it does, which with
 //! Bluetooth off or a callback lost may be never, so the recall of the remembered address, a
@@ -164,7 +174,9 @@
 //!
 //! **Reconnecting.** Like `serial::supervise`: a failure that repeats is one warning, and a
 //! connection that announced a bridge settles the run on that bridge. A P4 reboot resets its C6
-//! and drops the link, which is an ordinary reconnect.
+//! and drops the link, which is an ordinary reconnect. A reconnect never pairs, so one that finds
+//! this host's bond gone ends the run with [`DisconnectCause::NoBond`] (§ "Only the operator's
+//! Connect pairs").
 //!
 //! **Closing.** Once the handle is gone the connection unsubscribes from Up and disconnects, and a
 //! scan, a connect, a service discovery, the subscription or a write under way stops, so the
@@ -291,12 +303,19 @@ const C6_WRITE_QUEUE: usize = 8;
 /// The most writes one group takes: one fewer than the C6 queues.
 const GROUP_WRITES: usize = C6_WRITE_QUEUE - 1;
 
+/// Whether a try may let the OS pair: only when the operator `asked` for the run, and only while
+/// this host is not known to be `bonded`. A bridge that answered a `Ready` holds this host's bond,
+/// so a settled reconnect that finds none was not asked to pair by anyone (§ "Only the operator's
+/// Connect pairs"). A settled run rescanning after a macOS timeout is not known to be bonded, and
+/// the operator was told to pair again.
+const fn may_pair(asked: bool, bonded: bool) -> bool {
+    asked && !bonded
+}
+
 /// Whether a subscription waits on the OS's pairing dialog: where the OS pairs on the connection,
-/// and only while this host is not known to be `bonded`. A bridge that answered a `Ready` holds
-/// this host's bond, but a settled run rescanning after a macOS timeout may have lost it, and the
-/// operator was told to pair again.
-const fn awaits_pairing(os_pairs: bool, bonded: bool) -> bool {
-    os_pairs && !bonded
+/// and only when the try [`may_pair`].
+const fn awaits_pairing(os_pairs: bool, may_pair: bool) -> bool {
+    os_pairs && may_pair
 }
 
 /// How much longer than [`SCAN_FOR`] and the connect a first `Ready` may take where the OS
@@ -376,6 +395,7 @@ pub struct BleTransport {
     spec: Option<BridgeSpec>,
     memory: BridgeMemory,
     reconnect_delay: Duration,
+    may_pair: bool,
 }
 
 impl BleTransport {
@@ -387,6 +407,7 @@ impl BleTransport {
             spec: None,
             memory: BridgeMemory::none(),
             reconnect_delay: Duration::from_secs(1),
+            may_pair: true,
         }
     }
 
@@ -408,6 +429,15 @@ impl BleTransport {
     #[must_use]
     pub const fn reconnect_delay(mut self, delay: Duration) -> Self {
         self.reconnect_delay = delay;
+        self
+    }
+
+    /// Whether this run's tries may let the OS pair, `true` unless set. A run the operator asked
+    /// for may. One the library starts by itself, such as a phone's connect at launch, may not, and
+    /// a peer the OS holds no bond for ends it with [`DisconnectCause::NoBond`].
+    #[must_use]
+    pub const fn may_pair(mut self, may_pair: bool) -> Self {
+        self.may_pair = may_pair;
         self
     }
 
@@ -771,6 +801,7 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
         EndedOn::Radio(RadioErrorKind::PoweredOff) => DisconnectCause::RadioOff,
         EndedOn::Radio(RadioErrorKind::Unauthorized) => DisconnectCause::NotAuthorized,
         EndedOn::Radio(RadioErrorKind::PeerForgotBond) => DisconnectCause::StaleBond,
+        EndedOn::Radio(RadioErrorKind::NoBond) => DisconnectCause::NoBond,
         EndedOn::Radio(
             RadioErrorKind::NoAdapter
             | RadioErrorKind::NotBonded
@@ -861,6 +892,14 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
         let end = attempt(&transport, &mut plumbing, &mut course, unreported);
         let (reason, cause) = match end.await {
             End::HandleDropped => return,
+            End::Over { reason, cause: DisconnectCause::NoBond, .. } => {
+                // Only a new transport from the operator's Connect may pair, so the run ends here
+                // (§ "Only the operator's Connect pairs").
+                tracing::warn!(reason = %reason, "Bluetooth link down");
+                let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::NoBond };
+                let _ = plumbing.events.send(down).await;
+                return;
+            }
             End::Over { reason, cause, announced: true } => {
                 tracing::warn!(reason = %reason, "Bluetooth link down");
                 previous = None;
@@ -1219,9 +1258,13 @@ async fn connect(
     let Found { peer, octets, heard, .. } = found;
     let label = label_of(octets, transport);
     progress!(bridge = %label, "connecting to the device over Bluetooth");
+    let bonded = course.settled.is_some() && !course.scan_settled;
+    let may_pair = may_pair(transport.may_pair, bonded);
 
     let connecting = tokio::select! {
-        connecting = tokio::time::timeout(CONNECT_WITHIN, radio.connect(&peer)) => connecting,
+        connecting = tokio::time::timeout(CONNECT_WITHIN, radio.connect(&peer, may_pair)) => {
+            connecting
+        }
         () = plumbing.events.closed() => {
             radio.abandon(&peer).await;
             return End::HandleDropped;
@@ -1246,7 +1289,7 @@ async fn connect(
     let connected_at = made.then(tokio::time::Instant::now);
     let context = (peer.as_str(), label.as_str(), unreported);
     let (end, subscribed) =
-        serve(&mut *connection, transport, plumbing, course, context, traits).await;
+        serve(&mut *connection, transport, plumbing, course, context, (traits, may_pair)).await;
     let end = match end {
         // The C6 drops an unbonded central about 10 s after it connects, and the timing is all
         // that says so.
@@ -1277,14 +1320,13 @@ async fn serve(
     plumbing: &mut LinkPlumbing,
     course: &mut Course,
     (peer, label, unreported): (&str, &str, bool),
-    traits: RadioTraits,
+    (traits, may_pair): (RadioTraits, bool),
 ) -> (End, bool) {
     let discovered = discover(connection.discover(), label);
     if let Some(end) = unless_closed(discovered, plumbing, false).await {
         return (end, false);
     }
-    let bonded = course.settled.is_some() && !course.scan_settled;
-    let pairs = awaits_pairing(traits.pairs_on_connect, bonded);
+    let pairs = awaits_pairing(traits.pairs_on_connect, may_pair);
     let subscribing = connection.subscribe();
     let subscribed =
         subscribe(subscribing, (label, unreported), pairs, traits.macos, &plumbing.events);
@@ -1610,7 +1652,7 @@ mod tests {
 
     use super::{
         BridgeSpec, CONNECT_WITHIN, End, Hearing, IDENTIFY_EVERY, PAIR_WITHIN,
-        PAIRING_NOTICE_AFTER, asker, awaits_pairing, choose, connect_timeout_text,
+        PAIRING_NOTICE_AFTER, asker, awaits_pairing, choose, connect_timeout_text, may_pair,
         notice_allowance, pairing_notice, ready_notice, subscribe, subscribe_within, unless_closed,
     };
     use crate::pipe::{RadioError, Sighting};
@@ -1774,19 +1816,33 @@ mod tests {
     }
 
     #[test]
-    fn ble_awaits_pairing_when_os_pairs_on_connection_and_host_is_not_bonded() {
-        assert!(awaits_pairing(true, false));
+    fn ble_awaits_pairing_when_os_pairs_on_connection_and_try_may_pair() {
+        assert!(awaits_pairing(true, true));
     }
 
     #[test]
-    fn ble_awaits_no_pairing_when_host_is_bonded() {
-        // A bridge that answered a `Ready` holds this host's bond.
-        assert!(!awaits_pairing(true, true));
+    fn ble_awaits_no_pairing_when_try_may_not_pair() {
+        // A settled reconnect, or a run the library started by itself.
+        assert!(!awaits_pairing(true, false));
     }
 
     #[test]
     fn ble_awaits_no_pairing_when_os_pairs_beforehand() {
-        assert!(!awaits_pairing(false, false));
+        assert!(!awaits_pairing(false, true));
+    }
+
+    #[test]
+    fn ble_may_pair_only_when_operator_asked_and_run_has_not_settled() {
+        // (asked, bonded) → may pair. A bridge that answered a `Ready` holds this host's bond.
+        let table = [
+            ((true, false), true),
+            ((true, true), false),
+            ((false, false), false),
+            ((false, true), false),
+        ];
+        for ((asked, bonded), want) in table {
+            assert_eq!(may_pair(asked, bonded), want, "asked {asked}, bonded {bonded}");
+        }
     }
 
     #[test]

@@ -637,6 +637,8 @@ pub enum LinkFaultKind {
     NotAuthorized,
     /// The OS holds a bond the bridge no longer does.
     StaleBond,
+    /// This host's OS holds no bond for the bridge, so the link ended rather than let it pair.
+    NoBond,
     /// The search heard no bridge it could use.
     NotAdvertising,
     /// The search heard several bridges and none was named.

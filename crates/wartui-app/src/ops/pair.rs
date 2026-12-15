@@ -397,6 +397,8 @@ mod tests {
         assert_eq!(served_by(&down(DisconnectCause::MaybeNotBonded)), Served::Dropped);
         assert_eq!(served_by(&down(DisconnectCause::Other)), Served::Failed("gone"));
         assert_eq!(served_by(&down(DisconnectCause::UsbTookBridge)), Served::Failed("gone"));
+        // This host's own want of a bond, not the bridge's refusal.
+        assert_eq!(served_by(&down(DisconnectCause::NoBond)), Served::Failed("gone"));
         assert_eq!(served_by(&down(DisconnectCause::AwaitingPairing)), Served::Waiting);
         assert_eq!(served_by(&down(DisconnectCause::AwaitingReady)), Served::Waiting);
     }

@@ -204,6 +204,9 @@ and changes no node's outcome: the nodes may miss networks until the device is s
 - **Calls arrive on any thread.** Every method the phone implements may be called from any of the
   library's threads; on Kotlin, JNA may use a new one for each call. Keep the methods short and
   thread-safe, and hand work to the stack's own queue.
+- **Refuse a `connect` that may not pair to a peer the OS holds no bond for.** With `mayPair`
+  false, answer `Completion.Failed` with `RadioErrorKind.NoBond` before connecting, so the
+  library's own reconnects never show a pairing request.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;
   the device serves 247, and the transport cuts its writes to the MTU it reads from `mtu`.
 - **A fix is stamped on this device's clock.** `LocationFix.atMs` is when it was taken, in Unix

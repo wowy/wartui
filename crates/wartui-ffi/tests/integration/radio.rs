@@ -26,7 +26,8 @@ enum Asked {
     Recall(u64),
     Known(u64),
     StartScan(u64),
-    Connect(u64),
+    /// A connect, and whether it may pair.
+    Connect(u64, bool),
     Subscribe(u64),
     Write(u64),
 }
@@ -59,8 +60,8 @@ impl RadioDriver for Scripted {
     fn stop_scan(&self) -> Result<(), DriverError> {
         Ok(())
     }
-    fn connect(&self, request: u64, _peer: String) -> Result<(), DriverError> {
-        self.ask(Asked::Connect(request))
+    fn connect(&self, request: u64, _peer: String, may_pair: bool) -> Result<(), DriverError> {
+        self.ask(Asked::Connect(request, may_pair))
     }
     fn abandon(&self, _peer: String) -> Result<(), DriverError> {
         Ok(())
@@ -120,10 +121,10 @@ async fn subscribed(
 ) -> futures_util::stream::BoxStream<'static, Incoming> {
     let connector = Arc::clone(radio);
     let link = tokio::spawn(async move {
-        let mut connected = pipe::Radio::connect(&*connector, "p").await?;
+        let mut connected = pipe::Radio::connect(&*connector, "p", true).await?;
         connected.connection.subscribe().await
     });
-    let Asked::Connect(id) = next(requests).await else { panic!("not a connect") };
+    let Asked::Connect(id, _) = next(requests).await else { panic!("not a connect") };
     radio.completed(id, Completion::Connected { made: true });
     let Asked::Subscribe(id) = next(requests).await else { panic!("not a subscription") };
     radio.completed(id, Completion::Done);
@@ -141,10 +142,38 @@ async fn connected(
     requests: &mut mpsc::UnboundedReceiver<Asked>,
 ) -> Box<dyn pipe::Connection> {
     let connector = Arc::clone(radio);
-    let connecting = tokio::spawn(async move { pipe::Radio::connect(&*connector, "p").await });
-    let Asked::Connect(id) = next(requests).await else { panic!("not a connect") };
+    let connecting =
+        tokio::spawn(async move { pipe::Radio::connect(&*connector, "p", true).await });
+    let Asked::Connect(id, _) = next(requests).await else { panic!("not a connect") };
     radio.completed(id, Completion::Connected { made: true });
     connecting.await.expect("no panic").expect("connected").connection
+}
+
+#[tokio::test]
+async fn radio_passes_may_pair_to_driver_when_connecting() {
+    let (radio, mut requests) = scripted();
+    for may_pair in [true, false] {
+        let connector = Arc::clone(&radio);
+        let connecting =
+            tokio::spawn(async move { pipe::Radio::connect(&*connector, "p", may_pair).await });
+        let Asked::Connect(id, asked) = next(&mut requests).await else { panic!("not a connect") };
+        assert_eq!(asked, may_pair);
+        radio.completed(id, Completion::Connected { made: true });
+        assert!(connecting.await.expect("no panic").is_ok());
+    }
+}
+
+#[tokio::test]
+async fn radio_fails_connect_as_no_bond_when_phone_holds_no_pairing() {
+    let (radio, mut requests) = scripted();
+    let connector = Arc::clone(&radio);
+    let connecting =
+        tokio::spawn(async move { pipe::Radio::connect(&*connector, "p", false).await });
+    let Asked::Connect(id, false) = next(&mut requests).await else { panic!("not a connect") };
+    let error = RadioError::new(RadioErrorKind::NoBond, "no bond for p");
+    radio.completed(id, Completion::Failed { error: error.clone() });
+    let failed = connecting.await.expect("no panic").map(|_| ()).unwrap_err();
+    assert_eq!(failed, error);
 }
 
 #[tokio::test]

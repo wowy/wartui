@@ -9,7 +9,8 @@ use wartui_proto::link::{BridgeToHost, HostToBridge, LogStr, ToNodeBody};
 use wartui_proto::mac::{self, Mac};
 
 use super::fake::{
-    Call, Connects, Did, Discovers, FakeBridge, FakeRadio, LINUX, MACOS, Subscribes, Writes, frame,
+    Call, Connects, Did, Discovers, FakeBridge, FakeRadio, LINUX, MACOS, PHONE, Subscribes, Writes,
+    frame,
 };
 use super::{
     ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LIST_WITHIN, LISTEN_FOR,
@@ -158,7 +159,10 @@ async fn ble_scan_takes_named_bridge_at_once_when_heard_advertising() {
 
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(start_at.elapsed(), Duration::ZERO, "before {LISTEN_FOR:?}");
-    assert_eq!(fake.did()[..3], [Did::ScanStarted, Did::ScanStopped, Did::Connect(PEER_A.into())]);
+    assert_eq!(
+        fake.did()[..3],
+        [Did::ScanStarted, Did::ScanStopped, Did::Connect(PEER_A.into(), true)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -170,7 +174,7 @@ async fn ble_scan_listens_before_choosing_when_no_bridge_is_named() {
 
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(start_at.elapsed(), LISTEN_FOR);
-    let found = [Did::ScanStarted, Did::Known, Did::ScanStopped, Did::Connect(PEER_A.into())];
+    let found = [Did::ScanStarted, Did::Known, Did::ScanStopped, Did::Connect(PEER_A.into(), true)];
     assert_eq!(fake.did()[..4], found);
 }
 
@@ -182,7 +186,7 @@ async fn ble_scan_reports_several_advertising_when_two_bridges_answer_unnamed() 
     let several = TransportError::SeveralAdvertising { bridges: "44:C0, 44:C1".to_owned() };
     let (reason, cause) = disconnected(&mut handle).await;
     assert_eq!((reason, cause), (several.to_string(), DisconnectCause::SeveralAdvertising));
-    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(_))), 0);
+    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(..))), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -254,7 +258,7 @@ async fn ble_link_connects_without_scan_when_os_recalls_remembered_address() {
     let mut handle = start(BleTransport::new(fake.radio()).remember_in(memory));
 
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
-    assert_eq!(fake.did()[..2], [Did::Recall(PEER_A.into()), Did::Connect(PEER_A.into())]);
+    assert_eq!(fake.did()[..2], [Did::Recall(PEER_A.into()), Did::Connect(PEER_A.into(), true)]);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 0);
 }
 
@@ -455,7 +459,7 @@ async fn ble_link_reconnects_to_settled_peer_without_scan_when_link_drops() {
     assert_eq!(reason(&mut handle).await, "the device disconnected");
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 1);
-    assert_eq!(count(&fake, |did| *did == Did::Connect(PEER_A.into())), 2);
+    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(peer, _) if peer == PEER_A)), 2);
 }
 
 /// A run on the OS `traits` describe, settled on bridge A, whose link then drops with A's
@@ -580,7 +584,7 @@ async fn ble_link_abandons_connect_when_it_does_not_complete_in_time() {
 
     assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", true, false));
     assert_eq!(start_at.elapsed(), CONNECT_WITHIN);
-    let tail = [Did::Connect(PEER_A.into()), Did::Abandon(PEER_A.into())];
+    let tail = [Did::Connect(PEER_A.into(), true), Did::Abandon(PEER_A.into())];
     assert_eq!(fake.did()[2..4], tail);
 }
 
@@ -614,7 +618,7 @@ async fn ble_link_reports_radio_off_and_retries_when_connect_fails_powered_off()
         assert_eq!(reason, "could not connect to 44:C0: Bluetooth is off");
         assert_eq!(cause, DisconnectCause::RadioOff);
     }
-    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(_))), 2, "tried again");
+    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(..))), 2, "tried again");
 }
 
 #[tokio::test(start_paused = true)]
@@ -729,6 +733,68 @@ async fn ble_link_sends_no_pairing_notice_when_run_has_settled() {
     assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)), "no notice between");
 }
 
+#[tokio::test(start_paused = true)]
+async fn ble_link_sends_no_pairing_notice_when_try_may_not_pair() {
+    // A run the library started by itself, as a phone's connect at launch.
+    let slow = Subscribes::After(Duration::from_secs(5));
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: slow, ..bridge_a() }]);
+    let mut handle = start(named(&fake).may_pair(false));
+
+    assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)), "no notice before");
+}
+
+/// The connects the driver asked for, each with whether it may pair.
+fn connects(fake: &FakeRadio) -> Vec<Did> {
+    fake.did().into_iter().filter(|did| matches!(did, Did::Connect(..))).collect()
+}
+
+/// Whether the transport has ended: the handle's events end, and nothing else comes.
+async fn ended(handle: &mut LinkHandle) -> bool {
+    let event = tokio::time::timeout(WITHIN, handle.recv()).await.expect("in time");
+    event.is_none()
+}
+
+/// The reason a connect gives when the fake OS holds no bond and may not pair.
+const NO_BOND: &str = "could not connect to 44:C0: this host holds no bond for the device";
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_settled_reconnect_finds_no_pairing() {
+    // The operator forgot the device in the phone's settings while the link was up.
+    let fake = radio_on(PHONE, [bridge_a()]);
+    let mut handle = start(named(&fake));
+    connected(&mut handle).await;
+
+    fake.set_bonded_here(PEER_A, false);
+    fake.drop_link(PEER_A);
+    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(disconnected(&mut handle).await, (NO_BOND.to_owned(), DisconnectCause::NoBond));
+    assert!(ended(&mut handle).await);
+
+    tokio::time::sleep(MAX_RETRY_DELAY * 3).await;
+    let want = [Did::Connect(PEER_A.into(), true), Did::Connect(PEER_A.into(), false)];
+    assert_eq!(connects(&fake), want);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_pairs_when_operator_connect_finds_no_pairing() {
+    let fake = radio_on(PHONE, [FakeBridge { bonded_here: false, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), true)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_launch_connect_finds_no_pairing() {
+    let fake = radio_on(PHONE, [FakeBridge { bonded_here: false, ..bridge_a() }]);
+    let mut handle = start(named(&fake).may_pair(false));
+
+    assert_eq!(disconnected(&mut handle).await, (NO_BOND.to_owned(), DisconnectCause::NoBond));
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(MAX_RETRY_DELAY * 3).await;
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), false)]);
+}
+
 // Serving.
 
 #[tokio::test(start_paused = true)]
@@ -785,7 +851,7 @@ async fn ble_link_reports_takeover_and_stays_subscribed_when_usb_host_takes_brid
     assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)));
     assert_eq!(taken_at.elapsed(), IDENTIFY_EVERY, "asked a period later");
     assert_eq!(identifies(&fake), 2);
-    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(_))), 1);
+    assert_eq!(count(&fake, |did| matches!(did, Did::Connect(..))), 1);
     assert_eq!(count(&fake, |did| matches!(did, Did::Close { .. })), 0);
 }
 

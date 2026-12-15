@@ -1,0 +1,170 @@
+//! A phone's Bluetooth that reaches one simulated device by bytes ([`WireSim`]) and can forget it,
+//! as an operator does in the phone's settings: the link drops, and a connect that may not pair
+//! fails as `NoBond`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, BoxStream};
+use futures_util::{FutureExt as _, StreamExt as _};
+use tokio::sync::watch;
+use wartui_bridge::pipe::{
+    Connected, Connection, Incoming, Radio, RadioError, RadioErrorKind, RadioTraits, Recalled,
+    Sighting, WriteKind,
+};
+use wartui_bridge::sim::{SimConfig, WireDown, WireSim, WireUp};
+use wartui_proto::ble::ATT_MTU;
+use wartui_proto::mac::Mac;
+
+/// The key the phone knows the device by.
+const PEER: &str = "wire-sim";
+
+/// A phone's radio, which pairs on connect, with one simulated device in range.
+#[derive(Debug)]
+pub struct Forgetting {
+    mac: Mac,
+    octets: [u8; 2],
+    /// The device's halves, taken by the first connect.
+    wire: Mutex<Option<(WireDown, WireUp)>>,
+    /// The phone holds no pairing with the device.
+    forgotten: AtomicBool,
+    /// Set when the device is forgotten, which drops the link.
+    dropped: watch::Sender<bool>,
+}
+
+impl Forgetting {
+    /// A radio with a simulated device of `nodes` in range. Call it inside a tokio runtime.
+    pub fn new(nodes: u8) -> Arc<Self> {
+        let config = SimConfig { node_count: nodes, speed: 60.0, ..SimConfig::default() };
+        let sim = WireSim::start(config, ATT_MTU).expect("the simulator starts");
+        let mac = sim.mac();
+        Arc::new(Self {
+            mac,
+            octets: [mac[4], mac[5]],
+            wire: Mutex::new(Some(sim.split())),
+            forgotten: AtomicBool::new(false),
+            dropped: watch::Sender::new(false),
+        })
+    }
+
+    /// The device's address, as its `Ready` names it.
+    pub const fn mac(&self) -> Mac {
+        self.mac
+    }
+
+    /// The device's key, as the no-device screen names it: its last two octets.
+    pub fn key(&self) -> String {
+        format!("{:02X}:{:02X}", self.octets[0], self.octets[1])
+    }
+
+    /// Forget the device in the phone's settings: the link drops, and the phone holds no pairing.
+    pub fn forget(&self) {
+        self.forgotten.store(true, Ordering::SeqCst);
+        self.dropped.send_replace(true);
+    }
+}
+
+impl Radio for Forgetting {
+    fn traits(&self) -> RadioTraits {
+        RadioTraits { pairs_on_connect: true, macos: false }
+    }
+
+    fn recall<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        async { Ok(None) }.boxed()
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        let sighting =
+            Sighting { peer: PEER.to_owned(), octets: self.octets, name: None, live: true };
+        // Heard once, and the scan runs on until stopped.
+        let sightings = stream::once(async { sighting }).chain(stream::pending()).boxed();
+        async { Ok(sightings) }.boxed()
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        async {}.boxed()
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        async { Ok(Vec::new()) }.boxed()
+    }
+
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        async move {
+            if !may_pair && self.forgotten.load(Ordering::SeqCst) {
+                return Err(RadioError::new(RadioErrorKind::NoBond, "no pairing with the device"));
+            }
+            let wire = self.wire.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let (down, up) =
+                wire.ok_or_else(|| RadioError::new(RadioErrorKind::Other, "connected once"))?;
+            let connection = Link { down, up: Some(up), dropped: self.dropped.subscribe() };
+            Ok(Connected { connection: Box::new(connection), made: true })
+        }
+        .boxed()
+    }
+
+    fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+        async {}.boxed()
+    }
+}
+
+/// The one link [`Forgetting::connect`] makes.
+struct Link {
+    down: WireDown,
+    up: Option<WireUp>,
+    dropped: watch::Receiver<bool>,
+}
+
+impl Connection for Link {
+    fn discover(&mut self) -> BoxFuture<'_, Result<(), RadioError>> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
+        let (up, dropped) = (self.up.take(), self.dropped.clone());
+        async move {
+            let up = up.ok_or_else(|| RadioError::new(RadioErrorKind::Other, "subscribed"))?;
+            // Up's values until the device is forgotten, then the drop, once.
+            let values = stream::unfold(Some((up, dropped)), |held| async move {
+                let (mut up, mut dropped) = held?;
+                let value = tokio::select! {
+                    value = up.notified() => value,
+                    _ = dropped.wait_for(|dropped| *dropped) => {
+                        let gone = RadioError::new(RadioErrorKind::Disconnected, "disconnected");
+                        return Some((Incoming::Dropped(gone), None));
+                    }
+                };
+                value.map(|value| (Incoming::Notified(value), Some((up, dropped))))
+            });
+            Ok(values.boxed())
+        }
+        .boxed()
+    }
+
+    fn mtu(&self) -> u16 {
+        ATT_MTU
+    }
+
+    fn write<'a>(
+        &'a mut self,
+        bytes: &'a [u8],
+        _kind: WriteKind,
+    ) -> BoxFuture<'a, Result<(), RadioError>> {
+        self.down.write(bytes);
+        async { Ok(()) }.boxed()
+    }
+
+    fn is_connected(&self) -> BoxFuture<'_, bool> {
+        let up = !*self.dropped.borrow();
+        async move { up }.boxed()
+    }
+
+    fn close(self: Box<Self>, _unsubscribe: bool) -> BoxFuture<'static, ()> {
+        async {}.boxed()
+    }
+}

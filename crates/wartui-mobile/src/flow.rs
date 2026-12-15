@@ -41,6 +41,11 @@
 //! **One link at a time.** With a device connected, another link is refused with a notice, so a
 //! capture never changes link mid-run. One still being opened is dropped for the next.
 //!
+//! **Only the operator's Connect may pair.** `Connect`, and the survey it starts, open a Bluetooth
+//! link that may let the phone pair. The app's own connect at launch ([`Event::Launch`]) opens one
+//! that may not, so a phone that forgot the device shows no pairing request nobody asked for
+//! (`wartui_bridge::ble`, § "Only the operator's Connect pairs").
+//!
 //! **`OpenPairing` and `PowerCycle` go to the device held**, from `Idle` to `Scanning`; with no
 //! device, before it answers, or while a capture stops, they are refused with a notice.
 
@@ -142,6 +147,8 @@ pub(crate) enum Event {
     Surveyed { connect: Option<String> },
     /// The transport heard several devices and was named none.
     SeveralAdvertising,
+    /// The app's own connect at launch, to the device remembered.
+    Launch,
 }
 
 /// Why a capture did not start.
@@ -184,7 +191,8 @@ pub(crate) enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Opening {
     /// Bluetooth, to the bridge named, else the one remembered, else the only one nearby.
-    Bluetooth { bridge: Option<String> },
+    /// `may_pair` when the operator asked for it, so the phone may pair.
+    Bluetooth { bridge: Option<String>, may_pair: bool },
     /// USB, to the device on the phone's port.
     Usb,
     /// The simulator.
@@ -270,7 +278,11 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         Event::LinkDropped | Event::LinkBack => (at, vec![]),
         Event::FindToConnect => find(at, true),
         Event::Surveyed { connect: Some(bridge) } if at == At::NoBridge => {
-            let opening = Opening::Bluetooth { bridge: Some(bridge) };
+            let opening = Opening::Bluetooth { bridge: Some(bridge), may_pair: true };
+            (At::Connecting, vec![Effect::Open(opening)])
+        }
+        Event::Launch if at == At::NoBridge => {
+            let opening = Opening::Bluetooth { bridge: None, may_pair: false };
             (At::Connecting, vec![Effect::Open(opening)])
         }
         Event::SeveralAdvertising if at == At::Connecting => {
@@ -287,7 +299,9 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::StoppedItself
         | Event::WatchFailed
         | Event::Surveyed { .. }
-        | Event::SeveralAdvertising => (at, vec![]),
+        | Event::SeveralAdvertising
+        // A link is open or being opened, so the launch has nothing to do.
+        | Event::Launch => (at, vec![]),
     }
 }
 
@@ -310,7 +324,7 @@ fn stopped(then: Then, link_back: bool, ended: bool) -> (At, Vec<Effect>) {
 /// What a Device intent does at `at`.
 fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
     let opening = match intent {
-        DeviceIntent::Connect { bridge } => Opening::Bluetooth { bridge },
+        DeviceIntent::Connect { bridge } => Opening::Bluetooth { bridge, may_pair: true },
         DeviceIntent::ConnectUsb => Opening::Usb,
         DeviceIntent::Simulate { nodes } => Opening::Simulated { nodes },
         DeviceIntent::Disconnect => return disconnect(at),
@@ -578,11 +592,44 @@ mod tests {
     }
 
     #[test]
-    fn flow_connects_when_survey_heard_one_bridge() {
+    fn flow_opens_bluetooth_that_may_pair_when_survey_connects_one() {
         let heard = Event::Surveyed { connect: Some("96:C4".to_owned()) };
         let (at, effects) = step(At::NoBridge, heard);
-        let opening = Opening::Bluetooth { bridge: Some("96:C4".to_owned()) };
+        let opening = Opening::Bluetooth { bridge: Some("96:C4".to_owned()), may_pair: true };
         assert_eq!((at, effects), (At::Connecting, vec![Effect::Open(opening)]));
+    }
+
+    #[test]
+    fn flow_opens_bluetooth_that_may_pair_when_operator_connects() {
+        for bridge in [None, Some("96:C4".to_owned())] {
+            let connect = device(DeviceIntent::Connect { bridge: bridge.clone() });
+            let (at, effects) = step(At::NoBridge, connect);
+            let opening = Opening::Bluetooth { bridge, may_pair: true };
+            assert_eq!((at, effects), (At::Connecting, vec![Effect::Open(opening)]));
+        }
+    }
+
+    #[test]
+    fn flow_opens_bluetooth_that_may_not_pair_when_launched() {
+        // A phone that forgot the device shows no pairing request the operator did not ask for.
+        let (at, effects) = step(At::NoBridge, Event::Launch);
+        let opening = Opening::Bluetooth { bridge: None, may_pair: false };
+        assert_eq!((at, effects), (At::Connecting, vec![Effect::Open(opening)]));
+    }
+
+    #[test]
+    fn flow_ignores_launch_when_a_link_is_open() {
+        let all = [
+            At::Connecting,
+            At::Idle,
+            At::WaitingForFix,
+            At::Scanning,
+            At::Stopping(Then::Summary),
+            At::Summary,
+        ];
+        for at in all {
+            assert_eq!(step(at, Event::Launch), (at, vec![]), "{at:?}");
+        }
     }
 
     #[test]

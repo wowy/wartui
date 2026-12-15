@@ -194,7 +194,14 @@ impl Radio for BleRadio {
         .boxed()
     }
 
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    // `may_pair` goes unread: BlueZ never pairs on connect, and CoreBluetooth shows no bond, so
+    // this adapter cannot tell one it lacks (`wartui_bridge::pipe` § "What a `Radio` adapter owes
+    // the driver").
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
             let adapter = self.adapter().await?;
             let mut peripheral = self.peer(peer)?;

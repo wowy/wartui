@@ -3,7 +3,8 @@
 //! Over USB the first disconnect ends it. Over Bluetooth the transport reports every failed try
 //! as a disconnect and tries again a second later, so a [`DisconnectCause::Other`] is kept and
 //! the wait goes on, as is each cause the transport names and retries alike ([`retried`]). The
-//! bridge's refusal of this host and a USB takeover still end it at once. The first
+//! bridge's refusal of this host, a USB takeover, and this host's want of a bond, which ends the
+//! transport, still end it at once. The first
 //! [`DisconnectCause::AwaitingPairing`] is the operator's notice, and the wait stretches to the
 //! transport's pairing window; a later one returns no notice. A
 //! [`DisconnectCause::AwaitingReady`] says the subscription is through and the wait goes on, for
@@ -188,7 +189,8 @@ const fn retried(cause: DisconnectCause) -> bool {
         | DisconnectCause::AwaitingPairing
         | DisconnectCause::AwaitingReady
         | DisconnectCause::NotBonded
-        | DisconnectCause::MaybeNotBonded => false,
+        | DisconnectCause::MaybeNotBonded
+        | DisconnectCause::NoBond => false,
     }
 }
 
@@ -354,6 +356,7 @@ mod tests {
             DisconnectCause::NotBonded,
             DisconnectCause::MaybeNotBonded,
             DisconnectCause::UsbTookBridge,
+            DisconnectCause::NoBond,
         ] {
             let mut wait = ReadyWait::new(Link::Bluetooth);
             let refused = Taken::Ended(Err(NotReady::Down { reason: "refused".to_owned(), cause }));

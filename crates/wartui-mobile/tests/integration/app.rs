@@ -12,16 +12,20 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
 use wartui_app::disk::testing::FakeDisk;
+use wartui_app::settings::{Bridge, Config, Link, Settings};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
+use wartui_bridge::remember::BridgeMemory;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
-    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage, wording,
+    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, Remedy, ScanIntent, Stage,
+    wording,
 };
 
+use crate::common::forgetting::Forgetting;
 use crate::common::{Quiet, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
 
 fn simulate(nodes: u8) -> Intent {
@@ -426,5 +430,47 @@ async fn app_names_none_heard_when_find_devices_hears_no_device() {
     assert!(model.device.connect.nearby.is_empty());
     let problem = model.device.connect.problem.expect("a problem");
     assert_eq!(problem.line.text, wording::NONE_ADVERTISING);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_offers_to_pair_again_when_phone_forgets_device_under_a_watch() {
+    // The operator forgets the device in the phone's settings while the app watches it. The
+    // reconnect may not pair, so the transport ends rather than show a pairing request.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+
+    radio.forget();
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::PHONE_FORGOT);
+    assert_eq!(problem.remedy, Remedy::Retry);
+    assert_eq!(problem.bridge, Some(radio.key()));
+    assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
+    // The device is remembered, and the phone forgot it while the app was closed. The launch's
+    // connect may not pair, so it shows no pairing request, and the no-device screen says why.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.forget();
+    let bridge = Bridge { link: Some(Link::Bluetooth), ..Bridge::default() };
+    let config = Config { bridge, ..Config::default() };
+    let settings = Settings::new(None, config, BridgeMemory::holding(Some(radio.mac())));
+    let deps = Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) };
+    let app = App::start(deps);
+
+    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
+    assert_eq!(model.stage, Stage::NoBridge);
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::PHONE_FORGOT);
+    assert_eq!(problem.remedy, Remedy::Retry);
+    assert_eq!(problem.bridge, Some(radio.key()));
     app.shutdown().await;
 }

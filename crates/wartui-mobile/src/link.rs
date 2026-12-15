@@ -2,7 +2,8 @@
 //!
 //! **Bluetooth goes through the radio the phone handed over**, to the bridge named, else the one
 //! the settings remember, else the only one nearby, as the binding's `Link::bluetooth` opens it.
-//! The settings remember the bridge it connects to. The radio is the one `crate::app` holds to the
+//! The settings remember the bridge it connects to. Only a link the operator asked for may let the
+//! phone pair (`crate::flow`, § "Only the operator's Connect may pair"). The radio is the one `crate::app` holds to the
 //! scan budget (`crate::scan_budget`), so the transport's scan starts count against it, and the
 //! transport awaits `Radio::scan_slot` before it times each one.
 //!
@@ -93,7 +94,7 @@ pub(crate) fn open(
     settings: &Settings,
 ) -> Result<LinkHandle, String> {
     match opening {
-        Opening::Bluetooth { bridge } => {
+        Opening::Bluetooth { bridge, may_pair } => {
             let radio = radio.ok_or_else(|| wording::NO_RADIO.to_owned())?;
             let spec = match bridge.as_deref().map(|given| (given, given.parse::<BridgeSpec>())) {
                 Some((given, Ok(BridgeSpec::Path(_)))) => return Err(wording::not_a_bridge(given)),
@@ -107,6 +108,7 @@ pub(crate) fn open(
             };
             transport
                 .remember_in(settings.memory())
+                .may_pair(*may_pair)
                 .start()
                 .map_err(|error| wording::not_opened(&error))
         }

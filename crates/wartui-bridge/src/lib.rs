@@ -330,6 +330,9 @@ pub enum DisconnectCause {
     NotAuthorized,
     /// The OS holds a bond the bridge no longer does ([`pipe::RadioErrorKind::PeerForgotBond`]).
     StaleBond,
+    /// This host's OS holds no bond for the bridge, so the transport ended rather than let the OS
+    /// pair. The operator's Connect pairs again ([`pipe::RadioErrorKind::NoBond`]).
+    NoBond,
     /// The search heard no bridge it could use. [`TransportError::NotFound`] words it.
     NotAdvertising,
     /// The search heard several bridges and none was named.

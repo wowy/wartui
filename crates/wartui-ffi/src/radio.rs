@@ -26,6 +26,9 @@
 //!   before the drop is yielded first. [`Radio::dropped`] ends the stream, once.
 //! - `mtu` is never below 23 and reads 23 when the driver throws. `is_connected` reads `false`
 //!   when it throws, and `pairs_on_connect` reads `true`.
+//! - A connect that may not pair reaches [`RadioDriver::connect`] with `may_pair` false. A phone
+//!   that holds no bond for the peer answers it [`RadioErrorKind::NoBond`] before connecting, so
+//!   the library's own reconnects never show a pairing request.
 //!
 //! **Nothing here retries, times out or decides.** The driver in `wartui-bridge` does, so a phone
 //! and a desktop follow one policy. No lock is held across a call into the phone's code.
@@ -74,6 +77,8 @@ pub enum RadioErrorKind {
     Unauthorized,
     /// The OS holds a bond for the peer, and the peer answers that it holds none.
     PeerForgotBond,
+    /// The OS holds no bond for the peer, and the connect was not allowed to pair.
+    NoBond,
     /// Anything else, in the stack's words.
     Other,
 }
@@ -123,8 +128,10 @@ pub trait RadioDriver: Send + Sync {
     /// Stop the scan.
     fn stop_scan(&self) -> Result<(), DriverError>;
     /// Connect to `peer`. Answers [`Completion::Connected`]. On Android, ask for a larger MTU
-    /// before answering.
-    fn connect(&self, request: u64, peer: String) -> Result<(), DriverError>;
+    /// before answering. When `may_pair` is false and the OS holds no bond for `peer`, answers
+    /// [`Completion::Failed`] with [`RadioErrorKind::NoBond`] before connecting, so the OS shows
+    /// no pairing request.
+    fn connect(&self, request: u64, peer: String, may_pair: bool) -> Result<(), DriverError>;
     /// Cancel a connect to `peer` that has not completed.
     fn abandon(&self, peer: String) -> Result<(), DriverError>;
     /// Find the link service's Up and Down on `peer`. Answers [`Completion::Done`], or
@@ -260,6 +267,7 @@ impl From<RadioError> for NearbyError {
             | RadioErrorKind::Disconnected
             | RadioErrorKind::NoService
             | RadioErrorKind::PeerForgotBond
+            | RadioErrorKind::NoBond
             | RadioErrorKind::Other => Self::Failed { detail: error.text },
         }
     }
@@ -577,10 +585,15 @@ impl pipe::Radio for Radio {
         .boxed()
     }
 
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
             let asked = Asked::Connect;
-            match self.inner.ask(asked, |driver, id| driver.connect(id, peer.to_owned())).await? {
+            let connect = |driver: &dyn RadioDriver, id| driver.connect(id, peer.into(), may_pair);
+            match self.inner.ask(asked, connect).await? {
                 Completion::Connected { made } => {
                     let serial = Inner::next_serial(&mut self.inner.lock());
                     let connection =
