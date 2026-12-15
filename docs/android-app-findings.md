@@ -64,6 +64,13 @@ pairing request showed.
 - **A refused replug is recovered by CONNECT.** With no "always" stored, Android asked again at a
   replug during a capture. The operator refused twice and accepted the third time, and the link was
   back 0.4 s later in the same capture.
+- **Accepting Android's offer after refusing the app's question brings the link back**, at
+  `440bd4dc`. With no "always" stored, a replug during a capture raised both, 1.1 s apart. The
+  operator refused the app's question, then accepted the offer, and the capture ran on with no tap:
+  612 rows written, 0 dropped.
+- **A refusal reaches the app through the intent's identifier**, which Android keeps on the answer.
+  CONNECT, refused, showed `Android's permission was refused`, and a Bluetooth permission prompt
+  showed afterward.
 - **A capture over USB needs no Bluetooth permission.** With Nearby devices off, a capture ran 7 min
   51 s, 6 min 12 s of it with the screen off. The device's reports came every 5 s throughout, and
   3,602 rows were written with 0 dropped.
