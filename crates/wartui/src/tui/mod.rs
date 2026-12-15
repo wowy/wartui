@@ -135,17 +135,17 @@ where
             input = inputs.recv() => match input {
                 // ctrl-c always quits, modal or not.
                 Some(Input::Key(key)) if is_ctrl_c(key) => break Ok(()),
-                // Over everything, and only leaving answers it: a key pressed as it appears was
-                // meant for what it covers.
+                // The upload's confirm opens over everything, settings and the box on a capture
+                // that ended itself included, so it answers first.
+                Some(Input::Key(key)) if ui.upload().confirming() => ui.on_confirm_key(key, &current),
+                // Over everything else, and only leaving answers it: a key pressed as it appears
+                // was meant for what it covers.
                 Some(Input::Key(key)) if ui.stopped().is_some() => {
                     if quits(key) {
                         break Ok(());
                     }
                 }
                 Some(Input::Paste(_)) if ui.stopped().is_some() => {}
-                // The upload's confirm opens over everything, settings included, so
-                // it answers first.
-                Some(Input::Key(key)) if ui.upload().confirming() => ui.on_confirm_key(key, &current),
                 // Opened only from the fleet view, so nothing else is open under it.
                 Some(Input::Key(key)) if ui.power_confirming() => {
                     ui.on_power_key(key, &current);
@@ -184,6 +184,7 @@ where
                     }
                 }
             }
+            // Under the upload's confirm too, so the capture is saved meanwhile.
             end = stop.wait(), if ui.stopped().is_some_and(Stopped::saving) => match end {
                 Ok(end) => {
                     if let Some(stopped) = ui.stopped_mut() {
@@ -238,9 +239,14 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
     draw_blocks(frame, grid, &view, selected, scroll, cols, wide);
     draw_footer(frame, footer, &view, ui, &faults);
 
-    // In place of any modal, whose keys it takes: left under it, one would show around its edges.
+    let confirm = ui.upload().confirm_title().zip(ui.upload().confirm_lines());
+    // In place of any other pop-up, whose keys it takes, and giving way to the upload's confirm,
+    // which takes its own: left under, either would show around the other's edges.
     if let Some(stopped) = ui.stopped() {
-        draw_stopped(frame, stopped);
+        match confirm {
+            Some((title, lines)) => draw_confirm_modal(frame, &title, &lines),
+            None => draw_stopped(frame, stopped),
+        }
         return;
     }
     if let Some(lines) = ui.fix_wait_lines(&view) {
@@ -258,7 +264,7 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
     if let Some(lines) = ui.sd_confirm_lines() {
         draw_confirm_modal(frame, " format sd card ", &lines);
     }
-    if let (Some(title), Some(lines)) = (ui.upload().confirm_title(), ui.upload().confirm_lines()) {
+    if let Some((title, lines)) = confirm {
         draw_confirm_modal(frame, &title, &lines);
     }
 }
@@ -326,13 +332,15 @@ mod tests {
     use tokio::time::timeout;
     use wartui_app::disk::testing::FakeDisk;
     use wartui_app::session::SessionConfig;
-    use wartui_app::settings::Settings;
+    use wartui_app::settings::{Config, Settings};
+    use wartui_app::upload::Endpoints;
+    use wartui_bridge::remember::BridgeMemory;
     use wartui_bridge::sim::{SimConfig, SimTransport};
     use wartui_bridge::{LinkHandle, link_pair};
     use wartui_core::engine::StopReason;
-    use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain};
+    use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
     use wartui_core::space::WARN;
-    use wartui_core::store::{StoreConfig, StoreReport};
+    use wartui_core::store::{StoreConfig, StoreReport, UploadSite, last_upload, open_readonly};
     use wartui_proto::plan::ChannelPool;
 
     use super::*;
@@ -390,15 +398,31 @@ mod tests {
         assert!(rendered.contains("unique APs"), "the view behind it: {rendered}");
     }
 
-    /// A session into `db` over `link`, on `disk`.
+    /// A session into `db` over `link`, on `disk`, that places no row.
     fn session(db: &Path, link: LinkHandle, disk: &FakeDisk) -> Session {
+        session_with(db, link, disk, Vec::new(), Settings::default())
+    }
+
+    /// A session into `db` over `link`, on `disk`, placing its rows by `tiers`. It passes for a
+    /// drive, so its capture can be uploaded, to a test's own listener.
+    fn session_with(
+        db: &Path,
+        link: LinkHandle,
+        disk: &FakeDisk,
+        tiers: Vec<Tier>,
+        settings: Settings,
+    ) -> Session {
         let config = SessionConfig {
-            store: StoreConfig::new(db),
+            // Short batches, which go by real time, so a test's rows are soon in the file.
+            store: StoreConfig {
+                batch_interval: Duration::from_millis(20),
+                ..StoreConfig::new(db)
+            },
             space: Box::new(disk.clone()),
             notes: None,
-            test_data: true,
+            test_data: false,
             link: None,
-            position: PositionChain::new(Vec::new(), DEFAULT_MAX_AGE),
+            position: PositionChain::new(tiers, DEFAULT_MAX_AGE),
             bluetooth: None,
             wait_for_fix: false,
             record_raw: false,
@@ -408,7 +432,7 @@ mod tests {
             clock_trusted: false,
             build: None,
         };
-        Session::start(config, link, None, None, Settings::default()).expect("starting")
+        Session::start(config, link, None, None, settings).expect("starting")
     }
 
     /// The view over a session, on a test's terminal and keyboard, as [`run`] sets it up. Each
@@ -424,7 +448,10 @@ mod tests {
 
     impl Viewing {
         fn of(session: Session, db: &Path) -> Self {
-            let target = UploadTarget { db: db.to_owned(), ..UploadTarget::default() };
+            Self::uploading(session, UploadTarget { db: db.to_owned(), ..UploadTarget::default() })
+        }
+
+        fn uploading(session: Session, target: UploadTarget) -> Self {
             let (keys, inputs) = mpsc::channel(4);
             Self {
                 terminal: Terminal::new(TestBackend::new(58, 26)).expect("test backend"),
@@ -440,6 +467,22 @@ mod tests {
         async fn press(&self, code: KeyCode) {
             let key = KeyEvent::new(code, KeyModifiers::NONE);
             self.keys.send(Input::Key(key)).await.expect("the view reads keys");
+        }
+
+        /// Run the view, staying up, until `done` holds of it. The upload's threads take real time,
+        /// which the paused clock does not wait for.
+        async fn shows(&mut self, done: impl Fn(&Ui) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while !done(&self.ui) {
+                assert!(std::time::Instant::now() < deadline, "timed out: {:?}", self.ui.upload());
+                assert!(!self.leaves().await, "the view stays up");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// What the last frame drew.
+        fn screen(&self) -> String {
+            self.terminal.backend().to_string()
         }
 
         /// Whether the view left within half a simulated minute.
@@ -484,6 +527,112 @@ mod tests {
         let end = viewing.stop.end().await.expect("no panic");
         assert_eq!(end.reason, Some(LOW));
         assert!(end.report.written > 0, "{:?}", end.report);
+    }
+
+    /// A view up over a capture of two nodes into `dir`, with placed rows in the file, whose `u`
+    /// uploads to a WiGLE at `base`.
+    async fn uploading_to(dir: &Path, disk: &FakeDisk, base: &str) -> Viewing {
+        let db = dir.join("wartui.db");
+        let mut saved = Config::default();
+        saved.api_keys.wigle_name = "AIDexamplename".to_owned();
+        saved.api_keys.wigle_token = "exampletoken789".to_owned();
+        let settings = Settings::new(None, saved, BridgeMemory::default());
+        let placed = vec![Tier::fixed(0.001, 0.001, None)];
+        let session = session_with(&db, fleet(), disk, placed, settings);
+        let endpoints = Endpoints { wdgwars: NOWHERE.to_owned(), wigle: base.to_owned() };
+        let target = UploadTarget { db: db.clone(), endpoints, parts_dir: dir.to_owned() };
+        let mut viewing = Viewing::uploading(session, target);
+        // The store's batches go by real time, as the upload's threads do.
+        let conn = open_readonly(&db).expect("opening the capture");
+        let written = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM observation", [], |row| row.get(0)).expect("rows")
+        };
+        viewing.shows(|_| written() > 0).await;
+        viewing
+    }
+
+    /// A local server no test reaches.
+    const NOWHERE: &str = "http://127.0.0.1:9";
+
+    /// What only the confirm draws, and what only the box does.
+    const CONFIRM: &str = " upload to WiGLE ";
+    const BOX: &str = " capture stopped ";
+
+    /// The confirm over the box, then the box again once `code` cancels the upload, then `q` out.
+    async fn confirm_gives_way_to_box(viewing: &mut Viewing, code: KeyCode) {
+        assert!(viewing.ui.stopped().is_some(), "the capture ended itself");
+        assert!(!viewing.leaves().await, "the confirm holds the view");
+        let shown = viewing.screen();
+        assert!(shown.contains(CONFIRM) && !shown.contains(BOX), "{shown}");
+        assert!(!viewing.ui.stopped().is_some_and(Stopped::saving), "saved under the confirm");
+
+        viewing.press(code).await;
+        assert!(!viewing.leaves().await, "{code:?} answers the confirm, not the box");
+        assert!(!viewing.ui.upload().confirming());
+        let shown = viewing.screen();
+        assert!(shown.contains(BOX) && !shown.contains(CONFIRM), "{shown}");
+
+        viewing.press(KeyCode::Char('q')).await;
+        assert!(viewing.leaves().await, "the box has the keys again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn view_answers_confirm_before_box_when_it_opened_before_the_capture_stopped() {
+        for code in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Char('q')] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let disk = FakeDisk::with(WARN);
+            let mut viewing = uploading_to(dir.path(), &disk, NOWHERE).await;
+            viewing.press(KeyCode::Char('u')).await;
+            viewing.shows(|ui| ui.upload().confirming()).await;
+            disk.set(254 << 20);
+            viewing.shows(|ui| ui.stopped().is_some()).await;
+            confirm_gives_way_to_box(&mut viewing, code).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn view_opens_confirm_over_box_when_prepare_ends_after_the_capture_stopped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let disk = FakeDisk::with(WARN);
+        let mut viewing = uploading_to(dir.path(), &disk, NOWHERE).await;
+        disk.set(254 << 20);
+        viewing.shows(|ui| ui.stopped().is_some()).await;
+        // Started by hand, since the box takes `u`: a prepare still running when it opened.
+        let current = viewing.snapshot.borrow().clone();
+        viewing.ui.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE), &current);
+        viewing.shows(|ui| ui.upload().confirming()).await;
+        confirm_gives_way_to_box(&mut viewing, KeyCode::Char('n')).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn view_sends_and_records_upload_when_confirmed_after_the_capture_stopped() {
+        let (base, server) = wartui_app::upload::testing::serve_once(
+            "200 OK",
+            r#"{"success":true,"results":{"transids":[{"transId":"20261122-00017"}]}}"#,
+        );
+        let dir = tempfile::tempdir().expect("temp dir");
+        let disk = FakeDisk::with(WARN);
+        let mut viewing = uploading_to(dir.path(), &disk, &base).await;
+        viewing.press(KeyCode::Char('u')).await;
+        viewing.shows(|ui| ui.upload().confirming()).await;
+        disk.set(254 << 20);
+        viewing.shows(|ui| ui.stopped().is_some_and(|stopped| !stopped.saving())).await;
+
+        viewing.press(KeyCode::Char('y')).await;
+        let queued = "upload: WiGLE queued as 20261122-00017";
+        viewing
+            .shows(|ui| ui.upload().status_lines().iter().any(|line| line.starts_with(queued)))
+            .await;
+        assert!(!viewing.leaves().await);
+        let shown = viewing.screen();
+        assert!(shown.contains(BOX) && shown.contains(queued), "behind the box: {shown}");
+        server.join().expect("one request");
+
+        let conn = open_readonly(&dir.path().join("wartui.db")).expect("reopening");
+        let recorded = last_upload(&conn, UploadSite::Wigle).expect("reading it");
+        assert_eq!(recorded.expect("recorded").job, "20261122-00017");
+        viewing.press(KeyCode::Char('q')).await;
+        assert!(viewing.leaves().await);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1480,7 +1480,8 @@ fn flush(
     pending.clear();
 }
 
-/// What kind of failure `error` is.
+/// What kind of failure `error` is. A spent quota is [`WriteFailure::Other`]: SQLite reports it as
+/// an I/O error, and only a disk with no room left as full.
 fn failure_of(error: &rusqlite::Error) -> WriteFailure {
     match error.sqlite_error_code() {
         Some(ErrorCode::DiskFull) => WriteFailure::Full,

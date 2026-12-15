@@ -4,6 +4,11 @@
 //! with the reason behind it, so the box holds it until they have read it. It takes only the keys
 //! that quit: one pressed for something else as the box appears does not dismiss it.
 //!
+//! **It takes the place of every pop-up but an upload's confirm.** The others steer a capture that
+//! is over. An upload is between the file and the sites, so it can still go, and its confirm is
+//! drawn in the box's place and answers first. Behind the box nothing would show that it waits, and
+//! no key would reach it.
+//!
 //! **The box stops the session too.** The capture has ended by then, and [`Stop`] waits for its last
 //! batch and lets the link go, so the device is free while the box is still being read. The same
 //! [`Stop`] is what every other way out waits on, so the session is stopped once, however the view
@@ -112,7 +117,7 @@ impl Stopped {
     }
 }
 
-/// Draw the box over whatever is on the screen.
+/// Draw the box over the view.
 pub(super) fn draw_stopped(frame: &mut Frame<'_>, stopped: &Stopped) {
     // The borders and the margin inside them.
     let width = usize::from(frame.area().width.saturating_sub(4));

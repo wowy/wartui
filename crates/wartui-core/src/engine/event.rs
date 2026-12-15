@@ -246,8 +246,8 @@ pub enum StopReason {
         /// The bytes free when it stopped.
         free: u64,
     },
-    /// A write found the disk full, whatever the free space reads: it could not be read,
-    /// something else took the space between two samples, or a quota ran out first.
+    /// A write found the disk full, whatever the free space reads: it could not be read, or
+    /// something else took the space between two samples.
     DiskFull,
 }
 

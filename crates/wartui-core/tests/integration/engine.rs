@@ -3494,9 +3494,9 @@ fn engine_asks_for_one_stop_when_space_falls_below_the_reserve() {
 #[test]
 fn engine_asks_for_stop_when_a_write_found_the_disk_full() {
     let clock = Clock::new();
-    // Unreadable, with room left that a quota keeps from this user, or under the reserve after
-    // something else took the space between two samples: the write already failed, so the disk is
-    // full rather than nearly so.
+    // Unreadable, with room made since the write failed, or under the reserve after something else
+    // took the space between two samples: the write already failed, so the disk is full rather than
+    // nearly so.
     for free in [None, Some(WARN), Some(RESERVE - 1), Some(0)] {
         let mut engine = capturing(&clock);
         let asked = stop_asked(&mut engine, clock.at(5), free, Some(WriteFailure::Full));

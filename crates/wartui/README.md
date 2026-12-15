@@ -101,12 +101,13 @@ its summary. `run` checks the free space every 5 s:
 | Under 256 MB            | The capture stops itself, as `q` would stop it                                              |
 | A write finds none left | The capture stops itself within 5 s and says `stopped: disk full`, whatever is free by then |
 
-A capture that stops itself leaves the view up. A ` capture stopped ` box opens over it, whatever
-pop-up was open, and says why: `stopped: disk nearly full, 254 MB free`. It reads `saving…` until
-the last batch is written, then gives the rows written, any rows not saved and the file. The device
-is free from then on. `q`, `Esc` and `ctrl-c` leave, and other keys do nothing. An upload under way
-keeps its progress in the footer behind the box, and leaving treats it as quitting does. The
-terminal then prints `Stopped: disk nearly full, 254 MB free` above the lines every run ends with.
+A capture that stops itself leaves the view up. A ` capture stopped ` box opens over it, in place of
+any pop-up but an upload's, and says why: `stopped: disk nearly full, 254 MB free`. It reads
+`saving…` until the last batch is written, then gives the rows written, any rows not saved and the
+file. The device is free from then on. `q`, `Esc` and `ctrl-c` leave, and other keys do nothing. An
+upload under way goes on: its box still opens, in place of this one until it is answered, and its
+progress shows in the footer. Leaving treats it as quitting does. The terminal then prints
+`Stopped: disk nearly full, 254 MB free` above the lines every run ends with.
 
 The check comes every 5 s, so another program that fills the disk faster than that can still cost
 the capture its last rows and its end time. Where the free space cannot be read, only a failed write
