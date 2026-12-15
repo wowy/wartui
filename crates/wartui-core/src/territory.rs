@@ -25,9 +25,9 @@
 //! An import is one transaction, so a reader on its own connection sees the old set or the new
 //! one, never a mix. Cells may arrive before gangs, so `cell.gang` has no foreign key.
 //! [`Import::finish`] checks what the reads rely on instead: a positive step, every corner on the
-//! grid, and every cell's gang listed. [`Reader::cell_at`] finds a cell by arithmetic on the
-//! point, and merging joins neighbors by one step, and both are right only on a set that passes.
-//! A set that fails is rolled back, and the old one stays.
+//! grid and on the globe, and every cell's gang listed. [`Reader::cell_at`] finds a cell by
+//! arithmetic on the point, and merging joins neighbors by one step, and both are right only on a
+//! set that passes. A set that fails is rolled back, and the old one stays.
 //!
 //! After a commit the writer truncates the WAL, which otherwise stays the size of the whole set.
 
@@ -220,8 +220,8 @@ pub enum TerritoryError {
     /// The grid's step is not positive.
     #[error("the territory grid's step is not positive")]
     BadStep,
-    /// A cell's corner is not on the grid.
-    #[error("a territory cell does not lie on the grid")]
+    /// A cell's corner is not on the grid: not a multiple of the step, or off the globe.
+    #[error("a territory cell lies off the grid or off the globe")]
     OffGrid,
     /// A cell names a gang the import did not list.
     #[error("a territory cell names a gang the import did not list")]
@@ -338,15 +338,18 @@ impl Import<'_> {
     ///
     /// # Errors
     /// [`TerritoryError::BadStep`] for a step that is not positive, [`TerritoryError::OffGrid`]
-    /// for a cell whose corner is not a multiple of the step, [`TerritoryError::UnknownGang`] for
-    /// a cell whose gang was not added, otherwise [`TerritoryError::Sqlite`].
+    /// for a cell whose corner is not a multiple of the step or lies outside `[−90°, 90°)` in
+    /// latitude or `[−180°, 180°)` in longitude, [`TerritoryError::UnknownGang`] for a cell whose
+    /// gang was not added, otherwise [`TerritoryError::Sqlite`].
     pub fn finish(self, grid: &Grid) -> Result<(), TerritoryError> {
         if grid.lat_step <= 0 || grid.lng_step <= 0 {
             return Err(TerritoryError::BadStep);
         }
+        // A corner off the globe is stored where no read looks: `cell_at` takes 180° as −180°.
         let off_grid: bool = self.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM cell WHERE lat % ?1 != 0 OR lng % ?2 != 0)",
-            params![grid.lat_step, grid.lng_step],
+            "SELECT EXISTS (SELECT 1 FROM cell WHERE lat % ?1 != 0 OR lng % ?2 != 0 \
+             OR lat < ?3 OR lat >= ?4 OR lng < ?5 OR lng >= ?6)",
+            params![grid.lat_step, grid.lng_step, -MAX_LAT, MAX_LAT, -MAX_LNG, MAX_LNG],
             |row| row.get(0),
         )?;
         if off_grid {
@@ -366,9 +369,13 @@ impl Import<'_> {
             params![grid.through, grid.fetched_at, grid.lat_step, grid.lng_step, self.cells],
         )?;
         self.tx.commit()?;
-        // Best effort: a reader holding the WAL leaves it for the next import's pass.
-        if let Err(e) = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-            tracing::debug!("truncating the territory WAL failed: {e}");
+        // Best effort. The pass waits up to the busy timeout for a reader's short read, which is
+        // what lets it truncate; a reader that holds on past it leaves the WAL for the next
+        // import's pass. SQLite reports that as a busy row, not an error.
+        match self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
+            Ok(0) => {}
+            Ok(_) => tracing::debug!("a reader held the territory WAL, so it was not truncated"),
+            Err(e) => tracing::debug!("truncating the territory WAL failed: {e}"),
         }
         Ok(())
     }
@@ -403,10 +410,13 @@ impl Bounds {
         }
         let south = micro_degrees(south.clamp(-90.0, 90.0))?;
         let north = micro_degrees(north.clamp(-90.0, 90.0))?;
-        let lngs = if east - west >= 360.0 {
+        // Rounded before the span is measured, so edges that round a full turn apart are the
+        // world rather than a strip where `west == east`.
+        let (west, east) = (unwrapped_micro(west), unwrapped_micro(east));
+        let lngs = if east.saturating_sub(west) >= 2 * i64::from(MAX_LNG) {
             Lngs::World
         } else {
-            Lngs::Span { west: normalized_lng(west)?, east: normalized_lng(east)? }
+            Lngs::Span { west: wrapped_lng(west)?, east: wrapped_lng(east)? }
         };
         Some(Self { south, north, lngs })
     }
@@ -430,11 +440,21 @@ impl Bounds {
     }
 }
 
-/// `degrees` as micro-degrees in `[−180°, 180°)`.
-fn normalized_lng(degrees: f64) -> Option<i32> {
-    let micro = micro_degrees((degrees + 180.0).rem_euclid(360.0) - 180.0)?;
-    // Rounding may land on 180°, which is −180°.
-    Some(if micro == MAX_LNG { -MAX_LNG } else { micro })
+/// A finite longitude to the nearest micro-degree, not wrapped. The cast saturates on a huge one.
+fn unwrapped_micro(degrees: f64) -> i64 {
+    (degrees * 1_000_000.0).round() as i64
+}
+
+/// A longitude in micro-degrees, taken into `[−180°, 180°)`.
+fn wrapped_lng(micro: i64) -> Option<i32> {
+    let turn = 2 * i64::from(MAX_LNG);
+    let east_of_meridian = micro.rem_euclid(turn);
+    let wrapped = if east_of_meridian >= i64::from(MAX_LNG) {
+        east_of_meridian - turn
+    } else {
+        east_of_meridian
+    };
+    i32::try_from(wrapped).ok()
 }
 
 /// Cells in one row, drawn as one: the south-west corner of the first, and how many run east.
@@ -563,8 +583,9 @@ impl Reader {
     /// More than `cap` cells is [`CellsIn::OverCap`], never a part of the answer.
     ///
     /// # Errors
-    /// [`TerritoryError::Sqlite`] if a read fails, and [`TerritoryError::UnknownGang`] if a cell
-    /// names a gang the file does not hold.
+    /// [`TerritoryError::Sqlite`] if a read fails, [`TerritoryError::BadStep`] if the stored step
+    /// is not positive, and [`TerritoryError::UnknownGang`] if a cell names a gang the file does
+    /// not hold.
     pub fn cells_in(
         &self,
         bounds: Bounds,
@@ -635,7 +656,8 @@ impl Reader {
     /// one on its north or east edge is in the neighbor. Longitude 180° is −180°.
     ///
     /// # Errors
-    /// [`TerritoryError::Sqlite`] if a read fails.
+    /// [`TerritoryError::Sqlite`] if a read fails, and [`TerritoryError::BadStep`] if the stored
+    /// step is not positive.
     pub fn cell_at(&self, lat: f64, lon: f64) -> Result<Option<Held>, TerritoryError> {
         let (Some(lat), Some(lng)) = (micro_degrees(lat), micro_degrees(lon)) else {
             return Ok(None);
@@ -754,12 +776,20 @@ fn remove(path: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// The committed grid's steps, or `None` before the first import commits.
-fn grid_step(conn: &Connection) -> Result<Option<(i32, i32)>, rusqlite::Error> {
-    conn.query_row("SELECT lat_step, lng_step FROM grid WHERE id = 1", [], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })
-    .optional()
+/// The committed grid's steps, or `None` before the first import commits. A step that is not
+/// positive is refused: the reads divide by it, and only [`Import::finish`] checks it.
+fn grid_step(conn: &Connection) -> Result<Option<(i32, i32)>, TerritoryError> {
+    let steps: Option<(i32, i32)> = conn
+        .query_row("SELECT lat_step, lng_step FROM grid WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    match steps {
+        Some((lat_step, lng_step)) if lat_step <= 0 || lng_step <= 0 => {
+            Err(TerritoryError::BadStep)
+        }
+        steps => Ok(steps),
+    }
 }
 
 #[cfg(test)]
@@ -830,6 +860,15 @@ mod tests {
         let bounds = Bounds::from_degrees(0.0, 10.01, 1.0, 10.0).expect("bounds");
         let world = vec![(-180_019_999, 180_000_000)];
         assert_eq!(bounds.lng_ranges(20_000), world);
+        // Edges that round a full turn apart are the world, never a strip where `west == east`.
+        for (west, east) in
+            [(0.0, 359.999_999_9), (-180.0, 179.999_999_7), (0.000_000_4, 359.999_999_6)]
+        {
+            let bounds = Bounds::from_degrees(-10.0, west, 10.0, east).expect("bounds");
+            assert_eq!(bounds.lngs, Lngs::World, "{west}..{east}");
+        }
+        let huge = Bounds::from_degrees(0.0, -1e300, 1.0, 1e300).expect("bounds");
+        assert_eq!(huge.lngs, Lngs::World);
         let wide = Bounds::from_degrees(0.0, -200.0, 1.0, 160.0).expect("bounds");
         assert_eq!(wide.lngs, Lngs::World);
         assert_eq!(wide.lng_ranges(20_000), world);

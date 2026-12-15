@@ -162,7 +162,17 @@ fn territory_keeps_old_set_when_finish_finds_cell_off_grid() {
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
 
-    for (lat, lng) in [(STEP / 2, LNG0), (STEP, LNG0 + 1), (-1, LNG0)] {
+    // The last four are multiples of the step that lie off the globe.
+    let corners_refused = [
+        (STEP / 2, LNG0),
+        (STEP, LNG0 + 1),
+        (-1, LNG0),
+        (0, DEG_180),
+        (0, -DEG_180 - STEP),
+        (90_000_000, LNG0),
+        (-90_000_000 - STEP, LNG0),
+    ];
+    for (lat, lng) in corners_refused {
         let mut import = writer.import().expect("beginning the import");
         import.gang(&gang(2)).expect("adding a gang");
         import.cell(&cell(0, LNG0, 2)).expect("adding a cell");
@@ -171,6 +181,13 @@ fn territory_keeps_old_set_when_finish_finds_cell_off_grid() {
         assert!(matches!(refused, Err(TerritoryError::OffGrid)), "{lat}, {lng}: {refused:?}");
         assert_old_set(&path);
     }
+
+    // The globe's south-west corner and its north-east cell are on it.
+    let edges = [cell(-90_000_000, -DEG_180, 2), cell(90_000_000 - STEP, DEG_180 - STEP, 2)];
+    fill(&mut writer, &[gang(2)], &edges);
+    let reader = Reader::open(&path).expect("opening the reader");
+    let world = Bounds::from_degrees(-90.0, -180.0, 90.0, 180.0).expect("bounds");
+    assert_eq!(corners(&reader, world), edges.iter().map(|c| (c.lat, c.lng)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -205,6 +222,29 @@ fn territory_keeps_old_set_when_cell_duplicated() {
     drop(import);
 
     assert_old_set(&path);
+}
+
+#[test]
+fn territory_refuses_read_when_stored_step_not_positive() {
+    // Only `finish` checks the step, so a file written some other way could hold any.
+    for (lat_step, lng_step) in [(0, STEP), (STEP, -STEP)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("territories.db");
+        drop(filled(&path, &[gang(1)], &[cell(0, LNG0, 1)]));
+        let raw = Connection::open(&path).expect("reopening");
+        raw.execute(
+            "UPDATE grid SET lat_step = ?1, lng_step = ?2 WHERE id = 1",
+            [lat_step, lng_step],
+        )
+        .expect("writing the steps");
+        drop(raw);
+
+        let reader = Reader::open(&path).expect("opening the reader");
+        let cells = reader.cells_in(ocean(), NO_CAP, false);
+        assert!(matches!(cells, Err(TerritoryError::BadStep)), "{lat_step}/{lng_step}: {cells:?}");
+        let held = reader.cell_at(0.01, deg(LNG0) + 0.01);
+        assert!(matches!(held, Err(TerritoryError::BadStep)), "{lat_step}/{lng_step}: {held:?}");
+    }
 }
 
 #[test]

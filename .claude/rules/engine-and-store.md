@@ -77,8 +77,9 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   mistake survives. Reading a WAL database's markers can leave an empty `-wal` and a `-shm` beside
   it, as any SQLite reader does.
 - An import replaces the set whole in one transaction: a reader sees the old set or the new one.
-- `finish` refuses a step that is not positive, a corner off the grid and a cell's unlisted gang,
-  and the old set stays. `cell_at` and merging rely on all three.
+- `finish` refuses a step that is not positive, a corner off the grid or off the globe, and a
+  cell's unlisted gang, and the old set stays. `cell_at` and merging rely on all three. A read
+  refuses a stored step that is not positive.
 - Coordinates are integer micro-degrees, and a cell is named by its south-west corner.
 - A cell meets a box when its area meets it: a corner less than a step south or west of the box
   meets it, and so does one on its north or east edge. A line belongs to the cell north and east
