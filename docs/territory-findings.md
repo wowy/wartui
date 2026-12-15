@@ -8,6 +8,8 @@ The question behind it: the map asks for the held cells in its view, and the ans
 fast on a low-powered device with nothing in the page cache. A desktop's timing says little about
 that, so four layouts were measured from a WiFi Pineapple Pager up to a laptop.
 
+What the site's endpoint answers, and how fast, is in `docs/territory-endpoint-findings.md`.
+
 ## Method
 
 A standalone bench program, kept out of the repository, built each layout on the SQLite that
