@@ -79,6 +79,8 @@ pinned runs bound it.
 
 ## Results
 
+Every read time is in milliseconds, as median / worst.
+
 ### The file
 
 | | L1 | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
@@ -108,7 +110,7 @@ whatever the page size, so the tree's size does not come down with larger pages.
 "Replacement" is an import over an existing set, which is what a refresh does. For an R-tree it
 drops and creates the tree inside the transaction.
 
-Cold, with the KiB fetched from the card in parentheses:
+Reads cold, in ms, with the KiB fetched from the card in parentheses:
 
 | read | L1 | L1, a seek per row | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -121,7 +123,7 @@ Cold, with the KiB fetched from the card in parentheses:
 | Every cell | 1,306 / 1,350 (7,788) | 2,203 / 2,304 (7,788) | 4,681 / 5,064 (25,860) | 2,892 / 3,124 (15,108) | 2,734 / 2,820 (18,816) | 1,612 / 1,647 (8,412) | 1,722 / 1,753 (8,488) |
 | World, refused by a 30k cap | 98.2 / 98.5 (1,064) | 679 / 684 (1,064) | 580 / 582 (3,432) | 340 / 345 (1,928) | 321 / 325 (2,192) | 161 / 163 (940) | 217 / 222 (940) |
 
-Warm:
+Reads warm, in ms:
 
 | read | L1 | L1, a seek per row | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -148,6 +150,8 @@ join into runs. For the densest box they are 78.6, 8.2 and 2.1 ms. A read's peak
 | replacement, s | 17.59 | — | 182.18 | 19.10 | 18.00 |
 | peak memory, MiB | 10.1 | — | 19.6 | 10.1 | 10.1 |
 
+Reads, in ms:
+
 | read | L1 | L3 | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- |
 | City view, cold | 35.6 / 37.6 | 51.0 / 51.8 | 33.3 / 33.3 | 34.5 / 38.3 |
@@ -162,7 +166,7 @@ does. With 3 and 5 runs its figures are the least steady here.
 
 ### The state box on every machine
 
-Cold:
+Cold, in ms:
 
 | machine | L1 | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -175,7 +179,7 @@ Cold:
 | Pixel 8, slow core | 123 / 125 | 176 / 177 | 86.9 / 278 | 43.8 / 49.4 | 34.5 / 38.0 | 41.6 / 45.7 |
 | Pixel 8, fast core | 49.4 / 49.6 | 66.5 / 67.7 | 32.3 / 32.4 | 12.2 / 12.4 | 11.6 / 11.8 | 14.0 / 14.3 |
 
-Warm:
+Warm, in ms:
 
 | machine | L1 | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -191,7 +195,7 @@ Warm:
 
 ### The densest box on every machine
 
-Cold:
+Cold, in ms:
 
 | machine | L1 | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -204,7 +208,7 @@ Cold:
 | Pixel 8, slow core | 228 / 233 | 570 / 576 | 370 / 372 | 194 / 202 | 145 / 148 | 135 / 408 |
 | Pixel 8, fast core | 65.6 / 66.6 | 183 / 185 | 121 / 123 | 54.4 / 55.6 | 37.3 / 38.1 | 37.5 / 37.8 |
 
-Warm:
+Warm, in ms:
 
 | machine | L1 | L2 | L3 | L3, Z-order | L4, 1° | L4, 0.25° |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -307,11 +311,11 @@ file is the benched L4's to the byte count, 8.2 MiB.
 | import, checkpoint included, s | 4.07 | 5.34 |
 | replacement, s | 4.1 | 5.29 |
 | import peak memory, MiB | 9.6 | 8.9 |
-| State box, cold | 49.9 / 57.4 (396) | 51.8 / 52.6 (396) |
-| State box, warm | 21.3 / 21.6 | 21.9 / 22.1 |
-| Densest box, cold | 212 / 250 (1,564) | 214 / 215 (1,564) |
-| Densest box, warm | 89.3 / 91.0 | 92.1 / 92.3 |
-| World, refused by a 30k cap, warm | 99.9 / 100 | 95.7 / 97.3 |
+| State box, cold, ms | 49.9 / 57.4 (396) | 51.8 / 52.6 (396) |
+| State box, warm, ms | 21.3 / 21.6 | 21.9 / 22.1 |
+| Densest box, cold, ms | 212 / 250 (1,564) | 214 / 215 (1,564) |
+| Densest box, warm, ms | 89.3 / 91.0 | 92.1 / 92.3 |
+| World, refused by a 30k cap, warm, ms | 99.9 / 100 | 95.7 / 97.3 |
 | The cell under a point, held connection, µs | 43.1 | 98.6 |
 
 The import's extra 1.3 s is `finish`: one scan for a cell off the grid and one for an unlisted
