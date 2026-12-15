@@ -433,7 +433,7 @@ internal object MapLibreSetup {
             OkHttpClient
                 .Builder()
                 .dispatcher(Dispatcher().apply { maxRequestsPerHost = PER_HOST })
-                .addInterceptor(MapRequestLog("Wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
+                .addInterceptor(MapRequestLog("wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
                 .build(),
         )
         applyCache(app)
