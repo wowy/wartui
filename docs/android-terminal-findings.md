@@ -211,7 +211,8 @@ random static address, and `dumpsys bluetooth_manager` showed what followed:
   request, and the phone bonded.
 
 The stack builds each device with `getRemoteLeDevice` and the random address type, so a connect
-reaches the device with no bond and no scan.
+reaches the device whether or not Android holds a record of it. A device this phone holds no bond
+for is still scanned for first, so a run takes a bonded device that advertises.
 
 ## Every GATT status seen
 

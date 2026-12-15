@@ -122,10 +122,10 @@ class AndroidStack(
             null
         }
 
-    // A device built with its address type is reachable without a scan, bonded or not. A connect
-    // that may not pair is refused by `GattDriver.connect` when the phone holds no bond, so this
-    // answer starts no pairing.
-    override fun knows(peer: String): Boolean = adapter != null && BluetoothAdapter.checkBluetoothAddress(peer)
+    // Only a bond: a typed device would connect without one, but a peer this phone holds no bond
+    // for is scanned for, so a run that may not pair reaches a bonded device that advertises
+    // rather than end on a remembered one the operator removed.
+    override fun knows(peer: String): Boolean = bonded(peer)
 
     override fun listed(): List<Listed> {
         val bonded = adapter?.bondedDevices.orEmpty()
