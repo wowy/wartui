@@ -1,0 +1,30 @@
+SCHEMA_VERSION 1
+
+CREATE TABLE cell (
+  band INTEGER NOT NULL,
+  lng INTEGER NOT NULL,
+  lat INTEGER NOT NULL,
+  gang INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  users INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  relay INTEGER NOT NULL,
+  towers INTEGER NOT NULL,
+  PRIMARY KEY (band, lng, lat)
+) WITHOUT ROWID
+
+CREATE TABLE gang (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  color INTEGER NOT NULL,
+  logo TEXT
+)
+
+CREATE TABLE grid (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  grid_through TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  lat_step INTEGER NOT NULL,
+  lng_step INTEGER NOT NULL,
+  cells INTEGER NOT NULL
+)

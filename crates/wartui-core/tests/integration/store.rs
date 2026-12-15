@@ -2587,8 +2587,9 @@ fn store_refuses_file_when_stamped_schema_version_has_no_capture_table() {
 }
 
 /// `SCHEMA_VERSION`, then the SQL of every table, index, trigger and view, by type then name.
-/// SQLite's own objects are left out.
-fn schema_shape(conn: &Connection) -> String {
+/// SQLite's own objects are left out. The version line is the store's; [`split_shape`] drops it, so
+/// another database's test reads the body alone.
+pub(crate) fn schema_shape(conn: &Connection) -> String {
     let objects: Vec<String> = conn
         .prepare(
             "SELECT sql FROM sqlite_master
@@ -2645,7 +2646,7 @@ fn normalized_sql(sql: &str) -> String {
 /// What the shape test concludes. Each failure carries the version its replacement file is headed
 /// with, chosen so that pasting the replacement never passes until the constant has moved.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum ShapeCheck {
+pub(crate) enum ShapeCheck {
     Pass,
     /// The SQL changed and the constant did not.
     ForgottenBump {
@@ -2661,7 +2662,12 @@ enum ShapeCheck {
     },
 }
 
-fn shape_check(constant: i32, body: &str, file_version: i32, file_body: &str) -> ShapeCheck {
+pub(crate) fn shape_check(
+    constant: i32,
+    body: &str,
+    file_version: i32,
+    file_body: &str,
+) -> ShapeCheck {
     if constant < file_version {
         ShapeCheck::ConstantBehind { replacement: file_version }
     } else if constant > file_version {
@@ -2674,7 +2680,7 @@ fn shape_check(constant: i32, body: &str, file_version: i32, file_body: &str) ->
 }
 
 /// A shape's version line and the body after it.
-fn split_shape(shape: &str) -> (i32, &str) {
+pub(crate) fn split_shape(shape: &str) -> (i32, &str) {
     let (line, body) = shape.split_once('\n').expect("a shape has a version line");
     let version = line.strip_prefix("SCHEMA_VERSION ").expect("a shape starts with its version");
     (version.parse().expect("a shape's version is a number"), body)
@@ -2712,31 +2718,46 @@ fn line_diff(old: &str, new: &str) -> String {
     diff
 }
 
+/// The store's shape file and the source that holds its `SCHEMA_VERSION`.
+const STORE_SHAPE: ShapeFile = ShapeFile { path: "tests/schema_shape.txt", source: "store.rs" };
+
+/// A shape file, and the source whose `SCHEMA_VERSION` it is checked against.
+pub(crate) struct ShapeFile {
+    pub(crate) path: &'static str,
+    pub(crate) source: &'static str,
+}
+
 /// What to do about a failed check, the lines that differ, and the file to regenerate from. `None`
 /// when the check passed.
-fn shape_failure(check: ShapeCheck, constant: i32, body: &str, file: &str) -> Option<String> {
-    const FILE: &str = "tests/schema_shape.txt";
+pub(crate) fn shape_failure(
+    check: ShapeCheck,
+    constant: i32,
+    body: &str,
+    file: &str,
+    names: &ShapeFile,
+) -> Option<String> {
+    let ShapeFile { path: file_name, source } = names;
     let (advice, replacement) = match check {
         ShapeCheck::Pass => return None,
         ShapeCheck::ForgottenBump { replacement } => (
             format!(
-                "the schema differs from {FILE} and SCHEMA_VERSION is still {constant}: set \
-                 SCHEMA_VERSION to {replacement} in store.rs, and replace the file with the text \
+                "the schema differs from {file_name} and SCHEMA_VERSION is still {constant}: set \
+                 SCHEMA_VERSION to {replacement} in {source}, and replace the file with the text \
                  below"
             ),
             replacement,
         ),
         ShapeCheck::FileBehind { replacement } => (
             format!(
-                "SCHEMA_VERSION is {constant}, ahead of {FILE}: replace the file with the text \
+                "SCHEMA_VERSION is {constant}, ahead of {file_name}: replace the file with the text \
                  below"
             ),
             replacement,
         ),
         ShapeCheck::ConstantBehind { replacement } => (
             format!(
-                "SCHEMA_VERSION is {constant}, behind {FILE}: set SCHEMA_VERSION to {replacement} \
-                 in store.rs, and make the file match the text below"
+                "SCHEMA_VERSION is {constant}, behind {file_name}: set SCHEMA_VERSION to {replacement} \
+                 in {source}, and make the file match the text below"
             ),
             replacement,
         ),
@@ -2767,7 +2788,7 @@ fn store_keeps_schema_shape_when_schema_version_unchanged() {
     let file = include_str!("../schema_shape.txt");
     let (file_version, file_body) = split_shape(file);
     let check = shape_check(SCHEMA_VERSION, body, file_version, file_body);
-    if let Some(failure) = shape_failure(check, SCHEMA_VERSION, body, file) {
+    if let Some(failure) = shape_failure(check, SCHEMA_VERSION, body, file, &STORE_SHAPE) {
         panic!("{failure}");
     }
 }
@@ -2806,7 +2827,8 @@ fn shape_check_stays_red_when_replacement_pasted_without_bump() {
         let (file_version, file_body) = split_shape(&file);
         let check = shape_check(constant, changed, file_version, file_body);
         assert_ne!(check, ShapeCheck::Pass, "after {pastes} pastes with no bump");
-        let failure = shape_failure(check, constant, changed, &file).expect("a failure");
+        let failure =
+            shape_failure(check, constant, changed, &file, &STORE_SHAPE).expect("a failure");
         let (_, replacement) = failure.split_once("Replacement file:\n").expect("a replacement");
         assert!(replacement.starts_with("SCHEMA_VERSION 3\n"), "{replacement}");
         file = replacement.to_owned();
@@ -2822,7 +2844,7 @@ fn shape_failure_shows_only_differing_lines_when_one_line_changes() {
     let file = "SCHEMA_VERSION 2\n\nkeep\nold\nkeep too\n";
     let check = ShapeCheck::ForgottenBump { replacement: 3 };
 
-    let failure = shape_failure(check, 2, body, file).expect("a failure");
+    let failure = shape_failure(check, 2, body, file, &STORE_SHAPE).expect("a failure");
     assert!(failure.contains("set SCHEMA_VERSION to 3"), "{failure}");
     let diff = failure.split_once("differ from the file:\n").expect("a diff").1;
     let diff = diff.split_once("\nReplacement file:").expect("a replacement").0;

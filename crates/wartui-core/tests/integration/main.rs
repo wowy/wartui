@@ -10,4 +10,5 @@ mod engine;
 mod ota;
 mod space;
 mod store;
+mod territory;
 mod trail;

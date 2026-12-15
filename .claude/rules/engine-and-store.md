@@ -65,6 +65,31 @@ fixes out and takes Wi-Fi-assisted ones, since a sighting left unplaced is lost 
 `runtime::drive` calls `PositionChain::stand_down`, which applies each tier's stand-down rule.
 Which tier answered is stored per row.
 
+## The territory database is a cache
+
+`territory` keeps WDGWars' territories in `territories.db`, at a path the caller gives. It is a
+cache of the site's answer, not a capture: it shares nothing with the store, and nothing in it is
+the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
+
+- The writer reads the file's `application_id` and `user_version` read-only before it writes
+  anything. A file with our `application_id` and another `user_version` is deleted and rebuilt
+  empty. Any other file is refused, and never written to or deleted, so a capture passed by
+  mistake survives. Reading a WAL database's markers can leave an empty `-wal` and a `-shm` beside
+  it, as any SQLite reader does.
+- An import replaces the set whole in one transaction: a reader sees the old set or the new one.
+- `finish` refuses a step that is not positive, a corner off the grid or off the globe, and a
+  cell's unlisted gang, and the old set stays. `cell_at` and merging rely on all three. A read
+  refuses a stored step that is not positive.
+- Coordinates are integer micro-degrees, and a cell is named by its south-west corner.
+- A cell meets a box when its area meets it: a corner less than a step south or west of the box
+  meets it, and so does one on its north or east edge. A line belongs to the cell north and east
+  of it.
+- A box across the antimeridian is read as two ranges. A merged run never joins two gangs, crosses
+  a gap, leaves its row or crosses the antimeridian.
+- More cells than the cap is a refusal, never a truncated answer.
+
+→ `crates/wartui-core/src/territory.rs` `//!`
+
 ## Invariants
 
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
