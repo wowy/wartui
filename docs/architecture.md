@@ -80,8 +80,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
   cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
-  images and their checks, a release's image fetched against its `SHA256SUMS`, the node plan and
-  its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
+  images and their checks, a release's image fetched against its `SHA256SUMS` and the release
+  cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
+  first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
   across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a

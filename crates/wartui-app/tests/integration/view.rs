@@ -419,7 +419,7 @@ fn view_describes_node_when_it_has_heartbeated_from_a_slot() {
     assert_eq!(row.slot, slot);
     assert_eq!(row.name(), "N7");
     assert_eq!(row.board, Some(Board::Esp32c5));
-    let current = FirmwareShown { version: NODE_VERSION.to_string(), update_to: None };
+    let current = FirmwareShown { version: NODE_VERSION, update_to: None };
     assert_eq!(row.firmware, Some(current));
     assert_eq!((row.sightings, row.batches_lost, row.die_temp_c), (340, 3, Some(41)));
 }
@@ -447,8 +447,7 @@ fn view_names_slot_by_bus_when_bridge_has_no_carrier() {
 fn view_names_update_when_node_runs_older_minor() {
     let row = row_of(outdated(0x84));
     let older = wartui_bridge::sim::minor_behind(NODE_VERSION);
-    let firmware =
-        FirmwareShown { version: older.to_string(), update_to: Some(NODE_VERSION.to_string()) };
+    let firmware = FirmwareShown { version: older, update_to: Some(NODE_VERSION) };
     assert_eq!(row.firmware, Some(firmware));
 }
 
