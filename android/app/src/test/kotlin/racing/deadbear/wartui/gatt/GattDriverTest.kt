@@ -16,7 +16,7 @@ class GattDriverTest {
 
     /** A link to [PEER] that is up at [mtu], its connect answered as request 1. */
     private fun connected(mtu: Int = 185): FakeLink {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.last()
         link.events.connected()
@@ -27,7 +27,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver does nothing before returning when called`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
 
         // The call only queued its work: Android is asked on the driver's queue.
         assertTrue(stack.links.isEmpty())
@@ -36,7 +36,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver asks for mtu before answering when link connects`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
         link.events.connected()
@@ -57,7 +57,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver keeps minimum mtu when android refuses the request`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
         link.refuses.add("mtu")
@@ -70,7 +70,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver keeps minimum mtu when android fails the request and link stays`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
         link.events.connected()
@@ -88,7 +88,7 @@ class GattDriverTest {
     @Test
     fun `gatt driver fails connect as peer forgot bond when mtu request fails and link ends`() {
         stack.bonded.add(PEER)
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
         link.events.connected()
@@ -122,7 +122,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver fails connect when link never comes up`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
 
@@ -138,10 +138,46 @@ class GattDriverTest {
     fun `gatt driver fails connect when android has no such device`() {
         stack.absent.add(PEER)
 
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
 
         assertEquals(listOf("1 Failed(OTHER)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt connect fails as no bond when it may not pair and phone holds no bond`() {
+        driver.connect(1u, PEER, mayPair = false)
+        serial.drain()
+
+        // Android would pair on the connect, so it is never asked to make one.
+        assertEquals(listOf("1 Failed(NO_BOND)"), sink.reports)
+        assertTrue(stack.links.isEmpty())
+    }
+
+    @Test
+    fun `gatt connect connects when it may not pair and phone holds the bond`() {
+        stack.bonded.add(PEER)
+
+        driver.connect(1u, PEER, mayPair = false)
+        serial.drain()
+        val link = stack.links.single()
+        link.events.connected()
+        link.events.mtu(185, Statuses.SUCCESS)
+        serial.drain()
+
+        assertEquals(listOf("1 Connected(made=true)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt connect connects when it may pair and phone holds no bond`() {
+        driver.connect(1u, PEER, mayPair = true)
+        serial.drain()
+        val link = stack.links.single()
+        link.events.connected()
+        link.events.mtu(185, Statuses.SUCCESS)
+        serial.drain()
+
+        assertEquals(listOf("1 Connected(made=true)"), sink.reports)
     }
 
     @Test
@@ -151,7 +187,7 @@ class GattDriverTest {
         driver.recall(1u, PEER)
         driver.known(2u)
         driver.startScan(3u)
-        driver.connect(4u, PEER)
+        driver.connect(4u, PEER, mayPair = true)
         serial.drain()
 
         assertEquals(
@@ -319,7 +355,7 @@ class GattDriverTest {
         sink.reports.clear()
 
         old.events.disconnected(257)
-        driver.connect(2u, PEER)
+        driver.connect(2u, PEER, mayPair = true)
         serial.drain()
         val next = stack.links.last()
         next.events.connected()
@@ -334,7 +370,7 @@ class GattDriverTest {
     @Test
     fun `gatt driver fails connect as peer forgot bond when link never rose`() {
         stack.bonded.add(PEER)
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
         link.events.connected()
@@ -420,7 +456,7 @@ class GattDriverTest {
 
         // Android's callback and the library's call race to the driver's queue.
         old.events.disconnected(19)
-        driver.connect(2u, PEER)
+        driver.connect(2u, PEER, mayPair = true)
         serial.drain()
         val next = stack.links.last()
         next.events.connected()
@@ -433,7 +469,7 @@ class GattDriverTest {
     @Test
     fun `gatt driver ignores callbacks when link was replaced`() {
         val old = connected()
-        driver.connect(2u, PEER)
+        driver.connect(2u, PEER, mayPair = true)
         serial.drain()
         val next = stack.links.last()
         next.events.connected()
@@ -558,7 +594,7 @@ class GattDriverTest {
 
     @Test
     fun `gatt driver closes link and fails connect when abandoned`() {
-        driver.connect(1u, PEER)
+        driver.connect(1u, PEER, mayPair = true)
         serial.drain()
         val link = stack.links.single()
 

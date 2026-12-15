@@ -316,7 +316,13 @@ impl Radio for CentralRadio {
         .boxed()
     }
 
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    // `may_pair` goes unread: the central never pairs on connect. It pairs only when the pairing
+    // flow asks.
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
             let peer = advert::peer(peer)?;
             let (reply, answer) = oneshot::channel();

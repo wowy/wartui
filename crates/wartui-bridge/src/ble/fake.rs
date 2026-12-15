@@ -35,6 +35,9 @@ pub(super) const LINUX: RadioTraits = RadioTraits { pairs_on_connect: false, mac
 /// macOS, which pairs on the connection behind a dialog of its own.
 pub(super) const MACOS: RadioTraits = RadioTraits { pairs_on_connect: true, macos: true };
 
+/// A phone, which pairs on the connection and can tell whether it holds a bond.
+pub(super) const PHONE: RadioTraits = RadioTraits { pairs_on_connect: true, macos: false };
+
 /// How a connect to a fake bridge goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Connects {
@@ -113,6 +116,9 @@ pub(super) struct FakeBridge {
     pub(super) writes: Writes,
     /// Answers each `Identify` with a `Ready` after ignoring this many; `None` never answers.
     pub(super) answers: Option<u32>,
+    /// The fake OS holds a bond for it. A connect that may not pair to one it holds none for fails
+    /// as [`RadioErrorKind::NoBond`].
+    pub(super) bonded_here: bool,
 }
 
 impl FakeBridge {
@@ -132,6 +138,7 @@ impl FakeBridge {
             subscribes: Subscribes::Answers,
             writes: Writes::Answered,
             answers: Some(0),
+            bonded_here: true,
         }
     }
 
@@ -149,7 +156,8 @@ pub(super) enum Did {
     ScanStarted,
     ScanStopped,
     Known,
-    Connect(String),
+    /// A connect to the peer, and whether it may pair.
+    Connect(String, bool),
     Abandon(String),
     Write(Vec<u8>, WriteKind),
     /// A host frame a bridge decoded from Down.
@@ -271,7 +279,7 @@ impl FakeRadio {
     pub(super) fn connects_at(&self) -> Vec<Instant> {
         self.did_at()
             .into_iter()
-            .filter_map(|(at, did)| matches!(did, Did::Connect(_)).then_some(at))
+            .filter_map(|(at, did)| matches!(did, Did::Connect(..)).then_some(at))
             .collect()
     }
 
@@ -333,6 +341,14 @@ impl FakeRadio {
         let mut shared = self.lock();
         if let Some(bridge) = shared.bridges.iter_mut().find(|bridge| bridge.peer == peer) {
             bridge.connects = connects;
+        }
+    }
+
+    /// Change whether the fake OS holds a bond for `peer` from now on.
+    pub(super) fn set_bonded_here(&self, peer: &str, bonded_here: bool) {
+        let mut shared = self.lock();
+        if let Some(bridge) = shared.bridges.iter_mut().find(|bridge| bridge.peer == peer) {
+            bridge.bonded_here = bonded_here;
         }
     }
 
@@ -495,16 +511,24 @@ impl Radio for FakeRadio {
         .boxed()
     }
 
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
             self.adapter()?;
             let connects = {
                 let mut shared = self.lock();
-                shared.record(Did::Connect(peer.to_owned()));
+                shared.record(Did::Connect(peer.to_owned(), may_pair));
                 let Some(bridge) = shared.bridge(peer) else {
                     let unknown = format!("no Bluetooth device is known as {peer}");
                     return Err(RadioError::new(RadioErrorKind::Other, unknown));
                 };
+                if !may_pair && !shared.bridges[bridge].bonded_here {
+                    let unbonded = "this host holds no bond for the device";
+                    return Err(RadioError::new(RadioErrorKind::NoBond, unbonded));
+                }
                 shared.bridges[bridge].connects.clone()
             };
             let made = match connects {

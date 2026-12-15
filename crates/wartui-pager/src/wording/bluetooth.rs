@@ -174,7 +174,8 @@ fn down(kind: LinkFaultKind, reason: &str) -> Option<String> {
     // Read off the transport's own text, so the two cannot drift.
     let failed = || reason.strip_prefix(&TransportError::Bluetooth(String::new()).to_string());
     Some(match kind {
-        LinkFaultKind::NotBonded | LinkFaultKind::StaleBond => {
+        // The Pager's central never reports `NoBond`, since it never pairs on connect.
+        LinkFaultKind::NotBonded | LinkFaultKind::StaleBond | LinkFaultKind::NoBond => {
             "the device is not paired with this Pager: pick Pair device on Home".to_owned()
         }
         LinkFaultKind::MaybeNotBonded => {
@@ -204,6 +205,7 @@ pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> 
         DisconnectCause::NotBonded => LinkFaultKind::NotBonded,
         DisconnectCause::MaybeNotBonded => LinkFaultKind::MaybeNotBonded,
         DisconnectCause::StaleBond => LinkFaultKind::StaleBond,
+        DisconnectCause::NoBond => LinkFaultKind::NoBond,
         DisconnectCause::RadioOff => LinkFaultKind::RadioOff,
         DisconnectCause::NotAuthorized => LinkFaultKind::NotAuthorized,
         DisconnectCause::NotAdvertising => LinkFaultKind::NotAdvertising,

@@ -57,7 +57,7 @@ impl Rig {
 
     /// Whether the radio serves: it connects, encrypts and closes.
     async fn serves(&self) {
-        let connection = within(self.radio.connect(PEER)).await.unwrap().connection;
+        let connection = within(self.radio.connect(PEER, true)).await.unwrap().connection;
         within(connection.close(false)).await;
     }
 
@@ -107,7 +107,7 @@ async fn radio_serves_again_when_a_connect_is_dropped_while_encrypting() {
     local(async {
         let rig = Rig::paired().await;
         rig.controller.hold_encryption();
-        give_up(rig.radio.connect(PEER), || rig.controller.encrypting()).await;
+        give_up(rig.radio.connect(PEER, true), || rig.controller.encrypting()).await;
         // Asked for while the one given up is still seen through.
         tokio::join!(rig.serves(), answer_later(&rig.controller));
         assert_eq!(rig.device.seen().pairings, 1);
@@ -125,7 +125,7 @@ async fn radio_serves_again_when_a_connect_is_abandoned_while_encrypting() {
             tokio::join!(within(rig.radio.abandon(PEER)), answer_later(&rig.controller));
             assert!(!rig.controller.linked());
         };
-        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER)), abandoning);
+        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER, true)), abandoning);
         assert_eq!(connected.unwrap_err().kind, RadioErrorKind::Other);
         rig.serves().await;
     })
@@ -137,7 +137,7 @@ async fn radio_serves_again_when_the_link_fades_while_a_dropped_connect_encrypts
     local(async {
         let rig = Rig::paired().await;
         rig.controller.hold_encryption();
-        give_up(rig.radio.connect(PEER), || rig.controller.encrypting()).await;
+        give_up(rig.radio.connect(PEER, true), || rig.controller.encrypting()).await;
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert!(rig.controller.encrypting(), "it hung up on an encryption under way");
         rig.controller.drop_link(FADED);
@@ -170,7 +170,7 @@ async fn radio_stops_when_a_connect_is_encrypting() {
             until(|| rig.controller.encrypting()).await;
             tokio::join!(rig.stops(), answer_later(&rig.controller));
         };
-        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER)), stopping);
+        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER, true)), stopping);
         assert_eq!(connected.unwrap_err().text, "the Bluetooth radio stopped");
         assert!(!rig.controller.linked());
     })
@@ -225,12 +225,12 @@ async fn radio_stops_when_the_adapter_does_not_answer() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             rig.stops().await;
         };
-        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER)), stopping);
+        let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER, true)), stopping);
         assert!(connected.is_err());
 
         // With a link up.
         let rig = Rig::paired().await;
-        let connection = within(rig.radio.connect(PEER)).await.unwrap().connection;
+        let connection = within(rig.radio.connect(PEER, true)).await.unwrap().connection;
         rig.controller.silence();
         rig.stops().await;
         assert!(!connection.is_connected().await);

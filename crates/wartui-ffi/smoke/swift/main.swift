@@ -135,7 +135,9 @@ final class LoopbackDriver: RadioDriver, @unchecked Sendable {
 
     func stopScan() {}
 
-    func connect(request: UInt64, peer: String) { answer(request, .connected(made: true)) }
+    func connect(request: UInt64, peer: String, mayPair: Bool) {
+        answer(request, .connected(made: true))
+    }
 
     func abandon(peer: String) {}
 

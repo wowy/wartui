@@ -68,7 +68,16 @@
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
 //! round that ran out while the transport waited to retry. A survey sets it from how it failed,
 //! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect`,
-//! `ConnectUsb` and the device's announcement clear it.
+//! `ConnectUsb`, the launch's connect and the device's announcement clear it.
+//!
+//! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
+//! rather than pair, when a try it started by itself finds this phone holds no pairing
+//! (`wartui_bridge::ble`, § "Only the operator's Connect pairs"). In the wait for the device that
+//! is a failure that ends the wait at once. Under a watch or a capture the last view's link fault
+//! names it, read as the held thing ends and before the flow closes the link, which clears the
+//! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair, though
+//! the device takes a new pairing only inside its pairing window, which its detail says. Neither
+//! closing the link nor a capture's stop touches it.
 //!
 //! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a
 //! device is plugged in": whether one is, and whether the operator granted it, is the phone's to
@@ -76,9 +85,10 @@
 //! being opened stay as they are.
 //!
 //! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
-//! link` saved as `bluetooth`, the task sends itself `Connect` before it takes anything else. The
-//! watch saves the link and the device once one announces itself, as `run` does, so a device last
-//! reached over USB starts no Bluetooth connect.
+//! link` saved as `bluetooth`, the task feeds the flow its launch before it takes anything else.
+//! That connects as `Connect` does, except that the phone may not pair: the operator asked for
+//! nothing (`flow`'s `//!`). The watch saves the link and the device once one announces itself, as
+//! `run` does, so a device last reached over USB starts no Bluetooth connect.
 //!
 //! **The Settings tab's form follows the device after every step**, before each publish, and is
 //! seeded again whatever is staged when the device's first view arrives or the link closes. A live
@@ -114,7 +124,7 @@ use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
-use wartui_app::view::{PairingShown, View};
+use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble;
 use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
@@ -849,13 +859,15 @@ impl Core {
         [pairing, retry, here].into_iter().flatten().min()
     }
 
-    /// At launch, connect to the device remembered when the saved link is Bluetooth.
+    /// At launch, connect to the device remembered when the saved link is Bluetooth, over a link
+    /// that may not pair (the module's `//!`).
     async fn launch(&mut self) {
         let remembered = self.settings.memory().recall().is_some();
         let bluetooth = self.settings.saved().bridge.link == Some(Link::Bluetooth);
         if self.radio.is_some() && remembered && bluetooth {
             tracing::info!("connecting to the device remembered");
-            self.intent(Intent::Device(DeviceIntent::Connect { bridge: None })).await;
+            self.connect.asked();
+            self.feed(Event::Launch).await;
         }
     }
 
@@ -946,7 +958,13 @@ impl Core {
         match heard {
             Heard::Ready(waited) => self.ready(waited).await,
             Heard::Snapshot(true) => self.snapshot().await,
-            Heard::Snapshot(false) => self.feed(self.why_ended()).await,
+            Heard::Snapshot(false) => {
+                let why = self.why_ended();
+                if why == Event::Ended {
+                    self.keep_no_bond();
+                }
+                self.feed(why).await;
+            }
             Heard::Stopped(ended) => self.stopped(*ended).await,
             Heard::Surveyed(ended) => self.surveyed(ended).await,
         }
@@ -960,6 +978,21 @@ impl Core {
                 Event::StoppedItself
             }
             _ => Event::Ended,
+        }
+    }
+
+    /// The transport ended: when it ended for want of this phone's pairing, which the last view's
+    /// link fault says, the no-device screen offers to pair again (the module's `//!`). Read
+    /// before the flow closes the link, which clears the view.
+    fn keep_no_bond(&mut self) {
+        let faults = self.view.as_ref().map(|view| view.faults.as_slice()).unwrap_or_default();
+        let detail = faults.iter().find_map(|fault| match fault {
+            Fault::LinkDown(LinkFault { kind: LinkFaultKind::NoBond, detail }) => Some(detail),
+            _ => None,
+        });
+        if let Some(detail) = detail {
+            let why = NotReady::Down { reason: detail.clone(), cause: DisconnectCause::NoBond };
+            self.connect.problem = self.problem(Cause::NotReady(&why));
         }
     }
 
@@ -1029,7 +1062,12 @@ impl Core {
                     self.connect.problem = self.problem(Cause::Silent);
                 }
             }
-            Err(why @ (NotReady::Closed | NotReady::Incompatible(_))) => {
+            // A transport that found no pairing has ended: nothing retries it.
+            Err(
+                why @ (NotReady::Closed
+                | NotReady::Incompatible(_)
+                | NotReady::Down { cause: DisconnectCause::NoBond, .. }),
+            ) => {
                 let text = wording::not_ready(&why);
                 tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
@@ -1305,8 +1343,8 @@ impl Core {
         self.end_survey().await;
         let over = link::over(opening);
         self.connecting_to = match opening {
-            flow::Opening::Bluetooth { bridge: Some(key) } => Some(key.clone()),
-            flow::Opening::Bluetooth { bridge: None } => {
+            flow::Opening::Bluetooth { bridge: Some(key), .. } => Some(key.clone()),
+            flow::Opening::Bluetooth { bridge: None, .. } => {
                 self.settings.memory().recall().map(device::key_of)
             }
             // A USB device's address is not known until it answers.

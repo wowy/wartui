@@ -502,6 +502,7 @@ pub(crate) fn problem(
             | RadioErrorKind::Disconnected
             | RadioErrorKind::NoService
             | RadioErrorKind::PeerForgotBond
+            | RadioErrorKind::NoBond
             | RadioErrorKind::Other => (fault(&error.text), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
@@ -539,6 +540,13 @@ fn disconnect(
             fault(wording::FORGOT),
             vec![hint(wording::FORGOT_DETAIL)],
             Remedy::ForgetInSystemSettings,
+        ),
+        // The operator's TRY AGAIN connects as their Connect does, which may pair, and the device
+        // takes the pairing inside its window.
+        DisconnectCause::NoBond => (
+            fault(wording::PHONE_FORGOT),
+            vec![hint(wording::phone_forgot_detail())],
+            Remedy::Retry,
         ),
         DisconnectCause::Other => {
             let line = wording::unnamed(text);
@@ -757,6 +765,17 @@ mod tests {
     }
 
     #[test]
+    fn device_problem_offers_retry_when_phone_holds_no_pairing() {
+        // TRY AGAIN connects to the device named, as the operator's Connect does, which may pair.
+        let problem = ended(&down("no bond", DisconnectCause::NoBond));
+        assert_eq!(problem.line.text, wording::PHONE_FORGOT);
+        assert_eq!(texts(&problem.detail), [wording::phone_forgot_detail()]);
+        assert_eq!(problem.remedy, Remedy::Retry);
+        assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
+        assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    }
+
+    #[test]
     fn device_model_says_the_request_may_be_a_notification_when_pairing_waits() {
         let waiting = down("pairing", DisconnectCause::AwaitingPairing);
         for cause in [Cause::Pairing, Cause::NotReady(&waiting)] {
@@ -814,6 +833,7 @@ mod tests {
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
             DisconnectCause::StaleBond,
+            DisconnectCause::NoBond,
             DisconnectCause::NotAdvertising,
         ];
         let mut ends: Vec<NotReady> = causes.iter().map(|&cause| down("dropped", cause)).collect();
@@ -835,6 +855,7 @@ mod tests {
             RadioErrorKind::PoweredOff,
             RadioErrorKind::Unauthorized,
             RadioErrorKind::PeerForgotBond,
+            RadioErrorKind::NoBond,
             RadioErrorKind::Other,
         ];
         let errors: Vec<RadioError> =

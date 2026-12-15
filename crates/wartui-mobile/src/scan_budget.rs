@@ -124,8 +124,12 @@ impl Radio for Budgeted {
         self.inner.known()
     }
 
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
-        self.inner.connect(peer)
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        self.inner.connect(peer, may_pair)
     }
 
     fn abandon<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, ()> {
@@ -167,7 +171,11 @@ mod tests {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn connect<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        fn connect<'a>(
+            &'a self,
+            _peer: &'a str,
+            _may_pair: bool,
+        ) -> BoxFuture<'a, Result<Connected, RadioError>> {
             Box::pin(std::future::pending())
         }
 

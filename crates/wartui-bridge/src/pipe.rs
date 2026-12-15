@@ -54,9 +54,14 @@
 //!   [`RadioErrorKind::PeerForgotBond`] are for an adapter whose stack names them, from any call.
 //!   The driver reports each as its own cause, so a front end asks the operator for the remedy
 //!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings, or the device
-//!   paired again where wartui holds the bonds itself). Any other failure is
-//!   [`RadioErrorKind::Other`]: btleplug names none of the three, so the desktop's adapter never
-//!   reports them.
+//!   paired again where wartui holds the bonds itself). [`RadioErrorKind::NoBond`] is the next
+//!   point's. Any other failure is [`RadioErrorKind::Other`]: btleplug names none of the four, so
+//!   the desktop's adapter never reports them.
+//! - An adapter whose OS pairs on connect, and that can tell whether it holds a bond for `peer`,
+//!   fails a [`Radio::connect`] with `may_pair` false to a peer it holds no bond for as
+//!   [`RadioErrorKind::NoBond`], before any connection or pairing starts. The driver ends the run
+//!   there rather than show a pairing request nobody asked for. An adapter that cannot tell
+//!   connects as asked, as btleplug cannot on macOS.
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
 //!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
@@ -174,6 +179,8 @@ pub enum RadioErrorKind {
     /// (CoreBluetooth's "peer removed pairing information"). The remedy is the operator's: the
     /// bond forgotten in the OS's settings, or a new pairing where wartui holds the bonds itself.
     PeerForgotBond,
+    /// The OS holds no bond for the peer, and the connect was not allowed to pair.
+    NoBond,
     /// Anything else, in the stack's words.
     Other,
 }
@@ -248,8 +255,14 @@ pub trait Radio: std::fmt::Debug + Send + Sync {
     /// The bridges the OS lists now, heard by this scan or not.
     fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>>;
 
-    /// Connect to `peer`, a key a [`Sighting`] or [`Recalled`] gave.
-    fn connect<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>>;
+    /// Connect to `peer`, a key a [`Sighting`] or [`Recalled`] gave. Unless `may_pair`, an OS that
+    /// pairs on connect does not pair: a peer it holds no bond for fails as
+    /// [`RadioErrorKind::NoBond`].
+    fn connect<'a>(
+        &'a self,
+        peer: &'a str,
+        may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>>;
 
     /// Cancel a connect to `peer` that has not completed.
     fn abandon<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, ()>;

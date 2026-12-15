@@ -153,7 +153,7 @@ impl RadioDriver for Loopback {
         Ok(())
     }
 
-    fn connect(&self, request: u64, _peer: String) -> Result<(), DriverError> {
+    fn connect(&self, request: u64, _peer: String, _may_pair: bool) -> Result<(), DriverError> {
         let outcome = if self.gone.load(Ordering::Relaxed) {
             let error = RadioError::new(RadioErrorKind::Other, "no such peripheral");
             Completion::Failed { error }

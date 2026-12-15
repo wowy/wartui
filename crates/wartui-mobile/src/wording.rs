@@ -201,6 +201,7 @@ pub fn link_fault(fault: &LinkFault) -> String {
         LinkFaultKind::RadioOff => DisconnectCause::RadioOff,
         LinkFaultKind::NotAuthorized => DisconnectCause::NotAuthorized,
         LinkFaultKind::StaleBond => DisconnectCause::StaleBond,
+        LinkFaultKind::NoBond => DisconnectCause::NoBond,
         LinkFaultKind::SeveralAdvertising => DisconnectCause::SeveralAdvertising,
         LinkFaultKind::Other => DisconnectCause::Other,
     };
@@ -220,6 +221,7 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
         DisconnectCause::NotBonded => "device not paired",
         DisconnectCause::MaybeNotBonded => "device may not be paired",
         DisconnectCause::StaleBond => FORGOT,
+        DisconnectCause::NoBond => PHONE_FORGOT,
         DisconnectCause::AwaitingPairing => ACCEPT_PAIRING,
         DisconnectCause::AwaitingReady => "waiting for the device to answer",
         DisconnectCause::UsbTookBridge => return usb_took(),
@@ -730,6 +732,22 @@ pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair aga
 /// Why [`FORGOT`] is the fix.
 pub const FORGOT_DETAIL: &str = "the device no longer has a pairing with this phone";
 
+/// A problem's line, and the link line's, when this phone holds no pairing with the device, as
+/// after the operator forgot it in Bluetooth settings. The app ends the link rather than show a
+/// pairing request nobody asked for.
+pub const PHONE_FORGOT: &str = "this phone no longer has a pairing with the device";
+
+/// How to pair again after [`PHONE_FORGOT`]. The problem's TRY AGAIN button pairs, but the device
+/// takes a new pairing only inside its pairing window, though it still holds this phone's old one.
+#[must_use]
+pub fn phone_forgot_detail() -> String {
+    let minutes = PAIR_WINDOW_SECS / 60;
+    format!(
+        "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
+         pairing request, or open pairing from a paired host first"
+    )
+}
+
 /// A problem's line: the pairing request went unanswered.
 pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted in time";
 
@@ -1092,6 +1110,7 @@ mod tests {
             LinkFaultKind::RadioOff,
             LinkFaultKind::NotAuthorized,
             LinkFaultKind::StaleBond,
+            LinkFaultKind::NoBond,
             LinkFaultKind::NotAdvertising,
             LinkFaultKind::SeveralAdvertising,
             LinkFaultKind::Other,
@@ -1188,6 +1207,7 @@ mod tests {
                 DisconnectCause::StaleBond,
                 "forget the device in Bluetooth settings, then pair again",
             ),
+            (DisconnectCause::NoBond, "this phone no longer has a pairing with the device"),
             (DisconnectCause::AwaitingPairing, "accept the pairing request on this phone"),
             (DisconnectCause::AwaitingReady, "waiting for the device to answer"),
             (DisconnectCause::UsbTookBridge, usb.as_str()),
@@ -1306,6 +1326,13 @@ mod tests {
         let fault = LinkFault { kind: LinkFaultKind::StaleBond, detail: "stale".to_owned() };
         assert_eq!(link_fault(&fault), FORGOT);
         assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::StaleBond, "stale"));
+        let fault = LinkFault { kind: LinkFaultKind::NoBond, detail: "no bond".to_owned() };
+        assert_eq!(link_fault(&fault), PHONE_FORGOT);
+        assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::NoBond, "no bond"));
+        for text in [PHONE_FORGOT.to_owned(), phone_forgot_detail()] {
+            assert_eq!(jargon_in(&text), None, "{text}");
+            assert!(!text.contains("bond"), "{text}");
+        }
     }
 
     #[test]

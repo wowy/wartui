@@ -190,6 +190,9 @@ pub enum LinkFaultKind {
     NotAuthorized,
     /// The OS holds a bond the bridge no longer does.
     StaleBond,
+    /// This host's OS holds no bond for the bridge, so the link ended rather than let it pair. The
+    /// operator's Connect pairs again.
+    NoBond,
     /// The search heard no bridge it could use.
     NotAdvertising,
     /// The search heard several bridges and none was named.
@@ -331,6 +334,7 @@ fn link(snapshot: &Snapshot, notes: &mut Vec<Note>, faults: &mut Vec<Fault>) {
         Some(DisconnectCause::RadioOff) => faults.extend(fault(LinkFaultKind::RadioOff)),
         Some(DisconnectCause::NotAuthorized) => faults.extend(fault(LinkFaultKind::NotAuthorized)),
         Some(DisconnectCause::StaleBond) => faults.extend(fault(LinkFaultKind::StaleBond)),
+        Some(DisconnectCause::NoBond) => faults.extend(fault(LinkFaultKind::NoBond)),
         Some(DisconnectCause::NotAdvertising) => {
             faults.extend(fault(LinkFaultKind::NotAdvertising));
         }

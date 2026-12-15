@@ -419,7 +419,11 @@ mod tests {
             async { Ok(Vec::new()) }.boxed()
         }
 
-        fn connect<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        fn connect<'a>(
+            &'a self,
+            _peer: &'a str,
+            _may_pair: bool,
+        ) -> BoxFuture<'a, Result<Connected, RadioError>> {
             async move {
                 let wire = self.wire.lock().unwrap_or_else(PoisonError::into_inner).take();
                 let (down, up) =

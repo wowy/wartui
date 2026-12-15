@@ -2,6 +2,7 @@
 //! nothing, a USB port ([`usb`]), captures to list, the stores a phone keeps its settings in, a
 //! trail along a line, and the waits on its models and its trail.
 
+pub mod forgetting;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
@@ -99,7 +100,11 @@ impl Radio for Quiet {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn connect<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, Result<Connected, RadioError>> {
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         Box::pin(std::future::pending())
     }
 

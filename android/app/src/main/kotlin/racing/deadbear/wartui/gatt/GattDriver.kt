@@ -27,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
  *   tasks last noted.
  * - **A larger MTU is asked for before `connect` is answered**, so the first `mtu` the library
  *   reads is the one the link will keep.
+ * - **A connect that may not pair, to a peer Android holds no bond for, fails as `NO_BOND`**
+ *   before connecting. Android would pair on the connect, and the library decides whether that
+ *   may happen. The adapter only reports the bond.
  *
  * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
  * a queue, and starts an operation when the one before it has answered.
@@ -150,8 +153,13 @@ class GattDriver(
     override fun connect(
         request: ULong,
         peer: String,
+        mayPair: Boolean,
     ) = serial.run {
         usable(request) {
+            if (!mayPair && !stack.bonded(peer)) {
+                answer(request, failed(RadioErrorKind.NO_BOND, "this phone holds no bond for $peer"))
+                return@usable
+            }
             // A link left from an earlier try is not this one's: its callbacks would answer for it.
             release(peer, unsubscribe = false, why = "a new connection replaced it")
             ends.remove(peer)
