@@ -53,9 +53,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and a host GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
   receiver's navigation database between runs and writes it back at the receiver's power-up
   (`aid`, `engine/aid.rs`), through a directory the runtime alone opens. `territory` is the cache of
-  WDGWars' territories, `territories.db`, apart from any capture: an import that replaces the set
-  whole in one transaction, and a reader that takes the cells meeting a map view's box and the cell
-  under a point. It fetches nothing and parses no JSON.
+  WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was
+  fetched, an import that replaces one region of whole tiles in one transaction, a trim that drops
+  the oldest tiles under a cap, and a reader that takes the tiles and cells meeting a map view's
+  box and the cell under a point. It fetches nothing and parses no JSON.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,

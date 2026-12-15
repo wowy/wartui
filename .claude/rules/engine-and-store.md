@@ -76,10 +76,21 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   empty. Any other file is refused, and never written to or deleted, so a capture passed by
   mistake survives. Reading a WAL database's markers can leave an empty `-wal` and a `-shm` beside
   it, as any SQLite reader does.
-- An import replaces the set whole in one transaction: a reader sees the old set or the new one.
-- `finish` refuses a step that is not positive, a corner off the grid or off the globe, and a
-  cell's unlisted gang, and the old set stays. `cell_at` and merging rely on all three. A read
-  refuses a stored step that is not positive.
+- The file holds 1° tiles on whole degrees, each with when it was fetched and how many cells it
+  holds, a tile with none included. A tile owns the cells whose corner lies in it.
+- An import replaces one `Region` of whole tiles in one transaction, its cells and its `tile`
+  rows, and leaves everything outside it alone: a reader sees the old region or the new one.
+  Gangs are upserted, never deleted by an import.
+- `Import::cell` skips a cell the region does not own and returns `false`: the site's answer
+  lists the cells that only touch the box's edges.
+- `finish` refuses a step that is not positive, a corner of the region off the grid, and a cell
+  of the region whose gang is not held, and the old region stays. Tiles outside the region passed
+  at their own import. `cell_at` and merging rely on all three. A read refuses a stored step that
+  is not positive.
+- The file holds one grid. An import on another step deletes every tile outside its region, with
+  its cells and the gangs no cell names.
+- `trim` keeps the tiles' cells under a cap by removing whole tiles, oldest fetched first, then the
+  gangs no cell names. Under the cap it writes nothing.
 - Coordinates are integer micro-degrees, and a cell is named by its south-west corner.
 - A cell meets a box when its area meets it: a corner less than a step south or west of the box
   meets it, and so does one on its north or east edge. A line belongs to the cell north and east
