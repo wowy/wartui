@@ -78,9 +78,9 @@ class ScanViewModel(
 
     init {
         // A scan can end with the confirmation up: the capture stops itself, or the device goes.
-        // The sheet leaves with the stage, so the flag leaves with it here, where the stage is
-        // read. Hiding it in `scanUiState` alone would keep it true, and the next scan would open
-        // with the confirmation already up.
+        // The sheet leaves with the stage, so the flag leaves with it. Hiding it in `scanUiState`
+        // alone would keep it true, and the next scan would open with the confirmation already
+        // up. Every start clears it too, in case this collector has not yet seen the stage move.
         viewModelScope.launch {
             core.models.collect { model ->
                 when (model.stage) {
@@ -99,6 +99,7 @@ class ScanViewModel(
     fun startWifiBt() = start(bluetooth = true)
 
     fun startWithoutFix() {
+        confirmingStop.value = false
         core.send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
         ask()
     }
@@ -129,12 +130,17 @@ class ScanViewModel(
 
     /**
      * Ask first: a stop ends the capture. The notification's Stop calls this too, and may arrive
-     * once no capture runs, when there is nothing to confirm.
+     * once no capture runs, when there is nothing to confirm. It reads the core's stage, not
+     * [uiState], which lags it: a stop landing in that lag would raise the flag after the stage
+     * cleared it.
      */
     fun stop() {
-        when (uiState.value) {
-            is ScanUiState.FixWait, is ScanUiState.Scanning -> confirmingStop.value = true
-            is ScanUiState.NoBridge, is ScanUiState.Idle, ScanUiState.Stopping, is ScanUiState.Summary -> Unit
+        when (core.models.value.stage) {
+            Stage.WAITING_FOR_FIX, Stage.SCANNING -> {
+                confirmingStop.value = true
+            }
+
+            Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY -> {}
         }
     }
 
@@ -150,6 +156,7 @@ class ScanViewModel(
     fun done() = core.send(WartuiIntent.Scan(ScanIntent.DismissSummary))
 
     private fun start(bluetooth: Boolean) {
+        confirmingStop.value = false
         core.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth, utcOffsetS())))
         ask()
     }
