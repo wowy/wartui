@@ -55,6 +55,8 @@ class AppScanTest {
 
             stopScan(context)
             onNodeWithTag(ScanTags.SUMMARY_FILE).assertIsDisplayed()
+            // The operator stopped it, so the summary gives no reason.
+            onNodeWithTag(ScanTags.SUMMARY_REASON).assertDoesNotExist()
             waitUntil(DEADLINE_MS) { !captureNotified() }
         }
 

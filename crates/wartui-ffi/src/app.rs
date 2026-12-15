@@ -654,6 +654,8 @@ pub struct SummaryModel {
     pub written: u64,
     /// Rows lost, whether to a full write queue or a failed write.
     pub dropped: u64,
+    /// Why the capture stopped itself, `None` when the operator stopped it.
+    pub reason: Option<TextLine>,
 }
 
 /// What a phone can offer the operator when its location feed is lost.
