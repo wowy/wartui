@@ -117,8 +117,8 @@ the bottom one and a crate of its own.
   share: the planner, the SD log, updates. Compiled into the host and every firmware by path.
 - `crates/wartui-bridge` — the host side of the link: a `LinkHandle` over USB, Bluetooth or the
   simulator.
-- `crates/wartui-core` — the headless half: the engine, the runtime, the store and positions. Draws
-  nothing and opens no serial port.
+- `crates/wartui-core` — the headless half: the engine, the runtime, the store, positions and the
+  territory cache. Draws nothing and opens no serial port.
 - `crates/wartui-app` — the headless app layer every front end shares: settings, session, ops, view,
   export, upload, update, capture.
 - `crates/wartui-mobile` — the app core the Android and iOS apps share. Names no UniFFI.
@@ -173,7 +173,9 @@ is here rather than only in a `//!`.
   so a change without its bump fails a test.
   The node's `trial` sector layout, which one image writes and the next reads, is frozen with the
   bus's core (`crates/wartui-proto/src/ota/trial.rs`). **No version marker but
-  `store::SCHEMA_VERSION` moves until 1.0**, whatever a layout does. The workspace version in the
+  `store::SCHEMA_VERSION` moves until 1.0**, whatever a layout does. `territories.db` is a cache,
+  not a capture: `territory::SCHEMA_VERSION` names its shape and moves with it, and a file with
+  another marker is deleted and filled again by the next refresh. The workspace version in the
   root `Cargo.toml` names a release and moves with each tag; it is not a compatibility marker.
   `bus::BUS_VERSION` names the node bus's frozen core and never moves: the host can update any
   node in the field over that core, so a fleet survives every other change.
