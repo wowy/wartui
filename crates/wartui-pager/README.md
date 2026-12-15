@@ -67,7 +67,8 @@ Either start waits on Connecting until the device announces itself, showing each
 link gives. Over USB with no device attached, it says to check the cable goes to its DATA port.
 No capture file exists until then. For a device on another firmware, Connecting shows the fix
 (update it with `wartui update-device` on a desktop) and keeps waiting, and B goes Home. A
-capture file that cannot be created shows Capture not started.
+capture file that cannot be created shows Capture not started, and so does a disk with under 256 MB
+free: `not enough space: 96 MB free, a capture needs 256 MB to start`.
 
 Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The settings'
 `scan bt` row shows the mode and still toggles it during the capture. The choice is not kept,
@@ -111,8 +112,14 @@ items.
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them, with the Pager's own `screen` row first ("The screen" below). A row with
 nothing to change says why, in the terminal's words. Each press that does something says so on the
-bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, any
-port that has not closed, and whether the Pager's own Bluetooth or GPS may be off.
+bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, why
+the capture stopped itself if it did, any port that has not closed, and whether the Pager's own
+Bluetooth or GPS may be off.
+
+With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
+256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
+`stopped: disk full` after a write that found no room. The terminal's manual has the rules
+([§ "When the disk runs short"](../wartui/README.md#when-the-disk-runs-short)).
 
 POWER is the firmware's.
 

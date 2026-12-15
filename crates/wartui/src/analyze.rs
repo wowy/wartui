@@ -3,7 +3,8 @@
 //! The report has three parts. The first is what `export` reports, from the same fold run into
 //! nothing, so the counts match what an export of the same selection would write. The second is
 //! the peak arrival rates and the third the losses, both from `wartui_core::analyze`, whose `//!`
-//! says how each figure is counted. Standard output, because nothing else is written there.
+//! says how each figure is counted. A last line says why, when wartui ended the capture itself.
+//! Standard output, because nothing else is written there.
 //!
 //! Nodes go by slot label, as on the main screen, one line per slot wherever they appear in the
 //! report.
@@ -16,12 +17,13 @@ use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use wartui_app::export::NodeNames;
 use wartui_core::analyze::{
-    BridgeLoss, HostLoss, LossSummary, NodeLoss, Peak, PeakSummary, RadioLinkLoss, losses, peaks,
+    BridgeLoss, HostLoss, LossSummary, NodeLoss, Peak, PeakSummary, RadioLinkLoss, StoreLoss,
+    losses, peaks,
 };
 use wartui_core::engine::behind_us;
 use wartui_core::export::wigle_csv;
 use wartui_core::record::HostLink;
-use wartui_core::store::open_readonly;
+use wartui_core::store::{EndedBy, ended_by, open_readonly};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -37,19 +39,31 @@ pub fn run(args: Args) -> Result<()> {
     let summary = wigle_csv(&conn, &filter, &mut std::io::sink(), env!("CARGO_PKG_VERSION"))?;
     let loss = losses(&conn).context("reading what the capture lost")?;
     let peak = peaks(&conn).context("reading how fast sightings arrived")?;
+    let ended = ended_by(&conn).context("reading why the capture ended")?;
     let names = NodeNames::of(&conn);
     print!(
-        "{} rows to export\n{}{}{}",
+        "{} rows to export\n{}{}{}{}",
         thousands(summary.rows),
         details(&summary, &names),
         peaks_text(&peak, &names),
-        losses_text(&loss, &names)
+        losses_text(&loss, &names),
+        ended.map(ended_text).unwrap_or_default()
     );
     note_unpositioned(&summary);
     note_unknown_kind(&summary);
     note_excluded(&summary);
     note_quality(&summary);
     Ok(())
+}
+
+/// Why wartui ended the capture itself, in the layout of [`details`]. A capture that somebody
+/// stopped has no such line.
+fn ended_text(ended: EndedBy) -> String {
+    let why = match ended {
+        EndedBy::LowSpace => "disk nearly full",
+        EndedBy::DiskFull => "disk full",
+    };
+    format!("  {:<11}by wartui: {why}\n", "ended")
 }
 
 /// `names`, padded to the widest so the figures after them line up.
@@ -143,8 +157,10 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
         // No status reply at all, where the link is the first suspect.
         let _ = writeln!(text, "  {:<11}{}  no status reply", "host link", link.name());
     }
-    if let Some(host) = &loss.host {
-        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.link));
+    // A disk full from the start keeps no host row, and the rows it lost are still the answer.
+    let host = loss.host.or_else(|| loss.store.map(|_| HostLoss::default()));
+    if let Some(host) = &host {
+        let _ = writeln!(text, "  {:<11}{}", "host", host_line(host, loss.store, loss.link));
         if let Some(health) = health_line(host) {
             let _ = writeln!(text, "  {:<11}{health}", "health");
         }
@@ -230,10 +246,13 @@ fn radio_link_line(radio_link: &RadioLinkLoss) -> String {
     line
 }
 
-/// The host's figures, each clause only when non-zero but `not saved`, the rows the store
-/// dropped, which is the answer even at 0. `skipped` counts frames read and deliberately not
-/// stored. `behind` names the capture link's threshold.
-fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
+/// The host's figures, each clause only when non-zero but `not saved`, the rows the store lost,
+/// which is the answer even at 0. `store` is its own count at the close, there when a write failed.
+/// A full disk refuses host rows too, so their count can end short of the store's, and `not saved`
+/// is the larger.
+/// `skipped` counts frames read and deliberately not stored. `behind` names the capture link's
+/// threshold.
+fn host_line(host: &HostLoss, store: Option<StoreLoss>, link: Option<HostLink>) -> String {
     let nonzero = |n: u64, what: &str| (n > 0).then(|| format!("{} {what}", thousands(n)));
     let mut clauses = Vec::new();
     let not_stored = host.duplicates + host.undecodable + host.incompatible;
@@ -248,7 +267,13 @@ fn host_line(host: &HostLoss, link: Option<HostLink>) -> String {
         .collect();
         clauses.push(format!("{} skipped: {}", thousands(not_stored), why.join("  ")));
     }
-    clauses.push(format!("{} not saved", thousands(host.store_dropped)));
+    let store = store.unwrap_or_default();
+    let by_failure = nonzero(store.write_failed, "by failed writes").map(|by| format!(" ({by})"));
+    clauses.push(format!(
+        "{} not saved{}",
+        thousands(host.store_dropped.max(store.lost())),
+        by_failure.unwrap_or_default()
+    ));
     clauses.extend(nonzero(host.garbled, "garbled"));
     if host.lag_behind > 0 {
         let plural = if host.lag_behind == 1 { "" } else { "s" };
@@ -324,7 +349,7 @@ mod tests {
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::link::QueueId;
 
-    use super::{losses_text, peaks_text};
+    use super::{EndedBy, StoreLoss, ended_text, losses_text, peaks_text};
     use wartui_app::export::NodeNames;
 
     /// Bus A's first three sockets, which are `N1` to `N3` on any carrier.
@@ -799,6 +824,39 @@ mod tests {
         let text = loss_text(&loss);
         assert!(text.contains("\n  host       0 not saved\n"), "{text}");
         assert!(!text.contains("health "), "no health column was read: {text}");
+    }
+
+    #[test]
+    fn analyze_report_counts_failed_writes_when_capture_records_them() {
+        let mut loss = drive();
+        let mut said = |store_dropped, queue_dropped| {
+            loss.host.as_mut().unwrap().store_dropped = store_dropped;
+            loss.store = Some(StoreLoss { write_failed: 1_204, queue_dropped });
+            loss_text(&loss)
+        };
+        // The last host row that saved holds the queue's drops and none of the failed writes.
+        let text = said(500, Some(500));
+        assert!(text.contains("  1,704 not saved (1,204 by failed writes)  behind"), "{text}");
+        let text = said(0, Some(0));
+        assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
+        // With no count of the queue's drops, the larger figure is the best there is.
+        let text = said(1_300, None);
+        assert!(text.contains("  1,300 not saved (1,204 by failed writes)  behind"), "{text}");
+        let text = said(500, None);
+        assert!(text.contains("  1,204 not saved (1,204 by failed writes)  behind"), "{text}");
+    }
+
+    #[test]
+    fn analyze_report_says_why_when_wartui_ended_the_capture() {
+        assert_eq!(ended_text(EndedBy::LowSpace), "  ended      by wartui: disk nearly full\n");
+        assert_eq!(ended_text(EndedBy::DiskFull), "  ended      by wartui: disk full\n");
+    }
+
+    #[test]
+    fn analyze_report_counts_failed_writes_when_no_host_rows() {
+        let store = Some(StoreLoss { write_failed: 1_204, queue_dropped: Some(0) });
+        let loss = LossSummary { store, ..LossSummary::default() };
+        assert_eq!(loss_text(&loss), "  host       1,204 not saved (1,204 by failed writes)\n");
     }
 
     #[test]

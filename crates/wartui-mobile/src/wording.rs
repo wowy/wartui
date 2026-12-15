@@ -2,9 +2,9 @@
 //! `wartui_app::view` decides what to say; this only words it.
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
-//! `Fault`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`, `ScanShown`, `FeedLoss`,
-//! `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or `DisconnectCause` fails to compile
-//! here until it is worded.
+//! `Fault`, `WriteFailure`, `StopReason`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`,
+//! `ScanShown`, `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or
+//! `DisconnectCause` fails to compile here until it is worded.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
@@ -25,9 +25,11 @@ use wartui_app::view::{
 };
 use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
+use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
+use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::{
     BRIDGE_VERSION, End, HOST_SILENCE_SECS, PAIR_WINDOW_SECS, PowerOutcome, SdState, Standing,
@@ -280,6 +282,14 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => format!("link down: {}", link_fault(link)),
+        Fault::WriteFailed { rows, failure } => {
+            let what = match failure {
+                WriteFailure::Full => "storage full",
+                WriteFailure::Other => "write failed",
+            };
+            let plural = if *rows == 1 { "" } else { "s" };
+            format!("{what}: {} row{plural} not saved", thousands(*rows))
+        }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
@@ -337,6 +347,9 @@ const fn restart(cause: ResetCause) -> &'static str {
 #[must_use]
 pub fn note(note: &Note) -> String {
     match note {
+        Note::LowSpace { free, reserve } => {
+            format!("storage {} free: the capture stops at {}", space(*free), space(*reserve))
+        }
         Note::BufferFull { wifi, bluetooth } => {
             let figures: Vec<String> = [("wifi", *wifi), ("ble", *bluetooth)]
                 .into_iter()
@@ -568,6 +581,29 @@ pub fn link_line(
         return TextLine::new(note(&Note::UsbHoldsBridge), Tone::Warning);
     }
     TextLine::new("link down", Tone::Fault)
+}
+
+/// `bytes` of storage as `812 MB`, rounded down, so a figure just under the reserve never reads as
+/// the reserve.
+fn space(bytes: u64) -> String {
+    format!("{} MB", whole_mib(bytes))
+}
+
+/// Why a capture ended itself.
+#[must_use]
+pub fn capture_stopped(reason: StopReason) -> String {
+    match reason {
+        StopReason::LowSpace { free } => {
+            format!("stopped: storage nearly full, {} free", space(free))
+        }
+        StopReason::DiskFull => "stopped: storage full".to_owned(),
+    }
+}
+
+/// The notice for a capture refused with `free` bytes of storage left.
+#[must_use]
+pub fn no_space(free: u64) -> String {
+    format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
 /// The notice for a capture file that could not be made at `path`.
@@ -989,6 +1025,8 @@ mod tests {
                 standing: Standing::Apart { older: End::Bridge },
             },
             Fault::LinkDown(link(LinkFaultKind::Other)),
+            Fault::WriteFailed { rows: 1_204, failure: WriteFailure::Full },
+            Fault::WriteFailed { rows: 1_204, failure: WriteFailure::Other },
             Fault::StoreDropped { rows: 1_200 },
             Fault::Unswept { pool: ChannelPool::All, channels: vec![165] },
             Fault::GpsUnreadable { reason: "unplugged".to_owned() },
@@ -1006,6 +1044,7 @@ mod tests {
     /// One note of every kind.
     fn every_note() -> Vec<Note> {
         vec![
+            Note::LowSpace { free: 812 << 20, reserve: RESERVE },
             Note::BufferFull { wifi: 10, bluetooth: 0 },
             Note::UsbHoldsBridge,
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
@@ -1098,6 +1137,28 @@ mod tests {
             assert_eq!(jargon_in(text), None, "{text}");
         }
         assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
+    }
+
+    #[test]
+    fn wording_gives_figures_short_of_the_reserve_when_space_runs_out() {
+        let low = note(&Note::LowSpace { free: 812 << 20, reserve: RESERVE });
+        assert_eq!(low, "storage 812 MB free: the capture stops at 256 MB");
+        let under = StopReason::LowSpace { free: RESERVE - 1 };
+        assert_eq!(capture_stopped(under), "stopped: storage nearly full, 255 MB free");
+        assert_eq!(capture_stopped(StopReason::DiskFull), "stopped: storage full");
+        let refused = no_space(96 << 20);
+        assert_eq!(refused, "not enough space: 96 MB free, a capture needs 256 MB to start");
+        for said in [capture_stopped(under), capture_stopped(StopReason::DiskFull), refused] {
+            assert_eq!(jargon_in(&said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn wording_names_cause_and_rows_when_writes_fail() {
+        let said = |rows, failure| fault(&Fault::WriteFailed { rows, failure });
+        assert_eq!(said(1_204, WriteFailure::Full), "storage full: 1,204 rows not saved");
+        assert_eq!(said(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
+        assert_eq!(said(1, WriteFailure::Full), "storage full: 1 row not saved");
     }
 
     #[test]

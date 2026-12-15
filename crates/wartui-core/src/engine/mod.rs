@@ -54,6 +54,11 @@
 //! and the engine holds no record of it. It keeps the bridge's core for the view to name the fault
 //! ([`Snapshot::incompatible`]).
 //!
+//! **A capture asks for its own end once.** A host sample after a write found the disk full, or
+//! else one with less than [`RESERVE`](crate::space::RESERVE) free, sets
+//! [`ActionBatch::stop`], and the runtime ends the capture as a quit does. A run already ending
+//! ([`FleetEngine::end`]) is given no reason, since somebody else ended it.
+//!
 //! `tracing` is the engine's one side channel. It logs each fall behind the bridge and each
 //! catch-up, with the pair of bridge stamps that decided it ([`FleetEngine::note_arrival`]). Those
 //! stamps are stored nowhere else, so without the log a lag spike cannot be explained. It also
@@ -85,7 +90,9 @@ pub use aid::{
     POSITION_ACC_M, TIME_ACC,
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
-pub use event::{ActionBatch, Command, Event, HostSample, Now, StorePeaks, StoreStats};
+pub use event::{
+    ActionBatch, Command, Event, HostSample, Now, StopReason, StorePeaks, StoreStats, WriteFailure,
+};
 pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
 pub use node::NodeState;
 pub use scan::FIX_WAIT;
@@ -102,6 +109,7 @@ use crate::distinct::Distinct;
 use crate::health::Health;
 use crate::position::PositionChain;
 use crate::record::{BridgeStatusSeen, CaptureSettings, HostStatus, Record};
+use crate::space::RESERVE;
 use crate::ubx;
 use rx::FromNode;
 use scan::Startup;
@@ -201,6 +209,12 @@ pub struct FleetEngine {
     /// The host's own health from the latest [`Event::HostSample`], its charge checked as
     /// [`Self::on_host_sample`] records it. Every field `None` before the first.
     host: Health,
+    /// The free space of the latest [`Event::HostSample`]. `None` before the first.
+    free_bytes: Option<u64>,
+    /// The run is ending, whoever asked ([`Self::end`]).
+    ending: bool,
+    /// Why the capture asked to end itself. Once set, it stands.
+    stopping: Option<StopReason>,
     /// The bridge receiver's aiding: its database dumped and replayed (`aid.rs`).
     aid: aid::Aid,
 }
@@ -273,6 +287,9 @@ impl FleetEngine {
             power_answer: None,
             sd_answer: None,
             host: Health::default(),
+            free_bytes: None,
+            ending: false,
+            stopping: None,
             aid: aid::Aid::default(),
             config,
         }
@@ -405,7 +422,7 @@ impl FleetEngine {
             incompatible: c.incompatible,
             lag_peak_us: std::mem::take(&mut self.lag_peak_us),
             store_written: sample.store.written,
-            store_dropped: sample.store.dropped,
+            store_dropped: sample.store.lost(),
             store_queue_peak: sample.peaks.queue,
             store_commit_peak_us: sample.peaks.commit_us,
             throttled: health.throttled,
@@ -414,6 +431,36 @@ impl FleetEngine {
             battery_ma: health.battery_ma,
             battery_pct: health.battery_pct,
         }));
+        self.free_bytes = sample.free_bytes;
+        self.check_space(sample, batch);
+    }
+
+    /// Ask for the capture's end, once, when the disk holding it is nearly or wholly full.
+    fn check_space(&mut self, sample: HostSample, batch: &mut ActionBatch) {
+        if !self.drives_capture() || self.ending || self.stopping.is_some() {
+            return;
+        }
+        // The failed write first: rows are lost already, so the disk is full and not nearly so,
+        // whatever the figure reads.
+        let reason = match (sample.store.failure, sample.free_bytes) {
+            (Some(WriteFailure::Full), _) => StopReason::DiskFull,
+            (_, Some(free)) if free < RESERVE => StopReason::LowSpace { free },
+            _ => return,
+        };
+        tracing::warn!(?reason, "ending the capture: its disk is out of room");
+        self.stopping = Some(reason);
+        batch.stop = Some(reason);
+    }
+
+    /// The run is ending, whoever asked. No later sample gives it a reason of its own.
+    pub fn end(&mut self) {
+        self.ending = true;
+    }
+
+    /// Why the capture asked to end itself ([`ActionBatch::stop`]), if it did.
+    #[must_use]
+    pub const fn stopping(&self) -> Option<StopReason> {
+        self.stopping
     }
 
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {

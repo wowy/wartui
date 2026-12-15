@@ -10,11 +10,12 @@ use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
-    Fault, LinkFault, LinkFaultKind, NodeStatus, Planning, ReceiverPort, ReceiverStatus,
+    Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, ReceiverPort, ReceiverStatus,
     ReceiverSummary, ReceiverView, View,
 };
 use wartui_bridge::{DisconnectCause, TransportError};
-use wartui_core::engine::{NO_CARRIER, power_cycled_text};
+use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
+use wartui_core::space::{RESERVE, WARN};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
@@ -79,6 +80,31 @@ fn wording_never_says_jargon_when_given_any_fault() {
     let restarts = causes.map(|cause| Fault::BridgeRestarted { cause });
     for fault in every_fault().iter().chain(&restarts) {
         assert_plain(&wording::fault(fault));
+    }
+}
+
+#[test]
+fn wording_names_cause_and_rows_when_writes_fail() {
+    let said = |rows, failure| wording::fault(&Fault::WriteFailed { rows, failure });
+    assert_eq!(said(1_204, WriteFailure::Full), "disk full: 1,204 rows not saved");
+    assert_eq!(said(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
+    assert_eq!(said(1, WriteFailure::Full), "disk full: 1 row not saved");
+}
+
+#[test]
+fn wording_gives_figures_short_of_the_reserve_when_space_runs_out() {
+    let note = |free| wording::note(&Note::LowSpace { free, reserve: RESERVE });
+    assert_eq!(note(812 << 20), "disk 812 MB free: the capture stops at 256 MB");
+    assert_eq!(note(WARN - 1), "disk 1023 MB free: the capture stops at 256 MB");
+    let low = StopReason::LowSpace { free: RESERVE - 1 };
+    assert_eq!(wording::capture_stopped(low), "stopped: disk nearly full, 255 MB free");
+    assert_eq!(wording::capture_stopped(StopReason::DiskFull), "stopped: disk full");
+    let refused = wording::no_space(96 << 20);
+    assert_eq!(refused, "not enough space: 96 MB free, a capture needs 256 MB to start");
+    for said in
+        [wording::capture_stopped(low), wording::capture_stopped(StopReason::DiskFull), refused]
+    {
+        assert_plain(&said);
     }
 }
 

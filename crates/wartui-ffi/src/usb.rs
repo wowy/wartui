@@ -60,7 +60,7 @@ pub enum UsbError {
 ///
 /// The phone makes its `attach` and `detach` calls one at a time, in the order the cable went in
 /// and out.
-#[derive(Debug, uniffi::Object)]
+#[derive(Debug, Default, uniffi::Object)]
 pub struct UsbPorts {
     attached: Attached,
 }
@@ -71,7 +71,7 @@ impl UsbPorts {
     #[uniffi::constructor]
     #[must_use]
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { attached: Attached::default() })
+        Arc::new(Self::default())
     }
 
     /// Offer the device behind `fd`, a descriptor Android's `UsbManager` opened and the phone has

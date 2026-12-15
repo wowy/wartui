@@ -494,8 +494,8 @@ fn done_line(job: u64, counts: &[Count]) -> String {
     format!("upload: WDGWars job {job} {}", counts.join("  "))
 }
 
-/// A confirm titled `title`, centered like settings and sized to its text: the upload's, and
-/// the power-cycle's.
+/// A confirm titled `title`, centered like settings and sized to its text: the upload's, the
+/// power-cycle's, and the box on a capture that ended itself.
 pub(super) fn draw_confirm_modal(frame: &mut Frame<'_>, title: &str, lines: &[String]) {
     let widest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
     let width = u16::try_from(widest + 4).unwrap_or(u16::MAX);

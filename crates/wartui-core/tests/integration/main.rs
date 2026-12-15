@@ -8,5 +8,6 @@ mod auto;
 mod capture;
 mod engine;
 mod ota;
+mod space;
 mod store;
 mod trail;

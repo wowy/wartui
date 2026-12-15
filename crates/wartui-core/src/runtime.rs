@@ -34,6 +34,12 @@
 //! the P4's scan, and keeps reading until the P4 reports stopped or [`QUIT_WAIT`] passes. Dropping
 //! the link at once could lose the frame, and the fleet would scan on into the next run, which
 //! stops it again at its start.
+//!
+//! **A capture that ends itself takes that same path.** The engine asks for it when the disk is
+//! nearly full ([`crate::engine::ActionBatch::stop`]), and [`quit`] answers that and `stop` alike,
+//! so the P4 stops, the last batch commits and the capture is closed out either way. The reason is
+//! the engine's to keep: a run told to stop first has none, and one already ending itself keeps its
+//! own whatever arrives after.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,12 +55,13 @@ use wartui_proto::radio_link::update::{self, Op, Sender, Stage};
 
 use crate::aid::{AidFiles, SavedAid};
 use crate::engine::{
-    AidAction, AidEvent, Command, Event, FleetEngine, HostSample, Now, Snapshot, StorePeaks,
-    StoreStats,
+    AidAction, AidEvent, Command, Event, FleetEngine, HostSample, Now, Snapshot, StopReason,
+    StorePeaks, StoreStats,
 };
 use crate::health::{Health, HealthReader};
 use crate::ota::{Failure, OtaEvent, OtaImage, OtaSession, Outcome, Progress};
 use crate::record::{CaptureSettings, Record};
+use crate::space::FreeSpace;
 use crate::store::{Store, StoreReport};
 
 /// How often the engine ages liveness and republishes the snapshot.
@@ -88,13 +95,22 @@ pub const QUIT_WAIT: Duration = Duration::from_millis(1_500);
 /// of scan toggles minutes after they stopped pressing the key.
 pub const COMMAND_QUEUE: usize = 8;
 
-/// Run the fleet until the link closes or `stop` fires, writing the capture to `store`. A
-/// capture's engine then stops the scan first ([`QUIT_WAIT`]).
+/// How a capture ended, from [`drive`].
+#[derive(Debug, Clone, Default)]
+pub struct Ended {
+    /// What the store's writer did.
+    pub report: StoreReport,
+    /// Why the capture ended itself, or `None` when it was stopped or its link closed.
+    pub reason: Option<StopReason>,
+}
+
+/// Run the fleet until the link closes, `stop` fires or the disk runs short, writing the capture to
+/// `store`. A capture's engine then stops the scan first ([`QUIT_WAIT`]).
 ///
 /// Consumes the store so the last batch commits and `ended_at` is written before returning: an
-/// interrupted capture is still a complete database. Returns what the store's writer did, for
-/// `wartui bench`. Borrows the link, which stays open after a stop, so the caller can go on to
-/// update over it or start another capture.
+/// interrupted capture is still a complete database. Returns what the store's writer did, and why
+/// the capture ended itself if it did. Borrows the link, which stays open after a stop, so the
+/// caller can go on to update over it or start another capture.
 ///
 /// `announced` is the bridge the link announced before this capture began, when the caller took
 /// its `Connected` already: a link a previous capture gave back, or one a front end waited on for
@@ -104,7 +120,8 @@ pub const COMMAND_QUEUE: usize = 8;
 /// [`LinkHandle::announced`]): that capture starts on the `Incompatible` the link already read.
 ///
 /// `health` is called once per host sample ([`HOST_SAMPLE`]) for the host's own health. `None`
-/// records [`Health::default`], every value unread.
+/// records [`Health::default`], every value unread. `space` is read beside it, for the free space
+/// that ends the capture ([`crate::space`]). `None` leaves only a write that finds the disk full.
 // Each is a separate end the capture is wired to; a struct to hold them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub async fn drive(
@@ -116,9 +133,11 @@ pub async fn drive(
     commands: mpsc::Receiver<Command>,
     stop: oneshot::Receiver<()>,
     health: Option<HealthReader>,
-) -> StoreReport {
-    run(link, announced, Some(&store), engine, snapshot, commands, stop, health).await;
-    store.close()
+    space: Option<Box<dyn FreeSpace>>,
+) -> Ended {
+    let reason =
+        run(link, announced, Some(&store), engine, snapshot, commands, stop, health, space).await;
+    Ended { report: store.close_for(reason), reason }
 }
 
 /// Run the fleet as [`drive`] does, with no store: the engine's records are dropped and its
@@ -136,7 +155,7 @@ pub async fn watch(
     stop: oneshot::Receiver<()>,
     health: Option<HealthReader>,
 ) {
-    run(link, announced, None, engine, snapshot, commands, stop, health).await;
+    run(link, announced, None, engine, snapshot, commands, stop, health, None).await;
 }
 
 /// The store's running totals, or none without one.
@@ -144,7 +163,20 @@ fn stats(store: Option<&Store>) -> StoreStats {
     store.map_or_else(StoreStats::default, Store::stats)
 }
 
+/// End the run, for `stop` and for the engine's own request alike. Returns the event that stops the
+/// P4's scan, having set `quitting` to when the wait for its answer ends, or `None` to end at once:
+/// a watch leaves the scan alone, and with no bridge connected there is nobody to tell.
+fn quit(engine: &mut FleetEngine, quitting: &mut Option<tokio::time::Instant>) -> Option<Event> {
+    engine.end();
+    if !(engine.drives_capture() && engine.bridge_connected()) {
+        return None;
+    }
+    *quitting = Some(tokio::time::Instant::now() + QUIT_WAIT);
+    Some(Event::Command(Command::StopScan))
+}
+
 /// The loop [`drive`] and [`watch`] share. Writes to `store` when there is one, and leaves it open.
+/// Returns why the run ended itself, if it did.
 #[allow(clippy::too_many_arguments)]
 async fn run(
     link: &mut LinkHandle,
@@ -155,7 +187,8 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
     mut stop: oneshot::Receiver<()>,
     mut health: Option<HealthReader>,
-) {
+    mut space: Option<Box<dyn FreeSpace>>,
+) -> Option<StopReason> {
     let mut settings = SettingsLog::default();
     if let Some(store) = store {
         settings.record(store, engine.capture_settings(), now());
@@ -170,6 +203,7 @@ async fn run(
         store: stats(store),
         peaks: store.map_or_else(StorePeaks::default, Store::take_peaks),
         health: health.as_mut().map_or_else(Health::default, |read| read()),
+        free_bytes: space.as_mut().and_then(|space| space.free_bytes()),
     };
     // Once the UI is gone this branch is disabled. A closed receiver is always ready, and would
     // spin the loop for the rest of the capture.
@@ -180,8 +214,10 @@ async fn run(
     let mut saving: Option<tokio::task::JoinHandle<()>> = None;
     // What the bridge receiver's sky lists were last set to: off, as `Gps::bridged` starts them.
     let mut sky_lists = false;
-    // Once `stop` has fired on a capture: when to give up waiting for the P4 to stop.
+    // Once a capture is ending: when to give up waiting for the P4 to stop.
     let mut quitting: Option<tokio::time::Instant> = None;
+    // The engine asked for the end, answered once its batch is done and `queued` is empty.
+    let mut asked = false;
     // An event to handle before the next read: the announcement the capture starts on, a loaded
     // database, or the receiver's aiding replies.
     let mut queued = announced.map(|info| Event::Link(LinkEvent::Connected(info))).or_else(|| {
@@ -192,16 +228,18 @@ async fn run(
     loop {
         let event = if let Some(event) = queued.take() {
             event
+        } else if std::mem::take(&mut asked) && quitting.is_none() {
+            match quit(&mut engine, &mut quitting) {
+                Some(event) => event,
+                None => break,
+            }
         } else {
             tokio::select! {
                 biased;
-                _ = &mut stop, if quitting.is_none() => {
-                    if !(engine.drives_capture() && engine.bridge_connected()) {
-                        break;
-                    }
-                    quitting = Some(tokio::time::Instant::now() + QUIT_WAIT);
-                    Event::Command(Command::StopScan)
-                }
+                _ = &mut stop, if quitting.is_none() => match quit(&mut engine, &mut quitting) {
+                    Some(event) => event,
+                    None => break,
+                },
                 () = tokio::time::sleep_until(quitting.unwrap_or_else(tokio::time::Instant::now)),
                     if quitting.is_some() =>
                 {
@@ -295,6 +333,7 @@ async fn run(
 
         let now = now();
         let batch = engine.handle(event, now);
+        asked |= batch.stop.is_some();
         if let Some(store) = store {
             settings.record(store, engine.capture_settings(), now);
         }
@@ -357,6 +396,8 @@ async fn run(
     if let Some(task) = saving {
         let _ = task.await;
     }
+    // Whatever ended the loop, the last sample below is no reason for it.
+    engine.end();
     let now = now();
     if let Some(store) = store {
         // Before the last host row, so its drop count includes a lost settings change.
@@ -366,6 +407,7 @@ async fn run(
     }
     // With or without a store: the owner reads the bridge from the last snapshot.
     let _ = snapshot.send(Arc::new(engine.snapshot(now, stats(store))));
+    engine.stopping()
 }
 
 /// Save the bridge receiver's database, saying how it went.
@@ -792,7 +834,7 @@ mod tests {
         log.record(&store, engine.capture_settings(), reversed);
         assert_eq!(log.next_sequence, 5);
         log.finish(&store);
-        assert_eq!(store.close().dropped, 0);
+        assert_eq!(store.close().lost(), 0);
         let conn = open_readonly(&path).expect("read-only");
         let mut stmt = conn
             .prepare("SELECT v FROM kv WHERE k LIKE 'capture.settings.%' ORDER BY k")
@@ -857,7 +899,7 @@ mod tests {
         log.record(&store, applied, Now { unix_ms: 2001, ..clock });
         log.finish(&store);
         assert_eq!(written(&rx), vec![(0, 1000, applied)], "first sighting's time is kept");
-        assert_eq!(store.close().dropped, 0);
+        assert_eq!(store.close().lost(), 0);
     }
 
     #[test]

@@ -238,7 +238,7 @@ pub(super) fn busy() -> Snapshot {
             wifi_refused: 0,
             ble_refused: 0,
         },
-        store: StoreStats { written: 800, dropped: 7 },
+        store: StoreStats { written: 800, dropped: 7, ..StoreStats::default() },
         bridge_status: Some(BridgeStatus {
             rx_count: 900,
             dropped_tx: 1300,
@@ -278,6 +278,8 @@ pub(super) fn busy() -> Snapshot {
         sd_answer: None,
         awaiting_fix: false,
         host: wartui_core::health::Health::default(),
+        free_bytes: Some(58 << 30),
+        stopping: None,
     }
 }
 

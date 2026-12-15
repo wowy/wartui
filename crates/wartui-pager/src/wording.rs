@@ -36,7 +36,9 @@ use wartui_app::view::{
     ShareShown, View,
 };
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
+use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::nmea::Constellation;
+use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
@@ -362,6 +364,14 @@ pub fn fault(fault: &Fault) -> String {
             let named = bluetooth::link_fault(link.kind, &link.detail);
             format!("link down: {}", named.as_ref().unwrap_or(&link.detail))
         }
+        Fault::WriteFailed { rows, failure } => {
+            let what = match failure {
+                WriteFailure::Full => "disk full",
+                WriteFailure::Other => "write failed",
+            };
+            let plural = if *rows == 1 { "" } else { "s" };
+            format!("{what}: {} row{plural} not saved", thousands(*rows))
+        }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
@@ -440,6 +450,9 @@ pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> Strin
 #[must_use]
 pub fn note(note: &Note) -> String {
     let text = match note {
+        Note::LowSpace { free, reserve } => {
+            format!("disk {} free: the capture stops at {}", space(*free), space(*reserve))
+        }
         Note::BufferFull { wifi, bluetooth } => {
             let figures: Vec<String> = [("wifi", *wifi), ("ble", *bluetooth)]
                 .into_iter()
@@ -460,6 +473,29 @@ pub fn note(note: &Note) -> String {
         }
     };
     ascii(&text)
+}
+
+/// `bytes` of disk space as `812 MB`, rounded down, so a figure just under the reserve never reads
+/// as the reserve.
+fn space(bytes: u64) -> String {
+    format!("{} MB", whole_mib(bytes))
+}
+
+/// Why a capture ended itself, for the Summary screen.
+#[must_use]
+pub fn capture_stopped(reason: StopReason) -> String {
+    match reason {
+        StopReason::LowSpace { free } => {
+            format!("stopped: disk nearly full, {} free", space(free))
+        }
+        StopReason::DiskFull => "stopped: disk full".to_owned(),
+    }
+}
+
+/// Why no capture starts with `free` bytes left.
+#[must_use]
+pub fn no_space(free: u64) -> String {
+    format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
 /// The notice when the engine takes no command: its queue is full, or it has stopped.

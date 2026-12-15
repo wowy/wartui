@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tokio::time::timeout;
+use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::{Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings, SettingsEdit};
 use wartui_app::view::{ScanShown, View};
@@ -47,6 +48,7 @@ fn start(link: LinkHandle, settings: Settings) -> Watch {
 fn config(db: &Path) -> SessionConfig {
     SessionConfig {
         store: StoreConfig::new(db),
+        space: Box::new(FakeDisk::default()),
         notes: None,
         test_data: true,
         link: None,

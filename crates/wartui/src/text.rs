@@ -10,7 +10,8 @@
 //! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
-use wartui_core::engine::{board_text, nodes_restarted_text, power_cycled_text};
+use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
+use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::{Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, Version};
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
@@ -29,6 +30,40 @@ pub(crate) fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// `1,204 rows not saved`.
+pub(crate) fn rows_not_saved(rows: u64) -> String {
+    let plural = if rows == 1 { "" } else { "s" };
+    format!("{} row{plural} not saved", thousands(rows))
+}
+
+/// `bytes` of disk space as `812 MB`, rounded down, so a figure just under the reserve never reads
+/// as the reserve. Every figure an operator is told is short of a gigabyte.
+fn space(bytes: u64) -> String {
+    format!("{} MB", whole_mib(bytes))
+}
+
+/// `disk 812 MB free: the capture stops at 256 MB`.
+pub(crate) fn low_space_text(free: u64, reserve: u64) -> String {
+    format!("disk {} free: the capture stops at {}", space(free), space(reserve))
+}
+
+/// Why a capture ended itself: `stopped: disk nearly full, 254 MB free`, or `stopped: disk full`
+/// after a write that found it so.
+pub(crate) fn stop_text(reason: StopReason) -> String {
+    match reason {
+        StopReason::LowSpace { free } => {
+            format!("stopped: disk nearly full, {} free", space(free))
+        }
+        StopReason::DiskFull => "stopped: disk full".to_owned(),
+    }
+}
+
+/// Why no capture starts with `free` bytes left. In two lines, each within the Linux handheld's 58
+/// columns.
+pub(crate) fn no_space_text(free: u64) -> String {
+    format!("not enough space: {} free,\na capture needs {} to start", space(free), space(RESERVE))
 }
 
 /// `buffer full` and the non-zero counts of sightings a full pending buffer refused, or
@@ -419,6 +454,8 @@ pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use wartui_core::space::WARN;
+
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::link::{SdLog, SdLogState, SdState, SdStatus};
     use wartui_proto::mac::Mac;
@@ -434,8 +471,9 @@ mod tests {
     use wartui_proto::sd::SdSpeed;
 
     use super::{
-        SdForm, bytes_text, channel_list, heartbeat_text, jargon_in, kib, message_text,
-        node_bus_text, sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, thousands,
+        RESERVE, SdForm, StopReason, bytes_text, channel_list, heartbeat_text, jargon_in, kib,
+        low_space_text, message_text, no_space_text, node_bus_text, sd_log_text, sd_speed_text,
+        sd_text, slot_named, slot_range, stop_text, thousands,
     };
 
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
@@ -488,6 +526,26 @@ mod tests {
             sd: None,
             bluetooth: Default::default(),
             health,
+        }
+    }
+
+    #[test]
+    fn space_texts_fit_58_columns_without_jargon_when_space_runs_out() {
+        assert_eq!(
+            no_space_text(96 << 20),
+            "not enough space: 96 MB free,\na capture needs 256 MB to start"
+        );
+        let texts = [
+            // As the terminal prints it, with what `main` puts ahead of an error.
+            format!("Error: {}", no_space_text(RESERVE - 1)),
+            low_space_text(WARN - 1, RESERVE),
+            stop_text(StopReason::LowSpace { free: RESERVE - 1 }),
+            stop_text(StopReason::DiskFull),
+        ];
+        for line in texts.iter().flat_map(|text| text.lines()) {
+            assert!(line.chars().count() <= 58, "{line}");
+            assert_eq!(jargon_in(line), None, "{line}");
+            assert!(!line.contains("256 MB free"), "never at the reserve it is under: {line}");
         }
     }
 

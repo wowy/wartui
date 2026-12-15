@@ -25,6 +25,9 @@
 //! helper, and takes over a second to come up, which is also what keeps a signal stop's earlier
 //! restart clear.
 //!
+//! **A capture that ends itself is stopped as a button stops one**, so the port or the adapter goes
+//! back whatever ended it. The Summary says why ([`Summary::reason`]).
+//!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
 //! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd`
@@ -50,10 +53,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::civil::DateTime;
+use wartui_app::disk::DiskSpace;
 use wartui_app::position::Sources;
 use wartui_app::session::{HostBuild, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings};
 use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_core::engine::StopReason;
 use wartui_core::gps::Gps;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
@@ -142,9 +147,11 @@ pub struct NotStarted {
 pub struct Summary {
     /// The capture file's name.
     pub file: String,
+    /// Why the capture ended itself, if it did.
+    pub reason: Option<StopReason>,
     /// Rows written.
     pub written: u64,
-    /// Rows dropped.
+    /// Rows lost, whether to a full write queue or a failed write.
     pub dropped: u64,
     /// Ports still held after the stop.
     pub held: Vec<String>,
@@ -175,6 +182,7 @@ pub fn session_config(
     let sources = Sources { bridge, fallback, ..Sources::default() };
     let config = SessionConfig {
         store: StoreConfig::new(&path),
+        space: Box::new(DiskSpace::holding(&path)),
         notes: None,
         test_data: sim,
         link: (!sim).then(|| Link::Usb.into()),
@@ -200,7 +208,8 @@ pub fn session_config(
 /// recorded is the one the settings say the run is over. Call it inside a tokio runtime.
 ///
 /// # Errors
-/// [`NotStarted`], with the link, when the store cannot be created or the device is incompatible.
+/// [`NotStarted`], with the link, when the store cannot be created, the disk is nearly full or the
+/// device is incompatible.
 pub fn start(
     link: LinkHandle,
     announced: Option<BridgeInfo>,
@@ -220,6 +229,7 @@ pub fn start(
         Err(Refused { reason, link }) => {
             let why = match &reason {
                 Refusal::Store(error) => format!("creating {}: {error}", planned.path.display()),
+                Refusal::NoSpace { free } => wording::no_space(*free),
                 Refusal::Incompatible(core) => wording::incompatible(
                     core.version,
                     wartui_proto::link::BRIDGE_VERSION,
@@ -258,11 +268,13 @@ pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandl
         Ok(end) => {
             tracing::info!(
                 written = end.report.written,
-                dropped = end.report.dropped,
+                lost = end.report.lost(),
+                reason = ?end.reason,
                 "capture stopped"
             );
+            summary.reason = end.reason;
             summary.written = end.report.written;
-            summary.dropped = end.report.dropped;
+            summary.dropped = end.report.lost();
             (summary, Some(end.link))
         }
         Err(error) => {

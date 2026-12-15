@@ -89,12 +89,41 @@ The device's GPS rate has no flag; it has a settings row and a config key, see "
 channels have a command, `wartui channels`, and a settings row; see "Setting the channels".
 `--log-file PATH` is global; see "When nothing arrives".
 
+### When the disk runs short
+
+A capture leaves 256 MB of its disk free, so it can always write its last batch, its end time and
+its summary. `run` checks the free space every 5 s:
+
+| Free space              | What happens                                                                                |
+|-------------------------|---------------------------------------------------------------------------------------------|
+| Under 256 MB at launch  | `run` refuses to start and creates no file                                                  |
+| Under 1 GB              | The footer says `disk 812 MB free: the capture stops at 256 MB`                             |
+| Under 256 MB            | The capture stops itself, as `q` would stop it                                              |
+| A write finds none left | The capture stops itself within 5 s and says `stopped: disk full`, whatever is free by then |
+
+A capture that stops itself leaves the view up. A ` capture stopped ` box opens over it, in place of
+any pop-up but an upload's, and says why: `stopped: disk nearly full, 254 MB free`. It reads
+`saving…` until the last batch is written, then gives the rows written, any rows not saved and the
+file. The device is free from then on. `q`, `Esc` and `ctrl-c` leave, and other keys do nothing. An
+upload under way goes on: its box still opens, in place of this one until it is answered, and its
+progress shows in the footer. Leaving treats it as quitting does. The terminal then prints
+`Stopped: disk nearly full, 254 MB free` above the lines every run ends with.
+
+The check comes every 5 s, so another program that fills the disk faster than that can still cost
+the capture its last rows and its end time. Where the free space cannot be read, only a failed write
+stops the capture.
+
 ### Exporting
 
 A capture holds one run. Each run names its capture for the second it started:
 `wartui-2026-09-18-14-30-07.db`. The date is in ISO order whatever the locale, so captures sort in
 the order they were made and `export` can pick the newest. `run` refuses a `--db` that exists rather
 than adding to it, so every export, analysis and upload covers exactly one run.
+
+When a run ends it prints `Capture written to PATH`. If any row was lost, the next line counts them,
+`1,204 rows not saved`, with `: the disk filled up` when the disk did. The count adds the
+footer's two, the failed writes and the full write queue. A capture that stopped itself says why
+first; see "When the disk runs short".
 
 `export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
@@ -175,6 +204,7 @@ of its output, after the export summary:
   loss by node
     N3   batches 12  heartbeats 699  buffer full ble 1,203
     N11  batches 200  heartbeats 2,757  buffer full wifi 18,220  supply drop
+  ended      by wartui: disk nearly full
 ```
 
 | Line           | What it counts                                                                  |
@@ -190,6 +220,7 @@ of its output, after the export summary:
 | `health`       | Under-voltage and throttling the Pi firmware reported, temperature, battery     |
 | `batches`      | Sighting batches lost between node and host; the footer's `lost`                |
 | `buffer full`  | Sightings a full pending buffer refused; most reappear in a later dwell or scan |
+| `ended`        | Why wartui ended the capture itself: `disk nearly full` or `disk full`          |
 
 `peak by node` and `loss by node`, and the export summary's node list, name a node by its slot
 label, one line per slot, in slot order. A capture from a device with no node slots names each
@@ -215,6 +246,7 @@ is not counted. `batches` and `device` print zeros, since "0 lost" is the answer
 `not saved`, `queue` drops, `host_uart_errors` over USB and, on a Pi, the `health` counts. A `queue` peak is
 the most the queue held since the device booted, so it can predate the capture. Left out:
 
+- the `ended` line, when the capture does not record that wartui ended it
 - the `peak` lines, when the capture holds no sighting
 - `peak wifi` or `peak ble`, when the capture holds no sighting of that kind
 - the `device` line, when the capture holds no status reply
@@ -225,7 +257,8 @@ the most the queue held since the device booted, so it can predate the capture. 
 - `host_uart_errors` at zero in a capture over Bluetooth, where that UART is not the host's link
 - the `oversize (not a node's)` clause, when it is zero. It counts node records longer than any
   node of this build sends, which the device dropped and left out of `frames received`
-- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host row
+- `host` clauses that are zero, and the `host` and `health` lines when the capture holds no host
+  row; one that records failed writes still gets its `host` line
 - the `health` line, when nothing could be read; off a Pi it holds the temperature and
   `battery min`, whichever the host has
 - the `battery min` clause, when the host has no battery fuel gauge wartui reads: an hwmon
@@ -240,6 +273,7 @@ device at the first and last reply, since a reply overtakes them. On the `host` 
 |------------------------|--------------------------------------------------------------------------------|
 | `skipped`              | Frames read and deliberately dropped: bus resends, undecodable, incompatible   |
 | `not saved`            | Rows lost because the capture's write queue was full or a write failed         |
+| `(N by failed writes)` | How many of those failed writes took, as on a full disk; only when the capture records any |
 | `garbled`              | USB frames that failed their checksum while the link was up                    |
 | `behind`               | Samples read behind the device: from 100 ms over USB, 500 ms over Bluetooth    |
 | `slowest commit`       | The slowest batch written to the capture                                       |
@@ -519,7 +553,8 @@ once every node holds its share, and a run counts only if `idle_node_windows` re
 `--interval` (default 60 s) adds a timeline showing when the card slowed. Each SQLite and batching
 setting has a flag, so two settings compare on one binary. The store checkpoints on its own thread
 after each commit; `--checkpoint-every MS` spaces those out, and `--inline-checkpoint` puts SQLite's
-own back in the commit. [`docs/store-io-findings.md`](../../docs/store-io-findings.md) has the
+own back in the commit. A benchmark whose capture stops itself on a short disk fails with the reason
+and reports no figures. [`docs/store-io-findings.md`](../../docs/store-io-findings.md) has the
 method and numbers.
 
 ### Probing the device's GPS receiver
@@ -1734,6 +1769,14 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   totals: the device runs another minor. Not a fault: the capture runs, and the older end lacks
   only what the other's minor added, which an update brings. **`update-device: device 0.1.0 is
   older than wartui 0.2.0`** is the other way round.
+- **`disk 812 MB free: the capture stops at 256 MB`**, a line of its own below the totals: the disk
+  holding the capture is under 1 GB. Not a fault yet; see "When the disk runs short".
+- **`disk full: 1,204 rows not saved`**: the disk holding the capture has no room. Each write that
+  fails loses its rows, at most a second's, and the capture stops itself within 5 s.
+  **`write failed: 1,204 rows not saved`** is a write that failed for another reason, which the log
+  names ("When nothing arrives"). A full disk stays named once seen, whatever fails after it.
+- **`not saved 1,204`**: rows dropped because the capture's write queue was full: the disk is too
+  slow for the rate of sightings. These are not in the count above.
 - **`lost N`**: whole batches missing between node and host, summed over every node, from gaps in
   each batch's sequence number. It appears once any node loses one, and each node's own count is
   its block's `lost` line. A sequence advances only when the P4 acknowledges a batch, so a gap is
@@ -2271,6 +2314,9 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.core_version` | Core crate version |
 | `capture.release_tag` | Release tag, when the host was built with one |
 | `capture.bus_version` | The node-bus version the host understands |
+| `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
+| `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
+| `capture.ended_by` | Why wartui ended the capture itself: `low_space` or `disk_full`, written as the capture ends. Absent means unknown: a quit, a closed link, a capture cut off, or a disk still full then |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |
 

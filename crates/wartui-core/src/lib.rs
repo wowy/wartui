@@ -25,6 +25,7 @@ pub mod ota;
 pub mod position;
 pub mod record;
 pub mod runtime;
+pub mod space;
 pub mod store;
 pub mod trail;
 pub mod ubx;

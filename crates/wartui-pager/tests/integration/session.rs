@@ -7,13 +7,15 @@ use std::time::Duration;
 use jiff::civil::date;
 use pagerctl::Buttons;
 use tokio::time::timeout;
+use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::Session;
 use wartui_app::settings::{Config, Link, Settings};
 use wartui_app::view::View;
 use wartui_bridge::sim::{SimConfig, SimTransport};
-use wartui_core::engine::Snapshot;
+use wartui_core::engine::{Snapshot, StopReason};
 use wartui_core::gps::Gps;
 use wartui_core::position::PositionSource;
+use wartui_core::space::RESERVE;
 use wartui_core::store::open_readonly;
 use wartui_pager::capture;
 use wartui_pager::steer::steer;
@@ -96,6 +98,53 @@ async fn starts_in(dir: &std::path::Path, bluetooth: bool, mode: ScanMode) {
     let summary =
         timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
     assert!(!summary.failed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_gives_summary_its_reason_when_capture_stopped_itself() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = date(2026, 12, 5).at(9, 20, 0, 0);
+    let mut planned =
+        capture::session_config(dir.path(), now, &Config::default(), true, false, None)
+            .expect("the directory is created");
+    let path = planned.path.clone();
+    let disk = FakeDisk::with(RESERVE);
+    planned.config.space = Box::new(disk.clone());
+    let link = SimTransport::new(SimConfig { node_count: 1, ..SimConfig::default() })
+        .start()
+        .expect("starting the simulator");
+    let session = capture::start(link, None, planned, Settings::default().simulated())
+        .map_err(|refused| refused.why)
+        .expect("started");
+    disk.set(RESERVE - 1);
+    let mut snapshots = session.snapshots();
+    timeout(WAIT, async { while snapshots.changed().await.is_ok() {} })
+        .await
+        .expect("the capture ends unasked");
+
+    let summary =
+        timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
+    assert!(!summary.failed);
+    assert_eq!(summary.reason, Some(StopReason::LowSpace { free: RESERVE - 1 }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_refuses_start_in_words_when_space_is_under_the_reserve() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = date(2026, 12, 5).at(9, 20, 0, 0);
+    let mut planned =
+        capture::session_config(dir.path(), now, &Config::default(), true, false, None)
+            .expect("the directory is created");
+    planned.config.space = Box::new(FakeDisk::with(96 << 20));
+    let path = planned.path.clone();
+    let link = SimTransport::new(SimConfig { node_count: 1, ..SimConfig::default() })
+        .start()
+        .expect("starting the simulator");
+    let Err(refused) = capture::start(link, None, planned, Settings::default().simulated()) else {
+        panic!("started with too little space")
+    };
+    assert_eq!(refused.why, "not enough space: 96 MB free, a capture needs 256 MB to start");
+    assert!(!path.exists(), "no capture file is left behind");
 }
 
 #[tokio::test(start_paused = true)]

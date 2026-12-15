@@ -6,14 +6,14 @@ use std::time::Duration;
 use rusqlite::Connection;
 use wartui_core::analyze::{
     BluetoothLoss, BridgeLoss, HostLoss, NodePeak, Peak, PeakSummary, QueueLoss, RadioLinkLoss,
-    losses, peaks, slot_boards,
+    StoreLoss, losses, peaks, slot_boards,
 };
 use wartui_core::position::Fix;
 use wartui_core::record::{
     BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodeSeen, Observation,
     Record,
 };
-use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
+use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly, open_readwrite};
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
 use wartui_proto::link::{BluetoothStatus, QueueId, QueueStat, QueueStats, RadioLinkStats};
 use wartui_proto::mac::Mac;
@@ -865,6 +865,25 @@ fn analyze_reads_host_deltas_and_peaks_when_host_rows_present() {
             battery_min_mv: Some(3_620),
         }
     );
+}
+
+#[test]
+fn analyze_reads_failed_writes_only_when_capture_records_them() {
+    let (dir, conn) = capture(vec![host_row(10, 0, None, None, None)]);
+    assert_eq!(losses(&conn).unwrap().store, None);
+    // The keys the store writes at the close, one at a time here.
+    let writer = open_readwrite(&dir.path().join("wartui.db")).expect("a second connection");
+    let put = |key, rows| {
+        writer.execute("INSERT INTO kv (k, v) VALUES (?1, ?2)", [key, rows]).expect("the key");
+    };
+    put("capture.rows_write_failed", "1204");
+    let store = losses(&conn).unwrap().store.expect("a failed write");
+    assert_eq!(store, StoreLoss { write_failed: 1_204, queue_dropped: None });
+    assert_eq!(store.lost(), 1_204);
+    put("capture.rows_queue_dropped", "500");
+    let store = losses(&conn).unwrap().store.expect("a failed write");
+    assert_eq!(store, StoreLoss { write_failed: 1_204, queue_dropped: Some(500) });
+    assert_eq!(store.lost(), 1_704);
 }
 
 #[test]

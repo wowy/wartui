@@ -15,6 +15,8 @@ use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, ReceiverStatus,
     ReceiverSummary, ScanShown, Severity, View, approx,
 };
+use wartui_core::engine::StopReason;
+use wartui_core::space::RESERVE;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
@@ -75,6 +77,7 @@ fn label(row: SettingsRow) -> &'static str {
 fn long_summary() -> Summary {
     Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        reason: Some(StopReason::LowSpace { free: RESERVE - 1 }),
         written: u64::MAX,
         dropped: u64::MAX,
         held: vec!["/dev/serial/by-path/platform-1e1c0000.xhci-usb-0:1.1:1.0".to_owned(); 3],
@@ -804,9 +807,21 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
 }
 
 #[test]
+fn screen_shows_why_when_summary_is_of_a_capture_that_stopped_itself() {
+    // Whole, with everything else the Summary can say at its longest.
+    let shown =
+        joined(&screen::draw(&UiState::at(Screen::Summary(long_summary())), None, &fonts()));
+    assert!(shown.contains("stopped: disk nearly full, 255 MB free"), "{shown}");
+    let full = Summary { reason: Some(StopReason::DiskFull), ..Summary::default() };
+    let shown = joined(&screen::draw(&UiState::at(Screen::Summary(full)), None, &fonts()));
+    assert!(shown.contains("stopped: disk full"), "{shown}");
+}
+
+#[test]
 fn screen_shows_counts_and_held_port_when_summary_is_up() {
     let summary = Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        reason: None,
         written: 12_345,
         dropped: 0,
         held: vec!["/dev/ttyACM0".to_owned()],
@@ -949,6 +964,11 @@ fn screen_leads_footer_with_fault_when_each_fault_kind_is_first() {
 fn screen_shows_note_in_footer_when_no_fault() {
     let mut view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     view.notes = common::every_note();
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = texts(&frame);
+    let low = "disk 1023 MB free: the capture stops at 256 MB";
+    assert!(shown.contains(&low), "the first note, whole: {shown:?}");
+    view.notes.remove(0);
     let frame = drawn(Screen::Fleet { selected: 0 }, &view);
     let shown = texts(&frame);
     assert!(shown.iter().any(|text| text.starts_with("buffer full wifi 1,234,567")), "{shown:?}");

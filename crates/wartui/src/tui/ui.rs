@@ -2,11 +2,14 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_scrollview::ScrollViewState;
 use wartui_app::session::Controls;
 use wartui_app::view::{PowerCycle, SdShown, View};
-use wartui_core::engine::{Command, NO_CARRIER, Snapshot, power_cycled_text, sd_formatted_text};
+use wartui_core::engine::{
+    Command, NO_CARRIER, Snapshot, StopReason, power_cycled_text, sd_formatted_text,
+};
 use wartui_proto::bus::Slot;
 
 use super::gps;
 use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, unsaved};
+use super::stopped::Stopped;
 use super::upload::{CanceledPrepare, Upload, UploadTarget};
 use crate::config;
 use crate::text::gb;
@@ -24,7 +27,7 @@ const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch no
 const SD_NOT_CONNECTED: &str = "the device is not connected, so it cannot format its SD card";
 
 /// View state that outlives a frame: cursor, scroll offset, notice, settings modal,
-/// GPS modal, the capture's controls and upload.
+/// GPS modal, the capture's controls and upload, and the box on a capture that ended itself.
 #[derive(Debug)]
 pub(super) struct Ui {
     /// The node block under the cursor.
@@ -55,6 +58,8 @@ pub(super) struct Ui {
     sd_confirm: Option<u32>,
     /// The last format answer shown, so each is shown once.
     sd_shown: Option<u64>,
+    /// The capture that ended itself, whose box is then all the view takes keys for.
+    stopped: Option<Stopped>,
 }
 
 /// How long a notice replaces the footer's key help and totals.
@@ -77,12 +82,28 @@ impl Ui {
             power_shown: None,
             sd_confirm: None,
             sd_shown: None,
+            stopped: None,
         }
     }
 
     /// This view, with `u` uploading to `target`.
     pub(super) fn uploading_to(self, target: UploadTarget) -> Self {
         Self { upload_target: target, ..self }
+    }
+
+    /// The capture that ended itself, once it has.
+    pub(super) fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.as_ref()
+    }
+
+    /// The same, for the view to say it is saved.
+    pub(super) fn stopped_mut(&mut self) -> Option<&mut Stopped> {
+        self.stopped.as_mut()
+    }
+
+    /// Open the box on a capture that ended itself for `reason`.
+    pub(super) fn capture_stopped(&mut self, reason: StopReason) {
+        self.stopped = Some(Stopped::new(reason, self.upload_target.db.clone()));
     }
 
     /// The link this run reaches its device over. The simulator stands in for a device on USB, and

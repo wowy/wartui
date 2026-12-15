@@ -23,6 +23,7 @@ use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::view::View;
 use wartui_bridge::{DisconnectCause, TransportError};
+use wartui_core::engine::StopReason;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::device::paint;
@@ -97,11 +98,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        reason: None,
         written: 123_456,
         dropped: 12,
         held: vec!["/dev/ttyACM0".to_owned()],
         failed: false,
         left: None,
+    }));
+    // Every line the Summary can show beside the reason but a panic's, which comes without one.
+    let summary_space = UiState::at(Screen::Summary(Summary {
+        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        reason: Some(StopReason::LowSpace { free: 254 << 20 }),
+        written: 123_456,
+        dropped: 1_204,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        ..Summary::default()
     }));
     let summary_left = UiState::at(Screen::Summary(Summary {
         file: "wartui-2026-12-05-09-20-00.db".to_owned(),
@@ -268,6 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
         ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
         ("summary", summary, None),
+        ("summary-space", summary_space, None),
         ("summary-left", summary_left, None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         (

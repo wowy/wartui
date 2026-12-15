@@ -11,15 +11,18 @@ use jiff::tz::Offset;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
+use wartui_app::disk::testing::FakeDisk;
 use wartui_app::view::PairingShown;
+use wartui_bridge::LinkHandle;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
-use wartui_core::store::open_readonly;
+use wartui_core::space::{RESERVE, WARN};
+use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, ScanIntent, Stage, wording,
 };
 
-use crate::common::{Quiet, WAIT, captures, deps, fleet, relayed, until};
+use crate::common::{Quiet, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -181,6 +184,82 @@ async fn app_returns_to_watch_when_capture_stops() {
     app.send(Intent::Scan(ScanIntent::DismissSummary)).expect("the app takes it");
     let model = until(&app, |model| model.stage == Stage::Idle).await.value;
     assert_eq!(model.scan.summary, None);
+    app.shutdown().await;
+}
+
+/// An app over `link`, a fleet of three, scanning, whose captures stop by `disk`.
+async fn scanning_on(
+    dir: &Path,
+    disk: &FakeDisk,
+    link: impl Fn(u8) -> LinkHandle + Send + Sync + 'static,
+) -> App {
+    let deps = Deps { space: on(disk), ..deps(dir, None) };
+    let app = App::start_with_simulator(deps, move |nodes| Ok(link(nodes)));
+    app.send(simulate(3)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    app.send(start(false, 0)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Scanning && model.scan.wifi_sightings > 0).await;
+    app
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_reaches_summary_with_link_kept_when_capture_stops_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let disk = FakeDisk::with(WARN);
+    let app = scanning_on(dir.path(), &disk, fleet).await;
+
+    disk.set(RESERVE - 1);
+    let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+
+    let summary = model.scan.summary.expect("the summary is shown");
+    assert!(summary.written > 0, "{summary:?}");
+    assert_eq!(model.notice, None, "the link did not close");
+    assert!(!model.wants.keep_alive);
+    let conn = open_readonly(&dir.path().join("captures").join(&summary.file)).expect("reopening");
+    assert_eq!(ended_by(&conn).expect("reading it"), Some(EndedBy::LowSpace));
+    // The watch runs on the link the capture gave back.
+    until(&app, |model| model.link.up && model.scan.nodes_ok == 3).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_disconnects_when_asked_while_capture_stops_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let disk = FakeDisk::with(WARN);
+    // The device answers no stop, so the capture is still stopping itself at the disconnect.
+    let (asked, mut stopping) = watch::channel(false);
+    let link = move |nodes| unstopped(nodes, asked.clone());
+    let app = scanning_on(dir.path(), &disk, link).await;
+
+    disk.set(RESERVE - 1);
+    timeout(WAIT, stopping.wait_for(|asked| *asked)).await.expect("in time").expect("the link");
+    app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+
+    assert_eq!(model.link.kind, None);
+    let names = captures(&dir.path().join("captures"));
+    assert_eq!(names.len(), 1, "the capture was saved: {names:?}");
+    let conn = open_readonly(&dir.path().join("captures").join(&names[0])).expect("reopening");
+    assert_eq!(ended_by(&conn).expect("reading it"), Some(EndedBy::LowSpace));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_returns_to_watch_with_no_file_when_space_is_under_the_reserve() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let deps = Deps { space: on(&FakeDisk::with(96 << 20)), ..deps(dir.path(), None) };
+    let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
+    app.send(simulate(3)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+
+    app.send(start(false, 0)).expect("the app takes it");
+    let model = until(&app, |model| model.notice.is_some()).await.value;
+
+    let said = model.notice.expect("a notice").line.text;
+    assert_eq!(said, "not enough space: 96 MB free, a capture needs 256 MB to start");
+    assert_eq!(model.stage, Stage::Idle);
+    assert!(captures(&dir.path().join("captures")).is_empty(), "no file is left");
+    until(&app, |model| model.link.up && model.scan.nodes_ok == 3).await;
     app.shutdown().await;
 }
 

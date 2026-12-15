@@ -124,6 +124,7 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::ubx;
 use wartui_proto::bus::Slot;
@@ -172,6 +173,9 @@ pub struct Seams {
     pub before_prepare: Option<Hook>,
 }
 
+/// Makes the reader of the free space on the storage a capture goes on, from the capture's path.
+pub type SpaceOf = Arc<dyn Fn(&Path) -> Box<dyn FreeSpace> + Send + Sync>;
+
 /// What the app is given by the phone.
 pub struct Deps {
     /// The phone's Bluetooth, or `None` where the app has none.
@@ -184,6 +188,8 @@ pub struct Deps {
     pub location: Option<FixFeed>,
     /// The phone's own battery and temperature, read once per host sample; `None` records nothing.
     pub health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
+    /// The free space each capture stops itself by: `wartui_app::disk::DiskSpace` in a shipped app.
+    pub space: SpaceOf,
     /// Where the app keeps its files.
     pub dirs: Dirs,
     /// The build a capture records as its provenance.
@@ -554,6 +560,7 @@ struct Core {
     settings: Settings,
     location: Option<FixFeed>,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
+    space: SpaceOf,
     captures: PathBuf,
     build: HostBuild,
     simulator: Simulator,
@@ -664,6 +671,7 @@ impl Core {
             settings: deps.settings,
             location: deps.location,
             health: deps.health,
+            space: deps.space,
             captures: deps.dirs.captures,
             build: deps.build,
             simulator,
@@ -938,9 +946,20 @@ impl Core {
         match heard {
             Heard::Ready(waited) => self.ready(waited).await,
             Heard::Snapshot(true) => self.snapshot().await,
-            Heard::Snapshot(false) => self.feed(Event::Ended).await,
+            Heard::Snapshot(false) => self.feed(self.why_ended()).await,
             Heard::Stopped(ended) => self.stopped(*ended).await,
             Heard::Surveyed(ended) => self.surveyed(ended).await,
+        }
+    }
+
+    /// Why the watch or the capture held ended unasked: its last snapshot says when a capture ended
+    /// itself, and otherwise the transport ended.
+    fn why_ended(&self) -> Event {
+        match &self.held {
+            Held::Capturing { snapshots, .. } if snapshots.borrow().stopping.is_some() => {
+                Event::StoppedItself
+            }
+            _ => Event::Ended,
         }
     }
 
@@ -1088,16 +1107,12 @@ impl Core {
         self.held = Held::Nothing;
         let (link_back, ended) = match ended {
             Ok(Ok(end)) => {
+                log_stop(&end);
                 let report = end.report;
-                tracing::info!(
-                    written = report.written,
-                    dropped = report.dropped,
-                    "capture stopped"
-                );
                 self.summary = Some(SummaryModel {
                     file: self.capture_file().unwrap_or_default(),
                     written: report.written,
-                    dropped: report.dropped,
+                    dropped: report.lost(),
                 });
                 let ended = end.link.ended();
                 self.held = Held::Linked { link: end.link, bridge: end.bridge };
@@ -1370,12 +1385,7 @@ impl Core {
     fn link_after(ended: Result<SessionEnd, Panicked>) -> Option<LinkHandle> {
         match ended {
             Ok(end) => {
-                let report = end.report;
-                tracing::info!(
-                    written = report.written,
-                    dropped = report.dropped,
-                    "capture stopped"
-                );
+                log_stop(&end);
                 Some(end.link)
             }
             Err(error) => {
@@ -1442,6 +1452,7 @@ impl Core {
         let sources = self.sources();
         let config = SessionConfig {
             store: StoreConfig::new(&path),
+            space: (self.space)(&path),
             notes: None,
             test_data: simulated,
             link: link::host_link(over),
@@ -1473,6 +1484,7 @@ impl Core {
                     SessionRefusal::Store(error) => {
                         (wording::creating(&path, error), Refusal::Store)
                     }
+                    SessionRefusal::NoSpace { free } => (wording::no_space(*free), Refusal::Store),
                     SessionRefusal::Incompatible(core) => (
                         wording::incompatible(core.version, BRIDGE_VERSION, core.standing),
                         Refusal::Incompatible,
@@ -2282,6 +2294,15 @@ fn shared(
             Ok(done) => Ok(Shared { paths: done.files, mime: MIME_EXPORT, unfolded: false }),
             Err(error) => Err(TextLine::new(words::export_failed(&error), Tone::Fault)),
         },
+    }
+}
+
+/// Log what a stopped capture wrote, and why when it ended itself. No model carries the reason.
+fn log_stop(end: &SessionEnd) {
+    let (written, lost) = (end.report.written, end.report.lost());
+    tracing::info!(written, lost, "capture stopped");
+    if let Some(reason) = end.reason {
+        tracing::warn!("{}", wording::capture_stopped(reason));
     }
 }
 

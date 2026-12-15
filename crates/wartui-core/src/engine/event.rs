@@ -181,6 +181,8 @@ pub struct ActionBatch {
     pub urgent: Vec<wartui_proto::link::HostToBridge>,
     /// The bridge receiver's database to save ([`EngineConfig::gps_aid`]).
     pub gps_aid: Option<AidAction>,
+    /// End the capture as a quit does, for this reason. Asked once.
+    pub stop: Option<StopReason>,
 }
 
 impl ActionBatch {
@@ -191,6 +193,7 @@ impl ActionBatch {
             && self.bulk.is_empty()
             && self.urgent.is_empty()
             && self.gps_aid.is_none()
+            && self.stop.is_none()
     }
 }
 
@@ -199,9 +202,30 @@ impl ActionBatch {
 pub struct StoreStats {
     /// Rows written.
     pub written: u64,
-    /// Rows dropped because the store fell behind. Losing an observation beats stalling the engine,
-    /// but it must show.
+    /// Rows dropped because the store fell behind and its queue was full. Losing an observation
+    /// beats stalling the engine, but it must show.
     pub dropped: u64,
+    /// Rows lost to a batch that would not commit.
+    pub failed: u64,
+    /// What stopped the batches in `failed`, or `None` while it is 0.
+    pub failure: Option<WriteFailure>,
+}
+
+impl StoreStats {
+    /// Every row lost, whether to a full queue or a failed batch.
+    #[must_use]
+    pub const fn lost(&self) -> u64 {
+        self.dropped.saturating_add(self.failed)
+    }
+}
+
+/// What stopped the store's batches from committing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteFailure {
+    /// The disk is full. It outranks [`Self::Other`] once seen, because it names the fix.
+    Full,
+    /// Anything else SQLite reported. The log has its account.
+    Other,
 }
 
 /// The store's largest figures since they were last taken, for a [`HostSample`].
@@ -213,6 +237,20 @@ pub struct StorePeaks {
     pub commit_us: u64,
 }
 
+/// Why a capture ended itself, rather than being told to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The disk holding it had less than [`crate::space::RESERVE`] left, and no write had found it
+    /// full.
+    LowSpace {
+        /// The bytes free when it stopped.
+        free: u64,
+    },
+    /// A write found the disk full, whatever the free space reads: it could not be read, or
+    /// something else took the space between two samples.
+    DiskFull,
+}
+
 /// What the runtime read for one [`Event::HostSample`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HostSample {
@@ -222,4 +260,7 @@ pub struct HostSample {
     pub peaks: StorePeaks,
     /// The host's own health.
     pub health: Health,
+    /// The bytes free on the disk holding the capture. `None` where it cannot be read, and for a
+    /// watch, which writes no capture.
+    pub free_bytes: Option<u64>,
 }

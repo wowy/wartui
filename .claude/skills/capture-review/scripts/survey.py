@@ -1297,6 +1297,25 @@ def host(db, ctx):
              "lag_peak_us", "store_written", "store_dropped", "store_queue_peak",
              "store_commit_peak_us", "throttled", "soc_temp_mc", "battery_mv", "battery_ma",
              "battery_pct"]
+    # Before the rows: a disk full from the start keeps none of them.
+    kv = ctx.get("kv", {})
+    failed = kv.get("capture.rows_write_failed")
+    if failed:
+        dropped = kv.get("capture.rows_queue_dropped")
+        line = f"  rows lost to failed writes {failed}"
+        if dropped is not None:
+            line += f"  to a full queue {dropped}  in all {int(failed) + int(dropped)}"
+        print(line)
+        flag("WARN", "host", f"{failed} rows lost to failed writes, as on a full disk: the log's "
+             "`dropping N rows` lines say why",
+             "SELECT k, v FROM kv WHERE k LIKE 'capture.rows%'")
+    ended = kv.get("capture.ended_by")
+    if ended:
+        why = {"low_space": "the disk was nearly full", "disk_full": "a write found the disk full"}
+        why = why.get(ended, ended)
+        print(f"  ended by wartui: {why}")
+        flag("INFO", "host", f"wartui ended the capture itself: {why}",
+             "SELECT v FROM kv WHERE k = 'capture.ended_by'")
     rows = [dict(zip(order, r)) for r in db.q(f"SELECT {', '.join(order)} FROM host_status "
                                                "ORDER BY id")]
     if not rows:
