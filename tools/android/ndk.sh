@@ -38,9 +38,19 @@ find_ndk() {
   android_sdk=${ANDROID_HOME:-$default_sdk}
   ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
   if [[ -z $ndk ]]; then
-    # A missing SDK fails the `find`, which is left to the message below.
-    ndk=$(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null |
-      sort -V | tail -n 1) || true
+    # The newest NDK with tools for this host. sdkmanager installs only the x86-64 Linux NDK, so
+    # an arm64 host may hold one newer than the NDK unpacked by hand. With none fit, the newest is
+    # taken, and the check below names what it lacks. A missing SDK fails the `find`, which is
+    # left to the message below.
+    local candidate newest=
+    while IFS= read -r candidate; do
+      newest=${newest:-$candidate}
+      if [[ -d $candidate/toolchains/llvm/prebuilt/$host/bin ]]; then
+        ndk=$candidate
+        break
+      fi
+    done < <(find "$android_sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2> /dev/null | sort -rV)
+    ndk=${ndk:-$newest}
   fi
   [[ -n $ndk && -d $ndk ]] ||
     fail "no NDK: set ANDROID_NDK_HOME, or install one under $android_sdk/ndk"
