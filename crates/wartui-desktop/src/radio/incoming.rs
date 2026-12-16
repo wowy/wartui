@@ -35,6 +35,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, OwnedPermit, Sender};
 use wartui_bridge::ble::WRITE_WITHIN;
 use wartui_bridge::pipe::{Incoming, RadioError, RadioErrorKind};
+use wartui_bridge::reasons::FELL_BEHIND;
 use wartui_proto::ble::ATT_MTU;
 
 /// How many notifications wait for the driver before the link ends.
@@ -48,9 +49,6 @@ const _: () = assert!(
     QUEUE * (ATT_MTU as usize - 3) >= PEAK_RATE * WRITE_WITHIN.as_secs() as usize,
     "the queue fills while a write may still be answered"
 );
-
-/// Why the link ends when the queue fills. The operator sees it as `link down: …`.
-const FELL_BEHIND: &str = "wartui fell too far behind the device over Bluetooth";
 
 /// What a subscription carries: `values`, Up's notifications, then the first of `drops`, the link's
 /// drop. A task reads both from now on and holds up to `capacity` notifications. One more ends the

@@ -521,6 +521,9 @@ fn disconnect(
     over: Option<LinkOver>,
 ) -> Option<Problem> {
     let (line, detail, remedy) = match cause {
+        DisconnectCause::RadioFailed => {
+            (fault(wording::RADIO_FAILED), vec![hint(wording::RADIO_FAILED_DETAIL)], Remedy::Retry)
+        }
         DisconnectCause::RadioOff => {
             (fault(wording::BLUETOOTH_OFF), vec![], Remedy::TurnBluetoothOn)
         }
@@ -614,7 +617,7 @@ mod tests {
     use std::time::Instant;
 
     use wartui_app::settings::Link;
-    use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
+    use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED, USB_DROPPED};
     use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
     use wartui_core::engine::{
         BridgeStatus, EngineConfig, FleetEngine, NodeState, NodeView, Now, Snapshot, StoreStats,
@@ -840,6 +843,7 @@ mod tests {
             DisconnectCause::AwaitingReady,
             DisconnectCause::NotBonded,
             DisconnectCause::MaybeNotBonded,
+            DisconnectCause::RadioFailed,
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
             DisconnectCause::StaleBond,
@@ -922,22 +926,21 @@ mod tests {
     #[test]
     fn device_model_offers_retry_when_usb_transport_names_no_cause() {
         let silent = format!("nothing on usb:1a86:55d3 {ANSWERED} in 6s");
-        let gone = format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}");
+        let gone = format!("the device 44:C0 {NOT_ATTACHED}");
         let port = || "usb:1a86:55d3".to_owned();
         let refused = TransportError::Forbidden { port: port() };
         let source = std::io::Error::other("the last connection's handles are still open");
-        let failed = TransportError::Open { port: port(), source };
+        let failed = TransportError::open(port(), &source);
         // The phone has no words of its own for this one, so it passes through.
-        let split = "could not split usb:1a86:55d3: refused";
+        let split = wartui_bridge::reasons::unusable(&port());
         let cases = [
             (TransportError::NoBridgeFound.to_string(), wording::NO_USB_DEVICE, vec![]),
             (silent, wording::NO_ANSWER, vec![wording::NO_ANSWER_DETAIL]),
-            (format!("{READ_FAILED}: gone"), wording::USB_DROPPED, vec![]),
-            (WRITER_STOPPED.to_owned(), wording::USB_DROPPED, vec![]),
+            (USB_DROPPED.to_owned(), wording::USB_DROPPED, vec![]),
             (gone, wording::UNPLUGGED, vec![]),
             (refused.to_string(), wording::USB_REFUSED, vec![]),
             (failed.to_string(), wording::USB_NOT_OPENED, vec![]),
-            (split.to_owned(), split, vec![]),
+            (split.clone(), split.as_str(), vec![]),
         ];
         for (reason, line, detail) in cases {
             let why = down(&reason, DisconnectCause::Other);

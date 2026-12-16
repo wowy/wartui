@@ -239,7 +239,7 @@ pub fn open_failure(port: &str, os_error: Option<u32>, source: io::Error) -> Tra
     {
         return TransportError::Forbidden { port: port.to_owned() };
     }
-    TransportError::Open { port: port.to_owned(), source }
+    TransportError::open(port, &source)
 }
 
 #[cfg(test)]

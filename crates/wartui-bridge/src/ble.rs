@@ -108,9 +108,9 @@
 //!     mid-pairing ends the same way.
 //!
 //!   `wartui bluetooth pair` acts only on [`DisconnectCause::NotBonded`]. An adapter's
-//!   `PairingFailed` is worded as the timing is, whichever call ended the try, since the stack's
-//!   words name no remedy. Those words go to the log, so a bug report keeps the stack's status.
-//!   It is retried, so a try after the operator opens the pairing window pairs.
+//!   `PairingFailed` is worded as the timing is, whichever call ended the try, and its words go to
+//!   the log as every stack's do (§ "What reaches the operator"). It is retried, so a try after
+//!   the operator opens the pairing window pairs.
 //!
 //! **A bond only this host holds is a timeout on macOS.** CoreBluetooth's connect never
 //! completes and reports no failure, so the transport's timeout at [`CONNECT_WITHIN`] is the only
@@ -168,17 +168,31 @@
 //! app's permission, to forget a stale bond or to name a bridge, so a try that ends on what an OS
 //! names ([`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`],
 //! [`RadioErrorKind::PeerForgotBond`]), or on a search that heard no bridge or several, reports
-//! its own cause (`cause_of`). Its reason is worded as for any failure at that call.
+//! its own cause (`cause_of`), and its reason is the cause's own line at any call: the call's
+//! line would send the operator to the device when the fix is this host's. A search the radio failed reports [`DisconnectCause::RadioFailed`] for any kind the OS
+//! does not name, and no adapter as well: this host's own Bluetooth failed, and each front end
+//! words that for its radio. A radio failure past the search, at the connect, the discovery, the
+//! subscription or a write, is the link's and stays [`DisconnectCause::Other`].
 //! Each is retried as [`DisconnectCause::Other`] is, since the operator's remedy needs no
 //! restart, and the unbonded-drop timing reclassifies only an `Other`. [`DisconnectCause::NoBond`]
 //! is the exception: its remedy is the operator's Connect, a new run, so it ends this one.
+//!
+//! **What reaches the operator.** A reason is a line from [`reasons`](crate::reasons), by the
+//! call that failed, never the stack's words ([`RadioError::text`]): an Android GATT status,
+//! btleplug's or BlueZ's text name no remedy, and some give a device's full address. A try's end
+//! carries those words apart from its reason, and [`supervise`] logs them beside it on the lines
+//! it writes, so one `--log-file` run or one logcat holds both, and no screen shows them.
+//! [`find_advertiser`] has no supervisor, so it logs its own failure's words. A failure is logged
+//! once, where it is reported, and a repeat is one that says the same line in the same words. A
+//! driver's own line is the exception: a desktop's driver ends a link it fell behind on with
+//! [`reasons::FELL_BEHIND`], which no stack says, and that line is passed through.
 //!
 //! **The search's calls are timed too.** A phone's stack answers when it does, which with
 //! Bluetooth off or a callback lost may be never, so the recall of the remembered address, a
 //! scan's start and the OS's listing each get a few seconds ([`RECALL_WITHIN`],
 //! [`SCAN_START_WITHIN`], [`LIST_WITHIN`]). One that does not answer ends the try as a failure,
-//! cause [`DisconnectCause::Other`], and the next try asks again. A phone holds scan starts to a
-//! budget its OS sets, and a start held is not a radio that failed to start, so the scan's
+//! cause [`DisconnectCause::RadioFailed`], and the next try asks again. A phone holds scan starts
+//! to a budget its OS sets, and a start held is not a radio that failed to start, so the scan's
 //! timeout starts only once [`Radio::scan_slot`] resolves.
 //!
 //! **Reconnecting.** Like `serial::supervise`: a failure that repeats is one warning, and a
@@ -198,8 +212,8 @@
 //! **Pairing is not the transport's.** [`find_advertiser`] is its scan alone, for the pairing flow
 //! (`wartui_app::ops`), which pairs through a [`Pairer`](crate::pairer::Pairer).
 //! [`survey`] is a listen alone, for a phone's picker: every bridge heard or listed, none chosen.
-//! It fails with the radio's own error rather than a [`TransportError`], whose text would flatten
-//! the kind a phone names the remedy by.
+//! It fails with the radio's own error rather than a [`TransportError`], so a phone names the
+//! remedy by its kind and keeps its words for the log.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -221,6 +235,7 @@ use crate::pipe::{
     Connected, Connection, Incoming, Radio, RadioError, RadioErrorKind, RadioTraits, Recalled,
     Sighting,
 };
+use crate::reasons::{self, BLUETOOTH_DROPPED, LastDown};
 use crate::remember::BridgeMemory;
 use crate::spec::BridgeSpec;
 use crate::wire::encode_for_wire;
@@ -347,38 +362,10 @@ const fn subscribe_within(pairs: bool) -> Duration {
     if pairs { PAIR_WITHIN } else { CONNECT_WITHIN }
 }
 
-/// The operator's notice that the subscription waits on the OS's pairing dialog for `label`,
-/// worded for macOS when `macos`.
-fn pairing_notice(label: &str, macos: bool) -> String {
-    if macos {
-        format!("pairing: click Connect if macOS shows a dialog for {label}")
-    } else {
-        format!("pairing: accept the dialog if the OS shows one for {label}")
-    }
-}
-
-/// Why a connect to `label` timed out, for the operator. A connect that never completes is how
-/// macOS meets a bond only this host holds, and a scan that `heard` the bridge advertising has
-/// shown it powered and near, so on `macos` that pair gives range first and then the stale
-/// bond's fix, briefly enough for the view's fault box (§ "A bond only this host holds is a
-/// timeout on macOS").
+/// Why a connect to `label` timed out, for the operator: [`reasons::connect_timed_out`] at
+/// [`CONNECT_WITHIN`] (§ "A bond only this host holds is a timeout on macOS").
 fn connect_timeout_text(label: &str, heard: bool, macos: bool) -> String {
-    let secs = CONNECT_WITHIN.as_secs();
-    if heard && macos {
-        format!(
-            "could not connect to {label} in {secs}s, though it advertises. Come closer, or \
-             forget it in System Settings → Bluetooth if the device dropped this Mac's bond, then \
-             pair again."
-        )
-    } else {
-        format!("could not connect to {label} in {secs}s; check the device is powered and in range")
-    }
-}
-
-/// The operator's notice that the subscription that waited on the OS's pairing for `label` is
-/// through, and the bridge's `Ready` has not come.
-fn ready_notice(label: &str) -> String {
-    format!("waiting for {label} to answer")
+    reasons::connect_timed_out(label, CONNECT_WITHIN.as_secs(), heard, macos)
 }
 
 /// The most bytes one write carries at ATT MTU `mtu`: the MTU less its header, capped at
@@ -455,7 +442,7 @@ impl BleTransport {
     ///
     /// # Errors
     /// [`TransportError::Bluetooth`] if the bridge was named by a device path, which names a
-    /// USB port.
+    /// USB port: the transport's own refusal, no stack's failure.
     pub fn start(self) -> Result<LinkHandle, TransportError> {
         if let Some(BridgeSpec::Path(path)) = &self.spec {
             return Err(TransportError::Bluetooth(format!(
@@ -519,14 +506,23 @@ impl Advertiser {
 ///
 /// # Errors
 /// [`TransportError::NoAdapter`], [`TransportError::NotFound`],
-/// [`TransportError::SeveralAdvertising`], or the stack's own failure.
+/// [`TransportError::SeveralAdvertising`], or [`TransportError::Radio`] for a radio call that
+/// failed or went unanswered, worded by its kind, with the stack's words apart
+/// ([`TransportError::said`]).
 pub async fn find_advertiser(
     radio: &dyn Radio,
     spec: Option<&BridgeSpec>,
     preferred: Option<&BridgeSpec>,
 ) -> Result<Advertiser, TransportError> {
     let scanned = scan(radio, spec, preferred).await;
-    let Sighting { peer, octets, name, .. } = scanned.map_err(|missed| missed.error)?;
+    let Sighting { peer, octets, name, .. } =
+        scanned.map_err(|Missed { error, said, .. }| {
+            // No supervisor logs this search's failure, so the stack's words are logged here.
+            if let Some(said) = &said {
+                tracing::warn!(reason = %error, said = %said, "the Bluetooth search failed");
+            }
+            error
+        })?;
     Ok(Advertiser { octets, name, address: peer })
 }
 
@@ -783,22 +779,24 @@ impl Inbound {
 enum End {
     /// The engine dropped its handle.
     HandleDropped,
-    /// It ended, for this reason and cause, after announcing a bridge or before.
-    Over { reason: String, cause: DisconnectCause, announced: bool },
+    /// It ended, for this reason and cause, after announcing a bridge or before. `said` is the
+    /// stack's words, for the log alone (§ "What reaches the operator").
+    Over { reason: String, cause: DisconnectCause, announced: bool, said: Option<String> },
 }
 
 impl End {
     fn failed(reason: impl Into<String>) -> Self {
-        Self::Over { reason: reason.into(), cause: DisconnectCause::Other, announced: false }
+        let reason = reason.into();
+        Self::Over { reason, cause: DisconnectCause::Other, announced: false, said: None }
     }
 }
 
 /// What a try ended on, for the cause it reports ([`cause_of`]).
 #[derive(Debug, Clone, Copy)]
 enum EndedOn<'a> {
-    /// A radio call's failure, of this kind.
+    /// A radio call's failure past the search, of this kind.
     Radio(RadioErrorKind),
-    /// The search's failure.
+    /// The search's failure, a radio call's among them ([`TransportError::Radio`]).
     Search(&'a TransportError),
 }
 
@@ -824,6 +822,20 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
         EndedOn::Search(TransportError::SeveralAdvertising { .. }) => {
             DisconnectCause::SeveralAdvertising
         }
+        // This host's own Bluetooth failed the search, unless the OS named the remedy.
+        EndedOn::Search(TransportError::Radio { kind, .. }) => match kind {
+            RadioErrorKind::PoweredOff => DisconnectCause::RadioOff,
+            RadioErrorKind::Unauthorized => DisconnectCause::NotAuthorized,
+            RadioErrorKind::PeerForgotBond => DisconnectCause::StaleBond,
+            RadioErrorKind::NoBond => DisconnectCause::NoBond,
+            RadioErrorKind::NoAdapter
+            | RadioErrorKind::NotBonded
+            | RadioErrorKind::Disconnected
+            | RadioErrorKind::NoService
+            | RadioErrorKind::PairingFailed
+            | RadioErrorKind::Other => DisconnectCause::RadioFailed,
+        },
+        EndedOn::Search(TransportError::NoAdapter) => DisconnectCause::RadioFailed,
         EndedOn::Search(_) => DisconnectCause::Other,
     }
 }
@@ -834,35 +846,62 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
 struct Missed {
     error: TransportError,
     cause: DisconnectCause,
+    /// The stack's words, for the log: [`TransportError::NoAdapter`] carries none of its own.
+    said: Option<String>,
 }
 
 impl Missed {
     /// A radio call's failure during the search.
     fn radio(error: RadioError) -> Self {
-        Self { cause: cause_of(EndedOn::Radio(error.kind)), error: transport_error(error) }
+        let said = Some(error.text.clone());
+        Self { said, ..Self::from(transport_error(error)) }
     }
 }
 
 impl From<TransportError> for Missed {
     fn from(error: TransportError) -> Self {
-        Self { cause: cause_of(EndedOn::Search(&error)), error }
+        let said = error.said().map(str::to_owned);
+        Self { cause: cause_of(EndedOn::Search(&error)), error, said }
     }
 }
 
-/// Why a connection's write or subscription failed.
+/// Why a connection's call failed: the operator's line and cause, and the stack's words for the
+/// log.
 struct Failure {
     reason: String,
     cause: DisconnectCause,
+    said: Option<String>,
 }
 
 impl Failure {
-    fn other(reason: String) -> Self {
-        Self { reason, cause: DisconnectCause::Other }
+    fn other(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), cause: DisconnectCause::Other, said: None }
     }
 
-    /// A radio call's failure of `kind`, for `reason`.
-    const fn radio(reason: String, kind: RadioErrorKind) -> Self {
-        Self { reason, cause: cause_of(EndedOn::Radio(kind)) }
+    /// A radio call's failure `error`, for `reason`, the stage's line: its kind names the cause,
+    /// and its words go to the log. A kind the OS names says its own line, whatever the stage, so
+    /// the fix it gives is the cause's.
+    fn radio(reason: impl Into<String>, error: RadioError) -> Self {
+        let cause = cause_of(EndedOn::Radio(error.kind));
+        let reason = match error.kind {
+            RadioErrorKind::PoweredOff
+            | RadioErrorKind::Unauthorized
+            | RadioErrorKind::PeerForgotBond
+            | RadioErrorKind::NoBond => reasons::radio_failed(error.kind).to_owned(),
+            RadioErrorKind::NoAdapter
+            | RadioErrorKind::NotBonded
+            | RadioErrorKind::Disconnected
+            | RadioErrorKind::NoService
+            | RadioErrorKind::PairingFailed
+            | RadioErrorKind::Other => reason.into(),
+        };
+        Self { reason, cause, said: Some(error.text) }
+    }
+
+    /// The connection's end it makes, after announcing a bridge or before.
+    fn end(self, announced: bool) -> End {
+        let Self { reason, cause, said } = self;
+        End::Over { reason, cause, announced, said }
     }
 }
 
@@ -885,35 +924,36 @@ struct Course {
     scan_settled: bool,
 }
 
-/// A [`RadioError`] as the transport reports it.
+/// A [`RadioError`] of the search as the transport reports it: worded by its kind, its words kept
+/// for the log.
 fn transport_error(error: RadioError) -> TransportError {
     match error.kind {
         RadioErrorKind::NoAdapter => TransportError::NoAdapter,
-        _ => TransportError::Bluetooth(error.text),
+        kind => TransportError::Radio { kind, said: error.text },
     }
 }
 
 /// Keep a link up: find the bridge, serve the connection, report the failure, try again.
 async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
-    let mut previous: Option<String> = None;
+    let mut previous = LastDown::default();
     let mut delay = transport.reconnect_delay;
     let mut course = Course::default();
     loop {
         let unreported = previous.is_none();
         let end = attempt(&transport, &mut plumbing, &mut course, unreported);
-        let (reason, cause) = match end.await {
+        let (reason, cause, said) = match end.await {
             End::HandleDropped => return,
-            End::Over { reason, cause: DisconnectCause::NoBond, .. } => {
+            End::Over { reason, cause: DisconnectCause::NoBond, said, .. } => {
                 // Only a new transport from the operator's Connect may pair, so the run ends here
                 // (§ "Only the operator's Connect pairs").
-                tracing::warn!(reason = %reason, "Bluetooth link down");
+                tracing::warn!(reason = %reason, said = said.as_deref(), "Bluetooth link down");
                 let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::NoBond };
                 let _ = plumbing.events.send(down).await;
                 return;
             }
-            End::Over { reason, cause, announced: true } => {
-                tracing::warn!(reason = %reason, "Bluetooth link down");
-                previous = None;
+            End::Over { reason, cause, announced: true, said } => {
+                tracing::warn!(reason = %reason, said = said.as_deref(), "Bluetooth link down");
+                previous = LastDown::default();
                 delay = transport.reconnect_delay;
                 let down = LinkEvent::Disconnected { reason, cause };
                 if plumbing.events.send(down).await.is_err() {
@@ -924,13 +964,13 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
                 }
                 continue;
             }
-            End::Over { reason, cause, announced: false } => (reason, cause),
+            End::Over { reason, cause, announced: false, said } => (reason, cause, said),
         };
-        if previous.as_deref() == Some(reason.as_str()) {
-            tracing::debug!(reason = %reason, "Bluetooth link still down");
+        let said = said.as_deref();
+        if previous.repeats(&reason, said) {
+            tracing::debug!(reason = %reason, said, "Bluetooth link still down");
         } else {
-            tracing::warn!(reason = %reason, retry_in = ?delay, "Bluetooth link down");
-            previous = Some(reason.clone());
+            tracing::warn!(reason = %reason, said, retry_in = ?delay, "Bluetooth link down");
         }
         if plumbing.events.send(LinkEvent::Disconnected { reason, cause }).await.is_err() {
             return;
@@ -1000,10 +1040,11 @@ async fn unless_dropped(
             return Err(End::HandleDropped);
         }
     };
-    found.map_err(|Missed { error, cause }| End::Over {
+    found.map_err(|Missed { error, cause, said }| End::Over {
         reason: error.to_string(),
         cause,
         announced: false,
+        said,
     })
 }
 
@@ -1153,8 +1194,8 @@ async fn listen(
             sighting = sightings.next() => match sighting {
                 Some(sighting) => hearing.note(sighting),
                 None => {
-                    let stopped = "the Bluetooth adapter stopped reporting".to_owned();
-                    return Err(TransportError::Bluetooth(stopped).into());
+                    let said = "the Bluetooth adapter stopped reporting".to_owned();
+                    return Err(TransportError::Radio { kind: RadioErrorKind::Other, said }.into());
                 }
             },
             () = tokio::time::sleep_until(wake) => {}
@@ -1284,9 +1325,7 @@ async fn connect(
     let Connected { mut connection, made } = match connecting {
         Ok(Ok(connected)) => connected,
         Ok(Err(e)) => {
-            let Failure { reason, cause } =
-                Failure::radio(format!("could not connect to {label}: {e}"), e.kind);
-            return reworded(End::Over { reason, cause, announced: false }, &label, unreported);
+            return reworded(Failure::radio(reasons::connect_failed(&label), e).end(false), &label);
         }
         Err(_) => {
             // The connect is still pending in the OS, and could complete after this process has
@@ -1304,14 +1343,13 @@ async fn connect(
     let end = match end {
         // The C6 drops an unbonded central about 10 s after it connects, and the timing is all
         // that says so.
-        End::Over { announced: false, cause: DisconnectCause::Other, .. }
+        End::Over { announced: false, cause: DisconnectCause::Other, said, .. }
             if dropped_as_unbonded(connected_at.map(|at| at.elapsed()), false)
                 && !connection.is_connected().await =>
         {
-            let Failure { reason, cause } = maybe_refusal(&label);
-            End::Over { reason, cause, announced: false }
+            maybe_refusal(&label, said).end(false)
         }
-        end => reworded(end, &label, unreported),
+        end => reworded(end, &label),
     };
     // A quit lets the bridge go at once; any other end leaves the subscription to the next
     // connection, which the bridge serves from its first `Ready`.
@@ -1357,12 +1395,10 @@ async fn discover(
     match tokio::time::timeout(CONNECT_WITHIN, discovering).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) if e.kind == RadioErrorKind::NoService => {
-            Err(Failure::other(format!("{label} offers no wartui link service")))
+            Err(Failure { said: Some(e.text), ..Failure::other(reasons::not_a_device(label)) })
         }
-        Ok(Err(e)) => {
-            Err(Failure::radio(format!("could not read {label}'s services: {e}"), e.kind))
-        }
-        Err(_) => Err(Failure::other(format!("{label} did not list its services"))),
+        Ok(Err(e)) => Err(Failure::radio(reasons::dropped_before_answer(label), e)),
+        Err(_) => Err(Failure::other(reasons::did_not_answer(label))),
     }
 }
 
@@ -1400,7 +1436,7 @@ async fn subscribe<T>(
                     tracing::debug!(bridge = %label, "the subscription waits on the OS's pairing");
                 }
                 let waiting = LinkEvent::Disconnected {
-                    reason: pairing_notice(label, macos),
+                    reason: reasons::pairing_notice(label, macos),
                     cause: DisconnectCause::AwaitingPairing,
                 };
                 // A dropped handle ends the wait in `unless_closed`.
@@ -1413,7 +1449,7 @@ async fn subscribe<T>(
         Ok(Ok(subscribed)) => {
             if sent {
                 let through = LinkEvent::Disconnected {
-                    reason: ready_notice(label),
+                    reason: reasons::ready_notice(label),
                     cause: DisconnectCause::AwaitingReady,
                 };
                 // A dropped handle ends the connection in `unless_closed`.
@@ -1421,9 +1457,9 @@ async fn subscribe<T>(
             }
             Ok(subscribed)
         }
-        Ok(Err(e)) if e.kind == RadioErrorKind::NotBonded => Err(refusal(label)),
-        Ok(Err(e)) => Err(Failure::radio(format!("could not subscribe to {label}: {e}"), e.kind)),
-        Err(_) => Err(Failure::other(format!("{label} did not answer the subscription"))),
+        Ok(Err(e)) if e.kind == RadioErrorKind::NotBonded => Err(refusal(label, e.text)),
+        Ok(Err(e)) => Err(Failure::radio(reasons::dropped_before_answer(label), e)),
+        Err(_) => Err(Failure::other(reasons::did_not_answer(label))),
     }
 }
 
@@ -1461,8 +1497,15 @@ async fn pump(
     tokio::pin!(ready_warn);
     let mut warned = false;
     let mut ever_announced = false;
-    let failed = |Failure { reason, cause }, announced| End::Over { reason, cause, announced };
-    let over = |reason: &str, announced| failed(Failure::other(reason.to_owned()), announced);
+    // Every end of a connection that was up reads alike, whatever the stack said, but the
+    // driver's own.
+    let dropped = |error: RadioError| {
+        if error.text == reasons::FELL_BEHIND {
+            Failure::other(reasons::FELL_BEHIND)
+        } else {
+            Failure::radio(BLUETOOTH_DROPPED, error)
+        }
+    };
 
     loop {
         tokio::select! {
@@ -1470,13 +1513,11 @@ async fn pump(
             heard = incoming.next() => {
                 let value = match heard {
                     Some(Incoming::Notified(value)) => value,
-                    Some(Incoming::Dropped(e)) if e.kind == RadioErrorKind::Disconnected => {
-                        return over("the device disconnected", ever_announced);
+                    Some(Incoming::Dropped(e)) => return dropped(e).end(ever_announced),
+                    None => {
+                        let ended = RadioError::new(RadioErrorKind::Other, "notifications ended");
+                        return dropped(ended).end(ever_announced);
                     }
-                    Some(Incoming::Dropped(e)) => {
-                        return failed(Failure::radio(e.text, e.kind), ever_announced);
-                    }
-                    None => return over("notifications ended", ever_announced),
                 };
                 for heard in inbound.feed(&value, Instant::now()) {
                     match heard {
@@ -1488,12 +1529,13 @@ async fn pump(
                             transport.memory.remember_bluetooth(mac, peer.to_owned());
                         }
                         Heard::WrongBridge(mac) => {
+                            let octets = mac::short(&mac).to_string();
                             let named = wanted.as_ref().map(ToString::to_string);
-                            return End::failed(format!(
-                                "the device that answered is {}, not {}",
-                                mac::full(&mac),
-                                named.unwrap_or_default()
-                            ));
+                            let failure = Failure {
+                                said: named.map(|named| format!("{} is not {named}", mac::full(&mac))),
+                                ..Failure::other(reasons::wrong_device(&octets))
+                            };
+                            return failure.end(false);
                         }
                         Heard::Event(event) => {
                             let ready = event.ready();
@@ -1523,7 +1565,8 @@ async fn pump(
             }
             _ = alive.tick() => {
                 if !connection.is_connected().await {
-                    return over("the device disconnected", ever_announced);
+                    let gone = RadioError::new(RadioErrorKind::Disconnected, "the OS lost the link");
+                    return dropped(gone).end(ever_announced);
                 }
             }
             () = &mut ready_warn, if !warned && !inbound.announced() => {
@@ -1581,7 +1624,7 @@ async fn until_closed<T>(
         done = done => done,
         () = plumbing.events.closed() => return Err(End::HandleDropped),
     };
-    done.map_err(|Failure { reason, cause }| End::Over { reason, cause, announced })
+    done.map_err(|failure| failure.end(announced))
 }
 
 /// Offer `first`, then every command already queued, to `writer`'s group until it refuses one,
@@ -1622,53 +1665,50 @@ async fn send(
                 let refused =
                     write.kind == WriteKind::Request && e.kind == RadioErrorKind::NotBonded;
                 return Err(if refused {
-                    refusal(label)
+                    refusal(label, e.text)
                 } else {
-                    Failure::radio(format!("write failed: {e}"), e.kind)
+                    Failure::radio(BLUETOOTH_DROPPED, e)
                 });
             }
             Err(_) => {
-                return Err(Failure::other(format!(
-                    "a write to the device was not answered in {}s",
-                    WRITE_WITHIN.as_secs()
-                )));
+                let unanswered = format!("unanswered in {}s", WRITE_WITHIN.as_secs());
+                return Err(Failure {
+                    said: Some(unanswered),
+                    ..Failure::other(reasons::STOPPED_ANSWERING)
+                });
             }
         }
     }
     Ok(())
 }
 
-/// The C6's refusal of this host for want of a bond ([`RadioErrorKind::NotBonded`]).
-fn refusal(label: &str) -> Failure {
+/// The C6's refusal of this host for want of a bond ([`RadioErrorKind::NotBonded`]), in the
+/// stack's words `said`.
+fn refusal(label: &str, said: String) -> Failure {
     Failure {
         reason: TransportError::NotBonded { bridge: label.to_owned() }.to_string(),
         cause: DisconnectCause::NotBonded,
+        said: Some(said),
     }
 }
 
 /// A drop that may be the C6's refusal of this host for want of a bond: the drop's timing in
-/// [`connect`], or the adapter's [`RadioErrorKind::PairingFailed`].
-fn maybe_refusal(label: &str) -> Failure {
+/// [`connect`], or the adapter's [`RadioErrorKind::PairingFailed`]. `said` is the stack's words
+/// for the drop.
+fn maybe_refusal(label: &str, said: Option<String>) -> Failure {
     Failure {
         reason: TransportError::MaybeNotBonded { bridge: label.to_owned() }.to_string(),
         cause: DisconnectCause::MaybeNotBonded,
+        said,
     }
 }
 
 /// `end`, with [`maybe_refusal`]'s reason when its cause is [`DisconnectCause::MaybeNotBonded`],
-/// whichever call it ended at. The stack's words for a failed pairing name no remedy, so they go
-/// to the log, which a bug report carries, at info only while the failure is `unreported`.
-fn reworded(end: End, label: &str, unreported: bool) -> End {
+/// whichever call it ended at. Its stack's words stay with it for the log.
+fn reworded(end: End, label: &str) -> End {
     match end {
-        End::Over { reason: said, cause: DisconnectCause::MaybeNotBonded, announced } => {
-            let failed = "the pairing failed before the device served this host";
-            if unreported {
-                tracing::info!(bridge = %label, said = %said, "{failed}");
-            } else {
-                tracing::debug!(bridge = %label, said = %said, "{failed}");
-            }
-            let Failure { reason, cause } = maybe_refusal(label);
-            End::Over { reason, cause, announced }
+        End::Over { cause: DisconnectCause::MaybeNotBonded, announced, said, .. } => {
+            maybe_refusal(label, said).end(announced)
         }
         end => end,
     }
@@ -1689,9 +1729,10 @@ mod tests {
     use super::{
         BridgeSpec, CONNECT_WITHIN, End, Hearing, IDENTIFY_EVERY, PAIR_WITHIN,
         PAIRING_NOTICE_AFTER, asker, awaits_pairing, choose, connect_timeout_text, may_pair,
-        notice_allowance, pairing_notice, ready_notice, subscribe, subscribe_within, unless_closed,
+        notice_allowance, subscribe, subscribe_within, unless_closed,
     };
     use crate::pipe::{RadioError, Sighting};
+    use crate::reasons::{pairing_notice, ready_notice};
     use crate::{DisconnectCause, LinkEvent, link_pair};
 
     fn spec(text: &str) -> BridgeSpec {
@@ -1775,7 +1816,7 @@ mod tests {
         let start = Instant::now();
         let failed = subscribe(unanswered(), ("44:C0", true), false, false, &events).await.err();
         let failure = failed.expect("an unanswered subscription fails");
-        assert_eq!(failure.reason, "44:C0 did not answer the subscription");
+        assert_eq!(failure.reason, "44:C0 connected over Bluetooth but did not answer");
         assert_eq!(start.elapsed(), CONNECT_WITHIN);
         assert!(heard.try_recv().is_err(), "no notice where the OS pairs beforehand");
     }
@@ -1797,7 +1838,7 @@ mod tests {
         assert_eq!(cause, DisconnectCause::AwaitingPairing);
         let failed = subscribing.await.err();
         let failure = failed.expect("an unanswered subscription fails");
-        assert_eq!(failure.reason, "44:C0 did not answer the subscription");
+        assert_eq!(failure.reason, "44:C0 connected over Bluetooth but did not answer");
         assert_eq!(start.elapsed(), PAIR_WITHIN);
         assert!(heard.try_recv().is_err(), "the notice is sent once");
     }

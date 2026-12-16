@@ -184,6 +184,8 @@ pub enum LinkFaultKind {
     NotBonded,
     /// The bridge dropped this host before serving it, as it drops a host it holds no bond for.
     MaybeNotBonded,
+    /// This host's own Bluetooth failed the search, or it has no adapter.
+    RadioFailed,
     /// The OS's Bluetooth is turned off.
     RadioOff,
     /// The OS does not let this app use Bluetooth.
@@ -331,6 +333,7 @@ fn link(snapshot: &Snapshot, notes: &mut Vec<Note>, faults: &mut Vec<Fault>) {
         Some(DisconnectCause::MaybeNotBonded) => {
             faults.extend(fault(LinkFaultKind::MaybeNotBonded));
         }
+        Some(DisconnectCause::RadioFailed) => faults.extend(fault(LinkFaultKind::RadioFailed)),
         Some(DisconnectCause::RadioOff) => faults.extend(fault(LinkFaultKind::RadioOff)),
         Some(DisconnectCause::NotAuthorized) => faults.extend(fault(LinkFaultKind::NotAuthorized)),
         Some(DisconnectCause::StaleBond) => faults.extend(fault(LinkFaultKind::StaleBond)),

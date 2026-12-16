@@ -279,12 +279,9 @@ impl FdPorts {
     /// open's handles have dropped (`//!`).
     fn open_pipe(&self, port: &str) -> Result<Pipe, TransportError> {
         // Declared first, so on an early return it is dropped after what was claimed.
-        let held = self.turn.take(HANDLES_CLOSE_WITHIN).ok_or_else(|| TransportError::Open {
-            port: port.to_owned(),
-            source: io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "the last connection's handles are still open",
-            ),
+        let held = self.turn.take(HANDLES_CLOSE_WITHIN).ok_or_else(|| {
+            let still = "the last connection's handles are still open";
+            TransportError::open(port, &io::Error::new(io::ErrorKind::ResourceBusy, still))
         })?;
         let claim = |number: u8| {
             // Detaching takes the interface from a kernel `cdc_acm` that holds it.
@@ -311,7 +308,7 @@ impl FdPorts {
                 CONTROL_WAIT,
             )
             .wait()
-            .map_err(|e| TransportError::Open { port: port.to_owned(), source: e.into() })?;
+            .map_err(|e| TransportError::open(port, &e.into()))?;
         let endpoint_failure = |e: nusb::Error| {
             let os_error = e.os_error();
             open_failure(port, os_error, e.into())
@@ -348,13 +345,11 @@ impl Ports for FdPorts {
     fn open(&self, candidate: &PortCandidate) -> Result<Box<dyn SerialPipe>, TransportError> {
         let port = candidate.path.as_str();
         if port != self.candidate.path {
-            return Err(TransportError::Open {
-                port: port.to_owned(),
-                source: io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("the USB descriptor reaches {} alone", self.candidate.path),
-                ),
-            });
+            let alone = format!("the USB descriptor reaches {} alone", self.candidate.path);
+            return Err(TransportError::open(
+                port,
+                &io::Error::new(io::ErrorKind::NotFound, alone),
+            ));
         }
         Ok(Box::new(self.open_pipe(port)?))
     }

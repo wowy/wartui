@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use wartui_proto::bus::Slot;
 use wartui_proto::link::{BridgeToHost, HostToBridge, LogStr, ToNodeBody};
-use wartui_proto::mac::{self, Mac};
+use wartui_proto::mac::Mac;
 
 use super::fake::{
     Call, Connects, Did, Discovers, FakeBridge, FakeRadio, LINUX, MACOS, PHONE, Subscribes, Writes,
@@ -15,13 +15,20 @@ use super::fake::{
 use super::{
     ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LIST_WITHIN, LISTEN_FOR,
     MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN, SCAN_FOR, SCAN_START_WITHIN,
-    WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser, pairing_notice, ready_notice,
-    survey,
+    WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser, survey,
 };
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
+use crate::reasons::{
+    BLUETOOTH_DROPPED, RADIO_NOT_RESPONDING, STOPPED_ANSWERING, pairing_notice, ready_notice,
+    stack_words_in,
+};
 use crate::remember::BridgeMemory;
 use crate::spec::BridgeSpec;
 use crate::{BridgeInfo, DisconnectCause, LinkEvent, LinkHandle, TransportError};
+
+/// The reason a connect to bridge A that the OS failed gives, whatever the OS said.
+const CONNECT_FAILED: &str =
+    "could not connect to 44:C0 over Bluetooth; check the device is powered and in range";
 
 /// The longest any test waits on one event, on the paused clock.
 const WITHIN: Duration = Duration::from_secs(600);
@@ -239,7 +246,8 @@ async fn ble_scan_reports_adapter_failure_when_sightings_end() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     fake.end_sightings();
-    assert_eq!(reason(&mut handle).await, "Bluetooth: the Bluetooth adapter stopped reporting");
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!((reason.as_str(), cause), (RADIO_NOT_RESPONDING, DisconnectCause::RadioFailed));
     assert_eq!(fake.did(), [Did::ScanStarted, Did::ScanStopped]);
 }
 
@@ -248,7 +256,9 @@ async fn ble_link_reports_no_adapter_when_radio_has_none() {
     let fake = FakeRadio::without_adapter();
     let mut handle = start(named(&fake));
 
-    assert_eq!(reason(&mut handle).await, TransportError::NoAdapter.to_string());
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!(reason, TransportError::NoAdapter.to_string());
+    assert_eq!(cause, DisconnectCause::RadioFailed);
 }
 
 #[tokio::test(start_paused = true)]
@@ -270,7 +280,7 @@ async fn ble_link_scans_every_later_try_when_direct_connection_failed() {
     let mut handle = start(named(&fake).remember_in(memory));
 
     for _ in 0..3 {
-        assert_eq!(reason(&mut handle).await, "could not connect to 44:C0: refused");
+        assert_eq!(reason(&mut handle).await, CONNECT_FAILED);
     }
     assert_eq!(count(&fake, |did| matches!(did, Did::Recall(_))), 1);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 2);
@@ -284,8 +294,7 @@ async fn ble_link_retries_when_scan_never_starts() {
     let mut handle = start(named(&fake));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "Bluetooth: the Bluetooth adapter did not start a scan");
-    assert_eq!(cause, DisconnectCause::Other);
+    assert_eq!((reason.as_str(), cause), (RADIO_NOT_RESPONDING, DisconnectCause::RadioFailed));
     assert_eq!(start_at.elapsed(), SCAN_START_WITHIN);
     // The scan the OS may yet start is stopped.
     assert_eq!(fake.did()[..2], [Did::ScanStarted, Did::ScanStopped]);
@@ -301,8 +310,7 @@ async fn ble_link_retries_when_recall_never_answers() {
     let mut handle = start(named(&fake).remember_in(memory));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "Bluetooth: the Bluetooth adapter did not look up the remembered device");
-    assert_eq!(cause, DisconnectCause::Other);
+    assert_eq!((reason.as_str(), cause), (RADIO_NOT_RESPONDING, DisconnectCause::RadioFailed));
     assert_eq!(start_at.elapsed(), RECALL_WITHIN);
     until(|| count(&fake, |did| matches!(did, Did::Recall(_))) == 2).await;
 }
@@ -317,8 +325,7 @@ async fn ble_link_retries_when_listing_never_answers() {
     let mut handle = start(BleTransport::new(fake.radio()));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "Bluetooth: the Bluetooth adapter did not list its devices");
-    assert_eq!(cause, DisconnectCause::Other);
+    assert_eq!((reason.as_str(), cause), (RADIO_NOT_RESPONDING, DisconnectCause::RadioFailed));
     assert_eq!(start_at.elapsed(), LISTEN_FOR + LIST_WITHIN);
     until(|| count(&fake, |did| *did == Did::Known) == 2).await;
 }
@@ -456,7 +463,7 @@ async fn ble_link_reconnects_to_settled_peer_without_scan_when_link_drops() {
     connected(&mut handle).await;
 
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 1);
     assert_eq!(count(&fake, |did| matches!(did, Did::Connect(peer, _) if peer == PEER_A)), 2);
@@ -472,7 +479,7 @@ async fn settled_then_timed_out(traits: crate::pipe::RadioTraits) -> (FakeRadio,
 
     fake.set_connects(PEER_A, Connects::Never);
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     // Nothing has been heard yet, so the first timeout gives power and range.
     assert_eq!(reason(&mut handle).await, connect_timeout_text("44:C0", false, traits.macos));
     (fake, handle)
@@ -496,7 +503,7 @@ async fn ble_link_reconnects_without_scan_again_when_rescanned_bridge_answers_re
     assert_eq!(scans, 2, "the try after the timeout scanned");
 
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     assert_eq!(connected(&mut handle).await.mac, MAC_A);
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), scans);
 }
@@ -559,7 +566,8 @@ async fn ble_link_refuses_bridge_when_ready_names_another_address() {
     let named = spec("02:00:5E:10:44:C0");
     let mut handle = start(BleTransport::with_spec(fake.radio(), named.clone()));
 
-    let wrong = format!("the device that answered is {}, not {named}", mac::full(&other));
+    // Its last two octets alone, which the named address shares: never a full address.
+    let wrong = "another device ending in 44:C0 answered, not the one named";
     assert_eq!(reason(&mut handle).await, wrong);
 }
 
@@ -603,8 +611,7 @@ async fn ble_link_reports_connect_failure_when_os_refuses() {
     let mut handle = start(named(&fake));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "could not connect to 44:C0: Peripheral no longer available");
-    assert_eq!(cause, DisconnectCause::Other);
+    assert_eq!((reason.as_str(), cause), (CONNECT_FAILED, DisconnectCause::Other));
 }
 
 #[tokio::test(start_paused = true)]
@@ -615,7 +622,7 @@ async fn ble_link_reports_radio_off_and_retries_when_connect_fails_powered_off()
 
     for _ in 0..2 {
         let (reason, cause) = disconnected(&mut handle).await;
-        assert_eq!(reason, "could not connect to 44:C0: Bluetooth is off");
+        assert_eq!(reason, crate::reasons::RADIO_OFF);
         assert_eq!(cause, DisconnectCause::RadioOff);
     }
     assert_eq!(count(&fake, |did| matches!(did, Did::Connect(..))), 2, "tried again");
@@ -628,7 +635,7 @@ async fn ble_link_reports_not_authorized_when_connect_fails_unauthorized() {
     let mut handle = start(named(&fake));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "could not connect to 44:C0: not allowed");
+    assert_eq!(reason, crate::reasons::NOT_ALLOWED);
     assert_eq!(cause, DisconnectCause::NotAuthorized);
 }
 
@@ -640,7 +647,7 @@ async fn ble_link_reports_stale_bond_when_connect_fails_peer_forgot_bond() {
     let mut handle = start(named(&fake));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, format!("could not connect to 44:C0: {text}"));
+    assert_eq!(reason, crate::reasons::DEVICE_FORGOT);
     assert_eq!(cause, DisconnectCause::StaleBond);
 }
 
@@ -649,7 +656,7 @@ async fn ble_link_reports_no_link_service_when_bridge_offers_none() {
     let fake = radio([FakeBridge { discovers: Discovers::NoService, ..bridge_a() }]);
     let mut handle = start(named(&fake));
 
-    assert_eq!(reason(&mut handle).await, "44:C0 offers no wartui link service");
+    assert_eq!(reason(&mut handle).await, "44:C0 did not answer as a wartui device over Bluetooth");
     assert_eq!(fake.did().last(), Some(&Did::Close { unsubscribe: false }));
 }
 
@@ -724,7 +731,7 @@ async fn ble_link_reports_other_when_bonded_link_drops_before_subscription() {
     let mut handle = start(named(&fake));
 
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, format!("could not subscribe to 44:C0: {GATT_257}"));
+    assert_eq!(reason, "the Bluetooth connection to 44:C0 dropped before the device answered");
     assert_eq!(cause, DisconnectCause::Other);
 }
 
@@ -751,7 +758,7 @@ async fn ble_link_keeps_radio_off_when_link_drops_powered_off_before_ready() {
 
     fake.drop_link_as(PEER_A, RadioError::new(RadioErrorKind::PoweredOff, "Bluetooth is off"));
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!((reason.as_str(), cause), ("Bluetooth is off", DisconnectCause::RadioOff));
+    assert_eq!((reason.as_str(), cause), (crate::reasons::RADIO_OFF, DisconnectCause::RadioOff));
 }
 
 #[tokio::test(start_paused = true)]
@@ -764,7 +771,7 @@ async fn ble_link_does_not_guess_bonding_when_os_already_held_the_link() {
 
     fake.drop_link(PEER_A);
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!(reason, "the device disconnected");
+    assert_eq!(reason, BLUETOOTH_DROPPED);
     assert_eq!(cause, DisconnectCause::Other);
 }
 
@@ -794,7 +801,7 @@ async fn ble_link_sends_no_pairing_notice_when_run_has_settled() {
 
     fake.set_subscribes(PEER_A, Subscribes::After(Duration::from_secs(5)));
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     assert!(matches!(next(&mut handle).await, LinkEvent::Connected(_)), "no notice between");
 }
 
@@ -820,7 +827,7 @@ async fn ended(handle: &mut LinkHandle) -> bool {
 }
 
 /// The reason a connect gives when the fake OS holds no bond and may not pair.
-const NO_BOND: &str = "could not connect to 44:C0: this host holds no bond for the device";
+const NO_BOND: &str = crate::reasons::HOST_FORGOT;
 
 #[tokio::test(start_paused = true)]
 async fn ble_link_ends_without_retry_when_settled_reconnect_finds_no_pairing() {
@@ -831,7 +838,7 @@ async fn ble_link_ends_without_retry_when_settled_reconnect_finds_no_pairing() {
 
     fake.set_bonded_here(PEER_A, false);
     fake.drop_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     assert_eq!(disconnected(&mut handle).await, (NO_BOND.to_owned(), DisconnectCause::NoBond));
     assert!(ended(&mut handle).await);
 
@@ -971,7 +978,7 @@ async fn ble_link_ends_connection_when_write_is_not_answered_in_time() {
     fake.set_writes(PEER_A, Writes::NeverAnswered);
     handle.send_bulk(HostToBridge::GetStatus).expect("queued");
     let sent_at = Instant::now();
-    assert_eq!(reason(&mut handle).await, "a write to the device was not answered in 5s");
+    assert_eq!(reason(&mut handle).await, STOPPED_ANSWERING);
     assert_eq!(sent_at.elapsed(), WRITE_WITHIN);
     assert_eq!(handle.written_count(), 1, "lost with the connection, so done");
 }
@@ -997,7 +1004,7 @@ async fn ble_link_reports_disconnect_when_bridge_drops() {
 
     fake.drop_link(PEER_A);
     let (reason, cause) = disconnected(&mut handle).await;
-    assert_eq!((reason.as_str(), cause), ("the device disconnected", DisconnectCause::Other));
+    assert_eq!((reason.as_str(), cause), (BLUETOOTH_DROPPED, DisconnectCause::Other));
     assert_eq!(fake.did().last(), Some(&Did::Close { unsubscribe: false }));
 }
 
@@ -1011,7 +1018,7 @@ async fn ble_link_reports_disconnect_when_os_says_link_is_gone() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     fake.lose_link(PEER_A);
-    assert_eq!(reason(&mut handle).await, "the device disconnected");
+    assert_eq!(reason(&mut handle).await, BLUETOOTH_DROPPED);
     assert_eq!(start_at.elapsed(), ALIVE_EVERY);
 }
 
@@ -1087,4 +1094,216 @@ async fn ble_link_closes_without_unsubscribe_when_handle_is_dropped_before_subsc
 
     handle.close().await;
     assert_eq!(fake.did().last(), Some(&Did::Close { unsubscribe: false }));
+}
+
+// The stack's words.
+
+/// A stack's words at their worst: a status, its jargon and a library's name.
+const POISON: &str = "GATT status 257 CCCD D-Bus btleplug";
+
+/// Every kind a radio call can fail as.
+const KINDS: [RadioErrorKind; 10] = [
+    RadioErrorKind::NoAdapter,
+    RadioErrorKind::NotBonded,
+    RadioErrorKind::Disconnected,
+    RadioErrorKind::NoService,
+    RadioErrorKind::PoweredOff,
+    RadioErrorKind::Unauthorized,
+    RadioErrorKind::PeerForgotBond,
+    RadioErrorKind::NoBond,
+    RadioErrorKind::PairingFailed,
+    RadioErrorKind::Other,
+];
+
+/// That `text`, a line a screen shows, holds none of [`POISON`].
+fn assert_plain(text: &str, what: &str) {
+    assert_eq!(stack_words_in(text), None, "{what}: {text}");
+    for word in ["257", "btleplug", "D-Bus", "CCCD"] {
+        assert!(!text.contains(word), "{what}: {text}");
+    }
+}
+
+/// The first `Disconnected` reason `transport` gives.
+async fn first_down(transport: BleTransport) -> String {
+    reason(&mut start(transport)).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_stack_words_out_of_reason_when_search_call_fails() {
+    for kind in KINDS {
+        let error = || RadioError::new(kind, POISON);
+        // The scan's start.
+        let fake = radio([bridge_a()]);
+        fake.fails(Call::Scan, error());
+        assert_plain(&first_down(named(&fake)).await, &format!("scan, {kind:?}"));
+
+        // The OS's listing, read once the listen is over.
+        let late = FakeBridge { advertises: Some(Duration::from_secs(5)), ..bridge_a() };
+        let fake = radio([late]);
+        fake.fails(Call::Known, error());
+        let unnamed = BleTransport::new(fake.radio());
+        assert_plain(&first_down(unnamed).await, &format!("listing, {kind:?}"));
+
+        // The recall of the remembered address.
+        let fake = radio([FakeBridge { recalled: true, ..bridge_a() }]);
+        fake.fails(Call::Recall, error());
+        let memory = BridgeMemory::holding(Some(MAC_A)).on_bluetooth(Some(PEER_A.to_owned()));
+        let transport = named(&fake).remember_in(memory);
+        assert_plain(&first_down(transport).await, &format!("recall, {kind:?}"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_find_advertiser_keeps_stack_words_out_of_error_when_search_call_fails() {
+    for kind in KINDS {
+        for call in [Call::Scan, Call::Known] {
+            let fake = radio([]);
+            fake.fails(call, RadioError::new(kind, POISON));
+            let failed = find_advertiser(&*fake.radio(), None, None).await;
+            let error = failed.expect_err("the search failed");
+            assert_plain(&error.to_string(), &format!("{call:?}, {kind:?}"));
+            assert!(std::error::Error::source(&error).is_none(), "{call:?}, {kind:?}");
+            if kind != RadioErrorKind::NoAdapter {
+                assert_eq!(error.said(), Some(POISON), "kept for the log");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_stack_words_out_of_reason_when_connection_call_fails() {
+    for kind in KINDS {
+        let connects = Connects::FailsAs(kind, POISON.to_owned());
+        let fake = radio([FakeBridge { connects, ..bridge_a() }]);
+        assert_plain(&first_down(named(&fake)).await, &format!("connect, {kind:?}"));
+
+        let discovers = Discovers::FailsAs(kind, POISON);
+        let fake = radio([FakeBridge { discovers, ..bridge_a() }]);
+        assert_plain(&first_down(named(&fake)).await, &format!("discovery, {kind:?}"));
+
+        let subscribes = Subscribes::FailsAs(kind, POISON);
+        let fake = radio([FakeBridge { subscribes, ..bridge_a() }]);
+        let what = format!("subscription, {kind:?}");
+        assert_plain(&first_down(named(&fake)).await, &what);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_stack_words_out_of_reason_when_link_fails_while_up() {
+    for kind in KINDS {
+        // A write.
+        let fake = radio([bridge_a()]);
+        let mut handle = start(named(&fake));
+        connected(&mut handle).await;
+        fake.set_writes(PEER_A, Writes::FailsAs(kind, POISON));
+        handle.send_bulk(HostToBridge::GetStatus).expect("queued");
+        assert_plain(&reason(&mut handle).await, &format!("write, {kind:?}"));
+
+        // The stream's drop, after the `Ready` and before it.
+        let fake = radio([bridge_a()]);
+        let mut handle = start(named(&fake));
+        connected(&mut handle).await;
+        fake.drop_link_as(PEER_A, RadioError::new(kind, POISON));
+        let (reason, cause) = disconnected(&mut handle).await;
+        assert_plain(&reason, &format!("drop, {kind:?}"));
+        // A failed pairing is worded as the device's refusal it may be, whatever call it ended,
+        // and a kind the OS names says its cause's own line.
+        let worded_apart = [
+            RadioErrorKind::PairingFailed,
+            RadioErrorKind::PoweredOff,
+            RadioErrorKind::Unauthorized,
+            RadioErrorKind::PeerForgotBond,
+            RadioErrorKind::NoBond,
+        ];
+        if !worded_apart.contains(&kind) {
+            assert_eq!(reason, BLUETOOTH_DROPPED, "{kind:?} ({cause:?})");
+        }
+
+        let fake = radio([FakeBridge { answers: None, ..bridge_a() }]);
+        let mut handle = start(named(&fake));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fake.drop_link_as(PEER_A, RadioError::new(kind, POISON));
+        assert_plain(&disconnected(&mut handle).await.0, &format!("drop before Ready, {kind:?}"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_radio_failed_when_search_radio_fails_as_other() {
+    let fake = radio([bridge_a()]);
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::Other, POISON));
+    let mut handle = start(named(&fake));
+
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!((reason.as_str(), cause), (RADIO_NOT_RESPONDING, DisconnectCause::RadioFailed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_names() {
+    let named_kinds = [
+        (RadioErrorKind::PoweredOff, DisconnectCause::RadioOff, "Bluetooth is off; turn it on"),
+        (
+            RadioErrorKind::Unauthorized,
+            DisconnectCause::NotAuthorized,
+            "this app is not allowed to use Bluetooth; allow it in the system's settings",
+        ),
+        (
+            RadioErrorKind::PeerForgotBond,
+            DisconnectCause::StaleBond,
+            "the device holds no pairing with this host; remove the device in the system's \
+             Bluetooth settings, then pair again",
+        ),
+        (
+            RadioErrorKind::NoBond,
+            DisconnectCause::NoBond,
+            "this host holds no pairing with the device; connect again to pair",
+        ),
+    ];
+    for (kind, want, line) in named_kinds {
+        let fake = radio([bridge_a()]);
+        fake.fails(Call::Scan, RadioError::new(kind, POISON));
+        let mut handle = start(named(&fake));
+        assert_eq!(disconnected(&mut handle).await, (line.to_owned(), want), "{kind:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_other_when_connect_radio_fails_as_other() {
+    // The link's failure, not this host's radio's.
+    let connects = Connects::FailsAs(RadioErrorKind::Other, POISON.to_owned());
+    let fake = radio([FakeBridge { connects, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(
+        disconnected(&mut handle).await,
+        (CONNECT_FAILED.to_owned(), DisconnectCause::Other)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_passes_drivers_own_line_through_when_it_fell_behind() {
+    let fake = radio([bridge_a()]);
+    let mut handle = start(named(&fake));
+    connected(&mut handle).await;
+
+    let behind = RadioError::new(RadioErrorKind::Other, crate::reasons::FELL_BEHIND);
+    fake.drop_link_as(PEER_A, behind);
+    let down = (crate::reasons::FELL_BEHIND.to_owned(), DisconnectCause::Other);
+    assert_eq!(disconnected(&mut handle).await, down);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_says_causes_own_line_when_os_names_kind_past_the_search() {
+    // The stage's line would tell the operator to check the device when Bluetooth is off.
+    let connects = Connects::FailsAs(RadioErrorKind::PoweredOff, POISON.to_owned());
+    let fake = radio([FakeBridge { connects, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    let down = (crate::reasons::RADIO_OFF.to_owned(), DisconnectCause::RadioOff);
+    assert_eq!(disconnected(&mut handle).await, down, "at connect");
+
+    let fake = radio([bridge_a()]);
+    let mut handle = start(named(&fake));
+    connected(&mut handle).await;
+    fake.drop_link_as(PEER_A, RadioError::new(RadioErrorKind::Unauthorized, POISON));
+    let down = (crate::reasons::NOT_ALLOWED.to_owned(), DisconnectCause::NotAuthorized);
+    assert_eq!(disconnected(&mut handle).await, down, "at a drop");
 }

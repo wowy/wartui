@@ -651,7 +651,7 @@ Chip ID: 23
             self.opened.lock().unwrap().push(port.clone());
             let Some(board) = self.attached.iter().find(|board| board.candidate == *candidate)
             else {
-                return Err(TransportError::Open { port, source: ErrorKind::NotFound.into() });
+                return Err(TransportError::open(port, &ErrorKind::NotFound.into()));
             };
             Ok(Box::new(FakePipe(io::Cursor::new(board.mac.map(ready).unwrap_or_default()))))
         }

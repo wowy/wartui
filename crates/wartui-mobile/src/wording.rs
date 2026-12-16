@@ -23,7 +23,7 @@ use wartui_app::view::{
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
-use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
+use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
 use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
@@ -198,6 +198,7 @@ pub fn link_fault(fault: &LinkFault) -> String {
         LinkFaultKind::NotAdvertising => DisconnectCause::NotAdvertising,
         LinkFaultKind::NotBonded => DisconnectCause::NotBonded,
         LinkFaultKind::MaybeNotBonded => DisconnectCause::MaybeNotBonded,
+        LinkFaultKind::RadioFailed => DisconnectCause::RadioFailed,
         LinkFaultKind::RadioOff => DisconnectCause::RadioOff,
         LinkFaultKind::NotAuthorized => DisconnectCause::NotAuthorized,
         LinkFaultKind::StaleBond => DisconnectCause::StaleBond,
@@ -214,6 +215,7 @@ pub fn link_fault(fault: &LinkFault) -> String {
 #[must_use]
 pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
     let named = match cause {
+        DisconnectCause::RadioFailed => RADIO_FAILED,
         DisconnectCause::RadioOff => "Bluetooth is off",
         DisconnectCause::NotAuthorized => "Bluetooth permission refused",
         DisconnectCause::NotAdvertising => "device out of range",
@@ -235,8 +237,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 ///
 /// - No device found is [`NO_USB_DEVICE`] and a silent one [`NO_ANSWER`]: the transport's text
 ///   names flags and commands a phone lacks.
-/// - A port that failed a read or a write is [`USB_DROPPED`]: the transport's text is the driver's.
-/// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its full address.
+/// - A port that failed a read or a write is [`USB_DROPPED`], found by the transport's own line.
+/// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its octets.
 /// - A port the OS refused is [`USB_REFUSED`], and one that did not open otherwise
 ///   [`USB_NOT_OPENED`]: the transport's text names the port, and a desktop's commands.
 ///
@@ -248,7 +250,7 @@ pub fn unnamed(reason: &str) -> &str {
         NO_USB_DEVICE
     } else if reason.contains(ANSWERED) {
         NO_ANSWER
-    } else if reason.starts_with(READ_FAILED) || reason == WRITER_STOPPED {
+    } else if reason == wartui_bridge::reasons::USB_DROPPED {
         USB_DROPPED
     } else if reason.ends_with(NOT_ATTACHED) {
         UNPLUGGED
@@ -679,6 +681,12 @@ pub const NO_NODES: &str = "no nodes";
 
 /// A problem's line: Bluetooth is off.
 pub const BLUETOOTH_OFF: &str = "Bluetooth is off";
+
+/// A problem's line: the phone's own Bluetooth failed the search for the device.
+pub const RADIO_FAILED: &str = "Bluetooth is not responding on this phone";
+
+/// What [`RADIO_FAILED`] asks of the operator.
+pub const RADIO_FAILED_DETAIL: &str = "turn Bluetooth off and on, then TRY AGAIN";
 
 /// A problem's line: the app may not use Bluetooth.
 pub const BLUETOOTH_REFUSED: &str = "wartui needs Bluetooth permission to reach the device";
@@ -1112,6 +1120,7 @@ mod tests {
         for kind in [
             LinkFaultKind::NotBonded,
             LinkFaultKind::MaybeNotBonded,
+            LinkFaultKind::RadioFailed,
             LinkFaultKind::RadioOff,
             LinkFaultKind::NotAuthorized,
             LinkFaultKind::StaleBond,
@@ -1204,6 +1213,7 @@ mod tests {
             "the USB host took the device; back {HOST_SILENCE_SECS} s after USB goes quiet"
         );
         let named = [
+            (DisconnectCause::RadioFailed, RADIO_FAILED),
             (DisconnectCause::RadioOff, "Bluetooth is off"),
             (DisconnectCause::NotAuthorized, "Bluetooth permission refused"),
             (DisconnectCause::NotAdvertising, "device out of range"),
@@ -1256,7 +1266,7 @@ mod tests {
                 "nothing on usb:1a86:55d3 {ANSWERED} in 6s; if it is the device, `wartui reset` \
                  reboots one that has stopped answering"
             ),
-            format!("swept 2 boards and none {ANSWERED}: nothing on usb:1a86:55d3"),
+            wartui_bridge::reasons::swept(2),
         ];
         for reason in reasons {
             let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
@@ -1273,9 +1283,8 @@ mod tests {
     #[test]
     fn words_say_dropped_or_unplugged_when_usb_cable_is_pulled() {
         let reasons = [
-            (format!("{READ_FAILED}: hardware fault or protocol violation"), USB_DROPPED),
-            (WRITER_STOPPED.to_owned(), USB_DROPPED),
-            (format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}"), UNPLUGGED),
+            (wartui_bridge::reasons::USB_DROPPED.to_owned(), USB_DROPPED),
+            (format!("the device 44:C0 {NOT_ATTACHED}"), UNPLUGGED),
         ];
         for (reason, words) in reasons {
             let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
@@ -1284,7 +1293,7 @@ mod tests {
             let retried = NotReady::Retried { reason: reason.clone(), cause };
             for text in [link_fault(&fault), not_ready(&down), not_ready(&retried)] {
                 assert_eq!(text, words, "{reason}");
-                assert!(!text.contains("02:00:5E:10:44:C0"), "{text}");
+                assert!(!text.contains("44:C0"), "{text}");
                 assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
                 assert_eq!(jargon_in(&text), None, "{text}");
             }
@@ -1294,13 +1303,10 @@ mod tests {
     #[test]
     fn words_say_replug_when_usb_port_does_not_open() {
         let port = "usb:1a86:55d3";
-        let open = |kind, why: &str| TransportError::Open {
-            port: port.to_owned(),
-            source: std::io::Error::new(kind, why),
-        };
+        let open = |kind, why: &str| TransportError::open(port, &std::io::Error::new(kind, why));
         let forbidden = TransportError::Forbidden { port: port.to_owned() }.to_string();
         let busy = open(ErrorKind::ResourceBusy, "the last connection's handles are still open");
-        let swept = format!("swept 2 boards and none {ANSWERED}: {busy}; {forbidden}");
+        let swept = wartui_bridge::reasons::swept(2);
         let cases = [
             (forbidden, USB_REFUSED),
             (busy.to_string(), USB_NOT_OPENED),
@@ -1324,8 +1330,18 @@ mod tests {
 
     #[test]
     fn words_keep_transport_text_when_phone_has_none_of_its_own() {
-        let reason = "could not split usb:1a86:55d3: refused";
-        assert_eq!(unnamed(reason), reason);
+        let reason = wartui_bridge::reasons::unusable("usb:1a86:55d3");
+        assert_eq!(unnamed(&reason), reason);
+    }
+
+    #[test]
+    fn words_say_phones_bluetooth_failed_when_search_radio_fails() {
+        let fault = LinkFault { kind: LinkFaultKind::RadioFailed, detail: "this PC".to_owned() };
+        assert_eq!(link_fault(&fault), RADIO_FAILED);
+        for text in [RADIO_FAILED, RADIO_FAILED_DETAIL] {
+            assert!(!text.contains("PC"), "{text}");
+            assert_eq!(jargon_in(text), None, "{text}");
+        }
     }
 
     #[test]

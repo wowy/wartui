@@ -1988,7 +1988,8 @@ background link cannot hold the device's one connection. wartui subscribes withi
 
 **When the Bluetooth link does not come up**, the reason names the fix. A one-shot command such as
 `status` keeps waiting through a failed try, since the transport tries again a second later, and
-names the last one when its wait runs out:
+names the last one when its wait runs out. The OS's own words for a failure go to the log
+(`--log-file`), beside the reason:
 
 | Says                                                                  | Do                                                                   |
 |-----------------------------------------------------------------------|----------------------------------------------------------------------|
@@ -1997,6 +1998,11 @@ names the last one when its wait runs out:
 | `could not connect to XX:YY in 10s`                                   | Power the device, and come closer: a paired device is tried even when it is not heard. Another host, or a linked phone, may hold the device's one connection: USB takes it from a phone |
 | `could not connect to XX:YY in 10s, though it advertises`             | On a Mac. Come closer. If the device dropped this Mac's bond, as after `forget`, forget the device in System Settings → Bluetooth, then pair again inside the pairing window |
 | `several wartui devices advertise over Bluetooth`                     | Name one: `--device XX:YY`                                           |
+| `could not connect to XX:YY over Bluetooth; check the device is powered and in range` | Power the device, and come closer |
+| `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | Try again; if it repeats, power-cycle the device |
+| `XX:YY did not answer as a wartui device over Bluetooth`              | The address is not a wartui device: check `--device`                 |
+| `Bluetooth on this PC is not responding; check its Bluetooth service is running` | Restart the PC's Bluetooth service, or turn Bluetooth off and on |
+| `link down: the Bluetooth connection dropped`, or `link down: the device stopped answering over Bluetooth` | Nothing: the link comes back by itself when the device is in range |
 | `refused this PC over Bluetooth because they are not paired`          | `wartui bluetooth pair`; after `forget`, or a device that forgot this PC, `pair --fresh` |
 | `dropped this PC over Bluetooth before serving it`                    | Try again: an unpaired PC, a P4 reset and a weak signal read the same. Then `pair` |
 | `nothing has identified itself as a wartui device … over Bluetooth after …` | A USB host holds the device, or it is starting. Quit the USB program, or wait 15 s after it goes quiet. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
@@ -2038,13 +2044,16 @@ start.
 
 The header's `waiting for device` has five causes; the fault box names it:
 
-- **`link down: could not open …`**: the port is not ours. Nearly always another `wartui`, `screen`,
-  an IDE's serial monitor, or ModemManager holds it. ModemManager clears on its own: where it runs,
-  it opens each new CDC-ACM device for a few seconds to ask whether it is a modem.
+- **`link down: could not open …; another program may hold it`**: the port is not ours. Nearly
+  always another `wartui`, `screen`, an IDE's serial monitor, or ModemManager holds it.
+  ModemManager clears on its own: where it runs, it opens each new CDC-ACM device for a few
+  seconds to ask whether it is a modem. `could not open …; unplug the device and plug it back in`
+  is any other failure to open it.
 - **No fault**: the port opened and the device is not answering, or a program that took no lock on
   the port, such as `cat`, is reading its answers. A P4 that is still booting misses the one
   question; the next attempt asks again.
-- **`swept N boards and none answered`**: no USB serial port plugged in answered.
+- **`tried N USB serial ports and none answered as a wartui device`**: no USB serial port plugged
+  in answered. The log names each port and why it failed.
 - **`no wartui device found: connect its DATA port, or name one with --device PATH`**: plug the
   device's DATA port in, or name a device on another port by its path.
 - **``run `wartui update-device`: …``** or **`update wartui: …`**: the device answered, on another

@@ -361,7 +361,7 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => {
-            let named = bluetooth::link_fault(link.kind, &link.detail);
+            let named = bluetooth::link_fault(link.kind);
             format!("link down: {}", named.as_ref().unwrap_or(&link.detail))
         }
         Fault::WriteFailed { rows, failure } => {
@@ -545,7 +545,7 @@ pub fn not_ready(why: &NotReady) -> String {
             NO_BRIDGE.to_owned()
         }
         NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
-            bluetooth::not_ready(*cause, reason).unwrap_or_else(|| reason.clone())
+            bluetooth::not_ready(*cause).unwrap_or_else(|| reason.clone())
         }
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the device did not answer".to_owned(),

@@ -43,7 +43,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   same way (`src/lib.rs` `//!`). `wartui`'s
   `main.rs::open` is the one place a link is picked. It also owns what the OS says a serial port
   is (`ports`) and the judgments made on that, so anything else that opens a device shares one
-  description. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
+  description. Every line a transport gives the operator is in `reasons`, worded by the call that
+  failed; the stack's and the OS's own words go to the log. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
   `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
   `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
   `wartui-desktop`, and `wartui-central`'s `CentralRadio`.

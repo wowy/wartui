@@ -479,7 +479,6 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
     let pair = "pick Pair device on Home";
     let none_near = TransportError::NotFound { bridge: Some(bridge()), secs: 12 };
     let several = TransportError::SeveralAdvertising { bridges: "9D:6C, 44:C0".to_owned() };
-    let failed = TransportError::Bluetooth("the device is gone".to_owned());
     let off = "the radio is off: turn it on in this PC's settings".to_owned();
     vec![
         (
@@ -531,10 +530,17 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
             "the Pager's Bluetooth is off",
         ),
         (
+            DisconnectCause::RadioFailed,
+            LinkFaultKind::RadioFailed,
+            wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned(),
+            "the Pager's Bluetooth failed; if it stays, ",
+        ),
+        // Shown as the transport words it.
+        (
             DisconnectCause::Other,
             LinkFaultKind::Other,
-            failed.to_string(),
-            "the Pager's Bluetooth failed: the device is gone",
+            wartui_bridge::reasons::BLUETOOTH_DROPPED.to_owned(),
+            wartui_bridge::reasons::BLUETOOTH_DROPPED,
         ),
     ]
 }
@@ -559,11 +565,18 @@ fn bluetooth_wording_names_the_pagers_answer_when_the_link_is_down() {
 
 #[test]
 fn bluetooth_wording_says_to_start_again_when_the_radio_died_in_a_capture() {
-    let detail = TransportError::Bluetooth("the device is gone".to_owned()).to_string();
-    let fault = Fault::LinkDown(LinkFault { kind: LinkFaultKind::Other, detail });
+    let detail = wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned();
+    let fault = Fault::LinkDown(LinkFault { kind: LinkFaultKind::RadioFailed, detail });
     assert_eq!(
         wording::fault(&fault),
-        "link down: the Pager's Bluetooth failed: the device is gone; if it stays, stop the \
-         capture and start again"
+        "link down: the Pager's Bluetooth failed; if it stays, stop the capture and start again"
+    );
+    let why = NotReady::Down {
+        reason: wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned(),
+        cause: DisconnectCause::RadioFailed,
+    };
+    assert_eq!(
+        wording::not_ready(&why),
+        "the Pager's Bluetooth failed; if it stays, press B and start again"
     );
 }

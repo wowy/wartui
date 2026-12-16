@@ -16,7 +16,8 @@
 //!   Moving one modem line without the other resets a P4 board, and a node's USB Serial/JTAG
 //!   reads it the same way ([`ports`](crate::ports) has why). A refusal for permission is
 //!   [`TransportError::Forbidden`], so the operator is told about `dialout` rather than that no
-//!   bridge was found; any other is [`TransportError::Open`].
+//!   bridge was found; any other is [`TransportError::open`], which reads a busy port from the
+//!   error's kind and keeps the OS's words for the log.
 //! - A read or a write returns within about [`READ_TIMEOUT`], failing with
 //!   [`ErrorKind::TimedOut`] when nothing moved. An adapter over a tty keeps to this even when
 //!   another process reading the same tty takes the bytes the OS reported, so it reads without
@@ -148,7 +149,8 @@ pub struct RadioTraits {
 pub struct RadioError {
     /// What the driver acts on.
     pub kind: RadioErrorKind,
-    /// The stack's words, for the operator.
+    /// The stack's words, for the log: the driver words what the operator reads by `kind` and
+    /// the call that failed (`crate::reasons`).
     pub text: String,
 }
 

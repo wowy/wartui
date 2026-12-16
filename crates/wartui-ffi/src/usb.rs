@@ -103,10 +103,8 @@ impl Ports for UsbPorts {
 
     fn open(&self, candidate: &PortCandidate) -> Result<Box<dyn SerialPipe>, TransportError> {
         let Some(ports) = self.attached.now() else {
-            return Err(TransportError::Open {
-                port: candidate.path.clone(),
-                source: io::Error::new(io::ErrorKind::NotFound, "the device was unplugged"),
-            });
+            let unplugged = io::Error::new(io::ErrorKind::NotFound, "the device was unplugged");
+            return Err(TransportError::open(candidate.path.clone(), &unplugged));
         };
         ports.open(candidate)
     }

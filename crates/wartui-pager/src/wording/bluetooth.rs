@@ -1,7 +1,8 @@
 //! The Bluetooth link's wording: the adapter, the pairing, and why the link is down.
 //!
-//! The transport's and the stack's own texts name a desktop's command line and a PC, so each
-//! failure is worded here by its cause, for an operator with six buttons.
+//! The transport's texts for a named cause name a desktop's command line and a PC, so each such
+//! failure is worded here by its cause, for an operator with six buttons. A failure the transport
+//! names no cause for is shown in its plain words (`wartui_bridge::reasons`).
 
 use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired};
 use wartui_app::view::LinkFaultKind;
@@ -165,14 +166,15 @@ pub const PAIR_AGAIN_HINT: &str = "A: forget the pairing and pair again  B home"
 
 /// The Pager's own Bluetooth failed, in the stack's words.
 fn stack(why: &str) -> String {
-    format!("the Pager's Bluetooth failed: {why}")
+    format!("{RADIO_FAILED}: {why}")
 }
+
+/// The Pager's own Bluetooth failed the search for the device.
+const RADIO_FAILED: &str = "the Pager's Bluetooth failed";
 
 /// Why a Bluetooth link is down or never came up, or `None` when its cause names nothing, and the
 /// transport's own text says it.
-fn down(kind: LinkFaultKind, reason: &str) -> Option<String> {
-    // Read off the transport's own text, so the two cannot drift.
-    let failed = || reason.strip_prefix(&TransportError::Bluetooth(String::new()).to_string());
+fn down(kind: LinkFaultKind) -> Option<String> {
     Some(match kind {
         // The Pager's central never reports `NoBond`, since it never pairs on connect.
         LinkFaultKind::NotBonded | LinkFaultKind::StaleBond | LinkFaultKind::NoBond => {
@@ -186,26 +188,30 @@ fn down(kind: LinkFaultKind, reason: &str) -> Option<String> {
         LinkFaultKind::RadioOff | LinkFaultKind::NotAuthorized => {
             "the Pager's Bluetooth is off".to_owned()
         }
-        LinkFaultKind::Other => return failed().map(stack),
+        LinkFaultKind::RadioFailed => RADIO_FAILED.to_owned(),
+        LinkFaultKind::Other => return None,
     })
 }
 
 /// [`down`] for a running capture's fault, whose radio comes back only with a new capture.
-pub(super) fn link_fault(kind: LinkFaultKind, reason: &str) -> Option<String> {
-    let text = down(kind, reason)?;
+pub(super) fn link_fault(kind: LinkFaultKind) -> Option<String> {
+    let text = down(kind)?;
     Some(match kind {
-        LinkFaultKind::Other => format!("{text}; if it stays, stop the capture and start again"),
+        LinkFaultKind::RadioFailed => {
+            format!("{text}; if it stays, stop the capture and start again")
+        }
         _ => text,
     })
 }
 
 /// [`down`] for the wait for the device, by the transport's `cause`.
-pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> {
+pub(super) fn not_ready(cause: DisconnectCause) -> Option<String> {
     let kind = match cause {
         DisconnectCause::NotBonded => LinkFaultKind::NotBonded,
         DisconnectCause::MaybeNotBonded => LinkFaultKind::MaybeNotBonded,
         DisconnectCause::StaleBond => LinkFaultKind::StaleBond,
         DisconnectCause::NoBond => LinkFaultKind::NoBond,
+        DisconnectCause::RadioFailed => LinkFaultKind::RadioFailed,
         DisconnectCause::RadioOff => LinkFaultKind::RadioOff,
         DisconnectCause::NotAuthorized => LinkFaultKind::NotAuthorized,
         DisconnectCause::NotAdvertising => LinkFaultKind::NotAdvertising,
@@ -216,9 +222,9 @@ pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> 
         | DisconnectCause::AwaitingPairing
         | DisconnectCause::AwaitingReady => return None,
     };
-    let text = down(kind, reason)?;
+    let text = down(kind)?;
     Some(match kind {
-        LinkFaultKind::Other => format!("{text}; if it stays, press B and start again"),
+        LinkFaultKind::RadioFailed => format!("{text}; if it stays, press B and start again"),
         _ => text,
     })
 }
