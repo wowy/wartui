@@ -239,7 +239,7 @@ pub async fn run(args: Args) -> Result<()> {
     let memory = config.bridge.memory();
     let link = crate::open(args.bridge.as_deref(), args.sim, over, memory.clone())?;
 
-    let gps_rate_hz = config.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
+    let gps_rate_hz = config.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
     let wait_for_fix = sources.waits_for_fix(config.gps.waits_for_fix(), args.sim.is_some());
     let holds_test_data = test_data(args.sim, args.lat);
     // The simulated bridge has no receiver, and `--no-gps` reads none.

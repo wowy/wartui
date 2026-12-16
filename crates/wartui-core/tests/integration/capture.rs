@@ -445,6 +445,43 @@ async fn drive_keeps_no_bridge_satellites_when_sky_command_turns_them_off() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn drive_notes_engine_rate_on_bridge_receiver_when_rate_changes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("rate.db");
+    let link = SimTransport::new(SimConfig { node_count: 1, ..Default::default() })
+        .start()
+        .expect("starting the simulator");
+    let started = now();
+    let store = Store::create(&StoreConfig::new(&path), &CaptureInfo::default(), started.unix_ms)
+        .expect("creating the store");
+
+    let gps = Gps::bridged(Duration::from_secs(5));
+    let config = EngineConfig {
+        position: PositionChain::new(vec![Tier::receiver(gps.clone())], DEFAULT_MAX_AGE),
+        gps_rate_hz: 3,
+        ..Default::default()
+    };
+    let engine = FleetEngine::new(config, started);
+    let (snapshot_tx, _snapshot_rx) =
+        watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let (command_tx, command_rx) = tokio::sync::mpsc::channel(4);
+    let capture = tokio::spawn(async move {
+        let mut link = link;
+        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+    });
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(gps.view().written_rate_hz, Some(3));
+    command_tx.send(Command::SetGpsRate(1)).await.expect("the engine is listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(gps.view().written_rate_hz, Some(1));
+
+    stop_tx.send(()).expect("the capture is still running");
+    capture.await.expect("the capture task should not panic");
+}
+
+#[tokio::test(start_paused = true)]
 async fn drive_builds_bridge_satellites_when_run_waits_for_fix() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("sky.db");

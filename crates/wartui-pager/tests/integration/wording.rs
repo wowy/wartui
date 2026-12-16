@@ -12,8 +12,8 @@ use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
-    Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, ReceiverPort, ReceiverStatus,
-    ReceiverSummary, ReceiverView, View,
+    Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
+    ReceiverStatus, ReceiverSummary, ReceiverView, View,
 };
 use wartui_bridge::pipe::RadioErrorKind;
 use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
@@ -494,6 +494,21 @@ fn receiver_wording_names_no_receiver_again_when_its_state_names_a_port_or_has_n
     assert_eq!(wording::receiver_summary(&stale), "gps fix is stale");
     assert_eq!(wording::receiver_status_on(None), "off");
     assert_eq!(wording::receiver_port(None), "port -");
+}
+
+#[test]
+fn receiver_rate_names_rate_and_asked_rate_when_receiver_runs_short() {
+    let cases = [
+        (Some(RateShown { measured: Some(5), asked: None }), "rate 5 Hz"),
+        (Some(RateShown { measured: Some(1), asked: Some(5) }), "rate 1 Hz, asked 5 Hz"),
+        (Some(RateShown { measured: None, asked: None }), "rate -"),
+        (None, "rate -"),
+    ];
+    for (rate, said) in cases {
+        let text = wording::receiver_rate(rate);
+        assert_eq!(text, said);
+        assert_plain(&text);
+    }
 }
 
 #[test]

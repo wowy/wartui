@@ -76,7 +76,7 @@ pub trait SecretStore: Send + Sync {
 /// A rule the settings break.
 #[uniffi::remote(Enum)]
 pub enum Invalid {
-    /// `[gps] device-rate-hz` is outside [`settings_limits`]' range.
+    /// `[gps] rate-hz` is outside [`settings_limits`]' range.
     GpsRate(u8),
     /// A device address is remembered beside `remember = false`.
     ForgottenMac,
@@ -187,7 +187,7 @@ pub struct SettingsEdit {
     /// The SD card's bus clock.
     #[uniffi(default)]
     pub sd_speed: Option<SdSpeed>,
-    /// The bridge receiver's rate, in hertz, within [`settings_limits`]. Unmoved is the rate in
+    /// The GPS receiver's rate, in hertz, within [`settings_limits`]. Unmoved is the rate in
     /// force.
     #[uniffi(default)]
     pub gps_rate_hz: Option<u8>,
@@ -291,7 +291,7 @@ pub struct SavedSettings {
     pub bridge_mac: Option<String>,
     /// The key the phone's OS knows the remembered bridge by.
     pub bluetooth_address: Option<String>,
-    /// The bridge receiver's rate, in hertz, or `None` for the receiver's default.
+    /// The GPS receiver's rate, in hertz, or `None` for the default.
     pub gps_rate_hz: Option<u8>,
     /// Whether a capture holds its scan for a GPS fix.
     pub wait_for_fix: bool,
@@ -390,7 +390,7 @@ impl Settings {
             remember_bridge: memory.is_enabled(),
             bridge_mac: memory.recall().map(|mac| mac::full(&mac).to_string()),
             bluetooth_address: memory.recall_bluetooth(),
-            gps_rate_hz: saved.gps.bridge_rate_hz,
+            gps_rate_hz: saved.gps.rate_hz,
             wait_for_fix: saved.gps.waits_for_fix(),
             api_keys: saved.api_keys,
         }

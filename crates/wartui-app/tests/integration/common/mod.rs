@@ -165,5 +165,8 @@ pub fn receiver(status: GpsStatus, snapshot: &Snapshot) -> GpsView {
         heard_ms: Some(snapshot.now_ms),
         max_age: DEFAULT_MAX_AGE,
         via_bridge: false,
+        rate_hz: None,
+        written_rate_hz: None,
+        rate_below_since_ms: None,
     }
 }

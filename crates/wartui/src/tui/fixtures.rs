@@ -51,7 +51,7 @@ pub(super) fn saving_to(path: &Path) -> Settings {
 /// A view steering a capture through `tx`, the test's end of whose queue it reads, saving through
 /// `settings`.
 pub(super) fn steering(tx: &mpsc::Sender<Command>, settings: Settings) -> Ui {
-    Ui::new(Controls::new(tx.clone(), settings))
+    Ui::new(Controls::new(tx.clone(), settings, Vec::new()))
 }
 
 /// A view saving through `settings`, for a test that reads none of its commands. Its queue's other
@@ -354,6 +354,9 @@ pub(super) fn with_gps(
         heard_ms: Some(EPOCH_MS),
         max_age: Duration::from_secs(5),
         via_bridge: false,
+        rate_hz: None,
+        written_rate_hz: None,
+        rate_below_since_ms: None,
     });
     snapshot
 }

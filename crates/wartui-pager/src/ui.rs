@@ -81,7 +81,7 @@ use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{Link, PagerScreen};
-use wartui_app::view::{PowerCycle, View};
+use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
 use wartui_core::store::UploadSite;
@@ -503,6 +503,9 @@ pub struct UiState {
     power_shown: Option<u64>,
     /// What the Pager's screen does now.
     pub pager_screen: PagerScreen,
+    /// The receiver's fix rate as of the last snapshot, for the GPS screen: read beside the view,
+    /// which a phone's binding mirrors.
+    pub rate: Option<RateShown>,
 }
 
 impl Default for UiState {
@@ -533,6 +536,7 @@ impl UiState {
             notice: None,
             power_shown: None,
             pager_screen: PagerScreen::Normal,
+            rate: None,
         }
     }
 
@@ -626,6 +630,11 @@ impl UiState {
             *shown = page;
             *scroll = 0;
         }
+    }
+
+    /// Take the receiver's fix rate from `snapshot`, as each is shown.
+    pub fn rate_of(&mut self, snapshot: &Snapshot) {
+        self.rate = receiver_rate(snapshot);
     }
 
     /// Show the device's answer to a power-cycle in `snapshot`, once.

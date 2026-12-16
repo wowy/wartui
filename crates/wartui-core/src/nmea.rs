@@ -21,6 +21,9 @@
 //! with neither, and matching those on the PRN alone is correct because its PRN ranges are
 //! disjoint.
 //!
+//! It also writes the two sentences that configure a MediaTek receiver on a host port, [`pmtk314`]
+//! and [`pmtk220`], which [`crate::receiver`] orders.
+//!
 //! **The checksum is mandatory.** Not for line noise on a USB CDC endpoint that has CRCs already,
 //! but because the first read after opening lands mid-sentence, and half of
 //! `$GPGGA,123519,4807.038,N,…` is a well-formed sentence about somewhere else.
@@ -30,6 +33,8 @@ use std::str::from_utf8;
 
 use jiff::civil::{Date, Time};
 use jiff::tz::Offset;
+
+use crate::ubx::Sentence;
 
 /// Why a line was not a usable sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -636,6 +641,33 @@ fn date(text: &str) -> Result<Option<Date>, NmeaError> {
     Date::new(i16::from(year) + 2000, month, day).map(Some).map_err(|_| NmeaError::Malformed)
 }
 
+/// MediaTek's `$PMTK314`: the sentence set [`Sentence::every`] gives at `rate_hz`, in its order of
+/// `GLL`, `RMC`, `VTG`, `GGA`, `GSA`, `GSV`, with every other sentence off.
+#[must_use]
+pub fn pmtk314(rate_hz: u8, sky: bool) -> Vec<u8> {
+    let every = |sentence: Sentence| sentence.every(rate_hz, sky).to_string();
+    let mut fields: Vec<String> =
+        [Sentence::Gll, Sentence::Rmc, Sentence::Vtg, Sentence::Gga, Sentence::Gsa, Sentence::Gsv]
+            .map(every)
+            .to_vec();
+    // GRS, GST, eleven reserved, ZDA and MCHN.
+    fields.resize(19, "0".to_owned());
+    sentence(&format!("PMTK314,{}", fields.join(",")))
+}
+
+/// MediaTek's `$PMTK220`: a fix every period at `rate_hz` (clamped to [`crate::ubx::RATE_HZ`]).
+#[must_use]
+pub fn pmtk220(rate_hz: u8) -> Vec<u8> {
+    let rate = rate_hz.clamp(*crate::ubx::RATE_HZ.start(), *crate::ubx::RATE_HZ.end());
+    sentence(&format!("PMTK220,{}", 1000 / u16::from(rate)))
+}
+
+/// `body` as a sentence on the wire: `$`, the body, `*`, its checksum and CR LF.
+fn sentence(body: &str) -> Vec<u8> {
+    let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+    format!("${body}*{sum:02X}\r\n").into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -995,5 +1027,27 @@ mod tests {
         // 67 minutes of arc is not a coordinate, however well it checksums.
         let bad_minutes = b"$GPGGA,123521.00,4867.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*64";
         assert_eq!(Nmea::new().parse(bad_minutes), Err(NmeaError::Malformed));
+    }
+
+    #[test]
+    fn pmtk_writes_sentence_set_byte_for_byte_when_rate_and_sky_vary() {
+        // Worked out independently: GLL, RMC, VTG, GGA, GSA, GSV, then thirteen zeros.
+        assert_eq!(pmtk314(5, true), b"$PMTK314,0,1,0,1,5,5,0,0,0,0,0,0,0,0,0,0,0,0,0*28\r\n");
+        assert_eq!(pmtk314(2, false), b"$PMTK314,0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0*28\r\n");
+    }
+
+    #[test]
+    fn pmtk_writes_fix_interval_byte_for_byte_when_rate_is_in_range_or_clamped() {
+        assert_eq!(pmtk220(5), b"$PMTK220,200*2C\r\n");
+        assert_eq!(pmtk220(1), b"$PMTK220,1000*1F\r\n");
+        assert_eq!(pmtk220(0), pmtk220(1));
+        assert_eq!(pmtk220(9), pmtk220(5));
+    }
+
+    #[test]
+    fn pmtk_sentences_pass_their_own_checksum_when_parsed() {
+        for line in [pmtk314(3, true), pmtk220(3)] {
+            assert_eq!(Nmea::new().parse(&line), Ok(Report::Other));
+        }
     }
 }

@@ -1322,6 +1322,9 @@ mod tests {
             heard_ms: None,
             max_age: Duration::from_secs(5),
             via_bridge: true,
+            rate_hz: None,
+            written_rate_hz: None,
+            rate_below_since_ms: None,
         });
         assert_eq!(shown(Stage::Idle, &view(&snapshot), None).receiver, None);
     }

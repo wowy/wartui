@@ -9,9 +9,9 @@ use wartui_app::view::{
     Answers, Augmentation, BridgeStatusShown, BridgeView, ChannelBar, FanShown, Fault,
     FirmwareShown, FixShown, HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus,
     Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered, PowerCycle,
-    ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown,
-    SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity, ShareShown, SkyDate,
-    SlotShown, View, approx,
+    RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
+    SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
+    ShareShown, SkyDate, SlotShown, View, approx, receiver_rate,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
@@ -1311,4 +1311,62 @@ fn approx_stays_within_six_characters_when_count_is_any_size() {
             assert!(approx(n).len() <= 6, "{n}: {}", approx(n));
         }
     }
+}
+
+/// A capture whose host receiver measures `measured` Hz after `written` Hz went through, and has
+/// run short of it for `short_ms`.
+fn rate_after(measured: Option<u8>, written: Option<u8>, short_ms: Option<i64>) -> Snapshot {
+    let mut snapshot = with_gps(GpsStatus::Fixed { satellites: Some(8) }, PositionSource::Gps);
+    let gps = snapshot.gps.as_mut().expect("a receiver");
+    gps.rate_hz = measured;
+    gps.written_rate_hz = written;
+    gps.rate_below_since_ms = short_ms.map(|ms| snapshot.now_ms - ms);
+    snapshot
+}
+
+#[test]
+fn receiver_rate_is_none_when_no_receiver_is_read() {
+    assert_eq!(receiver_rate(&running(Vec::new())), None);
+}
+
+#[test]
+fn receiver_rate_measures_nothing_when_fewer_than_two_fixes() {
+    let shown = receiver_rate(&rate_after(None, Some(5), None));
+    assert_eq!(shown, Some(RateShown { measured: None, asked: None }));
+}
+
+#[test]
+fn receiver_rate_names_no_asked_rate_when_measured_meets_written() {
+    let shown = receiver_rate(&rate_after(Some(5), Some(5), None));
+    assert_eq!(shown, Some(RateShown { measured: Some(5), asked: None }));
+}
+
+#[test]
+fn receiver_rate_names_no_asked_rate_when_short_for_under_five_seconds() {
+    let shown = receiver_rate(&rate_after(Some(1), Some(5), Some(RATE_SHORT_FOR_MS - 1)));
+    assert_eq!(shown, Some(RateShown { measured: Some(1), asked: None }));
+}
+
+#[test]
+fn receiver_rate_names_asked_rate_when_short_for_five_seconds() {
+    let shown = receiver_rate(&rate_after(Some(1), Some(5), Some(RATE_SHORT_FOR_MS)));
+    assert_eq!(shown, Some(RateShown { measured: Some(1), asked: Some(5) }));
+}
+
+#[test]
+fn receiver_rate_names_no_asked_rate_when_host_write_failed() {
+    // A failed write notes nothing, so the receiver was set to nothing the view can name.
+    let shown = receiver_rate(&rate_after(Some(1), None, Some(60_000)));
+    assert_eq!(shown, Some(RateShown { measured: Some(1), asked: None }));
+}
+
+#[test]
+fn receiver_rate_holds_device_receiver_to_settings_rate_when_receiver_is_the_devices() {
+    let mut snapshot = rate_after(Some(2), None, Some(RATE_SHORT_FOR_MS));
+    snapshot.gps.as_mut().expect("a receiver").via_bridge = true;
+    snapshot.gps_rate_hz = 4;
+    assert_eq!(receiver_rate(&snapshot), Some(RateShown { measured: Some(2), asked: Some(4) }));
+    // Clamped as the engine writes it.
+    snapshot.gps_rate_hz = 9;
+    assert_eq!(receiver_rate(&snapshot).and_then(|shown| shown.asked), Some(5));
 }

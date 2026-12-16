@@ -4,6 +4,12 @@
 //! The sky is the receiver's current report and never the retained fix, so a lost lock shows as
 //! one while the position chain still uses the last fix.
 //!
+//! The fix rate is read beside the view, not in it ([`receiver_rate`]): the GPS modal and the
+//! Pager's GPS screen show it, and a phone's binding mirrors [`ReceiverView`] field for field. A
+//! rate written is named only once the measured one has stayed below it for [`RATE_SHORT_FOR_MS`],
+//! so a receiver taking a new rate, or a slow line, reads as the rate it runs at. The stamp that
+//! times it is the receiver's own (`wartui_core::gps`), so no front end keeps a timer.
+//!
 //! With a phone's location in the chain, the receiver is the bridge's only while it talks or once
 //! it has rejected a line, and otherwise there is none. The phone places the rows and most
 //! bridges have no receiver, so a phone's view never reads "no receiver", while a receiver whose
@@ -16,6 +22,7 @@ use wartui_core::engine::Snapshot;
 use wartui_core::gps::{GpsStatus, GpsView};
 use wartui_core::nmea::{Constellation, FixMode, Sky, accuracy_from_hdop};
 use wartui_core::position::PositionSource;
+use wartui_core::ubx;
 
 /// The receiver the view reports on.
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +203,36 @@ pub struct SatelliteShown {
     pub snr: Option<u8>,
     /// The solution uses it.
     pub used: bool,
+}
+
+/// How long the measured rate stays below the rate written before the rate written is named.
+pub const RATE_SHORT_FOR_MS: i64 = 5_000;
+
+/// The receiver's fix rate, as the GPS screens show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateShown {
+    /// The rate it runs at, in hertz: `None` before two fixes in a row.
+    pub measured: Option<u8>,
+    /// The rate it was set to, once `measured` has stayed below it for [`RATE_SHORT_FOR_MS`].
+    pub asked: Option<u8>,
+}
+
+/// The fix rate of `snapshot`'s receiver, or `None` with none read. The device's receiver is held
+/// to the settings' rate (`Snapshot::gps_rate_hz`), a host receiver to the last write that went
+/// through, so one whose write failed names no rate asked.
+#[must_use]
+pub fn receiver_rate(snapshot: &Snapshot) -> Option<RateShown> {
+    let gps = snapshot.gps.as_ref()?;
+    let written = if gps.via_bridge {
+        Some(ubx::clamp_rate(snapshot.gps_rate_hz))
+    } else {
+        gps.written_rate_hz
+    };
+    let short_long_enough =
+        gps.rate_below_since_ms.is_some_and(|since| snapshot.now_ms - since >= RATE_SHORT_FOR_MS);
+    let asked =
+        written.filter(|written| gps.rate_hz.is_some_and(|hz| hz < *written) && short_long_enough);
+    Some(RateShown { measured: gps.rate_hz, asked })
 }
 
 /// `gps` as of `snapshot`.

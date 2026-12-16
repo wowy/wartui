@@ -1,6 +1,6 @@
 //! What an [`Effect`] asks of a running capture, done through its `Controls`, with the notice
-//! saying what happened. Tests build `Controls::new(tx, settings)` and read what arrives on the
-//! other end, so every interaction is checked without a session.
+//! saying what happened. Tests build `Controls::new(tx, settings, Vec::new())` and read what
+//! arrives on the other end, so every interaction is checked without a session.
 //!
 //! **What reaches the device is checked again as it goes.** A power-cycle confirmed after the link
 //! dropped is refused, since the transport holds commands while it reconnects and would cut the

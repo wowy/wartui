@@ -560,6 +560,13 @@ impl FleetEngine {
         self.config.gps_sky || self.fix_wait
     }
 
+    /// The fix rate the bridge's receiver is set to, in hertz, as the settings last said. The
+    /// runtime reads this after each event to note it on that receiver.
+    #[must_use]
+    pub const fn gps_rate_hz(&self) -> u8 {
+        self.config.gps_rate_hz
+    }
+
     /// The receiver's configuration as it stands, rate and sky, for a connected bridge whose GPS
     /// is in the chain. `None` otherwise.
     fn gps_rate(&self) -> Option<Vec<u8>> {

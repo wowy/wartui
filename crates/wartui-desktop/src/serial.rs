@@ -28,7 +28,7 @@ use wartui_bridge::pipe::{Abort, Ports, READ_TIMEOUT, SerialParts, SerialPipe};
 use wartui_bridge::ports::{self, PortCandidate};
 use wartui_proto::link::HOST_BAUD;
 
-use crate::gps::{self, ReceiverPorts};
+use crate::gps::{self, ReceiverPort, ReceiverPorts};
 
 use self::tty::Port;
 
@@ -63,8 +63,8 @@ impl ReceiverPorts for SerialPorts {
         Ok(list()?)
     }
 
-    fn open(&self, path: &str, baud: u32) -> io::Result<Box<dyn Read + Send>> {
-        open_reader(path, baud, gps::READ_TIMEOUT)
+    fn open(&self, path: &str, baud: u32) -> io::Result<Box<dyn ReceiverPort>> {
+        Ok(Box::new(open_port(path, baud, gps::READ_TIMEOUT)?))
     }
 }
 

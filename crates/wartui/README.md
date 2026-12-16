@@ -464,7 +464,7 @@ bluetooth-address = "AA:BB:CC:DD:EE:00"
 link = "bluetooth"
 
 [gps]
-device-rate-hz = 5
+rate-hz = 5
 wait-for-fix = false
 
 [pager]
@@ -484,7 +484,7 @@ wigle-token = ""
 | `[device] serial`      | —       | The USB serial number of the DATA port that device answered on                 |
 | `[device] bluetooth-address` | — | Its Bluetooth address, or on macOS the identifier CoreBluetooth gives it         |
 | `[device] link`        | `usb`   | `usb` or `bluetooth`: how commands reach the device; see "The Bluetooth link"  |
-| `[gps] device-rate-hz` | `5`     | Fixes a second from a device's GPS receiver, 1–5; settings' `update rate`      |
+| `[gps] rate-hz`        | `5`     | Fixes a second from the receiver read, the device's or a USB one, 1–5; settings' `update rate` |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
 | `[pager] screen`       | `normal` | `normal`, `awake-dimmed` or `awake-full`: the Pager's screen while `wartui-pager` runs; see [its manual](../wartui-pager/README.md#the-screen) |
 | `[api-keys] wdgwars`   | `""`    | WDGWars API key; settings writes the empty key so there is a place to paste it |
@@ -1381,8 +1381,8 @@ for), the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; s
 `wardrive esp` (`off`, `on`; lets a phone link to the device as a WardriveESP board with no pairing;
 see "The Bluetooth link"), `remember device` (`off`, `on`), `excluded ssids`, under `gps` the
 `wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
-to 5 Hz; the device's receiver's fixes a second, at once), the API keys: `wdgwars`, `wigle name` and
-`wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the device logs to its
+to 5 Hz; the receiver's fixes a second, the device's or a USB one, at once), the API keys:
+`wdgwars`, `wigle name` and `wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the device logs to its
 microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the `format` row,
 which formats the card (see "The SD card"). `scan plan` and `sparse nodes` read `no device` while
 the link is down, and `sparse nodes` reads `even plan` under `even`; neither steps then. `debug log`
@@ -1397,9 +1397,9 @@ text. `wdgwars`, `wigle name` and `wigle token` show their last three characters
 bullets before them, and from ten characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
 but `channels`, `scan plan`, `sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and
 `speed` to `excluded-ssids`, `[device]`, `[gps]` and `[api-keys]`, whatever was there, and settings
-closes. `update rate` goes to the engine only when it moved, which sets the receiver at once;
-unmoved, `device-rate-hz` stays as the file had it. `channels`, `scan plan`, `sparse nodes`, `fan`,
-`scan bt`, `wardrive esp`, `debug log` and `speed` go to the device only when their rows moved, and
+closes. `update rate` goes to the engine and to a USB receiver only when it moved, which sets the
+receiver at once; unmoved, `rate-hz` stays as the file had it. `channels`, `scan plan`,
+`sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and `speed` go to the device only when their rows moved, and
 none is written to `wartui.toml`; `scan plan` and `sparse nodes` go together when either moved. The
 device keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
 `speed`; the run keeps `scan bt` and asks for it again when the device reboots. While the device
@@ -1563,7 +1563,7 @@ nothing and says how many networks it left out.
   of any port, so `g` shows it finding satellites. The search resumes once the last sentence is
   older than `--gps-max-age`, or the device disconnects. After a reconnect it stands down again on
   the first new sentence. A port named with `--gps` is always read, and its fix goes ahead of the
-  device's. wartui sets the receiver to `[gps] device-rate-hz` fixes a second (default 5) on every
+  device's. wartui sets the receiver to `[gps] rate-hz` fixes a second (default 5) on every
   device status poll, and at once when settings' `update rate` moves. The receiver sends `GSA` and
   `GSV` only while `g` is open on it, once a second, so its satellites take about a second to show.
   While `g` is closed, the waiting-for-GPS pop-up says `fix` rather than `3D fix`. `g` reports on a port named with `--gps` when there is one. Otherwise it
@@ -1604,10 +1604,22 @@ nothing and says how many networks it left out.
   serial port.
 - **Any NMEA 0183 serial receiver works.** `GGA` and `RMC` give the position. Altitude, satellite
   count, and an accuracy estimated from HDOP reach the export. `GSA` and `GSV` are read for `g` only.
+- **`run` sets a USB receiver to `[gps] rate-hz` too.** Once the search has settled on a port, or
+  `--gps` names one, `run` writes the rate as it opens the port and whenever settings' `update rate`
+  moves. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is open, and
+  `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10) or a MediaTek receiver takes it; any other
+  keeps its own rate. The receiver keeps none of it through a power cycle, so `run` writes it again
+  each time the port opens. At 4800 baud the rate is held to 2 Hz, since `GGA` and `RMC` at 5 Hz
+  would overrun the line. No other command writes to a receiver.
 - **`g` shows why a receiver will not lock.** The left side has the fix: 2D or 3D, satellites used,
-  time, position, speed, the HDOP accuracy estimate (not a measurement), and the port. The right side
-  lists each satellite in view with its signal strength and whether the fix uses it. `Esc`, `q` or
-  `g` closes it.
+  time, position, speed, the HDOP accuracy estimate (not a measurement), the port and the rate. The
+  right side lists each satellite in view with its signal strength and whether the fix uses it.
+  `Esc`, `q` or `g` closes it.
+- **`g`'s `rate` row is the rate the receiver runs at**, from the times of its own fixes:
+  `rate 5 Hz`, or `rate —` before two fixes in a row. Once it has run below the rate it was set to
+  for 5 s, the row names that rate too: `rate 1 Hz, asked 5 Hz`. The device's receiver is set to
+  `[gps] rate-hz`, and a USB one to what `run` last wrote to it, so a receiver that ignores the
+  setting, or a 4800-baud line held to 2 Hz, reads as the rate it runs at.
 - **A named receiver that is missing is a fault; an unfound one is not.** `--gps` asks for a port,
   so its absence is reported as a fault: `this PC's gps unreadable: could not read PATH`, and the
   header reads `gps: could not read PATH`. The fault is only about a receiver on the host's USB:

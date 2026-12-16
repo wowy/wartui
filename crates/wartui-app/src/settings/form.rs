@@ -8,7 +8,8 @@
 //! nodes, fan, bluetooth, wardrive esp, and SD log and speed rows are the bridge's, seeded from the
 //! view. The bridge stores every pool, planner, duty, wardrive esp, log and speed setting it is
 //! sent, and an unmoved bluetooth row would restate the scan, so [`Form::edit`] carries each only
-//! when it differs from its seed. The GPS rate is the host's, sent and saved likewise. The planner
+//! when it differs from its seed. The GPS rate is the host's, sent and saved likewise, and is every
+//! receiver's: the device's and each one on a host port (`Controls::apply`). The planner
 //! and sparse nodes rows travel together, as one `SetPlanner`, so either moving sends both.
 //!
 //! **[`Form::edit`] always carries the API keys, the excluded SSIDs, remember and wait for fix.**
@@ -256,7 +257,7 @@ impl Form {
     #[must_use]
     pub fn offline(settings: &Settings) -> Self {
         let saved = settings.saved();
-        let gps_rate = saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
+        let gps_rate = saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
         Self {
             pool: None,
             pool_seed: None,

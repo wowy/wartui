@@ -40,7 +40,7 @@ fn load_error(text: &str) -> String {
 
 /// Controls sending on `tx` and saving through `settings`.
 fn controls(tx: &mpsc::Sender<Command>, settings: &Settings) -> Controls {
-    Controls::new(tx.clone(), settings.clone())
+    Controls::new(tx.clone(), settings.clone(), Vec::new())
 }
 
 /// [`Controls::follow`] over `settings`, as a session's follow task calls it.
@@ -71,7 +71,7 @@ fn full() -> Config {
             bluetooth_address: Some("02:00:5E:10:44:C1".to_owned()),
             link: Some(Link::Bluetooth),
         },
-        gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) },
+        gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
         pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
@@ -83,7 +83,7 @@ fn full() -> Config {
 
 /// A `Config` with only the bridge's GPS rate set.
 fn rate_only(rate: u8) -> Config {
-    Config { gps: Gps { bridge_rate_hz: Some(rate), wait_for_fix: None }, ..Config::default() }
+    Config { gps: Gps { rate_hz: Some(rate), wait_for_fix: None }, ..Config::default() }
 }
 
 /// `config` written and read back.
@@ -121,7 +121,7 @@ fn settings_load_adds_no_device_hint_when_unknown_table_is_another() {
 
 #[test]
 fn settings_load_names_store_when_settings_are_refused() {
-    let error = load(Fake::holding("[gps]\ndevice-rate-hz = 9\n").as_ref()).unwrap_err();
+    let error = load(Fake::holding("[gps]\nrate-hz = 9\n").as_ref()).unwrap_err();
     assert_eq!(error.to_string(), "in wartui.toml");
 }
 
@@ -141,8 +141,8 @@ fn settings_parse_rejects_unknown_table() {
 }
 
 #[test]
-fn settings_parse_reads_device_rate_when_gps_table_present() {
-    assert_eq!(parse("[gps]\ndevice-rate-hz = 2\n").unwrap().gps.bridge_rate_hz, Some(2));
+fn settings_parse_reads_rate_when_gps_table_present() {
+    assert_eq!(parse("[gps]\nrate-hz = 2\n").unwrap().gps.rate_hz, Some(2));
 }
 
 #[test]
@@ -169,19 +169,22 @@ fn settings_load_points_at_bridge_table_when_text_has_one() {
 }
 
 #[test]
-fn settings_load_points_at_bridge_rate_when_gps_table_has_one() {
-    let chain = load_error("[gps]\nwait-for-fix = true\nbridge-rate-hz = 2\n");
+fn settings_load_points_at_rate_when_gps_table_has_device_rate() {
+    // An unknown key's error names the keys the table has, so it shows the one to write.
+    let chain = load_error("[gps]\nwait-for-fix = true\ndevice-rate-hz = 2\n");
     assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
     assert!(chain.contains("line 3, column 1"), "{chain}");
     assert!(chain.contains("unknown field"), "{chain}");
-    assert!(chain.contains("`device-rate-hz`"), "{chain}");
+    assert!(chain.contains("expected `rate-hz` or `wait-for-fix`"), "{chain}");
+    assert!(!chain.contains("device-rate-hz"), "{chain}");
 }
 
 #[test]
-fn settings_load_rejects_device_rate_when_out_of_range() {
+fn settings_load_rejects_rate_when_out_of_range() {
     for rate in [0, 6] {
-        let chain = load_error(&format!("[gps]\ndevice-rate-hz = {rate}\n"));
-        assert!(chain.contains("gps.device-rate-hz"), "{chain}");
+        let chain = load_error(&format!("[gps]\nrate-hz = {rate}\n"));
+        assert!(chain.contains("gps.rate-hz = "), "{chain}");
+        assert!(chain.contains(" is outside 1 to 5 Hz"), "{chain}");
     }
 }
 
@@ -197,10 +200,8 @@ fn settings_parse_reads_wait_for_fix_when_gps_table_present() {
 
 #[test]
 fn settings_serialize_writes_wait_for_fix_that_reloads_when_set() {
-    let skip = Config {
-        gps: Gps { bridge_rate_hz: None, wait_for_fix: Some(false) },
-        ..Config::default()
-    };
+    let skip =
+        Config { gps: Gps { rate_hz: None, wait_for_fix: Some(false) }, ..Config::default() };
     let text = serialize(&skip).unwrap();
     assert!(text.contains("[gps]\nwait-for-fix = false"), "{text}");
     assert_eq!(parse(&text).unwrap().gps.wait_for_fix, Some(false));
@@ -315,13 +316,13 @@ fn settings_serialize_omits_gps_table_when_rate_is_unset() {
 
 #[test]
 fn settings_serialize_writes_gps_table_that_reloads_when_rate_is_set() {
-    assert_eq!(round_trip(&full()).gps.bridge_rate_hz, Some(2));
+    assert_eq!(round_trip(&full()).gps.rate_hz, Some(2));
 }
 
 #[test]
 fn settings_serialize_writes_every_key_that_reloads_when_all_are_set() {
     let saved = round_trip(&full());
-    assert_eq!(saved.gps.bridge_rate_hz, Some(2));
+    assert_eq!(saved.gps.rate_hz, Some(2));
     assert_eq!(saved.excluded_ssids, ["HomeNet", "Pixel 9"]);
     assert_eq!(saved.api_keys.wdgwars, "abc123def456");
     assert_eq!(saved.api_keys.wigle_name, "AIDexamplename");
@@ -499,7 +500,7 @@ fn settings_parse_reads_wigle_keys_when_api_keys_table_holds_them() {
 
 #[test]
 fn settings_parse_returns_empty_api_key_when_table_absent() {
-    assert_eq!(parse("[gps]\ndevice-rate-hz = 2\n").unwrap().api_keys.wdgwars, "");
+    assert_eq!(parse("[gps]\nrate-hz = 2\n").unwrap().api_keys.wdgwars, "");
 }
 
 #[test]
@@ -1015,7 +1016,7 @@ fn settings_save_writes_each_host_row_when_no_capture_runs() {
     assert_eq!(settings.save(&edit, None).unwrap(), "wartui.toml");
 
     let saved = store.config();
-    assert_eq!(saved.gps, Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) });
+    assert_eq!(saved.gps, Gps { rate_hz: Some(2), wait_for_fix: Some(false) });
     assert_eq!(saved.bridge.remember, Some(true));
     assert_eq!(saved.excluded_ssids, ["HomeNet"]);
     let keys = ApiKeys {

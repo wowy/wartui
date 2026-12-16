@@ -478,7 +478,10 @@ async fn run(
                         draw(&ui, None);
                         phase = begin(args, &keeper, &mut ui, bluetooth).await;
                         if let Phase::Running(running) = &phase {
-                            let shown = View::of(&running.snapshots.borrow(), running.link);
+                            let snapshot = running.snapshots.borrow();
+                            ui.rate_of(&snapshot);
+                            let shown = View::of(&snapshot, running.link);
+                            drop(snapshot);
                             view = Some(lit(shown, &mut lights, device));
                         }
                     }
@@ -578,6 +581,7 @@ async fn run(
                     let Phase::Running(running) = &mut phase else { continue };
                     let snapshot = running.snapshots.borrow_and_update().clone();
                     ui.power_answer(&snapshot);
+                    ui.rate_of(&snapshot);
                     view = Some(lit(View::of(&snapshot, running.link), &mut lights, device));
                 }
                 // The engine stopped on its own: the same stop as the button's.
@@ -610,7 +614,10 @@ async fn run(
                     phase =
                         start(link, Some(info), &saved, settings, borrowed, bluetooth, &mut ui);
                     if let Phase::Running(running) = &phase {
-                        let shown = View::of(&running.snapshots.borrow(), running.link);
+                        let snapshot = running.snapshots.borrow();
+                        ui.rate_of(&snapshot);
+                        let shown = View::of(&snapshot, running.link);
+                        drop(snapshot);
                         view = Some(lit(shown, &mut lights, device));
                     }
                 }

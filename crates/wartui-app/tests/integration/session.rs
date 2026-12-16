@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::{Controls, Refusal, Refused, Session, SessionConfig};
-use wartui_app::settings::{Config, Link, Settings, SettingsStore};
+use wartui_app::settings::{Config, Link, Settings, SettingsEdit, SettingsStore};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, LinkHandle, link_pair};
@@ -100,6 +100,34 @@ async fn session_records_capture_when_simulated_fleet_runs() {
     let ended: Option<i64> =
         conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
     assert!(ended.is_some(), "a stopped capture closes its capture row out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_asks_host_receivers_for_its_rate_when_capture_starts() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let (pinned, searched) = (
+        Gps::for_reader(true, true, DEFAULT_MAX_AGE),
+        Gps::for_reader(false, false, DEFAULT_MAX_AGE),
+    );
+    let tiers = vec![
+        Tier::receiver(pinned.clone()),
+        Tier::receiver(searched.clone()),
+        Tier::fixed(0.0, 0.0, None),
+    ];
+    let config = SessionConfig {
+        position: PositionChain::new(tiers, DEFAULT_MAX_AGE),
+        gps_rate_hz: 3,
+        ..config(&db)
+    };
+    let session = Session::start(config, fleet(1), None, None, Settings::default()).expect("start");
+    for gps in [&pinned, &searched] {
+        let wanted = gps.wanted().expect("a rate asked for");
+        assert_eq!((wanted.rate_hz, wanted.sky), (3, false));
+    }
+    session.controls().show_sky(true);
+    assert_eq!(searched.wanted().map(|wanted| wanted.sky), Some(true));
+    timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
 }
 
 #[tokio::test(start_paused = true)]
@@ -400,7 +428,7 @@ fn receiver(via_bridge: bool) -> Snapshot {
 fn session_asks_for_sky_lists_when_shown_and_receiver_is_the_bridges() {
     let bridge = receiver(true);
     let (tx, mut rx) = mpsc::channel(4);
-    let controls = Controls::new(tx, Settings::default());
+    let controls = Controls::new(tx, Settings::default(), Vec::new());
     controls.follow(&bridge);
     assert!(rx.try_recv().is_err(), "hidden from the start: the engine's default");
 
@@ -420,7 +448,7 @@ fn session_asks_for_sky_lists_when_shown_and_receiver_is_the_bridges() {
 #[test]
 fn session_asks_for_no_sky_lists_when_receiver_is_a_host_port_or_sky_hidden() {
     let (tx, mut rx) = mpsc::channel(4);
-    let controls = Controls::new(tx, Settings::default());
+    let controls = Controls::new(tx, Settings::default(), Vec::new());
     controls.follow(&receiver(true));
     assert!(rx.try_recv().is_err(), "nothing shows the sky");
 
@@ -440,7 +468,7 @@ fn controls_retry_sky_lists_when_command_queue_is_full() {
     let bridge = receiver(true);
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(Command::StopScan).expect("room for one");
-    let controls = Controls::new(tx, Settings::default());
+    let controls = Controls::new(tx, Settings::default(), Vec::new());
     controls.show_sky(true);
 
     controls.follow(&bridge);
@@ -451,9 +479,47 @@ fn controls_retry_sky_lists_when_command_queue_is_full() {
 }
 
 #[test]
+fn controls_set_host_receivers_rate_when_rate_row_moves() {
+    let host = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+    let (tx, mut rx) = mpsc::channel(4);
+    let controls = Controls::new(tx, Settings::default(), vec![host.clone()]);
+    let unmoved = SettingsEdit::default();
+    controls.apply(&unmoved, &receiver(false)).expect("room");
+    assert_eq!(host.wanted(), None, "an unmoved row asks nothing of the receiver");
+
+    let moved = SettingsEdit { gps_rate: Some(2), ..SettingsEdit::default() };
+    controls.apply(&moved, &receiver(false)).expect("room");
+    assert_eq!(rx.try_recv(), Ok(Command::SetGpsRate(2)), "the device's receiver too");
+    assert_eq!(host.wanted().map(|wanted| wanted.rate_hz), Some(2));
+}
+
+#[test]
+fn controls_set_host_receivers_rate_nowhere_when_command_queue_is_full() {
+    let host = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+    let (tx, _rx) = mpsc::channel(1);
+    tx.try_send(Command::StopScan).expect("room for one");
+    let controls = Controls::new(tx, Settings::default(), vec![host.clone()]);
+    let moved = SettingsEdit { gps_rate: Some(2), ..SettingsEdit::default() };
+    assert!(controls.apply(&moved, &receiver(false)).is_err());
+    assert_eq!(host.wanted(), None, "nothing applied, nothing asked");
+}
+
+#[test]
+fn controls_ask_host_receivers_for_sky_when_shown() {
+    let host = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+    host.want_rate(5);
+    let (tx, _rx) = mpsc::channel(4);
+    let controls = Controls::new(tx, Settings::default(), vec![host.clone()]);
+    controls.show_sky(true);
+    assert_eq!(host.wanted().map(|wanted| wanted.sky), Some(true));
+    controls.show_sky(false);
+    assert_eq!(host.wanted().map(|wanted| wanted.sky), Some(false));
+}
+
+#[test]
 fn controls_report_busy_when_command_queue_is_full() {
     let (tx, mut rx) = mpsc::channel(1);
-    let controls = Controls::new(tx, Settings::default());
+    let controls = Controls::new(tx, Settings::default(), Vec::new());
     assert_eq!(controls.command(Command::StopScan), Ok(()));
 
     assert!(controls.command(Command::FormatSd).is_err(), "the queue is full");

@@ -25,7 +25,7 @@ use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{
-    NodeRow, Planning, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
+    NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
 use wartui_proto::bus::BUSES;
 
@@ -231,7 +231,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 3);
         }
         (Screen::Gps, Some(view)) => {
-            gps(&mut canvas, view);
+            gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Settings { screen, form, cursor }, Some(view)) => {
@@ -1167,9 +1167,9 @@ fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
     canvas.hint("up/down node  A power-cycle  B back to nodes");
 }
 
-/// The receiver: its summary, its fix, its position and where it is read on the left, its sky on
-/// the right.
-fn gps(canvas: &mut Canvas<'_>, view: &View) {
+/// The receiver: its summary, its fix, its position, where it is read and its rate on the left,
+/// its sky on the right.
+fn gps(canvas: &mut Canvas<'_>, view: &View, rate: Option<RateShown>) {
     let top = canvas.title("GPS");
     let receiver = view.receiver.as_ref();
     let summary = receiver.map_or_else(|| "gps off".to_owned(), wording::receiver_summary);
@@ -1210,10 +1210,12 @@ fn gps(canvas: &mut Canvas<'_>, view: &View) {
         canvas.text(MARGIN + 4, y, column - MARGIN - 8, row, palette::TEXT, Fonts::BODY);
         y += body;
     }
+    let small = canvas.fonts.line(Fonts::SMALL);
     let port = wording::receiver_port(receiver);
     canvas.text(MARGIN + 4, y, column - MARGIN - 8, &port, palette::TEXT, Fonts::SMALL);
+    let rate = wording::receiver_rate(rate);
+    canvas.text(MARGIN + 4, y + small, column - MARGIN - 8, &rate, palette::TEXT, Fonts::SMALL);
 
-    let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;
     let satellites = sky.map_or(&[][..], |s| &s.satellites);
     let x = column + 4;

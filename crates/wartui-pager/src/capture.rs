@@ -194,7 +194,7 @@ pub fn session_config(
         wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), sim),
         record_raw: false,
         excluded_ssids: saved.excluded_ssids.clone(),
-        gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+        gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
         // Kept outside the loot, which the operator empties. The simulated device has no receiver.
         gps_aid_dir: (!sim).then(gps_aid_dir).flatten(),
         clock_trusted: wartui_desktop::clock::trusted(),

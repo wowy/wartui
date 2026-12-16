@@ -22,7 +22,9 @@
 //! bridge's stream over. Whether the bridge receiver's `GSA` and `GSV` build its sky lists
 //! ([`crate::gps::Gps::set_sky_lists`]) follows [`FleetEngine::gps_sky`], read after the engine has
 //! seen each event, so the lists stop in the same batch that tells the receiver to stop sending
-//! them, and one in flight leaves no satellites behind.
+//! them, and one in flight leaves no satellites behind. The rate the engine sets that receiver to
+//! ([`FleetEngine::gps_rate_hz`]) is noted on it the same way ([`crate::gps::Gps::note_written`]),
+//! for the view's word on a receiver that falls short.
 //!
 //! **The receiver's saved database is read and written here** ([`FleetEngine::gps_aid`]). Each
 //! connect loads the bridge's file by its address and hands it to the engine
@@ -63,6 +65,7 @@ use crate::ota::{Failure, OtaEvent, OtaImage, OtaSession, Outcome, Progress};
 use crate::record::{CaptureSettings, Record};
 use crate::space::FreeSpace;
 use crate::store::{Store, StoreReport};
+use crate::ubx;
 
 /// How often the engine ages liveness and republishes the snapshot.
 ///
@@ -214,6 +217,8 @@ async fn run(
     let mut saving: Option<tokio::task::JoinHandle<()>> = None;
     // What the bridge receiver's sky lists were last set to: off, as `Gps::bridged` starts them.
     let mut sky_lists = false;
+    // The rate the bridge's receiver was last noted as set to, so a change is noted once.
+    let mut rate_noted: Option<u8> = None;
     // Once a capture is ending: when to give up waiting for the P4 to stop.
     let mut quitting: Option<tokio::time::Instant> = None;
     // The engine asked for the end, answered once its batch is done and `queued` is empty.
@@ -341,6 +346,13 @@ async fn run(
             sky_lists = engine.gps_sky();
             if let Some(gps) = &bridge_gps {
                 gps.set_sky_lists(sky_lists);
+            }
+        }
+        let rate = ubx::clamp_rate(engine.gps_rate_hz());
+        if rate_noted != Some(rate) {
+            rate_noted = Some(rate);
+            if let Some(gps) = &bridge_gps {
+                gps.note_written(rate);
             }
         }
         if restands {

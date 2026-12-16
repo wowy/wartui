@@ -22,10 +22,10 @@
 //! The gps section holds two rows. Wait for gps is the file's `[gps] wait-for-fix`, which `run`
 //! reads at launch. A run decides at launch whether it waits, so the row applies from the next
 //! launch. The waiting-for-GPS pop-up's box writes the same key, through
-//! [`Settings::save_wait_for_fix`]. Update rate is the device receiver's rate, which the host holds
-//! rather than the device: it shows the rate in force, `Enter` sends it to the engine when it
-//! moved, which writes it to the receiver at once, and saves it as `[gps] device-rate-hz` for the
-//! next launch.
+//! [`Settings::save_wait_for_fix`]. Update rate is the rate of the receiver read, the device's or
+//! one on a host port, which the host holds rather than the receiver: it shows the rate in force,
+//! `Enter` sends it to the engine and the host's receivers when it moved, which write it to the
+//! receiver at once, and saves it as `[gps] rate-hz` for the next launch.
 //!
 //! On `Enter` the modal hands its rows to [`Controls::apply`] as [`Form::edit`] makes them, and
 //! words what it did. Every write to `wartui.toml` goes through [`Settings`]
@@ -1224,7 +1224,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let target = dir.path().join("wartui.toml");
             let saved = config::Config {
-                gps: Gps { bridge_rate_hz: file, wait_for_fix: Some(false) },
+                gps: Gps { rate_hz: file, wait_for_fix: Some(false) },
                 ..config::Config::default()
             };
             let mut snapshot = busy();
@@ -1238,7 +1238,7 @@ mod tests {
 
             assert!(rx.try_recv().is_err(), "nothing moved, so nothing goes out");
             let saved = config::load(Some(&target)).expect("a valid file");
-            assert_eq!(saved.gps.bridge_rate_hz, file);
+            assert_eq!(saved.gps.rate_hz, file);
             assert_eq!(saved.gps.wait_for_fix, Some(false), "the row seeds from the file");
             let notice = ui.notice(snapshot.now_ms).expect("a notice");
             assert!(!notice.contains("gps"), "{notice}");
@@ -1282,7 +1282,7 @@ mod tests {
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
         assert!(notice.contains("; gps 3 Hz;"), "{notice}");
         let saved = config::load(Some(&target)).expect("a valid file");
-        assert_eq!(saved.gps.bridge_rate_hz, Some(3));
+        assert_eq!(saved.gps.rate_hz, Some(3));
     }
 
     #[test]
@@ -2226,7 +2226,7 @@ mod tests {
         let target = dir.path().join("wartui.toml");
         let snapshot = excluded_snapshot(&["HomeNet"]);
         let saved = config::Config {
-            gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: None },
+            gps: Gps { rate_hz: Some(2), wait_for_fix: None },
             ..config::Config::default()
         };
         let settings = saving(&target, saved);
@@ -2252,7 +2252,7 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the pending pool edit is not sent");
         let file = config::load(Some(&target)).expect("a valid file");
         assert_eq!(file.excluded_ssids, ["HomeNet", "Pixel 9"]);
-        assert_eq!(file.gps.bridge_rate_hz, Some(2), "the rest of the file is as `saved` held it");
+        assert_eq!(file.gps.rate_hz, Some(2), "the rest of the file is as `saved` held it");
         let modal = ui.modal().expect("the modal stays open");
         assert_eq!(modal.page, Page::Main);
         assert_eq!(modal.selected, Field::ExcludedSsids);

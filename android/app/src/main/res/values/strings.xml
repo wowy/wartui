@@ -221,7 +221,7 @@
     <string name="settings_reset">RESET SETTINGS</string>
     <string name="settings_reset_confirm">Reset the settings? The file is kept beside as wartui.toml.bad, the stored API keys are cleared, and Wartui starts on defaults.</string>
     <!-- The rules settings can break, in the file's own keys. -->
-    <string name="settings_rule_gps_rate">gps.device-rate-hz = %1$d is outside the receiver\'s rates</string>
+    <string name="settings_rule_gps_rate">gps.rate-hz = %1$d is outside the receiver\'s rates</string>
     <string name="settings_rule_forgotten_mac">device.mac is set while device.remember = false, which forgets it</string>
     <string name="settings_rule_forgotten_serial">device.serial is set while device.remember = false, which forgets it</string>
     <string name="settings_rule_forgotten_bluetooth_address">device.bluetooth-address is set while device.remember = false, which forgets it</string>

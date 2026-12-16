@@ -37,7 +37,7 @@ use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
-    Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning,
+    Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
     ShareShown, View,
 };
@@ -311,6 +311,19 @@ pub fn receiver_port(receiver: Option<&ReceiverView>) -> String {
         Some(ReceiverPort::Bridge) => "port device".to_owned(),
         Some(ReceiverPort::Host { port, baud }) => format!("port {port} @ {baud}"),
         Some(ReceiverPort::Unsettled) | None => format!("port {NONE}"),
+    }
+}
+
+/// The receiver's fix rate: `rate 5 Hz`, `rate 1 Hz, asked 5 Hz` once it has run short of the
+/// rate it was set to, or `rate -` before two fixes and with no receiver read.
+#[must_use]
+pub fn receiver_rate(rate: Option<RateShown>) -> String {
+    match rate {
+        Some(RateShown { measured: Some(hz), asked: Some(asked) }) => {
+            format!("rate {hz} Hz, asked {asked} Hz")
+        }
+        Some(RateShown { measured: Some(hz), asked: None }) => format!("rate {hz} Hz"),
+        Some(RateShown { measured: None, .. }) | None => format!("rate {NONE}"),
     }
 }
 

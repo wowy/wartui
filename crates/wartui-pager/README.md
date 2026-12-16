@@ -137,8 +137,9 @@ has a fix, wartui closes the USB receiver's port, and searches for it again when
 
 Over Bluetooth the USB-A port is free for the receiver. Over USB the device is in it, so a receiver
 needs a USB hub there, carrying both. Any NMEA receiver that shows up as a serial port will do, at
-4800 to 115200 baud. Only what is on the USB-A port, or on a hub in it, is ever opened, and wartui
-writes nothing to it. The simulator's captures read no receiver.
+4800 to 115200 baud. Only what is on the USB-A port, or on a hub in it, is ever opened. wartui
+writes nothing to a port while it searches, and sets the rate of the receiver it settles on (below).
+The simulator's captures read no receiver.
 
 It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
 plugged back in, it is found again. Rows with no position are still written.
@@ -149,12 +150,19 @@ The screens say which receiver they show:
 |---|---|---|
 | Nodes header, and the GPS screen's title | `gps ok, 8 sats on device` | `gps ok, 8 sats on /dev/ttyUSB0` |
 | The wait for a fix | `gps: searching on device` | `gps: searching on /dev/ttyUSB0` |
-| The GPS screen's last row | `port device` | `port /dev/ttyUSB0 @ 115200` |
+| The GPS screen's port row | `port device` | `port /dev/ttyUSB0 @ 115200` |
 
 They show the one placing rows. With neither, they show the device's while it sends anything, else
 the search of the USB-A port. Text too long for the header is cut with `...`, and never `pos none`.
 
-The settings' `update rate` sets the device's receiver alone. A USB receiver keeps its own.
+The settings' `update rate` sets the receiver read, the device's or the USB one, from 1 to 5 fixes a
+second. wartui writes it to a USB receiver when it opens the port and whenever the row moves, for a
+u-blox (6 to M10) or a MediaTek receiver. Any other keeps its own rate. A receiver at 4800 baud runs
+at 2 Hz at most, which is what that line carries.
+
+The GPS screen's last row is the rate the receiver runs at, from the times of its own fixes:
+`rate 5 Hz`, or `rate -` before two fixes in a row. Once it has run below the rate it was set to for
+5 s, the row names that rate too: `rate 1 Hz, asked 5 Hz`.
 
 ## Over Bluetooth
 

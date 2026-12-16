@@ -12,6 +12,11 @@
 //! the link a bridge announced itself over, and asks the bridge's receiver for its sky lists only
 //! while a front end shows them. A view that stops drawing changes none of it.
 //!
+//! **The rate reaches every receiver read.** The engine sets the bridge's receiver. Each receiver
+//! on a host port is asked for the session's rate as the capture starts ([`Gps::want_rate`]), and
+//! [`Controls`] holds them, so a moved `update rate` row and a sky on screen reach them too. Their
+//! readers write it (`wartui-desktop`'s `gps`).
+//!
 //! **[`Session::stop`] is the one way out.** It stops the capture, whose engine stops the scan
 //! first, and waits for the store's last batch to commit and the capture's end time to be written,
 //! so a stopped capture is a complete database. It then gives the link back, open, with the bridge
@@ -40,6 +45,7 @@ use tokio::task::{JoinError, JoinHandle};
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkHandle};
 use wartui_core::aid::AidFiles;
 use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StopReason, StoreStats};
+use wartui_core::gps::Gps;
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
 use wartui_core::record::HostLink;
@@ -88,7 +94,7 @@ pub struct SessionConfig {
     pub record_raw: bool,
     /// The Wi-Fi networks never captured, as the settings hold them.
     pub excluded_ssids: Vec<String>,
-    /// The bridge receiver's rate, in hertz.
+    /// The GPS receiver's rate, in hertz: the bridge's and each one on a host port.
     pub gps_rate_hz: u8,
     /// Where the bridge receiver's navigation database is kept between runs, one file per bridge,
     /// to give it a warm start. `None` keeps none.
@@ -187,6 +193,10 @@ impl Session {
             return Err(Refused { reason: Refusal::NoSpace { free }, link: Box::new(link) });
         }
         let started = now();
+        let receivers = config.position.host_receivers();
+        for gps in &receivers {
+            gps.want_rate(config.gps_rate_hz);
+        }
         let info =
             CaptureInfo { notes: config.notes, simulated: config.test_data, link: config.link };
         let engine = FleetEngine::new(
@@ -231,7 +241,7 @@ impl Session {
             watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
         let (stop, stop_rx) = oneshot::channel();
         let (commands, command_rx) = mpsc::channel(COMMAND_QUEUE);
-        let controls = Controls::new(commands, settings);
+        let controls = Controls::new(commands, settings, receivers);
         let capture = tokio::spawn(async move {
             let mut link = link;
             let ended = drive(
@@ -307,6 +317,8 @@ pub struct Controls {
     commands: mpsc::Sender<Command>,
     settings: Settings,
     sky: Arc<Sky>,
+    /// The capture's receivers on a host port, which the engine does not set.
+    receivers: Arc<[Gps]>,
 }
 
 /// Whether a front end shows the receiver's sky, and what the engine was last asked for.
@@ -321,11 +333,12 @@ struct Sky {
 }
 
 impl Controls {
-    /// Controls sending on `commands` and saving through `settings`: a session's, and a front
-    /// end's tests', which read the other end of `commands`.
+    /// Controls sending on `commands`, saving through `settings` and setting `receivers`, the
+    /// receivers on a host port: a session's, and a front end's tests', which read the other end
+    /// of `commands`.
     #[must_use]
-    pub fn new(commands: mpsc::Sender<Command>, settings: Settings) -> Self {
-        Self { commands, settings, sky: Arc::default() }
+    pub fn new(commands: mpsc::Sender<Command>, settings: Settings, receivers: Vec<Gps>) -> Self {
+        Self { commands, settings, sky: Arc::default(), receivers: receivers.into() }
     }
 
     /// Send `command` to the engine.
@@ -336,12 +349,13 @@ impl Controls {
         self.commands.try_send(command).map_err(|_| Busy)
     }
 
-    /// Put `edit`'s rows in force and save them ([`settings`]'s rules).
+    /// Put `edit`'s rows in force and save them ([`settings`]'s rules). A moved rate reaches the
+    /// receivers on a host port as well as the engine.
     ///
     /// # Errors
     /// [`Busy`] when the engine takes no command, and then nothing is sent, switched or saved.
     pub fn apply(&self, edit: &SettingsEdit, snapshot: &Snapshot) -> Result<Applied, Busy> {
-        settings::apply(edit, snapshot, &self.commands, &self.settings)
+        settings::apply(edit, snapshot, &self.commands, &self.settings, &self.receivers)
     }
 
     /// Put `ssids` in force as the excluded list, and save only them.
@@ -359,8 +373,12 @@ impl Controls {
     }
 
     /// Whether a front end is showing the receiver's sky. The session asks the bridge's receiver
-    /// for its sky lists only while one is, and only while the receiver read is the bridge's.
+    /// for its sky lists only while one is, and only while the receiver read is the bridge's. Each
+    /// receiver on a host port is asked at once.
     pub fn show_sky(&self, visible: bool) {
+        for gps in self.receivers.iter() {
+            gps.want_sky(visible);
+        }
         if self.sky.visible.swap(visible, Ordering::Relaxed) != visible {
             self.sky.changed.notify_one();
         }

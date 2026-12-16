@@ -20,26 +20,43 @@
 //! listed only from there, named by their device nodes, and looked up again at every open: a udev
 //! link can come to point at another port, and a device node can be another port's after a replug.
 //!
+//! **Nothing is written while searching; the settled port gets the rate.** Listening to a port
+//! writes nothing to it, so a port that turns out not to be a receiver was never sent a byte. Once
+//! the reader settles on a port, it writes the configuration the session asked for
+//! ([`Gps::wanted`], [`wartui_core::receiver::host_config`]) when it opens it, which covers a
+//! replug and the power cycle that loses it, and again within `READ_TIMEOUT` of a change. That is
+//! safe because the port has proven it talks NMEA, the fleet's boards are never opened, and a port
+//! named with `--gps` is the operator's instruction. With nothing asked for, as in every command
+//! but a capture, it writes nothing. A write that goes through is noted on the receiver
+//! ([`Gps::note_written`]), at the rate the line allows, for the view to hold the receiver to. A
+//! failed write shows no line of its own: the next read fails on the same port and says so. Its
+//! error goes to the log once per open.
+//!
+//! **The stream goes through the UBX demux** ([`Gps::feed_bytes`]), so a u-blox's answers to its
+//! configuration are not counted as rejected lines.
+//!
 //! **What the ports owe the reader** (`ReceiverPorts`, implemented by
 //! [`SerialPorts`] and by a fake in the tests):
 //!
 //! - `open` opens at the baud asked for with no flow control, and **never sets DTR or RTS**:
 //!   moving one modem line without the other resets a board ([`wartui_bridge::ports`] has why).
-//!   Nothing is ever written to the port.
+//! - A write returns within about `READ_TIMEOUT`, failing with [`ErrorKind::TimedOut`] when the
+//!   port takes nothing.
 //! - A read returns within about `READ_TIMEOUT`, failing with [`ErrorKind::TimedOut`] when
 //!   nothing arrived. The reader polls its stop and stand-down flags between reads, so a read that
 //!   blocks longer delays both by as much.
 //! - A read returning `Ok(0)` means the device closed the port.
 //! - A port that is gone fails its reads with an error.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wartui_bridge::ports::PortCandidate;
-use wartui_core::gps::{Gps, GpsStatus, Lines};
+use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::receiver::{host_config, rate_for};
 
 use crate::SerialPorts;
 use crate::discover::{self, BAUD_LADDER, PROBE_WINDOW};
@@ -63,14 +80,19 @@ const HEALTHY: Duration = Duration::from_secs(2);
 /// the ladder. The search resumes when the path leaves the enumeration or these are spent.
 const RETRIES_BEFORE_SEARCHING: u32 = 3;
 
+/// An open receiver port: read while searching, and written only once settled on.
+pub(crate) trait ReceiverPort: Read + Write + Send {}
+
+impl<P: Read + Write + Send> ReceiverPort for P {}
+
 /// The host's serial ports, as the receiver search listens to them.
 pub(crate) trait ReceiverPorts: Send + Sync {
     /// Every USB serial port the reader may listen to, named by the path to open it by: the most
     /// stable the OS offers, or the device node in a search held to one USB port.
     fn list(&self) -> std::io::Result<Vec<PortCandidate>>;
 
-    /// Open `path` at `baud` to listen. Nothing is ever written to it.
-    fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn Read + Send>>;
+    /// Open `path` at `baud`. The reader writes to it only once the search has settled on it.
+    fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn ReceiverPort>>;
 }
 
 /// Where the kernel describes the host's devices.
@@ -101,7 +123,7 @@ impl ReceiverPorts for Behind {
         Ok(attached)
     }
 
-    fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn Read + Send>> {
+    fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn ReceiverPort>> {
         if !self.has(path) {
             let why = "unplugged, or on another USB port";
             return Err(std::io::Error::new(ErrorKind::NotFound, why));
@@ -195,6 +217,12 @@ pub fn spawn(config: GpsConfig) -> Gps {
 /// [`spawn`], listing and opening ports through `ports`.
 fn spawn_on(config: GpsConfig, ports: Arc<dyn ReceiverPorts>) -> Gps {
     let gps = Gps::for_reader(config.port.is_some(), config.baud.is_some(), config.max_age);
+    run_on(&gps, config, ports);
+    gps
+}
+
+/// Start the reader thread feeding `gps`, listing and opening ports through `ports`.
+fn run_on(gps: &Gps, config: GpsConfig, ports: Arc<dyn ReceiverPorts>) {
     let worker = gps.clone();
     let named = config.port.clone();
     let started = std::thread::Builder::new()
@@ -205,7 +233,6 @@ fn spawn_on(config: GpsConfig, ports: Arc<dyn ReceiverPorts>) -> Gps {
         tracing::warn!(error = %e, "the GPS reader thread did not start");
         gps.set_status(GpsStatus::Failed(could_not_read(what)));
     }
-    gps
 }
 
 /// What the view says of a port the reader could not open or read. The OS's words go to the log
@@ -359,7 +386,7 @@ impl<'a> Reader<'a> {
                         self.gps.set_status(GpsStatus::Searching);
                     }
                     let opened = Instant::now();
-                    let Some(reason) = self.read_port(&port, handle) else {
+                    let Some(reason) = self.read_port(&port, baud, handle) else {
                         // Halted, not failed: nothing is retried or backed off. A stand-down is
                         // handled at the top of the loop, and one already lifted reopens the
                         // settled port.
@@ -467,17 +494,40 @@ impl<'a> Reader<'a> {
         sample
     }
 
-    /// Read `path`'s `port` until it fails, returning why in terms fit to show a user, or `None`
-    /// when the reader was halted (stopped or standing down) rather than the port failing.
-    fn read_port(&self, path: &str, mut port: Box<dyn Read + Send>) -> Option<String> {
-        let mut lines = Lines::default();
+    /// Read `path`'s `port`, at `baud`, until it fails, returning why in terms fit to show a user,
+    /// or `None` when the reader was halted (stopped or standing down) rather than the port
+    /// failing. The configuration wanted goes to it as it opens and after each change.
+    fn read_port(&self, path: &str, baud: u32, mut port: Box<dyn ReceiverPort>) -> Option<String> {
+        self.gps.reset_stream();
         let mut buf = [0u8; 512];
+        // The revision of what was last written, and whether a failed write was logged.
+        let mut written: Option<u64> = None;
+        let mut write_failed = false;
         while !self.halted() {
+            if let Some(wanted) = self.gps.wanted()
+                && written != Some(wanted.revision)
+            {
+                written = Some(wanted.revision);
+                let (rate_hz, sky) = (wanted.rate_hz, wanted.sky);
+                match write_frames(port.as_mut(), &host_config(rate_hz, sky, baud)) {
+                    Ok(()) => {
+                        self.gps.note_written(rate_for(rate_hz, baud));
+                        tracing::debug!(port = %path, rate_hz, sky, baud, "set the GPS rate");
+                    }
+                    Err(e) if !write_failed => {
+                        write_failed = true;
+                        let said = "could not set the GPS receiver's rate";
+                        tracing::warn!(port = %path, error = %e, "{said}");
+                    }
+                    Err(_) => {}
+                }
+            }
             match port.read(&mut buf) {
                 Ok(0) => return Some(PORT_CLOSED.to_owned()),
                 Ok(n) => {
                     let now_ms = jiff::Timestamp::now().as_millisecond();
-                    lines.push(&buf[..n], |line| self.gps.feed(line, now_ms));
+                    // The receiver's aiding replies are the bridge's business; a puck has none.
+                    let _ = self.gps.feed_bytes(&buf[..n], now_ms);
                 }
                 // Silence does not break the port, but it still ages the retained fix.
                 Err(e) if e.kind() == ErrorKind::TimedOut => {}
@@ -492,6 +542,28 @@ impl<'a> Reader<'a> {
         }
         None
     }
+}
+
+/// Write each of `frames` whole to `port`. A port with no room reads as `TimedOut`, and is waited
+/// on for at most [`READ_TIMEOUT`] in all, so a stuck port holds the reader no longer than a read.
+fn write_frames(port: &mut dyn ReceiverPort, frames: &[Vec<u8>]) -> std::io::Result<()> {
+    let until = Instant::now() + READ_TIMEOUT;
+    for frame in frames {
+        let mut left = frame.as_slice();
+        while !left.is_empty() {
+            match port.write(left) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => left = &left[n..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::TimedOut && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    // No flush: on a tty it waits for the line to drain, with no limit.
+    Ok(())
 }
 
 /// What to say when a search came back with nothing.
@@ -580,6 +652,10 @@ mod tests {
         scripts: HashMap<String, Script>,
         opened: Vec<(String, u32)>,
         unplugged: HashSet<String>,
+        /// Every write, by the path it went to, in order.
+        written: Vec<(String, Vec<u8>)>,
+        /// Paths whose writes fail.
+        unwritable: HashSet<String>,
     }
 
     /// The host's ports as a test scripts them. Clones share one [`Bench`].
@@ -606,9 +682,30 @@ mod tests {
             bench.unplugged.insert(path.to_owned());
         }
 
+        /// Put `path` back after [`Self::unplug`].
+        fn replug(&self, path: &str) {
+            self.bench().unplugged.remove(path);
+        }
+
         /// Every `(path, baud)` opened so far, in order.
         fn opened(&self) -> Vec<(String, u32)> {
             self.bench().opened.clone()
+        }
+
+        /// Every byte written to `path` so far, in order.
+        fn written_to(&self, path: &str) -> Vec<u8> {
+            let bench = self.bench();
+            bench.written.iter().filter(|(to, _)| to == path).flat_map(|(_, b)| b.clone()).collect()
+        }
+
+        /// Whether anything at all has been written.
+        fn wrote_anything(&self) -> bool {
+            !self.bench().written.is_empty()
+        }
+
+        /// Fail every write to `path`.
+        fn refuse_writes(&self, path: &str) {
+            self.bench().unwritable.insert(path.to_owned());
         }
 
         fn shared(&self) -> Arc<dyn ReceiverPorts> {
@@ -625,7 +722,7 @@ mod tests {
             Ok(self.bench().listed.clone())
         }
 
-        fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn Read + Send>> {
+        fn open(&self, path: &str, baud: u32) -> std::io::Result<Box<dyn ReceiverPort>> {
             let mut bench = self.bench();
             bench.opened.push((path.to_owned(), baud));
             if bench.unplugged.contains(path) {
@@ -669,6 +766,21 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(1));
             Err(ErrorKind::TimedOut.into())
+        }
+    }
+
+    impl Write for FakePort {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut bench = self.ports.bench();
+            if bench.unwritable.contains(&self.path) {
+                return Err(std::io::Error::other("the device is gone"));
+            }
+            bench.written.push((self.path.clone(), buf.to_vec()));
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
@@ -837,7 +949,7 @@ mod tests {
         for gps in [&suspended, &stopped] {
             let reader = Reader::new(gps, &ports);
             let port = ports.open("/dev/ttyACM0", BAUD_LADDER[0]).expect("a scripted port");
-            assert_eq!(reader.read_port("/dev/ttyACM0", port), None);
+            assert_eq!(reader.read_port("/dev/ttyACM0", BAUD_LADDER[0], port), None);
         }
     }
 
@@ -852,14 +964,22 @@ mod tests {
                 Err(std::io::Error::other(POISON))
             }
         }
+        impl Write for Failing {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other(POISON))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
         let ports = FakePorts::default();
         ports.script("/dev/ttyACM0", Script::RefuseSaying(POISON));
         let gps = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
         let reader = Reader::new(&gps, &ports);
         let reasons = [
             why_not(&ports, "/dev/ttyACM0").0,
-            reader.read_port("/dev/ttyACM0", Box::new(Failing)).expect("a failure"),
-            reader.read_port("/dev/ttyACM0", Box::new(std::io::empty())).expect("closed"),
+            reader.read_port("/dev/ttyACM0", 9_600, Box::new(Failing)).expect("a failure"),
+            reader.read_port("/dev/ttyACM0", 9_600, Box::new(std::io::empty())).expect("closed"),
         ];
         let samples = failure_samples();
         for reason in reasons {
@@ -957,6 +1077,180 @@ mod tests {
         assert!(behind.open(&listed[0].path, 9_600).is_err());
         assert_eq!(ports.opened().len(), 1, "never asked of the host");
         assert_eq!(behind.list().expect("listed"), []);
+    }
+
+    /// The receiver's `ACK-ACK` to a `CFG-VALSET`, as it arrives on the wire.
+    const ACK_VALSET: [u8; 10] = [0xB5, 0x62, 0x05, 0x01, 0x02, 0x00, 0x06, 0x8A, 0x98, 0xC1];
+
+    /// A reader of `config` over `ports`, its rate asked for first when `rate` is given, as a
+    /// session asks before the reader can settle.
+    fn spawn_wanting(config: GpsConfig, ports: &FakePorts, rate: Option<u8>) -> Gps {
+        let gps = Gps::for_reader(config.port.is_some(), config.baud.is_some(), config.max_age);
+        if let Some(rate) = rate {
+            gps.want_rate(rate);
+        }
+        run_on(&gps, config, ports.shared());
+        gps
+    }
+
+    /// The bytes [`host_config`] writes, end to end.
+    fn config_bytes(rate: u8, sky: bool, baud: u32) -> Vec<u8> {
+        host_config(rate, sky, baud).concat()
+    }
+
+    #[test]
+    fn gps_reader_writes_nothing_when_searching() {
+        // The silent port sorts first and is listened to at every rate; the talking one is listened
+        // to before it is settled on. Only the settled port is written, once.
+        let ports = FakePorts::default()
+            .attach(puck("/dev/ttyACM0"), Script::Ends(Vec::new()))
+            .attach(puck("/dev/ttyACM1"), Script::Quiet(talk()));
+        let gps = spawn_wanting(GpsConfig::search(), &ports, Some(5));
+        let want = config_bytes(5, false, BAUD_LADDER[0]);
+        assert!(eventually(|| ports.written_to("/dev/ttyACM1") == want), "{:?}", gps.view());
+        assert!(ports.written_to("/dev/ttyACM0").is_empty());
+        let opened = ports.opened();
+        assert!(
+            opened.iter().filter(|(path, _)| path == "/dev/ttyACM1").count() >= 2,
+            "{opened:?}"
+        );
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_writes_config_when_settled_port_opens_and_rate_wanted() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(talk()));
+        let config = GpsConfig::pinned("/dev/ttyACM0").at_baud(4_800);
+        let gps = spawn_wanting(config, &ports, Some(5));
+        // Capped by the line: 2 Hz at 4800 baud.
+        let want = config_bytes(2, false, 9_600);
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == want));
+        assert!(eventually(|| matches!(gps.view().status, GpsStatus::Fixed { .. })));
+        assert_eq!(gps.view().written_rate_hz, Some(2), "the rate the line allows");
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_writes_nothing_when_no_rate_wanted() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(talk()));
+        let gps = spawn_wanting(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), &ports, None);
+        assert!(eventually(|| matches!(gps.view().status, GpsStatus::Fixed { .. })));
+        // A sky alone asks for no rate.
+        gps.want_sky(true);
+        std::thread::sleep(READ_TIMEOUT * 2);
+        assert!(!ports.wrote_anything());
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_writes_config_again_when_rate_or_sky_changes() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(talk()));
+        let gps = spawn_wanting(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), &ports, Some(5));
+        let mut want = config_bytes(5, false, 9_600);
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == want));
+
+        gps.want_sky(true);
+        want.extend(config_bytes(5, true, 9_600));
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == want));
+
+        gps.want_rate(2);
+        want.extend(config_bytes(2, true, 9_600));
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == want));
+
+        // No change, nothing written.
+        gps.want_rate(2);
+        std::thread::sleep(READ_TIMEOUT * 2);
+        assert_eq!(ports.written_to("/dev/ttyACM0"), want);
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_writes_config_again_when_port_reopens_after_unplug() {
+        // A replug or a power cycle loses the receiver's RAM configuration.
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(talk()));
+        let gps = spawn_wanting(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), &ports, Some(5));
+        let once = config_bytes(5, false, 9_600);
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == once));
+
+        ports.unplug("/dev/ttyACM0");
+        assert!(eventually(|| matches!(gps.view().status, GpsStatus::Failed(_))));
+        ports.replug("/dev/ttyACM0");
+        let twice = [once.as_slice(), &once].concat();
+        assert!(eventually(|| ports.written_to("/dev/ttyACM0") == twice), "{:?}", gps.view());
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_counts_no_rejected_line_when_ubx_ack_arrives() {
+        let ports = FakePorts::default();
+        let stream = [GGA, b"\r\n", &ACK_VALSET, GGA, b"\r\n"].concat();
+        ports.script("/dev/ttyACM0", Script::Quiet(stream));
+        let gps = spawn_wanting(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), &ports, Some(5));
+        assert!(eventually(|| gps.view().counters.fixes == 2), "{:?}", gps.view());
+        assert_eq!(gps.view().counters.rejected, 0);
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_keeps_status_when_rate_write_fails() {
+        // A failed write shows nothing of its own; its error goes to the log, once per open.
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Ends(talk()));
+        ports.refuse_writes("/dev/ttyACM0");
+        let gps = Gps::for_reader(true, true, DEFAULT_MAX_AGE);
+        gps.want_rate(5);
+        let reader = Reader::new(&gps, &ports);
+        let logged = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logged.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        let port = ports.open("/dev/ttyACM0", 9_600).expect("a scripted port");
+        let ended = tracing::subscriber::with_default(subscriber, || {
+            // A change mid-read is written again, and fails again, logged once.
+            gps.want_sky(true);
+            reader.read_port("/dev/ttyACM0", 9_600, port)
+        });
+        assert_eq!(ended.as_deref(), Some(PORT_CLOSED));
+        assert!(matches!(gps.view().status, GpsStatus::Fixed { .. }), "{:?}", gps.view());
+        assert_eq!(gps.view().written_rate_hz, None, "nothing went through");
+        let logged = logged.text();
+        assert_eq!(logged.matches("could not set the GPS receiver's rate").count(), 1, "{logged}");
+        assert!(logged.contains("the device is gone"), "{logged}");
+    }
+
+    /// A log held in memory.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+        }
+    }
+
+    impl Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
     }
 
     #[test]
