@@ -44,4 +44,4 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: ktlint
         working-directory: android
-        run: ./gradlew ktlintCheck
+        run: ./gradlew ktlintCheck --info --stacktrace
