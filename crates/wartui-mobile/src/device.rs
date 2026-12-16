@@ -28,8 +28,9 @@
 //! **UPDATE is offered whenever something is behind, and locked with a reason when it cannot
 //! run** ([`UpdateModel::offer`]): a capture runs, the build names no release, the app is the
 //! older end, or the link is down. Only a fleet with nothing behind, or no device held, offers
-//! none, so the operator always learns why an update they expect is not there. UPDATE runs the
-//! nodes step alone, so a device behind with every node current offers nothing.
+//! none, so the operator always learns why an update they expect is not there. The device's line
+//! comes first, as its step runs first. At `NoBridge` an offer exists only for an incompatible
+//! device's problem, which no link holds, so it is not locked as down.
 //!
 //! **An update locks pairing and each node's power-cycle**, saying it runs, as the flow refuses
 //! both while `Updating`.
@@ -40,7 +41,7 @@ use std::collections::HashMap;
 
 use wartui_app::ops::NotReady;
 use wartui_app::update::nodes::{CutShort, Ended, Failed, Progress};
-use wartui_app::update::offer::{NodeStep, Offer};
+use wartui_app::update::offer::{NodeStep, Offer, Step};
 use wartui_app::view::{FixShown, NodeRow, NodeStatus, PairingShown, ShareShown, View};
 use wartui_bridge::DisconnectCause;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
@@ -113,6 +114,8 @@ pub struct UpdateRunning {
     pub nodes: Vec<NodeUpdate>,
     /// Why STOP is locked, when it is. `None` while every step takes a stop.
     pub stop_lock: Option<TextLine>,
+    /// The device's line, labeled `device`, once its step starts.
+    pub device: Option<NodeUpdate>,
 }
 
 /// A node's line while an update runs.
@@ -135,12 +138,20 @@ pub struct UpdateOutcome {
     pub failed: Vec<TextLine>,
     /// What the operator should know of an update that ended: the nodes' restart.
     pub warnings: Vec<TextLine>,
+    /// How the device's step ended, when it ran: `device 3.1.2, confirmed`, or why it failed.
+    pub device: Option<TextLine>,
 }
 
 impl UpdateOutcome {
     /// An update that ended saying only `line`.
     pub(crate) fn said(line: TextLine) -> Self {
-        Self { line, failed: Vec::new(), warnings: Vec::new() }
+        Self { line, failed: Vec::new(), warnings: Vec::new(), device: None }
+    }
+
+    /// This outcome, with the device step's line `device`.
+    #[must_use]
+    pub(crate) fn with_device(self, device: Option<TextLine>) -> Self {
+        Self { device, ..self }
     }
 }
 
@@ -431,33 +442,35 @@ pub(crate) fn model(
 
 /// What UPDATE offers at `stage` for `offer`, the link up or not (the module's `//!`).
 pub(crate) fn offer(stage: Stage, offer: Option<&Offer>, up: bool) -> Option<UpdateOffer> {
-    let (lines, lock) = match offer? {
+    let (lines, device_step, lock) = match offer? {
         Offer::NothingBehind => return None,
-        // UPDATE runs the nodes step alone: with no node behind there is nothing to run.
-        Offer::Update(steps) if steps.nodes.is_empty() => return None,
-        Offer::Update(steps) => (offer_lines(&steps.nodes), None),
-        Offer::NoRelease => (Vec::new(), Some(update_words::LOCK_NO_RELEASE)),
-        Offer::UpdateApp => (Vec::new(), Some(update_words::LOCK_UPDATE_APP)),
+        Offer::Update(steps) => {
+            (offer_lines(steps.device.as_ref(), &steps.nodes), steps.device.is_some(), None)
+        }
+        Offer::NoRelease => (Vec::new(), false, Some(update_words::LOCK_NO_RELEASE)),
+        Offer::UpdateApp => (Vec::new(), false, Some(update_words::LOCK_UPDATE_APP)),
     };
     let lock = lock.or(match stage {
         Stage::WaitingForFix | Stage::Scanning | Stage::Stopping => {
             Some(update_words::LOCK_CAPTURE)
         }
         Stage::Updating => Some(update_words::UPDATE_RUNNING),
-        Stage::NoBridge | Stage::Connecting | Stage::Idle | Stage::Summary => {
-            (!up).then_some(wording::LINK_IS_DOWN)
-        }
+        // The offer comes from an incompatible device's problem, with no link held.
+        Stage::NoBridge => None,
+        Stage::Connecting | Stage::Idle | Stage::Summary => (!up).then_some(wording::LINK_IS_DOWN),
     });
     Some(UpdateOffer {
         lines,
-        warning: TextLine::new(update_words::WARNING, Tone::Warning),
+        warning: TextLine::new(update_words::warning(device_step), Tone::Warning),
         lock: lock.map(|why| TextLine::new(why, Tone::Hint)),
     })
 }
 
-/// The offer's lines for `nodes`, one for each version they run and are updated to, in slot
-/// order of the first node on each.
-fn offer_lines(nodes: &[NodeStep]) -> Vec<TextLine> {
+/// The offer's lines: the device's `device` step first, then one for each version `nodes` run and
+/// are updated to, in slot order of the first node on each.
+fn offer_lines(device: Option<&Step>, nodes: &[NodeStep]) -> Vec<TextLine> {
+    let device = device
+        .map(|step| TextLine::new(update_words::device_offer(step.from, step.to), Tone::Text));
     let mut counted: Vec<((wartui_proto::bus::Version, wartui_proto::bus::Version), usize)> =
         Vec::new();
     for step in nodes {
@@ -466,25 +479,25 @@ fn offer_lines(nodes: &[NodeStep]) -> Vec<TextLine> {
             None => counted.push(((step.from, step.to), 1)),
         }
     }
-    counted
-        .into_iter()
-        .map(|((from, to), count)| {
-            TextLine::new(update_words::nodes_offer(count, from, to), Tone::Text)
-        })
-        .collect()
+    let nodes = counted.into_iter().map(|((from, to), count)| {
+        TextLine::new(update_words::nodes_offer(count, from, to), Tone::Text)
+    });
+    device.into_iter().chain(nodes).collect()
 }
 
-/// How a nodes step that ran ended: `ended`, the restart warning `restart` said if any, and each
-/// node by its label in `labels`.
+/// How a nodes step that ran ended: `ended`, the restart warning `restart` said if any, each
+/// node by its label in `labels`, and `device`, how the device step before it ended if it ran.
 pub(crate) fn outcome(
     ended: &Ended,
     restart: Option<&Progress>,
     labels: &HashMap<Mac, String>,
+    device: Option<TextLine>,
 ) -> UpdateOutcome {
     let line = match (ended.cut_short, ended.verdict()) {
-        (Some(CutShort::BeforeStart), _) => {
-            TextLine::new(update_words::cut_short(CutShort::BeforeStart), Tone::Warning)
-        }
+        (Some(CutShort::BeforeStart), _) => TextLine::new(
+            update_words::cut_short(CutShort::BeforeStart, device.is_some()),
+            Tone::Warning,
+        ),
         (_, Ok(())) => {
             let done = ended.outcomes.iter().filter(|(_, o)| matches!(o, Outcome::Done(_)));
             TextLine::new(update_words::updated(done.count()), Tone::Ok)
@@ -512,7 +525,7 @@ pub(crate) fn outcome(
         .map(|text| TextLine::new(text, Tone::Warning))
         .into_iter()
         .collect();
-    UpdateOutcome { line, failed, warnings }
+    UpdateOutcome { line, failed, warnings, device }
 }
 
 /// The devices a survey heard, by their advertised `octets`, each once, the one the settings
@@ -1335,6 +1348,11 @@ mod tests {
     /// An offer of the nodes in `slots` from [`FROM`] to [`TO`], and `odd` from `TO` to `TO`'s
     /// next patch.
     fn offered(slots: &[u8], odd: Option<u8>) -> Offer {
+        offered_with(None, slots, odd)
+    }
+
+    /// [`offered`], with the device's step `device`.
+    fn offered_with(device: Option<Step>, slots: &[u8], odd: Option<u8>) -> Offer {
         let step = |index: u8, from, to| NodeStep {
             slot: wartui_app::view::SlotShown { index, label: format!("N{}", index + 1) },
             from,
@@ -1342,12 +1360,11 @@ mod tests {
         };
         let mut nodes: Vec<NodeStep> = slots.iter().map(|&index| step(index, FROM, TO)).collect();
         nodes.extend(odd.map(|index| step(index, TO, Version::new(0, 2, 1))));
-        Offer::Update(wartui_app::update::offer::Steps {
-            tag: "v1.0.0".to_owned(),
-            device: None,
-            nodes,
-        })
+        Offer::Update(wartui_app::update::offer::Steps { tag: "v1.0.0".to_owned(), device, nodes })
     }
+
+    /// The device's step from 3.0.0 to 3.1.2.
+    const DEVICE_STEP: Step = Step { from: Version::new(3, 0, 0), to: Version::new(3, 1, 2) };
 
     fn lock_of(offer: Option<&UpdateOffer>) -> Option<&str> {
         offer.and_then(|offer| offer.lock.as_ref()).map(|lock| lock.text.as_str())
@@ -1367,9 +1384,35 @@ mod tests {
     fn device_model_offers_nothing_when_nothing_is_behind_or_no_device_is_held() {
         assert_eq!(super::offer(Stage::Idle, Some(&Offer::NothingBehind), true), None);
         assert_eq!(super::offer(Stage::Idle, None, true), None);
-        // Only the device behind: UPDATE runs the nodes step alone.
-        let device_only = offered(&[], None);
-        assert_eq!(super::offer(Stage::Idle, Some(&device_only), true), None);
+    }
+
+    #[test]
+    fn device_model_offers_device_line_first_when_device_and_nodes_are_behind() {
+        let offer = offered_with(Some(DEVICE_STEP), &[0, 1], None);
+        let shown = super::offer(Stage::Idle, Some(&offer), true).expect("an offer");
+        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["device 3.0.0 -> 3.1.2", "2 nodes 0.1.0 -> 0.2.0"]);
+        assert_eq!(shown.warning.text, update_words::warning(true));
+        assert!(shown.warning.text.contains("computer"));
+    }
+
+    #[test]
+    fn device_model_offers_device_alone_when_only_device_is_behind() {
+        let offer = offered_with(Some(DEVICE_STEP), &[], None);
+        let shown = super::offer(Stage::Idle, Some(&offer), true).expect("an offer");
+        let lines: Vec<&str> = shown.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(lines, ["device 3.0.0 -> 3.1.2"]);
+        assert_eq!(shown.lock, None);
+    }
+
+    #[test]
+    fn device_model_unlocks_offer_at_no_bridge_when_device_problem_offers_it() {
+        // At `NoBridge` the offer comes from an incompatible device's problem: no link is held.
+        let offer = offered_with(Some(DEVICE_STEP), &[], None);
+        let shown = super::offer(Stage::NoBridge, Some(&offer), false).expect("an offer");
+        assert_eq!(shown.lock, None);
+        let locked = super::offer(Stage::NoBridge, Some(&Offer::NoRelease), false);
+        assert_eq!(lock_of(locked.as_ref()), Some(update_words::LOCK_NO_RELEASE));
     }
 
     #[test]
@@ -1410,8 +1453,15 @@ mod tests {
             step: TextLine::new(update_words::LISTENING, Tone::Hint),
             nodes: Vec::new(),
             stop_lock: None,
+            device: Some(NodeUpdate {
+                label: update_words::DEVICE.to_owned(),
+                line: TextLine::new("3.0.0 -> 3.1.2  confirmed", Tone::Text),
+                percent: None,
+            }),
         };
-        let outcome = UpdateOutcome::said(TextLine::new("7 nodes updated", Tone::Ok));
+        let device = TextLine::new(update_words::device_confirmed(Version::new(3, 1, 2)), Tone::Ok);
+        let outcome = UpdateOutcome::said(TextLine::new("7 nodes updated", Tone::Ok))
+            .with_device(Some(device));
         let update = UpdateShown { offer: None, running: Some(&running), outcome: Some(&outcome) };
         let connect = ConnectModel::default();
         let shown = model(
@@ -1437,7 +1487,7 @@ mod tests {
         };
         let labels = HashMap::from([(done, "N1".to_owned())]);
         let restart = Progress::RestartSkipped { bridge: Version::new(3, 0, 7) };
-        let outcome = outcome(&ended, Some(&restart), &labels);
+        let outcome = outcome(&ended, Some(&restart), &labels, None);
         assert_eq!(outcome.line.text, "1 of 2 nodes failed to update");
         assert_eq!(outcome.line.tone, Tone::Fault);
         // A node with no label goes by the end of its address.
@@ -1450,12 +1500,29 @@ mod tests {
     fn device_model_says_every_node_updated_when_all_did() {
         let ended =
             Ended { outcomes: vec![([0x02, 0, 0, 0, 0, 1], Outcome::Done(TO))], cut_short: None };
-        let outcome = outcome(&ended, Some(&Progress::Restarted), &HashMap::new());
+        let outcome = outcome(&ended, Some(&Progress::Restarted), &HashMap::new(), None);
         assert_eq!((outcome.line.text.as_str(), outcome.line.tone), ("1 node updated", Tone::Ok));
         assert!(outcome.failed.is_empty() && outcome.warnings.is_empty());
         let stopped = Ended { outcomes: Vec::new(), cut_short: Some(CutShort::BeforeStart) };
-        let outcome = super::outcome(&stopped, None, &HashMap::new());
+        let outcome = super::outcome(&stopped, None, &HashMap::new(), None);
         assert_eq!(outcome.line.text, update_words::STOPPED_NOTHING_SENT);
+    }
+
+    #[test]
+    fn device_model_carries_device_line_in_outcome_when_device_step_ran() {
+        let device = TextLine::new(update_words::device_confirmed(Version::new(3, 1, 2)), Tone::Ok);
+        let ended =
+            Ended { outcomes: vec![([0x02, 0, 0, 0, 0, 1], Outcome::Done(TO))], cut_short: None };
+        let outcome = outcome(&ended, None, &HashMap::new(), Some(device.clone()));
+        assert_eq!(
+            outcome.device.as_ref().map(|line| line.text.as_str()),
+            Some("device 3.1.2, confirmed")
+        );
+        assert_eq!(outcome.line.text, "1 node updated");
+        // A stop before any node was sent anything says the device step ran.
+        let stopped = Ended { outcomes: Vec::new(), cut_short: Some(CutShort::BeforeStart) };
+        let outcome = super::outcome(&stopped, None, &HashMap::new(), Some(device));
+        assert_eq!(outcome.line.text, update_words::STOPPED_NO_NODE);
     }
 
     #[test]

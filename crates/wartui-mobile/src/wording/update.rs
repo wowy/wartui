@@ -6,15 +6,19 @@
 //! it is worded.
 //!
 //! **An operator reads "device" and "firmware"**, never the board's parts, and no release URL or
-//! error text: a failed fetch says what failed, not where it went or what the client said. The
-//! terminal names its commands as the fix;
-//! the phone names UPDATE, or switching the device off and on, and a computer for the device's own
-//! firmware, which UPDATE does not send.
+//! error text: a failed fetch says what failed, not where it went or what the client said, and a
+//! failed device step neither the transport's reason nor the device's own lines, which name its
+//! chips. `crate::update` logs them at `warn` where the outcome is reported. The terminal names its
+//! commands as the fix; the phone names UPDATE, or switching the device off and on, and a
+//! computer for a device whose update left it needing one. That line names the command with no
+//! backticks: it is the computer's, which a phone does not run (`reasons::desktop_words_in`).
 
 use wartui_app::ops::RESTART_NODES_TIMEOUT;
-use wartui_app::update::image::ImageError;
+use wartui_app::update::bridge;
+use wartui_app::update::image::{ImageError, ImageOf};
 use wartui_app::update::nodes::{Action, CutShort, Failed, Progress, RestartFailure, SelectError};
 use wartui_app::update::release::ReleaseError;
+use wartui_bridge::RECOVERY_ADDRESS;
 use wartui_core::ota::{self, Failure, Phase};
 use wartui_proto::bus::{UpdateState, Version};
 use wartui_proto::link::{BRIDGE_VERSION, PowerOutcome};
@@ -28,9 +32,13 @@ pub const UPDATE_RUNNING: &str = "an update is running";
 /// The notice for an intent an update refuses.
 pub const STOP_IT_FIRST: &str = "an update is running: stop it first";
 
-/// The confirm's warning, under the offer's lines.
+/// The confirm's warning for the nodes, under the offer's lines.
 pub const WARNING: &str =
     "each node stops scanning and restarts into the new firmware; one that fails keeps its own";
+
+/// The confirm's warning for the device, ahead of the nodes'.
+pub const DEVICE_WARNING: &str = "the device restarts into its new firmware first, and one whose \
+                                  update fails is recovered from a computer";
 
 /// Why UPDATE is locked while a capture runs.
 pub const LOCK_CAPTURE: &str = "a capture runs";
@@ -44,14 +52,31 @@ pub const LOCK_UPDATE_APP: &str = "update the app first";
 /// The notice for UPDATE with nothing behind.
 pub const NOTHING_TO_UPDATE: &str = "the device and its nodes are up to date";
 
-/// The notice for UPDATE with only the device behind: UPDATE runs the nodes step alone.
-pub const NODES_UP_TO_DATE: &str = "the nodes are up to date; update the device from a computer";
-
 /// The step while the release downloads.
 pub const DOWNLOADING: &str = "downloading the release";
 
 /// The step while the link is opened again, held to the device it reached.
 pub const PINNING: &str = "reconnecting to the device";
+
+/// The step while the device's firmware goes to it, and while it restarts into it.
+pub const UPDATING_DEVICE: &str = "updating the device";
+
+/// Why STOP is locked once the device installs its new firmware.
+pub const STOP_LOCKED: &str =
+    "the device is installing its new firmware: the update runs to its end";
+
+/// The outcome when the device did not answer on a link opened for the update.
+pub const NOT_REACHED: &str = "could not reach the device: nothing was sent";
+
+/// The outcome's headline when the device step ended the update.
+pub const NODES_NOT_RUN: &str = "the nodes were not updated";
+
+/// The fix for a device whose update left it needing a computer.
+pub const RECOVER_FROM_COMPUTER: &str =
+    "connect it to a computer at its DATA port and run wartui update-device";
+
+/// The device line's label while an update runs.
+pub const DEVICE: &str = "device";
 
 /// The step while the nodes' heartbeats are gathered.
 pub const LISTENING: &str = "listening for the nodes";
@@ -62,8 +87,26 @@ pub const RESTARTING: &str = "restarting the nodes one after another";
 /// The outcome when a stop came before anything was sent.
 pub const STOPPED_NOTHING_SENT: &str = "update stopped: nothing was sent";
 
+/// The outcome when a stop came after the device step, before any node was sent anything.
+pub const STOPPED_NO_NODE: &str = "update stopped: no node was updated";
+
 /// The outcome when the link closed before anything was sent.
 pub const CLOSED_NOTHING_SENT: &str = "the link closed: nothing was sent";
+
+/// The outcome when the link closed after the device step, before any node was sent anything.
+pub const CLOSED_NO_NODE: &str = "the link closed: no node was updated";
+
+/// [`STOPPED_NOTHING_SENT`], or after a device step that ran, [`STOPPED_NO_NODE`].
+#[must_use]
+pub const fn stopped_early(device_ran: bool) -> &'static str {
+    if device_ran { STOPPED_NO_NODE } else { STOPPED_NOTHING_SENT }
+}
+
+/// [`CLOSED_NOTHING_SENT`], or after a device step that ran, [`CLOSED_NO_NODE`].
+#[must_use]
+pub const fn closed_early(device_ran: bool) -> &'static str {
+    if device_ran { CLOSED_NO_NODE } else { CLOSED_NOTHING_SENT }
+}
 
 /// The outcome when the link could not be opened again, held to the device.
 pub const NOT_REOPENED: &str = "could not reconnect to the device: nothing was sent";
@@ -73,6 +116,109 @@ pub const NOTHING_CHOSEN: &str = "every node heard is up to date";
 
 /// The outcome when the update task panicked.
 pub const STOPPED_UNEXPECTEDLY: &str = "the update stopped unexpectedly";
+
+/// The confirm's warning: the nodes', after the device's when `device_step`.
+#[must_use]
+pub fn warning(device_step: bool) -> String {
+    if device_step { format!("{DEVICE_WARNING}; then {WARNING}") } else { WARNING.to_owned() }
+}
+
+/// The offer's line for the device on `from`, to `to`: `device 0.6.0 -> 0.7.0`.
+#[must_use]
+pub fn device_offer(from: Version, to: Version) -> String {
+    format!("{DEVICE} {from} -> {to}")
+}
+
+/// The outcome's device line once it runs `version`, confirmed.
+#[must_use]
+pub fn device_confirmed(version: Version) -> String {
+    format!("{DEVICE} {version}, confirmed")
+}
+
+/// The outcome's device line when it already ran the release's firmware.
+#[must_use]
+pub fn device_current(version: Version) -> String {
+    format!("{DEVICE} already runs {version}")
+}
+
+/// Where the device's step stands, and its percent while the firmware goes to it. `None` for a
+/// line the device sent: its own words, which name its chips, go to the log alone.
+#[must_use]
+pub fn device_progress(progress: &bridge::Progress) -> Option<(String, Option<u8>)> {
+    let said = |text: &str| Some((text.to_owned(), None));
+    match progress {
+        bridge::Progress::ScanNotStopped => said("starting"),
+        bridge::Progress::Sending { percent } => Some((format!("{percent}%"), Some(*percent))),
+        bridge::Progress::Installing => said("installing"),
+        bridge::Progress::LinkDropped => said("restarting"),
+        bridge::Progress::Confirmed => said("confirmed"),
+        bridge::Progress::RadioRestarted => said("confirmed; its Bluetooth restarted"),
+        bridge::Progress::RadioStillUpdating => said("confirmed; its Bluetooth is still updating"),
+        bridge::Progress::Line(_) => None,
+    }
+}
+
+/// How the device's step failed, and what to do. No transport reason reaches it (the module's
+/// `//!`).
+#[must_use]
+pub fn device_failed(failed: &bridge::Failed) -> String {
+    let kept = |what: &str| format!("{what}; the device keeps its firmware: UPDATE again");
+    let computer = |what: &str| format!("{what}; {RECOVER_FROM_COMPUTER}");
+    match failed {
+        bridge::Failed::Dropped { .. } => kept("the link dropped while the firmware was sent"),
+        bridge::Failed::Closed => "the link to the device closed during its update".to_owned(),
+        bridge::Failed::RestartedIntoOther => {
+            kept("the device restarted into other firmware while it was sent")
+        }
+        bridge::Failed::PortStalled { .. } => kept("the link stopped taking the firmware"),
+        bridge::Failed::Queue(_) => kept("the firmware could not be queued for the device"),
+        bridge::Failed::Stopped => kept("update stopped"),
+        bridge::Failed::Sender { failure: update::Failure::Silent, image_known: false } => {
+            wired("the device's firmware takes no update over its link")
+        }
+        bridge::Failed::Sender { failure, .. } => device_sender(*failure),
+        bridge::Failed::NeverTookInstall => kept("the device never took the new firmware"),
+        bridge::Failed::RolledBack => {
+            "the device did not start the new firmware and went back to its own: UPDATE again"
+                .to_owned()
+        }
+        bridge::Failed::OtherImage => computer("the device came back on other firmware"),
+        bridge::Failed::NotConfirmed => {
+            computer("the device could not confirm its new firmware, and rolls back by itself")
+        }
+        bridge::Failed::NoConfirm { .. } => {
+            computer("the device's new firmware was not seen confirmed, and may roll back")
+        }
+        bridge::Failed::NoComeBack { .. } | bridge::Failed::NotBack => {
+            computer("the device did not come back after its update")
+        }
+    }
+}
+
+/// `what`, and that a device which takes no update over its link is set up from a computer.
+fn wired(what: &str) -> String {
+    format!("{what}: set it up from a computer, see {RECOVERY_ADDRESS}")
+}
+
+/// How the device's receiver ended the firmware's send.
+fn device_sender(failure: update::Failure) -> String {
+    let kept = |what: &str| format!("{what}; the device keeps its firmware: UPDATE again");
+    match failure {
+        update::Failure::Silent => kept("the device stopped answering"),
+        update::Failure::LostSession => kept("the device kept dropping the firmware"),
+        update::Failure::SwitchFailed(_) => kept("the device could not switch to the firmware"),
+        update::Failure::Refused(state) => match state {
+            UpdateState::HashMismatch => kept("the firmware arrived damaged"),
+            UpdateState::TooLarge => "the firmware is too large for the device".to_owned(),
+            UpdateState::WrongBoard => "the firmware is for another board".to_owned(),
+            UpdateState::FlashError => wired("the device has no room for an update"),
+            UpdateState::Idle | UpdateState::Receiving | UpdateState::Verified => {
+                kept("the device refused the firmware")
+            }
+            UpdateState::Unknown(_) => kept("the device gave an answer this app cannot read"),
+        },
+    }
+}
 
 /// The offer's line for `count` nodes on `from`, to `to`: `7 nodes 0.1.0 -> 0.2.0`.
 #[must_use]
@@ -207,11 +353,12 @@ pub fn failed(failed: Failed) -> String {
     }
 }
 
-/// Why a run ended before every chosen node had its turn.
+/// Why a run ended before every chosen node had its turn, after a device step when
+/// `device_ran`.
 #[must_use]
-pub fn cut_short(cut: CutShort) -> String {
+pub fn cut_short(cut: CutShort, device_ran: bool) -> String {
     match cut {
-        CutShort::BeforeStart => STOPPED_NOTHING_SENT.to_owned(),
+        CutShort::BeforeStart => stopped_early(device_ran).to_owned(),
         CutShort::Upload(failure) => {
             format!("the device did not take the node firmware: {}", cache(failure))
         }
@@ -249,12 +396,15 @@ const fn state_words(state: UpdateState) -> &'static str {
     }
 }
 
-/// Why no node was chosen.
+/// Why no node was chosen, after a device step when `device_ran`.
 #[must_use]
-pub fn select(error: SelectError) -> &'static str {
-    match error {
-        SelectError::NoneHeard | SelectError::NoneInSlot(_) => {
+pub const fn select(error: SelectError, device_ran: bool) -> &'static str {
+    match (error, device_ran) {
+        (SelectError::NoneHeard | SelectError::NoneInSlot(_), false) => {
             "no node was heard: nothing was sent"
+        }
+        (SelectError::NoneHeard | SelectError::NoneInSlot(_), true) => {
+            "no node was heard: no node was updated"
         }
     }
 }
@@ -308,7 +458,7 @@ pub fn download(error: &DownloadError) -> String {
             format!("could not download the release: {}", release(error))
         }
         DownloadError::Image(error) => {
-            format!("the release's node firmware cannot be used: {}", image(error))
+            format!("the release's firmware cannot be used: {}", image(error))
         }
         DownloadError::Panicked => "the download stopped unexpectedly".to_owned(),
     }
@@ -324,15 +474,15 @@ pub fn release(error: &ReleaseError) -> String {
             "the download did not finish; check the phone's connection".to_owned()
         }
         ReleaseError::SumsNotText(_) => "its checksums are not text".to_owned(),
-        ReleaseError::Unlisted { .. } => "its checksums do not list the node firmware".to_owned(),
-        ReleaseError::Mismatch { .. } => "the node firmware does not match its checksum".to_owned(),
+        ReleaseError::Unlisted { .. } => "its checksums do not list the firmware".to_owned(),
+        ReleaseError::Mismatch { .. } => "the firmware does not match its checksum".to_owned(),
         ReleaseError::CreateDir { .. } | ReleaseError::Write { .. } => {
             "it could not be saved on the phone".to_owned()
         }
     }
 }
 
-/// Why a node image was refused.
+/// Why a release's image was refused.
 #[must_use]
 pub const fn image(error: &ImageError) -> &'static str {
     match error {
@@ -348,10 +498,12 @@ pub const fn image(error: &ImageError) -> &'static str {
             "it is built for another chip"
         }
         ImageError::NotAtStart { .. } | ImageError::Merged => "it is a whole flash image",
-        ImageError::Project { .. } => "it is not node firmware",
+        ImageError::Project { of: ImageOf::Node, .. } => "it is not node firmware",
+        ImageError::Project { of: ImageOf::Bridge, .. } => "it is not the device's firmware",
         ImageError::Version { .. } => "it names no version",
         ImageError::Checksum { .. } | ImageError::Sha256 => "it is damaged",
-        ImageError::TooLarge { .. } => "it is too large for a node",
+        ImageError::TooLarge { of: ImageOf::Node, .. } => "it is too large for a node",
+        ImageError::TooLarge { of: ImageOf::Bridge, .. } => "it is too large for the device",
         ImageError::NoAppendedDigest => "it carries no digest",
     }
 }
@@ -361,8 +513,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use wartui_app::update::image::{Chip, ImageOf};
+    use wartui_app::settings::Link;
+    use wartui_app::update::bridge::{Failed as DeviceFailed, Line, Progress as DeviceProgress};
+    use wartui_app::update::image::Chip;
     use wartui_bridge::BridgeCore;
+    use wartui_bridge::SendError;
     use wartui_proto::bus::{Board, Slot};
     use wartui_proto::link::{End, Standing, Trial};
 
@@ -427,6 +582,7 @@ mod tests {
             ImageError::Merged,
             ImageError::NoDescriptor,
             ImageError::Project { project: "other".to_owned(), of: ImageOf::Node },
+            ImageError::Project { project: "other".to_owned(), of: ImageOf::Bridge },
             ImageError::Version { version: "x".to_owned() },
             ImageError::ChipOfProject { id: 13, project: "other".to_owned() },
             ImageError::SegmentHeader { segment: 1 },
@@ -436,12 +592,61 @@ mod tests {
             ImageError::NoSha256,
             ImageError::Sha256,
             ImageError::TooLarge { len: 1, of: ImageOf::Node },
+            ImageError::TooLarge { len: 1, of: ImageOf::Bridge },
             ImageError::NoAppendedDigest,
         ]
     }
 
     /// A stack's words, which no line the phone shows may hold.
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+    /// Every device step's progress, each line [`POISON`].
+    fn every_device_progress() -> Vec<DeviceProgress> {
+        vec![
+            DeviceProgress::ScanNotStopped,
+            DeviceProgress::Sending { percent: 41 },
+            DeviceProgress::Installing,
+            DeviceProgress::LinkDropped,
+            DeviceProgress::Confirmed,
+            DeviceProgress::RadioRestarted,
+            DeviceProgress::RadioStillUpdating,
+            DeviceProgress::Line(Line::Fault(POISON.to_owned())),
+            DeviceProgress::Line(Line::Log(POISON.to_owned())),
+        ]
+    }
+
+    /// Every way a device step fails, the transport's reason [`POISON`].
+    fn every_device_failure() -> Vec<DeviceFailed> {
+        let mut failures = vec![
+            DeviceFailed::Dropped { reason: POISON.to_owned() },
+            DeviceFailed::Closed,
+            DeviceFailed::RestartedIntoOther,
+            DeviceFailed::PortStalled { percent: 41 },
+            DeviceFailed::Queue(SendError::Full),
+            DeviceFailed::Queue(SendError::Closed),
+            DeviceFailed::Queue(SendError::Incompatible(core())),
+            DeviceFailed::Stopped,
+            DeviceFailed::NoComeBack { over: Link::Usb, secs: 120 },
+            DeviceFailed::NoComeBack { over: Link::Bluetooth, secs: 180 },
+            DeviceFailed::NeverTookInstall,
+            DeviceFailed::RolledBack,
+            DeviceFailed::OtherImage,
+            DeviceFailed::NotConfirmed,
+            DeviceFailed::NoConfirm { secs: Some(3) },
+            DeviceFailed::NoConfirm { secs: None },
+            DeviceFailed::NotBack,
+        ];
+        let mut senders = vec![update::Failure::Silent, update::Failure::LostSession];
+        for state in every_state() {
+            senders.extend([update::Failure::Refused(state), update::Failure::SwitchFailed(state)]);
+        }
+        for failure in senders {
+            for image_known in [false, true] {
+                failures.push(DeviceFailed::Sender { failure, image_known });
+            }
+        }
+        failures
+    }
 
     /// Every release error, each one's error text [`POISON`].
     fn every_release_error() -> Vec<ReleaseError> {
@@ -478,8 +683,15 @@ mod tests {
             LOCK_NO_RELEASE,
             LOCK_UPDATE_APP,
             NOTHING_TO_UPDATE,
-            NODES_UP_TO_DATE,
             DOWNLOADING,
+            UPDATING_DEVICE,
+            STOP_LOCKED,
+            NOT_REACHED,
+            NODES_NOT_RUN,
+            RECOVER_FROM_COMPUTER,
+            DEVICE_WARNING,
+            STOPPED_NO_NODE,
+            CLOSED_NO_NODE,
             PINNING,
             LISTENING,
             RESTARTING,
@@ -527,7 +739,7 @@ mod tests {
         }
         for upload in uploads {
             texts.push(cache(upload));
-            texts.push(cut_short(CutShort::Upload(upload)));
+            texts.push(cut_short(CutShort::Upload(upload), false));
             texts.push(failed(Failed::Upload { failure: upload, done: 0 }));
             texts.push(failed(Failed::Upload { failure: upload, done: 3 }));
         }
@@ -536,15 +748,29 @@ mod tests {
             failed(Failed::Canceled),
             failed(Failed::Incompatible(core())),
             failed(Failed::Nodes { failed: 1, total: 7 }),
-            cut_short(CutShort::BeforeStart),
-            cut_short(CutShort::CacheLost),
-            cut_short(CutShort::Incompatible(core())),
+            cut_short(CutShort::BeforeStart, false),
+            cut_short(CutShort::BeforeStart, true),
+            cut_short(CutShort::CacheLost, false),
+            cut_short(CutShort::Incompatible(core()), false),
         ]);
         let slot = Slot::new(0, 2).expect("A3");
-        texts.extend(
-            [select(SelectError::NoneHeard), select(SelectError::NoneInSlot(slot))]
+        for device_ran in [false, true] {
+            texts.extend(
+                [
+                    select(SelectError::NoneHeard, device_ran),
+                    select(SelectError::NoneInSlot(slot), device_ran),
+                    stopped_early(device_ran),
+                    closed_early(device_ran),
+                ]
                 .map(str::to_owned),
+            );
+            texts.push(warning(device_ran));
+        }
+        texts.extend([device_offer(FROM, TO), device_confirmed(TO), device_current(TO)]);
+        texts.extend(
+            every_device_progress().iter().filter_map(device_progress).map(|(text, _)| text),
         );
+        texts.extend(every_device_failure().iter().map(device_failed));
         let failures = [
             RestartFailure::Refused(PowerOutcome::Done),
             RestartFailure::Refused(PowerOutcome::NoCarrier),
@@ -605,8 +831,8 @@ mod tests {
             "could not download the release: the download did not finish; check the phone's \
              connection",
             "could not download the release: its checksums are not text",
-            "could not download the release: its checksums do not list the node firmware",
-            "could not download the release: the node firmware does not match its checksum",
+            "could not download the release: its checksums do not list the firmware",
+            "could not download the release: the firmware does not match its checksum",
             "could not download the release: it could not be saved on the phone",
             "could not download the release: it could not be saved on the phone",
         ];
@@ -623,9 +849,59 @@ mod tests {
     }
 
     #[test]
+    fn wording_update_shows_no_error_text_when_device_step_fails() {
+        let dropped = device_failed(&DeviceFailed::Dropped { reason: POISON.to_owned() });
+        assert_eq!(
+            dropped,
+            "the link dropped while the firmware was sent; the device keeps its firmware: UPDATE \
+             again"
+        );
+        assert_eq!(device_progress(&DeviceProgress::Line(Line::Fault(POISON.to_owned()))), None);
+        let mut texts: Vec<String> = every_device_failure().iter().map(device_failed).collect();
+        texts.extend(
+            every_device_progress().iter().filter_map(device_progress).map(|(text, _)| text),
+        );
+        for text in texts {
+            for word in ["GATT", "257", "CCCD", "D-Bus", "os error"] {
+                assert!(!text.contains(word), "{text}");
+            }
+            assert_eq!(jargon_in(&text), None, "{text}");
+            assert_eq!(wartui_bridge::reasons::desktop_words_in(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn wording_update_sends_device_to_a_computer_when_its_update_leaves_it_needing_one() {
+        let failures = [
+            DeviceFailed::OtherImage,
+            DeviceFailed::NotConfirmed,
+            DeviceFailed::NoConfirm { secs: None },
+            DeviceFailed::NoComeBack { over: Link::Bluetooth, secs: 180 },
+            DeviceFailed::NotBack,
+        ];
+        for failed in failures {
+            assert!(device_failed(&failed).ends_with(RECOVER_FROM_COMPUTER), "{failed:?}");
+        }
+        let wired = [
+            DeviceFailed::Sender { failure: update::Failure::Silent, image_known: false },
+            DeviceFailed::Sender {
+                failure: update::Failure::Refused(UpdateState::FlashError),
+                image_known: true,
+            },
+        ];
+        for failed in wired {
+            assert!(device_failed(&failed).ends_with(RECOVERY_ADDRESS), "{failed:?}");
+        }
+        assert!(device_failed(&DeviceFailed::Stopped).ends_with("UPDATE again"));
+    }
+
+    #[test]
     fn wording_update_reads_versions_and_percent_when_a_node_streams() {
         assert_eq!(nodes_offer(7, FROM, TO), "7 nodes 0.1.0 -> 0.2.0");
         assert_eq!(nodes_offer(1, FROM, TO), "1 node 0.1.0 -> 0.2.0");
+        assert_eq!(device_offer(FROM, TO), "device 0.1.0 -> 0.2.0");
+        let sending = DeviceProgress::Sending { percent: 41 };
+        assert_eq!(device_progress(&sending), Some(("41%".to_owned(), Some(41))));
         let streaming = ota::Progress { phase: Phase::Streaming, acked: 41, total: 100 };
         assert_eq!(phase(streaming), ("41%".to_owned(), Some(41)));
         assert_eq!(action(Action::Same(TO), Some(TO)), "skipped: already 0.2.0");

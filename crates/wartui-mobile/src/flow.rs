@@ -3,6 +3,7 @@
 //! ```text
 //! NoBridge -> Connecting -> Idle -> WaitingForFix -> Scanning -> Stopping -> Summary -> Idle
 //! Idle | Summary -> Updating -> Idle
+//! NoBridge (incompatible device) -> Updating -> Idle | NoBridge
 //! ```
 //!
 //! **Pure.** [`step`] reads no clock, holds no link and spawns nothing, so every rule here is
@@ -58,6 +59,12 @@
 //! update task's end comes back as [`Event::UpdateEnded`]: a watch again, or `NoBridge` when the
 //! transport ended, or the task or the watch it took the link from panicked. Anywhere else `Update`
 //! is refused with a notice.
+//!
+//! **An incompatible device is updated from its problem.** No watch holds a link at `NoBridge`, so
+//! `crate::app` decides whether the problem offers an update and feeds
+//! [`Event::UpdateIncompatible`], which downloads as `Update` does. The task opens its own link.
+//! An update that leaves the device incompatible, or ends before it runs, returns to `NoBridge`
+//! ([`Event::UpdateLeftIncompatible`]), where the outcome and the problem say why.
 //!
 //! **An update locks what would disturb it.** `Disconnect`, `Start`, `OpenPairing` and `PowerCycle`
 //! are refused while `Updating`, saying an update runs: the operator stops it first
@@ -174,6 +181,10 @@ pub(crate) enum Event {
     /// The update task ended, with the link given back, or not when the task, or the watch it took
     /// the link from, panicked. `ended`: the link given back has ended, or no link reopened.
     UpdateEnded { link_back: bool, ended: bool },
+    /// `Update` at `NoBridge`, whose incompatible device's problem offers an update.
+    UpdateIncompatible,
+    /// The update left the device incompatible, or ended before it ran on one.
+    UpdateLeftIncompatible,
 }
 
 /// Why a capture did not start.
@@ -308,6 +319,8 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
             | At::Summary
             | At::Updating => (at, vec![]),
         },
+        Event::UpdateIncompatible if at == At::NoBridge => (At::Updating, vec![Effect::Download]),
+        Event::UpdateLeftIncompatible if at == At::Updating => (At::NoBridge, vec![Effect::Close]),
         Event::Downloaded if at == At::Updating => (at, vec![Effect::RunUpdate]),
         // The watch never stopped, so it shows the device again as it is.
         Event::DownloadEnded if at == At::Updating => (At::Idle, vec![]),
@@ -353,7 +366,9 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::Launch
         | Event::Downloaded
         | Event::DownloadEnded
-        | Event::UpdateEnded { .. } => (at, vec![]),
+        | Event::UpdateEnded { .. }
+        | Event::UpdateIncompatible
+        | Event::UpdateLeftIncompatible => (at, vec![]),
     }
 }
 
@@ -945,11 +960,32 @@ mod tests {
             Event::DownloadEnded,
             Event::UpdateEnded { link_back: true, ended: false },
             Event::UpdateEnded { link_back: false, ended: false },
+            Event::UpdateLeftIncompatible,
         ];
         for at in NOT_UPDATING {
             for event in events.clone() {
                 assert_eq!(step(at, event.clone()), (at, vec![]), "{at:?} {event:?}");
             }
         }
+    }
+
+    #[test]
+    fn flow_update_starts_from_no_bridge_when_device_is_incompatible() {
+        let (at, effects) = step(At::NoBridge, Event::UpdateIncompatible);
+        assert_eq!((at, effects), (At::Updating, vec![Effect::Download]));
+    }
+
+    #[test]
+    fn flow_update_ignores_incompatible_update_when_not_at_no_bridge() {
+        for at in NOT_UPDATING.into_iter().chain([At::Updating]).filter(|at| *at != At::NoBridge) {
+            assert_eq!(step(at, Event::UpdateIncompatible), (at, vec![]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_closes_to_no_bridge_when_device_is_left_incompatible() {
+        // No notice: the outcome and the problem say why.
+        let (at, effects) = step(At::Updating, Event::UpdateLeftIncompatible);
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close]));
     }
 }

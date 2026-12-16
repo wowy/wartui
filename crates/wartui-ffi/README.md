@@ -224,8 +224,12 @@ and changes no node's outcome: the nodes may miss networks until the device is s
   to the one the settings remember when it opens, and its transport refuses every other, so the
   app moves to another device by naming it. With neither it takes the only device heard, whose
   fleet would take the image, and an update over it is refused with `NotPinned`.
-- **No update runs over USB from a phone.** A device update that fails over Bluetooth is
-  recovered from a computer, so the app says so before it starts.
+- **`App`'s UPDATE runs the device's step, then the nodes'**, over the link it holds, USB or
+  Bluetooth: the device first, since a node update needs a device that reads its messages, and a
+  failed device step runs no nodes step. An incompatible device's problem offers it too, and the
+  update opens its own link to that device. Its confirm warns that a device whose update fails is
+  recovered from a computer. STOP aborts the device's image while it is sent; from `Installing`
+  until the nodes step starts, `UpdateRunning.stopLock` says why STOP is refused.
 - **Run either in a background task the OS does not suspend.** A device update can run several
   minutes and reads its outcome across reconnects. A `Stopper`, or an await the app cancels,
   cancels a node update, telling each node under way. It stops a device update only while the

@@ -1482,9 +1482,9 @@ mod tests {
     use wartui_proto::reset::ResetCause;
 
     use super::{
-        Attempt, Outgoing, PORT_CLOSE_WITHIN, PROBE_TICKS, SETTLE_TICKS, Tally, asks_on_tick,
-        describe_garbled, held_in, identify, is_a_new_life, is_remembered_port, patience,
-        port_closed, read_loop, register_in, silence_disowns_it, write_loop,
+        Attempt, Outgoing, PORT_CLOSE_WITHIN, PROBE_TICKS, SETTLE_TICKS, Settled, Tally,
+        asks_on_tick, describe_garbled, held_in, identify, is_a_new_life, is_remembered_port,
+        patience, port_closed, read_loop, register_in, silence_disowns_it, write_loop,
     };
     use crate::remember::BridgeMemory;
     use crate::wire::encode_for_wire;
@@ -1644,6 +1644,31 @@ mod tests {
         assert!(!is_remembered_port(&board(BRIDGE_SERIAL), None));
         assert!(!is_remembered_port(&named, None), "None never matches None");
         assert!(!is_remembered_port(&named, Some(BRIDGE_SERIAL)));
+    }
+
+    #[test]
+    fn serial_link_looks_only_for_settled_board_when_another_is_attached() {
+        // After a drop, a transport that has heard a board's `Ready` reopens that board alone:
+        // an update across the device's reboot never lands on another device.
+        let mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+        let ours = candidate("/dev/ttyACM1", Some(CH343_VID), Some(CH343_PID), Some(BRIDGE_SERIAL));
+        let other = candidate("/dev/ttyACM0", Some(CH343_VID), Some(CH343_PID), Some(OTHER_SERIAL));
+        let settled = Settled { mac, port: ours.clone() };
+        // The OS may give it another path when it comes back.
+        let moved =
+            candidate("/dev/ttyACM2", Some(CH343_VID), Some(CH343_PID), Some(BRIDGE_SERIAL));
+        let found = settled.candidates(&[other.clone(), moved.clone()]);
+        assert_eq!(
+            found.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+            [moved.path.as_str()]
+        );
+        assert!(settled.candidates(std::slice::from_ref(&other)).is_empty());
+
+        // A board that gave no serial number is looked for at its own path alone.
+        let bare = candidate("/dev/ttyACM1", Some(CH343_VID), Some(CH343_PID), None);
+        let settled = Settled { mac, port: bare.clone() };
+        let found = settled.candidates(&[other, ours]);
+        assert_eq!(found.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), [bare.path.as_str()]);
     }
 
     /// Hands out its bytes, then fails the read, which ends [`read_loop`].

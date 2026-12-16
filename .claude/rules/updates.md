@@ -45,7 +45,8 @@ changing the rule.
   → `firmware/common/src/ota.rs` `//!`, `crates/wartui-proto/src/ota/trial.rs` (the sector's fixed
   layout), `firmware/node/README.md` § "Over-the-air updates", `firmware/p4-bridge/src/update.rs`
 - **Updates follow the link, and a failed one over Bluetooth is recovered over USB.**
-  `update-device` and `update-nodes` pick theirs as every command does (`link_for`).
+  `update-device` and `update-nodes` pick theirs as every command does (`link_for`); the phone's
+  UPDATE runs both steps on the link the app holds (`crates/wartui-mobile/src/update.rs`).
   `update-device` reads its outcome from the frozen `image` and `trial` of each `Ready` that
   answers its `Identify` polls, never from a log line. Over Bluetooth the P4's reboot and its
   C6's update each drop the link, so it reads them across the reconnects, and nothing resumes a

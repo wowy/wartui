@@ -1,26 +1,47 @@
 //! UPDATE's work, all but the spawning: the download, and the task that holds the link while the
-//! nodes update. `crate::app` spawns both and holds what they give back.
+//! device and then the nodes update. `crate::app` spawns both and holds what they give back.
 //!
-//! **The download runs before the link moves.** It fetches for the boards of the nodes the offer
-//! names, as the view shows them, while the watch still holds the link. A listen comes later, so
-//! a node heard then on a board with no image is the plan's `NoImage` row and shows as skipped.
-//! The cache is `firmware/` in the app's data directory (`Dirs::data`), pruned to this build's
-//! tag first, so a phone keeps one release's images.
+//! **The download runs before the link moves.** It fetches the device's image when the offer has a
+//! device step, and the node image for the boards of the nodes the offer names, as the view shows
+//! them, while the watch still holds the link. With a device step, or with no view, as for an
+//! incompatible device, it fetches every board's node image instead: the nodes step plans against
+//! the nodes heard after the device comes back, which the view did not show behind. A node heard
+//! on a board with no image is the plan's `NoImage` row and shows as skipped. The cache is
+//! `firmware/` in the app's data directory (`Dirs::data`), pruned to this build's tag first, so a
+//! phone keeps one release's images.
+//!
+//! **The device goes first** (`wartui_app::update::offer`). Its step is
+//! `wartui_app::update::bridge::update`, the terminal's `update-device` on the link the app holds,
+//! and a failed one ends the update: the nodes step needs a device that reads its messages. After
+//! it the task reads the device again from the link, since the nodes are labeled on the board it
+//! announces, and a device still incompatible, or one that did not come back, ends the update.
+//! The device's own lines go to the log alone: they name its chips.
+//!
+//! **An incompatible device is updated from its problem** ([`Reached::Opened`]). No watch held a
+//! link, so `crate::app` opens one to it and the task waits for its `Ready` first, taking an
+//! incompatible one as the device reached: the device step runs over the frozen core.
 //!
 //! **The task owns the link as the watch does, and every way out gives it back**: a stop, a
 //! closed link, no node heard and a run that ended. Only a panic loses it, which `crate::app`
-//! reads from the join. A stop before anything is sent leaves every node as it was. A stop during
-//! the nodes step cancels every session, so each node is told and keeps a firmware that runs.
+//! reads from the join. A stop before anything is sent leaves every node as it was. A stop while
+//! the device's image is sent aborts its session, and the device keeps its firmware. From
+//! `Installing` until the nodes step starts, STOP is locked ([`words::STOP_LOCKED`]): the device
+//! installs and confirms its image whatever the stop does, so `crate::app` refuses STOP while the
+//! lock shows and sends the task none. Every stop the task receives was pressed while STOP was
+//! unlocked, so none is discarded: one that arrives after `bridge::update` stopped reading it, as
+//! when the device already runs the release or between `Install` and the lock showing, ends the
+//! update before the nodes step. A stop during the nodes step cancels every session, so each node
+//! is told and keeps a firmware that runs.
 //!
 //! **An update runs over a link held to one device.** A Bluetooth link opened with no device named
-//! or remembered goes to the only one advertising, and after a node restart or a drop could reach
-//! another. Such a link is closed and opened again, named by the address the device announced,
-//! before anything is sent ([`Pin`]). The phone may not pair on it: the operator asked for an
-//! update, not a pairing. The task says whether the link it gives back is held so
+//! or remembered goes to the only one advertising, and after the device's reboot, a node restart or
+//! a drop could reach another. Such a link is closed and opened again, named by the address the
+//! device announced, before anything is sent ([`Pin`]). The phone may not pair on it: the operator
+//! asked for an update, not a pairing. The task says whether the link it gives back is held so
 //! ([`Updated::pinned`]): one with no address to pin to is given back as it came, and the next
 //! UPDATE pins it.
 //!
-//! **The nodes' lines come from the task's progress, not the view**, which froze when the watch
+//! **The lines come from the task's progress, not the view**, which froze when the watch
 //! stopped. Each node is labeled by its slot on the board the device announced, as the terminal
 //! labels it.
 
@@ -31,9 +52,10 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use wartui_app::export::node_name;
-use wartui_app::ops;
+use wartui_app::ops::{self, NotReady};
 use wartui_app::settings::Link;
-use wartui_app::update::image::{ImageError, NodeImage, has_node_image};
+use wartui_app::update::bridge;
+use wartui_app::update::image::{BridgeImage, ImageError, NodeImage, has_node_image};
 use wartui_app::update::nodes::{self, Action, Ended, Progress, Row};
 use wartui_app::update::offer::NodeStep;
 use wartui_app::update::release::{self, ReleaseError, Releases};
@@ -42,9 +64,10 @@ use wartui_bridge::ble::BleTransport;
 use wartui_bridge::pipe::Radio;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::spec::BridgeSpec;
-use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_bridge::{BridgeCore, BridgeInfo, LinkHandle};
 use wartui_core::ota::Outcome;
 use wartui_proto::bus::{Board, NodeBoard};
+use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::mac::Mac;
 
 use crate::device::{self, NodeUpdate, UpdateOutcome, UpdateRunning};
@@ -58,6 +81,13 @@ pub(crate) const LISTEN_FOR: Duration = Duration::from_secs(12);
 /// How long the update waits for the device on a link opened again to pin it.
 const PIN_WITHIN: Duration = Duration::from_secs(30);
 
+/// How long the update waits for an incompatible device on the link opened to it.
+const REACH_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long the update waits for the device's `Ready` after its step, when the link holds none:
+/// a Bluetooth link still reconnecting.
+const READY_AFTER: Duration = Duration::from_secs(30);
+
 /// The directory in the app's data directory that caches release images.
 pub(crate) const FIRMWARE_DIR: &str = "firmware";
 
@@ -66,7 +96,7 @@ pub(crate) const FIRMWARE_DIR: &str = "firmware";
 pub(crate) enum DownloadError {
     /// An asset could not be had.
     Release(ReleaseError),
-    /// The node image downloaded is not one a node takes.
+    /// An image downloaded is not one the device or a node takes.
     Image(ImageError),
     /// The download panicked.
     Panicked,
@@ -86,20 +116,47 @@ pub(crate) fn boards(steps: &[NodeStep], rows: &[NodeRow]) -> Vec<Board> {
     boards
 }
 
-/// Release `tag`'s node image for each of `boards`, from `releases` or `cache`, checked. Prunes
-/// the cache to `tag` first. Blocks on the network.
+/// Every board a release has a node image for.
+pub(crate) fn every_board() -> Vec<Board> {
+    [Board::Esp32c5, Board::Esp32c6, Board::Esp32p4]
+        .into_iter()
+        .filter(|board| release::node_asset(*board).is_some())
+        .collect()
+}
+
+/// The images an update sends.
+#[derive(Debug)]
+pub(crate) struct Images {
+    /// The device's, when the offer has a device step.
+    pub(crate) device: Option<BridgeImage>,
+    /// A node image for each board fetched.
+    pub(crate) nodes: HashMap<Board, NodeImage>,
+}
+
+/// Release `tag`'s images, from `releases` or `cache`, checked: the device's when `device`, and
+/// the node image for each of `boards`. Prunes the cache to `tag` first. Blocks on the network.
 ///
 /// # Errors
-/// An asset could not be had, or is not a node image.
+/// An asset could not be had, or is not the image it is named for.
 pub(crate) fn download(
     releases: &Releases,
     tag: &str,
     cache: &Path,
+    device: bool,
     boards: &[Board],
-) -> Result<HashMap<Board, NodeImage>, DownloadError> {
+) -> Result<Images, DownloadError> {
     for removed in release::prune(cache, tag) {
         tracing::info!(path = %removed.display(), "removed an earlier release's images");
     }
+    let device = if device {
+        let asset = release::BRIDGE_APP_ASSET;
+        let cached = release::fetch(releases, tag, asset, cache).map_err(DownloadError::Release)?;
+        let image = BridgeImage::parse(cached.into_bytes()).map_err(DownloadError::Image)?;
+        tracing::info!("device image ready");
+        Some(image)
+    } else {
+        None
+    };
     let mut images = HashMap::new();
     for &board in boards {
         let Some(asset) = release::node_asset(board) else { continue };
@@ -108,7 +165,7 @@ pub(crate) fn download(
         tracing::info!(?board, version = %image.version(), "node image ready");
         images.insert(board, image);
     }
-    Ok(images)
+    Ok(Images { device, nodes: images })
 }
 
 /// What opens the link again, held to the device it reached: the phone's radio, and where the
@@ -116,6 +173,28 @@ pub(crate) fn download(
 pub(crate) struct Pin {
     pub(crate) radio: Arc<dyn Radio>,
     pub(crate) memory: BridgeMemory,
+}
+
+/// How the task reached the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reached {
+    /// It announced itself on a watch's link.
+    Announced,
+    /// The link was opened to an incompatible device's problem, and its `Ready` is still to come.
+    Opened,
+}
+
+/// What the update task runs on.
+pub(crate) struct Job {
+    pub(crate) link: LinkHandle,
+    /// What the link reaches the device over.
+    pub(crate) over: Link,
+    /// The device as the link last announced it.
+    pub(crate) bridge: Option<BridgeInfo>,
+    pub(crate) reached: Reached,
+    pub(crate) images: Images,
+    /// What pins the link first, when it is not held to one device.
+    pub(crate) pin: Option<Pin>,
 }
 
 /// What the update task gives back.
@@ -128,56 +207,99 @@ pub(crate) struct Updated {
     /// The link is held to one device: opened again by [`Pin`], or held so when the task started,
     /// with no `Pin` given.
     pub(crate) pinned: bool,
+    /// The device's core, when the link it gives back last heard an incompatible device.
+    pub(crate) incompatible: Option<BridgeCore>,
     pub(crate) outcome: UpdateOutcome,
 }
 
-/// Update the nodes behind over `link`, from `images`, pinning it first when `pin` is given.
-/// Stops when `stop` turns true or its sender drops, and publishes each change on `progress`.
+/// Update the device when `job` carries its image, then the nodes behind, over `job`'s link,
+/// pinning it first when it carries a `Pin`. Stops when `stop` turns true or its sender drops, as
+/// the module's `//!` says, and publishes each change on `progress`.
 pub(crate) async fn run(
-    link: LinkHandle,
-    bridge: Option<BridgeInfo>,
-    images: HashMap<Board, NodeImage>,
-    pin: Option<Pin>,
+    job: Job,
     mut stop: watch::Receiver<bool>,
     progress: watch::Sender<UpdateRunning>,
 ) -> Updated {
+    let Job { link, over, bridge, reached, images, pin } = job;
     let said = |text: &str, tone| UpdateOutcome::said(TextLine::new(text, tone));
-    let (mut link, bridge) = match pin {
+    let (mut link, mut bridge) = match pin {
         Some(pin) => {
             progress.send_modify(|running| running.step = step(words::PINNING));
             match pinned(link, bridge.as_ref(), pin, &mut stop).await {
                 Ok(pinned) => pinned,
                 Err(unpinned) => {
                     let Unpinned { link, pinned, outcome } = *unpinned;
-                    return Updated { link, bridge, pinned, outcome };
+                    return Updated { link, bridge, pinned, incompatible: None, outcome };
                 }
             }
         }
         None => (link, bridge),
     };
-    let board = bridge.as_ref().map_or(NodeBoard::NoCarrier, |bridge| bridge.node_board);
     // Past the pin, the link is held to one device.
-    let give_back = |link: LinkHandle, outcome| {
-        let bridge = link.announced().cloned().or_else(|| bridge.clone());
-        Updated { link: Some(link), bridge, pinned: true, outcome }
+    let give_back = |link: LinkHandle, bridge: Option<BridgeInfo>, outcome| {
+        let incompatible = link.incompatible();
+        let bridge = link.announced().cloned().or(bridge);
+        Updated { link: Some(link), bridge, pinned: true, incompatible, outcome }
     };
 
+    if reached == Reached::Opened {
+        progress.send_modify(|running| running.step = step(words::PINNING));
+        let notice = &mut |_| {};
+        let waited = tokio::select! {
+            waited = ops::ready(&mut link, over, REACH_WITHIN, ops::REPLY_TIMEOUT, notice) => waited,
+            () = stopped(&mut stop) => {
+                return give_back(link, bridge, said(words::STOPPED_NOTHING_SENT, Tone::Warning));
+            }
+        };
+        match waited.ready {
+            Ok(Some(info)) => bridge = Some(info),
+            // The device step runs over the frozen core.
+            Err(NotReady::Incompatible(_)) => {}
+            Ok(None) => {
+                tracing::warn!("the device did not answer on the link opened to update it");
+                return give_back(link, bridge, said(words::NOT_REACHED, Tone::Fault));
+            }
+            Err(why) => {
+                tracing::warn!(why = crate::wording::not_ready(&why), "the link opened to update");
+                return give_back(link, bridge, said(words::NOT_REACHED, Tone::Fault));
+            }
+        }
+    }
+
+    let mut device = None;
+    if let Some(image) = &images.device {
+        match device_step(&mut link, over, bridge.as_ref(), image, &mut stop, &progress).await {
+            Ok((info, line)) => {
+                bridge = Some(info);
+                device = Some(line);
+            }
+            Err(outcome) => return give_back(link, bridge, *outcome),
+        }
+        // A stop the device step did not take is honored below (the module's `//!`).
+        progress.send_modify(|running| running.stop_lock = None);
+    }
+    let device_ran = device.is_some();
+    let said = |text: &str, tone| said(text, tone).with_device(device.clone());
+
+    let board = bridge.as_ref().map_or(NodeBoard::NoCarrier, |bridge| bridge.node_board);
     progress.send_modify(|running| running.step = step(words::LISTENING));
     let heard = tokio::select! {
         heard = nodes::listen(&mut link, LISTEN_FOR) => heard,
         () = stopped(&mut stop) => {
-            return give_back(link, said(words::STOPPED_NOTHING_SENT, Tone::Warning));
+            return give_back(link, bridge, said(words::stopped_early(device_ran), Tone::Warning));
         }
     };
     let Ok(heard) = heard else {
-        return give_back(link, said(words::CLOSED_NOTHING_SENT, Tone::Warning));
+        return give_back(link, bridge, said(words::closed_early(device_ran), Tone::Warning));
     };
     let targets = match nodes::select(&heard, &[]) {
         Ok(targets) => targets,
-        Err(error) => return give_back(link, said(words::select(error), Tone::Warning)),
+        Err(error) => {
+            return give_back(link, bridge, said(words::select(error, device_ran), Tone::Warning));
+        }
     };
-    let plan = nodes::Plan::of(targets, images, false);
-    let mut nodes = Nodes::of(plan.rows(), board);
+    let plan = nodes::Plan::of(targets, images.nodes, false);
+    let mut nodes = Nodes::of(plan.rows(), board, progress.borrow().device.clone());
     progress.send_replace(nodes.running(step(&words::sending(plan.chosen()))));
     tracing::info!(chosen = plan.chosen(), heard = plan.rows().len(), "updating the nodes");
 
@@ -188,8 +310,130 @@ pub(crate) async fn run(
     })
     .await;
     log(&ended);
-    let outcome = device::outcome(&ended, nodes.restart.as_ref(), &nodes.labels());
-    give_back(link, outcome)
+    let outcome = device::outcome(&ended, nodes.restart.as_ref(), &nodes.labels(), device);
+    give_back(link, bridge, outcome)
+}
+
+/// The device's step: `image` sent over `link`, and the device read again once it runs it. Its
+/// announcement and the outcome's device line, or the outcome that ends the update.
+async fn device_step(
+    link: &mut LinkHandle,
+    over: Link,
+    bridge: Option<&BridgeInfo>,
+    image: &BridgeImage,
+    stop: &mut watch::Receiver<bool>,
+    progress: &watch::Sender<UpdateRunning>,
+) -> Result<(BridgeInfo, TextLine), Box<UpdateOutcome>> {
+    let reached = link.reached().copied();
+    let running = match bridge {
+        Some(bridge) => bridge.image,
+        None => reached.and_then(|core| core.image),
+    };
+    let from = bridge.map(|bridge| bridge.version).or(reached.map(|core| core.version));
+    let mut line = DeviceLine {
+        versions: from.map_or_else(
+            || BRIDGE_VERSION.to_string(),
+            |from| words::versions(from, Some(BRIDGE_VERSION)),
+        ),
+        state: words::action(Action::Update, None),
+        percent: None,
+    };
+    progress.send_modify(|running| {
+        running.step = step(words::UPDATING_DEVICE);
+        running.device = Some(line.shown());
+    });
+    tracing::info!(?from, to = %BRIDGE_VERSION, "updating the device");
+    let say = |said: bridge::Progress| {
+        match &said {
+            bridge::Progress::Line(bridge::Line::Fault(text)) => {
+                tracing::warn!(text, "the device said");
+            }
+            bridge::Progress::Line(bridge::Line::Log(text)) => {
+                tracing::info!(text, "the device said");
+            }
+            _ => {}
+        }
+        let Some((state, percent)) = words::device_progress(&said) else { return };
+        (line.state, line.percent) = (state, percent);
+        let shown = line.shown();
+        let locks = said == bridge::Progress::Installing;
+        progress.send_if_modified(|running| {
+            let changed = running.device.as_ref() != Some(&shown) || locks;
+            running.device = Some(shown);
+            if locks {
+                running.stop_lock = Some(TextLine::new(words::STOP_LOCKED, Tone::Hint));
+            }
+            changed
+        });
+    };
+    let failed = |failed: &bridge::Failed| {
+        let tone = match failed {
+            bridge::Failed::Stopped => Tone::Warning,
+            _ => Tone::Fault,
+        };
+        let device = TextLine::new(words::device_failed(failed), tone);
+        let outcome = UpdateOutcome::said(TextLine::new(words::NODES_NOT_RUN, Tone::Warning));
+        Box::new(outcome.with_device(Some(device)))
+    };
+    let updated = match bridge::update(link, over, running, image, stopped(stop), say).await {
+        Ok(updated) => updated,
+        Err(error) => {
+            tracing::warn!(%error, "the device's update failed");
+            return Err(failed(&error));
+        }
+    };
+    tracing::info!(?updated, "the device's update ended");
+    let now = match (link.incompatible(), link.announced().cloned()) {
+        (Some(core), _) => Err(core),
+        (None, Some(info)) => Ok(info),
+        (None, None) => {
+            let notice = &mut |_| {};
+            match ops::ready(link, over, READY_AFTER, ops::REPLY_TIMEOUT, notice).await.ready {
+                Ok(Some(info)) => Ok(info),
+                Err(NotReady::Incompatible(core)) => Err(core),
+                Ok(None) | Err(_) => {
+                    tracing::warn!("the device did not come back after its update");
+                    return Err(failed(&bridge::Failed::NotBack));
+                }
+            }
+        }
+    };
+    let version = now.as_ref().map_or_else(|core| core.version, |info| info.version);
+    let device = match updated {
+        bridge::Updated::Installed => TextLine::new(words::device_confirmed(version), Tone::Ok),
+        bridge::Updated::AlreadyCurrent => {
+            line.state = words::action(Action::Same(version), None);
+            progress.send_modify(|running| running.device = Some(line.shown()));
+            TextLine::new(words::device_current(version), Tone::Hint)
+        }
+    };
+    match now {
+        Ok(info) => Ok((info, device)),
+        // The problem the app shows says what the device runs.
+        Err(core) => {
+            tracing::warn!(version = %core.version, "the device is incompatible after its update");
+            let outcome = UpdateOutcome::said(TextLine::new(words::NODES_NOT_RUN, Tone::Warning));
+            Err(Box::new(outcome.with_device(Some(device))))
+        }
+    }
+}
+
+/// The device's line while its step runs.
+struct DeviceLine {
+    versions: String,
+    state: String,
+    percent: Option<u8>,
+}
+
+impl DeviceLine {
+    /// The line as the model shows it.
+    fn shown(&self) -> NodeUpdate {
+        NodeUpdate {
+            label: words::DEVICE.to_owned(),
+            line: TextLine::new(format!("{}  {}", self.versions, self.state), Tone::Text),
+            percent: self.percent,
+        }
+    }
 }
 
 /// Why the link could not be pinned: the link, if one is open, whether it is the one opened again,
@@ -258,7 +502,12 @@ fn step(text: &str) -> TextLine {
 
 /// The step while the release downloads.
 pub(crate) fn downloading() -> UpdateRunning {
-    UpdateRunning { step: step(words::DOWNLOADING), nodes: Vec::new(), stop_lock: None }
+    UpdateRunning {
+        step: step(words::DOWNLOADING),
+        nodes: Vec::new(),
+        stop_lock: None,
+        device: None,
+    }
 }
 
 /// Log how the run ended.
@@ -278,11 +527,12 @@ fn log(ended: &Ended) {
     }
 }
 
-/// Each node's line as the run goes, and the restart's warning.
+/// Each node's line as the run goes, the restart's warning, and the device's line from its step.
 struct Nodes {
     step: TextLine,
     lines: Vec<NodeLine>,
     restart: Option<Progress>,
+    device: Option<NodeUpdate>,
 }
 
 /// One node's line.
@@ -298,8 +548,8 @@ struct NodeLine {
 }
 
 impl Nodes {
-    /// A line for each of `rows`, labeled on `board`, in slot order.
-    fn of(rows: &[Row], board: NodeBoard) -> Self {
+    /// A line for each of `rows`, labeled on `board`, in slot order, beside the device's `device`.
+    fn of(rows: &[Row], board: NodeBoard, device: Option<NodeUpdate>) -> Self {
         let mut lines: Vec<NodeLine> = rows
             .iter()
             .map(|row| {
@@ -318,7 +568,7 @@ impl Nodes {
             })
             .collect();
         lines.sort_by_key(|line| line.order);
-        Self { step: TextLine::new("", Tone::Hint), lines, restart: None }
+        Self { step: TextLine::new("", Tone::Hint), lines, restart: None, device }
     }
 
     /// Fold `progress` in. `true` when a line or the step changed.
@@ -381,7 +631,7 @@ impl Nodes {
                 percent: line.percent,
             })
             .collect();
-        UpdateRunning { step, nodes, stop_lock: None }
+        UpdateRunning { step, nodes, stop_lock: None, device: self.device.clone() }
     }
 }
 
@@ -449,6 +699,11 @@ mod tests {
         (link, info)
     }
 
+    /// A job on `link`, a watch's, with `images`.
+    fn job(link: LinkHandle, bridge: Option<BridgeInfo>, images: Images, pin: Option<Pin>) -> Job {
+        Job { link, over: Link::Usb, bridge, reached: Reached::Announced, images, pin }
+    }
+
     /// Run the update on `link` with no images, stopped before it starts.
     async fn run_stopped(
         link: LinkHandle,
@@ -457,7 +712,8 @@ mod tests {
     ) -> Updated {
         let (_stop, stopped) = watch::channel(true);
         let (progress, _) = watch::channel(downloading());
-        run(link, bridge, HashMap::new(), pin, stopped, progress).await
+        let images = Images { device: None, nodes: HashMap::new() };
+        run(job(link, bridge, images, pin), stopped, progress).await
     }
 
     #[tokio::test(start_paused = true)]
@@ -477,6 +733,68 @@ mod tests {
         assert!(updated.pinned);
         assert_eq!(updated.outcome.line.text, words::STOPPED_NOTHING_SENT);
         updated.link.expect("the link opened again").close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_gives_back_link_pinned_when_device_step_ran() {
+        use wartui_app::update::image::BRIDGE_PROJECT;
+        use wartui_app::update::testing::{P4_APP_HEADER, fixture_with};
+        use wartui_bridge::sim::{SimBoot, SimBridgeUpdate};
+
+        let update = SimBridgeUpdate { running: [0x22; 32], boots: SimBoot::Sent, aborts: None };
+        let config = SimConfig {
+            node_count: 1,
+            bridge_version: wartui_proto::bus::Version::new(BRIDGE_VERSION.major, 0, 0),
+            bridge_update: Some(update),
+            ..SimConfig::default()
+        };
+        let mut link = SimTransport::new(config).start().expect("the simulator");
+        let notice = &mut |_| {};
+        let waited = ops::ready(&mut link, Link::Usb, PIN_WITHIN, ops::REPLY_TIMEOUT, notice).await;
+        let info = waited.ready.expect("no failure").expect("an announcement");
+        let bytes =
+            fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, &BRIDGE_VERSION.to_string(), 0x1000);
+        let image = BridgeImage::parse(bytes).expect("a device image");
+        let digest = image.digest();
+        let images = Images { device: Some(image), nodes: HashMap::new() };
+        let (_stop, stopped) = watch::channel(false);
+        let (progress, _) = watch::channel(downloading());
+        let updated = run(job(link, Some(info), images, None), stopped, progress).await;
+        assert!(updated.pinned);
+        assert_eq!(updated.incompatible, None);
+        let device = updated.outcome.device.map(|line| line.text);
+        assert_eq!(device, Some(words::device_confirmed(BRIDGE_VERSION)));
+        assert_eq!(updated.bridge.and_then(|bridge| bridge.image), Some(digest));
+        updated.link.expect("the link given back").close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_runs_no_nodes_step_when_stopped_while_device_was_already_current() {
+        use wartui_app::update::image::BRIDGE_PROJECT;
+        use wartui_app::update::testing::{P4_APP_HEADER, fixture_with};
+        use wartui_bridge::sim::{SimBoot, SimBridgeUpdate};
+
+        // The device already runs the release, so no install locks STOP: a stop the app took
+        // then is the operator's, and ends the update before the nodes step.
+        let bytes =
+            fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, &BRIDGE_VERSION.to_string(), 0x1000);
+        let image = BridgeImage::parse(bytes).expect("a device image");
+        let update =
+            SimBridgeUpdate { running: image.digest(), boots: SimBoot::Sent, aborts: None };
+        let config =
+            SimConfig { node_count: 1, bridge_update: Some(update), ..SimConfig::default() };
+        let mut link = SimTransport::new(config).start().expect("the simulator");
+        let notice = &mut |_| {};
+        let waited = ops::ready(&mut link, Link::Usb, PIN_WITHIN, ops::REPLY_TIMEOUT, notice).await;
+        let info = waited.ready.expect("no failure").expect("an announcement");
+        let images = Images { device: Some(image), nodes: HashMap::new() };
+        let (_stop, stopped) = watch::channel(true);
+        let (progress, _) = watch::channel(downloading());
+        let updated = run(job(link, Some(info), images, None), stopped, progress).await;
+        assert_eq!(updated.outcome.line.text, words::STOPPED_NO_NODE);
+        let device = updated.outcome.device.map(|line| line.text);
+        assert_eq!(device, Some(words::device_current(BRIDGE_VERSION)));
+        updated.link.expect("the link given back").close().await;
     }
 
     #[tokio::test(start_paused = true)]

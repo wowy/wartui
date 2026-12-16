@@ -7,12 +7,16 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::settings::{Config, Settings};
+use wartui_app::update::release::Releases;
 use wartui_bridge::pipe::Ports;
 use wartui_bridge::remember::BridgeMemory;
+use wartui_bridge::sim::{SimBoot, SimBridgeUpdate, SimConfig, minor_behind};
 use wartui_mobile::{
     App, Deps, DeviceIntent, Intent, LinkOver, Remedy, ScanIntent, Stage, Tone, wording,
 };
+use wartui_proto::link::BRIDGE_VERSION;
 
+use crate::common::release;
 use crate::common::usb::{FakePorts, SERIAL};
 use crate::common::{Kept, WAIT, captures, deps, deps_kept, fleet, until};
 
@@ -183,4 +187,53 @@ async fn app_reconnects_over_usb_when_port_is_offered_again() {
     assert!(ports.opens() > opened, "the port was opened again");
     app.shutdown().await;
     assert_eq!(captures(&dir.path().join("captures")).len(), 1, "one capture throughout");
+}
+
+#[tokio::test]
+async fn app_update_device_completes_over_usb_when_link_drops_across_reboot() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(0x1000), 4);
+    // A device a minor behind, on its own supply, under a fleet that is current.
+    let update = SimBridgeUpdate { running: [0x22; 32], boots: SimBoot::Sent, aborts: None };
+    let ports = FakePorts::bridge_with(SimConfig {
+        node_count: 3,
+        speed: 10.0,
+        bridge_version: minor_behind(BRIDGE_VERSION),
+        bridge_update: Some(update),
+        ..SimConfig::default()
+    });
+    let releases = Releases { base };
+    let app = App::start(Deps { build: release::build(), releases, ..over(dir.path(), &ports) });
+    app.send(CONNECT_USB).expect("the app takes it");
+    until(&app, |model| {
+        let offer = model.device.update.offer.as_ref();
+        model.stage == Stage::Idle && offer.is_some_and(|offer| offer.lock.is_none())
+    })
+    .await;
+
+    app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
+    until(&app, |model| {
+        let running = model.device.update.running.as_ref();
+        running.is_some_and(|running| running.stop_lock.is_some())
+    })
+    .await;
+    // The cable comes out across the device's reboot, and goes back in.
+    ports.unplug();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ports.plug();
+
+    let model = until(&app, |model| {
+        model.stage != Stage::Updating && model.device.update.outcome.is_some()
+    })
+    .await
+    .value;
+    assert_eq!(model.stage, Stage::Idle);
+    let outcome = model.device.update.outcome.expect("an outcome");
+    let device = outcome.device.as_ref().map(|line| (line.text.as_str(), line.tone));
+    let confirmed = format!("device {BRIDGE_VERSION}, confirmed");
+    assert_eq!(device, Some((confirmed.as_str(), Tone::Ok)));
+    assert_eq!(outcome.line.text, "every node heard is up to date", "{outcome:?}");
+    assert!(ports.opens() >= 2, "the port was opened again");
+    serving.join().expect("the release was served");
+    app.shutdown().await;
 }

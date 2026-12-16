@@ -1,21 +1,23 @@
 //! UPDATE driven through its intents and read through the Device tab's model, over the simulated
-//! fleet on a paused clock, with each release served on a local listener.
+//! fleet on a paused clock, with each release served on a local listener. A device behind takes
+//! its image as the simulator's does ([`SimConfig::bridge_update`]).
 
 use std::io::Read;
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use tokio::sync::mpsc as channel;
 use wartui_app::settings::form::Row;
 use wartui_app::update::release::Releases;
-use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
+use wartui_bridge::sim::{SimBoot, SimBridgeUpdate, SimConfig, SimTransport, minor_behind};
 use wartui_bridge::{LinkHandle, link_pair};
 use wartui_core::ubx::valset_rate;
 use wartui_mobile::{
-    App, AppModel, Deps, DeviceIntent, Intent, Numbered, ScanIntent, SettingsIntent, Stage,
-    UpdateOutcome, wording,
+    App, AppModel, Deps, DeviceIntent, Intent, Numbered, Remedy, ScanIntent, SettingsIntent, Stage,
+    Tone, UpdateOutcome, wording,
 };
 use wartui_proto::bus::{NODE_VERSION, Version};
 use wartui_proto::link::{BRIDGE_VERSION, HostToBridge};
@@ -26,8 +28,12 @@ use crate::common::{NOWHERE, WAIT, deps, until};
 /// The words the app says, for the notices and outcomes the tests read.
 mod words {
     pub const NOTHING_TO_UPDATE: &str = "the device and its nodes are up to date";
-    pub const NODES_UP_TO_DATE: &str =
-        "the nodes are up to date; update the device from a computer";
+    pub const STOP_LOCKED: &str =
+        "the device is installing its new firmware: the update runs to its end";
+    pub const NODES_NOT_RUN: &str = "the nodes were not updated";
+    pub const NOTHING_CHOSEN: &str = "every node heard is up to date";
+    pub const RECOVER_FROM_COMPUTER: &str =
+        "connect it to a computer at its DATA port and run wartui update-device";
     pub const STOP_IT_FIRST: &str = "an update is running: stop it first";
     pub const STOPPED_NOTHING_SENT: &str = "update stopped: nothing was sent";
     pub const NO_RELEASE: &str = "this build names no release";
@@ -187,30 +193,314 @@ async fn app_update_offers_nothing_when_fleet_is_current() {
     app.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn app_update_says_nodes_current_when_only_device_behind() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    // A patch behind reads every message, and is behind all the same.
-    let device = match BRIDGE_VERSION.patch.checked_sub(1) {
+/// A device a patch behind this tree's: it reads every message, and is behind all the same.
+fn device_behind() -> Version {
+    match BRIDGE_VERSION.patch.checked_sub(1) {
         Some(patch) => Version { patch, ..BRIDGE_VERSION },
         None => minor_behind(BRIDGE_VERSION),
-    };
-    let app = app(dir.path(), NOWHERE, move |nodes| SimConfig {
-        fleet_version: NODE_VERSION,
+    }
+}
+
+/// A device on an older major, which shares only the frozen core with this app.
+fn device_incompatible() -> Version {
+    Version::new(BRIDGE_VERSION.major - 1, 0, 0)
+}
+
+/// The length of the device image the release serves.
+const DEVICE_LEN: usize = 0x1000;
+
+/// A device that takes its update and boots `boots`, counting its aborts in `aborts`.
+fn takes(boots: SimBoot, aborts: Option<Arc<AtomicU32>>) -> Option<SimBridgeUpdate> {
+    Some(SimBridgeUpdate { running: [0x22; 32], boots, aborts })
+}
+
+/// A fleet of `nodes` on `fleet`, behind a device on `device` that boots `boots` once updated.
+fn with_device(nodes: u8, fleet: Version, device: Version, boots: SimBoot) -> SimConfig {
+    SimConfig {
+        fleet_version: fleet,
         bridge_version: device,
+        bridge_update: takes(boots, None),
         ..behind(nodes)
+    }
+}
+
+/// The offer's lines in `model`.
+fn offer_lines(model: &AppModel) -> Vec<String> {
+    let offer = model.device.update.offer.as_ref();
+    offer
+        .map(|offer| offer.lines.iter().map(|line| line.text.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The device's line in the update running in `model`.
+fn device_line(model: &AppModel) -> Option<String> {
+    let running = model.device.update.running.as_ref()?;
+    running.device.as_ref().map(|device| device.line.text.clone())
+}
+
+/// How the update's device step ended.
+fn device_outcome(outcome: &UpdateOutcome) -> Option<(&str, Tone)> {
+    outcome.device.as_ref().map(|line| (line.text.as_str(), line.tone))
+}
+
+/// The device's outcome once it runs this tree's firmware.
+fn confirmed() -> String {
+    format!("device {BRIDGE_VERSION}, confirmed")
+}
+
+/// Run UPDATE on `app` and wait for how it ended.
+async fn update_ended(app: &App) -> (Stage, UpdateOutcome) {
+    app.send(update()).expect("the app takes it");
+    until(app, |model| model.stage == Stage::Updating).await;
+    ended(app).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_offers_device_first_when_device_and_nodes_are_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fleet = minor_behind(NODE_VERSION);
+    let app = app(dir.path(), NOWHERE, move |nodes| {
+        with_device(nodes, fleet, device_behind(), SimBoot::Sent)
     });
     app.send(simulate(3)).expect("the app takes it");
-    let model = until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
-    // UPDATE sends the nodes alone, so with none behind it offers nothing.
-    assert_eq!(model.value.device.update.offer, None);
+    let model = until(&app, |model| offer_lines(model).len() == 2).await.value;
+
+    let device = format!("device {} -> {BRIDGE_VERSION}", device_behind());
+    assert_eq!(offer_lines(&model), [device, format!("3 nodes {fleet} -> {NODE_VERSION}")]);
+    let warning = model.device.update.offer.map(|offer| offer.warning.text).unwrap_or_default();
+    assert!(warning.contains("computer"), "{warning}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_offers_device_alone_when_only_device_is_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = app(dir.path(), NOWHERE, |nodes| {
+        with_device(nodes, NODE_VERSION, device_behind(), SimBoot::Sent)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    let model = until(&app, |model| {
+        model.stage == Stage::Idle && model.scan.nodes_ok == 3 && !offer_lines(model).is_empty()
+    })
+    .await
+    .value;
+
+    assert_eq!(offer_lines(&model), [format!("device {} -> {BRIDGE_VERSION}", device_behind())]);
+    assert_eq!(locked(&model), None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_brings_device_then_nodes_to_release_when_both_are_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = app(dir.path(), &base, |nodes| {
+        with_device(nodes, minor_behind(NODE_VERSION), device_behind(), SimBoot::Sent)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
 
     app.send(update()).expect("the app takes it");
+    // The device's step runs with no node line.
+    let model = until(&app, |model| device_line(model).is_some()).await.value;
+    let running = model.device.update.running.expect("an update running");
+    assert!(running.nodes.is_empty(), "{running:?}");
+    // By the time a node's line shows, the device's step is done.
     let model = until(&app, |model| {
-        model.notice.as_ref().is_some_and(|n| n.line.text == words::NODES_UP_TO_DATE)
+        let running = model.device.update.running.as_ref();
+        running.is_some_and(|running| !running.nodes.is_empty())
     })
-    .await;
-    assert_eq!(model.value.stage, Stage::Idle);
+    .await
+    .value;
+    let line = device_line(&model).expect("the device's line");
+    assert!(line.ends_with("confirmed"), "{line}");
+
+    let (stage, outcome) = ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    assert_eq!(device_outcome(&outcome), Some((confirmed().as_str(), Tone::Ok)));
+    assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
+    serving.join().expect("the release was served");
+    // A watch runs again, and reads the device and every node current.
+    let model = until(&app, |model| model.scan.nodes_ok == 3).await;
+    assert_eq!(model.value.device.update.offer, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_finds_no_node_to_run_when_only_device_is_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = app(dir.path(), &base, |nodes| {
+        with_device(nodes, NODE_VERSION, device_behind(), SimBoot::Sent)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
+
+    let (stage, outcome) = update_ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    assert_eq!(device_outcome(&outcome), Some((confirmed().as_str(), Tone::Ok)));
+    assert_eq!(outcome.line.text, words::NOTHING_CHOSEN, "{outcome:?}");
+    assert!(outcome.failed.is_empty(), "{outcome:?}");
+    serving.join().expect("the release was served");
+    let model = until(&app, |model| model.scan.nodes_ok == 3).await;
+    assert_eq!(model.value.device.update.offer, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_aborts_and_runs_no_nodes_step_when_stopped_while_sending() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // An image of many chunks, each answered late, so the stop comes while it is sent.
+    let (base, serving) = release::serve(release::whole_with_device(0x4_0000), 4);
+    let aborts = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&aborts);
+    let app = app(dir.path(), &base, move |nodes| SimConfig {
+        command_latency: Duration::from_millis(20),
+        bridge_update: takes(SimBoot::Sent, Some(Arc::clone(&counted))),
+        ..with_device(nodes, minor_behind(NODE_VERSION), device_behind(), SimBoot::Sent)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
+    app.send(update()).expect("the app takes it");
+    until(&app, |model| device_line(model).is_some_and(|line| line.ends_with('%'))).await;
+
+    app.send(stop_update()).expect("the app takes it");
+    let (stage, outcome) = ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    let stopped = "update stopped; the device keeps its firmware: UPDATE again";
+    assert_eq!(device_outcome(&outcome), Some((stopped, Tone::Warning)));
+    assert_eq!(outcome.line.text, words::NODES_NOT_RUN);
+    assert!(outcome.failed.is_empty(), "no node was sent anything: {outcome:?}");
+    assert_eq!(aborts.load(Ordering::Relaxed), 1, "its session was aborted");
+    serving.join().expect("the release was served");
+    // The device keeps its firmware, so it is still behind, as the nodes are.
+    let model = until(&app, |model| offer_lines(model).len() == 2).await.value;
+    assert!(offer_lines(&model)[0].starts_with("device "), "{:?}", offer_lines(&model));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_locks_stop_when_device_is_installing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = app(dir.path(), &base, |nodes| {
+        with_device(nodes, minor_behind(NODE_VERSION), device_behind(), SimBoot::Sent)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
+    app.send(update()).expect("the app takes it");
+    let model = until(&app, |model| {
+        let running = model.device.update.running.as_ref();
+        running.is_some_and(|running| running.stop_lock.is_some())
+    })
+    .await
+    .value;
+    let lock = model.device.update.running.and_then(|running| running.stop_lock);
+    assert_eq!(lock.map(|lock| lock.text).as_deref(), Some(words::STOP_LOCKED));
+
+    let refused = refusal(&app, stop_update()).await;
+    assert_eq!(notice(&refused), words::STOP_LOCKED);
+    let (stage, outcome) = ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    assert_eq!(device_outcome(&outcome), Some((confirmed().as_str(), Tone::Ok)));
+    assert_eq!(outcome.line.text, "3 nodes updated", "the stop carried over: {outcome:?}");
+    serving.join().expect("the release was served");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_says_rolled_back_when_device_boots_old_image() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = app(dir.path(), &base, |nodes| {
+        with_device(nodes, minor_behind(NODE_VERSION), device_behind(), SimBoot::RolledBack)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
+
+    let (stage, outcome) = update_ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    let rolled_back =
+        "the device did not start the new firmware and went back to its own: UPDATE again";
+    assert_eq!(device_outcome(&outcome), Some((rolled_back, Tone::Fault)));
+    assert_eq!(outcome.line.text, words::NODES_NOT_RUN);
+    serving.join().expect("the release was served");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_says_other_firmware_when_device_comes_back_on_another_image() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = app(dir.path(), &base, |nodes| {
+        let boots = SimBoot::Other([0x33; 32]);
+        with_device(nodes, minor_behind(NODE_VERSION), device_behind(), boots)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    offered(&app).await;
+
+    let (stage, outcome) = update_ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    let (line, tone) = device_outcome(&outcome).expect("the device's line");
+    assert!(line.ends_with(words::RECOVER_FROM_COMPUTER), "{line}");
+    assert_eq!(tone, Tone::Fault);
+    assert_eq!(outcome.line.text, words::NODES_NOT_RUN);
+    serving.join().expect("the release was served");
+    app.shutdown().await;
+}
+
+/// An app over `nodes` behind a device on an older major that boots `boots` once updated, at
+/// `NoBridge` with the device's problem offering UPDATE.
+async fn incompatible(dir: &Path, base: &str, boots: SimBoot) -> App {
+    let app = app(dir, base, move |nodes| {
+        with_device(nodes, minor_behind(NODE_VERSION), device_incompatible(), boots)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    let model =
+        until(&app, |model| model.stage == Stage::NoBridge && model.device.update.offer.is_some())
+            .await
+            .value;
+    let problem = model.device.connect.problem.as_ref().expect("the device's problem");
+    assert_eq!(problem.remedy, Remedy::UpdateBridge);
+    let device = format!("device {} -> {BRIDGE_VERSION}", device_incompatible());
+    assert_eq!(offer_lines(&model), [device]);
+    assert_eq!(locked(&model), None);
+    app
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_updates_incompatible_device_from_its_problem_then_nodes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = incompatible(dir.path(), &base, SimBoot::Sent).await;
+
+    let (stage, outcome) = update_ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    assert_eq!(device_outcome(&outcome), Some((confirmed().as_str(), Tone::Ok)));
+    assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
+    serving.join().expect("the release was served");
+    let model = until(&app, |model| model.scan.nodes_ok == 3).await.value;
+    assert_eq!(model.device.connect.problem, None);
+    assert_eq!(model.device.update.offer, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_device_returns_to_problem_when_incompatible_device_rolls_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole_with_device(DEVICE_LEN), 4);
+    let app = incompatible(dir.path(), &base, SimBoot::RolledBack).await;
+
+    let (stage, outcome) = update_ended(&app).await;
+    assert_eq!(stage, Stage::NoBridge);
+    let (line, _) = device_outcome(&outcome).expect("the device's line");
+    assert!(line.contains("went back to its own"), "{line}");
+    assert_eq!(outcome.line.text, words::NODES_NOT_RUN);
+    serving.join().expect("the release was served");
+    // The problem offers UPDATE again.
+    let model = until(&app, |model| model.device.update.offer.is_some()).await.value;
+    let problem = model.device.connect.problem.expect("the device's problem");
+    assert_eq!(problem.remedy, Remedy::UpdateBridge);
     app.shutdown().await;
 }
 
