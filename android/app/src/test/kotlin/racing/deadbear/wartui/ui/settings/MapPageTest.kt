@@ -102,6 +102,24 @@ class MapPageTest {
     }
 
     @Test
+    fun `territory map line shows the core line when zoomed out or part of the view is missing`() {
+        assertEquals(zoomIn, territoryLines(territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn)).mapLine)
+        assertEquals(partMissing, territoryLines(territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing, told = failed)).mapLine)
+    }
+
+    @Test
+    fun `territory map line stays empty when the sheet and the page carry the line`() {
+        listOf(
+            territoryModel(TerritoryState.OFF, line = zoomIn),
+            territoryModel(TerritoryState.NEEDS_KEY, line = needsKey),
+            territoryModel(TerritoryState.FETCHING, line = fetching),
+            territoryModel(TerritoryState.READY, told = failed),
+        ).forEach { model ->
+            assertNull(territoryLines(model).mapLine, "${model.state}")
+        }
+    }
+
+    @Test
     fun `territory lines show no line when ready`() {
         val lines = territoryLines(territoryModel(TerritoryState.READY))
 

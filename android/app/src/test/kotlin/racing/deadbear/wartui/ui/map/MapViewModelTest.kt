@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.verify
@@ -32,11 +33,18 @@ import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.appcore.trailDelta
 import racing.deadbear.wartui.appcore.trailSegment
+import racing.deadbear.wartui.core.CellRun
 import racing.deadbear.wartui.core.EmptyWhy
+import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.StoredTile
+import racing.deadbear.wartui.core.TerritoryBand
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TerritoryState
+import racing.deadbear.wartui.core.TerritoryView
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailDelta
@@ -76,7 +84,7 @@ class MapViewModelTest {
     private fun TestScope.viewModel(): MapViewModel {
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return MapViewModel(core, prefs, tiles).also { advanceUntilIdle() }
+        return MapViewModel(core, prefs, tiles, dispatcher).also { advanceUntilIdle() }
     }
 
     /** The core answers the follower's first ask with [delta], then holds the next ask open. */
@@ -134,7 +142,7 @@ class MapViewModelTest {
             show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
             val map = viewModel()
             val moved = map.uiState.value.camera
-            val view = CameraView(LatLon(10.002, 20.003), zoom = 17.5)
+            val view = CameraView(LatLon(10.002, 20.003), zoom = 17.5, bounds = ViewBounds(10.001, 20.002, 10.003, 20.004))
 
             map.cameraRested(view)
             advanceUntilIdle()
@@ -433,13 +441,13 @@ class MapViewModelTest {
                     territoryModel(TerritoryState.NEEDS_KEY, line = needsKey) to
                         NoTerritory.copy(lines = listOf(needsKey), sheetLines = listOf(needsKey), offersKeys = true),
                     territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn) to
-                        NoTerritory.copy(lines = listOf(zoomIn), sheetLines = listOf(zoomIn)),
+                        NoTerritory.copy(lines = listOf(zoomIn), sheetLines = listOf(zoomIn), mapLine = zoomIn),
                     territoryModel(TerritoryState.FETCHING, line = fetching) to
                         NoTerritory.copy(lines = listOf(fetching), offersCancel = true),
                     territoryModel(TerritoryState.READY, told = failed) to
                         NoTerritory.copy(lines = listOf(failed), sheetLines = listOf(failed)),
                     territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing) to
-                        NoTerritory.copy(lines = listOf(partMissing), sheetLines = listOf(partMissing)),
+                        NoTerritory.copy(lines = listOf(partMissing), sheetLines = listOf(partMissing), mapLine = partMissing),
                 )
 
             cases.forEach { (territory, expected: TerritoryLines) ->
@@ -448,5 +456,36 @@ class MapViewModelTest {
 
                 assertEquals(expected, map.uiState.value.territory, "${territory.state}")
             }
+        }
+
+    /** A view near 0° N 0° E, open ocean, at zoom 10. */
+    private val ocean = CameraView(LatLon(0.5, 0.5), zoom = 10.0, bounds = ViewBounds(0.25, 0.25, 0.75, 0.75))
+
+    @Test
+    fun `map view model sends the camera when the camera rests`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.Camera(MapCamera(0.25, 0.25, 0.75, 0.75, 10.0))))
+        }
+
+    @Test
+    fun `map view model shows the territory drawing when a read lands`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            val cell = CellRun(south = 0.5, west = 0.5, cells = 1u, color = 0xFF0000u)
+            val view = TerritoryView(0UL, TerritoryBand.CELLS, GridStep(0.25, 0.25), listOf(cell), listOf(StoredTile(0, 0, 0L)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(TerritoryCells.View(view))
+            val map = viewModel()
+
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            val drawing = map.uiState.value.territoryDrawing
+            assertTrue(drawing.id != 0L, "a drawing is published")
+            assertTrue(drawing.cells.contains("#ff0000"), "the cell is drawn in its gang's color")
         }
 }

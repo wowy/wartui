@@ -46,6 +46,11 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  * was last given and draws all of it again on each style it loads. Calls made before a style has
  * loaded are kept the same way.
  *
+ * The WDGWars territories sit under the trail and "here": the gray grid, then each cell's fill,
+ * then its outline. Their text is handed to MapLibre whole, which parses and tiles it on its own
+ * worker thread, and each layer starts at the core's boundary, so a pinch out hides them at once,
+ * before the rest that empties their sources.
+ *
  * The camera waits until the map is ready and its view has a size: fitting bounds needs the view's
  * size, and a surface made on a return to the tab is given the operator's last view, and any newer
  * move, before its first layout. A waiting restore and a waiting move are held apart, so neither
@@ -82,6 +87,10 @@ class MapLibreSurface(
     private var closed: List<DrawnSegment> = emptyList()
     private var open: DrawnSegment? = null
     private var here: Here? = null
+    private var territory: TerritoryDrawing = TerritoryDrawing.None
+
+    /** The zooms the territory layers start at, null until a style has them. */
+    private var territoryZooms: TerritoryZooms? = null
     private var waitingRestore: CameraView? = null
     private var waitingMove: CameraTarget? = null
     private var awaitingLayout = false
@@ -190,6 +199,20 @@ class MapLibreSurface(
         source(HERE)?.setGeoJson(GeoJson.here(here))
     }
 
+    override fun setTerritory(drawing: TerritoryDrawing) {
+        territory = drawing
+        val style = style ?: return
+        source(TERRITORY)?.setGeoJson(drawing.cells)
+        source(TERRITORY_GRID)?.setGeoJson(drawing.grid)
+        val zooms = TerritoryZooms(drawing)
+        if (zooms != territoryZooms) {
+            territoryZooms = zooms
+            style.getLayer(TERRITORY_FILL)?.minZoom = zooms.fill
+            style.getLayer(TERRITORY_OUTLINE)?.minZoom = zooms.outline
+            style.getLayer(TERRITORY_GRID)?.minZoom = zooms.grid
+        }
+    }
+
     override fun moveCamera(to: CameraTarget) {
         waitingMove = to
         applyCamera()
@@ -245,9 +268,23 @@ class MapLibreSurface(
     /** Reports where the camera rests, unless a restore or a move still waits to be applied. */
     private fun rested() {
         if (waitingRestore != null || waitingMove != null) return
-        val position = map?.cameraPosition ?: return
+        val map = map ?: return
+        val position = map.cameraPosition
         val target = position.target ?: return
-        onCameraRest(CameraView(LatLon(target.latitude, target.longitude), position.zoom))
+        val bounds = map.projection.visibleRegion.latLngBounds
+        onCameraRest(
+            CameraView(
+                center = LatLon(target.latitude, target.longitude),
+                zoom = position.zoom,
+                bounds =
+                    ViewBounds(
+                        south = bounds.latitudeSouth,
+                        west = bounds.longitudeWest,
+                        north = bounds.latitudeNorth,
+                        east = bounds.longitudeEast,
+                    ),
+            ),
+        )
     }
 
     private fun source(id: String): GeoJsonSource? = style?.getSourceAs(id)
@@ -259,14 +296,53 @@ class MapLibreSurface(
         style = null
         map.setStyle(Style.Builder().fromUri(basemap.uri)) { loaded ->
             if (load != loads) return@setStyle
+            // Added first, so every territory layer lies under the trail's.
+            addTerritory(loaded)
             addTrail(loaded)
             style = loaded
             setClosed(closed)
             setOpen(open)
             setHere(here)
+            setTerritory(territory)
             drawGrid()
             onStyleLoaded(basemap)
         }
+    }
+
+    /**
+     * The territories' sources and layers, over the basemap's and under the trail's: the gray grid,
+     * then the cells' fill and outline in their gang's color, as the site draws them. The outline
+     * and the grid draw only in the closest band: further out a cell is a dot or two across.
+     */
+    private fun addTerritory(style: Style) {
+        style.addSource(GeoJsonSource(TERRITORY_GRID, GeoJson.EMPTY))
+        style.addSource(GeoJsonSource(TERRITORY, GeoJson.EMPTY))
+        val color = Expression.toColor(Expression.get(GeoJson.COLOR))
+        val zooms = TerritoryZooms(territory)
+        style.addLayer(
+            LineLayer(TERRITORY_GRID, TERRITORY_GRID)
+                .withProperties(
+                    PropertyFactory.lineColor(colors.hint.toArgb()),
+                    PropertyFactory.lineWidth(GRID_WIDTH),
+                    PropertyFactory.lineOpacity(GRID_OPACITY),
+                ).apply { minZoom = zooms.grid },
+        )
+        style.addLayer(
+            FillLayer(TERRITORY_FILL, TERRITORY)
+                .withProperties(
+                    PropertyFactory.fillColor(color),
+                    PropertyFactory.fillOpacity(CELL_FILL_OPACITY),
+                ).apply { minZoom = zooms.fill },
+        )
+        style.addLayer(
+            LineLayer(TERRITORY_OUTLINE, TERRITORY)
+                .withProperties(
+                    PropertyFactory.lineColor(color),
+                    PropertyFactory.lineWidth(CELL_LINE_WIDTH),
+                    PropertyFactory.lineOpacity(CELL_LINE_OPACITY),
+                ).apply { minZoom = zooms.outline },
+        )
+        territoryZooms = zooms
     }
 
     /** The trail's, the open segment's and "here"'s sources and layers, over the basemap's. */
@@ -374,11 +450,22 @@ class MapLibreSurface(
         const val HERE = "wartui-here"
         const val HERE_RING = "wartui-here-ring"
         const val HERE_DOT = "wartui-here-dot"
+        const val TERRITORY = "wartui-territory"
+        const val TERRITORY_GRID = "wartui-territory-grid"
+        const val TERRITORY_FILL = "wartui-territory-fill"
+        const val TERRITORY_OUTLINE = "wartui-territory-outline"
 
         /** The grid style's own source, which the graticule fills (`assets/map/style-grid.json`). */
         const val GRID = "grid"
 
         const val RING_OPACITY = 0.15f
+
+        /** The site's own fill and outline for another gang's cell. */
+        const val CELL_FILL_OPACITY = 0.58f
+        const val CELL_LINE_WIDTH = 0.7f
+        const val CELL_LINE_OPACITY = 0.55f
+        const val GRID_WIDTH = 0.5f
+        const val GRID_OPACITY = 0.5f
         const val DOT_RADIUS = 7f
         const val DOT_STROKE = 2f
         const val LINE_BASE = 1.5f
@@ -389,6 +476,19 @@ class MapLibreSurface(
         const val EASE_MS = 500
         const val FIT_PADDING_DP = 48
     }
+}
+
+/** The zooms the territory layers start at for a drawing: its fill, its outlines and its grid. */
+private data class TerritoryZooms(
+    val fill: Float,
+    val outline: Float,
+    val grid: Float,
+) {
+    constructor(drawing: TerritoryDrawing) : this(
+        fill = drawing.drawZoom.toFloat(),
+        outline = drawing.outlineZoom.toFloat(),
+        grid = drawing.mergeZoom.toFloat(),
+    )
 }
 
 private val Basemap.uri: String

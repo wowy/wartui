@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -119,7 +120,7 @@ class MainActivity : ComponentActivity() {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.usb, app.screens) }
-        val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache) }
+        val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default) }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }

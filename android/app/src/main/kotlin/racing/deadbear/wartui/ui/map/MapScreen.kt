@@ -38,7 +38,9 @@ import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailState
+import racing.deadbear.wartui.ui.NoTerritory
 import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.TerritoryLines
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.HeatLegend
 import racing.deadbear.wartui.ui.kit.MapButton
@@ -83,8 +85,9 @@ class MapActions(
  * beside FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE
  * when no scan runs. The map is always drawn, with "here" on it.
  *
- * The line and LAYERS share the map's top edge in one row, the line taking what LAYERS leaves, so
- * the two never overlap on a narrow phone.
+ * The lines and LAYERS share the map's top edge in one row, the lines taking what LAYERS leaves,
+ * so they never overlap on a narrow phone: the trail's line, then the WDGWars territories' line
+ * under it when the map is zoomed out past them or part of the view has no data.
  */
 @Composable
 fun MapScreen(
@@ -110,7 +113,10 @@ fun MapScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.Top,
             ) {
-                Told(state, actions.onScan, Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Told(state, actions.onScan, Modifier.fillMaxWidth())
+                    state.territory.mapLine?.let { TerritoryMapLine(it, Modifier.fillMaxWidth()) }
+                }
                 MapButton(text = stringResource(R.string.map_layers), onClick = actions.onLayers)
             }
             if (state.basemap == Basemap.Streets) {
@@ -207,6 +213,17 @@ private fun Told(
     ) {
         StatusLine(text = stringResource(line.first), tone = line.second, maxLines = Int.MAX_VALUE)
         if (state.offersScan) BlockButton(text = stringResource(R.string.map_scan), onClick = onScan)
+    }
+}
+
+/** The core's line for the territories over the map, as given: the core words it. */
+@Composable
+private fun TerritoryMapLine(
+    line: TextLine,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.background(WartuiTheme.colors.raised).padding(12.dp)) {
+        StatusLine(line, maxLines = Int.MAX_VALUE)
     }
 }
 
@@ -320,6 +337,57 @@ private fun MapScreenNoCaptureNarrowPreview() {
     PreviewFrame {
         MapScreen(
             state = MapUiState(epoch = 1u, title = null, totalAps = 0UL, trail = TrailState.Empty(EmptyWhy.NO_CAPTURE)),
+            actions = NoMapActions,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Zoomed out past the territories: the core's line says to zoom in, under nothing else. */
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenTerritoryZoomInPreview() {
+    TerritoryMapPreview(
+        territory = NoTerritory.copy(mapLine = TextLine("zoom in to see WDGWars territories", Tone.HINT)),
+        trail = TrailState.Live,
+    )
+}
+
+/** Part of the view has no territory data, so the map draws none there and says so. */
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenTerritoryPartlyMissingPreview() {
+    TerritoryMapPreview(
+        territory = NoTerritory.copy(mapLine = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)),
+        trail = TrailState.Live,
+    )
+}
+
+/** No capture and zoomed out: the territories' line sits under the trail's, both beside LAYERS. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenNoCaptureTerritoryNarrowPreview() {
+    TerritoryMapPreview(
+        territory = NoTerritory.copy(mapLine = TextLine("zoom in to see WDGWars territories", Tone.HINT)),
+        trail = TrailState.Empty(EmptyWhy.NO_CAPTURE),
+    )
+}
+
+@Composable
+private fun TerritoryMapPreview(
+    territory: TerritoryLines,
+    trail: TrailState,
+) {
+    PreviewFrame {
+        MapScreen(
+            state =
+                MapUiState(
+                    epoch = 1u,
+                    title = TextLine("running", Tone.TEXT).takeIf { trail == TrailState.Live },
+                    totalAps = 0UL,
+                    trail = trail,
+                    territory = territory,
+                ),
             actions = NoMapActions,
             modifier = Modifier.weight(1f),
         )

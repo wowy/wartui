@@ -140,7 +140,7 @@ device. A simulated capture is test data: no site takes it.
 |---|---|
 | Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
-| Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set ([§ "WDGWars territories"](#wdgwars-territories)). |
+| Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in or that part of the view has no data ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
 | Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. |
 
@@ -334,6 +334,17 @@ the Settings tab's `map` page or under the map's LAYERS.
 - **When it asks again**: a territory the phone holds is asked for again once it is older than
   `refresh after`, 30 min to 24 h or never, 3 h by default, while the map shows it.
 - **What it needs**: no permission beyond `INTERNET`.
+
+What the Map tab draws:
+
+- **From zoom 6 in**, each held cell as a translucent fill in its gang's color with a thin outline
+  in the same color, under the trail and the phone's position. Unheld cells are outlined by a
+  light gray grid.
+- **Zoomed out past zoom 6**, nothing, and a line over the map says to zoom in.
+- **Where the phone holds no territories**, nothing, not even the gray grid, and a line over the
+  map says part of the view has no data.
+- **While a fetch runs**, the cells already drawn. The new ones replace them when it lands.
+- **With no network**, every territory the phone holds, whatever its age.
 
 ## Previews
 

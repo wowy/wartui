@@ -51,6 +51,8 @@ data class MapUiState(
     val territory: TerritoryLines = NoTerritory,
     /** The layers sheet is up. */
     val layersOpen: Boolean = false,
+    /** The WDGWars territories to draw, compared by id alone. */
+    val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
 ) {
     /** No capture exists, so the map offers the Scan tab. */
     val offersScan: Boolean

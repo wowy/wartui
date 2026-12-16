@@ -27,8 +27,11 @@ interface MapSurface {
      */
     fun restore(view: CameraView)
 
-    /** Loads [basemap]'s style. The trail and "here" are drawn again once it has loaded. */
+    /** Loads [basemap]'s style. The trail, "here" and the territories are drawn again once it has loaded. */
     fun setBasemap(basemap: Basemap)
+
+    /** The WDGWars territories, which replace the ones drawn. */
+    fun setTerritory(drawing: TerritoryDrawing)
 }
 
 /** A place, in degrees. */
@@ -69,12 +72,67 @@ data class CameraMove(
 
 /**
  * The camera as it rests: [MapSurface]'s owner reports each rest, so a surface made after the tab
- * was left opens where the operator left it rather than at the world view.
+ * was left opens where the operator left it rather than at the world view. A restore uses only
+ * [center] and [zoom]; [bounds] is what the territories are read for.
  */
 data class CameraView(
     val center: LatLon,
     val zoom: Double,
+    val bounds: ViewBounds,
 )
+
+/**
+ * The box a view shows, in degrees. Across the antimeridian [west] lies east of [east], as the map
+ * reports it there.
+ */
+data class ViewBounds(
+    val south: Double,
+    val west: Double,
+    val north: Double,
+    val east: Double,
+)
+
+/**
+ * The WDGWars territories as GeoJSON text, built off the main thread: [cells], a polygon per held
+ * record, and [grid], the gray grid's lines over the stored tiles. [drawZoom] and [mergeZoom] are
+ * the core's boundaries, the zooms the fill and the outlines and grid start at. [closest] says the
+ * cells were read in the closest band, one cell per record: only those are outlined.
+ *
+ * Two drawings are equal when their [id]s are: [MapUiState] is compared on every update and the
+ * text can run to megabytes, so a comparison never reads it. A new drawing takes a new id.
+ */
+class TerritoryDrawing(
+    val id: Long,
+    val cells: String,
+    val grid: String,
+    val drawZoom: Double,
+    val mergeZoom: Double,
+    val closest: Boolean,
+) {
+    /**
+     * The zoom the cells' outlines start at. Runs read further out are outlined from no zoom the
+     * map reaches: a pinch into the closest band would otherwise outline them whole until the
+     * rest's read lands with one cell per record.
+     */
+    val outlineZoom: Double
+        get() = if (closest) mergeZoom else NO_OUTLINE_ZOOM
+
+    override fun equals(other: Any?): Boolean = other is TerritoryDrawing && other.id == id
+
+    override fun hashCode(): Int = id.hashCode()
+
+    // The text holds cells' places, which no log line shows.
+    override fun toString(): String = "TerritoryDrawing(id=$id)"
+
+    companion object {
+        /** Nothing drawn: the overlay off, below the draw boundary, or refused past the cell cap. */
+        val None =
+            TerritoryDrawing(id = 0L, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 0.0, mergeZoom = 0.0, closest = false)
+    }
+}
+
+/** Past the deepest zoom MapLibre's camera reaches, 25.5: a layer that starts here never draws. */
+const val NO_OUTLINE_ZOOM = 26.0
 
 /** The most a fit zooms in: a short trail is shown at street scale, not down to the curb. */
 const val FIT_ZOOM_MAX = 16.0

@@ -237,10 +237,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
   `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
   its nodes and its receiver, and a debug build's simulator), `ui/map` the Map tab (the trail the
-  core streams, followed by `TrailFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a
-  `MapSurface`, whose one implementation, `MapLibreSurface`, is the only UI code that names
-  MapLibre; its street tiles come from OpenFreeMap through an OkHttp client whose `wartui-map`
-  log line names each request's kind and host, never its tile), `ui/settings` the Settings tab (the
+  core streams, followed by `TrailFollower`, and the WDGWars territories, read for each camera rest
+  by `TerritoryFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a `MapSurface`,
+  whose one implementation, `MapLibreSurface`, is the only UI code that names MapLibre; its street
+  tiles come from OpenFreeMap through an OkHttp client whose `wartui-map` log line names each
+  request's kind and host, never its tile), `ui/settings` the Settings tab (the
   phone's and the device's settings, the map page, the API keys, the excluded SSIDs and the
   licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
   an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),

@@ -26,6 +26,11 @@ data class TerritoryLines(
     val offersCancel: Boolean,
     /** How old the stored territories in the map's view are, as the core words it. */
     val age: TextLine?,
+    /**
+     * The core's line over the map itself: zoomed out past the draw boundary, or part of the view
+     * with no data, where the map draws nothing and the operator would otherwise see no reason.
+     */
+    val mapLine: TextLine? = null,
 )
 
 /** The overlay off: nothing beside the switch. */
@@ -47,8 +52,12 @@ fun territoryLines(model: TerritoryModel): TerritoryLines {
             TerritoryLines(lines, sheetLines = listOfNotNull(model.told), offersKeys = false, offersCancel = true, age = model.age)
         }
 
-        TerritoryState.ZOOMED_OUT, TerritoryState.READY, TerritoryState.PARTLY_MISSING -> {
+        TerritoryState.READY -> {
             TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age)
+        }
+
+        TerritoryState.ZOOMED_OUT, TerritoryState.PARTLY_MISSING -> {
+            TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age, mapLine = model.line)
         }
     }
 }
