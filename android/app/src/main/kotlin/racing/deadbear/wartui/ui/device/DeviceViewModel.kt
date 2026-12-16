@@ -25,6 +25,7 @@ import racing.deadbear.wartui.core.NodeCard
 import racing.deadbear.wartui.core.Problem
 import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
@@ -38,7 +39,9 @@ import racing.deadbear.wartui.platform.usb.UsbState
  *
  * What is shown, locked or worded is the model's, but for the USB row, which is the USB gate's.
  * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, and which
- * confirmation is up: the core has no part in them until the operator acts.
+ * confirmation is up, the update's and its stop's among them: the core has no part in them until
+ * the operator acts. Each confirmation closes when the model takes away what it would send, and
+ * its YES reads the model again before sending.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
@@ -177,6 +180,10 @@ class DeviceViewModel(
             RemedyButton.BluetoothSettings -> {
                 screens.bluetoothSettings()
             }
+
+            RemedyButton.Update -> {
+                update()
+            }
         }
     }
 
@@ -222,6 +229,40 @@ class DeviceViewModel(
                 .firstOrNull { it.slot == asked.slot }
         if (node != null && node.powerCycleLock == null) send(DeviceIntent.PowerCycle(asked.slot))
     }
+
+    /** Ask first: UPDATE runs only while the model offers it unlocked. */
+    fun update() {
+        if (offered() != null) local.update { it.copy(asked = Asked.Update) }
+    }
+
+    fun confirmUpdate() {
+        if (local.value.asked != Asked.Update) return
+        local.update { it.copy(asked = null) }
+        // The offer may have gone or locked since the ask, before the model's update reached it.
+        if (offered() != null) send(DeviceIntent.Update)
+    }
+
+    /** Ask first: STOP takes a tap only while the model gives it no lock. */
+    fun stopUpdate() {
+        if (stoppable()) local.update { it.copy(asked = Asked.StopUpdate) }
+    }
+
+    fun confirmStopUpdate() {
+        if (local.value.asked != Asked.StopUpdate) return
+        local.update { it.copy(asked = null) }
+        if (stoppable()) send(DeviceIntent.StopUpdate)
+    }
+
+    /** Put the last update's outcome away. */
+    fun dismissUpdate() = send(DeviceIntent.DismissUpdate)
+
+    private fun offered(): UpdateOffer? =
+        core.models.value.device.update.offer
+            ?.takeIf { it.lock == null }
+
+    private fun stoppable(): Boolean =
+        core.models.value.device.update.running
+            ?.let { it.stopLock == null } ?: false
 
     /** Answer no to the confirmation that is up. */
     fun cancelConfirm() {
@@ -292,16 +333,24 @@ class DeviceViewModel(
 /**
  * The buttons a problem with [remedy] offers on the Finding screen, which names [bridge] or no
  * device. With none named, TRY AGAIN is a survey, which FIND DEVICES beside it already is. One
- * [over] USB names none either, and keeps its TRY AGAIN, which opens USB.
+ * [over] USB names none either, and keeps its TRY AGAIN, which opens USB. UPDATE shows only while
+ * the model [offered] an update: with none, it would do nothing.
  */
 internal fun findingButtons(
     remedy: Remedy,
     bridge: String?,
     over: LinkOver?,
+    offered: Boolean,
 ): List<RemedyButton> {
     val survey = bridge == null && over != LinkOver.USB
-    return remedyButtons(remedy).filterNot { it == RemedyButton.TryAgain && survey }
+    return remedyButtons(remedy).filterNot { (it == RemedyButton.TryAgain && survey) || (it == RemedyButton.Update && !offered) }
 }
+
+/**
+ * The buttons a problem with [remedy] offers on the Connecting screen. UPDATE waits for the
+ * problem to settle at no device, where its confirmation opens.
+ */
+internal fun connectingButtons(remedy: Remedy): List<RemedyButton> = remedyButtons(remedy).filterNot { it == RemedyButton.Update }
 
 /** The buttons [remedy] offers. A new remedy fails to compile here until the tab draws it. */
 fun remedyButtons(remedy: Remedy): List<RemedyButton> =
@@ -312,7 +361,8 @@ fun remedyButtons(remedy: Remedy): List<RemedyButton> =
         Remedy.ACCEPT_PAIRING -> emptyList()
         Remedy.POWER_CYCLE_BRIDGE -> listOf(RemedyButton.TryAgain, RemedyButton.BluetoothSettings)
         Remedy.FORGET_IN_SYSTEM_SETTINGS -> listOf(RemedyButton.BluetoothSettings)
-        Remedy.UPDATE_BRIDGE, Remedy.UPDATE_APP, Remedy.WAIT -> emptyList()
+        Remedy.UPDATE_BRIDGE -> listOf(RemedyButton.Update)
+        Remedy.UPDATE_APP, Remedy.WAIT -> emptyList()
     }
 
 /** What a choice of link waits for, and so who sends its intent. */
@@ -346,6 +396,10 @@ private sealed interface Asked {
     ) : Asked
 
     data object Disconnect : Asked
+
+    data object Update : Asked
+
+    data object StopUpdate : Asked
 }
 
 private fun Local.forgetGone(device: DeviceModel): Local {
@@ -355,6 +409,8 @@ private fun Local.forgetGone(device: DeviceModel): Local {
         when (asked) {
             is Asked.PowerCycle -> asked.takeIf { unlocked(it.slot) }
             Asked.Disconnect -> asked.takeIf { device.disconnectConfirm != null }
+            Asked.Update -> asked.takeIf { device.update.offer.let { it != null && it.lock == null } }
+            Asked.StopUpdate -> asked.takeIf { device.update.running.let { it != null && it.stopLock == null } }
             null -> null
         }
     return copy(picked = picked?.takeIf(present), asked = asked)
@@ -379,43 +435,57 @@ private fun deviceUiState(
                 locked = locked,
                 problem =
                     connect.problem?.let { problem ->
-                        val buttons = findingButtons(problem.remedy, problem.bridge, problem.over)
-                        problem.shown(connect.retryInS, locked, usb, buttons)
+                        val offer = device.update.offer
+                        val buttons = findingButtons(problem.remedy, problem.bridge, problem.over, offered = offer != null)
+                        problem.shown(connect.retryInS, locked, usb, buttons, offer)
                     },
                 usb = usbRow(usb),
                 showSimulate = debug,
+                outcome = device.update.outcome,
+                confirming = confirming(local.asked, device),
             )
         }
 
         Stage.CONNECTING -> {
-            val problem = connect.problem?.shown(connect.retryInS, locked = connect.retryInS != null, usb)
+            val problem =
+                connect.problem?.let { problem ->
+                    problem.shown(connect.retryInS, locked = connect.retryInS != null, usb, connectingButtons(problem.remedy))
+                }
             // Already what is being opened: CONNECT would open it again from the start.
             val opening = model.link.kind == LinkOver.USB && usb == UsbState.Attached
-            DeviceUiState.Connecting(connect.progress, problem, usbRow(usb).takeUnless { opening })
+            DeviceUiState.Connecting(connect.progress, problem, usbRow(usb).takeUnless { opening }, device.update.outcome)
         }
 
         Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {
-            val node = { slot: UByte? -> device.nodes.firstOrNull { it.slot == slot } }
             DeviceUiState.Connected(
                 card = device.bridge,
+                update = device.update,
                 nodesLine = device.nodesLine,
                 tiles = tiles(device),
-                picked = node(local.picked),
+                picked = device.nodes.firstOrNull { it.slot == local.picked },
                 receiver = device.receiver,
                 skyOpen = local.skyOpen,
                 faults = device.faults,
                 notes = device.notes,
                 usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
-                confirming =
-                    when (val asked = local.asked) {
-                        is Asked.PowerCycle -> node(asked.slot)?.let { Confirming.PowerCycle(it.label) }
-                        Asked.Disconnect -> device.disconnectConfirm?.let { Confirming.Disconnect(it) }
-                        null -> null
-                    },
+                confirming = confirming(local.asked, device),
             )
         }
     }
 }
+
+/** The confirmation [asked] for, worded from [device], or none once what it acts on is gone. */
+private fun confirming(
+    asked: Asked?,
+    device: DeviceModel,
+): Confirming? =
+    when (asked) {
+        is Asked.PowerCycle -> device.nodes.firstOrNull { it.slot == asked.slot }?.let { Confirming.PowerCycle(it.label) }
+        Asked.Disconnect -> device.disconnectConfirm?.let { Confirming.Disconnect(it) }
+        Asked.Update -> device.update.offer?.let { Confirming.Update(it.lines, it.warning) }
+        Asked.StopUpdate -> Confirming.StopUpdate
+        null -> null
+    }
 
 /**
  * The problem with its [buttons]. [retryInS] and [locked] hold a scan start, so they say nothing of
@@ -425,11 +495,12 @@ private fun Problem.shown(
     retryInS: UInt?,
     locked: Boolean,
     usb: UsbState,
-    buttons: List<RemedyButton> = remedyButtons(remedy),
+    buttons: List<RemedyButton>,
+    update: UpdateOffer? = null,
 ) = if (over == LinkOver.USB) {
-    ProblemShown(line, detail, buttons, retryInS = null, locked = usb.asking())
+    ProblemShown(line, detail, buttons, retryInS = null, locked = usb.asking(), update = update)
 } else {
-    ProblemShown(line, detail, buttons, retryInS, locked)
+    ProblemShown(line, detail, buttons, retryInS, locked, update)
 }
 
 private fun UsbState.asking(): Boolean = this is UsbState.Plugged && asking

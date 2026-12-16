@@ -1,16 +1,21 @@
 package racing.deadbear.wartui.ui.kit
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
  * A bottom sheet that asks once: a [line], a yes and a no. A [destructive] yes is drawn in the
- * fault color. Swiping it away or tapping outside it answers no.
+ * fault color. Swiping it away or tapping outside it answers no. [detail] draws under the line,
+ * for what the yes would do: the kit knows no screen's model, so the screen fills it.
  *
  * The caller shows it by composing it and hides it by not, so whether it is up is the caller's
  * state.
@@ -24,9 +29,10 @@ fun ConfirmSheet(
     yes: String = stringResource(R.string.confirm_yes),
     no: String = stringResource(R.string.confirm_no),
     destructive: Boolean = false,
+    detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     WartuiSheet(onDismiss = onNo, modifier = modifier) {
-        ConfirmBody(line = line, yes = yes, no = no, destructive = destructive, onYes = onYes, onNo = onNo)
+        ConfirmBody(line = line, yes = yes, no = no, destructive = destructive, onYes = onYes, onNo = onNo, detail = detail)
     }
 }
 
@@ -40,9 +46,10 @@ internal fun ConfirmSheetContent(
     onYes: () -> Unit,
     onNo: () -> Unit,
     modifier: Modifier = Modifier,
+    detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     WartuiSheetContent(modifier = modifier) {
-        ConfirmBody(line = line, yes = yes, no = no, destructive = destructive, onYes = onYes, onNo = onNo)
+        ConfirmBody(line = line, yes = yes, no = no, destructive = destructive, onYes = onYes, onNo = onNo, detail = detail)
     }
 }
 
@@ -54,8 +61,12 @@ private fun ConfirmBody(
     destructive: Boolean,
     onYes: () -> Unit,
     onNo: () -> Unit,
+    detail: @Composable ColumnScope.() -> Unit,
 ) {
-    Text(text = line, color = WartuiTheme.colors.text, style = WartuiTheme.type.body)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = line, color = WartuiTheme.colors.text, style = WartuiTheme.type.body)
+        detail()
+    }
     BlockButton(text = yes, onClick = onYes, destructive = destructive)
     BlockButton(text = no, onClick = onNo)
 }
@@ -72,5 +83,26 @@ private fun ConfirmSheetPreview() {
             onYes = {},
             onNo = {},
         )
+    }
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun ConfirmSheetDetailPreview() {
+    PreviewFrame {
+        ConfirmSheetContent(
+            line = "Update to this app's firmware?",
+            yes = stringResource(R.string.confirm_yes),
+            no = stringResource(R.string.confirm_no),
+            destructive = false,
+            onYes = {},
+            onNo = {},
+        ) {
+            Column {
+                StatusLine("device 0.6.0 -> 0.7.0", Tone.Text)
+                StatusLine("13 nodes 0.1.0 -> 0.2.0", Tone.Text)
+            }
+            StatusLine("the device restarts into its new firmware first", Tone.Warning, maxLines = Int.MAX_VALUE)
+        }
     }
 }

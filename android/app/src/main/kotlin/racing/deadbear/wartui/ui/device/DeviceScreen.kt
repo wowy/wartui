@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -32,11 +34,16 @@ import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.NodeUpdate
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.ReceiverCard
 import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.SkyRow
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.UpdateModel
+import racing.deadbear.wartui.core.UpdateOffer
+import racing.deadbear.wartui.core.UpdateOutcome
+import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.platform.usb.UsbFailure
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BlockButton
@@ -70,6 +77,11 @@ data class DeviceActions(
     val onShowSky: (Boolean) -> Unit,
     val onDisconnect: () -> Unit,
     val onConfirmDisconnect: () -> Unit,
+    val onUpdate: () -> Unit,
+    val onConfirmUpdate: () -> Unit,
+    val onStopUpdate: () -> Unit,
+    val onConfirmStopUpdate: () -> Unit,
+    val onDismissUpdate: () -> Unit,
     val onCancelConfirm: () -> Unit,
 )
 
@@ -104,6 +116,7 @@ private fun Finding(
     state: DeviceUiState.Finding,
     actions: DeviceActions,
 ) {
+    state.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
     state.problem?.let { ProblemBox(it, actions.onRemedy) }
     state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     TitledBox(title = stringResource(R.string.device_nearby_title), modifier = Modifier.fillMaxWidth()) {
@@ -122,6 +135,7 @@ private fun Finding(
     if (state.showSimulate) {
         BlockButton(text = stringResource(R.string.device_simulate), onClick = actions.onSimulate)
     }
+    state.confirming?.let { Confirmation(it, actions) }
 }
 
 /** The device on the phone's USB port: why it is not in use, when that is known, and CONNECT. */
@@ -213,6 +227,7 @@ private fun Connecting(
     state: DeviceUiState.Connecting,
     actions: DeviceActions,
 ) {
+    state.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
     state.problem?.let { ProblemBox(it, actions.onRemedy) }
     state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     TitledBox(title = stringResource(R.string.device_connecting_title), modifier = Modifier.fillMaxWidth()) {
@@ -233,40 +248,116 @@ private fun ProblemBox(
                 StatusLine(problem.line, maxLines = Int.MAX_VALUE)
                 problem.detail.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             }
-            problem.buttons.forEach { button ->
-                RemedyButtonOf(button, problem.retryInS, problem.enables(button), onRemedy)
+            problem.buttons.forEach { button -> RemedyButtonOf(button, problem, onRemedy) }
+        }
+    }
+}
+
+/** [button] of [problem]'s remedy. UPDATE draws with its offer, as the device's card does. */
+@Composable
+private fun RemedyButtonOf(
+    button: RemedyButton,
+    problem: ProblemShown,
+    onRemedy: (RemedyButton) -> Unit,
+) {
+    val enabled = problem.enables(button)
+    val onClick = { onRemedy(button) }
+    when (button) {
+        RemedyButton.TurnOn -> {
+            BlockButton(text = stringResource(R.string.device_turn_on_bluetooth), onClick = onClick, enabled = enabled)
+        }
+
+        RemedyButton.Allow -> {
+            BlockButton(text = stringResource(R.string.device_allow_bluetooth), onClick = onClick, enabled = enabled)
+        }
+
+        RemedyButton.TryAgain -> {
+            val text =
+                problem.retryInS?.let { stringResource(R.string.device_try_again_in, it.toInt()) }
+                    ?: stringResource(R.string.device_try_again)
+            BlockButton(text = text, onClick = onClick, enabled = enabled)
+        }
+
+        RemedyButton.BluetoothSettings -> {
+            BlockButton(text = stringResource(R.string.device_bluetooth_settings), onClick = onClick, enabled = enabled)
+        }
+
+        RemedyButton.Update -> {
+            problem.update?.let { UpdateOffered(it, onClick, enabled) }
+        }
+    }
+}
+
+/** UPDATE, or with the offer's lock that line in its place, then what it brings up to date. */
+@Composable
+private fun UpdateOffered(
+    offer: UpdateOffer,
+    onUpdate: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val lock = offer.lock
+    if (lock != null) {
+        StatusLine(lock, maxLines = Int.MAX_VALUE)
+    } else {
+        BlockButton(text = stringResource(R.string.device_update), onClick = onUpdate, enabled = enabled)
+    }
+    if (offer.lines.isNotEmpty()) {
+        Column { offer.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) } }
+    }
+}
+
+/**
+ * The update running: its step, then a row for the device and each node, then STOP, or with the
+ * model's stop lock that line in its place.
+ */
+@Composable
+private fun UpdateBox(
+    running: UpdateRunning,
+    onStop: () -> Unit,
+) {
+    TitledBox(title = stringResource(R.string.device_update_running_title), modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                StatusLine(running.step, maxLines = Int.MAX_VALUE)
+                running.device?.let { UpdateRow(it) }
+                running.nodes.forEach { UpdateRow(it) }
+            }
+            val lock = running.stopLock
+            if (lock != null) {
+                StatusLine(lock, maxLines = Int.MAX_VALUE)
+            } else {
+                BlockButton(text = stringResource(R.string.device_update_stop), onClick = onStop)
             }
         }
     }
 }
 
+/** One row of the update running: the label, then its line, which carries the percent. */
 @Composable
-private fun RemedyButtonOf(
-    button: RemedyButton,
-    retryInS: UInt?,
-    enabled: Boolean,
-    onRemedy: (RemedyButton) -> Unit,
+private fun UpdateRow(row: NodeUpdate) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatusLine(row.label, KitTone.Text, modifier = Modifier.widthIn(min = 56.dp))
+        StatusLine(row.line, modifier = Modifier.weight(1f), maxLines = Int.MAX_VALUE)
+    }
+}
+
+/** How the last update ended, until DISMISS. */
+@Composable
+private fun OutcomeBox(
+    outcome: UpdateOutcome,
+    onDismiss: () -> Unit,
 ) {
-    val text =
-        when (button) {
-            RemedyButton.TurnOn -> {
-                stringResource(R.string.device_turn_on_bluetooth)
+    TitledBox(title = stringResource(R.string.device_update_outcome_title), modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
+                outcome.device?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+                StatusLine(outcome.line, maxLines = Int.MAX_VALUE)
+                outcome.failed.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+                outcome.warnings.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             }
-
-            RemedyButton.Allow -> {
-                stringResource(R.string.device_allow_bluetooth)
-            }
-
-            RemedyButton.TryAgain -> {
-                retryInS?.let { stringResource(R.string.device_try_again_in, it.toInt()) }
-                    ?: stringResource(R.string.device_try_again)
-            }
-
-            RemedyButton.BluetoothSettings -> {
-                stringResource(R.string.device_bluetooth_settings)
-            }
+            BlockButton(text = stringResource(R.string.device_update_dismiss), onClick = onDismiss)
         }
-    BlockButton(text = text, onClick = { onRemedy(button) }, enabled = enabled)
+    }
 }
 
 @Composable
@@ -275,7 +366,12 @@ private fun Connected(
     actions: DeviceActions,
 ) {
     state.usb?.let { UsbBox(it, actions.onConnectUsb) }
-    state.card?.let { DeviceCard(it, actions.onOpenPairing) }
+    // While an update runs, its progress box shows the steps, and the offer would only repeat them.
+    val offer = state.update.offer.takeIf { state.update.running == null }
+    state.card?.let { DeviceCard(it, offer, actions.onOpenPairing, actions.onUpdate) }
+    // An update from an incompatible device's problem has no card, and still shows its progress.
+    state.update.running?.let { UpdateBox(it, actions.onStopUpdate) }
+    state.update.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
     TitledBox(title = state.nodesLine.text, modifier = Modifier.fillMaxWidth()) {
         NodeGrid(state.tiles, state.picked, actions.onPickTile)
     }
@@ -288,28 +384,56 @@ private fun Connected(
         }
     }
     BlockButton(text = stringResource(R.string.device_disconnect), onClick = actions.onDisconnect)
-    state.confirming?.let { confirming ->
-        when (confirming) {
-            is Confirming.PowerCycle -> {
-                Confirm(
-                    line = stringResource(R.string.device_power_cycle_confirm, confirming.label),
-                    onYes = actions.onConfirmPowerCycle,
-                    onNo = actions.onCancelConfirm,
-                )
-            }
+    state.confirming?.let { Confirmation(it, actions) }
+}
 
-            is Confirming.Disconnect -> {
-                Confirm(line = confirming.line.text, onYes = actions.onConfirmDisconnect, onNo = actions.onCancelConfirm)
+/** The confirmation that is up. Each line of an update's is the model's. */
+@Composable
+private fun Confirmation(
+    confirming: Confirming,
+    actions: DeviceActions,
+) {
+    when (confirming) {
+        is Confirming.PowerCycle -> {
+            Confirm(
+                line = stringResource(R.string.device_power_cycle_confirm, confirming.label),
+                onYes = actions.onConfirmPowerCycle,
+                onNo = actions.onCancelConfirm,
+            )
+        }
+
+        is Confirming.Disconnect -> {
+            Confirm(line = confirming.line.text, onYes = actions.onConfirmDisconnect, onNo = actions.onCancelConfirm)
+        }
+
+        is Confirming.Update -> {
+            Confirm(
+                line = stringResource(R.string.device_update_confirm),
+                onYes = actions.onConfirmUpdate,
+                onNo = actions.onCancelConfirm,
+            ) {
+                Column { confirming.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) } }
+                StatusLine(confirming.warning, maxLines = Int.MAX_VALUE)
             }
+        }
+
+        Confirming.StopUpdate -> {
+            Confirm(
+                line = stringResource(R.string.device_update_stop_confirm),
+                onYes = actions.onConfirmStopUpdate,
+                onNo = actions.onCancelConfirm,
+            )
         }
     }
 }
 
-/** The device: its link, firmware and health, its bonds, and the pairing window. */
+/** The device: its link, firmware and health, its bonds, the pairing window, and UPDATE when [offer] is given. */
 @Composable
 private fun DeviceCard(
     card: BridgeCard,
+    offer: UpdateOffer?,
     onOpenPairing: () -> Unit,
+    onUpdate: () -> Unit,
 ) {
     TitledBox(title = card.name.text, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -338,6 +462,7 @@ private fun DeviceCard(
                 )
             }
             card.pairingLock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+            offer?.let { UpdateOffered(it, onUpdate) }
         }
     }
 }
@@ -463,6 +588,7 @@ private fun Confirm(
     line: String,
     onYes: () -> Unit,
     onNo: () -> Unit,
+    detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (LocalInspectionMode.current) {
         ConfirmSheetContent(
@@ -472,9 +598,10 @@ private fun Confirm(
             destructive = false,
             onYes = onYes,
             onNo = onNo,
+            detail = detail,
         )
     } else {
-        ConfirmSheet(line = line, onYes = onYes, onNo = onNo)
+        ConfirmSheet(line = line, onYes = onYes, onNo = onNo, detail = detail)
     }
 }
 
@@ -509,6 +636,11 @@ private val NoActions =
         onShowSky = {},
         onDisconnect = {},
         onConfirmDisconnect = {},
+        onUpdate = {},
+        onConfirmUpdate = {},
+        onStopUpdate = {},
+        onConfirmStopUpdate = {},
+        onDismissUpdate = {},
         onCancelConfirm = {},
     )
 
@@ -528,6 +660,8 @@ private val SampleFinding =
         problem = null,
         usb = null,
         showSimulate = true,
+        outcome = null,
+        confirming = null,
     )
 
 private val SampleCard =
@@ -582,6 +716,7 @@ private val SampleReceiver =
 private val SampleConnected =
     DeviceUiState.Connected(
         card = SampleCard,
+        update = UpdateModel(offer = null, running = null, outcome = null),
         nodesLine = line("12 ok, 1 stale", CoreTone.WARNING),
         tiles = SampleNodes + List(1) { null },
         picked = null,
@@ -603,23 +738,26 @@ private fun problem(
     remedy: Remedy,
     vararg lines: String,
     retryInS: UInt? = null,
-    buttons: List<RemedyButton> = remedyButtons(remedy),
+    buttons: List<RemedyButton> = connectingButtons(remedy),
+    update: UpdateOffer? = null,
 ) = ProblemShown(
     line = line(lines.first(), CoreTone.FAULT),
     detail = lines.drop(1).map { line(it, CoreTone.HINT) },
     buttons = buttons,
     retryInS = retryInS,
     locked = retryInS != null,
+    update = update,
 )
 
-/** A problem as the Finding screen shows it, naming the device [bridge] or none. */
+/** A problem as the Finding screen shows it, naming the device [bridge] or none, with [update] offered or none. */
 private fun findingProblem(
     remedy: Remedy,
     vararg lines: String,
     bridge: String? = SAMPLE_KEY,
     over: LinkOver = LinkOver.BLUETOOTH,
     retryInS: UInt? = null,
-) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge, over))
+    update: UpdateOffer? = null,
+) = problem(remedy, *lines, retryInS = retryInS, buttons = findingButtons(remedy, bridge, over, update != null), update = update)
 
 private const val SAMPLE_KEY = "44:C0"
 
@@ -675,6 +813,7 @@ private fun DeviceConnectingPreview() {
             progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = null,
             usb = null,
+            outcome = null,
         ),
     )
 }
@@ -738,6 +877,7 @@ private fun DeviceConnectingWithUsbPreview() {
             progress = listOf(line("connecting to 44:C0", CoreTone.HINT)),
             problem = null,
             usb = UsbRow.Plugged(refused = false, locked = false),
+            outcome = null,
         ),
     )
 }
@@ -780,6 +920,7 @@ private fun DeviceAcceptPairingPreview() {
                     "Android may show it as a notification: pull down to find it",
                 ),
             usb = null,
+            outcome = null,
         ),
     )
 }
@@ -826,8 +967,14 @@ private fun DevicePhoneForgotPairingPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUpdateBridgePreview() {
+    // The model offers the device's step alone: no node is heard over an incompatible device.
     RemedyPreview(
-        findingProblem(Remedy.UPDATE_BRIDGE, "the device runs firmware 0.6.0, and this app 0.7.0", "update the device"),
+        findingProblem(
+            Remedy.UPDATE_BRIDGE,
+            "the device runs firmware 0.6.0, and this app 0.7.0",
+            "tap UPDATE to bring the device to this app's firmware",
+            update = SampleOffer.copy(lines = SampleOffer.lines.take(1)),
+        ),
     )
 }
 
@@ -847,6 +994,7 @@ private fun DeviceWaitPreview() {
             progress = listOf(line("connecting to 44:C0", CoreTone.HINT), line("connected, waiting", CoreTone.HINT)),
             problem = problem(Remedy.WAIT, "connected, but the device has not answered"),
             usb = null,
+            outcome = null,
         ),
     )
 }
@@ -911,4 +1059,124 @@ private fun DeviceUntilBondedPreview() {
                 ),
         ),
     )
+}
+
+private const val SAMPLE_WARNING =
+    "the device restarts into its new firmware first, and one whose update fails is recovered from a computer; " +
+        "then each node stops scanning and restarts into the new firmware; one that fails keeps its own"
+
+private val SampleOffer =
+    UpdateOffer(
+        lines = listOf(line("device 0.6.0 -> 0.7.0"), line("13 nodes 0.1.0 -> 0.2.0")),
+        warning = line(SAMPLE_WARNING, CoreTone.WARNING),
+        lock = null,
+    )
+
+/** The model while an update runs: pairing and the offer locked, and [running]. */
+private fun updating(running: UpdateRunning) =
+    SampleConnected.copy(
+        card = SampleCard.copy(pairingLock = line("an update is running", CoreTone.HINT)),
+        update =
+            UpdateModel(
+                offer = SampleOffer.copy(lock = line("an update is running", CoreTone.HINT)),
+                running = running,
+                outcome = null,
+            ),
+    )
+
+private fun updateRow(
+    label: String,
+    text: String,
+    tone: CoreTone = CoreTone.TEXT,
+    percent: UByte? = null,
+) = NodeUpdate(label = label, line = line(text, tone), percent = percent)
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateOfferedPreview() {
+    DevicePreview(SampleConnected.copy(update = UpdateModel(offer = SampleOffer, running = null, outcome = null)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateLockedPreview() {
+    val locked = SampleOffer.copy(lock = line("a capture runs", CoreTone.HINT))
+    DevicePreview(SampleConnected.copy(update = UpdateModel(offer = locked, running = null, outcome = null)))
+}
+
+// Tall enough for the whole sheet, which a preview draws under the screen.
+@Preview(widthDp = 411, heightDp = 1300)
+@Composable
+private fun DeviceUpdateConfirmPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            update = UpdateModel(offer = SampleOffer, running = null, outcome = null),
+            confirming = Confirming.Update(SampleOffer.lines, SampleOffer.warning),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateDownloadingPreview() {
+    val step = line("downloading the release", CoreTone.HINT)
+    DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = null)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateDeviceStepPreview() {
+    val step = line("updating the device", CoreTone.HINT)
+    val device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u)
+    DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = device)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateNodesStepPreview() {
+    val nodes =
+        listOf(
+            updateRow("N1", "0.1.0 -> 0.2.0  done"),
+            updateRow("N2", "0.1.0 -> 0.2.0  41%", percent = 41u),
+            updateRow("N3", "0.1.0 -> 0.2.0  waiting"),
+        )
+    val running =
+        UpdateRunning(
+            step = line("updating 13 nodes", CoreTone.HINT),
+            nodes = nodes,
+            stopLock = null,
+            device = updateRow("device", "0.6.0 -> 0.7.0  confirmed", CoreTone.OK),
+        )
+    DevicePreview(updating(running))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateStopLockedPreview() {
+    val running =
+        UpdateRunning(
+            step = line("updating the device", CoreTone.HINT),
+            nodes = emptyList(),
+            stopLock = line("the device is installing its new firmware: the update runs to its end", CoreTone.HINT),
+            device = updateRow("device", "0.6.0 -> 0.7.0  installing"),
+        )
+    DevicePreview(updating(running))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceUpdateOutcomeFailedPreview() {
+    val restart =
+        "the nodes were not restarted one after another: the device did not answer within 30 s. " +
+            "They may miss networks until the device is switched off and on"
+    val outcome =
+        UpdateOutcome(
+            line = line("1 of 13 nodes failed to update", CoreTone.FAULT),
+            failed = listOf(line("N9  failed: no answer", CoreTone.FAULT)),
+            warnings = listOf(line(restart, CoreTone.WARNING)),
+            device = line("device 0.7.0, confirmed", CoreTone.OK),
+        )
+    // N9 is still behind, so UPDATE offers it again.
+    val offer = SampleOffer.copy(lines = listOf(line("1 node 0.1.0 -> 0.2.0")))
+    DevicePreview(SampleConnected.copy(update = UpdateModel(offer = offer, running = null, outcome = outcome)))
 }

@@ -87,6 +87,14 @@
     <string name="device_power_cycle_confirm">Power-cycle %1$s? It goes off for a second, then boots again.</string>
     <string name="device_sightings">sightings %1$,d</string>
     <string name="device_batches_lost">batches lost %1$,d</string>
+    <!-- UPDATE: its confirmation, the update running with STOP, and its outcome. The lines in each are the app core's. -->
+    <string name="device_update">UPDATE</string>
+    <string name="device_update_confirm">Update to this app\'s firmware?</string>
+    <string name="device_update_running_title">updating</string>
+    <string name="device_update_stop">STOP</string>
+    <string name="device_update_stop_confirm">Stop the update?</string>
+    <string name="device_update_outcome_title">update</string>
+    <string name="device_update_dismiss">DISMISS</string>
     <!-- The device's GPS receiver, and one row per satellite: system, PRN, signal, and used. -->
     <string name="device_receiver_title">GPS receiver</string>
     <string name="device_show_sky">SHOW SATELLITES</string>

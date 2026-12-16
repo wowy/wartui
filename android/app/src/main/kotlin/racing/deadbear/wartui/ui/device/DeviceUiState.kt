@@ -6,12 +6,18 @@ import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
 import racing.deadbear.wartui.core.ReceiverCard
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.UpdateModel
+import racing.deadbear.wartui.core.UpdateOffer
+import racing.deadbear.wartui.core.UpdateOutcome
 import racing.deadbear.wartui.platform.usb.UsbFailure
 
 /**
  * What the Device tab draws: the stage picks the case. Every line comes worded from the model; a
  * case only picks the fields its stage shows. The USB row is the exception: what is on the phone's
  * port is the phone's to know, as a permission is, so it comes from the USB gate.
+ *
+ * Every case carries the last update's outcome, which the model keeps until DISMISS: an update
+ * started from an incompatible device's problem may end back at no device.
  *
  * [Connected] offers no find, nearby list or connect to another device. While a device is linked,
  * the core refuses a Connect even with the link down and retrying, so the tab offers the link line
@@ -26,7 +32,7 @@ sealed interface DeviceUiState {
      * held. [locked] holds while a survey runs or [retryInS] counts down: the core would hold a
      * scan start then, so FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A
      * scan has no part in USB, so [locked] holds neither [usb]'s CONNECT nor a USB problem's
-     * buttons.
+     * buttons. [confirming] is the update's confirmation, which the problem's UPDATE opens.
      */
     data class Finding(
         val nearby: List<NearbyBridge>,
@@ -37,6 +43,8 @@ sealed interface DeviceUiState {
         val problem: ProblemShown?,
         val usb: UsbRow?,
         val showSimulate: Boolean,
+        val outcome: UpdateOutcome?,
+        val confirming: Confirming?,
     ) : DeviceUiState
 
     /**
@@ -48,16 +56,19 @@ sealed interface DeviceUiState {
         val progress: List<TextLine>,
         val problem: ProblemShown?,
         val usb: UsbRow?,
+        val outcome: UpdateOutcome?,
     ) : DeviceUiState
 
     /**
      * A device linked, whether its link is up or down. [tiles] holds a tile per slot, each the
      * node at that place on the board or `null` for an empty one. [picked], [skyOpen] and
      * [confirming] are the ViewModel's own state. [usb] is the device on the port while the link is
-     * over USB and has lost it. CONNECT attaches it, and the link finds it by itself.
+     * over USB and has lost it. CONNECT attaches it, and the link finds it by itself. [update] is
+     * the model's UPDATE as it stands: its offer, the update running and the last one's outcome.
      */
     data class Connected(
         val card: BridgeCard?,
+        val update: UpdateModel,
         val nodesLine: TextLine,
         val tiles: List<NodeCard?>,
         val picked: NodeCard?,
@@ -95,7 +106,8 @@ sealed interface UsbRow {
 
 /**
  * The model's problem with the buttons its remedy gives. While [locked], every button that sends
- * an intent takes no taps; TRY AGAIN counts [retryInS] down.
+ * an intent takes no taps; TRY AGAIN counts [retryInS] down. [update] is the offer behind UPDATE,
+ * which the model gives for an incompatible device's problem alone.
  */
 @Immutable
 data class ProblemShown(
@@ -104,17 +116,19 @@ data class ProblemShown(
     val buttons: List<RemedyButton>,
     val retryInS: UInt?,
     val locked: Boolean,
+    val update: UpdateOffer? = null,
 ) {
     /** Whether [button] takes a tap. BLUETOOTH SETTINGS only opens a system screen. */
     fun enables(button: RemedyButton): Boolean =
         when (button) {
             RemedyButton.TurnOn, RemedyButton.Allow, RemedyButton.TryAgain -> !locked
             RemedyButton.BluetoothSettings -> true
+            RemedyButton.Update -> !locked && update?.lock == null
         }
 }
 
 /** A button a problem's remedy offers. */
-enum class RemedyButton { TurnOn, Allow, TryAgain, BluetoothSettings }
+enum class RemedyButton { TurnOn, Allow, TryAgain, BluetoothSettings, Update }
 
 /** The confirmation that is up. */
 @Immutable
@@ -128,4 +142,13 @@ sealed interface Confirming {
     data class Disconnect(
         val line: TextLine,
     ) : Confirming
+
+    /** Update, which brings up to date what [lines] say, and does what [warning] warns of. */
+    data class Update(
+        val lines: List<TextLine>,
+        val warning: TextLine,
+    ) : Confirming
+
+    /** Stop the update running. */
+    data object StopUpdate : Confirming
 }
