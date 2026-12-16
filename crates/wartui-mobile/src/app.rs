@@ -95,6 +95,16 @@
 //! Apply holds the form it applied until the device's reports show it (`settings`'s `//!`). The
 //! device's answer to a format shows once, by its id, as a power-cycle's does.
 //!
+//! **The map's WDGWars territories are one more job on the job channel**, one at a time, run by
+//! `map::territory`'s `Overlay`, which says when to ask and holds no key. The task holds the key
+//! and builds the request's client for each job. Each job plans and fetches on the blocking pool,
+//! so the task keeps taking intents. It says when it starts fetching, so a plan that finds nothing
+//! due, once a minute, never reads as a fetch. The task wakes when the overlay's next plan is due.
+//! `territories.db` lives in [`Dirs::data`]: it is not a capture, so it stays out of the captures'
+//! directory, and the phone's cache directory may be emptied under an open connection. Neither the
+//! camera nor a region reaches a log: every intent is logged at `debug`, and `MapCamera`'s `Debug`
+//! prints the zoom alone.
+//!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
 //! the window is open or a scan start would be held, publishing only on change.
@@ -122,6 +132,7 @@ use wartui_app::session::{
 };
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
+use wartui_app::territory::Client;
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
@@ -148,6 +159,7 @@ use crate::device::{self, Cause, ConnectModel, DeviceIntent};
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
+use crate::map::territory::{self, Ask, Overlay};
 use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
@@ -215,6 +227,8 @@ pub struct Dirs {
     pub captures: PathBuf,
     /// Files the app removes when it is done with them.
     pub temp: PathBuf,
+    /// Files the app keeps that are not captures: `territories.db`, the WDGWars territory cache.
+    pub data: PathBuf,
 }
 
 /// Why [`App::send`] took no intent.
@@ -425,6 +439,7 @@ async fn run(
             }
             // Only the counts moved: the model is rebuilt below.
             () = expiry(tick) => {}
+            () = expiry(core.overlay.wake_at()) => core.territory_due(),
             () = started(core.scans.as_deref()) => {}
         }
         core.follow_form();
@@ -527,6 +542,10 @@ enum Done {
     Upload(batch::Report),
     /// A share's files are ready, or not.
     Shared { capture: String, to: ShareTo, result: Result<Result<Shared, TextLine>, Unwound> },
+    /// The territory job planned a region and is fetching it.
+    TerritoryFetching,
+    /// The territory job ended.
+    Territory(Result<territory::Report, Unwound>),
 }
 
 /// A job panicked before it reported.
@@ -638,6 +657,14 @@ struct Core {
     form_live: bool,
     /// The Map tab.
     map: MapShown,
+    /// The map's WDGWars territory overlay.
+    overlay: Overlay,
+    /// The saved WDGWars key, trimmed, for the territory requests. `Core` has no `Debug`.
+    wdgwars_key: String,
+    /// Where WDGWars is reached: its territory endpoint is on the upload's site.
+    wdgwars: String,
+    /// The territory cache.
+    territories: PathBuf,
 }
 
 /// The Map tab, as the task holds it.
@@ -672,6 +699,9 @@ impl Core {
         let version =
             deps.build.host_version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let involved = upload::involved(&deps.settings.saved().api_keys);
+        let wdgwars_key = deps.settings.saved().api_keys.wdgwars.trim().to_owned();
+        let wdgwars = deps.endpoints.wdgwars.clone();
+        let territories = deps.dirs.data.join("territories.db");
         let scans = deps.radio.map(|radio| Arc::new(Budgeted::new(radio)));
         let tab = Tab::new(Form::offline(&deps.settings));
         let core = Self {
@@ -726,6 +756,10 @@ impl Core {
             },
             tab,
             form_live: false,
+            overlay: Overlay::new(!wdgwars_key.is_empty()),
+            wdgwars_key,
+            wdgwars,
+            territories,
         };
         (core, done)
     }
@@ -763,6 +797,7 @@ impl Core {
                 self.map.read,
                 self.loaded,
                 self.here(),
+                self.overlay.model(Instant::now(), Timestamp::now().as_second()),
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
@@ -795,12 +830,19 @@ impl Core {
             .collect();
     }
 
-    /// Take `keys` as the saved ones, rebuilding the cards when the sites with keys changed.
+    /// Take `keys` as the saved ones, rebuilding the cards when the sites with keys changed, and
+    /// telling the territory overlay when the WDGWars key changed.
     fn note_keys(&mut self, keys: &ApiKeys) {
         let involved = upload::involved(keys);
         if involved != self.involved {
             self.involved = involved;
             self.rebuild_cards();
+        }
+        let key = keys.wdgwars.trim();
+        if key != self.wdgwars_key {
+            key.clone_into(&mut self.wdgwars_key);
+            let ask = self.overlay.key(!key.is_empty(), Instant::now());
+            self.spawn_territory(ask);
         }
     }
 
@@ -1573,6 +1615,7 @@ impl Core {
     /// canceled, and waited for up to `upload::CANCEL_WAIT` so it deletes what it built; a send
     /// under way is not waited for.
     async fn shut_down(&mut self, done: &mut mpsc::UnboundedReceiver<Done>) {
+        self.overlay.shut_down();
         let prepare_lives = self.batch.cancel_prepare();
         self.close().await;
         let was_running = self.running().is_some();
@@ -1760,6 +1803,8 @@ impl Core {
                     self.check_map_shown();
                 }
                 self.send_follow();
+                let ask = self.overlay.visible(visible, Instant::now());
+                self.spawn_territory(ask);
             }
             MapIntent::Show { capture: None } => {
                 self.map.pinned = false;
@@ -1770,7 +1815,40 @@ impl Core {
                     self.set_map(Some(row.path), true);
                 }
             }
+            MapIntent::Territories(prefs) => {
+                let ask = self.overlay.prefs(prefs, Instant::now());
+                self.spawn_territory(ask);
+            }
+            MapIntent::Camera(camera) => self.overlay.camera(camera, Instant::now()),
+            MapIntent::RefreshTerritories => {
+                let ask = self.overlay.refresh(Instant::now());
+                self.spawn_territory(ask);
+            }
+            MapIntent::CancelTerritories => self.overlay.cancel(Instant::now()),
         }
+    }
+
+    /// Start the territory job the overlay's plan is due for.
+    fn territory_due(&mut self) {
+        let ask = self.overlay.due(Instant::now());
+        self.spawn_territory(ask);
+    }
+
+    /// Run `ask`, if any, on the blocking pool, reporting on the job channel.
+    fn spawn_territory(&self, ask: Option<Ask>) {
+        let Some(ask) = ask else { return };
+        let client = Client::new(&self.wdgwars, self.wdgwars_key.clone());
+        let (path, jobs) = (self.territories.clone(), self.jobs.clone());
+        tokio::task::spawn_blocking(move || {
+            let fetching = || {
+                let _ = jobs.send(Done::TerritoryFetching);
+            };
+            let now = Timestamp::now().as_second();
+            let report = catch_unwind(AssertUnwindSafe(|| {
+                territory::fetch(&path, &client, &ask, now, fetching)
+            }));
+            let _ = jobs.send(Done::Territory(report.map_err(|_| Unwound)));
+        });
     }
 
     /// Whether the capture shown is the one running.
@@ -1873,6 +1951,15 @@ impl Core {
     /// Take a job's report.
     fn done(&mut self, done: Done) {
         match done {
+            Done::TerritoryFetching => self.overlay.fetching(),
+            Done::Territory(report) => {
+                let report = report.unwrap_or_else(|Unwound| {
+                    tracing::error!("the territory fetch panicked");
+                    territory::Report { view: None, outcome: territory::Outcome::Stopped }
+                });
+                let ask = self.overlay.reported(report, Instant::now());
+                self.spawn_territory(ask);
+            }
             Done::Trail(report) => {
                 if report.epoch == self.map.epoch {
                     self.map.read = Some(report.outcome);

@@ -60,6 +60,7 @@ class WartuiCoreTest {
         AppConfig(
             capturesDir = captures.absolutePath,
             tempDir = context.cacheDir.absolutePath,
+            dataDir = captures.resolveSibling("${captures.name}-data").absolutePath,
             build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
         )
 
