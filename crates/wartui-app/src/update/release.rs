@@ -7,6 +7,11 @@
 //! tag. A cached copy is used while it still matches the cached `SHA256SUMS`, and an image that
 //! does not match is never cached.
 //!
+//! **Only the build's own tag is kept.** A front end fetches only its own tag, so every other
+//! tag's directory is dead weight, on a phone especially, and [`prune`] removes it. The cache
+//! directory is the front end's to name, so `prune` removes only what `fetch` made: a directory
+//! that holds a `SHA256SUMS`.
+//!
 //! **A release download is redirected**, from the repository to where its assets are stored, so
 //! the request follows redirects, as `upload`'s agent deliberately does not.
 
@@ -160,6 +165,51 @@ fn fetch_with(
     std::fs::write(&path, &bytes)
         .map_err(|error| ReleaseError::Write { path: path.clone(), error })?;
     Ok(Cached { path, bytes })
+}
+
+/// Remove every release's directory under `cache` but `keep_tag`'s, and return the ones removed.
+///
+/// A release's directory is a real directory, not a link, that holds a `SHA256SUMS` file, as
+/// every one [`fetch`] keeps does. Anything else in `cache` is left as it is. An entry that cannot
+/// be read or removed is logged and left, so pruning never fails the caller. A cache that does not
+/// exist holds nothing to remove.
+pub fn prune(cache: &Path, keep_tag: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(cache) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(cache = %cache.display(), %error, "cannot read the release cache");
+                continue;
+            }
+        };
+        let path = entry.path();
+        // `DirEntry::file_type` does not follow a symlink, so a link to a directory is left.
+        let is_dir = match entry.file_type() {
+            Ok(file_type) => file_type.is_dir(),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "cannot read a release cache entry");
+                continue;
+            }
+        };
+        if !is_dir || entry.file_name() == keep_tag {
+            continue;
+        }
+        // Only a directory `fetch` made holds its release's sums.
+        if !std::fs::symlink_metadata(path.join(SUMS)).is_ok_and(|sums| sums.is_file()) {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "cannot remove a cached release");
+            }
+        }
+    }
+    removed
 }
 
 /// The digest `SHA256SUMS` gives for `asset`, in the `sha256sum` format: a hex digest, a space,
@@ -325,6 +375,58 @@ mod tests {
         let request = String::from_utf8_lossy(&stored.join().unwrap()).into_owned();
         assert!(request.starts_with("GET /x.bin "), "{request}");
         assert_eq!(header_values(&request, "user-agent"), USER_AGENT, "{request}");
+    }
+
+    /// A cache holding `tags`, each with its `SHA256SUMS`.
+    fn cache_with(tags: &[&str]) -> tempfile::TempDir {
+        let cache = tempfile::tempdir().unwrap();
+        for tag in tags {
+            let dir = cache.path().join(tag);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(SUMS), "").unwrap();
+        }
+        cache
+    }
+
+    #[test]
+    fn release_prune_keeps_tag_when_others_are_cached() {
+        let cache = cache_with(&["v1.0.0", "v1.1.0"]);
+        prune(cache.path(), "v1.1.0");
+        assert!(cache.path().join("v1.1.0").join(SUMS).exists());
+    }
+
+    #[test]
+    fn release_prune_removes_other_tags_when_cache_holds_them() {
+        let cache = cache_with(&["v1.0.0", "v1.0.1", "v1.1.0"]);
+        let mut removed = prune(cache.path(), "v1.1.0");
+        removed.sort();
+        assert_eq!(removed, [cache.path().join("v1.0.0"), cache.path().join("v1.0.1")]);
+        assert!(!cache.path().join("v1.0.0").exists());
+        assert!(!cache.path().join("v1.0.1").exists());
+    }
+
+    #[test]
+    fn release_prune_leaves_stray_file_when_cache_holds_one() {
+        let cache = cache_with(&["v1.0.0"]);
+        std::fs::write(cache.path().join("stray"), "kept").unwrap();
+        assert_eq!(prune(cache.path(), "v1.1.0"), [cache.path().join("v1.0.0")]);
+        assert_eq!(std::fs::read_to_string(cache.path().join("stray")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn release_prune_leaves_directory_when_it_holds_no_sums() {
+        let cache = cache_with(&["v1.0.0"]);
+        let other = cache.path().join("photos");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("kept.jpg"), "kept").unwrap();
+        assert_eq!(prune(cache.path(), "v1.1.0"), [cache.path().join("v1.0.0")]);
+        assert_eq!(std::fs::read_to_string(other.join("kept.jpg")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn release_prune_returns_nothing_when_cache_does_not_exist() {
+        let parent = tempfile::tempdir().unwrap();
+        assert_eq!(prune(&parent.path().join("missing"), "v1.1.0"), Vec::<PathBuf>::new());
     }
 
     #[test]

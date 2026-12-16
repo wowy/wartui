@@ -85,20 +85,30 @@ pub struct SlotShown {
 }
 
 /// A node's firmware.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirmwareShown {
-    /// The version it runs, `0.7.0`.
-    pub version: String,
+    /// The version it runs.
+    pub version: Version,
     /// This build's node version, when the node's is older.
-    pub update_to: Option<String>,
+    pub update_to: Option<Version>,
+}
+
+impl FirmwareShown {
+    /// A node on `version`, against [`NODE_VERSION`], the node version this host was built with.
+    #[must_use]
+    pub fn of(version: Version) -> Self {
+        Self::against(version, NODE_VERSION)
+    }
+
+    /// A node on `version`, against `here`.
+    fn against(version: Version, here: Version) -> Self {
+        Self { version, update_to: here.compat(&version).node_behind().then_some(here) }
+    }
 }
 
 /// The firmware `caps` announce, against `here`, the node version this host was built with.
 fn firmware(caps: Capabilities, here: Version) -> FirmwareShown {
-    FirmwareShown {
-        version: caps.version.to_string(),
-        update_to: here.compat(&caps.version).node_behind().then(|| here.to_string()),
-    }
+    FirmwareShown::against(caps.version, here)
 }
 
 /// What the operator most needs to know about a node, first match first.
@@ -241,14 +251,14 @@ mod tests {
     #[test]
     fn firmware_names_update_when_node_patch_is_behind() {
         let shown = firmware(caps(Version::new(0, 1, 2)), Version::new(0, 1, 3));
-        assert_eq!(shown.version, "0.1.2");
-        assert_eq!(shown.update_to.as_deref(), Some("0.1.3"));
+        assert_eq!(shown.version, Version::new(0, 1, 2));
+        assert_eq!(shown.update_to, Some(Version::new(0, 1, 3)));
     }
 
     #[test]
     fn firmware_names_no_update_when_node_is_current() {
         let shown = firmware(caps(Version::new(0, 1, 2)), Version::new(0, 1, 2));
-        assert_eq!(shown, FirmwareShown { version: "0.1.2".to_owned(), update_to: None });
+        assert_eq!(shown, FirmwareShown { version: Version::new(0, 1, 2), update_to: None });
     }
 
     #[test]
