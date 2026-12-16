@@ -23,7 +23,7 @@ fn receiver_orders_sentence_set_before_rate_when_sky_is_on() {
         pmtk314(5, true),
         pmtk220(5),
     ];
-    assert_eq!(host_config(5, true, 9_600), expected);
+    assert_eq!(host_config(5, true, 38_400), expected);
 }
 
 #[test]
@@ -39,20 +39,37 @@ fn receiver_turns_gsa_and_gsv_off_when_sky_is_off() {
 #[test]
 fn receiver_clamps_rate_when_out_of_range() {
     for sky in [false, true] {
-        assert_eq!(host_config(0, sky, 9_600), host_config(1, sky, 9_600));
-        assert_eq!(host_config(9, sky, 9_600), host_config(5, sky, 9_600));
+        assert_eq!(host_config(0, sky, 38_400), host_config(1, sky, 38_400));
+        assert_eq!(host_config(9, sky, 38_400), host_config(5, sky, 38_400));
     }
 }
 
 #[test]
-fn receiver_caps_rate_when_line_is_below_9600_baud() {
-    // At 4800 baud, GGA and RMC at 5 Hz would overrun the line.
-    assert_eq!(rate_for(5, 4_800), 2);
-    assert_eq!(rate_for(1, 4_800), 1);
-    assert_eq!(rate_for(5, 9_600), 5);
-    for sky in [false, true] {
-        assert_eq!(host_config(5, sky, 4_800), host_config(2, sky, 9_600));
+fn receiver_caps_rate_when_line_cannot_carry_it() {
+    // (baud, without the sky, with it), for 5 Hz asked: the highest rate whose sentences fill at
+    // most 80% of the line, and never below 1 Hz.
+    let rows = [
+        (4_800, 2, 1),
+        (9_600, 5, 1),
+        (19_200, 5, 3),
+        (38_400, 5, 5),
+        (57_600, 5, 5),
+        (115_200, 5, 5),
+    ];
+    for (baud, bare, sky) in rows {
+        assert_eq!(rate_for(5, baud, false), bare, "{baud} baud without the sky");
+        assert_eq!(rate_for(5, baud, true), sky, "{baud} baud with the sky");
     }
+    // A rate the line carries goes as asked.
+    assert_eq!(rate_for(1, 4_800, false), 1);
+    assert_eq!(rate_for(3, 115_200, true), 3);
+}
+
+#[test]
+fn receiver_writes_capped_rate_when_line_cannot_carry_it() {
+    assert_eq!(host_config(5, false, 4_800), host_config(2, false, 38_400));
+    assert_eq!(host_config(5, true, 9_600), host_config(1, true, 38_400));
+    assert_eq!(host_config(5, true, 19_200), host_config(3, true, 38_400));
 }
 
 #[test]

@@ -1605,12 +1605,15 @@ nothing and says how many networks it left out.
 - **Any NMEA 0183 serial receiver works.** `GGA` and `RMC` give the position. Altitude, satellite
   count, and an accuracy estimated from HDOP reach the export. `GSA` and `GSV` are read for `g` only.
 - **`run` sets a USB receiver to `[gps] rate-hz` too.** Once the search has settled on a port, or
-  `--gps` names one, `run` writes the rate as it opens the port and whenever settings' `update rate`
-  moves. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is open, and
+  `--gps` names one, `run` writes the rate once the receiver speaks on each open of the port, and
+  whenever settings' `update rate` moves. A write that fails is tried again each second while the
+  port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is open, and
   `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10) or a MediaTek receiver takes it; any other
   keeps its own rate. The receiver keeps none of it through a power cycle, so `run` writes it again
-  each time the port opens. At 4800 baud the rate is held to 2 Hz, since `GGA` and `RMC` at 5 Hz
-  would overrun the line. No other command writes to a receiver.
+  each time the port opens. A slow line holds the rate lower, and lower still while `g` is open,
+  since the sky's `GSA` and `GSV` share the line: at 4800 baud 2 Hz, or 1 Hz with `g` open; at 9600,
+  5 Hz, or 1 Hz with `g` open; at 19200, 5 Hz, or 3 Hz with `g` open; from 38400 up, the rate set.
+  Beyond that the receiver would drop sentences. No other command writes to a receiver.
 - **`g` shows why a receiver will not lock.** The left side has the fix: 2D or 3D, satellites used,
   time, position, speed, the HDOP accuracy estimate (not a measurement), the port and the rate. The
   right side lists each satellite in view with its signal strength and whether the fix uses it.
@@ -1619,7 +1622,7 @@ nothing and says how many networks it left out.
   `rate 5 Hz`, or `rate —` before two fixes in a row. Once it has run below the rate it was set to
   for 5 s, the row names that rate too: `rate 1 Hz, asked 5 Hz`. The device's receiver is set to
   `[gps] rate-hz`, and a USB one to what `run` last wrote to it, so a receiver that ignores the
-  setting, or a 4800-baud line held to 2 Hz, reads as the rate it runs at.
+  setting, or a slow line that holds the rate lower, reads as the rate it runs at.
 - **A named receiver that is missing is a fault; an unfound one is not.** `--gps` asks for a port,
   so its absence is reported as a fault: `this PC's gps unreadable: could not read PATH`, and the
   header reads `gps: could not read PATH`. The fault is only about a receiver on the host's USB:

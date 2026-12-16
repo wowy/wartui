@@ -20,34 +20,46 @@
 //! **The sentence set is cut before the rate goes up.** Within each dialect the sentences come
 //! first and the rate last, and the USB `VALSET`, which carries no rate, goes before the one that
 //! does. A receiver at its power-up default sends GSA, GSV, GLL and VTG too; raised to 5 Hz with
-//! those still on, it would send more than a 9600 baud line carries, and drop sentences.
+//! those still on, it would send more than its line carries, and drop sentences.
 //!
-//! **The rate is capped by the line.** At 9600 baud, GGA and RMC at 5 Hz are about 725 bytes a
-//! second of the 960 the line carries. Below 9600 the cap is [`SLOW_LINE_RATE_HZ`]. A USB receiver
-//! reports a nominal baud, so it gets the cap of the rate the search settled on.
+//! **The rate is capped by the line** ([`rate_for`]). A line at `baud` carries `baud / 10` bytes a
+//! second, and the rate written is the highest whose sentences fill at most
+//! [`LINE_SHARE_PERCENT`] of it, leaving room for the jitter of a receiver's output. A fix costs
+//! [`FIX_BYTES`], and the sky, while it is wanted, [`SKY_BYTES`] a second whatever the rate,
+//! since it goes once a second. A receiver whose line overruns drops sentences, and the view would
+//! then name a rate asked that wartui made it miss. A USB receiver reports a nominal baud, so it
+//! gets the cap of the rate the search settled on.
 
 use crate::nmea::{pmtk220, pmtk314};
-use crate::ubx::{RATE_HZ, Sentence, cfg_msg, cfg_rate, valset_host_rate, valset_host_usb};
+use crate::ubx::{self, RATE_HZ, Sentence, cfg_msg, cfg_rate, valset_host_rate, valset_host_usb};
 
-/// The slowest line that carries [`RATE_HZ`]'s top rate.
-pub const FULL_RATE_BAUD: u32 = 9_600;
+/// The bytes of one fix: a `GGA` and an `RMC`, with their line ends.
+pub const FIX_BYTES: u32 = 150;
 
-/// The fastest rate written to a receiver on a line slower than [`FULL_RATE_BAUD`].
-pub const SLOW_LINE_RATE_HZ: u8 = 2;
+/// The bytes of a second's `GSA` and `GSV` across several constellations, with their line ends.
+pub const SKY_BYTES: u32 = 1_000;
 
-/// The rate written to a receiver asked for `rate_hz` on a line at `baud`: clamped to
-/// [`RATE_HZ`], then capped by the line.
+/// The share of a line's bytes a second the sentences may fill, in percent.
+pub const LINE_SHARE_PERCENT: u32 = 80;
+
+/// The rate written to a receiver asked for `rate_hz` on a line at `baud`, with its sky while
+/// `sky`: clamped to [`RATE_HZ`], then the highest whose sentences fit the line, and never below
+/// 1 Hz.
 #[must_use]
-pub fn rate_for(rate_hz: u8, baud: u32) -> u8 {
-    let rate = rate_hz.clamp(*RATE_HZ.start(), *RATE_HZ.end());
-    if baud < FULL_RATE_BAUD { rate.min(SLOW_LINE_RATE_HZ) } else { rate }
+pub fn rate_for(rate_hz: u8, baud: u32, sky: bool) -> u8 {
+    let rate = ubx::clamp_rate(rate_hz);
+    // Ten bits a byte on the line: a start bit, eight data bits and a stop bit.
+    let budget = baud / 10 * LINE_SHARE_PERCENT / 100;
+    let room = budget.saturating_sub(if sky { SKY_BYTES } else { 0 });
+    let fits = u8::try_from(room / FIX_BYTES).unwrap_or(u8::MAX);
+    rate.min(fits).max(*RATE_HZ.start())
 }
 
 /// The frames that set a host receiver on a line at `baud` to `rate_hz` ([`rate_for`]), with
 /// `GSA` and `GSV` once a second while `sky` is set, in the order they are written.
 #[must_use]
 pub fn host_config(rate_hz: u8, sky: bool, baud: u32) -> Vec<Vec<u8>> {
-    let rate = rate_for(rate_hz, baud);
+    let rate = rate_for(rate_hz, baud, sky);
     let mut frames = vec![valset_host_usb(rate, sky), valset_host_rate(rate, sky)];
     frames.extend(Sentence::ALL.map(|sentence| cfg_msg(sentence, sentence.every(rate, sky))));
     frames.push(cfg_rate(rate));
