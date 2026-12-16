@@ -1,5 +1,6 @@
 //! Firmware updates over the link a front end already holds: the nodes', over the node bus
-//! through the bridge ([`nodes`]), and the P4 bridge's own ([`bridge`]).
+//! through the bridge ([`nodes`]), and the P4 bridge's own ([`bridge`]). What one update brings
+//! up to date, and in which order, is [`offer`]'s.
 //!
 //! **Nothing unchecked is sent.** An image is a [`image::NodeImage`] or an
 //! [`image::BridgeImage`] only once it has passed every check its receiver's bootloader would
@@ -13,6 +14,7 @@
 pub mod bridge;
 pub mod image;
 pub mod nodes;
+pub mod offer;
 pub mod release;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

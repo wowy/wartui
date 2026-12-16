@@ -706,10 +706,10 @@ pub struct SlotShown {
 /// A node's firmware.
 #[uniffi::remote(Record)]
 pub struct FirmwareShown {
-    /// The version it runs, `0.7.0`.
-    pub version: String,
+    /// The version it runs.
+    pub version: Version,
     /// This build's node version, when the node's is older.
-    pub update_to: Option<String>,
+    pub update_to: Option<Version>,
 }
 
 /// What the operator most needs to know about a node.

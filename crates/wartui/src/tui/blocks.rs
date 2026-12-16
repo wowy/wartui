@@ -420,7 +420,9 @@ mod tests {
     use tokio::sync::mpsc;
     use wartui_app::settings::Settings;
     use wartui_core::engine::{NodeView, Snapshot};
-    use wartui_proto::bus::{Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd};
+    use wartui_proto::bus::{
+        Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
+    };
     use wartui_proto::fleet::ScanMode;
     use wartui_proto::plan::ChannelPool;
 
@@ -1033,11 +1035,8 @@ mod tests {
     fn version_label_shows_arrow_when_node_patch_is_behind() {
         // Which version is behind is `wartui_app::view`'s rule, tested there against an explicit
         // build version. These are the words.
-        let shown = |update_to: Option<&str>| FirmwareShown {
-            version: "0.1.2".to_owned(),
-            update_to: update_to.map(str::to_owned),
-        };
-        assert_eq!(version_label(Some(&shown(Some("0.1.3")))), "v0.1.2 ↑v0.1.3");
+        let shown = |update_to| FirmwareShown { version: Version::new(0, 1, 2), update_to };
+        assert_eq!(version_label(Some(&shown(Some(Version::new(0, 1, 3))))), "v0.1.2 ↑v0.1.3");
         assert_eq!(version_label(Some(&shown(None))), "v0.1.2", "current: no arrow");
         assert_eq!(version_label(row(unannounced(0x84)).firmware.as_ref()), "—");
     }
