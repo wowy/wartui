@@ -2,6 +2,8 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.flow.StateFlow
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -29,6 +31,18 @@ interface AppCore {
         afterSeq: UInt,
         rev: ULong,
     ): TrailDelta?
+
+    /**
+     * The Map tab's stored territory cells and tiles in [bounds] at [zoom], tagged with the
+     * revision the read began at. Read again once the model's territory revision moves past the
+     * answer's, or once its territory state leaves `OFF`: a read sent just after the overlay
+     * turns on can arrive before the model shows it on. `Off` means the overlay was off when the
+     * read began, and `TooMany` that the view is past the cell cap. Nothing is drawn for either.
+     */
+    suspend fun territoryCells(
+        bounds: MapBounds,
+        zoom: Double,
+    ): TerritoryCells
 
     /** Stop any capture and shut the core down. */
     suspend fun shutdown()

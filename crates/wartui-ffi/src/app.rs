@@ -15,7 +15,9 @@
 //! starts it on the test's runtime, whose clock can pause. [`App::next_model`] and
 //! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can
 //! poll. [`App::shutdown`] spawns the core's shutdown on the library's runtime and awaits its
-//! handle, so a phone that stops waiting still has the capture stopped. The export is a plain
+//! handle, so a phone that stops waiting still has the capture stopped. [`App::territory_cells`]
+//! hands its read to the library's runtime the same way: the core reads on tokio's blocking pool,
+//! which needs a tokio context. The export is a plain
 //! `#[uniffi::export]`: UniFFI's own tokio support needs a feature this crate leaves off, and
 //! brings a second runtime.
 //!
@@ -51,15 +53,16 @@ use wartui_bridge::pipe;
 use wartui_core::health::Health;
 use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
-    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
+    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, CellRun, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
-    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
-    LocationRemedy, MapCamera, MapIntent, MapModel, NearbyBridge, NodeCard, NodeUpdate, Notice,
-    Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel,
-    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
-    SummaryModel, Temperature, TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone,
-    TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
-    UploadWhich, Wants,
+    FixWaitModel, GridStep, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel,
+    LinkOver, LocationRemedy, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, NearbyBridge,
+    NodeCard, NodeUpdate, Notice, Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard,
+    RowKind, ScanIntent, ScanModel, SelectedCell, SettingsIntent, SettingsModel, ShareTo,
+    ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, StoredTile, SummaryModel, Temperature,
+    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
+    TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome,
+    UpdateRunning, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -179,6 +182,29 @@ impl App {
     /// resolves at once with a reset and the whole trail; the current one waits for a change.
     pub async fn next_trail(&self, epoch: u32, after_seq: u32, rev: u64) -> Option<TrailDelta> {
         self.app.next_trail(epoch, after_seq, rev).await
+    }
+
+    /// The held cells and the stored tiles in `bounds` at `zoom`, tagged with the revision the
+    /// read began at, which may be older than the data, never newer: read again when the model's
+    /// revision moves past it, or when its territory state leaves `Off`. `Off` while the model
+    /// shows the overlay off, an empty view below `TerritoryModel.draw_zoom`, and `TooMany` past
+    /// the cell cap: draw nothing then.
+    pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
+        let app = Arc::clone(&self.app);
+        match spawn(async move { app.territory_cells(bounds, zoom).await }).await {
+            Ok(cells) => cells,
+            Err(error) => {
+                tracing::error!(%error, "reading the territory cells panicked");
+                let revision = self.app.model().value.map.territory.revision;
+                TerritoryCells::View(TerritoryView {
+                    revision,
+                    band: wartui_mobile::map::band(zoom),
+                    step: None,
+                    cells: Vec::new(),
+                    tiles: Vec::new(),
+                })
+            }
+        }
     }
 
     /// Stop any capture, committing its last batch, close the link, publish the shut-down model
@@ -884,6 +910,8 @@ pub enum MapIntent {
     RefreshTerritories,
     /// End a running territory fetch.
     CancelTerritories,
+    /// The operator tapped the map here: select the held cell there, or clear the selection.
+    Tap(MapPoint),
 }
 
 /// The territory overlay's preferences, which the phone keeps and sends.
@@ -938,14 +966,138 @@ pub struct TerritoryModel {
     pub state: TerritoryState,
     /// How old the oldest stored tile in view is: a hint, a warning once past the setting.
     pub age: Option<TextLine>,
-    /// The lowest zoom the overlay asks and draws at.
-    pub min_zoom: f64,
+    /// The lowest zoom the overlay asks, reads and draws at.
+    pub draw_zoom: f64,
+    /// The zoom from which every cell is read alone. Below it, down to `draw_zoom`, cells are read
+    /// as row runs.
+    pub merge_zoom: f64,
     /// Moves on each commit to the stored territories, and only then.
     pub revision: u64,
     /// The state worded, when something is in the way. `None` while off or ready.
     pub line: Option<TextLine>,
     /// The last failure worded, until a commit, a key change or the overlay turned off.
     pub told: Option<TextLine>,
+    /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
+    pub selected: Option<SelectedCell>,
+}
+
+/// A point on the map, in degrees, as a tap sends it. Never logged.
+#[uniffi::remote(Record)]
+pub struct MapPoint {
+    /// Degrees north.
+    pub lat: f64,
+    /// Degrees east.
+    pub lon: f64,
+}
+
+/// A map view's box, in degrees, as `territory_cells` takes it. Never logged.
+#[uniffi::remote(Record)]
+pub struct MapBounds {
+    /// The south edge.
+    pub south: f64,
+    /// The west edge: east of `east` when the view crosses the antimeridian.
+    pub west: f64,
+    /// The north edge.
+    pub north: f64,
+    /// The east edge.
+    pub east: f64,
+}
+
+/// What a view's read of the stored territories found. Read again when the model's revision moves
+/// past the tag, or when its territory state leaves `Off`.
+#[uniffi::remote(Enum)]
+pub enum TerritoryCells {
+    /// The cells and stored tiles in view.
+    View(TerritoryView),
+    /// The overlay was off when the read began: draw none, and read again once the model's
+    /// territory state leaves `Off`.
+    Off,
+    /// More cells meet the view than the cap allows: draw none.
+    TooMany {
+        /// The revision the read was made at.
+        revision: u64,
+    },
+}
+
+/// The cells and stored tiles in a view, read at one revision.
+#[uniffi::remote(Record)]
+pub struct TerritoryView {
+    /// The model's revision when the read began. The data may be newer, never older.
+    pub revision: u64,
+    /// The band the zoom falls in.
+    pub band: TerritoryBand,
+    /// A cell's size, or `None` when nothing is stored.
+    pub step: Option<GridStep>,
+    /// The held cells, as runs, south to north, then west to east.
+    pub cells: Vec<CellRun>,
+    /// The stored tiles that meet the view. Draw the grid only over them: a part of the view with
+    /// none has no data, which is not the same as unheld.
+    pub tiles: Vec<StoredTile>,
+}
+
+/// What the overlay draws at a zoom.
+#[uniffi::remote(Enum)]
+pub enum TerritoryBand {
+    /// Below `draw_zoom`: nothing is asked, read or drawn.
+    Hidden,
+    /// From `draw_zoom` to below `merge_zoom`: cells are read as row runs.
+    Merged,
+    /// `merge_zoom` or closer: every run is one cell.
+    Cells,
+}
+
+/// A cell's height and width, in degrees.
+#[uniffi::remote(Record)]
+pub struct GridStep {
+    /// Its height.
+    pub lat: f64,
+    /// Its width.
+    pub lng: f64,
+}
+
+/// Held cells of one gang in one row, drawn as one.
+#[uniffi::remote(Record)]
+pub struct CellRun {
+    /// The first cell's south edge, in degrees.
+    pub south: f64,
+    /// The first cell's west edge, in degrees.
+    pub west: f64,
+    /// How many cells run east from the first.
+    pub cells: u32,
+    /// The gang's color, `0xRRGGBB`.
+    pub color: u32,
+}
+
+/// A stored 1° tile.
+#[uniffi::remote(Record)]
+pub struct StoredTile {
+    /// Its south edge, in whole degrees.
+    pub south: i32,
+    /// Its west edge, in whole degrees.
+    pub west: i32,
+    /// When it was fetched, in Unix seconds.
+    pub fetched_at: i64,
+}
+
+/// The cell the operator tapped, and the gang that holds it.
+#[uniffi::remote(Record)]
+pub struct SelectedCell {
+    /// Its south edge, in degrees.
+    pub south: f64,
+    /// Its west edge, in degrees.
+    pub west: f64,
+    /// Its north edge, in degrees.
+    pub north: f64,
+    /// Its east edge, in degrees.
+    pub east: f64,
+    /// The gang's name, as the site gives it.
+    pub gang: String,
+    /// The gang's color, `0xRRGGBB`.
+    pub color: u32,
+    /// The access points the site credits there.
+    pub count: u32,
+    /// `count`, worded: `1 AP`, `12 APs`.
+    pub count_line: String,
 }
 
 /// Where the territory overlay stands.

@@ -22,8 +22,9 @@ use wartui_ffi::{
     App, AppConfig, LocationFeed, Radio, Rejected, Settings, UploadEndpoints, UsbError, UsbPorts,
 };
 use wartui_mobile::{
-    DeviceIntent, Group, Intent, LinkOver, MapCamera, MapIntent, RefreshAge, RowCard, ScanIntent,
-    Stage, TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
+    CellRun, DeviceIntent, Group, Intent, LinkOver, MapBounds, MapCamera, MapIntent, MapPoint,
+    RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells, TerritoryPrefs,
+    TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
@@ -482,6 +483,72 @@ async fn app_fetches_territories_when_camera_rests_over_a_view() {
     let request = String::from_utf8_lossy(&request);
     assert!(request.contains("bbox=0,0,1,1"), "{request}");
     assert!(dir.path().join("data").join("territories.db").is_file());
+    app.shutdown().await;
+}
+
+/// An app whose map's overlay is on over the tile at 0° N 0° E, once a local listener's answer
+/// holding one synthetic cell of 3 APs at 0.5° N 0.5° E has committed.
+async fn with_one_cell(dir: &Path) -> Arc<App> {
+    let answer = r##"{"ok":true,"grid_lat":0.02,"grid_lng":0.02,
+        "grid_through":"2026-01-01 00:00:00",
+        "gangs":{"7":{"name":"Synthetic Gang","color":"#123456","logo":null}},
+        "cells":[{"lat":0.5,"lng":0.5,"gang_id":7,"count":3}]}"##;
+    let (base, server) = serve_once("200 OK", answer);
+    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
+    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let endpoints = UploadEndpoints { wdgwars: base, wigle: NOWHERE.to_owned() };
+    let app = App::start_with_endpoints(
+        config(dir),
+        None,
+        settings,
+        None,
+        None,
+        endpoints,
+        NOWHERE.into(),
+    )
+    .expect("the app starts");
+    let prefs = TerritoryPrefs { shown: true, refresh: RefreshAge::ThreeHours };
+    let camera = MapCamera { south: 0.2, west: 0.2, north: 0.8, east: 0.8, zoom: 10.0 };
+    for intent in
+        [MapIntent::Visible(true), MapIntent::Territories(prefs), MapIntent::Camera(camera)]
+    {
+        app.send(Intent::Map(intent)).expect("the app takes it");
+    }
+    until_model(&app, |model| model.map.territory.revision == 1).await;
+    tokio::task::spawn_blocking(move || server.join().expect("the listener"))
+        .await
+        .expect("the join");
+    app
+}
+
+#[tokio::test]
+async fn app_returns_territory_cells_when_overlay_is_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = with_one_cell(dir.path()).await;
+
+    let bounds = MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 0.8 };
+    let TerritoryCells::View(view) = app.territory_cells(bounds, 10.0).await else {
+        panic!("a view");
+    };
+
+    assert_eq!((view.revision, view.band), (1, TerritoryBand::Cells));
+    assert_eq!(view.cells, [CellRun { south: 0.5, west: 0.5, cells: 1, color: 0x12_3456 }]);
+    assert_eq!(view.tiles.len(), 1);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_selects_territory_cell_when_tapped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = with_one_cell(dir.path()).await;
+
+    let tap = MapIntent::Tap(MapPoint { lat: 0.505, lon: 0.505 });
+    app.send(Intent::Map(tap)).expect("the app takes it");
+    let model = until_model(&app, |model| model.map.territory.selected.is_some()).await.value;
+
+    let cell = model.map.territory.selected.expect("a cell");
+    assert_eq!((cell.gang.as_str(), cell.count_line.as_str()), ("Synthetic Gang", "3 APs"));
+    assert_eq!((cell.south, cell.west, cell.north, cell.east), (0.5, 0.5, 0.52, 0.52));
     app.shutdown().await;
 }
 

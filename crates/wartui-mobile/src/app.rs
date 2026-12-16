@@ -114,7 +114,20 @@
 //! `territories.db` lives in [`Dirs::data`]: it is not a capture, so it stays out of the captures'
 //! directory, and the phone's cache directory may be emptied under an open connection. Neither the
 //! camera nor a region reaches a log: every intent is logged at `debug`, and `MapCamera`'s `Debug`
-//! prints the zoom alone.
+//! prints the zoom alone, as `MapPoint`'s and `MapBounds`' print no coordinate.
+//!
+//! **A tapped cell is read on the job channel too**, on the blocking pool, and each commit the
+//! task hears reads the selected cell again. The overlay numbers each read, so only the latest
+//! applies, and one tagged with an older revision is read again.
+//!
+//! **[`App::territory_cells`] reads outside the task**, on the blocking pool with its own read-only
+//! connection, so neither a fetch nor the task's queue holds it up. It takes the overlay's state and
+//! revision from the last model before it reads: a commit between the two leaves the data newer
+//! than its tag, which costs one more read when the new revision arrives. The other order could
+//! tag old data with the new revision, and the phone would keep it. A model that shows the overlay
+//! off answers `TerritoryCells::Off`, untagged: the phone may read before the task publishes the
+//! overlay turned on, and with nothing due no commit would move the revision. The phone reads
+//! again when the revision moves past the tag, or when the state leaves `Off`.
 //!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
@@ -161,6 +174,7 @@ use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
+use wartui_core::territory::{Bounds, Held as TerritoryHeld};
 use wartui_core::ubx;
 use wartui_proto::bus::{Board, Slot};
 use wartui_proto::link::BRIDGE_VERSION;
@@ -175,8 +189,11 @@ use crate::device::{
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
-use crate::map::territory::{self, Ask, Overlay};
-use crate::map::{self, Follow, MapIntent, Outcome, Trail, TrailDelta};
+use crate::map::territory::{self, Ask, Overlay, Pick};
+use crate::map::{
+    self, Follow, MapBounds, MapIntent, Outcome, TerritoryBand, TerritoryCells, TerritoryState,
+    TerritoryView, Trail, TrailDelta,
+};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
@@ -189,6 +206,9 @@ use crate::wording::update as update_words;
 
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+/// The WDGWars territory cache's file name, in [`Dirs::data`].
+const TERRITORIES_FILE: &str = "territories.db";
 
 /// How long a survey listens for the devices nearby.
 const SURVEY_FOR: Duration = Duration::from_secs(4);
@@ -278,6 +298,8 @@ pub struct App {
     shut: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
     follower: Mutex<Option<JoinHandle<()>>>,
+    /// The territory cache, which [`Self::territory_cells`] reads.
+    territories: PathBuf,
 }
 
 /// What the task is sent.
@@ -322,6 +344,7 @@ impl App {
     fn starting(deps: Deps, simulator: Simulator, before_prepare: Option<Hook>) -> Self {
         let (follow, asked) = watch::channel(Follow::first());
         let (trail, trails) = watch::channel(Trail::empty(map::FIRST_EPOCH, 0));
+        let territories = deps.dirs.data.join(TERRITORIES_FILE);
         let (core, done) = Core::new(deps, simulator, before_prepare, follow);
         let first = core.model();
         let (publish, models) = watch::channel(Numbered { seq: 1, value: first.clone() });
@@ -338,6 +361,7 @@ impl App {
             shut: AtomicBool::new(false),
             task: Mutex::new(Some(task)),
             follower: Mutex::new(Some(follower)),
+            territories,
         }
     }
 
@@ -391,6 +415,44 @@ impl App {
                 return Some(delta);
             }
             trails.changed().await.ok()?;
+        }
+    }
+
+    /// The held cells and the stored tiles in `bounds` at `zoom`, tagged with the revision the
+    /// read began at. [`TerritoryCells::Off`] while the last model shows the overlay off; an empty
+    /// view below [`DRAW_ZOOM`](map::DRAW_ZOOM) or for bounds that are not a box;
+    /// [`TerritoryCells::TooMany`] past [`CELL_CAP`](map::CELL_CAP). It reads on the blocking
+    /// pool, outside the task.
+    pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
+        // Before the read (the module's `//!`): the data may be newer than its tag, never older.
+        let (shown, revision) = {
+            let model = self.models.borrow();
+            let territory = &model.value.map.territory;
+            (territory.state != TerritoryState::Off, territory.revision)
+        };
+        if !shown {
+            return TerritoryCells::Off;
+        }
+        let band = map::band(zoom);
+        let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
+        let MapBounds { south, west, north, east } = bounds;
+        let Some(view) = Bounds::from_degrees(south, west, north, east) else {
+            return empty;
+        };
+        if band == TerritoryBand::Hidden {
+            return empty;
+        }
+        let path = self.territories.clone();
+        let merge = band == TerritoryBand::Merged;
+        let read = tokio::task::spawn_blocking(move || {
+            territory::read_view(&path, view, map::CELL_CAP, merge, revision, band)
+        });
+        match read.await {
+            Ok(cells) => cells,
+            Err(error) => {
+                tracing::error!(%error, "reading the WDGWars territory cells panicked");
+                empty
+            }
         }
     }
 
@@ -580,6 +642,8 @@ enum Done {
     TerritoryFetching,
     /// The territory job ended.
     Territory(Result<territory::Report, Unwound>),
+    /// A tapped cell's read ended.
+    Picked(Pick, Result<Option<TerritoryHeld>, Unwound>),
 }
 
 /// A job panicked before it reported.
@@ -759,7 +823,7 @@ impl Core {
         let involved = upload::involved(&deps.settings.saved().api_keys);
         let wdgwars_key = deps.settings.saved().api_keys.wdgwars.trim().to_owned();
         let wdgwars = deps.endpoints.wdgwars.clone();
-        let territories = deps.dirs.data.join("territories.db");
+        let territories = deps.dirs.data.join(TERRITORIES_FILE);
         let scans = deps.radio.map(|radio| Arc::new(Budgeted::new(radio)));
         let tab = Tab::new(Form::offline(&deps.settings));
         let core = Self {
@@ -2140,7 +2204,22 @@ impl Core {
                 self.spawn_territory(ask);
             }
             MapIntent::CancelTerritories => self.overlay.cancel(Instant::now()),
+            MapIntent::Tap(point) => {
+                let pick = self.overlay.tap(point.lat, point.lon);
+                self.spawn_pick(pick);
+            }
         }
+    }
+
+    /// Read `pick`'s cell, if any, on the blocking pool, reporting on the job channel.
+    fn spawn_pick(&self, pick: Option<Pick>) {
+        let Some(pick) = pick else { return };
+        let (path, jobs) = (self.territories.clone(), self.jobs.clone());
+        tokio::task::spawn_blocking(move || {
+            let held =
+                catch_unwind(AssertUnwindSafe(|| territory::pick(&path, pick.lat, pick.lon)));
+            let _ = jobs.send(Done::Picked(pick, held.map_err(|_| Unwound)));
+        });
     }
 
     /// Start the territory job the overlay's plan is due for.
@@ -2275,6 +2354,16 @@ impl Core {
                 });
                 let ask = self.overlay.reported(report, Instant::now());
                 self.spawn_territory(ask);
+                let pick = self.overlay.repick();
+                self.spawn_pick(pick);
+            }
+            Done::Picked(pick, held) => {
+                let held = held.unwrap_or_else(|Unwound| {
+                    tracing::error!("reading the tapped territory cell panicked");
+                    None
+                });
+                let again = self.overlay.picked(pick, held);
+                self.spawn_pick(again);
             }
             Done::Trail(report) => {
                 if report.epoch == self.map.epoch {

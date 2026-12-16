@@ -2,6 +2,8 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.flow.StateFlow
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -30,6 +32,11 @@ class BindingAppCore(
         afterSeq: UInt,
         rev: ULong,
     ): TrailDelta? = handle.nextTrail(epoch, afterSeq, rev)
+
+    override suspend fun territoryCells(
+        bounds: MapBounds,
+        zoom: Double,
+    ): TerritoryCells = handle.territoryCells(bounds, zoom)
 
     override suspend fun shutdown() = handle.shutdown()
 }

@@ -1548,6 +1548,7 @@ mod tests {
             .map(str::to_owned),
         );
         texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
+        texts.extend([0, 1, 12].map(map::territory_aps));
         for text in texts {
             assert!(!text.is_empty());
             assert_eq!(jargon_in(&text), None, "{text}");

@@ -41,8 +41,35 @@
 //! waits and runs as that job reports: the job ends only when it next reads its cancel, which may
 //! be a connect or a response away, and the press would otherwise be lost.
 //!
+//! **The overlay asks from [`DRAW_ZOOM`], the boundary below which nothing is drawn.** It is
+//! [`MIN_ZOOM`] now, below which the site sends no cells. If it is raised, nothing is fetched for a
+//! view that would not be drawn. It is never below [`MIN_ZOOM`].
+//!
+//! **A cell is merged into a row run only where it cannot be told apart.** The overlay shows where
+//! to drive to take one cell, so from [`MERGE_ZOOM`] in every record is one cell. Between
+//! [`DRAW_ZOOM`] and [`MERGE_ZOOM`] adjacent cells of one gang are read as one run. Both are
+//! published in [`TerritoryModel`], so Android and iOS draw the same bands. They are equal now,
+//! so nothing is merged; a bench decides whether merging is needed and invisible, and moves the
+//! boundaries (#700).
+//!
+//! **A front end reads the cells for its view itself** ([`read_view`], outside the task), and the
+//! answer carries the revision read before it: a commit between the two can only make the tag
+//! older than the data, which costs one more read when the newer revision arrives, never a stale
+//! draw left standing. A read begun while the model shows the overlay off answers
+//! [`TerritoryCells::Off`], not an empty view: the phone may read before the task publishes the
+//! overlay turned on, and with every tile fresh no commit would move the revision to prompt a
+//! second read. So a front end reads again when the revision moves past the tag, or when the
+//! state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of the view.
+//!
+//! **The tapped cell is found by arithmetic on the point and one key read** ([`pick`], on the job
+//! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
+//! applies. A read tagged with an older revision is read again, and each commit reads the selected
+//! cell again at its center, so a refresh that drops it clears it. Turning the overlay off clears
+//! it.
+//!
 //! **The camera's bounds never reach a log.** They say where the operator is. [`MapCamera`]'s
-//! `Debug` prints the zoom alone, an [`Ask`] has no `Debug`, and the job logs tile and cell counts.
+//! `Debug` prints the zoom alone, [`MapBounds`]' and [`MapPoint`]'s print nothing of where they
+//! are, an [`Ask`] and a [`Pick`] have no `Debug`, and the jobs log tile and cell counts.
 
 use std::fmt;
 use std::path::Path;
@@ -54,7 +81,9 @@ use tokio::time::Instant;
 use wartui_app::territory::{
     Client, FetchError, Fetched, MIN_REFETCH, MIN_ZOOM, due as tile_due, next_request,
 };
-use wartui_core::territory::{Bounds, Reader, Region, Territories, TerritoryError, Tile};
+use wartui_core::territory::{
+    Bounds, CellsIn, Held, Reader, Region, Territories, TerritoryError, Tile, ViewIn,
+};
 
 use crate::model::{TextLine, Tone};
 use crate::wording::map as words;
@@ -67,6 +96,195 @@ pub const REPLAN_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a failure, or CANCEL, holds automatic requests.
 pub const FAILED_HOLD: Duration = Duration::from_secs(60);
+
+/// The lowest zoom the overlay asks, reads and draws at. Never below [`MIN_ZOOM`].
+pub const DRAW_ZOOM: f64 = MIN_ZOOM;
+
+/// The zoom from which every cell is read alone. Below it, down to [`DRAW_ZOOM`], adjacent cells
+/// of one gang in one row are read as one run.
+pub const MERGE_ZOOM: f64 = DRAW_ZOOM;
+
+/// The most cells one view's read returns. Past it the read refuses with
+/// [`TerritoryCells::TooMany`].
+pub const CELL_CAP: usize = 50_000;
+
+/// What the overlay draws at a zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerritoryBand {
+    /// Below [`DRAW_ZOOM`], or a zoom that is not finite: nothing is asked, read or drawn.
+    Hidden,
+    /// From [`DRAW_ZOOM`] to below [`MERGE_ZOOM`]: cells are read as row runs.
+    Merged,
+    /// [`MERGE_ZOOM`] or closer: every run is one cell.
+    Cells,
+}
+
+/// The band `zoom` falls in.
+#[must_use]
+pub fn band(zoom: f64) -> TerritoryBand {
+    band_between(zoom, DRAW_ZOOM, MERGE_ZOOM)
+}
+
+/// The band `zoom` falls in, between a draw boundary `draw` and a merge boundary `merge`.
+fn band_between(zoom: f64, draw: f64, merge: f64) -> TerritoryBand {
+    if !zoom.is_finite() || zoom < draw {
+        TerritoryBand::Hidden
+    } else if zoom < merge {
+        TerritoryBand::Merged
+    } else {
+        TerritoryBand::Cells
+    }
+}
+
+/// A map view's box, in degrees. Its `Debug` prints none of its edges: they say where the operator
+/// looks.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MapBounds {
+    /// The south edge.
+    pub south: f64,
+    /// The west edge: east of `east` when the view crosses the antimeridian.
+    pub west: f64,
+    /// The north edge.
+    pub north: f64,
+    /// The east edge.
+    pub east: f64,
+}
+
+impl fmt::Debug for MapBounds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MapBounds").finish_non_exhaustive()
+    }
+}
+
+/// A point on the map, in degrees. Its `Debug` prints neither coordinate.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MapPoint {
+    /// Degrees north.
+    pub lat: f64,
+    /// Degrees east.
+    pub lon: f64,
+}
+
+impl fmt::Debug for MapPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MapPoint").finish_non_exhaustive()
+    }
+}
+
+/// What a view's read of the stored territories found. Read again when the model's revision moves
+/// past the tag, or when its territory state leaves [`TerritoryState::Off`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerritoryCells {
+    /// The cells and stored tiles in view.
+    View(TerritoryView),
+    /// The overlay was off when the read began: draw none, and read again once the model's
+    /// territory state leaves [`TerritoryState::Off`].
+    Off,
+    /// More than [`CELL_CAP`] cells meet the view: draw none.
+    TooMany {
+        /// The revision the read was made at.
+        revision: u64,
+    },
+}
+
+/// The cells and stored tiles in a view, read at one revision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerritoryView {
+    /// The model's revision when the read began. The data may be newer, never older.
+    pub revision: u64,
+    /// The band the zoom falls in.
+    pub band: TerritoryBand,
+    /// A cell's size, or `None` when nothing is stored.
+    pub step: Option<GridStep>,
+    /// The held cells, as runs, south to north, then west to east.
+    pub cells: Vec<CellRun>,
+    /// The stored tiles that meet the view. A part of the view with none has no data, which is not
+    /// the same as unheld.
+    pub tiles: Vec<StoredTile>,
+}
+
+impl TerritoryView {
+    /// A view with nothing in it, at `revision` and in `band`.
+    pub(crate) fn empty(revision: u64, band: TerritoryBand) -> Self {
+        Self { revision, band, step: None, cells: Vec::new(), tiles: Vec::new() }
+    }
+}
+
+/// A cell's height and width, in degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridStep {
+    /// Its height.
+    pub lat: f64,
+    /// Its width.
+    pub lng: f64,
+}
+
+/// Held cells of one gang in one row, drawn as one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellRun {
+    /// The first cell's south edge, in degrees.
+    pub south: f64,
+    /// The first cell's west edge, in degrees.
+    pub west: f64,
+    /// How many cells run east from the first.
+    pub cells: u32,
+    /// The gang's color, `0xRRGGBB`.
+    pub color: u32,
+}
+
+/// A stored 1° tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredTile {
+    /// Its south edge, in whole degrees.
+    pub south: i32,
+    /// Its west edge, in whole degrees.
+    pub west: i32,
+    /// When it was fetched, in Unix seconds.
+    pub fetched_at: i64,
+}
+
+/// The cell the operator tapped, and the gang that holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedCell {
+    /// Its south edge, in degrees.
+    pub south: f64,
+    /// Its west edge, in degrees.
+    pub west: f64,
+    /// Its north edge, in degrees.
+    pub north: f64,
+    /// Its east edge, in degrees.
+    pub east: f64,
+    /// The gang's name, as the site gives it.
+    pub gang: String,
+    /// The gang's color, `0xRRGGBB`.
+    pub color: u32,
+    /// The access points the site credits there.
+    pub count: u32,
+    /// `count`, worded: `1 AP`, `12 APs`.
+    pub count_line: String,
+}
+
+impl SelectedCell {
+    fn of(held: &Held) -> Self {
+        let edge = |start: i32, step: i32| degrees(i64::from(start) + i64::from(step));
+        Self {
+            south: degrees(i64::from(held.lat)),
+            west: degrees(i64::from(held.lng)),
+            north: edge(held.lat, held.lat_step),
+            east: edge(held.lng, held.lng_step),
+            gang: held.name.clone(),
+            color: held.color.rgb(),
+            count: held.count,
+            count_line: words::territory_aps(held.count),
+        }
+    }
+}
+
+/// Degrees for `micro` micro-degrees.
+fn degrees(micro: i64) -> f64 {
+    // Within ±181°, well inside an `f64`'s exact integers.
+    micro as f64 / 1_000_000.0
+}
 
 /// The overlay's preferences, which the phone keeps and sends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -147,14 +365,18 @@ pub struct TerritoryModel {
     pub state: TerritoryState,
     /// How old the oldest stored tile in view is: a hint, a warning once past the setting.
     pub age: Option<TextLine>,
-    /// The lowest zoom the overlay asks and draws at.
-    pub min_zoom: f64,
+    /// The lowest zoom the overlay asks, reads and draws at: [`DRAW_ZOOM`].
+    pub draw_zoom: f64,
+    /// The zoom from which every cell is read alone: [`MERGE_ZOOM`].
+    pub merge_zoom: f64,
     /// Moves on each commit to the stored territories, and only then.
     pub revision: u64,
     /// The state worded, when something is in the way. `None` while off or ready.
     pub line: Option<TextLine>,
     /// The last failure worded, until a commit, a key change or the overlay turned off.
     pub told: Option<TextLine>,
+    /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
+    pub selected: Option<SelectedCell>,
 }
 
 /// Where the territory overlay stands.
@@ -181,6 +403,15 @@ pub(crate) struct Ask {
     zoom: f64,
     age: Option<Duration>,
     cancel: Arc<AtomicBool>,
+}
+
+/// A tapped point to read the cell of, at the overlay's pick number `seq` and `revision`. No
+/// `Debug`: it holds the point.
+pub(crate) struct Pick {
+    pub(crate) lat: f64,
+    pub(crate) lon: f64,
+    seq: u64,
+    revision: u64,
 }
 
 /// How a job ended.
@@ -251,6 +482,14 @@ pub(crate) struct Overlay {
     summary_tiles: Vec<Region>,
     revision: u64,
     told: Option<TextLine>,
+    /// The cell the operator tapped, as last read.
+    selected: Option<Held>,
+    /// The revision [`Self::selected`] was read at.
+    selected_at: u64,
+    /// The last pick number given.
+    picks: u64,
+    /// The pick number of the read in flight, if any.
+    picking: Option<u64>,
 }
 
 impl Overlay {
@@ -280,6 +519,7 @@ impl Overlay {
         self.prefs = prefs;
         if !prefs.shown {
             self.cancel_job();
+            self.deselect();
             self.told = None;
             self.held_until = None;
             self.refreshing = false;
@@ -342,6 +582,68 @@ impl Overlay {
         self.refresh_queued = false;
         // A running job's report plans.
         self.plan_at = (self.job.is_none() && self.asks()).then_some(end);
+    }
+
+    /// The operator tapped the map at `lat`, `lon`. Returns the read to run: none while the overlay
+    /// is off or the camera is below [`DRAW_ZOOM`], and none when the tap is on the selected cell,
+    /// which it clears. Each tap drops a read in flight.
+    pub(crate) fn tap(&mut self, lat: f64, lon: f64) -> Option<Pick> {
+        if !self.prefs.shown {
+            return None;
+        }
+        let zoom = self.camera?.zoom;
+        if band(zoom) == TerritoryBand::Hidden {
+            return None;
+        }
+        if self.selected.as_ref().is_some_and(|held| held.contains(lat, lon)) {
+            self.deselect();
+            return None;
+        }
+        Some(self.next_pick(lat, lon))
+    }
+
+    /// A read of `pick`'s point found `held`. Applies it when `pick` is the latest and was read at
+    /// the current revision. Read at an older one, returns the same point to read again: a commit
+    /// came during the read.
+    pub(crate) fn picked(&mut self, pick: Pick, held: Option<Held>) -> Option<Pick> {
+        if self.picking != Some(pick.seq) {
+            return None;
+        }
+        if pick.revision != self.revision {
+            return Some(Pick { revision: self.revision, ..pick });
+        }
+        self.picking = None;
+        self.selected = held;
+        self.selected_at = pick.revision;
+        None
+    }
+
+    /// After a commit, the read of the selected cell at its center, when no read is in flight: an
+    /// in-flight read's older revision reads it again.
+    pub(crate) fn repick(&mut self) -> Option<Pick> {
+        if self.picking.is_some() {
+            return None;
+        }
+        let held = self.selected.as_ref()?;
+        if self.selected_at == self.revision {
+            return None;
+        }
+        let center = |start: i32, step: i32| degrees(2 * i64::from(start) + i64::from(step)) / 2.0;
+        let (lat, lon) = (center(held.lat, held.lat_step), center(held.lng, held.lng_step));
+        Some(self.next_pick(lat, lon))
+    }
+
+    /// The next pick number's read of `lat`, `lon` at the current revision.
+    fn next_pick(&mut self, lat: f64, lon: f64) -> Pick {
+        self.picks += 1;
+        self.picking = Some(self.picks);
+        Pick { lat, lon, seq: self.picks, revision: self.revision }
+    }
+
+    /// Clear the selection, and drop a read in flight.
+    fn deselect(&mut self) {
+        self.selected = None;
+        self.picking = None;
     }
 
     /// The app is shutting down: end a running fetch.
@@ -454,10 +756,12 @@ impl Overlay {
         TerritoryModel {
             state,
             age,
-            min_zoom: MIN_ZOOM,
+            draw_zoom: DRAW_ZOOM,
+            merge_zoom: MERGE_ZOOM,
             revision: self.revision,
             line: line.map(|(text, tone)| TextLine::new(text, tone)),
             told: self.told.clone(),
+            selected: self.selected.as_ref().filter(|_| self.prefs.shown).map(SelectedCell::of),
         }
     }
 
@@ -489,10 +793,10 @@ impl Overlay {
         }
     }
 
-    /// The camera's view and zoom, when it is at [`MIN_ZOOM`] or closer and its bounds are a box.
+    /// The camera's view and zoom, when it is at [`DRAW_ZOOM`] or closer and its bounds are a box.
     fn view(&self) -> Option<(Bounds, f64)> {
         let camera = self.camera?;
-        if !camera.zoom.is_finite() || camera.zoom < MIN_ZOOM {
+        if band(camera.zoom) == TerritoryBand::Hidden {
             return None;
         }
         let view = Bounds::from_degrees(camera.south, camera.west, camera.north, camera.east)?;
@@ -621,6 +925,74 @@ fn stored_in(path: &Path, view: Bounds) -> Vec<Tile> {
     }
 }
 
+/// The held cell at `lat`, `lon` in the territories at `path`. Blocking. `None` for an unheld
+/// cell, a tile not stored, or a missing file; a read that fails is logged, without the point, and
+/// reads as `None`.
+pub(crate) fn pick(path: &Path, lat: f64, lon: f64) -> Option<Held> {
+    if !path.exists() {
+        return None;
+    }
+    match Reader::open(path).and_then(|reader| reader.cell_at(lat, lon)) {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(%error, "reading the tapped WDGWars territory cell");
+            None
+        }
+    }
+}
+
+/// The cells and stored tiles in `view` from the territories at `path`, tagged `revision` and
+/// `band`, at most `cap` cells, merged into runs with `merge`. Blocking. A missing file, or one no
+/// import has filled, gives an empty view with no step; a read that fails is logged, without the
+/// view, and gives an empty view.
+pub(crate) fn read_view(
+    path: &Path,
+    view: Bounds,
+    cap: usize,
+    merge: bool,
+    revision: u64,
+    band: TerritoryBand,
+) -> TerritoryCells {
+    let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
+    if !path.exists() {
+        return empty;
+    }
+    let read = match Reader::open(path).and_then(|reader| reader.view_in(view, cap, merge)) {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::warn!(%error, "reading the WDGWars territory cells in view");
+            return empty;
+        }
+    };
+    let ViewIn { cells, tiles } = read;
+    let view = match cells {
+        CellsIn::NoData => return empty,
+        CellsIn::OverCap => return TerritoryCells::TooMany { revision },
+        CellsIn::View(view) => view,
+    };
+    let cells = view
+        .runs
+        .iter()
+        .map(|run| CellRun {
+            south: degrees(i64::from(run.lat)),
+            west: degrees(i64::from(run.lng)),
+            cells: run.cells,
+            color: run.color.rgb(),
+        })
+        .collect();
+    let tiles = tiles
+        .iter()
+        .map(|tile| StoredTile {
+            south: i32::from(tile.lat),
+            west: i32::from(tile.lng),
+            fetched_at: tile.fetched_at,
+        })
+        .collect();
+    let step =
+        GridStep { lat: degrees(i64::from(view.lat_step)), lng: degrees(i64::from(view.lng_step)) };
+    TerritoryCells::View(TerritoryView { revision, band, step: Some(step), cells, tiles })
+}
+
 /// What `stored`, read for `view`, comes to.
 fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
     let tiles: u32 = Region::covering(view).iter().map(|region| region.tiles()).sum();
@@ -672,7 +1044,7 @@ mod tests {
         assert_eq!(overlay.model(now, 0).state, TerritoryState::ZoomedOut, "no camera yet");
         overlay.camera(camera(5.9), now);
         assert_eq!(overlay.model(now, 0).state, TerritoryState::ZoomedOut);
-        assert_eq!(overlay.model(now, 0).min_zoom, 6.0);
+        assert_eq!(overlay.model(now, 0).draw_zoom, 6.0);
 
         // Hidden, a view never stored cannot be asked for.
         overlay.camera(camera(8.0), now);
@@ -762,6 +1134,184 @@ mod tests {
         assert_eq!(words::territory_age(12 * 60 + 30), "12 min old");
         assert_eq!(words::territory_age(3 * 3600 + 59 * 60), "3 h old");
         assert_eq!(words::territory_age(2 * 86_400 + 5), "2 d old");
+    }
+
+    #[test]
+    fn territory_aps_words_one_and_many() {
+        assert_eq!(words::territory_aps(1), "1 AP");
+        assert_eq!(words::territory_aps(12), "12 APs");
+        assert_eq!(words::territory_aps(0), "0 APs");
+    }
+
+    #[test]
+    fn territory_band_reads_each_side_of_each_boundary_when_boundaries_differ() {
+        let cases = [
+            (5.99, TerritoryBand::Hidden),
+            (6.0, TerritoryBand::Merged),
+            (7.99, TerritoryBand::Merged),
+            (8.0, TerritoryBand::Cells),
+            (20.0, TerritoryBand::Cells),
+        ];
+        for (zoom, expected) in cases {
+            assert_eq!(band_between(zoom, 6.0, 8.0), expected, "{zoom}");
+        }
+    }
+
+    #[test]
+    fn territory_band_reads_hidden_when_zoom_is_not_finite() {
+        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(band(zoom), TerritoryBand::Hidden, "{zoom}");
+            assert_eq!(band_between(zoom, 6.0, 8.0), TerritoryBand::Hidden, "{zoom}");
+        }
+    }
+
+    #[test]
+    fn territory_band_reads_cells_from_draw_zoom_when_boundaries_are_published() {
+        // The site sends no cells below `MIN_ZOOM`, and merging starts no sooner than drawing.
+        const { assert!(DRAW_ZOOM >= MIN_ZOOM) };
+        const { assert!(MERGE_ZOOM >= DRAW_ZOOM) };
+        assert_eq!(band(DRAW_ZOOM - 0.01), TerritoryBand::Hidden);
+        assert_eq!(band(DRAW_ZOOM), TerritoryBand::Cells, "nothing is merged");
+        assert_eq!(band(MERGE_ZOOM), TerritoryBand::Cells);
+    }
+
+    /// A tap at a point near 0° N 0° E, and the read it asks for.
+    fn tapped(overlay: &mut Overlay) -> Pick {
+        overlay.tap(0.51, 0.51).expect("a read")
+    }
+
+    /// A held cell near 0° N 0° E, of `count` APs.
+    fn held(count: u32) -> Held {
+        Held {
+            lat: 500_000,
+            lng: 500_000,
+            lat_step: 20_000,
+            lng_step: 20_000,
+            gang: 7,
+            name: "Synthetic Gang".to_owned(),
+            color: wartui_core::territory::Color::from_hex("#123456").expect("a color"),
+            count,
+            users: 1,
+            user_id: 2,
+            relay: 0,
+            towers: 0,
+        }
+    }
+
+    #[test]
+    fn territory_drops_pick_when_a_later_tap_overtakes_it() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let first = tapped(&mut overlay);
+        let second = tapped(&mut overlay);
+
+        assert!(overlay.picked(first, Some(held(3))).is_none());
+        assert_eq!(overlay.model(now, 0).selected, None, "the first read is stale");
+        assert!(overlay.picked(second, Some(held(4))).is_none());
+        let selected = overlay.model(now, 0).selected.expect("a cell");
+        assert_eq!(selected.count, 4);
+    }
+
+    #[test]
+    fn territory_reads_pick_again_when_it_was_read_at_an_older_revision() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        // A commit lands while the read runs.
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        let _next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+
+        let again = overlay.picked(pick, Some(held(3))).expect("read again");
+        assert_eq!(overlay.model(now, 0).selected, None, "nothing applied");
+        assert_eq!((again.lat, again.lon), (0.51, 0.51));
+        assert!(overlay.repick().is_none(), "a read is in flight");
+        assert!(overlay.picked(again, Some(held(5))).is_none());
+        assert_eq!(overlay.model(now, 0).selected.map(|cell| cell.count), Some(5));
+    }
+
+    #[test]
+    fn territory_rereads_selected_cell_at_its_center_when_a_commit_lands() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        assert!(overlay.repick().is_none(), "no commit since the read");
+
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        let _next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+        let center = overlay.repick().expect("a read");
+
+        assert_eq!((center.lat, center.lon), (0.51, 0.51));
+        assert!(overlay.picked(center, None).is_none());
+        assert_eq!(overlay.model(now, 0).selected, None, "the commit dropped the cell");
+    }
+
+    /// A file at `path` holding two rows of three cells of one gang near 0° N 0° E.
+    fn six_cells(path: &Path) {
+        use wartui_core::territory::{Cell, Color, Gang, Grid};
+
+        let mut territories = Territories::open(path).expect("the cache opens");
+        let region = Region::new(0, 0, 1, 1).expect("a region");
+        let mut import = territories.import(region).expect("an import");
+        let color = Color::from_hex("#123456").expect("a color");
+        let gang = Gang { id: 7, name: "Synthetic Gang".to_owned(), color, logo: None };
+        import.gang(&gang).expect("a gang");
+        for row in 0..2 {
+            for col in 0..3 {
+                let (lat, lng) = (500_000 + row * 20_000, 500_000 + col * 20_000);
+                let cell =
+                    Cell { lat, lng, gang: 7, count: 1, users: 1, user_id: 2, relay: 0, towers: 0 };
+                assert!(import.cell(&cell).expect("a cell"));
+            }
+        }
+        let grid = Grid {
+            through: "2026-01-01 00:00:00".to_owned(),
+            fetched_at: 1_767_225_600,
+            lat_step: 20_000,
+            lng_step: 20_000,
+        };
+        import.finish(&grid).expect("the import commits");
+    }
+
+    #[test]
+    fn territory_read_view_refuses_when_cells_pass_the_cap() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("territories.db");
+        six_cells(&path);
+        let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
+
+        let refused = read_view(&path, view, 5, false, 3, TerritoryBand::Cells);
+        assert_eq!(refused, TerritoryCells::TooMany { revision: 3 });
+        let TerritoryCells::View(read) = read_view(&path, view, 6, false, 3, TerritoryBand::Cells)
+        else {
+            panic!("a view at the cap");
+        };
+        assert_eq!(read.cells.len(), 6);
+        assert_eq!(read.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
+        assert_eq!(read.tiles, [StoredTile { south: 0, west: 0, fetched_at: 1_767_225_600 }]);
+        let TerritoryCells::View(merged) =
+            read_view(&path, view, 6, true, 3, TerritoryBand::Merged)
+        else {
+            panic!("a view at the cap");
+        };
+        let runs: Vec<(f64, f64, u32)> =
+            merged.cells.iter().map(|run| (run.south, run.west, run.cells)).collect();
+        assert_eq!(runs, [(0.5, 0.5, 3), (0.52, 0.5, 3)]);
+    }
+
+    #[test]
+    fn territory_read_view_reads_empty_without_step_when_file_is_missing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
+        let read = read_view(&dir.path().join("none.db"), view, 5, false, 2, TerritoryBand::Cells);
+        assert_eq!(read, TerritoryCells::View(TerritoryView::empty(2, TerritoryBand::Cells)));
+    }
+
+    #[test]
+    fn map_bounds_and_point_debug_print_no_coordinate_when_formatted() {
+        let bounds = MapBounds { south: 0.25, west: 0.5, north: 0.75, east: 1.25 };
+        let point = MapPoint { lat: 0.125, lon: 0.375 };
+        assert_eq!(format!("{bounds:?} {point:?}"), "MapBounds { .. } MapPoint { .. }");
     }
 
     #[test]

@@ -1,6 +1,8 @@
 package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModelNumbered
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -25,6 +27,17 @@ interface CoreHandle {
         afterSeq: UInt,
         rev: ULong,
     ): TrailDelta?
+
+    /**
+     * The stored territory cells and tiles in [bounds] at [zoom]. Read again once the model's
+     * territory revision moves past the answer's, or once its territory state leaves `OFF`.
+     * `Off` means the overlay was off when the read began, and `TooMany` that the view is past
+     * the cell cap. Nothing is drawn for either.
+     */
+    suspend fun territoryCells(
+        bounds: MapBounds,
+        zoom: Double,
+    ): TerritoryCells
 
     /** Hand the core an [intent]. It returns at once. */
     fun send(intent: WartuiIntent): Sent

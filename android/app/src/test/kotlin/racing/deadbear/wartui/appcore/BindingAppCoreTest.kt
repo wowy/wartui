@@ -12,6 +12,8 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.core.DeviceIntent
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.WartuiIntent
 
 @ExtendWith(MockitoExtension::class)
@@ -34,5 +36,19 @@ class BindingAppCoreTest {
             verify(log).warn(message.capture())
             assertEquals("rejected Device", message.firstValue)
             assertFalse(message.firstValue.contains("field-text"), "the log carries the intent's text")
+        }
+
+    @Test
+    fun `territory cells come from the handle when asked`() =
+        runTest {
+            whenever(handle.model()).thenReturn(numbered(1UL))
+            val bounds = MapBounds(south = -0.5, west = -0.5, north = 0.5, east = 0.5)
+            val cells = TerritoryCells.TooMany(revision = 3UL)
+            whenever(handle.territoryCells(bounds, 12.0)).thenReturn(cells)
+            val repository = ModelRepository(handle, backgroundScope, StandardTestDispatcher(testScheduler))
+
+            val read = BindingAppCore(handle, repository, log).territoryCells(bounds, 12.0)
+
+            assertEquals(cells, read)
         }
 }

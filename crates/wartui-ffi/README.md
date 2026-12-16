@@ -67,13 +67,34 @@ app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
 wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
-failure, `minZoom`, and a `revision` that moves on each commit. The phone sends
-`MapIntent.territories` with the overlay's preferences at start and on each change,
-`MapIntent.camera` each time the camera rests, and `refreshTerritories` and `cancelTerritories`
-for the operator's REFRESH and CANCEL. The core asks WDGWars only while the map is visible, the
-overlay on, a WDGWars key set and the camera at `minZoom` or closer, once the camera has rested a
-second, one request at a time. A failure, or CANCEL, holds automatic requests for a minute;
-REFRESH tries at once.
+failure, the `drawZoom` and `mergeZoom` bands, the `selected` cell, and a `revision` that moves on
+each commit. The phone sends `MapIntent.territories` with the overlay's preferences at start and
+on each change, `MapIntent.camera` each time the camera rests, `MapIntent.tap` where the operator
+taps, and `refreshTerritories` and `cancelTerritories` for the operator's REFRESH and CANCEL. The
+core asks WDGWars only while the map is visible, the overlay on, a WDGWars key set and the camera
+at `drawZoom` or closer, once the camera has rested a second, one request at a time. A failure, or
+CANCEL, holds automatic requests for a minute; REFRESH tries at once.
+
+`WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as row runs,
+the grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Draw the
+gray grid only over the stored tiles: a part of the view with none has no data, which is not the
+same as unheld. The revision may be older than the data, never newer, so read again when the
+model's revision moves past it, or when its territory state leaves `Off`. While the model shows
+the overlay off it answers `Off`: a read sent just after the overlay is turned on can arrive
+before the model shows it on. Past the cell cap it answers `TooMany`, and the phone draws nothing.
+Below `drawZoom` it answers an empty view.
+
+| Band | Zoom | Cells |
+|---|---|---|
+| `Hidden` | below `drawZoom` | none asked, read or drawn |
+| `Merged` | `drawZoom` to below `mergeZoom` | adjacent cells of one gang in a row are one run |
+| `Cells` | `mergeZoom` or closer | every run is one cell |
+
+The two are equal now, so nothing is merged. A tap selects the held cell under it, and the model's
+`selected` carries its bounds, its gang's name and color, its AP `count` and the `countLine`
+worded. A tap on the selected cell, an unheld cell or a tile not stored clears it. A tap with the
+overlay off or below `drawZoom` is ignored. Each commit reads the selected cell again, and clears
+it when no gang holds it; turning the overlay off clears it.
 
 The Device tab's `DeviceModel.update` carries UPDATE: what it offers and why it is locked, the
 update running, and how the last one ended, which stays until `DeviceIntent.DismissUpdate`.

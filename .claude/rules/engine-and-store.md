@@ -100,6 +100,8 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 - A box across the antimeridian is read as two ranges. A merged run never joins two gangs, crosses
   a gap, leaves its row or crosses the antimeridian.
 - More cells than the cap is a refusal, never a truncated answer.
+- A view's cells and tiles are read in one transaction (`Reader::view_in`), so both come from one
+  import.
 
 → `crates/wartui-core/src/territory.rs` `//!`
 

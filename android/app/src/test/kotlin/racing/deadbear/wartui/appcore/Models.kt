@@ -308,10 +308,12 @@ fun mapModel(
             TerritoryModel(
                 state = TerritoryState.OFF,
                 age = null,
-                minZoom = 6.0,
+                drawZoom = 6.0,
+                mergeZoom = 6.0,
                 revision = 0UL,
                 line = null,
                 told = null,
+                selected = null,
             ),
     )
 
