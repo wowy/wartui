@@ -183,7 +183,7 @@ fn territory_replaces_region_atomically_when_reader_open_throughout() {
     assert_eq!(corners(&reader, ocean()), vec![(STEP, LNG0 + STEP), (2 * STEP, LNG0)]);
     assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT + 60, 2)]);
     let status = reader.status().expect("status").expect("a set");
-    assert_eq!(status, Status { grid: through, cells: 2, tiles: 1 });
+    assert_eq!(status, Status { grid: through, cells: 2, tiles: 1, oldest: Some(FETCHED_AT + 60) });
 }
 
 #[test]
@@ -217,7 +217,25 @@ fn territory_keeps_other_tiles_when_region_replaced() {
         vec![(0, -31, FETCHED_AT, 1), (0, -30, FETCHED_AT + 3, 1), (0, -29, FETCHED_AT + 1, 1)]
     );
     let status = reader.status().expect("status").expect("a set");
-    assert_eq!(status, Status { grid: grid_at(FETCHED_AT + 3), cells: 3, tiles: 3 });
+    let oldest = Some(FETCHED_AT);
+    assert_eq!(status, Status { grid: grid_at(FETCHED_AT + 3), cells: 3, tiles: 3, oldest });
+}
+
+#[test]
+fn territory_status_gives_oldest_fetch_when_tiles_stored() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = Territories::open(&path).expect("opening the writer");
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(reader.status().expect("status"), None, "nothing stored");
+
+    // The newer tile first, so the oldest is not the last written.
+    fill_grid(&mut writer, region(0, -29, 1, -28), &[gang(1)], &[], &grid_at(FETCHED_AT + 9));
+    fill_grid(&mut writer, region(0, -31, 1, -30), &[gang(1)], &[], &grid_at(FETCHED_AT + 2));
+
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.tiles, status.oldest), (2, Some(FETCHED_AT + 2)));
+    assert_eq!(status.grid.fetched_at, FETCHED_AT + 2, "the newest import's grid");
 }
 
 #[test]

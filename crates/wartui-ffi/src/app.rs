@@ -55,14 +55,14 @@ use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, CellRun, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
-    FixWaitModel, GridStep, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel,
-    LinkOver, LocationRemedy, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, NearbyBridge,
-    NodeCard, NodeUpdate, Notice, Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard,
-    RowKind, ScanIntent, ScanModel, SelectedCell, SettingsIntent, SettingsModel, ShareTo,
-    ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, StoredTile, SummaryModel, Temperature,
-    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
-    TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome,
-    UpdateRunning, UploadWhich, Wants,
+    FixWaitModel, GridStep, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
+    KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapBounds, MapCamera,
+    MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
+    ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
+    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
+    StoredTile, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
+    TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta, TrailState, Units,
+    UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -912,6 +912,43 @@ pub enum MapIntent {
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.
     Tap(MapPoint),
+    /// KEEP FOR OFFLINE: fetch the territories within this radius of the phone's position, the
+    /// model's `here`, whatever the map shows.
+    KeepOffline(KeepRadius),
+    /// End KEEP FOR OFFLINE. What it stored stays.
+    CancelKeepOffline,
+}
+
+/// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles
+/// with feet, kilometers with meters.
+#[uniffi::remote(Enum)]
+pub enum KeepRadius {
+    /// 50 mi, or 80 km.
+    Small,
+    /// 100 mi, or 160 km.
+    Medium,
+    /// 250 mi, or 400 km.
+    Large,
+}
+
+/// One of KEEP FOR OFFLINE's radii, worded.
+#[uniffi::remote(Record)]
+pub struct KeepChoice {
+    /// The radius to send back in `MapIntent.KeepOffline`.
+    pub radius: KeepRadius,
+    /// It, worded in the units set: `50 mi`, `80 km`.
+    pub label: String,
+}
+
+/// How far KEEP FOR OFFLINE has come.
+#[uniffi::remote(Record)]
+pub struct KeepProgress {
+    /// The request it is on, from 1; 0 before it has planned.
+    pub on: u32,
+    /// How many requests it makes; 0 while it waits for a view's fetch or plans.
+    pub of: u32,
+    /// It worded: `starting`, then `2 of 5`.
+    pub line: String,
 }
 
 /// The territory overlay's preferences, which the phone keeps and sends.
@@ -979,6 +1016,14 @@ pub struct TerritoryModel {
     pub told: Option<TextLine>,
     /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
     pub selected: Option<SelectedCell>,
+    /// KEEP FOR OFFLINE's three radii, worded in the units set.
+    pub keep_radii: Vec<KeepChoice>,
+    /// KEEP FOR OFFLINE's progress, while a keep waits or runs: offer CANCEL then.
+    pub keep_progress: Option<KeepProgress>,
+    /// How the last keep ended, until the next starts or the overlay is turned off.
+    pub keep_told: Option<TextLine>,
+    /// What the phone holds: the cells and the oldest tile's age. `None` until first read.
+    pub stored: Option<TextLine>,
 }
 
 /// A point on the map, in degrees, as a tap sends it. Never logged.

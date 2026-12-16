@@ -116,6 +116,15 @@
 //! camera nor a region reaches a log: every intent is logged at `debug`, and `MapCamera`'s `Debug`
 //! prints the zoom alone, as `MapPoint`'s and `MapBounds`' print no coordinate.
 //!
+//! **KEEP FOR OFFLINE shares the territory slot** with a view's jobs: a keep waits for a view's
+//! fetch to end, and the view's plan waits for the keep. Its job plans the circle around `here`
+//! once and fetches its regions in turn on the blocking pool, saying how many it plans and when
+//! each commits, so the progress and the revision move with each commit. Each fetch passes the
+//! whole circle to the trim as `keep`, so a later region never evicts an earlier one. The center
+//! never reaches a log: the job logs region, tile and cell counts, and its ask has no `Debug`.
+//! What the cache holds is read once at start and again as each job ends, so the model words it
+//! before any fetch.
+//!
 //! **A tapped cell is read on the job channel too**, on the blocking pool, and each commit the
 //! task hears reads the selected cell again. The overlay numbers each read, so only the latest
 //! applies, and one tagged with an older revision is read again.
@@ -189,7 +198,7 @@ use crate::device::{
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
-use crate::map::territory::{self, Ask, Overlay, Pick};
+use crate::map::territory::{self, Overlay, Pick};
 use crate::map::{
     self, Follow, MapBounds, MapIntent, Outcome, TerritoryBand, TerritoryCells, TerritoryState,
     TerritoryView, Trail, TrailDelta,
@@ -503,6 +512,7 @@ async fn run(
     let mut seq = 1;
     core.remove_leftovers().await;
     core.refresh();
+    core.read_stored();
     core.launch().await;
     core.follow_form();
     publish_changed(&publish, &mut seq, &mut last, core.model());
@@ -642,6 +652,14 @@ enum Done {
     TerritoryFetching,
     /// The territory job ended.
     Territory(Result<territory::Report, Unwound>),
+    /// The keep planned this many requests.
+    KeepPlanned(u32),
+    /// The keep committed a region.
+    KeepCommitted,
+    /// The keep ended.
+    Keep(Result<territory::KeepReport, Unwound>),
+    /// The start's read of what the territory cache holds ended: `None` when it could not be read.
+    TerritoryStored(Option<territory::Stored>),
     /// A tapped cell's read ended.
     Picked(Pick, Result<Option<TerritoryHeld>, Unwound>),
 }
@@ -933,7 +951,7 @@ impl Core {
                 self.map.read,
                 self.loaded,
                 self.here(),
-                self.overlay.model(Instant::now(), Timestamp::now().as_second()),
+                self.overlay.model(Instant::now(), Timestamp::now().as_second(), units),
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
@@ -2208,7 +2226,28 @@ impl Core {
                 let pick = self.overlay.tap(point.lat, point.lon);
                 self.spawn_pick(pick);
             }
+            MapIntent::KeepOffline(radius) => {
+                let here = self.here().map(|here| (here.lat, here.lon));
+                let distance = self.tab.units().distance;
+                let job = self.overlay.keep(radius, here, distance, Instant::now());
+                self.spawn_territory(job);
+            }
+            MapIntent::CancelKeepOffline => self.overlay.cancel_keep(),
         }
+    }
+
+    /// Read what the territory cache holds, on the blocking pool, so the model words it before any
+    /// fetch.
+    fn read_stored(&self) {
+        let (path, jobs) = (self.territories.clone(), self.jobs.clone());
+        tokio::task::spawn_blocking(move || {
+            let stored = catch_unwind(AssertUnwindSafe(|| territory::read_stored(&path)));
+            let stored = stored.unwrap_or_else(|_| {
+                tracing::error!("reading what the territory cache holds panicked");
+                None
+            });
+            let _ = jobs.send(Done::TerritoryStored(stored));
+        });
     }
 
     /// Read `pick`'s cell, if any, on the blocking pool, reporting on the job channel.
@@ -2228,11 +2267,30 @@ impl Core {
         self.spawn_territory(ask);
     }
 
-    /// Run `ask`, if any, on the blocking pool, reporting on the job channel.
-    fn spawn_territory(&self, ask: Option<Ask>) {
-        let Some(ask) = ask else { return };
+    /// Run `job`, if any, on the blocking pool, reporting on the job channel.
+    fn spawn_territory(&self, job: Option<territory::Job>) {
         let client = Client::new(&self.wdgwars, self.wdgwars_key.clone());
         let (path, jobs) = (self.territories.clone(), self.jobs.clone());
+        let ask = match job {
+            None => return,
+            Some(territory::Job::View(ask)) => ask,
+            Some(territory::Job::Keep(ask)) => {
+                tokio::task::spawn_blocking(move || {
+                    let planned = |of| {
+                        let _ = jobs.send(Done::KeepPlanned(of));
+                    };
+                    let committed = || {
+                        let _ = jobs.send(Done::KeepCommitted);
+                    };
+                    let clock = || Timestamp::now().as_second();
+                    let report = catch_unwind(AssertUnwindSafe(|| {
+                        territory::keep(&path, &client, &ask, clock, planned, committed)
+                    }));
+                    let _ = jobs.send(Done::Keep(report.map_err(|_| Unwound)));
+                });
+                return;
+            }
+        };
         tokio::task::spawn_blocking(move || {
             let fetching = || {
                 let _ = jobs.send(Done::TerritoryFetching);
@@ -2350,12 +2408,33 @@ impl Core {
             Done::Territory(report) => {
                 let report = report.unwrap_or_else(|Unwound| {
                     tracing::error!("the territory fetch panicked");
-                    territory::Report { view: None, outcome: territory::Outcome::Stopped }
+                    let outcome = territory::Outcome::Stopped;
+                    territory::Report { view: None, outcome, stored: None }
                 });
-                let ask = self.overlay.reported(report, Instant::now());
-                self.spawn_territory(ask);
+                let job = self.overlay.reported(report, Instant::now());
+                self.spawn_territory(job);
                 let pick = self.overlay.repick();
                 self.spawn_pick(pick);
+            }
+            Done::KeepPlanned(of) => self.overlay.keep_planned(of),
+            Done::KeepCommitted => {
+                let pick = self.overlay.keep_committed();
+                self.spawn_pick(pick);
+            }
+            Done::Keep(report) => {
+                let report = report.unwrap_or_else(|Unwound| {
+                    tracing::error!("keeping territories for offline use panicked");
+                    territory::KeepReport { outcome: territory::KeepOutcome::Stopped, stored: None }
+                });
+                let job = self.overlay.keep_reported(report, Instant::now());
+                self.spawn_territory(job);
+                let pick = self.overlay.repick();
+                self.spawn_pick(pick);
+            }
+            Done::TerritoryStored(stored) => {
+                if let Some(stored) = stored {
+                    self.overlay.stored_read(stored);
+                }
             }
             Done::Picked(pick, held) => {
                 let held = held.unwrap_or_else(|Unwound| {

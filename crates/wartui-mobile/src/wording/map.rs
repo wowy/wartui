@@ -1,10 +1,13 @@
 //! The Map tab's wording: the title of the trail shown, the heat legend's steps, and the WDGWars
-//! territory overlay's state, age, failures and tapped cell.
+//! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored.
 
 use wartui_app::territory::FetchError;
 use wartui_core::store::UploadSite;
 
 use super::captures::site_error;
+use super::thousands;
+use crate::map::KeepRadius;
+use crate::settings::Distance;
 
 /// The title while the capture shown runs.
 pub const RUNNING: &str = "running";
@@ -71,4 +74,53 @@ pub fn territory_failed(error: &FetchError) -> String {
             "the view asks WDGWars for too many territories at once".to_owned()
         }
     }
+}
+
+/// A keep waits for a view's fetch, or plans.
+pub const KEEP_STARTING: &str = "starting";
+
+/// A keep was canceled. What landed before stays.
+pub const KEEP_CANCELED: &str = "keeping territories for offline use was canceled";
+
+/// A keep was asked for with no position to center it on.
+pub const KEEP_NO_POSITION: &str = "no position yet to keep territories around";
+
+/// One of KEEP FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
+#[must_use]
+pub fn keep_radius(radius: KeepRadius, distance: Distance) -> String {
+    let unit = match distance {
+        Distance::Feet => "mi",
+        Distance::Meters => "km",
+    };
+    format!("{} {unit}", radius.whole(distance))
+}
+
+/// A keep's progress: on request `on` of `of`, `2 of 5`.
+#[must_use]
+pub fn keep_progress(on: u32, of: u32) -> String {
+    format!("{on} of {of}")
+}
+
+/// A keep that ended with the circle's tiles holding `cells`, within `radius`, the radius worded:
+/// `kept 12,345 cells within 80 km`.
+#[must_use]
+pub fn keep_kept(cells: u32, radius: &str) -> String {
+    format!("kept {} within {radius}", cells_worded(cells))
+}
+
+/// What the phone holds: `cells` and how long ago its oldest tile was fetched,
+/// `12,345 cells stored, the oldest 3 h old`. With no tile, `oldest_secs` is `None`.
+#[must_use]
+pub fn territory_stored(cells: u32, oldest_secs: Option<i64>) -> String {
+    match oldest_secs {
+        None => "no WDGWars territories stored".to_owned(),
+        Some(secs) => {
+            format!("{} stored, the oldest {}", cells_worded(cells), territory_age(secs))
+        }
+    }
+}
+
+/// `1 cell`, `12,345 cells`.
+fn cells_worded(cells: u32) -> String {
+    if cells == 1 { "1 cell".to_owned() } else { format!("{} cells", thousands(u64::from(cells))) }
 }
