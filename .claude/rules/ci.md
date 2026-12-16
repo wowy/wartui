@@ -33,5 +33,5 @@ command.
 Every `setup-gradle` step sets `cache-cleanup: never`. With cleanup on, the dependency cache `main`
 saves alternates between a full copy and one without hundreds of POM and module files. A run that
 restores the stripped copy fetches them all again from Maven Central, which answers shared runners
-with 429, and one failed request fails the build. `android/gradle.properties` widens Gradle's retry
-window for the fetches a cold cache still makes.
+with 429, and one failed request fails the build. Longer retries do not get past that limit: a run
+that retried the same 429 five times over 30 s was refused each time.
