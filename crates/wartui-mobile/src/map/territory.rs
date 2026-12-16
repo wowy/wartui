@@ -78,6 +78,11 @@
 //! never evicts an earlier one. A failure ends it and says why, holds no view's request and is not
 //! retried; what landed stays. CANCEL, the overlay turned off, a key change and shutdown cancel it,
 //! and a canceled keep's failure reads as the cancel, as a view's does. Off forgets how it ended.
+//! A canceled keep reads as ended at once, but holds the slot until its job next reads the cancel,
+//! which may be a response away. A KEEP asked for meanwhile is queued behind it, so the press is not
+//! lost, and starts as it reports, its ending untold. A later KEEP replaces the queued one. CANCEL,
+//! off and shutdown drop it; a key change keeps it, to run with the new key, unless the key was
+//! cleared.
 //!
 //! **What the file holds is read at start and as each job ends**, so the model words it before any
 //! fetch: the cells and the oldest tile's age.
@@ -625,6 +630,8 @@ struct Keeping {
     of: u32,
     /// The radius worded, for how it ends.
     label: String,
+    /// A keep asked for after this one was canceled: it starts once this one reports.
+    next: Option<KeepOrder>,
 }
 
 /// The territory overlay's state (the module's `//!`). It holds no key.
@@ -713,8 +720,22 @@ impl Overlay {
         self.key_set = set;
         self.told = None;
         self.cancel_job();
-        // It reads as canceled.
-        self.cancel_keep();
+        // It reads as canceled. A keep queued behind a canceled one stays, to run with the new
+        // key, unless the key was cleared.
+        match &mut self.keep {
+            Keep::Idle => {}
+            Keep::Waiting(_) => {
+                self.keep = Keep::Idle;
+                self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+            }
+            Keep::Running(keeping) => {
+                keeping.cancel.store(true, Ordering::Relaxed);
+                keeping.canceled = true;
+                if !set && keeping.next.take().is_some() {
+                    self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+                }
+            }
+        }
         self.replan(now);
         self.due(now)
     }
@@ -831,9 +852,10 @@ impl Overlay {
     }
 
     /// The operator's KEEP FOR OFFLINE at `radius` in `distance`'s units, around `here`. Ignored
-    /// with the overlay off, no key, or a keep already waiting or running. With no position it
-    /// says so and asks nothing. While a view's job runs it waits for the slot; otherwise it
-    /// starts, whatever the map shows.
+    /// with the overlay off, no key, or a keep already waiting or running and not canceled. With no
+    /// position it says so and asks nothing. While a canceled keep's job still runs it is queued
+    /// behind it, a later one replacing it, and starts as that job reports. While a view's job runs
+    /// it waits for the slot; otherwise it starts, whatever the map shows.
     pub(crate) fn keep(
         &mut self,
         radius: KeepRadius,
@@ -841,8 +863,13 @@ impl Overlay {
         distance: Distance,
         now: Instant,
     ) -> Option<Job> {
-        if !self.prefs.shown || !self.key_set || !matches!(self.keep, Keep::Idle) {
+        if !self.prefs.shown || !self.key_set {
             return None;
+        }
+        match &self.keep {
+            Keep::Idle => {}
+            Keep::Running(keeping) if keeping.canceled => {}
+            Keep::Waiting(_) | Keep::Running(_) => return None,
         }
         self.keep_told = None;
         let meters = radius.meters(distance);
@@ -851,19 +878,26 @@ impl Overlay {
             self.keep_told = Some(TextLine::new(words::KEEP_NO_POSITION, Tone::Warning));
             return None;
         };
-        let label = words::keep_radius(radius, distance);
-        self.keep = Keep::Waiting(KeepOrder { lat, lon, meters, label });
+        let order = KeepOrder { lat, lon, meters, label: words::keep_radius(radius, distance) };
+        if let Keep::Running(keeping) = &mut self.keep {
+            keeping.next = Some(order);
+            return None;
+        }
+        self.keep = Keep::Waiting(order);
         self.due(now)
     }
 
-    /// The operator's CANCEL of a keep. A waiting one ends at once; a running one ends when its
-    /// job next reads the cancel. Either holds nothing.
+    /// The operator's CANCEL of a keep. A waiting one, or one queued behind a canceled keep, ends
+    /// at once; a running one ends when its job next reads the cancel. Either holds nothing.
     pub(crate) fn cancel_keep(&mut self) {
-        if matches!(self.keep, Keep::Waiting(_)) {
-            self.keep = Keep::Idle;
+        let queued = match &mut self.keep {
+            Keep::Waiting(_) => true,
+            Keep::Running(keeping) => keeping.next.is_some(),
+            Keep::Idle => false,
+        };
+        self.cancel_keep_job();
+        if queued {
             self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
-        } else {
-            self.cancel_keep_job();
         }
     }
 
@@ -888,12 +922,18 @@ impl Overlay {
     /// The running keep ended with `report`. The view plans again, after any hold, since the
     /// keep's commits may have stored its tiles. Returns the next job when it is due at once.
     pub(crate) fn keep_reported(&mut self, report: KeepReport, now: Instant) -> Option<Job> {
-        let (canceled, label) = match std::mem::take(&mut self.keep) {
-            Keep::Running(keeping) => (keeping.canceled, keeping.label),
-            Keep::Idle | Keep::Waiting(_) => (true, String::new()),
+        let (canceled, label, next) = match std::mem::take(&mut self.keep) {
+            Keep::Running(keeping) => (keeping.canceled, keeping.label, keeping.next),
+            Keep::Idle | Keep::Waiting(_) => (true, String::new(), None),
         };
         if let Some(stored) = report.stored {
             self.stored = Some(stored);
+        }
+        if let Some(order) = next.filter(|_| self.prefs.shown && self.key_set) {
+            // A keep queued behind this canceled one: its ending is not told, and the next starts.
+            self.keep = Keep::Waiting(order);
+            self.replan(now);
+            return self.due(now);
         }
         let outcome = match report.outcome {
             // The request may fail before the job reads its cancel.
@@ -972,6 +1012,7 @@ impl Overlay {
             on: 0,
             of: 0,
             label,
+            next: None,
         });
         Job::Keep(KeepAsk { lat, lon, meters, cancel })
     }
@@ -1088,11 +1129,12 @@ impl Overlay {
     }
 
     /// The keep's progress: `Some` while one waits or runs, and not once canceled, as a canceled
-    /// fetch reads as ended.
+    /// fetch reads as ended, unless a keep is queued behind it, which reads as waiting.
     fn keep_progress(&self) -> Option<KeepProgress> {
         let (on, of) = match &self.keep {
             Keep::Idle => return None,
             Keep::Waiting(_) => (0, 0),
+            Keep::Running(keeping) if keeping.canceled && keeping.next.is_some() => (0, 0),
             Keep::Running(keeping) if keeping.canceled => return None,
             Keep::Running(keeping) => (keeping.on, keeping.of),
         };
@@ -1192,7 +1234,7 @@ impl Overlay {
         }
     }
 
-    /// End a keep waiting or running, saying nothing.
+    /// End a keep waiting or running, and drop one queued behind it, saying nothing.
     fn cancel_keep_job(&mut self) {
         match &mut self.keep {
             Keep::Idle => {}
@@ -1200,6 +1242,7 @@ impl Overlay {
             Keep::Running(keeping) => {
                 keeping.cancel.store(true, Ordering::Relaxed);
                 keeping.canceled = true;
+                keeping.next = None;
             }
         }
     }
@@ -1979,6 +2022,75 @@ mod tests {
 
         let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
         assert_eq!(told, TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+    }
+
+    #[test]
+    fn territory_keep_starts_new_keep_when_asked_while_canceled_one_ends() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.keep_planned(3);
+        overlay.cancel_keep();
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None, "it reads as ended");
+
+        // The canceled job still holds the slot: the press is queued, and a later one replaces it.
+        assert!(overlay.keep(KeepRadius::Large, Some(HERE), Distance::Meters, now).is_none());
+        assert!(overlay.keep(KeepRadius::Medium, Some(HERE), Distance::Meters, now).is_none());
+        let model = overlay.model(now, 0, METRIC);
+        let waiting = model.keep_progress.expect("waiting");
+        assert_eq!((waiting.on, waiting.of, waiting.line.as_str()), (0, 0, "starting"));
+        assert_eq!(model.keep_told, None);
+        // A key change keeps it, to run with the new key.
+        assert!(overlay.key(true, now).is_none());
+        assert!(overlay.model(now, 0, METRIC).keep_progress.is_some());
+
+        let refused = FetchError::Site(SiteError::CredentialsRejected { reason: None });
+        let next = overlay.keep_reported(kept(KeepOutcome::Failed(refused)), now);
+        let Some(Job::Keep(ask)) = next else { panic!("the queued keep starts") };
+        assert_eq!(ask.meters, 160_000.0, "the later press");
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_told, None, "the canceled keep's ending is not told");
+        assert_eq!(model.keep_progress.map(|p| p.line), Some("starting".to_owned()));
+
+        // A keep that runs, not canceled, still ignores a press.
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.keep_reported(kept(KeepOutcome::Kept { cells: 5 }), now);
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new("kept 5 cells within 160 km", Tone::Ok));
+    }
+
+    #[test]
+    fn territory_keep_drops_queued_keep_when_canceled_again() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+
+        overlay.cancel_keep();
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(model.keep_told, Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint)));
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+
+        // Turned off, the queued keep is dropped and nothing is told.
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.prefs(TerritoryPrefs::default(), now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None);
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
+        assert_eq!(overlay.model(now, 0, METRIC).keep_told, None);
+        let on = TerritoryPrefs { shown: true, ..TerritoryPrefs::default() };
+        assert!(overlay.prefs(on, now).is_none(), "none starts when turned on again");
+
+        // The key cleared, it is dropped and reads as canceled.
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.key(false, now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None);
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
     }
 
     #[test]

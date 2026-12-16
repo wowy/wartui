@@ -1758,6 +1758,37 @@ async fn territory_keep_keeps_landed_regions_when_canceled() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn territory_keep_starts_again_when_asked_right_after_cancel() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    keep(&app, &feed, KeepRadius::Large);
+    site.until_asked(1).await;
+    territory(&app, |model| model.keep_progress.as_ref().is_some_and(|p| p.of > 0)).await;
+
+    send(&app, MapIntent::CancelKeepOffline);
+    territory(&app, |model| model.keep_progress.is_none()).await;
+    // The canceled job still waits on its answer: the press waits behind it.
+    keep(&app, &feed, KeepRadius::Small);
+    let queued = territory(&app, |model| model.keep_progress.is_some()).await;
+    assert_eq!(queued.keep_progress.map(|p| p.line), Some("starting".to_owned()));
+    assert_eq!(queued.keep_told, None);
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+
+    site.release();
+    site.until_asked(2).await;
+    site.release();
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.keep_told, Some(TextLine::new("kept 0 cells within 80 km", Tone::Ok)));
+    assert_eq!(site.boxes()[1], "-32,-1,-29,2");
+    assert_eq!(model.revision, 1, "the canceled request committed nothing");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn territory_keep_keeps_landed_regions_when_overlay_turned_off() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (app, site, _feed, planned) = keep_halfway(dir.path()).await;
