@@ -71,6 +71,8 @@ pub(super) enum Subscribes {
     After(Duration),
     /// With the C6's refusal for want of a bond.
     NotBonded,
+    /// With an OS's failure of this kind, in these words.
+    FailsAs(RadioErrorKind, &'static str),
     /// Never.
     Never,
 }
@@ -600,6 +602,7 @@ impl Connection for FakeConnection {
                     let refused = "Insufficient Authentication";
                     return Err(RadioError::new(RadioErrorKind::NotBonded, refused));
                 }
+                Subscribes::FailsAs(kind, text) => return Err(RadioError::new(kind, text)),
                 Subscribes::Never => std::future::pending().await,
             }
             Ok(stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed())

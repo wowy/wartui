@@ -11,13 +11,13 @@ import java.util.UUID
 class StatusesTest {
     @Test
     fun `gatt status reads as not bonded when peer answers authentication or encryption`() {
-        assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 5, keyMissing = false).kind)
-        assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 15, keyMissing = false).kind)
+        assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 5, keyMissing = false, pairingFailed = false).kind)
+        assertEquals(RadioErrorKind.NOT_BONDED, Statuses.request("the write", 15, keyMissing = false, pairingFailed = false).kind)
     }
 
     @Test
     fun `gatt status reads as other when request fails for another reason`() {
-        val error = Statuses.request("the write", 133, keyMissing = false)
+        val error = Statuses.request("the write", 133, keyMissing = false, pairingFailed = false)
 
         assertEquals(RadioErrorKind.OTHER, error.kind)
         // The number is in the words, since the bench reads it from the log.
@@ -27,16 +27,56 @@ class StatusesTest {
     @Test
     fun `gatt status reads as disconnected when link ends`() {
         // 8 ends a link as a timeout, where it answers a request as an authorization failure.
-        assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(8, keyMissing = false).kind)
-        assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(999, keyMissing = false).kind)
+        assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(8, keyMissing = false, pairingFailed = false).kind)
+        assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(999, keyMissing = false, pairingFailed = false).kind)
     }
 
     @Test
     fun `gatt status reads as peer forgot bond when android reported key missing`() {
-        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.end(22, keyMissing = true).kind)
-        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.request("the write", 5, keyMissing = true).kind)
+        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.end(22, keyMissing = true, pairingFailed = false).kind)
+        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.request("the write", 5, keyMissing = true, pairingFailed = false).kind)
         // A command prints only the text, so the text says what to do and no status number.
-        assertEquals(Statuses.FORGOTTEN, Statuses.end(257, keyMissing = true).text)
+        assertEquals(Statuses.FORGOTTEN, Statuses.end(257, keyMissing = true, pairingFailed = false).text)
+    }
+
+    @Test
+    fun `gatt status reads as pairing failed when android reported the pairing failed`() {
+        val end = Statuses.end(257, keyMissing = false, pairingFailed = true)
+
+        assertEquals(RadioErrorKind.PAIRING_FAILED, end.kind)
+        assertEquals(RadioErrorKind.PAIRING_FAILED, Statuses.end(19, keyMissing = false, pairingFailed = true).kind)
+        // The log reads the number: the library words the operator's line from the kind.
+        assertEquals("the pairing failed, and the link ended: Android gave no reason (GATT status 257)", end.text)
+
+        val request = Statuses.request("the subscription to Up", 5, keyMissing = false, pairingFailed = true)
+        assertEquals(RadioErrorKind.PAIRING_FAILED, request.kind)
+        assertTrue("(GATT status 5)" in request.text, request.text)
+        assertEquals(RadioErrorKind.PAIRING_FAILED, Statuses.request("the write", 137, keyMissing = false, pairingFailed = true).kind)
+    }
+
+    @Test
+    fun `gatt status gives no reason when link ends with status 0`() {
+        // Android 13 gives 0 for an end the peer asked for, and the driver reports no end it asked for.
+        assertEquals(
+            "the pairing failed, and the link ended: Android gave no reason (GATT status 0)",
+            Statuses.end(Statuses.SUCCESS, keyMissing = false, pairingFailed = true).text,
+        )
+    }
+
+    @Test
+    fun `gatt status reads as disconnected when link times out as it pairs`() {
+        // Range ends a pairing so too, and Android names the timeout.
+        listOf(8, 62, 147).forEach { status ->
+            assertTrue(Statuses.timedOut(status), "$status")
+            assertEquals(RadioErrorKind.DISCONNECTED, Statuses.end(status, keyMissing = false, pairingFailed = true).kind, "$status")
+        }
+        assertFalse(Statuses.timedOut(257))
+    }
+
+    @Test
+    fun `gatt status reads as peer forgot bond when android reported both key missing and a failed pairing`() {
+        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.end(257, keyMissing = true, pairingFailed = true).kind)
+        assertEquals(RadioErrorKind.PEER_FORGOT_BOND, Statuses.request("the write", 5, keyMissing = true, pairingFailed = true).kind)
     }
 
     @Test
@@ -60,10 +100,12 @@ class StatusesTest {
         val texts =
             (0..300).flatMap { status ->
                 listOf(
-                    Statuses.request("the write", status, keyMissing = false).text,
-                    Statuses.request("the write", status, keyMissing = true).text,
-                    Statuses.end(status, keyMissing = false).text,
-                    Statuses.end(status, keyMissing = true).text,
+                    Statuses.request("the write", status, keyMissing = false, pairingFailed = false).text,
+                    Statuses.request("the write", status, keyMissing = true, pairingFailed = false).text,
+                    Statuses.end(status, keyMissing = false, pairingFailed = false).text,
+                    Statuses.end(status, keyMissing = true, pairingFailed = false).text,
+                    Statuses.request("the write", status, keyMissing = false, pairingFailed = true).text,
+                    Statuses.end(status, keyMissing = false, pairingFailed = true).text,
                     Statuses.scan(status).text,
                 )
             }

@@ -20,6 +20,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.IntentCompat
 import racing.deadbear.wartui.core.LinkUuids
 import racing.deadbear.wartui.core.RadioError
 import racing.deadbear.wartui.core.RadioErrorKind
@@ -28,6 +29,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "wartui-gatt"
+
+/**
+ * Android's reason for a bond falling to none, an int in a bond state change. The SDK does not
+ * name the key: it is the platform's `EXTRA_UNBOND_REASON`, a system API. It is logged for the
+ * bench, since the operator declining the phone's pairing request and the device ending the
+ * pairing both fall from bonding to none, and nothing decides on it.
+ */
+private const val EXTRA_UNBOND_REASON = "android.bluetooth.device.extra.REASON"
 
 /** The descriptor that turns a characteristic's notifications on at the peer. */
 private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -38,6 +47,10 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
  *
  * Every call needs a permission the operator grants. [unusable] reads them, and the driver asks
  * it before each request.
+ *
+ * Android says some things of a device apart from any link, in broadcasts: a pairing that began,
+ * one that ended with no bond, and on Android 16 a bonded peer that would not encrypt. Each
+ * reaches the links made here to that device.
  */
 @SuppressLint("MissingPermission")
 class AndroidStack(
@@ -53,49 +66,77 @@ class AndroidStack(
     private val links = ConcurrentHashMap.newKeySet<AndroidLink>()
 
     init {
-        // Android 16 says when a bonded peer will not encrypt. Earlier ones only drop the link,
-        // and none says why in the link's own status. A Pixel 8 on Android 17 reports a bridge
-        // that cleared its bonds as an encryption change that failed, and never as a missing key.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-            val receiver =
-                object : BroadcastReceiver() {
-                    override fun onReceive(
-                        context: Context,
-                        intent: Intent,
-                    ) {
-                        val device =
-                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                                ?: return
-                        when (intent.action) {
-                            BluetoothDevice.ACTION_KEY_MISSING -> {
-                                Log.i(TAG, "Android reports the bond's key missing at the peer")
+        // Every version says when a pairing begins, and when it ends with no bond, in a bond state
+        // change. Android 16 also says when a bonded peer will not encrypt: earlier ones only drop
+        // the link, and none says why in the link's own status. A Pixel 8 on Android 17 reports a
+        // device that cleared its bonds as an encryption change that failed, and never as a
+        // missing key.
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    context: Context,
+                    intent: Intent,
+                ) {
+                    // The compat read: Android 13's typed `getParcelableExtra` can throw.
+                    val device =
+                        IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                            ?: return
+                    when (intent.action) {
+                        BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                            val was = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.ERROR)
+                            val now = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+                            // Android gives a reason only for a bond that fell to none.
+                            val why =
+                                if (now == BluetoothDevice.BOND_NONE) {
+                                    ", reason ${intent.getIntExtra(EXTRA_UNBOND_REASON, BluetoothDevice.ERROR)}"
+                                } else {
+                                    ""
+                                }
+                            Log.i(TAG, "bond state $was to $now$why")
+                            if (now == BluetoothDevice.BOND_BONDING && was != BluetoothDevice.BOND_BONDING) {
+                                tell(device) { it.pairing() }
                             }
-
-                            BluetoothDevice.ACTION_ENCRYPTION_CHANGE -> {
-                                val status = intent.getIntExtra(BluetoothDevice.EXTRA_ENCRYPTION_STATUS, 0)
-                                val enabled = intent.getBooleanExtra(BluetoothDevice.EXTRA_ENCRYPTION_ENABLED, false)
-                                Log.i(TAG, "encryption ${if (enabled) "on" else "off"}, status $status")
-                                // Only a failure against a bond held here says the peer's is gone.
-                                if (enabled || status == 0 || device.bondState != BluetoothDevice.BOND_BONDED) return
-                            }
-
-                            else -> {
-                                return
+                            // Only a pairing that fell back to no bond is a failed one.
+                            if (was == BluetoothDevice.BOND_BONDING && now == BluetoothDevice.BOND_NONE) {
+                                tell(device) { it.pairingFailed() }
                             }
                         }
-                        links.filter { it.address == device.address }.forEach { it.events.keyMissing() }
+
+                        BluetoothDevice.ACTION_KEY_MISSING -> {
+                            Log.i(TAG, "Android reports the bond's key missing at the peer")
+                            tell(device) { it.keyMissing() }
+                        }
+
+                        BluetoothDevice.ACTION_ENCRYPTION_CHANGE -> {
+                            val status = intent.getIntExtra(BluetoothDevice.EXTRA_ENCRYPTION_STATUS, 0)
+                            val enabled = intent.getBooleanExtra(BluetoothDevice.EXTRA_ENCRYPTION_ENABLED, false)
+                            Log.i(TAG, "encryption ${if (enabled) "on" else "off"}, status $status")
+                            // Only a failure against a bond held here says the peer's is gone.
+                            if (!enabled && status != 0 && device.bondState == BluetoothDevice.BOND_BONDED) {
+                                tell(device) { it.keyMissing() }
+                            }
+                        }
                     }
                 }
-            val filter =
-                IntentFilter().apply {
+            }
+        val filter =
+            IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                     addAction(BluetoothDevice.ACTION_KEY_MISSING)
                     addAction(BluetoothDevice.ACTION_ENCRYPTION_CHANGE)
                 }
-            // Exported, since the Bluetooth stack sends these from a process of its own, which
-            // Android does not count as the system. Both are actions only the stack may send.
-            context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-        }
+            }
+        // Exported, since the Bluetooth stack sends these from a process of its own, which
+        // Android does not count as the system. Each is an action only the stack may send.
+        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
     }
+
+    /** Pass Android's word about [device] to each link made here to it. */
+    private fun tell(
+        device: BluetoothDevice,
+        event: (LinkEvents) -> Unit,
+    ) = links.filter { it.address == device.address }.forEach { event(it.events) }
 
     override fun unusable(): RadioError? {
         val adapter = adapter ?: return RadioError(RadioErrorKind.NO_ADAPTER, "this phone has no Bluetooth")

@@ -189,6 +189,7 @@ When a connection fails, the `not connected` box says why
 | `the pairing request was not accepted in time` | TRY AGAIN, and accept the request. |
 | `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open pairing from a paired host. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
+| `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
 | `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
 | `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open pairing from a paired host first. |
 | `the link closed` | TRY AGAIN |

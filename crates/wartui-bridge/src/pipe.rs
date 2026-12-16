@@ -54,14 +54,22 @@
 //!   [`RadioErrorKind::PeerForgotBond`] are for an adapter whose stack names them, from any call.
 //!   The driver reports each as its own cause, so a front end asks the operator for the remedy
 //!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings, or the device
-//!   paired again where wartui holds the bonds itself). [`RadioErrorKind::NoBond`] is the next
-//!   point's. Any other failure is [`RadioErrorKind::Other`]: btleplug names none of the four, so
-//!   the desktop's adapter never reports them.
+//!   paired again where wartui holds the bonds itself). [`RadioErrorKind::NoBond`] and
+//!   [`RadioErrorKind::PairingFailed`] are the next points'. Any other failure is
+//!   [`RadioErrorKind::Other`]: btleplug names none of these five, so the desktop's adapter never
+//!   reports them.
 //! - An adapter whose OS pairs on connect, and that can tell whether it holds a bond for `peer`,
 //!   fails a [`Radio::connect`] with `may_pair` false to a peer it holds no bond for as
 //!   [`RadioErrorKind::NoBond`], before any connection or pairing starts. The driver ends the run
 //!   there rather than show a pairing request nobody asked for. An adapter that cannot tell
 //!   connects as asked, as btleplug cannot on macOS.
+//! - An adapter whose OS pairs on connect, and that reports the bond's state, fails the call a
+//!   failed pairing ended (the connect, the discovery, the subscription, a write, or the stream's
+//!   [`Incoming::Dropped`]) as [`RadioErrorKind::PairingFailed`]. The driver reports it as a
+//!   device that may have refused this host, since a link lost to range mid-pairing ends the same
+//!   way. An OS may never say that it began pairing, so the adapter also reads a pairing from
+//!   where its OS pairs: Android's as the host subscribes. An adapter that cannot tell reports
+//!   the end as any other.
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
 //!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
@@ -181,6 +189,10 @@ pub enum RadioErrorKind {
     PeerForgotBond,
     /// The OS holds no bond for the peer, and the connect was not allowed to pair.
     NoBond,
+    /// The OS began pairing with a peer it held no bond for, and the link ended or a request
+    /// failed with no bond made. The peer may have refused the pairing, as the C6 does outside its
+    /// pairing window; a link lost to range mid-pairing ends the same way.
+    PairingFailed,
     /// Anything else, in the stack's words.
     Other,
 }

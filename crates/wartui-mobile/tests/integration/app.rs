@@ -15,14 +15,15 @@ use wartui_app::disk::testing::FakeDisk;
 use wartui_app::settings::{Bridge, Config, Link, Settings};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
+use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
-    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Rejected, Remedy, ScanIntent, Stage,
-    TextLine, Tone, wording,
+    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Problem, Rejected, Remedy, ScanIntent,
+    Stage, TextLine, Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
@@ -454,6 +455,37 @@ async fn app_offers_to_pair_again_when_phone_forgets_device_under_a_watch() {
     assert_eq!(problem.bridge, Some(radio.key()));
     assert_eq!(problem.over, Some(LinkOver::Bluetooth));
     app.shutdown().await;
+}
+
+/// The problem the operator's Connect meets on `radio`, whose subscriptions fail with `error`.
+async fn connect_problem(dir: &Path, error: RadioError) -> Problem {
+    let radio = Forgetting::new(2);
+    radio.fail_subscriptions(error);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir, None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
+    app.shutdown().await;
+    model.device.connect.problem.expect("a problem")
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_says_device_may_have_refused_when_pairing_fails_as_phone_connects() {
+    // The device's pairing window is closed: the phone pairs as it subscribes, and the device
+    // drops it within a second. Android names only the failed pairing, which range also ends.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let failed = RadioError::new(RadioErrorKind::PairingFailed, "GATT status 257");
+    let problem = connect_problem(dir.path(), failed).await;
+    assert_eq!(problem.line.text, wording::MAY_HAVE_REFUSED);
+    assert_eq!(problem.remedy, Remedy::PowerCycleBridge);
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscription() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dropped = RadioError::new(RadioErrorKind::Disconnected, "GATT status 8");
+    let problem = connect_problem(dir.path(), dropped).await;
+    assert_ne!(problem.line.text, wording::REFUSED);
+    assert_ne!(problem.line.text, wording::MAY_HAVE_REFUSED);
 }
 
 #[tokio::test(start_paused = true)]

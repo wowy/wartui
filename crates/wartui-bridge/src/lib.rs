@@ -320,8 +320,10 @@ pub enum DisconnectCause {
     /// The bridge refused this host's subscription or write request with an ATT authentication or
     /// encryption error: it holds no bond for this host. [`TransportError::NotBonded`] words it.
     NotBonded,
-    /// The bridge dropped this host before any `Ready`, when the C6 drops a central it holds no
-    /// bond for. A P4 reset or range lost at that moment looks the same, so it proves nothing.
+    /// The bridge may have refused this host for want of a bond, by one of two signs: the link
+    /// dropped before any `Ready` when the C6 drops a central it holds no bond for, or the OS's
+    /// pairing on the link failed ([`pipe::RadioErrorKind::PairingFailed`]). A P4 reset or range
+    /// lost at that moment looks the same, so it proves nothing.
     /// [`TransportError::MaybeNotBonded`] words it.
     MaybeNotBonded,
     /// The OS's Bluetooth is turned off ([`pipe::RadioErrorKind::PoweredOff`]).
