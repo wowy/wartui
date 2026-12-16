@@ -6,6 +6,10 @@
 //! the keys are set on the Settings tab, and only the simulator makes test data.
 //!
 //! Times are in the phone's system time zone: an upload's date is read as which evening it was.
+//!
+//! **A failure is worded by the step that failed, never by its error's chain**, which holds
+//! SQLite's, the OS's or the HTTP client's own words. Whoever reports the failure logs the chain:
+//! `crate::app` for an export, a share and a delete, and `wartui_app::upload` for an upload.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -20,6 +24,7 @@ use wartui_app::upload::{
     SiteRefusal,
 };
 use wartui_app::zone;
+use wartui_core::export::ExportError as CoreExportError;
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -71,8 +76,19 @@ pub const DELETE_STOPPED: &str = "the delete stopped unexpectedly";
 pub const READ_STOPPED: &str = "reading the captures stopped unexpectedly";
 /// The notice for an intent on every capture before the first read ends.
 pub const STILL_READING: &str = "the captures are still being read";
-/// The notice for an intent on every capture after the read failed.
+/// The line for a captures directory that could not be read, and the notice for an intent on
+/// every capture after that.
 pub const NOT_READ: &str = "the captures could not be read";
+/// Why a capture's upload or export did not go: the capture would not open.
+pub const CAPTURE_UNOPENED: &str = "the capture could not be opened";
+/// Why a capture's upload or export did not go: the capture would not read.
+pub const CAPTURE_UNREAD: &str = "the capture could not be read";
+/// Why an upload did not go: its file could not be written.
+pub const UPLOAD_FILE_UNWRITTEN: &str = "the upload's file could not be written";
+/// Why an export wrote nothing: its file could not be made.
+pub const EXPORT_FILE_UNCREATED: &str = "the export's file could not be created";
+/// Why an export wrote nothing: a row could not be written.
+pub const EXPORT_UNWRITTEN: &str = "the export could not be written";
 
 /// A site's name, as the operator reads it.
 #[must_use]
@@ -157,12 +173,6 @@ pub fn chain(error: &(dyn Error + 'static)) -> String {
     text
 }
 
-/// The line for a captures directory that could not be read.
-#[must_use]
-pub fn unread(error: &std::io::Error) -> String {
-    format!("the captures could not be read: {}", without_os_error(&error.to_string()))
-}
-
 /// `n` test captures folded into one line by "Upload all new".
 #[must_use]
 pub fn test_captures(n: usize) -> String {
@@ -180,7 +190,15 @@ pub fn nothing_new(n: usize) -> String {
 pub fn refusal(refusal: &Refusal) -> String {
     match refusal {
         Refusal::TestData => TEST_DATA.to_owned(),
-        other => chain(other),
+        // Their own words, which carry no source.
+        Refusal::NoCredentials | Refusal::Canceled => refusal.to_string(),
+        Refusal::Unopened(_) => CAPTURE_UNOPENED.to_owned(),
+        Refusal::Unread(_) | Refusal::Export(CoreExportError::Sqlite(_)) => {
+            CAPTURE_UNREAD.to_owned()
+        }
+        Refusal::Export(CoreExportError::Io(_)) | Refusal::Write(_) => {
+            UPLOAD_FILE_UNWRITTEN.to_owned()
+        }
     }
 }
 
@@ -317,9 +335,11 @@ fn with_reason(head: String, reason: Option<&String>) -> String {
 pub fn site_error(site: UploadSite, error: &SiteError) -> String {
     let label = site_name(site);
     match error {
-        // The answer may be what was lost, so the site may hold the file.
-        SiteError::Unsent { error, .. } => format!("{label} send failed: {error}"),
-        SiteError::Unreached { error, .. } => format!("{label} unreachable: {error}"),
+        // The answer may be what was lost, so the site may hold the file. A send's failure and a
+        // poll's read alike to the operator, and `wartui_app::upload` logs the client's words.
+        SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
+            format!("{label} could not be reached: check the phone's connection")
+        }
         SiteError::LoginRequired { .. } => format!("{label} wants a login, not the key"),
         SiteError::Redirected { location } => {
             format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
@@ -338,7 +358,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
         SiteError::Status { code, said } => {
             with_reason(format!("{label} answered {code}"), said.as_ref())
         }
-        SiteError::Unread { error } => format!("{} answer unreadable: {error}", possessive(site)),
+        SiteError::Unread { .. } => format!("{label} sent an answer wartui could not read"),
         SiteError::NotText => format!("{} answer is not UTF-8", possessive(site)),
         SiteError::NotJson { quoted } => format!("{label} answered with non-JSON: {quoted}"),
         SiteError::Refused { reason } => format!("{label} refused: {reason}"),
@@ -361,7 +381,7 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
     let label = site_name(site);
     match error {
         SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
-        SendError::Capture(error) => format!("{label} not sent: {}", chain(error)),
+        SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
         SendError::Site(error) => site_error(site, error),
         // The site holds the rows and the capture no cutoff.
         SendError::Unrecorded { job, .. } => {
@@ -489,7 +509,10 @@ pub fn export_failed(error: &ExportError) -> String {
     match error {
         ExportError::Exists(_) => ALREADY_EXPORTED.to_owned(),
         ExportError::IsCapture(_) => "the export's name is the capture's".to_owned(),
-        other => chain(other),
+        ExportError::Open(_) => CAPTURE_UNOPENED.to_owned(),
+        ExportError::Create(_) => EXPORT_FILE_UNCREATED.to_owned(),
+        ExportError::Export(CoreExportError::Sqlite(_)) => CAPTURE_UNREAD.to_owned(),
+        ExportError::Export(CoreExportError::Io(_)) => EXPORT_UNWRITTEN.to_owned(),
     }
 }
 
@@ -533,7 +556,7 @@ pub fn delete_everything(captures: usize, exports: usize, running: bool) -> Stri
 }
 
 /// What a delete removed: `deleted 7 captures, 4 exports`, `nothing to delete`, or with a
-/// failure, `deleted 5 of 7 captures: <file>: <error>`, naming the first.
+/// failure, `deleted 5 of 7 captures: <file> could not be deleted`, naming the first.
 #[must_use]
 pub fn deleted(deleted: &Deleted) -> String {
     let failed = |is: fn(&Path) -> bool| deleted.failures.iter().filter(|(p, _)| is(p)).count();
@@ -551,27 +574,19 @@ pub fn deleted(deleted: &Deleted) -> String {
     .into_iter()
     .flatten()
     .collect();
-    let mut text = if parts.is_empty() {
+    if parts.is_empty() {
         // Only the directory itself, unreadable, can fail with nothing counted.
-        let none = if deleted.failures.is_empty() { NOTHING_TO_DELETE } else { "nothing deleted" };
-        none.to_owned()
-    } else {
-        format!("deleted {}", parts.join(", "))
-    };
-    if let Some((path, error)) = deleted.failures.first() {
-        let _ = write!(text, ": {}: {}", file_name(path), without_os_error(&error.to_string()));
+        return if deleted.failures.is_empty() {
+            NOTHING_TO_DELETE.to_owned()
+        } else {
+            format!("nothing deleted: {NOT_READ}")
+        };
+    }
+    let mut text = format!("deleted {}", parts.join(", "));
+    if let Some((path, _)) = deleted.failures.first() {
+        let _ = write!(text, ": {} could not be deleted", file_name(path));
     }
     text
-}
-
-/// `text` less std's trailing ` (os error N)`, so a failure's reason reads as the operator's.
-fn without_os_error(text: &str) -> &str {
-    let Some((reason, code)) = text.strip_suffix(')').and_then(|t| t.rsplit_once(" (os error "))
-    else {
-        return text;
-    };
-    let numbered = !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit());
-    if numbered { reason } else { text }
 }
 
 #[cfg(test)]
@@ -585,6 +600,9 @@ mod tests {
     use wartui_core::store::{UploadRecord, UploadSite};
 
     use super::*;
+
+    /// A stack's words, which no line may show.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
     const W: UploadSite = UploadSite::Wdgwars;
     const G: UploadSite = UploadSite::Wigle;
@@ -641,29 +659,37 @@ mod tests {
     fn deleted_names_first_failure_when_a_file_stayed() {
         let failed = ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"];
         let text = deleted(&with(5, 0, &failed));
-        assert!(
-            text.starts_with("deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db: "),
-            "{text}"
+        assert_eq!(
+            text,
+            "deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db could not be deleted"
         );
         let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
-        assert!(text.starts_with("deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz: "));
+        assert_eq!(
+            text,
+            "deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz could not be deleted"
+        );
     }
 
     #[test]
-    fn deleted_drops_os_error_code_when_failure_is_from_os() {
+    fn deleted_names_no_os_words_when_a_file_stayed() {
         let path = PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db");
-        let error = std::io::Error::from_raw_os_error(13);
-        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
-        assert!(text.contains("Permission denied"), "{text}");
-        assert!(!text.contains("os error"), "{text}");
+        let errors = [std::io::Error::from_raw_os_error(13), std::io::Error::other(POISON)];
+        for error in errors {
+            let failures = vec![(path.clone(), error)];
+            let text = deleted(&Deleted { captures: 1, exports: 0, failures });
+            assert_eq!(
+                text,
+                "deleted 1 of 2 captures: wartui-2026-12-05-14-30-07.db could not be deleted"
+            );
+        }
     }
 
     #[test]
-    fn deleted_keeps_reason_whole_when_failure_is_not_from_os() {
-        let path = PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db");
-        let error = std::io::Error::other("x (y)");
-        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
-        assert!(text.ends_with(": x (y)"), "{text}");
+    fn deleted_says_captures_unread_when_only_the_directory_failed() {
+        let dir = PathBuf::from("/data/captures");
+        let failures = vec![(dir, std::io::Error::other(POISON))];
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures });
+        assert_eq!(text, "nothing deleted: the captures could not be read");
     }
 
     #[test]
@@ -760,6 +786,88 @@ mod tests {
         assert_eq!(test_captures(1), "1 test capture, never uploaded");
         assert_eq!(test_captures(3), "3 test captures, never uploaded");
         assert_eq!(nothing_new(2), "2 captures with nothing new");
+    }
+
+    /// A store error holding [`POISON`].
+    fn store_error() -> wartui_core::store::StoreError {
+        wartui_core::store::StoreError::Create(std::io::Error::other(POISON))
+    }
+
+    /// Asserts `text` holds none of [`POISON`] and no stack's word.
+    fn plain(text: &str) {
+        for word in ["GATT", "257", "CCCD", "D-Bus", "os error"] {
+            assert!(!text.contains(word), "{text}");
+        }
+        assert_eq!(wartui_bridge::reasons::stack_words_in(text), None, "{text}");
+    }
+
+    #[test]
+    fn upload_words_say_check_connection_when_site_is_unreachable() {
+        let url = format!("https://wdgwars.pl/{POISON}");
+        let unsent = SiteError::Unsent { url: url.clone(), error: POISON.to_owned() };
+        let unreached = SiteError::Unreached { url, error: POISON.to_owned() };
+        assert_eq!(
+            site_error(W, &unsent),
+            "WDGWars could not be reached: check the phone's connection"
+        );
+        assert_eq!(
+            site_error(G, &unreached),
+            "WiGLE could not be reached: check the phone's connection"
+        );
+        let unread = SiteError::Unread { error: POISON.to_owned() };
+        assert_eq!(site_error(W, &unread), "WDGWars sent an answer wartui could not read");
+        for error in [unsent, unreached, unread] {
+            plain(&site_error(G, &error));
+            plain(&send_error(G, &SendError::Site(error)));
+        }
+    }
+
+    #[test]
+    fn upload_words_keep_sites_answer_when_site_refuses() {
+        // The site's own words are what the operator acts on.
+        let refused = SiteError::Refused { reason: "daily limit reached".to_owned() };
+        assert_eq!(site_error(W, &refused), "WDGWars refused: daily limit reached");
+        let status = SiteError::Status { code: 500, said: Some("try later".to_owned()) };
+        assert_eq!(site_error(G, &status), "WiGLE answered 500: try later");
+    }
+
+    #[test]
+    fn upload_words_give_the_failed_step_when_capture_fails() {
+        let capture = SendError::Capture(store_error());
+        assert_eq!(send_error(W, &capture), "WDGWars not sent: the capture could not be opened");
+        let refusals = [
+            (Refusal::Unopened(store_error()), CAPTURE_UNOPENED),
+            (Refusal::Unread(store_error()), CAPTURE_UNREAD),
+            (
+                Refusal::Export(CoreExportError::Io(std::io::Error::other(POISON))),
+                UPLOAD_FILE_UNWRITTEN,
+            ),
+            (Refusal::Write(std::io::Error::other(POISON)), UPLOAD_FILE_UNWRITTEN),
+        ];
+        for (refused, words) in refusals {
+            let text = refusal(&refused);
+            assert_eq!(text, words, "{refused:?}");
+            plain(&text);
+        }
+        assert_eq!(refusal(&Refusal::NoCredentials), "no upload credentials");
+        assert_eq!(refusal(&Refusal::Canceled), "canceled");
+    }
+
+    #[test]
+    fn export_failed_gives_the_failed_step_when_export_fails() {
+        let failures = [
+            (ExportError::Open(store_error()), CAPTURE_UNOPENED),
+            (ExportError::Create(std::io::Error::other(POISON)), EXPORT_FILE_UNCREATED),
+            (
+                ExportError::Export(CoreExportError::Io(std::io::Error::other(POISON))),
+                EXPORT_UNWRITTEN,
+            ),
+        ];
+        for (error, words) in failures {
+            let text = export_failed(&error);
+            assert_eq!(text, words, "{error:?}");
+            plain(&text);
+        }
     }
 
     #[test]

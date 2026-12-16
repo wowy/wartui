@@ -110,7 +110,7 @@ pub(crate) fn open(
                 .remember_in(settings.memory())
                 .may_pair(*may_pair)
                 .start()
-                .map_err(|error| wording::not_opened(&error))
+                .map_err(|error| not_opened(&error))
         }
         Opening::Usb => {
             let ports = ports.ok_or_else(|| wording::NO_USB_PORT.to_owned())?;
@@ -118,12 +118,20 @@ pub(crate) fn open(
                 .remember_in(settings.memory())
                 .keep_address_when_silent()
                 .start()
-                .map_err(|error| wording::not_opened(&error))
+                .map_err(|error| not_opened(&error))
         }
-        Opening::Simulated { nodes } => {
-            simulator(*nodes).map_err(|error| wording::not_simulated(&error))
-        }
+        Opening::Simulated { nodes } => simulator(*nodes).map_err(|error| {
+            tracing::warn!(%error, said = error.said(), "the simulator did not start");
+            wording::NOT_SIMULATED.to_owned()
+        }),
     }
+}
+
+/// [`wording::NOT_CONNECTED`] for a transport that did not start, its `error` logged with the
+/// stack's words beside it.
+fn not_opened(error: &TransportError) -> String {
+    tracing::warn!(%error, said = error.said(), "the link did not start");
+    wording::NOT_CONNECTED.to_owned()
 }
 
 /// One round of the wait for the bridge over `link`, ended at the first news, keeping a notice in
@@ -135,4 +143,42 @@ pub(crate) async fn ready_round(
 ) -> ReadyWaited {
     let said = &mut |notice| notices.push(notice);
     ops::ready_until_news(link, self::link(over), READY_ROUND, ops::REPLY_TIMEOUT, said).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wartui_app::settings::Settings;
+    use wartui_bridge::TransportError;
+    use wartui_bridge::pipe::RadioErrorKind;
+
+    use super::{Simulator, not_opened, open};
+    use crate::flow::Opening;
+    use crate::wording;
+
+    /// A stack's words, which no line the phone shows may hold.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+    #[test]
+    fn link_open_says_simulator_did_not_start_when_simulator_fails() {
+        let simulator: Simulator = Arc::new(|_| {
+            Err(TransportError::Radio { kind: RadioErrorKind::Other, said: POISON.to_owned() })
+        });
+        let opened =
+            open(&Opening::Simulated { nodes: 3 }, None, None, &simulator, &Settings::default());
+        assert_eq!(opened.err().as_deref(), Some(wording::NOT_SIMULATED));
+    }
+
+    #[test]
+    fn link_not_opened_says_could_not_connect_when_transport_fails_in_stack_words() {
+        let failures = [
+            TransportError::open("usb:1a86:55d3", &std::io::Error::other(POISON)),
+            TransportError::Radio { kind: RadioErrorKind::Other, said: POISON.to_owned() },
+            TransportError::Bluetooth(POISON.to_owned()),
+        ];
+        for error in failures {
+            assert_eq!(not_opened(&error), wording::NOT_CONNECTED, "{error}");
+        }
+    }
 }

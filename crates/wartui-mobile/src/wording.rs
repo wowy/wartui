@@ -9,13 +9,16 @@
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
 //!
-//! **The USB transport names no cause**, only a reason worded for a terminal. [`unnamed`] finds
-//! those a phone words its own way by the transport's own constants, so the wordings cannot drift.
-//! Every `DisconnectCause::Other` goes through it, so the link line, the fault and the Device
-//! tab's problem say the same.
+//! **A drop the transport names no cause for gives only its reason**, which is plain but may be
+//! worded for a desktop. [`unnamed`] finds those a phone words its own way by the transport's own
+//! constants, so the wordings cannot drift. Every `DisconnectCause::Other` goes through it, so the
+//! link line, the fault and the Device tab's problem say the same.
+//!
+//! **No line holds a stack's own words** (`wartui_bridge::reasons`' rule): an error from a file,
+//! the radio, the GPS port or a site is worded by what failed, and its text goes to the log where
+//! the failure is reported.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use wartui_app::ops::NotReady;
 use wartui_app::view::{
@@ -23,7 +26,7 @@ use wartui_app::view::{
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
 };
-use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED};
+use wartui_bridge::reasons::{self, ANSWERED, NOT_ATTACHED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
 use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
@@ -103,6 +106,37 @@ pub const USB_REFUSED: &str =
 
 /// Why a USB link is down whose port did not open, for any other reason.
 pub const USB_NOT_OPENED: &str = "the USB port did not open: unplug the device and plug it back in";
+
+/// Why a USB link is down whose port the phone would not list.
+pub const USB_NOT_LISTED: &str =
+    "the phone's USB port could not be read: unplug the device and plug it back in";
+
+/// The notice for a link that did not open, and a drop whose reason names a desktop's remedy.
+pub const NOT_CONNECTED: &str = "could not connect to the device";
+
+/// The notice for a simulator that did not start.
+pub const NOT_SIMULATED: &str = "could not start the simulator";
+
+/// The notice for a capture whose file, or the directory it goes in, could not be made.
+pub const CAPTURE_NOT_CREATED: &str = "could not create the capture file";
+
+/// The line for an upload whose temporary folder could not be made.
+pub const UPLOAD_FOLDER_NOT_CREATED: &str = "could not create the upload's temporary folder";
+
+/// The fault for a GPS receiver the phone cannot read. Its reason goes to the log
+/// (`wartui_core::gps`).
+pub const GPS_UNREADABLE: &str = "gps unreadable";
+
+/// A problem's line: a search for devices failed in a way the phone has no words for. The
+/// radio's words go to the log.
+pub const SEARCH_FAILED: &str = "the search for devices failed";
+
+/// The detail of the USB box for a device that is not a wartui device's DATA port.
+pub const NOT_DATA_PORT: &str = "this is not a wartui device's DATA port";
+
+/// The detail of the USB box for a device the phone handed over and that did not open.
+pub const USB_DEVICE_NOT_OPENED: &str =
+    "the USB device did not open: unplug it and plug it back in";
 
 /// `n` with a comma between each group of three digits.
 #[must_use]
@@ -233,7 +267,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 }
 
 /// The transport's `reason` for a failure it names no cause for, in the phone's words, or as it is
-/// when the phone has none:
+/// when the phone has none. The transport's lines are plain (`wartui_bridge::reasons`), and some
+/// are worded for a desktop:
 ///
 /// - No device found is [`NO_USB_DEVICE`] and a silent one [`NO_ANSWER`]: the transport's text
 ///   names flags and commands a phone lacks.
@@ -241,25 +276,47 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 /// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its octets.
 /// - A port the OS refused is [`USB_REFUSED`], and one that did not open otherwise
 ///   [`USB_NOT_OPENED`]: the transport's text names the port, and a desktop's commands.
+/// - A port list the OS would not give is [`USB_NOT_LISTED`]: the transport's names the PC.
+/// - The radio's lines are the phone's own for the same failure, since the transport's name this
+///   PC or this host.
+/// - Any other line that names a desktop's remedy is [`NOT_CONNECTED`]
+///   (`reasons::desktop_words_in`).
 ///
 /// A silent device is looked for first, since a sweep's reason joins several boards' reasons.
-/// Only the USB transport sends any of these.
 #[must_use]
 pub fn unnamed(reason: &str) -> &str {
     if reason == TransportError::NoBridgeFound.to_string() {
         NO_USB_DEVICE
     } else if reason.contains(ANSWERED) {
         NO_ANSWER
-    } else if reason == wartui_bridge::reasons::USB_DROPPED {
+    } else if reason == reasons::USB_DROPPED {
         USB_DROPPED
     } else if reason.ends_with(NOT_ATTACHED) {
         UNPLUGGED
     } else if reason.starts_with(NOT_OPENED) {
         // Both start alike, so the refusal is told by its end.
         if reason.ends_with(PORT_FORBIDDEN) { USB_REFUSED } else { USB_NOT_OPENED }
+    } else if let Some(words) = radio(reason) {
+        words
+    } else if reasons::desktop_words_in(reason).is_some() {
+        NOT_CONNECTED
     } else {
         reason
     }
+}
+
+/// The phone's words for one of the transport's radio and port-list lines, or `None`.
+fn radio(reason: &str) -> Option<&'static str> {
+    let words = [
+        (reasons::LIST_FAILED, USB_NOT_LISTED),
+        (reasons::RADIO_NOT_RESPONDING, RADIO_FAILED),
+        (reasons::NO_ADAPTER, NO_BLUETOOTH),
+        (reasons::RADIO_OFF, BLUETOOTH_OFF),
+        (reasons::NOT_ALLOWED, BLUETOOTH_REFUSED),
+        (reasons::DEVICE_FORGOT, FORGOT),
+        (reasons::HOST_FORGOT, PHONE_FORGOT),
+    ];
+    words.into_iter().find_map(|(line, words)| (reason == line).then_some(words))
 }
 
 /// Why the link is down while a USB host holds the device, and when it comes back.
@@ -298,7 +355,8 @@ pub fn fault(fault: &Fault) -> String {
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
         }
-        Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
+        // `wartui_core::gps` logs the reason as it fails.
+        Fault::GpsUnreadable { reason: _ } => GPS_UNREADABLE.to_owned(),
         Fault::GpsRejects { lines, from } => {
             let rejected = thousands(*lines);
             match from {
@@ -608,24 +666,6 @@ pub fn capture_stopped(reason: StopReason) -> String {
 #[must_use]
 pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
-}
-
-/// The notice for a capture file that could not be made at `path`.
-#[must_use]
-pub fn creating(path: &Path, error: &dyn std::fmt::Display) -> String {
-    format!("creating {}: {error}", path.display())
-}
-
-/// The notice for a link that did not open.
-#[must_use]
-pub fn not_opened(error: &dyn std::fmt::Display) -> String {
-    format!("opening the link: {error}")
-}
-
-/// The notice for a simulator that did not start.
-#[must_use]
-pub fn not_simulated(error: &dyn std::fmt::Display) -> String {
-    format!("starting the simulator: {error}")
 }
 
 /// The notice for a Connect whose bridge name names no bridge.
@@ -1029,6 +1069,24 @@ pub fn solution(sky: &SkyView, units: Units) -> Vec<String> {
     lines
 }
 
+/// The first word an everyday screen never says found in `text`: the board's parts, the states
+/// named for them, the chip `C5` as a word of its own, and a stack's own words
+/// (`reasons::stack_words_in`). A `:` joins a word, so an address's octet is never read as the
+/// chip.
+#[cfg(test)]
+pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    let words = ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
+    if let Some(word) = words.into_iter().find(|word| lower.contains(word)) {
+        return Some(word);
+    }
+    let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
+    if text.split(|c: char| !joined(c)).any(|word| word == "C5") {
+        return Some("C5");
+    }
+    reasons::stack_words_in(text)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
@@ -1096,18 +1154,8 @@ mod tests {
         NodeStatus::Alive,
     ];
 
-    /// The first word an everyday screen never says found in `text`: the board's parts, the
-    /// states named for them, and the chip `C5` as a word of its own. A `:` joins a word, so an
-    /// address's octet is never read as the chip.
-    fn jargon_in(text: &str) -> Option<&'static str> {
-        let lower = text.to_lowercase();
-        let words = ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
-        if let Some(word) = words.into_iter().find(|word| lower.contains(word)) {
-            return Some(word);
-        }
-        let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
-        text.split(|c: char| !joined(c)).any(|word| word == "C5").then_some("C5")
-    }
+    /// A stack's words, which no line the phone shows may hold.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
     #[test]
     fn wording_covers_every_fault_and_note() {
@@ -1330,8 +1378,55 @@ mod tests {
 
     #[test]
     fn words_keep_transport_text_when_phone_has_none_of_its_own() {
-        let reason = wartui_bridge::reasons::unusable("usb:1a86:55d3");
+        // The transport's lines are plain, so one the phone has no words for is shown as it is.
+        let reason = reasons::unusable("usb:1a86:55d3");
         assert_eq!(unnamed(&reason), reason);
+        for line in reasons::samples() {
+            if unnamed(&line) == line {
+                assert_eq!(jargon_in(&line), None, "{line}");
+                assert_eq!(reasons::desktop_words_in(&line), None, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn words_give_phones_words_when_transport_line_names_this_pc() {
+        let cases = [
+            (reasons::RADIO_NOT_RESPONDING.to_owned(), RADIO_FAILED),
+            (reasons::NO_ADAPTER.to_owned(), NO_BLUETOOTH),
+            (reasons::LIST_FAILED.to_owned(), USB_NOT_LISTED),
+            (TransportError::NotBonded { bridge: "96:C4".to_owned() }.to_string(), NOT_CONNECTED),
+        ];
+        for (reason, words) in cases {
+            assert!(reasons::desktop_words_in(&reason).is_some(), "{reason}");
+            assert_eq!(unnamed(&reason), words, "{reason}");
+        }
+    }
+
+    #[test]
+    fn wording_says_gps_unreadable_alone_when_receiver_fails_in_os_words() {
+        let shown = fault(&Fault::GpsUnreadable { reason: POISON.to_owned() });
+        assert_eq!(shown, GPS_UNREADABLE);
+        assert_eq!(jargon_in(&shown), None, "{shown}");
+    }
+
+    #[test]
+    fn wording_names_no_stack_words_when_a_failure_is_worded() {
+        let texts = [
+            NOT_CONNECTED,
+            NOT_SIMULATED,
+            CAPTURE_NOT_CREATED,
+            UPLOAD_FOLDER_NOT_CREATED,
+            GPS_UNREADABLE,
+            SEARCH_FAILED,
+            NOT_DATA_PORT,
+            USB_DEVICE_NOT_OPENED,
+            USB_NOT_LISTED,
+        ];
+        for text in texts {
+            assert_eq!(jargon_in(text), None, "{text}");
+            assert_eq!(reasons::desktop_words_in(text), None, "{text}");
+        }
     }
 
     #[test]

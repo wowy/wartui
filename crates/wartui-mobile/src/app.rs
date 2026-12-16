@@ -1523,7 +1523,8 @@ impl Core {
             Err(Refused { reason, link }) => {
                 let (why, refusal) = match &reason {
                     SessionRefusal::Store(error) => {
-                        (wording::creating(&path, error), Refusal::Store)
+                        tracing::warn!(db = %path.display(), %error, "creating the capture");
+                        (wording::CAPTURE_NOT_CREATED.to_owned(), Refusal::Store)
                     }
                     SessionRefusal::NoSpace { free } => (wording::no_space(*free), Refusal::Store),
                     SessionRefusal::Incompatible(core) => (
@@ -1542,8 +1543,10 @@ impl Core {
     /// A new capture's path in the captures directory, created first, for the local second
     /// `utc_offset_s` from UTC now, or UTC's own when that is no real offset.
     fn capture_path(&self, utc_offset_s: i32) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(&self.captures)
-            .map_err(|error| wording::creating(&self.captures, &error))?;
+        std::fs::create_dir_all(&self.captures).map_err(|error| {
+            tracing::warn!(dir = %self.captures.display(), %error, "creating the captures directory");
+            wording::CAPTURE_NOT_CREATED.to_owned()
+        })?;
         let offset = Offset::from_seconds(utc_offset_s).unwrap_or(Offset::UTC);
         let local = offset.to_datetime(Timestamp::now());
         Ok(self.captures.join(capture::dated_path(local)))
@@ -1893,7 +1896,7 @@ impl Core {
                     Ok(Err(error)) => {
                         tracing::warn!(%error, dir = %self.captures.display(), "reading the captures");
                         self.rows.clear();
-                        self.rows_error = Some(TextLine::new(words::unread(&error), Tone::Fault));
+                        self.rows_error = Some(TextLine::new(words::NOT_READ, Tone::Fault));
                     }
                     Err(Unwound) => {
                         tracing::error!(dir = %self.captures.display(), "reading the captures panicked");
@@ -1916,7 +1919,7 @@ impl Core {
                         JobModel::Exported { capture, files, line: words::exported(&done) }
                     }
                     Ok(Err(error)) => {
-                        tracing::warn!(capture, %error, "the export failed");
+                        tracing::warn!(capture, error = words::chain(&error), "the export failed");
                         let line = TextLine::new(words::export_failed(&error), Tone::Fault);
                         JobModel::Failed { line }
                     }
@@ -1949,10 +1952,8 @@ impl Core {
                         let ticket = self.next_ticket();
                         JobModel::ShareReady { ticket, to, paths, mime: mime.to_owned() }
                     }
-                    Ok(Err(line)) => {
-                        tracing::warn!(capture, line = line.text, "the share failed");
-                        JobModel::Failed { line }
-                    }
+                    // `shared` logged why.
+                    Ok(Err(line)) => JobModel::Failed { line },
                     Err(Unwound) => {
                         tracing::error!(capture, "the share panicked");
                         JobModel::Failed { line: TextLine::new(words::SHARE_STOPPED, Tone::Fault) }
@@ -2229,7 +2230,8 @@ impl Core {
             return;
         }
         if let Err(error) = std::fs::create_dir_all(&self.temp) {
-            let line = TextLine::new(wording::creating(&self.temp, &error), Tone::Fault);
+            tracing::warn!(dir = %self.temp.display(), %error, "creating the upload's folder");
+            let line = TextLine::new(wording::UPLOAD_FOLDER_NOT_CREATED, Tone::Fault);
             self.job = Some(Job::Shown(JobModel::Failed { line }));
             return;
         }
@@ -2333,7 +2335,11 @@ fn shared(
         }
         ShareWhat::Export => match capture::export(&row.path, excluded, version) {
             Ok(done) => Ok(Shared { paths: done.files, mime: MIME_EXPORT, unfolded: false }),
-            Err(error) => Err(TextLine::new(words::export_failed(&error), Tone::Fault)),
+            Err(error) => {
+                let chain = words::chain(&error);
+                tracing::warn!(db = %row.path.display(), error = chain, "the share's export failed");
+                Err(TextLine::new(words::export_failed(&error), Tone::Fault))
+            }
         },
     }
 }

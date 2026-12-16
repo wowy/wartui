@@ -509,13 +509,21 @@ fn credentials(keys: &ApiKeys, site: UploadSite) -> Result<Credentials, Missing>
 /// # Errors
 /// [`Refusal`] refuses the whole upload: no site has credentials, the capture holds test data or
 /// cannot be read, a file or directory cannot be written, or [`Options::cancel`] was set. Nothing
-/// is left in the parts directory.
+/// is left in the parts directory. A refusal with a source is logged with it, since a front end
+/// may word the refusal alone.
 pub fn prepare(
     keys: &ApiKeys,
     db: &Path,
     options: &Options,
 ) -> Result<Vec<(UploadSite, Prepare)>, Refusal> {
-    prepare_capped(keys, db, options, PART_CSV)
+    let prepared = prepare_capped(keys, db, options, PART_CSV);
+    if let Err(refusal) = &prepared
+        && std::error::Error::source(refusal).is_some()
+    {
+        // A store's, a file's or an export's error: none holds a key or an SSID.
+        tracing::warn!(db = %db.display(), error = %refusal, detail = ?refusal, "upload not prepared");
+    }
+    prepared
 }
 
 /// [`prepare`], each part at most `cap` bytes of CSV.
@@ -952,7 +960,10 @@ fn upload_on(
     }
     let conn = match open_readwrite(db) {
         Ok(conn) => conn,
-        Err(error) => return unsent(SendError::Capture(error)),
+        Err(error) => {
+            tracing::warn!(db = %db.display(), %error, detail = ?error, "upload's capture not opened");
+            return unsent(SendError::Capture(error));
+        }
     };
     let Prepared { credentials, parts, dir, .. } = prepared;
     let mut attempted = Vec::with_capacity(of);

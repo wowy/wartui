@@ -509,3 +509,44 @@ async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     assert_eq!(problem.bridge, Some(radio.key()));
     app.shutdown().await;
 }
+
+/// A stack's words, which no line the phone shows may hold.
+const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+/// Asserts `text` holds none of [`POISON`].
+fn plain(text: &str) {
+    for word in ["GATT", "257", "CCCD", "D-Bus", "os error"] {
+        assert!(!text.contains(word), "{text}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_says_simulator_did_not_start_when_simulator_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start_with_simulator(deps(dir.path(), None), |_| {
+        Err(wartui_bridge::TransportError::Bluetooth(POISON.to_owned()))
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    let told = until(&app, |model| model.notice.is_some()).await.value;
+    let notice = told.notice.expect("a notice").line;
+    assert_eq!(notice.text, wording::NOT_SIMULATED);
+    plain(&notice.text);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_says_capture_file_not_created_when_captures_directory_cannot_be_made() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A file where the directory goes, so making it fails in the OS's words.
+    std::fs::write(dir.path().join("captures"), POISON).expect("writing the file");
+    let app = idle(dir.path(), 3, None).await;
+    app.send(start(false, 0)).expect("the app takes it");
+    let told = until(&app, |model| {
+        model.notice.as_ref().is_some_and(|notice| notice.line.text == wording::CAPTURE_NOT_CREATED)
+    })
+    .await
+    .value;
+    plain(&told.notice.expect("a notice").line.text);
+    assert_eq!(told.stage, Stage::Idle);
+    app.shutdown().await;
+}

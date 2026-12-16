@@ -118,7 +118,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
-  compile there until it is worded. It names no UniFFI, which CI checks
+  compile there until it is worded. A failure is worded by what failed, and no line shows a
+  stack's own words: they go to the log where the failure is reported. It names no UniFFI, which CI checks
   (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its

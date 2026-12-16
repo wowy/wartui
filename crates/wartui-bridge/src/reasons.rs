@@ -9,6 +9,7 @@
 //! transport words a failure by where it happened, here, and logs the stack's words beside that
 //! line ([`TransportError::said`]; `ble.rs` and `serial.rs` carry them to the log apart from the
 //! reason). [`stack_words_in`] is what the rule refuses, for every crate's wording tests.
+//! [`desktop_words_in`] finds a remedy only a desktop has, for a front end that has none.
 //!
 //! [`samples`] gives one instance of every line, the [`TransportError`]s' included, so a front
 //! end's tests can be fed each one. Its test fails on a public line it leaves out.
@@ -339,6 +340,15 @@ pub fn stack_words_in(text: &str) -> Option<&'static str> {
     status.then_some("status ")
 }
 
+/// The first of a desktop's words found in `text`: `this PC`, a flag (`--device`), a command
+/// (`` `wartui ``) or `sudo`. Several lines here and several [`TransportError`]s name a remedy only
+/// a desktop has, so a front end without one finds them by this rather than by a copy of their
+/// words.
+#[must_use]
+pub fn desktop_words_in(text: &str) -> Option<&'static str> {
+    ["this PC", "--device", "`wartui", "sudo"].into_iter().find(|word| text.contains(word))
+}
+
 /// Whether `word` stands in `text` with no letter, digit or underscore either side.
 fn whole_word(text: &str, word: &str) -> bool {
     let joined = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
@@ -376,7 +386,9 @@ impl LastDown {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLUETOOTH_DROPPED, LastDown, samples, stack_words_in, transport_errors};
+    use super::{
+        BLUETOOTH_DROPPED, LastDown, desktop_words_in, samples, stack_words_in, transport_errors,
+    };
     use crate::TransportError;
 
     #[test]
@@ -417,7 +429,8 @@ mod tests {
             let rest = rest.strip_prefix("fn ").unwrap_or(rest);
             rest.split([':', '(', '<']).next()
         });
-        for name in names.filter(|name| !["samples", "stack_words_in"].contains(name)) {
+        let finders = ["samples", "stack_words_in", "desktop_words_in"];
+        for name in names.filter(|name| !finders.contains(name)) {
             let parts = ["ANSWERED", "NOT_ATTACHED", "NOT_OPENED", "PORT_FORBIDDEN"];
             assert!(body.contains(name) || parts.contains(&name), "{name} is not in samples()");
         }
@@ -490,6 +503,20 @@ mod tests {
         ] {
             assert_eq!(stack_words_in(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn desktop_words_in_finds_each_word_when_text_holds_it() {
+        let found = [
+            ("Bluetooth on this PC is not responding", "this PC"),
+            ("name one with --device XX:YY", "--device"),
+            ("pair once with `wartui bluetooth pair`", "`wartui"),
+            ("`sudo usermod -aG dialout $USER`", "sudo"),
+        ];
+        for (text, word) in found {
+            assert_eq!(desktop_words_in(text), Some(word), "{text}");
+        }
+        assert_eq!(desktop_words_in("the Bluetooth connection dropped"), None);
     }
 
     #[test]

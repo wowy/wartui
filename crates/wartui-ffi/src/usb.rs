@@ -23,6 +23,9 @@
 //! the last link's handles to close among them (`wartui_usb`'s `fd.rs`), and [`UsbPorts::detach`]
 //! comes from the phone's main thread, so what is attached is cloned out first.
 //!
+//! **[`UsbError::Device`]'s detail is a line for the phone to show**, worded by what failed
+//! (`wartui_mobile::wording`). The words of `nusb`, the OS and the runtime go to the log.
+//!
 //! **The object exists on every platform**, so Kotlin and Swift share one generated binding. Only
 //! Linux and Android can open a device by its descriptor (`wartui_usb`'s `//!`). Elsewhere
 //! `attach` says so and no port is ever offered.
@@ -51,6 +54,7 @@ pub enum UsbError {
     NotFound,
     /// The device is not one a link runs over, or it did not give its serial number, which a link
     /// finds it again by. The library took the descriptor and has closed it, so the phone must not.
+    /// `detail` is the phone's line for why, with no stack's words.
     #[error("the USB device cannot be used: {detail}")]
     Device { detail: String },
 }
@@ -117,7 +121,8 @@ mod platform {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use wartui_bridge::pipe::Ports;
-    use wartui_usb::{FdPorts, adopt};
+    use wartui_mobile::wording;
+    use wartui_usb::{FdError, FdPorts, adopt};
 
     use super::UsbError;
     use crate::runtime::runtime;
@@ -149,9 +154,15 @@ mod platform {
             });
             match reading.await {
                 Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(UsbError::Device { detail: error.to_string() }),
+                Ok(Err(error)) => {
+                    tracing::warn!(descriptor = fd, %error, "USB device not offered");
+                    Err(UsbError::Device { detail: detail(&error) })
+                }
                 // A panic, whose unwinding closed the descriptor.
-                Err(error) => Err(UsbError::Device { detail: error.to_string() }),
+                Err(error) => {
+                    tracing::warn!(descriptor = fd, %error, "reading the USB device panicked");
+                    Err(UsbError::Device { detail: wording::USB_DEVICE_NOT_OPENED.to_owned() })
+                }
             }
         }
 
@@ -168,6 +179,55 @@ mod platform {
 
     fn held(slot: &Slot) -> MutexGuard<'_, Option<Arc<FdPorts>>> {
         slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the phone shows for `error`: what failed, never `nusb`'s or the OS's words, which
+    /// [`Attached::attach`] logs. Only the serial number's line is `wartui_usb`'s own, worded for
+    /// the phone.
+    pub(super) fn detail(error: &FdError) -> String {
+        match error {
+            FdError::Layout(_) => wording::NOT_DATA_PORT.to_owned(),
+            FdError::Device(_) | FdError::Configuration(_) => {
+                wording::USB_DEVICE_NOT_OPENED.to_owned()
+            }
+            // Its text leaves its source out.
+            FdError::SerialNumber(_) => error.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use wartui_mobile::wording;
+        use wartui_usb::{FdError, LayoutError};
+
+        use super::detail;
+
+        #[test]
+        fn usb_detail_names_no_stack_words_when_device_is_not_cdc_acm() {
+            let layouts = [
+                LayoutError::NoCommunications,
+                LayoutError::NoData,
+                LayoutError::NoBulk { data: 1, direction: "IN" },
+                LayoutError::NoBulk { data: 1, direction: "OUT" },
+            ];
+            for layout in layouts {
+                let error = FdError::Layout(layout);
+                // The library's own text names CDC-ACM.
+                assert!(error.to_string().contains("CDC-ACM"), "{error}");
+                let shown = detail(&error);
+                assert_eq!(shown, wording::NOT_DATA_PORT, "{error}");
+                assert_eq!(wartui_bridge::reasons::stack_words_in(&shown), None, "{shown}");
+            }
+        }
+
+        #[test]
+        fn usb_detail_says_replug_when_device_does_not_open() {
+            // `nusb`'s errors cannot be built outside it, so the line itself is checked: the
+            // mapping gives it for both, and for a panicked read.
+            let shown = wording::USB_DEVICE_NOT_OPENED;
+            assert_eq!(wartui_bridge::reasons::stack_words_in(shown), None, "{shown}");
+            assert!(shown.ends_with("unplug it and plug it back in"), "{shown}");
+        }
     }
 }
 
