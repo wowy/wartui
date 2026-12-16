@@ -139,21 +139,6 @@ jobs:
           path: ${{ runner.temp }}/rust-crates.txt
           if-no-files-found: error
 
-  # The hand-written Kotlin's format, the binding's smoke test included. It runs here, on every
-  # push and PR, and not in the path-filtered phone workflows, so every Kotlin file is checked
-  # whichever of them runs. It builds nothing, and the runner carries the Android SDK that Gradle
-  # asks for to configure the project.
-  kotlin-format:
-    name: Kotlin format
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: gradle/actions/setup-gradle@v6
-      - name: ktlint
-        working-directory: android
-        run: ./gradlew ktlintCheck
-
   # The portable crates compile for each phone, on every PR: a core change that breaks a phone
   # build fails here, not first in the path-filtered phone workflows on `main`.
   phone-targets:
@@ -209,6 +194,9 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+          # Its cache saves a new ~300 MB entry each run, keyed on the run id, which pushes the
+          # repository past GitHub's 10 GB cache limit and evicts the Gradle and Rust caches.
+          use-cache: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild

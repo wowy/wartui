@@ -305,7 +305,7 @@ so it builds from the same `generated/` and never from the AAR file. Its
 in a running emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin runs
 on a device. `./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
 test's included, against ktlint's defaults, and `./gradlew ktlintFormat` fixes it. CI runs the
-check on every push and PR.
+check when the Kotlin or the Gradle project changes.
 
 **An iOS app** adds `swift/` as a local package (Xcode's "Add Package Dependencies", "Add
 Local", or `.package(path: "…/crates/wartui-ffi/swift")`) and imports `WartuiCore`. Its test runs
