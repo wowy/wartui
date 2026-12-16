@@ -30,6 +30,10 @@ not make — stop and report back rather than improvising a different design.
   `./gradlew --write-verification-metadata sha256 <the task that resolves it>`.
 - Rules stay in Rust. `wartui-app` decides what a view shows, as plain data. Kotlin draws what the
   binding gives it and words it; it does not derive it again.
+- No line a screen shows takes an exception's message. A screen picks its string resource by the
+  error's kind, and a store logs the step and the exception's class. Read
+  [.claude/rules/operator-text.md](../rules/operator-text.md) before adding or changing a line a
+  failure shows.
 
 Keep prose — KDoc, comments, your report — clear and concise: state the point and stop. Present
 tense, per AGENTS.md § Conventions.
