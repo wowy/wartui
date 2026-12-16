@@ -194,7 +194,16 @@ When a connection fails, the `not connected` box says why
 | `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open pairing from a paired host first. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | Update the older end: the device with `wartui update-device` from a computer, or the app. |
-| Any other line, such as `the link ended: the link timed out (GATT status 8)` | Android's own account of the failure. TRY AGAIN. |
+| `could not connect to XX:YY over Bluetooth; check the device is powered and in range`, or `could not connect to XX:YY in 10s; …` | Power the device and come closer. TRY AGAIN. |
+| `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | TRY AGAIN. If it repeats, power-cycle the device. |
+| `XX:YY did not answer as a wartui device over Bluetooth` | TRY AGAIN. |
+| `the Bluetooth connection dropped`, or `the device stopped answering over Bluetooth` | Come closer. TRY AGAIN. |
+| `Bluetooth is not responding on this phone` | Turn Bluetooth off and on, then TRY AGAIN. |
+| `the search for devices failed`, or `could not connect to the device` | TRY AGAIN. |
+
+`XX:YY` is the end of the device's address. Android's own account of a failure, with its status
+number, goes to the phone's log (`adb logcat`) and never to the screen: attach the log to a bug
+report.
 
 ## Over USB
 
@@ -239,7 +248,8 @@ may connect by itself before you tap:
 | `unplug one to connect the other`, under `two devices on USB` | Leave one device plugged in. |
 | `the phone did not open the device: unplug it and plug it back in` | Plug it in again, then CONNECT. |
 | `the USB connection cannot be used: unplug the device and plug it back in` | Plug it in again, then CONNECT. |
-| `the device cannot be used over USB` | The line under it says why. CONNECT tries again. |
+| `the device cannot be used over USB`, over `this is not a wartui device's DATA port` | Move the cable to the device's DATA port, then CONNECT. |
+| `the device cannot be used over USB`, over `the USB device did not open: unplug it and plug it back in` or `the device did not give its serial number: unplug it and plug it back in` | Plug it in again, then CONNECT. |
 
 **CONNECT stays dim while Android's question is up.** If the question is out of sight, as when
 Wartui was left with it up, unplug the device and plug it back in, then CONNECT. Until then Wartui
@@ -255,6 +265,7 @@ USB again:
 | `the device is unplugged` | Plug it in, then TRY AGAIN. |
 | `the phone refused the USB port: unplug the device and plug it back in` | Plug it in again, then TRY AGAIN. |
 | `the USB port did not open: unplug the device and plug it back in` | Plug it in again, then TRY AGAIN. |
+| `the phone's USB port could not be read: unplug the device and plug it back in` | Plug it in again, then TRY AGAIN. |
 | `the device did not answer` | TRY AGAIN. If it stays silent, power-cycle the device. |
 
 TRY AGAIN with nothing plugged in answers `no device is on the phone's USB port`.
