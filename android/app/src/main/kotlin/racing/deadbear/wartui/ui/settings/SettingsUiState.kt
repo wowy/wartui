@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowCard
+import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
@@ -38,6 +39,8 @@ data class SettingsUiState(
     /** The format confirmation's line while it is up. */
     val formatConfirm: TextLine?,
     val map: MapPageState,
+    /** The map's territory overlay, as the core gives it, for the map page's territories box. */
+    val territory: TerritoryModel,
 )
 
 /** What the map page shows of the saved streets, which the phone alone keeps. */

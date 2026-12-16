@@ -116,7 +116,21 @@ fun Shell(
             ) {
                 composable(Tab.Device.name) { DeviceRoute(device) }
                 composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
-                composable(Tab.Map.name) { MapRoute(map, onScan = { open(Tab.Scan) }) }
+                composable(Tab.Map.name) {
+                    MapRoute(
+                        map,
+                        onScan = { open(Tab.Scan) },
+                        // Onto the Settings tab's root, so BACK from the keys page lands on the tab.
+                        onOpenKeys =
+                            dropUnlessResumed {
+                                open(Tab.Settings)
+                                navController.navigate(SETTINGS_KEYS) {
+                                    popUpTo(Tab.Settings.name)
+                                    launchSingleTop = true
+                                }
+                            },
+                    )
+                }
                 composable(Tab.Captures.name) {
                     CapturesRoute(
                         captures,
@@ -138,7 +152,13 @@ fun Shell(
                             ),
                     )
                 }
-                composable(SETTINGS_MAP) { MapPageRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
+                composable(SETTINGS_MAP) {
+                    MapPageRoute(
+                        settings,
+                        onBack = dropUnlessResumed { navController.popBackStack() },
+                        onOpenKeys = dropUnlessResumed { navController.navigate(SETTINGS_KEYS) },
+                    )
+                }
                 composable(SETTINGS_KEYS) { KeysRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() }) }
                 composable(SETTINGS_EXCLUDED) {
                     ExcludedRoute(settings, onBack = dropUnlessResumed { navController.popBackStack() })
@@ -309,12 +329,14 @@ private fun CapturesRoute(
 
 /**
  * The core reads the trail only while the map is on screen: it is told when the tab is shown or
- * the app returns, and when the tab is left or the app goes to the background.
+ * the app returns, and when the tab is left or the app goes to the background. The layers sheet's
+ * API KEYS closes the sheet first, so it is not waiting on return.
  */
 @Composable
 private fun MapRoute(
     map: MapViewModel,
     onScan: () -> Unit,
+    onOpenKeys: () -> Unit,
 ) {
     val state by map.uiState.collectAsStateWithLifecycle()
     // A rotation stops the activity and disposes this route, but the tab stays on screen.
@@ -334,6 +356,13 @@ private fun MapRoute(
                 onScan = onScan,
                 onStyleLoaded = map::styleLoaded,
                 onCameraRest = map::cameraRested,
+                onLayers = map::openLayers,
+                onCloseLayers = map::closeLayers,
+                onTerritories = map::setTerritories,
+                onOpenKeys = {
+                    map.closeLayers()
+                    onOpenKeys()
+                },
             ),
     )
 }
@@ -379,6 +408,7 @@ private fun SettingsRoute(
 private fun MapPageRoute(
     settings: SettingsViewModel,
     onBack: () -> Unit,
+    onOpenKeys: () -> Unit,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
     // The saved streets' size is read each time the page opens: a map shown since may have added to it.
@@ -386,12 +416,17 @@ private fun MapPageRoute(
     MapPage(
         prefs = state.prefs,
         page = state.map,
+        territory = state.territory,
         actions =
             MapPageActions(
                 onStreets = settings::setStreets,
                 onCache = settings::setMapCache,
                 onClear = settings::clearMap,
                 onErrors = settings::setMapErrors,
+                onTerritories = settings::setTerritories,
+                onRefreshAfter = settings::setTerritoryRefresh,
+                onCancelFetch = settings::cancelTerritoryFetch,
+                onOpenKeys = onOpenKeys,
             ),
         onBack = onBack,
     )

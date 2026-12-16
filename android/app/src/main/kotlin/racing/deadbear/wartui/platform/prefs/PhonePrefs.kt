@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
 
@@ -16,6 +17,10 @@ data class PhonePrefsState(
     val mapCache: MapCache = MapCache.Mb100,
     /** MapLibre's error lines in the phone's log, which can name the street tiles that failed. */
     val mapErrorsLogged: Boolean = false,
+    /** The map's WDGWars territories, which it asks WDGWars for while on: off until the operator turns them on. */
+    val territoriesShown: Boolean = false,
+    /** How old a stored territory tile may grow before the map asks for it again. */
+    val territoryRefresh: RefreshAge = RefreshAge.THREE_HOURS,
 )
 
 /**

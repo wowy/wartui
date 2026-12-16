@@ -32,16 +32,21 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.rowCard
 import racing.deadbear.wartui.appcore.settingsModel
+import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
@@ -450,5 +455,65 @@ class SettingsViewModelTest {
             val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
             verifyBlocking(prefs) { update(change.capture()) }
             assertEquals(PhonePrefsState(mapErrorsLogged = true), change.firstValue(PhonePrefsState()))
+        }
+
+    @Test
+    fun `settings view model saves the territories switch when it is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setTerritories(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(territoriesShown = true), change.firstValue(PhonePrefsState()))
+            // The territory sync sends the preference on, not the tab.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model saves refresh after when it is stepped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setTerritoryRefresh(RefreshAge.SIX_HOURS)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(territoryRefresh = RefreshAge.SIX_HOURS), change.firstValue(PhonePrefsState()))
+        }
+
+    @Test
+    fun `settings view model sends cancel when a territory fetch runs`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(map = mapModel(territory = territoryModel(TerritoryState.FETCHING))))
+
+            settings.cancelTerritoryFetch()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.CancelTerritories))
+        }
+
+    @Test
+    fun `settings view model sends no cancel when no territory fetch runs`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(map = mapModel(territory = territoryModel(TerritoryState.READY))))
+
+            settings.cancelTerritoryFetch()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model shows the model territory when it changes`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+            val needsKey = territoryModel(TerritoryState.NEEDS_KEY, line = TextLine("a WDGWars key is needed", Tone.WARNING))
+
+            models.value = appModel(map = mapModel(territory = needsKey))
+            advanceUntilIdle()
+
+            assertEquals(needsKey, settings.uiState.value.territory)
         }
 }

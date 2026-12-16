@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -30,6 +31,7 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
 import java.io.File
@@ -53,6 +55,8 @@ class DataStorePhonePrefsTest {
             units = Units(Distance.FEET, Temperature.FAHRENHEIT),
             mapCache = MapCache.Mb200,
             mapErrorsLogged = true,
+            territoriesShown = true,
+            territoryRefresh = RefreshAge.TWELVE_HOURS,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
@@ -97,6 +101,39 @@ class DataStorePhonePrefsTest {
             val read = prefs.state.filterNotNull().first()
             assertEquals(MapCache.Mb100, read.mapCache)
             assertTrue(read.mapErrorsLogged)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the territory defaults when the file was saved before them`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            // A file holding another preference and neither territory key.
+            store.edit { saved -> saved[booleanPreferencesKey("streets_on_map")] = false }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertFalse(read.territoriesShown)
+            assertEquals(RefreshAge.THREE_HOURS, read.territoryRefresh)
+            assertFalse(read.streetsOnMap)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the default refresh after when its saved name is unknown`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            store.edit { saved ->
+                saved[stringPreferencesKey("territory_refresh")] = "FOUR_HOURS"
+                saved[booleanPreferencesKey("territories_shown")] = true
+            }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(RefreshAge.THREE_HOURS, read.territoryRefresh)
+            assertTrue(read.territoriesShown)
             job.cancelAndJoin()
         }
 
