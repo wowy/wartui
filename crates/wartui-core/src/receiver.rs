@@ -27,8 +27,9 @@
 //! [`LINE_SHARE_PERCENT`] of it, leaving room for the jitter of a receiver's output. A fix costs
 //! [`FIX_BYTES`], and the sky, while it is wanted, [`SKY_BYTES`] a second whatever the rate,
 //! since it goes once a second. A receiver whose line overruns drops sentences, and the view would
-//! then name a rate asked that wartui made it miss. A USB receiver reports a nominal baud, so it
-//! gets the cap of the rate the search settled on.
+//! then name a rate asked that wartui made it miss. A receiver on its own USB ignores the baud, so
+//! it gets the cap of the rate the search settled on: the ladder's first rung, 115200
+//! (`wartui_desktop::discover::BAUD_LADDER`), which holds no rate below the highest.
 
 use crate::nmea::{pmtk220, pmtk314};
 use crate::ubx::{self, RATE_HZ, Sentence, cfg_msg, cfg_rate, valset_host_rate, valset_host_usb};

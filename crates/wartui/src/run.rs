@@ -90,8 +90,8 @@ pub struct Args {
     #[arg(long, hide = true)]
     no_gps_aid: bool,
 
-    /// Line rate of the GPS. Detected when omitted, by trying each of 9600, 38400,
-    /// 4800 and 115200 until one produces valid sentences.
+    /// Line rate of the GPS. Detected when omitted, by trying each of 115200, 38400,
+    /// 9600 and 4800 until one produces valid sentences.
     #[arg(long, value_name = "BAUD")]
     gps_baud: Option<u32>,
 

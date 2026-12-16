@@ -29,10 +29,13 @@ use wartui_core::nmea::Nmea;
 
 /// Line rates to try, in the order they are worth trying.
 ///
-/// 9600 is what most receivers ship at, and u-blox modules are often set to 38400. 4800 is the NMEA
-/// 0183 standard and turns up on older pucks, and 115200 is the rest. A USB-CDC receiver ignores
-/// the rate, so the ladder costs nothing there and is the whole difference on a UART.
-pub const BAUD_LADDER: [u32; 4] = [9_600, 38_400, 4_800, 115_200];
+/// Highest first. A USB-CDC receiver ignores the rate and settles on the first rung, and the rate
+/// written to it is capped by that rung's bytes a second ([`wartui_core::receiver::rate_for`]),
+/// so the first rung must carry the highest rate with the sky on. A receiver behind a USB-to-UART
+/// chip is found once the rung matches, each wrong rung costing one [`PROBE_WINDOW`], so a 9600
+/// puck is found in the third window. 9600 is what most receivers ship at, u-blox modules are
+/// often set to 38400, and 4800 is the NMEA 0183 standard on older pucks.
+pub const BAUD_LADDER: [u32; 4] = [115_200, 38_400, 9_600, 4_800];
 
 /// How many sentences must pass their checksum before an *unknown* port is believed to be a
 /// receiver.

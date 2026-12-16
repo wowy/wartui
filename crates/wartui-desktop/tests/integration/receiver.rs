@@ -1,6 +1,8 @@
 //! Finding an NMEA receiver, against recorded streams rather than a serial port.
 
 use wartui_bridge::ports::{self, ESPRESSIF_VID, PortCandidate, candidate};
+use wartui_core::receiver::rate_for;
+use wartui_core::ubx;
 use wartui_desktop::discover::{
     BAUD_LADDER, SENTENCES_ON_A_NAMED_PORT, SENTENCES_TO_BELIEVE, candidates, looks_like_nmea,
     sentences_in, settle,
@@ -137,7 +139,15 @@ fn discover_settle_skips_port_when_silent() {
     let settled = settle(&ports, &BAUD_LADDER, SENTENCES_TO_BELIEVE, |path, _| {
         if path == "/dev/ttyACM1" { NMEA.to_vec() } else { Vec::new() }
     });
-    assert_eq!(settled, Some(("/dev/ttyACM1", 9_600)));
+    assert_eq!(settled, Some(("/dev/ttyACM1", BAUD_LADDER[0])));
+}
+
+#[test]
+fn discover_first_rung_carries_full_rate_when_sky_shown() {
+    // A receiver on its own USB ignores the rate and settles on the first rung, and the rate
+    // written to it is capped by that rung's line, so a slow first rung would hold it down.
+    let full = *ubx::RATE_HZ.end();
+    assert_eq!(rate_for(full, BAUD_LADDER[0], true), full);
 }
 
 #[test]

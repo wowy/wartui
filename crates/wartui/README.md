@@ -1588,7 +1588,7 @@ nothing and says how many networks it left out.
 - **`--lat`/`--lon` is for testing only.** WDGWars and WiGLE ban fixed positions, so the capture is
   marked as test data: `upload` refuses it, and `export` warns.
 - **A receiver is found without being named.** Each serial port that is not the device or a node is tried
-  at 9600, 38400, 4800, then 115200 baud. The first with two checksum-valid sentences is kept.
+  at 115200, 38400, 9600, then 4800 baud. The first with two checksum-valid sentences is kept.
 - **Self-naming ports (`u-blox`, `GPS`, `GNSS`) only go first.** Common pucks sit behind a generic
   USB-to-UART chip that names nothing, so reading the port settles it.
 - **The search writes nothing and never opens an Espressif port.** That keeps it clear of the device
@@ -1613,7 +1613,9 @@ nothing and says how many networks it left out.
   each time the port opens. A slow line holds the rate lower, and lower still while `g` is open,
   since the sky's `GSA` and `GSV` share the line: at 4800 baud 2 Hz, or 1 Hz with `g` open; at 9600,
   5 Hz, or 1 Hz with `g` open; at 19200, 5 Hz, or 3 Hz with `g` open; from 38400 up, the rate set.
-  Beyond that the receiver would drop sentences. No other command writes to a receiver.
+  Beyond that the receiver would drop sentences. A receiver on its own USB, with no serial chip,
+  ignores the baud and is read at 115200, so it runs at the rate set. No other command writes to a
+  receiver.
 - **`g` shows why a receiver will not lock.** The left side has the fix: 2D or 3D, satellites used,
   time, position, speed, the HDOP accuracy estimate (not a measurement), the port and the rate. The
   right side lists each satellite in view with its signal strength and whether the fix uses it.
