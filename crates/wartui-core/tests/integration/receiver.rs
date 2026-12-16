@@ -1,6 +1,6 @@
 //! A host receiver's configuration: what is written, in what order, and at what rate.
 
-use wartui_core::nmea::{pmtk220, pmtk314};
+use wartui_core::nmea::{pair050, pair062, pmtk220, pmtk314};
 use wartui_core::receiver::{host_config, rate_for};
 use wartui_core::ubx::{
     RATE_HZ, Sentence, cfg_msg, cfg_rate, valset_host_rate, valset_host_usb, valset_rate,
@@ -22,6 +22,13 @@ fn receiver_orders_sentence_set_before_rate_when_sky_is_on() {
         cfg_rate(5),
         pmtk314(5, true),
         pmtk220(5),
+        pair062(Sentence::Gga, 1),
+        pair062(Sentence::Rmc, 1),
+        pair062(Sentence::Gsa, 5),
+        pair062(Sentence::Gsv, 5),
+        pair062(Sentence::Gll, 0),
+        pair062(Sentence::Vtg, 0),
+        pair050(5),
     ];
     assert_eq!(host_config(5, true, 38_400), expected);
 }
@@ -33,7 +40,11 @@ fn receiver_turns_gsa_and_gsv_off_when_sky_is_off() {
     assert!(frames.contains(&cfg_msg(Sentence::Gsv, 0)));
     assert!(frames.contains(&valset_host_rate(3, false)));
     assert!(frames.contains(&pmtk314(3, false)));
+    assert!(frames.contains(&pair062(Sentence::Gsa, 0)));
+    assert!(frames.contains(&pair062(Sentence::Gsv, 0)));
     assert!(!frames.contains(&cfg_msg(Sentence::Gsa, 3)));
+    assert!(!frames.contains(&pair062(Sentence::Gsa, 3)));
+    assert!(!frames.contains(&pair062(Sentence::Gsv, 3)));
 }
 
 #[test]

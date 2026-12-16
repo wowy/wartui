@@ -4,9 +4,12 @@
 //! **Every dialect goes, and each receiver ignores what it does not speak.** A host port says
 //! nothing about the receiver behind it, and asking first would cost a round trip per dialect on
 //! every open. So [`host_config`] writes them all: an M9 or M10 takes `CFG-VALSET`, a u-blox 6, 7
-//! or M8 takes the legacy `CFG-MSG` and `CFG-RATE`, and a MediaTek takes `PMTK314` and `PMTK220`.
-//! A u-blox refuses another generation's frames with a NAK, which the reader logs at `debug`, and
-//! a MediaTek drops binary it cannot parse. Any other receiver keeps its own rate.
+//! or M8 takes the legacy `CFG-MSG` and `CFG-RATE`, a MediaTek takes `PMTK314` and `PMTK220`, and
+//! an Airoha (Quectel's LC29H) takes `PAIR062` and `PAIR050`. A u-blox refuses another
+//! generation's frames with a NAK, which the reader logs at `debug`. A MediaTek or an Airoha drops
+//! binary, and an Airoha answers a `PMTK` with a `$PAIR001` refusal, which the reader takes as an
+//! ordinary sentence. Any other receiver keeps its own rate. The reader writes the frames one at a
+//! time, with the line idle between them (`wartui_desktop::gps`).
 //!
 //! **Two `VALSET`s, not one.** The USB keys ride apart from UART1's, since a receiver refuses a
 //! `VALSET` naming a key it lacks, and an M10 has no USB. Neither turns UART1's output off, as the
@@ -31,7 +34,7 @@
 //! it gets the cap of the rate the search settled on: the ladder's first rung, 115200
 //! (`wartui_desktop::discover::BAUD_LADDER`), which holds no rate below the highest.
 
-use crate::nmea::{pmtk220, pmtk314};
+use crate::nmea::{pair050, pair062, pmtk220, pmtk314};
 use crate::ubx::{self, RATE_HZ, Sentence, cfg_msg, cfg_rate, valset_host_rate, valset_host_usb};
 
 /// The bytes of one fix: a `GGA` and an `RMC`, with their line ends.
@@ -66,5 +69,7 @@ pub fn host_config(rate_hz: u8, sky: bool, baud: u32) -> Vec<Vec<u8>> {
     frames.push(cfg_rate(rate));
     frames.push(pmtk314(rate, sky));
     frames.push(pmtk220(rate));
+    frames.extend(Sentence::ALL.map(|sentence| pair062(sentence, sentence.every(rate, sky))));
+    frames.push(pair050(rate));
     frames
 }

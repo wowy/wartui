@@ -1607,10 +1607,10 @@ nothing and says how many networks it left out.
 - **`run` sets a USB receiver to `[gps] rate-hz` too.** Once the search has settled on a port, or
   `--gps` names one, `run` writes the rate once the receiver speaks on each open of the port, and
   whenever settings' `update rate` moves. A write that fails is tried again each second while the
-  port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is open, and
-  `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10) or a MediaTek receiver takes it; any other
-  keeps its own rate. The receiver keeps none of it through a power cycle, so `run` writes it again
-  each time the port opens. A slow line holds the rate lower, and lower still while `g` is open,
+  port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is
+  open, and `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10), a MediaTek or an Airoha receiver,
+  such as Quectel's LC29H, takes it; any other keeps its own rate. The receiver keeps none of it
+  through a power cycle, so `run` writes it again each time the port opens. A slow line holds the rate lower, and lower still while `g` is open,
   since the sky's `GSA` and `GSV` share the line: at 4800 baud 2 Hz, or 1 Hz with `g` open; at 9600,
   5 Hz, or 1 Hz with `g` open; at 19200, 5 Hz, or 3 Hz with `g` open; from 38400 up, the rate set.
   Beyond that the receiver would drop sentences. A receiver on its own USB, with no serial chip,

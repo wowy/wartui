@@ -52,8 +52,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   serial port. It reads the host's health through an injected `health::HealthReader` and the
   disk's free space through an injected `space::FreeSpace`, which says when a capture ends itself,
   and a host GPS receiver's reader drives its `gps::Gps` from outside the crate, writing the rate
-  and sky `Gps::wanted` asks for in the frames `receiver::host_config` builds: every dialect, u-blox
-  and MediaTek, the sentence set before the rate, capped by the line. It keeps the bridge
+  and sky `Gps::wanted` asks for in the frames `receiver::host_config` builds: every dialect, u-blox,
+  MediaTek and Airoha, the sentence set before the rate, capped by the line. It keeps the bridge
   receiver's navigation database between runs and writes it back at the receiver's power-up
   (`aid`, `engine/aid.rs`), through a directory the runtime alone opens. `territory` is the cache of
   WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was

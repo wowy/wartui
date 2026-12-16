@@ -2,8 +2,8 @@
 //!
 //! A small parser: two sentence types, which carry everything the store has a column for. `GGA` has
 //! altitude, satellite count and dilution of precision. `RMC` has the date, without which no
-//! timestamp can be built. Everything else (`GSV`, `GSA`, `VTG`, proprietary `PMTK` chatter) parses
-//! as valid and unused.
+//! timestamp can be built. Everything else (`GSV`, `GSA`, `VTG`, proprietary `PMTK` and `PAIR`
+//! chatter) parses as valid and unused.
 //!
 //! **`GSA` and `GSV` feed diagnostics only.** They build the [`Sky`] the view's GPS modal shows:
 //! which satellites are in view, how strong, and which the solution uses. Nothing in the store or
@@ -21,8 +21,9 @@
 //! with neither, and matching those on the PRN alone is correct because its PRN ranges are
 //! disjoint.
 //!
-//! It also writes the two sentences that configure a MediaTek receiver on a host port, [`pmtk314`]
-//! and [`pmtk220`], which [`crate::receiver`] orders.
+//! It also writes the sentences that configure a receiver on a host port, which
+//! [`crate::receiver`] orders: a MediaTek's [`pmtk314`] and [`pmtk220`], and an Airoha's
+//! [`pair062`] and [`pair050`].
 //!
 //! **The checksum is mandatory.** Not for line noise on a USB CDC endpoint that has CRCs already,
 //! but because the first read after opening lands mid-sentence, and half of
@@ -662,6 +663,31 @@ pub fn pmtk220(rate_hz: u8) -> Vec<u8> {
     sentence(&format!("PMTK220,{}", 1000 / u16::from(rate)))
 }
 
+/// Airoha's `$PAIR062`: `sentence` once every `every` fixes, 0 for off.
+#[must_use]
+pub fn pair062(sentence: Sentence, every: u8) -> Vec<u8> {
+    self::sentence(&format!("PAIR062,{},{every}", pair_type(sentence)))
+}
+
+/// Airoha's `$PAIR050`: a fix every period at `rate_hz` (clamped to [`crate::ubx::RATE_HZ`]).
+#[must_use]
+pub fn pair050(rate_hz: u8) -> Vec<u8> {
+    let rate = rate_hz.clamp(*crate::ubx::RATE_HZ.start(), *crate::ubx::RATE_HZ.end());
+    sentence(&format!("PAIR050,{}", 1000 / u16::from(rate)))
+}
+
+/// Its type in Airoha's `$PAIR062`.
+const fn pair_type(sentence: Sentence) -> u8 {
+    match sentence {
+        Sentence::Gga => 0,
+        Sentence::Gll => 1,
+        Sentence::Gsa => 2,
+        Sentence::Gsv => 3,
+        Sentence::Rmc => 4,
+        Sentence::Vtg => 5,
+    }
+}
+
 /// `body` as a sentence on the wire: `$`, the body, `*`, its checksum and CR LF.
 fn sentence(body: &str) -> Vec<u8> {
     let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
@@ -1049,5 +1075,37 @@ mod tests {
         for line in [pmtk314(3, true), pmtk220(3)] {
             assert_eq!(Nmea::new().parse(&line), Ok(Report::Other));
         }
+    }
+
+    #[test]
+    fn pair_writes_sentence_rate_byte_for_byte_when_sentence_and_rate_vary() {
+        // Worked out independently; the first two are the bytes an LC29H acknowledged.
+        assert_eq!(pair062(Sentence::Gll, 0), b"$PAIR062,1,0*3F\r\n");
+        assert_eq!(pair062(Sentence::Gsv, 0), b"$PAIR062,3,0*3D\r\n");
+        assert_eq!(pair062(Sentence::Gga, 1), b"$PAIR062,0,1*3F\r\n");
+        assert_eq!(pair062(Sentence::Rmc, 1), b"$PAIR062,4,1*3B\r\n");
+        assert_eq!(pair062(Sentence::Gsa, 5), b"$PAIR062,2,5*39\r\n");
+        assert_eq!(pair062(Sentence::Vtg, 0), b"$PAIR062,5,0*3B\r\n");
+    }
+
+    #[test]
+    fn pair_writes_fix_interval_byte_for_byte_when_rate_is_in_range_or_clamped() {
+        assert_eq!(pair050(5), b"$PAIR050,200*21\r\n");
+        assert_eq!(pair050(1), b"$PAIR050,1000*12\r\n");
+        assert_eq!(pair050(0), pair050(1));
+        assert_eq!(pair050(9), pair050(5));
+    }
+
+    #[test]
+    fn pair_sentences_pass_their_own_checksum_when_parsed() {
+        for line in [pair062(Sentence::Gsv, 3), pair050(3)] {
+            assert_eq!(Nmea::new().parse(&line), Ok(Report::Other));
+        }
+    }
+
+    #[test]
+    fn nmea_reports_other_when_airoha_acknowledges_a_command() {
+        // An Airoha answers each `PAIR` command with `$PAIR001,<command>,<result>`.
+        assert_eq!(Nmea::new().parse(b"$PAIR001,062,0*3F\r\n"), Ok(Report::Other));
     }
 }

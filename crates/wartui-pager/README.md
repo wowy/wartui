@@ -157,11 +157,11 @@ the search of the USB-A port. Text too long for the header is cut with `...`, an
 
 The settings' `update rate` sets the receiver read, the device's or the USB one, from 1 to 5 fixes a
 second. wartui writes it to a USB receiver once the receiver speaks on each open of the port, and
-whenever the row moves, for a u-blox (6 to M10) or a MediaTek receiver. Any other keeps its own
-rate. A slow line holds the rate lower, and lower still while the GPS screen is open, since its
-satellites share the line: 2 Hz at 4800 baud, and 1 Hz there or at 9600 with the screen open. A
-receiver on its own USB, with no serial chip, ignores the baud and is read at 115200, so it runs at
-the rate set.
+whenever the row moves, for a u-blox (6 to M10), a MediaTek or an Airoha receiver, such as
+Quectel's LC29H. Any other keeps its own rate. A slow line holds the rate lower, and lower still
+while the GPS screen is open, since its satellites share the line: 2 Hz at 4800 baud, and 1 Hz there
+or at 9600 with the screen open. A receiver on its own USB, with no serial chip, ignores the baud
+and is read at 115200, so it runs at the rate set.
 
 The GPS screen's last row is the rate the receiver runs at, from the times of its own fixes:
 `rate 5 Hz`, or `rate -` before two fixes in a row. Once it has run below the rate it was set to for

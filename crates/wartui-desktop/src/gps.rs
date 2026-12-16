@@ -29,7 +29,11 @@
 //! receiver behind it is still booting, and a receiver that is talking has booted. That is safe
 //! because the port has proven it talks NMEA, the fleet's boards are never opened, and a port
 //! named with `--gps` is the operator's instruction. With nothing asked for, as in every command
-//! but a capture, it writes nothing. A write that goes through is noted on the receiver
+//! but a capture, it writes nothing. The frames go one at a time, with the line idle for
+//! [`FRAME_GAP`] after each has left it: an LC29H lost the end of the 398-byte set sent in one
+//! burst, and took all of it with 2 ms between frames. The wait counts each frame's time on the
+//! wire, since a write returns once the bytes are in the kernel's buffer, before they leave; at
+//! 4800 baud a 60-byte frame takes 125 ms. A write that goes through is noted on the receiver
 //! ([`Gps::note_written`]), at the rate the line allows, for the view to hold the receiver to. A
 //! failed write is tried again every [`WRITE_RETRY`] while the port stays open. It shows no line
 //! of its own and changes no status: a port that is gone fails its next read and says so. Its
@@ -67,10 +71,15 @@ use crate::discover::{self, BAUD_LADDER, PROBE_WINDOW};
 /// How long a read blocks before the reader looks at its stop and stand-down flags again.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// First retry delay after the port fails, doubling to [`MAX_BACKOFF`].
 /// How long after a failed write to a receiver the reader tries again.
 const WRITE_RETRY: Duration = Duration::from_secs(1);
 
+/// The idle time on the line between two configuration frames, after the first has left it. An
+/// LC29H lost the end of the 398-byte set sent in one burst, and took all of it with 2 ms between
+/// frames, so 20 ms leaves a wide margin.
+const FRAME_GAP: Duration = Duration::from_millis(20);
+
+/// First retry delay after the port fails, doubling to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_millis(250);
 
 /// Slowest retry: an unplugged puck is worth checking for every few seconds.
@@ -520,13 +529,19 @@ impl<'a> Reader<'a> {
                 && retry_at.is_none_or(|at| Instant::now() >= at)
             {
                 let (rate_hz, sky) = (wanted.rate_hz, wanted.sky);
-                match write_frames(port.as_mut(), &host_config(rate_hz, sky, baud)) {
+                let frames = host_config(rate_hz, sky, baud);
+                match write_frames(port.as_mut(), &frames, baud, |wait| {
+                    self.pause(wait);
+                    !self.halted()
+                }) {
                     Ok(()) => {
                         written = Some(wanted.revision);
                         retry_at = None;
                         self.gps.note_written(rate_for(rate_hz, baud, sky));
                         tracing::debug!(port = %path, rate_hz, sky, baud, "set the GPS rate");
                     }
+                    // Halted between frames: the port is let go, and nothing failed.
+                    Err(_) if self.halted() => {}
                     Err(e) => {
                         retry_at = Some(Instant::now() + WRITE_RETRY);
                         if !write_failed {
@@ -560,11 +575,22 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Write each of `frames` whole to `port`. A port with no room reads as `TimedOut`, and is waited
-/// on for at most [`READ_TIMEOUT`] in all, so a stuck port holds the reader no longer than a read.
-fn write_frames(port: &mut dyn ReceiverPort, frames: &[Vec<u8>]) -> std::io::Result<()> {
-    let until = Instant::now() + READ_TIMEOUT;
-    for frame in frames {
+/// Write each of `frames` whole to `port`, a line at `baud`, with the line idle for [`FRAME_GAP`]
+/// between consecutive frames. Each wait goes through `pause`, which returns whether to go on; a
+/// halt ends the set with [`ErrorKind::Interrupted`]. A port with no room reads as `TimedOut`, and
+/// is waited on for at most [`READ_TIMEOUT`] per frame, so a stuck port holds the reader no longer
+/// than a read for each frame.
+fn write_frames(
+    port: &mut dyn ReceiverPort,
+    frames: &[Vec<u8>],
+    baud: u32,
+    mut pause: impl FnMut(Duration) -> bool,
+) -> std::io::Result<()> {
+    for (i, frame) in frames.iter().enumerate() {
+        if i > 0 && !pause(on_the_wire(frames[i - 1].len(), baud) + FRAME_GAP) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let until = Instant::now() + READ_TIMEOUT;
         let mut left = frame.as_slice();
         while !left.is_empty() {
             match port.write(left) {
@@ -580,6 +606,12 @@ fn write_frames(port: &mut dyn ReceiverPort, frames: &[Vec<u8>]) -> std::io::Res
     }
     // No flush: on a tty it waits for the line to drain, with no limit.
     Ok(())
+}
+
+/// How long `bytes` take to leave a line at `baud`: ten bits a byte.
+fn on_the_wire(bytes: usize, baud: u32) -> Duration {
+    let micros = (bytes as u64).saturating_mul(10_000_000) / u64::from(baud.max(1));
+    Duration::from_micros(micros)
 }
 
 /// What to say when a search came back with nothing.
@@ -668,8 +700,8 @@ mod tests {
         scripts: HashMap<String, Script>,
         opened: Vec<(String, u32)>,
         unplugged: HashSet<String>,
-        /// Every write, by the path it went to, in order.
-        written: Vec<(String, Vec<u8>)>,
+        /// Every write, by the path it went to and when, in order.
+        written: Vec<(String, Vec<u8>, Instant)>,
         /// Paths whose writes fail.
         unwritable: HashSet<String>,
         /// Paths whose next writes fail, and how many.
@@ -715,7 +747,19 @@ mod tests {
         /// Every byte written to `path` so far, in order.
         fn written_to(&self, path: &str) -> Vec<u8> {
             let bench = self.bench();
-            bench.written.iter().filter(|(to, _)| to == path).flat_map(|(_, b)| b.clone()).collect()
+            bench
+                .written
+                .iter()
+                .filter(|(to, _, _)| to == path)
+                .flat_map(|(_, bytes, _)| bytes.clone())
+                .collect()
+        }
+
+        /// Every write to `path` so far, with when it was made, in order.
+        fn writes_to(&self, path: &str) -> Vec<(Vec<u8>, Instant)> {
+            let bench = self.bench();
+            let to_path = bench.written.iter().filter(|(to, _, _)| to == path);
+            to_path.map(|(_, bytes, at)| (bytes.clone(), *at)).collect()
         }
 
         /// Whether anything at all has been written.
@@ -821,7 +865,7 @@ mod tests {
                 *left -= 1;
                 return Err(std::io::Error::other("the device is gone"));
             }
-            bench.written.push((self.path.clone(), buf.to_vec()));
+            bench.written.push((self.path.clone(), buf.to_vec(), Instant::now()));
             Ok(buf.len())
         }
 
@@ -1221,6 +1265,26 @@ mod tests {
         std::thread::sleep(READ_TIMEOUT * 2);
         assert!(!ports.wrote_anything());
         gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_pauses_between_frames_when_writing_config() {
+        // A receiver's command parser overruns on the whole set in one burst, so each frame goes
+        // alone, after the one before it has left the line and the line has been idle a while.
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(talk()));
+        let gps = spawn_wanting(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), &ports, Some(5));
+        let frames = host_config(5, false, 9_600);
+        assert!(eventually(|| ports.writes_to("/dev/ttyACM0").len() >= frames.len()));
+        gps.stop();
+        let writes = ports.writes_to("/dev/ttyACM0");
+        let written: Vec<&Vec<u8>> = writes.iter().map(|(bytes, _)| bytes).collect();
+        assert_eq!(written, frames.iter().collect::<Vec<_>>(), "one write per frame");
+        for (i, pair) in writes.windows(2).enumerate() {
+            let gap = pair[1].1.duration_since(pair[0].1);
+            let least = on_the_wire(frames[i].len(), 9_600) + FRAME_GAP;
+            assert!(gap >= least, "frame {}: {gap:?} after the one before, under {least:?}", i + 1);
+        }
     }
 
     #[test]
