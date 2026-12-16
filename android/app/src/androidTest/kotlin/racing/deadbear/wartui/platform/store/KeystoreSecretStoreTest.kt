@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import racing.deadbear.wartui.appcore.LogcatLog
 import java.io.File
 
 /**
@@ -14,7 +15,7 @@ import java.io.File
 class KeystoreSecretStoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private val store = KeystoreSecretStore(File(context.cacheDir, "api-keys-test"), "wartui-api-keys-test")
+    private val store = KeystoreSecretStore(File(context.cacheDir, "api-keys-test"), "wartui-api-keys-test", LogcatLog())
 
     @AfterEach
     fun tearDown() {

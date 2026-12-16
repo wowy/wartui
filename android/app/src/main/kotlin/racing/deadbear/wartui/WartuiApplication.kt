@@ -182,8 +182,8 @@ class WartuiApplication : Application() {
         val location = LocationFeed()
         val health = HealthFeed()
         val usbPorts = UsbPorts()
-        val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS)
-        val store = FileSettingsStore(File(filesDir, SETTINGS_FILE))
+        val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
+        val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
         settings =
             SettingsGate(
                 file = File(filesDir, SETTINGS_FILE),

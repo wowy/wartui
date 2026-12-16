@@ -2,6 +2,7 @@ package racing.deadbear.wartui.platform.store
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.SecretStore
 import racing.deadbear.wartui.core.StoreFailure
 import java.io.File
@@ -20,22 +21,26 @@ import javax.crypto.spec.GCMParameterSpec
  * The binding's [SecretStore]: the API keys' text sealed with an AES-GCM key the Android Keystore
  * holds, and kept as ciphertext in [file], in the app's private storage.
  *
- * The key never leaves the Keystore, and the plaintext is never logged or written anywhere else;
- * a failure's detail names the operation, never the text. A file whose key is gone, as after the
- * Keystore was cleared, fails to load rather than reading as no keys, so the settings refuse to
- * open and the operator's reset clears both.
+ * The key never leaves the Keystore, and the plaintext is never logged or written anywhere else.
+ * A file whose key is gone, as after the Keystore was cleared, fails to load rather than reading
+ * as no keys, so the settings refuse to open and the operator's reset clears both.
  *
  * The Keystore also fails with unchecked exceptions, `ProviderException` and
  * `IllegalStateException` among them. Each is a [StoreFailure] too: [load] runs as the settings
  * open at launch, and one escaping would crash the app on every launch rather than reach the
- * reset. Its detail names the operation and the exception's class alone, as its message is
- * unvetted.
+ * reset.
+ *
+ * Every failure's detail is the step and the exception's class, never its message. The binding
+ * logs a failed save's detail, an exception's message is unvetted, and this store holds the keys,
+ * which no log may carry. The binding drops a failed [load]'s detail, so [load] logs its failure
+ * to [log] here, as the step, the file and the class.
  *
  * The file is the IV's length, the IV, then the ciphertext with its tag.
  */
 class KeystoreSecretStore(
     private val file: File,
     private val alias: String,
+    private val log: AppLog,
 ) : SecretStore,
     ClearableSecrets {
     override fun load(): String? {
@@ -43,26 +48,26 @@ class KeystoreSecretStore(
             try {
                 file.readBytes()
             } catch (e: FileNotFoundException) {
-                if (file.exists()) throw failure("reading the keys' file", e) else return null
+                if (file.exists()) throw unread("reading the keys' file", e) else return null
             } catch (e: IOException) {
-                throw failure("reading the keys' file", e)
+                throw unread("reading the keys' file", e)
             }
         return try {
-            val key = existingKey() ?: throw StoreFailure.Failed("the Keystore holds no key for the stored API keys")
+            val key = existingKey() ?: throw unread("opening the stored API keys", NO_KEY)
             val buffer = ByteBuffer.wrap(sealed)
             val iv = ByteArray(buffer.get().toInt() and 0xFF).also(buffer::get)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(sealed, buffer.position(), buffer.remaining()))
         } catch (e: GeneralSecurityException) {
-            throw failure("opening the stored API keys", e)
+            throw unread("opening the stored API keys", e)
         } catch (e: IOException) {
-            throw failure("opening the Keystore", e)
+            throw unread("opening the Keystore", e)
         } catch (e: BufferUnderflowException) {
             // A truncated file: its IV runs past its end.
-            throw failure("opening the stored API keys", e)
+            throw unread("opening the stored API keys", e)
         } catch (e: RuntimeException) {
-            throw unchecked("opening the stored API keys", e)
+            throw unread("opening the stored API keys", e)
         }
     }
 
@@ -84,7 +89,7 @@ class KeystoreSecretStore(
             } catch (e: IOException) {
                 throw failure("opening the Keystore", e)
             } catch (e: RuntimeException) {
-                throw unchecked("sealing the API keys", e)
+                throw failure("sealing the API keys", e)
             }
         try {
             writeAtomically(file, sealed)
@@ -103,7 +108,7 @@ class KeystoreSecretStore(
         } catch (e: IOException) {
             throw failure("deleting the API keys' key", e)
         } catch (e: RuntimeException) {
-            throw unchecked("deleting the API keys' key", e)
+            throw failure("deleting the API keys' key", e)
         }
     }
 
@@ -124,21 +129,37 @@ class KeystoreSecretStore(
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
 
+    /** The step and why it failed: an exception's class, never its message. */
+    private fun failure(
+        doing: String,
+        why: String?,
+    ) = StoreFailure.Failed(listOfNotNull(doing, why).joinToString(": "))
+
     private fun failure(
         doing: String,
         e: Exception,
-    ) = StoreFailure.Failed(listOfNotNull(doing, e::class.simpleName, e.message).joinToString(": "))
+    ) = failure(doing, e::class.simpleName)
 
-    private fun unchecked(
+    /** A failed [load]'s [failure], logged, since the binding drops a read's detail. */
+    private fun unread(
         doing: String,
-        e: RuntimeException,
-    ) = StoreFailure.Failed(listOfNotNull(doing, e::class.simpleName).joinToString(": "))
+        why: String?,
+    ): StoreFailure {
+        log.warn("$doing failed (${file.name}): $why")
+        return failure(doing, why)
+    }
+
+    private fun unread(
+        doing: String,
+        e: Exception,
+    ) = unread(doing, e::class.simpleName)
 
     private companion object {
         const val PROVIDER = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_BITS = 256
         const val TAG_BITS = 128
+        const val NO_KEY = "the Keystore holds no key for them"
     }
 }
 

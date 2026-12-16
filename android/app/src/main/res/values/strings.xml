@@ -211,8 +211,11 @@
     <!-- Settings that cannot be opened, in place of the tabs. -->
     <string name="settings_refused_title">The settings could not be opened</string>
     <string name="settings_refused_why">Wartui does not run on defaults in their place: a capture would record the networks you excluded.</string>
-    <string name="settings_refused_read">They could not be read: %1$s</string>
+    <string name="settings_refused_read">They could not be read.</string>
+    <!-- Where the file fails to parse: line 4, column 9. -->
     <string name="settings_refused_malformed">They are not valid settings: %1$s</string>
+    <!-- The same, when the parser names no place. -->
+    <string name="settings_refused_malformed_nowhere">They are not valid settings.</string>
     <string name="settings_refused_invalid">They break a rule: %1$s</string>
     <string name="settings_refused_place">file</string>
     <string name="settings_reset">RESET SETTINGS</string>

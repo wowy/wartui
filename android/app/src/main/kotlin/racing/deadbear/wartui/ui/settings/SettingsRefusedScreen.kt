@@ -58,7 +58,7 @@ fun SettingsRefusedScreen(
     ) {
         Wordmark(Mark.Wartui)
         Text(text = stringResource(R.string.settings_refused_title), color = colors.fault, style = WartuiTheme.type.body)
-        // The error's own text, whole: the operator may need it to mend the file by hand.
+        // What is wrong, in the file's own terms where it has them, so the operator can mend it by hand.
         Text(text = worded(error), color = colors.text, style = WartuiTheme.type.body)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatusLine(stringResource(R.string.settings_refused_place), Tone.Hint)
@@ -101,10 +101,10 @@ private val SettingsException.place: String
 
 @Composable
 private fun worded(error: SettingsException): String =
-    when (error) {
-        is SettingsException.Read -> stringResource(R.string.settings_refused_read, error.detail)
-        is SettingsException.Malformed -> stringResource(R.string.settings_refused_malformed, error.detail)
-        is SettingsException.Invalid -> stringResource(R.string.settings_refused_invalid, worded(error.reason))
+    when (val line = refusalLine(error)) {
+        is RefusalLine.Plain -> stringResource(line.text)
+        is RefusalLine.At -> stringResource(line.text, line.detail)
+        is RefusalLine.Broken -> stringResource(line.text, worded(line.rule))
     }
 
 @Composable
@@ -142,9 +142,13 @@ private fun SettingsRefusedPreview(
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun SettingsRefusedMalformedPreview() {
-    SettingsRefusedPreview(
-        SettingsException.Malformed(SAMPLE_PLACE, "TOML parse error at line 4, column 9: expected `=`"),
-    )
+    SettingsRefusedPreview(SettingsException.Malformed(SAMPLE_PLACE, "line 4, column 9"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun SettingsRefusedReadPreview() {
+    SettingsRefusedPreview(SettingsException.Read(SAMPLE_PLACE))
 }
 
 @Preview(widthDp = 411, heightDp = 1100)

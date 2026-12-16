@@ -759,7 +759,7 @@ private fun CapturesLoadingPreview() {
 @Composable
 private fun CapturesErrorPreview() {
     CapturesPreview(
-        SampleList.copy(rows = emptyList(), error = previewLine("the captures could not be read: permission denied", CoreTone.FAULT)),
+        SampleList.copy(rows = emptyList(), error = previewLine("the captures could not be read", CoreTone.FAULT)),
     )
 }
 
