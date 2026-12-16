@@ -48,12 +48,12 @@ use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use tokio::sync::OnceCell;
 use wartui_bridge::pipe::{
-    Connected, Connection, Incoming, Radio, RadioError, RadioErrorKind, RadioTraits, Recalled,
-    Sighting, WriteKind,
+    Connected, Connection, Incoming, QUEUE, Radio, RadioError, RadioErrorKind, RadioTraits,
+    Recalled, Sighting, WriteKind,
 };
 use wartui_proto::ble::{DOWN_UUID, ID_UUID, UP_UUID, advertised_octets};
 
-use incoming::{QUEUE, queued};
+use incoming::queued;
 
 /// How many times a scan reads a device that carries no id before it leaves it alone.
 const ID_READS: u8 = 3;

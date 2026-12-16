@@ -48,7 +48,7 @@
 //! - The driver does not read that stream while a write waits for its answer or while the engine's
 //!   queue is full. An adapter holds what arrives meanwhile, in order. One that cannot hold it
 //!   ends the stream with an [`Incoming::Dropped`], never with a silent gap, which would cut a
-//!   frame.
+//!   frame. An [`Inbox`] does both, bounded at [`QUEUE`] (`inbox.rs`).
 //! - [`RadioErrorKind::NotBonded`] is the peer's ATT Insufficient Authentication or Encryption
 //!   answer to a subscription or a write request.
 //! - [`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`] and
@@ -87,6 +87,10 @@ use futures_util::stream::BoxStream;
 
 use crate::TransportError;
 use crate::ports::PortCandidate;
+
+mod inbox;
+
+pub use inbox::{Inbox, QUEUE, inbox};
 
 /// The longest a read or a write on a [`SerialPipe`] blocks before failing with `TimedOut`.
 ///

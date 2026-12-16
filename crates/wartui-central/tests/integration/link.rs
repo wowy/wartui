@@ -7,8 +7,9 @@ use futures_util::stream::BoxStream;
 use wartui_bridge::LinkEvent;
 use wartui_bridge::ble::BleTransport;
 use wartui_bridge::pipe::{
-    Connection, Incoming, Radio as _, RadioError, RadioErrorKind, Sighting, WriteKind,
+    Connection, Incoming, QUEUE, Radio as _, RadioError, RadioErrorKind, Sighting, WriteKind,
 };
+use wartui_bridge::reasons::FELL_BEHIND;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::spec::BridgeSpec;
 use wartui_central::{BondStore, CentralRadio, PairError};
@@ -289,6 +290,25 @@ async fn subscription_carries_every_notification_in_order_when_a_burst_arrives()
         assert!(next(&mut incoming).await == Some(Incoming::Notified(sent)), "notification {n}");
     }
     assert!(connection.is_connected().await);
+}
+
+#[tokio::test]
+async fn subscription_ends_with_fell_behind_when_queue_fills() {
+    let rig = Rig::paired().await;
+    let mut connection = rig.connect().await;
+    let incoming = within(connection.subscribe()).await.unwrap();
+    let sent: Vec<Vec<u8>> = (0..=QUEUE).map(|n| n.to_le_bytes().to_vec()).collect();
+    rig.device.notify(sent.clone());
+    // The write's answer follows the burst on the link, and the radio forwards each notification
+    // before it reads the next packet, so the queue has taken them all. Nothing read meanwhile.
+    until(|| rig.device.seen().notified == sent.len()).await;
+    within(connection.write(b"x", WriteKind::Request)).await.unwrap();
+    let read: Vec<Incoming> = within(incoming.collect()).await;
+
+    // The one that found the queue full is lost, and the reason comes behind the rest.
+    let mut want: Vec<Incoming> = sent.into_iter().take(QUEUE).map(Incoming::Notified).collect();
+    want.push(Incoming::Dropped(RadioError::new(RadioErrorKind::Other, FELL_BEHIND)));
+    assert!(read == want, "{} items, ending {:?}", read.len(), read.last());
 }
 
 #[tokio::test]

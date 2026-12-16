@@ -44,9 +44,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `main.rs::open` is the one place a link is picked. It also owns what the OS says a serial port
   is (`ports`) and the judgments made on that, so anything else that opens a device shares one
   description. Every line a transport gives the operator is in `reasons`, worded by the call that
-  failed; the stack's and the OS's own words go to the log. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
-  `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
-  `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
+  failed; the stack's and the OS's own words go to the log. Both transports are generic over the
+  byte pipes in `pipe` (`pipe::Ports`, `pipe::Radio`), whose adapters are `wartui-desktop`'s,
+  `wartui-usb`'s, `wartui-central`'s and `wartui-ffi`'s. Each `pipe::Radio` adapter hands Up's
+  notifications to the driver through a `pipe::Inbox`, a fixed queue that ends the link when it
+  fills. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
   `wartui-desktop`, and `wartui-central`'s `CentralRadio`.
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
   serial port. It reads the host's health through an injected `health::HealthReader` and the
@@ -143,9 +145,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`, write nothing while searching and write the port they settle on
   its rate) and `discover` (which ports the search listens to and what
-  counts as a receiver), `radio::BleRadio` on btleplug, with a task that queues a link's
-  notifications for the driver (`radio::incoming`), `bluez` (BlueZ's pairing calls, and the
-  `Pairer` over them that `wartui bluetooth pair` runs the flow on), `health` (the Raspberry Pi
+  counts as a receiver), `radio::BleRadio` on btleplug, with a task that reads a link's
+  notifications into its `pipe::Inbox` for the driver (`radio::incoming`), `bluez` (BlueZ's
+  pairing calls, and the `Pairer` over them that `wartui bluetooth pair` runs the flow on),
+  `health` (the Raspberry Pi
   reader), `config` (the `wartui.toml` file, the desktop's `SettingsStore`, and `state_dir`, where a
   front end keeps fetched images and the GPS receiver's saved databases), `clock` (whether the
   host's clock may be given to the GPS receiver), `log` (the `--log-file` a front end writes,

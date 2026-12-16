@@ -8,6 +8,7 @@ use futures_util::StreamExt as _;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_bridge::pipe::{self, Incoming, RadioError, RadioErrorKind, Sighting, WriteKind};
+use wartui_bridge::reasons::FELL_BEHIND;
 use wartui_ffi::{
     BridgeNearby, Completion, DriverError, Heard, Radio, RadioDriver, bridges_nearby,
 };
@@ -283,6 +284,25 @@ async fn radio_yields_drop_once_when_dropped_twice() {
     radio.dropped("p".to_owned(), gone());
     let read = timeout(WAIT, incoming.collect::<Vec<_>>()).await.expect("ended in time");
     assert_eq!(read, vec![Incoming::Dropped(gone())]);
+}
+
+#[tokio::test]
+async fn radio_ends_stream_with_fell_behind_when_queue_fills() {
+    let (radio, mut requests) = scripted();
+    let incoming = subscribed(&radio, &mut requests).await;
+    // The driver reads nothing meanwhile, as while a write waits for its answer.
+    for n in 0..=pipe::QUEUE {
+        radio.notified("p".to_owned(), n.to_le_bytes().to_vec());
+    }
+    // The subscription is over, so a late drop has nothing to end.
+    radio.dropped("p".to_owned(), gone());
+    let read = timeout(WAIT, incoming.collect::<Vec<_>>()).await.expect("ended in time");
+
+    // The one that found the queue full is lost, and the reason comes behind the rest.
+    let mut want: Vec<Incoming> =
+        (0..pipe::QUEUE).map(|n| Incoming::Notified(n.to_le_bytes().to_vec())).collect();
+    want.push(Incoming::Dropped(RadioError::new(RadioErrorKind::Other, FELL_BEHIND)));
+    assert!(read == want, "{} items, ending {:?}", read.len(), read.last());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

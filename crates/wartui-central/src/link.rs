@@ -8,11 +8,10 @@ use std::time::Duration;
 
 use bt_hci::param::Status;
 use futures_util::FutureExt as _;
-use tokio::sync::mpsc;
 use trouble_host::attribute::{Characteristic, Uuid};
 use trouble_host::connection::ConnectionEvent;
 use trouble_host::{BleHostError, Error, PairingFailedReason};
-use wartui_bridge::pipe::{Incoming, RadioError, RadioErrorKind, WriteKind};
+use wartui_bridge::pipe::{self, Inbox, RadioError, RadioErrorKind, WriteKind};
 use wartui_proto::ble::{DOWN_UUID, SERVICE_UUID, UP_UUID};
 
 use crate::actor::{Client, Connection, Host, Transport};
@@ -283,28 +282,29 @@ pub(crate) async fn pair<T: Transport>(
 /// dropped untold, as it is when the radio ends.
 struct Up {
     handle: u16,
-    incoming: mpsc::UnboundedSender<Incoming>,
+    incoming: Inbox,
     radio: Arc<Shared>,
     told: bool,
 }
 
 impl Up {
-    fn notified(&self, bytes: &[u8]) {
-        // Unbounded, so the receive loop never waits on the driver. The air is slower than the
-        // driver, which reads the stream for as long as it holds the link.
-        let _ = self.incoming.send(Incoming::Notified(bytes.to_vec()));
+    fn notified(&mut self, bytes: &[u8]) {
+        // The inbox never waits, so neither does the receive loop. It holds `pipe::QUEUE` while
+        // the driver is not reading, and one more ends the stream with the reason: the driver
+        // then closes the link.
+        self.incoming.notified(bytes.to_vec());
     }
 
     fn dropped(mut self, error: RadioError) {
         self.told = true;
-        let _ = self.incoming.send(Incoming::Dropped(error));
+        self.incoming.dropped(error);
     }
 }
 
 impl Drop for Up {
     fn drop(&mut self) {
         if !self.told {
-            let _ = self.incoming.send(Incoming::Dropped(self.radio.ended()));
+            self.incoming.dropped(self.radio.ended());
         }
     }
 }
@@ -350,7 +350,7 @@ impl Held {
         let refused = stack.metrics(|metrics| metrics.rx_errors);
         let up = RefCell::new(None::<Up>);
         let forward = |handle: u16, bytes: &[u8]| {
-            if let Some(up) = up.borrow().as_ref()
+            if let Some(up) = up.borrow_mut().as_mut()
                 && up.handle == handle
             {
                 up.notified(bytes);
@@ -467,7 +467,7 @@ async fn serve<T: Transport>(
                 let _ = reply.send(Err(undiscovered()));
                 return;
             };
-            let (incoming, stream) = mpsc::unbounded_channel();
+            let (incoming, stream) = pipe::inbox(pipe::QUEUE);
             let radio = Arc::clone(radio);
             // In place before the subscription is written, which `GattClient::subscribe` does in
             // the other order.

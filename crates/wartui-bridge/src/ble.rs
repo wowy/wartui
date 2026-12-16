@@ -184,8 +184,9 @@
 //! it writes, so one `--log-file` run or one logcat holds both, and no screen shows them.
 //! [`find_advertiser`] has no supervisor, so it logs its own failure's words. A failure is logged
 //! once, where it is reported, and a repeat is one that says the same line in the same words. A
-//! driver's own line is the exception: a desktop's driver ends a link it fell behind on with
-//! [`reasons::FELL_BEHIND`], which no stack says, and that line is passed through.
+//! driver's own line is the exception: an adapter's [`Inbox`](crate::pipe::Inbox) ends a link it
+//! fell behind on with [`reasons::FELL_BEHIND`], which no stack says, and that line is passed
+//! through.
 //!
 //! **The search's calls are timed too.** A phone's stack answers when it does, which with
 //! Bluetooth off or a callback lost may be never, so the recall of the remembered address, a

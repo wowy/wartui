@@ -53,9 +53,10 @@
 //! margin: the notification queue holds all that one turn of the client's task can move, and the
 //! pool covers both directions' queues, which the assertions below hold the crate's features to.
 //!
-//! From the listener to the driver the channel is unbounded, so the runner never waits on the
-//! driver. What bounds it is the air, at some tens of kilobytes a second, and a driver that reads
-//! for as long as it holds the link.
+//! From the listener to the driver the notifications pass a `pipe::Inbox`, which never waits, so
+//! neither does the runner. It holds `pipe::QUEUE` notifications while the driver is not reading,
+//! and one more ends the stream with the reason, `reasons::FELL_BEHIND`, behind those held: the
+//! driver closes the link and reconnects. A notification is never dropped to make room.
 //!
 //! # The bonds
 //!
