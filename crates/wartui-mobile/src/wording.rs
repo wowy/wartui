@@ -1544,11 +1544,25 @@ mod tests {
                 map::TERRITORY_FETCHING,
                 map::TERRITORY_PART_MISSING,
                 map::TERRITORY_STOPPED,
+                map::KEEP_STARTING,
+                map::KEEP_CANCELED,
+                map::KEEP_NO_POSITION,
             ]
             .map(str::to_owned),
         );
         texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
         texts.extend([0, 1, 12].map(map::territory_aps));
+        for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {
+            for radius in crate::map::KeepRadius::ALL {
+                let label = map::keep_radius(radius, distance);
+                texts.push(map::keep_kept(12_345, &label));
+                texts.push(map::keep_kept(1, &label));
+                texts.push(label);
+            }
+        }
+        texts.push(map::keep_progress(2, 5));
+        texts.extend([None, Some(10_800)].map(|oldest| map::territory_stored(12_345, oldest)));
+        texts.push(map::territory_stored(1, Some(30)));
         for text in texts {
             assert!(!text.is_empty());
             assert_eq!(jargon_in(&text), None, "{text}");

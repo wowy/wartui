@@ -1,4 +1,5 @@
-//! The territory fetch against local listeners only, and the plan of which region to ask for.
+//! The territory fetch against local listeners only, the plan of which region to ask for, and
+//! KEEP FOR OFFLINE's plan.
 //! Every fixture is synthetic: made-up gangs, a placeholder key, cells in open ocean.
 
 use std::io::Write;
@@ -8,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use wartui_app::territory::{
-    AnswerError, Client, FetchError, Fetched, MAX_SIDE, MIN_ZOOM, due, next_request,
+    AnswerError, Client, EARTH_RADIUS_M, FetchError, Fetched, KeepPlan, MAX_SIDE, MIN_ZOOM, due,
+    next_request,
 };
 use wartui_app::upload::SiteError;
 use wartui_app::upload::testing::{header_values, serve_once_with};
@@ -747,4 +749,260 @@ fn territory_client_imports_saved_answer_when_given_one() {
         fetched.skipped,
         fetched.tiles
     );
+}
+
+// KEEP FOR OFFLINE's plan. Every center is synthetic: open ocean near 0° N 30° W, the North Sea's
+// latitude in mid-ocean longitudes, the antimeridian at the equator, and the poles.
+
+/// A tile by its south and west edges, in whole degrees.
+type TileAt = (i16, i16);
+
+/// The center most tests keep around: open ocean, inside the tile at 0° N 31° W.
+const OCEAN: (f64, f64) = (0.5, -30.5);
+
+/// The tiles `regions` hold, which must not overlap.
+fn tiles_of(regions: &[Region]) -> std::collections::BTreeSet<TileAt> {
+    let mut tiles = std::collections::BTreeSet::new();
+    for region in regions {
+        for lat in region.south()..region.north() {
+            for lng in region.west()..region.east() {
+                assert!(tiles.insert((lat, lng)), "{lat},{lng} is in two regions");
+            }
+        }
+    }
+    tiles
+}
+
+/// Assert `regions` are at most [`MAX_SIDE`] a side, never cross the antimeridian, never overlap,
+/// and hold exactly `wanted`.
+fn assert_packed(regions: &[Region], wanted: &std::collections::BTreeSet<TileAt>) {
+    for region in regions {
+        assert!(region.north() - region.south() <= MAX_SIDE, "{region:?}");
+        assert!(region.east() - region.west() <= MAX_SIDE, "{region:?}");
+        assert!(region.west() >= -180 && region.west() < region.east() && region.east() <= 180);
+    }
+    assert_eq!(&tiles_of(regions), wanted);
+}
+
+/// The plan around `center` at `radius_m`.
+fn plan(center: (f64, f64), radius_m: f64) -> KeepPlan {
+    KeepPlan::new(center.0, center.1, radius_m).expect("a plan")
+}
+
+/// Every tile of the rows `lats` and the columns `lngs`.
+fn block(
+    lats: std::ops::RangeInclusive<i16>,
+    lngs: std::ops::RangeInclusive<i16>,
+) -> std::collections::BTreeSet<TileAt> {
+    lats.flat_map(|lat| lngs.clone().map(move |lng| (lat, lng))).collect()
+}
+
+/// A stored tile, fetched at `fetched_at`, holding `cells`.
+fn kept_tile(at: TileAt, fetched_at: i64, cells: u32) -> Tile {
+    Tile { lat: at.0, lng: at.1, fetched_at, cells }
+}
+
+/// The great-circle distance, in meters, between two points in degrees: the oracle's own.
+fn oracle_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dl = (lon2 - lon1).to_radians();
+    let cos = p1.sin() * p2.sin() + p1.cos() * p2.cos() * dl.cos();
+    EARTH_RADIUS_M * cos.clamp(-1.0, 1.0).acos()
+}
+
+/// Assert the plan's tiles agree with a brute-force oracle: every tile within a band around the
+/// circle whose edge, sampled every 1/400°, comes clearly nearer than the radius is in, and every
+/// one clearly farther is out. A tile within 2 km of the radius is too close to call by sampling.
+fn assert_meets_oracle(center: (f64, f64), radius_m: f64) {
+    let planned = tiles_of(plan(center, radius_m).keep());
+    let (lat, lon) = center;
+    let reach = (radius_m / EARTH_RADIUS_M).to_degrees();
+    let rows =
+        ((lat - reach - 1.0).floor().max(-90.0) as i16)..=((lat + reach + 1.0).min(89.0) as i16);
+    for south in rows {
+        for west in -180..180_i16 {
+            let (s, w) = (f64::from(south), f64::from(west));
+            let inside = (s..s + 1.0).contains(&lat) && (w..w + 1.0).contains(&lon);
+            let nearest = (0..=400)
+                .map(|i| f64::from(i) / 400.0)
+                .flat_map(|t| [(s + t, w), (s + t, w + 1.0), (s, w + t), (s + 1.0, w + t)])
+                .map(|(plat, plon)| oracle_m(lat, lon, plat, plon))
+                .fold(f64::INFINITY, f64::min);
+            if inside || nearest < radius_m - 2_000.0 {
+                assert!(planned.contains(&(south, west)), "{south},{west} at {nearest} m is out");
+            } else if nearest > radius_m + 2_000.0 {
+                assert!(!planned.contains(&(south, west)), "{south},{west} at {nearest} m is in");
+            }
+        }
+    }
+}
+
+#[test]
+fn territory_keep_takes_tiles_meeting_circle_when_at_equator() {
+    // The neighbors' nearest edges are 0.5° away, about 56 km, and the corners' about 79 km.
+    let plus: std::collections::BTreeSet<TileAt> =
+        [(0, -31), (-1, -31), (1, -31), (0, -32), (0, -30)].into_iter().collect();
+    let mut wide = block(-2..=2, -33..=-29);
+    for corner in [(-2, -33), (-2, -29), (2, -33), (2, -29)] {
+        wide.remove(&corner);
+    }
+    let cases = [
+        (50_000.0, block(0..=0, -31..=-31)),
+        (60_000.0, plus),
+        (80_000.0, block(-1..=1, -32..=-30)),
+        // 50 mi.
+        (80_467.2, block(-1..=1, -32..=-30)),
+        (200_000.0, wide),
+    ];
+    for (radius_m, wanted) in cases {
+        let regions = plan(OCEAN, radius_m).keep().to_vec();
+        assert_packed(&regions, &wanted);
+        assert_meets_oracle(OCEAN, radius_m);
+    }
+}
+
+#[test]
+fn territory_keep_widens_in_longitude_when_at_60_north() {
+    // A degree of longitude at 60.5° N is about 55 km, half of one at the equator.
+    let north = (60.5, -30.5);
+    let row = |center: (f64, f64)| -> Vec<i16> {
+        let tiles = tiles_of(plan(center, 150_000.0).keep());
+        let home = center.0.floor() as i16;
+        tiles.iter().filter(|tile| tile.0 == home).map(|tile| tile.1).collect()
+    };
+
+    assert_eq!(row(OCEAN), [-32, -31, -30]);
+    assert_eq!(row(north), [-34, -33, -32, -31, -30, -29, -28]);
+    for radius_m in [80_000.0, 150_000.0, 402_336.0] {
+        assert_meets_oracle(north, radius_m);
+    }
+}
+
+#[test]
+fn territory_keep_splits_at_antimeridian_when_circle_crosses_it() {
+    let center = (0.5, 179.8);
+    let regions = plan(center, 80_000.0).keep().to_vec();
+
+    let mut wanted = block(-1..=1, 179..=179);
+    wanted.extend(block(-1..=1, -180..=-180));
+    assert_packed(&regions, &wanted);
+    assert_eq!(regions.len(), 2);
+    assert_meets_oracle(center, 80_000.0);
+}
+
+#[test]
+fn territory_keep_takes_every_longitude_when_circle_holds_a_pole() {
+    // 250 mi: the largest radius.
+    for (center, rows) in [((89.9, 0.0), 86..=89), ((-89.9, 0.0), -90..=-87)] {
+        let regions = plan(center, 402_336.0).keep().to_vec();
+        assert_packed(&regions, &block(rows, -180..=179));
+        assert_eq!(regions.len(), 45);
+    }
+}
+
+#[test]
+fn territory_keep_asks_all_when_cache_is_empty() {
+    for radius_m in [80_000.0, 200_000.0, 402_336.0] {
+        let plan = plan(OCEAN, radius_m);
+        let requests = plan.requests(&[], NOW);
+        assert_packed(&requests, &tiles_of(plan.keep()));
+    }
+}
+
+#[test]
+fn territory_keep_asks_nothing_when_cache_is_fully_fresh() {
+    let plan = plan(OCEAN, 200_000.0);
+    let keep = plan.keep().to_vec();
+    let stored: Vec<Tile> =
+        tiles_of(&keep).into_iter().map(|at| kept_tile(at, NOW - 60, 1)).collect();
+
+    assert_eq!(plan.requests(&stored, NOW), []);
+    assert_eq!(plan.keep(), keep, "the trim still keeps the whole circle");
+    assert_eq!(plan.cells(&stored), 21);
+}
+
+#[test]
+fn territory_keep_skips_tile_fetched_within_five_minutes_and_asks_older() {
+    let plan = plan(OCEAN, 50_000.0);
+    // One tile, the center's, fetched at each age; a tile stamped in the future heals.
+    let cases = [(NOW - 299, false), (NOW - 300, true), (NOW - 3600, true), (NOW + 10, true)];
+    for (fetched_at, asked) in cases {
+        let requests = plan.requests(&[kept_tile((0, -31), fetched_at, 0)], NOW);
+        let wanted = if asked { vec![Region::new(0, -31, 1, -30).unwrap()] } else { vec![] };
+        assert_eq!(requests, wanted, "fetched at {fetched_at}");
+    }
+}
+
+#[test]
+fn territory_keep_packs_only_due_tiles_when_a_fresh_tile_sits_between() {
+    let plan = plan(OCEAN, 80_000.0);
+    // The center's tile is fresh and its eight neighbors are not: no rectangle may hold it.
+    let mut stored: Vec<Tile> =
+        block(-1..=1, -32..=-30).into_iter().map(|at| kept_tile(at, NOW - 3600, 0)).collect();
+    stored.push(kept_tile((0, -31), NOW - 10, 0));
+    // A tile outside the circle is ignored.
+    stored.push(kept_tile((5, -31), NOW - 3600, 0));
+
+    let requests = plan.requests(&stored, NOW);
+
+    let mut wanted = block(-1..=1, -32..=-30);
+    wanted.remove(&(0, -31));
+    assert_packed(&requests, &wanted);
+    assert_eq!(requests.len(), 4);
+}
+
+#[test]
+fn territory_keep_orders_nearest_first() {
+    // Packing starts at the antimeridian's west side, -180°; the center is on its east side.
+    let requests = plan((0.5, 179.8), 80_000.0).requests(&[], NOW);
+    assert_eq!(
+        requests,
+        [Region::new(-1, 179, 2, 180).unwrap(), Region::new(-1, -180, 2, -179).unwrap()]
+    );
+
+    // Packing starts at the south-west corner; the center's tile is asked first.
+    let requests = plan(OCEAN, 402_336.0).requests(&[], NOW);
+    assert!(tiles_of(&requests[..1]).contains(&(0, -31)), "{requests:?}");
+    let last = requests.last().unwrap();
+    assert!(!tiles_of(&[*last]).contains(&(0, -31)));
+
+    // At the pole, the region around the center's meridian first, then outward either side.
+    let requests = plan((89.9, 0.0), 402_336.0).requests(&[], NOW);
+    let wests: Vec<i16> = requests.iter().take(5).map(|region| region.west()).collect();
+    assert_eq!(wests, [-4, -12, 4, -20, 12]);
+}
+
+#[test]
+fn territory_keep_counts_cells_of_circle_tiles_when_stored() {
+    let plan = plan(OCEAN, 80_000.0);
+    let stored = [
+        kept_tile((0, -31), NOW, 7),
+        kept_tile((-1, -32), NOW, 5),
+        // Outside the circle.
+        kept_tile((5, -31), NOW, 100),
+        // Listed twice, as two reads that meet at an edge give it.
+        kept_tile((-1, -32), NOW, 5),
+    ];
+    assert_eq!(plan.cells(&stored), 12);
+}
+
+#[test]
+fn territory_keep_refuses_center_or_radius_when_not_finite_or_off_globe() {
+    let refused = [
+        (f64::NAN, 0.0, 1_000.0),
+        (0.0, f64::INFINITY, 1_000.0),
+        (90.1, 0.0, 1_000.0),
+        (-90.1, 0.0, 1_000.0),
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, -1.0),
+        (0.0, 0.0, f64::NAN),
+        (0.0, 0.0, f64::INFINITY),
+    ];
+    for (lat, lon, radius_m) in refused {
+        assert!(KeepPlan::new(lat, lon, radius_m).is_none(), "{lat} {lon} {radius_m}");
+    }
+    // A pole and a longitude past 180° are on the globe.
+    assert!(KeepPlan::new(90.0, 0.0, 1_000.0).is_some());
+    let wrapped = plan((0.5, 329.5), 50_000.0);
+    assert_eq!(wrapped.keep(), [Region::new(0, -31, 1, -30).unwrap()]);
 }

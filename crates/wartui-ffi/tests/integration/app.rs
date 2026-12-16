@@ -1,6 +1,6 @@
 //! `App`, the app core behind the binding: driven by intents over the simulator and over a
-//! loopback radio to a `WireSim`, and its map's territories fetched from a local listener, its
-//! models read as a phone reads them.
+//! loopback radio to a `WireSim`, and its map's territories fetched and kept for offline use from a
+//! local listener, its models read as a phone reads them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,9 +22,9 @@ use wartui_ffi::{
     App, AppConfig, LocationFeed, Radio, Rejected, Settings, UploadEndpoints, UsbError, UsbPorts,
 };
 use wartui_mobile::{
-    CellRun, DeviceIntent, Group, Intent, LinkOver, MapBounds, MapCamera, MapIntent, MapPoint,
-    RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells, TerritoryPrefs,
-    TerritoryState, Tone, TrailDelta, TrailState,
+    CellRun, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera, MapIntent,
+    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
+    TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
@@ -549,6 +549,63 @@ async fn app_selects_territory_cell_when_tapped() {
     let cell = model.map.territory.selected.expect("a cell");
     assert_eq!((cell.gang.as_str(), cell.count_line.as_str()), ("Synthetic Gang", "3 APs"));
     assert_eq!((cell.south, cell.west, cell.north, cell.east), (0.5, 0.5, 0.52, 0.52));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_keeps_territories_around_position_when_asked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // One synthetic cell of 3 APs, in open ocean, from a local listener.
+    let answer = r##"{"ok":true,"grid_lat":0.02,"grid_lng":0.02,
+        "grid_through":"2026-01-01 00:00:00",
+        "gangs":{"7":{"name":"Synthetic Gang","color":"#123456","logo":null}},
+        "cells":[{"lat":0.5,"lng":-30.5,"gang_id":7,"count":3}]}"##;
+    let (base, server) = serve_once("200 OK", answer);
+    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
+    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let feed = LocationFeed::new();
+    let endpoints = UploadEndpoints { wdgwars: base, wigle: NOWHERE.to_owned() };
+    let app = App::start_with_endpoints(
+        config(dir.path()),
+        None,
+        settings,
+        Some(Arc::clone(&feed)),
+        None,
+        endpoints,
+        NOWHERE.into(),
+    )
+    .expect("the app starts");
+    let stored = until_model(&app, |model| model.map.territory.stored.is_some()).await.value;
+    let radii: Vec<String> =
+        stored.map.territory.keep_radii.iter().map(|choice| choice.label.clone()).collect();
+    assert_eq!(radii, ["80 km", "160 km", "400 km"]);
+
+    let prefs = TerritoryPrefs { shown: true, refresh: RefreshAge::ThreeHours };
+    app.send(Intent::Map(MapIntent::Territories(prefs))).expect("the app takes it");
+    // Synthetic, mid-ocean, taken now.
+    let fix = LocationFix {
+        lat: 0.5,
+        lon: -30.5,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms: wartui_core::runtime::now().unix_ms,
+        mock: false,
+    };
+    assert_eq!(feed.push(fix), Pushed::Taken);
+    app.send(Intent::Map(MapIntent::KeepOffline(KeepRadius::Small))).expect("the app takes it");
+    let model = until_model(&app, |model| model.map.territory.keep_told.is_some()).await.value;
+    let request = tokio::task::spawn_blocking(move || server.join().expect("the listener"))
+        .await
+        .expect("the join");
+
+    let territory = model.map.territory;
+    let told = territory.keep_told.expect("how it ended");
+    assert_eq!((told.text.as_str(), told.tone), ("kept 1 cell within 80 km", Tone::Ok));
+    let stored = territory.stored.expect("what is stored");
+    assert_eq!(stored.text, "1 cell stored, the oldest under a minute old");
+    assert_eq!((territory.revision, territory.keep_progress), (1, None));
+    let request = String::from_utf8_lossy(&request);
+    assert!(request.contains("bbox=-32,-1,-29,2"), "{request}");
     app.shutdown().await;
 }
 

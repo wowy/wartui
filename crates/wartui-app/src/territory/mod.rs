@@ -13,6 +13,12 @@
 //! caller passes the view's regions as `keep`, so a commit never evicts a tile of the view being
 //! filled. Nothing is asked below [`MIN_ZOOM`], where the site sends no cells.
 //!
+//! KEEP FOR OFFLINE asks for the tiles around the phone rather than a view's ([`KeepPlan`]): every
+//! tile that meets a circle and is past one grid rebuild, whatever the map shows. It plans once and
+//! fetches its regions in sequence, each passing the whole circle as `keep`, so the trim after a
+//! later request never evicts what an earlier one stored. It fills the same cache as a view: a
+//! tile is a tile, and past the cap the tiles fetched longest ago go first, whoever fetched them.
+//!
 //! The body is streamed, compressed or not, from the decoder into the import, one cell at a time:
 //! an answer is never held whole, so memory stays flat however many cells it carries. Nothing
 //! counts the cells. The database stores only the cells the region owns, one per corner, on the
@@ -36,6 +42,7 @@
 //! query: with `trace` on anywhere, `ureq` puts it in a `debug` line.
 
 mod answer;
+mod keep;
 mod plan;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +50,7 @@ use std::time::Duration;
 
 use wartui_core::territory::{Region, Territories, TerritoryError};
 
+pub use keep::{EARTH_RADIUS_M, KeepPlan};
 pub use plan::{due, next_request};
 
 use crate::http::{SiteError, agent, wdgwars_status};

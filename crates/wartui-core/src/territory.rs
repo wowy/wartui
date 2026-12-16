@@ -233,6 +233,8 @@ pub struct Status {
     pub cells: u32,
     /// How many tiles it holds.
     pub tiles: u32,
+    /// When the oldest tile was fetched, in Unix seconds: `None` with no tile.
+    pub oldest: Option<i64>,
 }
 
 /// A rectangle of whole 1° tiles, half-open, in whole degrees: from `south` up to `north` and from
@@ -887,12 +889,13 @@ impl Reader {
         let Some(grid) = grid else {
             return Ok(None);
         };
-        let (cells, tiles): (i64, i64) =
-            tx.query_row("SELECT COALESCE(SUM(cells), 0), COUNT(*) FROM tile", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let (cells, tiles, oldest): (i64, i64, Option<i64>) = tx.query_row(
+            "SELECT COALESCE(SUM(cells), 0), COUNT(*), MIN(fetched_at) FROM tile",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
-        Ok(Some(Status { grid, cells: count(cells), tiles: count(tiles) }))
+        Ok(Some(Status { grid, cells: count(cells), tiles: count(tiles), oldest }))
     }
 
     /// The stored tiles whose area meets `bounds`, south to north, then west to east. A tile on

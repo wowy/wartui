@@ -57,8 +57,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was
   fetched, an import that replaces one region of whole tiles in one transaction, a trim that drops
   the oldest tiles under a cap, outside the regions its caller keeps, and a reader that takes the
-  tiles and cells meeting a map view's box, both in one transaction, and the cell under a point.
-  It fetches nothing and parses no JSON.
+  tiles and cells meeting a map view's box, both in one transaction, the cell under a point, and
+  what the file holds: its cells, tiles and oldest tile's fetch. It fetches nothing and parses no
+  JSON.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -85,7 +86,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   cancel and stop) and `territory` (WDGWars' territories near the map: one region of whole 1°
   tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
   the body arrives, never held whole, then the file trimmed to its cap beside the map view's
-  tiles; and the pure plan of which tiles are due and which region a map view asks for next)
+  tiles; the pure plan of which tiles are due and which region a map view asks for next; and
+  `KeepPlan`, KEEP FOR OFFLINE's pure plan: the tiles meeting a circle, those due packed into
+  regions nearest first, and the whole circle as every fetch's trim `keep`)
   and `http` (what the site clients share, the uploads' and the territories': the agent, the
   reading of an answer, WDGWars'
   statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
@@ -114,7 +117,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, publishes the draw and merge zoom bands, reads a tapped cell on the same channel
-  and words its state, age, failures and selected cell; `App::territory_cells` reads a view's
+  and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
+  slot: one job that fetches the circle around `here` region by region, its progress, how it ended
+  and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells and stored tiles outside the task, refusing past a cell cap), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
@@ -163,8 +168,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
-  intents and draws from its models, the Device tab's UPDATE included, and asks for the territory
-  cells in its map view with `territoryCells`. `AppConfig.dataDir` holds
+  intents and draws from its models, the Device tab's UPDATE included and the Map tab's KEEP FOR
+  OFFLINE (`MapIntent.keepOffline` and `cancelKeepOffline`), and asks for the territory cells in
+  its map view with `territoryCells`. `AppConfig.dataDir` holds
   what the app keeps that is not a capture: the territory cache `territories.db`, and UPDATE's
   release images. The crate and its generator are the only crates that name UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
   field list, so a field added on one side only fails to compile. It holds no hand-written

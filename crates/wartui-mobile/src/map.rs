@@ -50,7 +50,10 @@
 //! automatic requests after a failure or a CANCEL. A front end reads the cells for its view with
 //! [`App::territory_cells`](crate::App::territory_cells), outside the task, so a long read never
 //! holds up an intent. A tap ([`MapIntent::Tap`]) is read on `app`'s job channel, and the model
-//! carries the selected cell, worded. `territory`'s `//!` gives each rule's reason.
+//! carries the selected cell, worded. KEEP FOR OFFLINE ([`MapIntent::KeepOffline`]) fetches the
+//! territories around `here` in the same slot, whatever the map shows, and the model carries its
+//! radii, progress, how it ended and what the phone holds. `territory`'s `//!` gives each rule's
+//! reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,9 +75,9 @@ use crate::wording::map as words;
 pub(crate) mod territory;
 
 pub use territory::{
-    CELL_CAP, CellRun, DRAW_ZOOM, GridStep, MERGE_ZOOM, MapBounds, MapCamera, MapPoint, RefreshAge,
-    SelectedCell, StoredTile, TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs,
-    TerritoryState, TerritoryView, band,
+    CELL_CAP, CellRun, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM,
+    MapBounds, MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TerritoryBand,
+    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, band,
 };
 
 /// How often the running capture's trail is read while the map is visible.
@@ -174,6 +177,11 @@ pub enum MapIntent {
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.
     Tap(MapPoint),
+    /// KEEP FOR OFFLINE: fetch the territories within this radius of the phone's position, `here`,
+    /// whatever the map shows.
+    KeepOffline(KeepRadius),
+    /// End KEEP FOR OFFLINE. What it stored stays.
+    CancelKeepOffline,
 }
 
 /// What changed in the trail since the caller's last delta.
@@ -646,7 +654,8 @@ mod tests {
 
     /// The territory overlay's model, off.
     fn off() -> TerritoryModel {
-        territory::Overlay::new(false).model(tokio::time::Instant::now(), 0)
+        let units = crate::settings::Units::default();
+        territory::Overlay::new(false).model(tokio::time::Instant::now(), 0, units)
     }
 
     #[test]

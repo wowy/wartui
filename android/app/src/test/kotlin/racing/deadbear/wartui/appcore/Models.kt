@@ -314,6 +314,10 @@ fun mapModel(
                 line = null,
                 told = null,
                 selected = null,
+                keepRadii = emptyList(),
+                keepProgress = null,
+                keepTold = null,
+                stored = null,
             ),
     )
 

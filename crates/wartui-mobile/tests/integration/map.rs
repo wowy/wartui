@@ -1,6 +1,6 @@
 //! The Map tab driven through its intents and read through its model and the trail's stream: a
 //! saved capture's trail, and a running one's, placed by fixes pushed along a line; and the WDGWars
-//! territory overlay, against a local WDGWars.
+//! territory overlay and KEEP FOR OFFLINE, against a local WDGWars.
 //!
 //! Every position is synthetic, near 0° N 0° E. A row's time is the wall clock, which the paused
 //! clock does not move, so the trail's time cuts never fire and each pushed step is far enough to
@@ -12,16 +12,17 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::settings::ApiKeys;
+use wartui_app::territory::KeepPlan;
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CELL_CAP, CapturesIntent, CellRun, DeleteWhat, Deps, DeviceIntent, EmptyWhy,
-    GridStep, Here, Intent, JobModel, KeyName, MapBounds, MapCamera, MapIntent, MapPoint,
-    RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile, TerritoryBand,
-    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone,
-    TrailState,
+    App, AppModel, CELL_CAP, CapturesIntent, CellRun, DeleteWhat, Deps, DeviceIntent, Distance,
+    EmptyWhy, GridStep, Here, Intent, JobModel, KeepRadius, KeyName, MapBounds, MapCamera,
+    MapIntent, MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile,
+    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
+    TextLine, Tone, TrailState, Units,
 };
 
 use crate::common::territory::{
@@ -1546,5 +1547,407 @@ async fn territory_clears_selection_when_overlay_is_turned_off() {
     real_pause(Duration::from_millis(100)).await;
 
     assert_eq!(app.model().value.map.territory.selected, None, "cleared, not hidden");
+    app.shutdown().await;
+}
+
+// KEEP FOR OFFLINE, against a local WDGWars. Every center is synthetic, in open ocean near 0° N
+// 30° W, and every view near 0° N 20° W.
+
+/// Where the phone is when it keeps: inside the tile at 0° N 31° W.
+const SEA: TrailPoint = TrailPoint { lat: 0.5, lon: -30.5 };
+
+/// An app with its files in `dir`, WDGWars at `site` with [`KEY`], the phone's feed `feed`, and
+/// the overlay on with the map hidden.
+fn keeping_app(dir: &Path, site: &Site, feed: &FixFeed) -> App {
+    let keys = ApiKeys { wdgwars: KEY.to_owned(), ..ApiKeys::default() };
+    let deps = Deps { location: Some(feed.clone()), ..deps_with(dir, keys, site.endpoints()) };
+    let app = App::start(deps);
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    app
+}
+
+/// KEEP FOR OFFLINE at `radius`, the phone holding a fresh fix at [`SEA`].
+fn keep(app: &App, feed: &FixFeed, radius: KeepRadius) {
+    push(feed, SEA);
+    send(app, MapIntent::KeepOffline(radius));
+}
+
+/// The requests a keep at [`SEA`] makes over an empty cache, as `bbox`es.
+fn planned_boxes(meters: f64) -> Vec<String> {
+    let plan = KeepPlan::new(SEA.lat, SEA.lon, meters).expect("a plan");
+    plan.requests(&[], unix_now()).iter().map(bbox).collect()
+}
+
+/// A region as its request's `bbox`: west, south, east, north.
+fn bbox(region: &Region) -> String {
+    format!("{},{},{},{}", region.west(), region.south(), region.east(), region.north())
+}
+
+/// Every tile the requests' `bbox`es cover, each once.
+fn tiles_asked(site: &Site) -> std::collections::BTreeSet<(i16, i16)> {
+    let mut tiles = std::collections::BTreeSet::new();
+    for asked in site.boxes() {
+        let edges: Vec<i16> =
+            asked.split(',').map(|edge| edge.parse().expect("a degree")).collect();
+        let [west, south, east, north] = edges[..] else { panic!("four edges in {asked}") };
+        for lat in south..north {
+            for lng in west..east {
+                assert!(tiles.insert((lat, lng)), "{lat},{lng} asked twice");
+            }
+        }
+    }
+    tiles
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_asks_for_circle_tiles_when_each_radius_in_both_units() {
+    for distance in [Distance::Feet, Distance::Meters] {
+        for radius in KeepRadius::ALL {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let site = Site::answering();
+            let feed = FixFeed::new(DEFAULT_MAX_AGE);
+            let app = keeping_app(dir.path(), &site, &feed);
+            let units = Units { distance, ..Units::default() };
+            app.send(Intent::Settings(SettingsIntent::SetUnits(units))).expect("the app takes it");
+
+            keep(&app, &feed, radius);
+            let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+            let label = model
+                .keep_radii
+                .iter()
+                .find(|choice| choice.radius == radius)
+                .expect("each radius is offered")
+                .label
+                .clone();
+            let told = format!("kept 0 cells within {label}");
+            assert_eq!(model.keep_told, Some(TextLine::new(told, Tone::Ok)), "{label}");
+            assert_eq!(site.boxes(), planned_boxes(radius.meters(distance)), "{label}");
+            assert_eq!(model.revision, u64::try_from(site.asked()).unwrap());
+            assert_eq!(model.keep_progress, None);
+            app.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_skips_tiles_fetched_within_five_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache(dir.path());
+    let now = unix_now();
+    seed(&path, Region::new(0, -31, 1, -30).expect("a region"), now - 60);
+    seed(&path, Region::new(0, -30, 1, -29).expect("a region"), now - 600);
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+
+    // 80 km: the 3 × 3 tiles around the center's.
+    keep(&app, &feed, KeepRadius::Small);
+    territory(&app, |model| model.keep_told.is_some()).await;
+
+    let mut wanted: std::collections::BTreeSet<(i16, i16)> =
+        (-1..=1).flat_map(|lat| (-32..=-30).map(move |lng| (lat, lng))).collect();
+    wanted.remove(&(0, -31));
+    assert_eq!(tiles_asked(&site), wanted);
+    assert_eq!(fetched_at(dir.path(), 0, -31), Some(now - 60), "the fresh tile stays");
+    assert!(fetched_at(dir.path(), 0, -30).is_some_and(|at| at >= now), "the older is asked");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_asks_regions_in_turn_and_counts_progress_when_circle_spans_several() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    let planned = planned_boxes(KeepRadius::Large.meters(Distance::Meters));
+    let of = u32::try_from(planned.len()).unwrap();
+    assert!(of > 2, "{planned:?}");
+
+    keep(&app, &feed, KeepRadius::Large);
+    site.until_asked(1).await;
+    let first =
+        territory(&app, |model| model.keep_progress.as_ref().is_some_and(|p| p.of > 0)).await;
+    let progress = first.keep_progress.expect("running");
+    assert_eq!((progress.on, progress.of, progress.line), (1, of, format!("1 of {of}")));
+    assert_eq!(first.revision, 0);
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+
+    site.release();
+    site.until_asked(2).await;
+    let second = territory(&app, |model| model.revision == 1).await;
+    assert_eq!(second.keep_progress.map(|p| p.line), Some(format!("2 of {of}")));
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 2, "one request at a time");
+    for n in 3..=planned.len() {
+        site.release();
+        site.until_asked(n).await;
+    }
+    site.release();
+    let done = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(done.revision, u64::from(of), "each commit moves the revision");
+    assert_eq!(done.keep_progress, None);
+    assert_eq!(site.boxes(), planned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_asks_nothing_and_says_so_when_no_position() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+
+    send(&app, MapIntent::KeepOffline(KeepRadius::Medium));
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    assert_eq!(
+        model.keep_told,
+        Some(TextLine::new("no position yet to keep territories around", Tone::Warning))
+    );
+    assert_eq!(model.keep_progress, None);
+    assert_eq!(site.asked(), 0);
+    app.shutdown().await;
+}
+
+/// A keep of 400 km at [`SEA`] whose first region has landed and whose second is held at the
+/// site: the app, its site and feed, and the planned requests.
+async fn keep_halfway(dir: &Path) -> (App, Site, FixFeed, Vec<Region>) {
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir, &site, &feed);
+    let plan = KeepPlan::new(SEA.lat, SEA.lon, 400_000.0).expect("a plan");
+    let planned = plan.requests(&[], unix_now());
+
+    keep(&app, &feed, KeepRadius::Large);
+    site.until_asked(1).await;
+    site.release();
+    site.until_asked(2).await;
+    territory(&app, |model| model.revision == 1).await;
+    (app, site, feed, planned)
+}
+
+/// When the south-west tile of `region` was fetched, as stored in `dir`'s cache.
+fn region_fetched_at(dir: &Path, region: &Region) -> Option<i64> {
+    fetched_at(dir, region.south(), region.west())
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_keeps_landed_regions_when_canceled() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (app, site, _feed, planned) = keep_halfway(dir.path()).await;
+
+    send(&app, MapIntent::CancelKeepOffline);
+    territory(&app, |model| model.keep_progress.is_none()).await;
+    site.release();
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(
+        model.keep_told,
+        Some(TextLine::new("keeping territories for offline use was canceled", Tone::Hint))
+    );
+    assert_eq!(model.revision, 1);
+    assert_eq!(site.asked(), 2);
+    assert!(region_fetched_at(dir.path(), &planned[0]).is_some(), "the first region stays");
+    assert_eq!(region_fetched_at(dir.path(), &planned[1]), None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_starts_again_when_asked_right_after_cancel() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    keep(&app, &feed, KeepRadius::Large);
+    site.until_asked(1).await;
+    territory(&app, |model| model.keep_progress.as_ref().is_some_and(|p| p.of > 0)).await;
+
+    send(&app, MapIntent::CancelKeepOffline);
+    territory(&app, |model| model.keep_progress.is_none()).await;
+    // The canceled job still waits on its answer: the press waits behind it.
+    keep(&app, &feed, KeepRadius::Small);
+    let queued = territory(&app, |model| model.keep_progress.is_some()).await;
+    assert_eq!(queued.keep_progress.map(|p| p.line), Some("starting".to_owned()));
+    assert_eq!(queued.keep_told, None);
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+
+    site.release();
+    site.until_asked(2).await;
+    site.release();
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.keep_told, Some(TextLine::new("kept 0 cells within 80 km", Tone::Ok)));
+    assert_eq!(site.boxes()[1], "-32,-1,-29,2");
+    assert_eq!(model.revision, 1, "the canceled request committed nothing");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_keeps_landed_regions_when_overlay_turned_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (app, site, _feed, planned) = keep_halfway(dir.path()).await;
+
+    send(&app, MapIntent::Territories(TerritoryPrefs::default()));
+    territory(&app, |model| model.state == TerritoryState::Off && model.keep_progress.is_none())
+        .await;
+    site.release();
+    // The paused clock stands still until the job ends.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    real_pause(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let model = app.model().value.map.territory;
+    assert_eq!((model.keep_told, model.keep_progress), (None, None));
+    assert_eq!(site.asked(), 2);
+    assert!(region_fetched_at(dir.path(), &planned[0]).is_some(), "the first region stays");
+    assert_eq!(region_fetched_at(dir.path(), &planned[1]), None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_ends_keeps_landed_and_words_cause_when_a_fetch_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    site.fail_next("200 OK");
+    site.fail_next("401 Unauthorized");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    let planned =
+        KeepPlan::new(SEA.lat, SEA.lon, 400_000.0).expect("a plan").requests(&[], unix_now());
+
+    keep(&app, &feed, KeepRadius::Large);
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    let told = model.keep_told.expect("the cause");
+    assert!(told.text.starts_with("WDGWars rejected the key"), "{}", told.text);
+    assert_eq!(told.tone, Tone::Fault);
+    assert_eq!(model.revision, 1);
+    assert_eq!(site.asked(), 2, "a failure is not retried");
+    assert!(region_fetched_at(dir.path(), &planned[0]).is_some(), "the first region stays");
+    assert_eq!(region_fetched_at(dir.path(), &planned[1]), None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_waits_for_view_fetch_and_view_waits_for_keep() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    send(&app, MapIntent::Visible(true));
+    send(&app, over(0.0, -20.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+
+    // 80 km: one region.
+    keep(&app, &feed, KeepRadius::Small);
+    let waiting = territory(&app, |model| model.keep_progress.is_some()).await;
+    assert_eq!(waiting.keep_progress.map(|p| p.line), Some("starting".to_owned()));
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1, "the keep waits for the view's fetch");
+
+    site.release();
+    site.until_asked(2).await;
+    // A new view, and the map shown again: a plan due at once. The paused clock stands still
+    // while the keep's request is held, so only a plan due now could start.
+    send(&app, over(0.0, -22.0));
+    send(&app, MapIntent::Visible(false));
+    send(&app, MapIntent::Visible(true));
+    real_pause(Duration::from_millis(200)).await;
+    assert_eq!(site.asked(), 2, "the view waits for the keep");
+
+    site.release();
+    site.until_asked(3).await;
+    site.release();
+    let model = territory(&app, |model| model.revision == 3).await;
+
+    assert_eq!(site.boxes(), ["-20,0,-19,1", "-32,-1,-29,2", "-22,0,-21,1"]);
+    assert_eq!(model.keep_told, Some(TextLine::new("kept 0 cells within 80 km", Tone::Ok)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_runs_when_map_hidden_or_zoomed_out() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    send(&app, camera(0.0, -40.0, 10.0, -20.0, 3.0));
+
+    keep(&app, &feed, KeepRadius::Small);
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.state, TerritoryState::ZoomedOut);
+    assert_eq!(model.keep_told, Some(TextLine::new("kept 0 cells within 80 km", Tone::Ok)));
+    assert_eq!(site.boxes(), ["-32,-1,-29,2"]);
+    assert!(fetched_at(dir.path(), 0, -31).is_some());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_words_kept_cells_when_answer_holds_some() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    site.answer_with(&answer_of(&[(0.5, -30.5, 3), (0.52, -30.5, 1)]));
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+
+    keep(&app, &feed, KeepRadius::Small);
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.keep_told, Some(TextLine::new("kept 2 cells within 80 km", Tone::Ok)));
+    assert_eq!(
+        model.stored,
+        Some(TextLine::new("2 cells stored, the oldest under a minute old", Tone::Hint))
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_model_words_stored_cells_and_oldest_age_at_start() {
+    let empty = tempfile::tempdir().expect("temp dir");
+    let app = App::start(deps(empty.path(), None));
+    let model = territory(&app, |model| model.stored.is_some()).await;
+    assert_eq!(model.stored, Some(TextLine::new("no WDGWars territories stored", Tone::Hint)));
+    app.shutdown().await;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cells = [held(A.0, A.1, 3), held(B.0, B.1, 1)];
+    let region = Region::new(0, 0, 1, 1).expect("a region");
+    seed_cells(&cache(dir.path()), region, &cells, unix_now() - 3 * 3600 - 60);
+    let app = App::start(deps(dir.path(), None));
+    let model = territory(&app, |model| model.stored.is_some()).await;
+
+    assert_eq!(model.stored, Some(TextLine::new("2 cells stored, the oldest 3 h old", Tone::Hint)));
+    assert_eq!(model.state, TerritoryState::Off, "the overlay need not be on");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_debug_prints_no_center_when_formatted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    let center = TrailPoint { lat: 0.512_345, lon: -30.567_891 };
+    push(&feed, center);
+    let intent = Intent::Map(MapIntent::KeepOffline(KeepRadius::Small));
+    app.send(intent.clone()).expect("the app takes it");
+    site.until_asked(1).await;
+    let running = territory(&app, |model| model.keep_progress.is_some()).await;
+
+    let shown = format!("{intent:?} {running:?}");
+
+    for secret in [KEY, "0.512345", "30.567891"] {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
+    site.release();
     app.shutdown().await;
 }

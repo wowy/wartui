@@ -1,9 +1,10 @@
 //! The WDGWars territory overlay's state: whether it is on, where the camera rests, when to ask
-//! the site, what a fetch is doing and how fresh the view's data is.
+//! the site, what a fetch or KEEP FOR OFFLINE is doing and how fresh the view's data is.
 //!
 //! [`Overlay`] is pure: it takes tokio's clock for the debounce and the holds, and Unix seconds for
-//! a tile's age, so a test on the paused clock decides both. `app` holds it, spawns the [`Ask`] it
-//! returns, and hands back the [`Report`]. [`fetch`] is the job's body, on the blocking pool.
+//! a tile's age, so a test on the paused clock decides both. `app` holds it, spawns the [`Job`] it
+//! returns, and hands back the [`Report`] or [`KeepReport`]. [`fetch`] and [`keep`] are the jobs'
+//! bodies, on the blocking pool.
 //!
 //! **It asks only while the map is visible, the overlay on, a WDGWars key set and the camera at
 //! [`MIN_ZOOM`] or closer.** Below it the site sends no cells. A change that breaks any of these
@@ -67,9 +68,29 @@
 //! cell again at its center, so a refresh that drops it clears it. Turning the overlay off clears
 //! it.
 //!
-//! **The camera's bounds never reach a log.** They say where the operator is. [`MapCamera`]'s
-//! `Debug` prints the zoom alone, [`MapBounds`]' and [`MapPoint`]'s print nothing of where they
-//! are, an [`Ask`] and a [`Pick`] have no `Debug`, and the jobs log tile and cell counts.
+//! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
+//! overlay on and a key set, around `here`. A keep asked for while a view's job runs waits, and
+//! starts as that job reports, before the view's next plan; while a keep runs, no view's plan
+//! starts, and when it reports the view plans again, since its commits may have stored the view's
+//! tiles. The keep is one job for the whole circle ([`keep`]): it plans once and fetches each region
+//! in turn, saying how many it plans and when each commits, so the progress and the revision move
+//! with each commit. Each fetch passes the whole circle to the trim as `keep`, so a later region
+//! never evicts an earlier one. A failure ends it and says why, holds no view's request and is not
+//! retried; what landed stays. CANCEL, the overlay turned off, a key change and shutdown cancel it,
+//! and a canceled keep's failure reads as the cancel, as a view's does. Off forgets how it ended.
+//! A canceled keep reads as ended at once, but holds the slot until its job next reads the cancel,
+//! which may be a response away. A KEEP asked for meanwhile is queued behind it, so the press is not
+//! lost, and starts as it reports, its ending untold. A later KEEP replaces the queued one. CANCEL,
+//! off and shutdown drop it; a key change keeps it, to run with the new key, unless the key was
+//! cleared.
+//!
+//! **What the file holds is read at start and as each job ends**, so the model words it before any
+//! fetch: the cells and the oldest tile's age.
+//!
+//! **The camera's bounds and a keep's center never reach a log.** They say where the operator is.
+//! [`MapCamera`]'s `Debug` prints the zoom alone, [`MapBounds`]' and [`MapPoint`]'s print nothing
+//! of where they are, an [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and
+//! the jobs log region, tile and cell counts.
 
 use std::fmt;
 use std::path::Path;
@@ -79,13 +100,14 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use wartui_app::territory::{
-    Client, FetchError, Fetched, MIN_REFETCH, MIN_ZOOM, due as tile_due, next_request,
+    Client, FetchError, Fetched, KeepPlan, MIN_REFETCH, MIN_ZOOM, due as tile_due, next_request,
 };
 use wartui_core::territory::{
     Bounds, CellsIn, Held, Reader, Region, Territories, TerritoryError, Tile, ViewIn,
 };
 
 use crate::model::{TextLine, Tone};
+use crate::settings::{Distance, Units};
 use crate::wording::map as words;
 
 /// How long the camera rests before a plan.
@@ -377,6 +399,76 @@ pub struct TerritoryModel {
     pub told: Option<TextLine>,
     /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
     pub selected: Option<SelectedCell>,
+    /// KEEP FOR OFFLINE's three radii, worded in the units set.
+    pub keep_radii: Vec<KeepChoice>,
+    /// KEEP FOR OFFLINE's progress, while a keep waits or runs: the phone offers CANCEL then.
+    pub keep_progress: Option<KeepProgress>,
+    /// How the last keep ended, until the next starts or the overlay is turned off.
+    pub keep_told: Option<TextLine>,
+    /// What the phone holds: the cells and the oldest tile's age. `None` until first read.
+    pub stored: Option<TextLine>,
+}
+
+/// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles
+/// with feet, kilometers with meters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepRadius {
+    /// 50 mi, or 80 km.
+    Small,
+    /// 100 mi, or 160 km.
+    Medium,
+    /// 250 mi, or 400 km.
+    Large,
+}
+
+impl KeepRadius {
+    /// Every radius, smallest first.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// The radius in whole miles with feet, or whole kilometers with meters: the number its words
+    /// give.
+    #[must_use]
+    pub const fn whole(self, distance: Distance) -> u32 {
+        match (self, distance) {
+            (Self::Small, Distance::Feet) => 50,
+            (Self::Medium, Distance::Feet) => 100,
+            (Self::Large, Distance::Feet) => 250,
+            (Self::Small, Distance::Meters) => 80,
+            (Self::Medium, Distance::Meters) => 160,
+            (Self::Large, Distance::Meters) => 400,
+        }
+    }
+
+    /// The radius in meters, in `distance`'s units: the circle its words describe.
+    #[must_use]
+    pub fn meters(self, distance: Distance) -> f64 {
+        const MILE_M: f64 = 1_609.344;
+        let unit = match distance {
+            Distance::Feet => MILE_M,
+            Distance::Meters => 1_000.0,
+        };
+        f64::from(self.whole(distance)) * unit
+    }
+}
+
+/// One of KEEP FOR OFFLINE's radii, worded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepChoice {
+    /// The radius to send back.
+    pub radius: KeepRadius,
+    /// It, worded in the units set: `50 mi`, `80 km`.
+    pub label: String,
+}
+
+/// How far KEEP FOR OFFLINE has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepProgress {
+    /// The request it is on, from 1; 0 before it has planned.
+    pub on: u32,
+    /// How many requests it makes; 0 while it waits for a view's fetch or plans.
+    pub of: u32,
+    /// It worded: `starting`, then `2 of 5`.
+    pub line: String,
 }
 
 /// Where the territory overlay stands.
@@ -402,6 +494,22 @@ pub(crate) struct Ask {
     view: Bounds,
     zoom: f64,
     age: Option<Duration>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// A job for the overlay's one slot: a view's plan and fetch, or a keep.
+pub(crate) enum Job {
+    /// Plan for a view, and fetch what is due.
+    View(Ask),
+    /// Keep the territories around a point.
+    Keep(KeepAsk),
+}
+
+/// What a keep is asked to do: fetch the due tiles of a circle. No `Debug`: it holds the center.
+pub(crate) struct KeepAsk {
+    lat: f64,
+    lon: f64,
+    meters: f64,
     cancel: Arc<AtomicBool>,
 }
 
@@ -432,6 +540,37 @@ pub(crate) struct Report {
     pub(crate) view: Option<ViewSummary>,
     /// How it ended.
     pub(crate) outcome: Outcome,
+    /// What the file holds as the job ended, `None` when it could not be read.
+    pub(crate) stored: Option<Stored>,
+}
+
+/// How a keep ended.
+pub(crate) enum KeepOutcome {
+    /// Every due region was fetched and committed; the circle's tiles hold `cells`.
+    Kept { cells: u32 },
+    /// It was canceled. What landed before stays.
+    Canceled,
+    /// A fetch stored nothing, and the keep ended there. What landed before stays.
+    Failed(FetchError),
+    /// The job panicked before it reported.
+    Stopped,
+}
+
+/// A keep's report.
+pub(crate) struct KeepReport {
+    /// How it ended.
+    pub(crate) outcome: KeepOutcome,
+    /// What the file holds as the keep ended, `None` when it could not be read.
+    pub(crate) stored: Option<Stored>,
+}
+
+/// What the whole file holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stored {
+    /// The cells its tiles hold.
+    cells: u32,
+    /// When its oldest tile was fetched, in Unix seconds; `None` with no tile.
+    oldest: Option<i64>,
 }
 
 /// What the stored tiles of a planned view come to.
@@ -457,6 +596,42 @@ struct Running {
     canceled: bool,
     /// The tiles covering the view it plans for.
     tiles: Vec<Region>,
+}
+
+/// KEEP FOR OFFLINE, as the overlay holds it.
+#[derive(Default)]
+enum Keep {
+    /// None asked for.
+    #[default]
+    Idle,
+    /// Asked for while a view's job runs: it starts when that job reports.
+    Waiting(KeepOrder),
+    /// Its job runs.
+    Running(Keeping),
+}
+
+/// A keep waiting for the slot. No `Debug`: it holds the center.
+struct KeepOrder {
+    lat: f64,
+    lon: f64,
+    meters: f64,
+    /// The radius worded, for how it ends.
+    label: String,
+}
+
+/// A keep's job running.
+struct Keeping {
+    cancel: Arc<AtomicBool>,
+    /// CANCEL, the overlay turned off, a key change or the app's shutdown asked it to end.
+    canceled: bool,
+    /// The request it is on, from 1.
+    on: u32,
+    /// How many requests it makes, once planned.
+    of: u32,
+    /// The radius worded, for how it ends.
+    label: String,
+    /// A keep asked for after this one was canceled: it starts once this one reports.
+    next: Option<KeepOrder>,
 }
 
 /// The territory overlay's state (the module's `//!`). It holds no key.
@@ -490,6 +665,12 @@ pub(crate) struct Overlay {
     picks: u64,
     /// The pick number of the read in flight, if any.
     picking: Option<u64>,
+    /// KEEP FOR OFFLINE.
+    keep: Keep,
+    /// How the last keep ended.
+    keep_told: Option<TextLine>,
+    /// What the file held when last read.
+    stored: Option<Stored>,
 }
 
 impl Overlay {
@@ -510,15 +691,17 @@ impl Overlay {
         self.plan_at = self.asks().then(|| (now + SETTLE).max(self.after_hold(now)));
     }
 
-    /// The phone sent `prefs`. Turned off, a running fetch is canceled and any failure and hold
-    /// forgotten.
-    pub(crate) fn prefs(&mut self, prefs: TerritoryPrefs, now: Instant) -> Option<Ask> {
+    /// The phone sent `prefs`. Turned off, a running fetch and a keep are canceled, and any
+    /// failure, hold and keep's end forgotten.
+    pub(crate) fn prefs(&mut self, prefs: TerritoryPrefs, now: Instant) -> Option<Job> {
         if prefs == self.prefs {
             return None;
         }
         self.prefs = prefs;
         if !prefs.shown {
             self.cancel_job();
+            self.cancel_keep_job();
+            self.keep_told = None;
             self.deselect();
             self.told = None;
             self.held_until = None;
@@ -531,18 +714,34 @@ impl Overlay {
         self.due(now)
     }
 
-    /// The WDGWars key changed: set, cleared or replaced. A running job, which holds the old key,
-    /// is canceled without a hold, and the last failure is forgotten.
-    pub(crate) fn key(&mut self, set: bool, now: Instant) -> Option<Ask> {
+    /// The WDGWars key changed: set, cleared or replaced. A running job or keep, which holds the
+    /// old key, is canceled without a hold, and the last failure is forgotten.
+    pub(crate) fn key(&mut self, set: bool, now: Instant) -> Option<Job> {
         self.key_set = set;
         self.told = None;
         self.cancel_job();
+        // It reads as canceled. A keep queued behind a canceled one stays, to run with the new
+        // key, unless the key was cleared.
+        match &mut self.keep {
+            Keep::Idle => {}
+            Keep::Waiting(_) => {
+                self.keep = Keep::Idle;
+                self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+            }
+            Keep::Running(keeping) => {
+                keeping.cancel.store(true, Ordering::Relaxed);
+                keeping.canceled = true;
+                if !set && keeping.next.take().is_some() {
+                    self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+                }
+            }
+        }
         self.replan(now);
         self.due(now)
     }
 
     /// The map came on screen, or left it.
-    pub(crate) fn visible(&mut self, visible: bool, now: Instant) -> Option<Ask> {
+    pub(crate) fn visible(&mut self, visible: bool, now: Instant) -> Option<Job> {
         if visible == self.visible {
             return None;
         }
@@ -554,7 +753,7 @@ impl Overlay {
     /// The operator's REFRESH: ask at once for the view's tiles past [`MIN_REFETCH`], ignoring a
     /// hold. During a live job it starts nothing; during a canceled one it runs as that job
     /// reports.
-    pub(crate) fn refresh(&mut self, now: Instant) -> Option<Ask> {
+    pub(crate) fn refresh(&mut self, now: Instant) -> Option<Job> {
         if !self.asks() {
             return None;
         }
@@ -646,19 +845,151 @@ impl Overlay {
         self.picking = None;
     }
 
-    /// The app is shutting down: end a running fetch.
+    /// The app is shutting down: end a running fetch and a keep.
     pub(crate) fn shut_down(&mut self) {
         self.cancel_job();
+        self.cancel_keep_job();
     }
 
-    /// When [`Self::due`] next starts a job: `None` while one runs or nothing is planned.
+    /// The operator's KEEP FOR OFFLINE at `radius` in `distance`'s units, around `here`. Ignored
+    /// with the overlay off, no key, or a keep already waiting or running and not canceled. With no
+    /// position it says so and asks nothing. While a canceled keep's job still runs it is queued
+    /// behind it, a later one replacing it, and starts as that job reports. While a view's job runs
+    /// it waits for the slot; otherwise it starts, whatever the map shows.
+    pub(crate) fn keep(
+        &mut self,
+        radius: KeepRadius,
+        here: Option<(f64, f64)>,
+        distance: Distance,
+        now: Instant,
+    ) -> Option<Job> {
+        if !self.prefs.shown || !self.key_set {
+            return None;
+        }
+        match &self.keep {
+            Keep::Idle => {}
+            Keep::Running(keeping) if keeping.canceled => {}
+            Keep::Waiting(_) | Keep::Running(_) => return None,
+        }
+        self.keep_told = None;
+        let meters = radius.meters(distance);
+        let Some((lat, lon)) = here.filter(|&(lat, lon)| KeepPlan::new(lat, lon, meters).is_some())
+        else {
+            self.keep_told = Some(TextLine::new(words::KEEP_NO_POSITION, Tone::Warning));
+            return None;
+        };
+        let order = KeepOrder { lat, lon, meters, label: words::keep_radius(radius, distance) };
+        if let Keep::Running(keeping) = &mut self.keep {
+            keeping.next = Some(order);
+            return None;
+        }
+        self.keep = Keep::Waiting(order);
+        self.due(now)
+    }
+
+    /// The operator's CANCEL of a keep. A waiting one, or one queued behind a canceled keep, ends
+    /// at once; a running one ends when its job next reads the cancel. Either holds nothing.
+    pub(crate) fn cancel_keep(&mut self) {
+        let queued = match &mut self.keep {
+            Keep::Waiting(_) => true,
+            Keep::Running(keeping) => keeping.next.is_some(),
+            Keep::Idle => false,
+        };
+        self.cancel_keep_job();
+        if queued {
+            self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+        }
+    }
+
+    /// The running keep planned `of` requests.
+    pub(crate) fn keep_planned(&mut self, of: u32) {
+        if let Keep::Running(keeping) = &mut self.keep {
+            keeping.of = of;
+            keeping.on = u32::from(of > 0);
+        }
+    }
+
+    /// The running keep committed a region: the revision moves, and the keep is on its next
+    /// request. Returns the read of the selected cell the commit calls for.
+    pub(crate) fn keep_committed(&mut self) -> Option<Pick> {
+        self.revision += 1;
+        if let Keep::Running(keeping) = &mut self.keep {
+            keeping.on = (keeping.on + 1).min(keeping.of);
+        }
+        self.repick()
+    }
+
+    /// The running keep ended with `report`. The view plans again, after any hold, since the
+    /// keep's commits may have stored its tiles. Returns the next job when it is due at once.
+    pub(crate) fn keep_reported(&mut self, report: KeepReport, now: Instant) -> Option<Job> {
+        let (canceled, label, next) = match std::mem::take(&mut self.keep) {
+            Keep::Running(keeping) => (keeping.canceled, keeping.label, keeping.next),
+            Keep::Idle | Keep::Waiting(_) => (true, String::new(), None),
+        };
+        if let Some(stored) = report.stored {
+            self.stored = Some(stored);
+        }
+        if let Some(order) = next.filter(|_| self.prefs.shown && self.key_set) {
+            // A keep queued behind this canceled one: its ending is not told, and the next starts.
+            self.keep = Keep::Waiting(order);
+            self.replan(now);
+            return self.due(now);
+        }
+        let outcome = match report.outcome {
+            // The request may fail before the job reads its cancel.
+            KeepOutcome::Failed(_) if canceled => KeepOutcome::Canceled,
+            KeepOutcome::Failed(FetchError::Canceled) => KeepOutcome::Canceled,
+            outcome => outcome,
+        };
+        let told = match outcome {
+            KeepOutcome::Canceled => TextLine::new(words::KEEP_CANCELED, Tone::Hint),
+            KeepOutcome::Kept { cells } => TextLine::new(words::keep_kept(cells, &label), Tone::Ok),
+            KeepOutcome::Failed(error) => {
+                TextLine::new(words::territory_failed(&error), Tone::Fault)
+            }
+            KeepOutcome::Stopped => TextLine::new(words::TERRITORY_STOPPED, Tone::Fault),
+        };
+        // The overlay turned off during the keep forgot how it ends.
+        if self.prefs.shown {
+            self.keep_told = Some(told);
+        }
+        self.replan(now);
+        self.due(now)
+    }
+
+    /// A read of the whole file found `stored`. Only the first read at start applies: every job
+    /// reads it again as it ends.
+    pub(crate) fn stored_read(&mut self, stored: Stored) {
+        if self.stored.is_none() {
+            self.stored = Some(stored);
+        }
+    }
+
+    /// When [`Self::due`] next starts a job: `None` while one or a keep runs, or nothing is
+    /// planned.
     pub(crate) fn wake_at(&self) -> Option<Instant> {
-        if self.job.is_some() || !self.asks() { None } else { self.plan_at }
+        if self.job.is_some() || !matches!(self.keep, Keep::Idle) || !self.asks() {
+            None
+        } else {
+            self.plan_at
+        }
     }
 
-    /// The job to start now, if a plan is due.
-    pub(crate) fn due(&mut self, now: Instant) -> Option<Ask> {
-        if self.job.is_some() || !self.asks() || self.plan_at? > now {
+    /// The job to start now: a keep waiting once the slot is free, else a view's plan that is due.
+    /// A view's plan stays set while a keep runs, and runs after it.
+    pub(crate) fn due(&mut self, now: Instant) -> Option<Job> {
+        if self.job.is_some() {
+            return None;
+        }
+        match std::mem::take(&mut self.keep) {
+            Keep::Idle => {}
+            Keep::Waiting(order) => return Some(self.start_keep(order)),
+            running @ Keep::Running(_) => {
+                self.keep = running;
+                return None;
+            }
+        }
+        if !self.asks() || self.plan_at? > now {
             return None;
         }
         let (view, zoom) = self.view()?;
@@ -668,7 +999,22 @@ impl Overlay {
         self.job =
             Some(Running { cancel: Arc::clone(&cancel), fetching: false, canceled: false, tiles });
         let age = if self.refreshing { Some(MIN_REFETCH) } else { self.prefs.refresh.age() };
-        Some(Ask { view, zoom, age, cancel })
+        Some(Job::View(Ask { view, zoom, age, cancel }))
+    }
+
+    /// Start `order`'s keep in the slot.
+    fn start_keep(&mut self, order: KeepOrder) -> Job {
+        let KeepOrder { lat, lon, meters, label } = order;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.keep = Keep::Running(Keeping {
+            cancel: Arc::clone(&cancel),
+            canceled: false,
+            on: 0,
+            of: 0,
+            label,
+            next: None,
+        });
+        Job::Keep(KeepAsk { lat, lon, meters, cancel })
     }
 
     /// The running job planned a region and is fetching it.
@@ -678,10 +1024,14 @@ impl Overlay {
         }
     }
 
-    /// The running job ended with `report`. Returns the next job when it is due at once.
-    pub(crate) fn reported(&mut self, report: Report, now: Instant) -> Option<Ask> {
+    /// The running job ended with `report`. Returns the next job when it is due at once: a keep
+    /// that waited for this one comes before the view's next plan.
+    pub(crate) fn reported(&mut self, report: Report, now: Instant) -> Option<Job> {
         let job = self.job.take();
         let canceled = job.as_ref().is_some_and(|job| job.canceled);
+        if let Some(stored) = report.stored {
+            self.stored = Some(stored);
+        }
         if let (Some(view), Some(job)) = (report.view, job) {
             self.summary = view;
             self.summary_tiles = job.tiles;
@@ -733,8 +1083,8 @@ impl Overlay {
         self.due(now)
     }
 
-    /// The overlay's model as of `now`, and `unix_now` in Unix seconds.
-    pub(crate) fn model(&self, now: Instant, unix_now: i64) -> TerritoryModel {
+    /// The overlay's model as of `now`, and `unix_now` in Unix seconds, worded in `units`.
+    pub(crate) fn model(&self, now: Instant, unix_now: i64, units: Units) -> TerritoryModel {
         let state = self.state(now);
         let age = match state {
             TerritoryState::Fetching | TerritoryState::Ready | TerritoryState::PartlyMissing => {
@@ -762,7 +1112,35 @@ impl Overlay {
             line: line.map(|(text, tone)| TextLine::new(text, tone)),
             told: self.told.clone(),
             selected: self.selected.as_ref().filter(|_| self.prefs.shown).map(SelectedCell::of),
+            keep_radii: KeepRadius::ALL
+                .iter()
+                .map(|&radius| KeepChoice {
+                    radius,
+                    label: words::keep_radius(radius, units.distance),
+                })
+                .collect(),
+            keep_progress: self.keep_progress(),
+            keep_told: self.keep_told.clone(),
+            stored: self.stored.map(|stored| {
+                let age = stored.oldest.map(|oldest| unix_now.saturating_sub(oldest));
+                TextLine::new(words::territory_stored(stored.cells, age), Tone::Hint)
+            }),
         }
+    }
+
+    /// The keep's progress: `Some` while one waits or runs, and not once canceled, as a canceled
+    /// fetch reads as ended, unless a keep is queued behind it, which reads as waiting.
+    fn keep_progress(&self) -> Option<KeepProgress> {
+        let (on, of) = match &self.keep {
+            Keep::Idle => return None,
+            Keep::Waiting(_) => (0, 0),
+            Keep::Running(keeping) if keeping.canceled && keeping.next.is_some() => (0, 0),
+            Keep::Running(keeping) if keeping.canceled => return None,
+            Keep::Running(keeping) => (keeping.on, keeping.of),
+        };
+        let line =
+            if of == 0 { words::KEEP_STARTING.to_owned() } else { words::keep_progress(on, of) };
+        Some(KeepProgress { on, of, line })
     }
 
     /// Where the overlay stands, in the order the module's `//!` gives.
@@ -855,6 +1233,19 @@ impl Overlay {
             job.canceled = true;
         }
     }
+
+    /// End a keep waiting or running, and drop one queued behind it, saying nothing.
+    fn cancel_keep_job(&mut self) {
+        match &mut self.keep {
+            Keep::Idle => {}
+            Keep::Waiting(_) => self.keep = Keep::Idle,
+            Keep::Running(keeping) => {
+                keeping.cancel.store(true, Ordering::Relaxed);
+                keeping.canceled = true;
+                keeping.next = None;
+            }
+        }
+    }
 }
 
 /// The job: plan for `ask`'s view against the territories at `path`, fetch the region due through
@@ -870,7 +1261,8 @@ pub(crate) fn fetch(
 ) -> Report {
     let stored = stored_in(path, ask.view);
     let Some(region) = next_request(ask.view, ask.zoom, &stored, now, ask.age) else {
-        return Report { view: Some(summary(ask.view, &stored)), outcome: Outcome::NothingDue };
+        let view = Some(summary(ask.view, &stored));
+        return Report { view, outcome: Outcome::NothingDue, stored: read_stored(path) };
     };
     fetching();
     tracing::debug!(tiles = region.tiles(), "fetching WDGWars territories");
@@ -892,7 +1284,8 @@ pub(crate) fn fetch(
             Outcome::Failed(error)
         }
     };
-    Report { view: Some(summary(ask.view, &stored_in(path, ask.view))), outcome }
+    let view = Some(summary(ask.view, &stored_in(path, ask.view)));
+    Report { view, outcome, stored: read_stored(path) }
 }
 
 /// Fetch `region` into the file at `path`, keeping the view's tiles through the trim.
@@ -903,11 +1296,140 @@ fn fetch_region(
     ask: &Ask,
     now: i64,
 ) -> Result<Fetched, FetchError> {
+    let mut territories = writer(path)?;
+    client.fetch(region, &Region::covering(ask.view), &mut territories, now, &ask.cancel)
+}
+
+/// The writer on the file at `path`, created with its directory when missing.
+fn writer(path: &Path) -> Result<Territories, FetchError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(TerritoryError::Io)?;
     }
-    let mut territories = Territories::open(path)?;
-    client.fetch(region, &Region::covering(ask.view), &mut territories, now, &ask.cancel)
+    Ok(Territories::open(path)?)
+}
+
+/// The keep's job: plan `ask`'s circle against the territories at `path`, and fetch its due
+/// regions through `client` in turn, nearest first, each stamped `clock()` (Unix seconds) and
+/// passing the whole circle as the trim's `keep`. Blocking. `planned` runs once with the count of
+/// requests, and `committed` after each region commits. It stops at the first failure or cancel,
+/// and what landed before stays.
+pub(crate) fn keep(
+    path: &Path,
+    client: &Client,
+    ask: &KeepAsk,
+    clock: impl Fn() -> i64,
+    planned: impl FnOnce(u32),
+    committed: impl Fn(),
+) -> KeepReport {
+    keep_with(path, ask, clock, planned, committed, |region, keep, territories, now| {
+        client.fetch(region, keep, territories, now, &ask.cancel)
+    })
+}
+
+/// [`keep`], each region fetched through `fetch(region, keep, into, now)`.
+fn keep_with(
+    path: &Path,
+    ask: &KeepAsk,
+    clock: impl Fn() -> i64,
+    planned: impl FnOnce(u32),
+    committed: impl Fn(),
+    mut fetch: impl FnMut(Region, &[Region], &mut Territories, i64) -> Result<Fetched, FetchError>,
+) -> KeepReport {
+    let Some(plan) = KeepPlan::new(ask.lat, ask.lon, ask.meters) else {
+        // The overlay checked the center before it asked.
+        planned(0);
+        return KeepReport { outcome: KeepOutcome::Kept { cells: 0 }, stored: read_stored(path) };
+    };
+    let requests = plan.requests(&stored_for(path, plan.keep()), clock());
+    planned(u32::try_from(requests.len()).unwrap_or(u32::MAX));
+    let tiles: u32 = requests.iter().map(|region| region.tiles()).sum();
+    tracing::debug!(regions = requests.len(), tiles, "keeping WDGWars territories for offline use");
+    let mut failed = None;
+    if !requests.is_empty() {
+        match writer(path) {
+            Ok(mut territories) => {
+                for region in requests {
+                    match fetch(region, plan.keep(), &mut territories, clock()) {
+                        Ok(fetched) => {
+                            tracing::debug!(
+                                tiles = fetched.tiles,
+                                cells = fetched.cells,
+                                "kept WDGWars territories for offline use"
+                            );
+                            committed();
+                        }
+                        Err(error) => {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(error) => failed = Some(error),
+        }
+    }
+    let outcome = match failed {
+        None => KeepOutcome::Kept { cells: plan.cells(&stored_for(path, plan.keep())) },
+        Some(FetchError::Canceled) => {
+            tracing::debug!("keeping WDGWars territories for offline use was canceled");
+            KeepOutcome::Canceled
+        }
+        Some(error) => {
+            tracing::warn!(%error, "keeping WDGWars territories for offline use");
+            KeepOutcome::Failed(error)
+        }
+    };
+    KeepReport { outcome, stored: read_stored(path) }
+}
+
+/// What the whole file at `path` holds: nothing when it is missing or no import has filled it,
+/// `None` when it cannot be read, which is logged.
+pub(crate) fn read_stored(path: &Path) -> Option<Stored> {
+    if !path.exists() {
+        return Some(Stored::default());
+    }
+    match Reader::open(path).and_then(|reader| reader.status()) {
+        Ok(status) => Some(status.map_or_else(Stored::default, |status| Stored {
+            cells: status.cells,
+            oldest: status.oldest,
+        })),
+        Err(error) => {
+            tracing::warn!(%error, "reading what the WDGWars territory cache holds");
+            None
+        }
+    }
+}
+
+/// The stored tiles inside `regions`: none when the file is missing or cannot be read, which the
+/// next fetch rebuilds.
+fn stored_for(path: &Path, regions: &[Region]) -> Vec<Tile> {
+    // A micro-degree short of the north and east edges, so a read takes no tile beyond them.
+    const SHORT: f64 = 1e-6;
+    if !path.exists() {
+        return Vec::new();
+    }
+    let read = Reader::open(path).and_then(|reader| {
+        let mut tiles = Vec::new();
+        for region in regions {
+            let bounds = Bounds::from_degrees(
+                f64::from(region.south()),
+                f64::from(region.west()),
+                f64::from(region.north()) - SHORT,
+                f64::from(region.east()) - SHORT,
+            );
+            if let Some(bounds) = bounds {
+                tiles.extend(reader.tiles_in(bounds)?);
+            }
+        }
+        Ok(tiles)
+    });
+    match read {
+        Ok(tiles) => tiles,
+        Err(error) => {
+            tracing::warn!(%error, "reading the stored WDGWars territories");
+            Vec::new()
+        }
+    }
 }
 
 /// The stored tiles that meet `view`: none when the file is missing or cannot be read, which the
@@ -1002,7 +1524,13 @@ fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
 
 #[cfg(test)]
 mod tests {
+    use wartui_app::upload::SiteError;
+
     use super::*;
+    use crate::settings::Temperature;
+
+    /// Meters and Celsius, the units set by default.
+    const METRIC: Units = Units { distance: Distance::Meters, temperature: Temperature::Celsius };
 
     /// A camera over a box near 0° N 0° E at `zoom`.
     fn camera(zoom: f64) -> MapCamera {
@@ -1019,7 +1547,7 @@ mod tests {
     }
 
     fn report(oldest: Option<i64>, missing: bool, outcome: Outcome) -> Report {
-        Report { view: Some(ViewSummary { oldest, missing }), outcome }
+        Report { view: Some(ViewSummary { oldest, missing }), outcome, stored: None }
     }
 
     /// Give `overlay` a reading of its camera's view, as a job's report would.
@@ -1032,35 +1560,35 @@ mod tests {
     fn territory_state_follows_the_order_when_each_condition_breaks_in_turn() {
         let now = Instant::now();
         let mut overlay = Overlay::new(false);
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::Off);
-        assert_eq!(overlay.model(now, 0).line, None);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Off);
+        assert_eq!(overlay.model(now, 0, METRIC).line, None);
 
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
-        let needs_key = overlay.model(now, 0);
+        let needs_key = overlay.model(now, 0, METRIC);
         assert_eq!(needs_key.state, TerritoryState::NeedsKey);
         assert_eq!(needs_key.line, Some(TextLine::new(words::TERRITORY_NEEDS_KEY, Tone::Warning)));
 
         overlay.key(true, now);
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::ZoomedOut, "no camera yet");
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::ZoomedOut, "no camera yet");
         overlay.camera(camera(5.9), now);
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::ZoomedOut);
-        assert_eq!(overlay.model(now, 0).draw_zoom, 6.0);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::ZoomedOut);
+        assert_eq!(overlay.model(now, 0, METRIC).draw_zoom, 6.0);
 
         // Hidden, a view never stored cannot be asked for.
         overlay.camera(camera(8.0), now);
         read(&mut overlay, None, true);
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::PartlyMissing);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::PartlyMissing);
 
         // Visible, the plan is pending.
         assert_eq!(overlay.visible(true, now).map(|_| ()), Some(()));
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::Fetching);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Fetching);
         overlay.fetching();
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::Fetching);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Fetching);
 
         let ready = report(Some(0), false, Outcome::Fetched);
         assert!(overlay.reported(ready, now).is_some(), "a commit plans again at once");
-        assert_eq!(overlay.model(now, 0).state, TerritoryState::Ready);
-        assert_eq!(overlay.model(now, 0).line, None);
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Ready);
+        assert_eq!(overlay.model(now, 0, METRIC).line, None);
     }
 
     #[test]
@@ -1072,7 +1600,7 @@ mod tests {
 
         let failed = report(None, true, Outcome::Failed(FetchError::RegionTooLarge));
         assert!(overlay.reported(failed, now).is_none(), "held");
-        let model = overlay.model(now, 0);
+        let model = overlay.model(now, 0, METRIC);
         assert_eq!(model.state, TerritoryState::PartlyMissing);
         assert_eq!(model.line.map(|line| line.tone), Some(Tone::Warning));
         assert_eq!(model.told.map(|told| told.tone), Some(Tone::Fault));
@@ -1088,11 +1616,11 @@ mod tests {
         // The view's tile is stored but stale, and the refetch fails.
         let failed = report(Some(0), false, Outcome::Failed(FetchError::RegionTooLarge));
         assert!(overlay.reported(failed, now).is_none(), "held");
-        assert_eq!(overlay.model(now, 3600).state, TerritoryState::Ready);
+        assert_eq!(overlay.model(now, 3600, METRIC).state, TerritoryState::Ready);
 
         // Two degrees east: another tile, never read.
         overlay.camera(MapCamera { south: 0.2, west: 2.2, north: 0.4, east: 2.4, zoom: 8.0 }, now);
-        let model = overlay.model(now, 3600);
+        let model = overlay.model(now, 3600, METRIC);
 
         assert_eq!(model.state, TerritoryState::PartlyMissing);
         assert_eq!(model.age, None, "the last reading is of another view");
@@ -1108,7 +1636,7 @@ mod tests {
         assert!(overlay.reported(failed, now).is_none(), "held");
 
         overlay.camera(MapCamera { south: 0.5, west: 0.5, north: 0.7, east: 0.7, zoom: 9.0 }, now);
-        let model = overlay.model(now, 3600);
+        let model = overlay.model(now, 3600, METRIC);
 
         assert_eq!(model.state, TerritoryState::Ready);
         assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
@@ -1121,9 +1649,9 @@ mod tests {
         let three_hours = 3 * 3600;
         read(&mut overlay, Some(0), false);
 
-        let fresh = overlay.model(now, three_hours - 1).age.expect("an age");
+        let fresh = overlay.model(now, three_hours - 1, METRIC).age.expect("an age");
         assert_eq!(fresh, TextLine::new("2 h old", Tone::Hint));
-        let past = overlay.model(now, three_hours).age.expect("an age");
+        let past = overlay.model(now, three_hours, METRIC).age.expect("an age");
         assert_eq!(past, TextLine::new("3 h old", Tone::Warning));
     }
 
@@ -1134,6 +1662,23 @@ mod tests {
         assert_eq!(words::territory_age(12 * 60 + 30), "12 min old");
         assert_eq!(words::territory_age(3 * 3600 + 59 * 60), "3 h old");
         assert_eq!(words::territory_age(2 * 86_400 + 5), "2 d old");
+    }
+
+    #[test]
+    fn territory_keep_words_cells_progress_and_store_when_each_count() {
+        assert_eq!(words::keep_kept(12_345, "80 km"), "kept 12,345 cells within 80 km");
+        assert_eq!(words::keep_kept(1, "50 mi"), "kept 1 cell within 50 mi");
+        assert_eq!(words::keep_kept(0, "50 mi"), "kept 0 cells within 50 mi");
+        assert_eq!(words::keep_progress(2, 5), "2 of 5");
+        assert_eq!(
+            words::territory_stored(12_345, Some(3 * 3600)),
+            "12,345 cells stored, the oldest 3 h old"
+        );
+        assert_eq!(
+            words::territory_stored(1, Some(30)),
+            "1 cell stored, the oldest under a minute old"
+        );
+        assert_eq!(words::territory_stored(0, None), "no WDGWars territories stored");
     }
 
     #[test]
@@ -1206,9 +1751,9 @@ mod tests {
         let second = tapped(&mut overlay);
 
         assert!(overlay.picked(first, Some(held(3))).is_none());
-        assert_eq!(overlay.model(now, 0).selected, None, "the first read is stale");
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None, "the first read is stale");
         assert!(overlay.picked(second, Some(held(4))).is_none());
-        let selected = overlay.model(now, 0).selected.expect("a cell");
+        let selected = overlay.model(now, 0, METRIC).selected.expect("a cell");
         assert_eq!(selected.count, 4);
     }
 
@@ -1222,11 +1767,11 @@ mod tests {
         let _next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
 
         let again = overlay.picked(pick, Some(held(3))).expect("read again");
-        assert_eq!(overlay.model(now, 0).selected, None, "nothing applied");
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None, "nothing applied");
         assert_eq!((again.lat, again.lon), (0.51, 0.51));
         assert!(overlay.repick().is_none(), "a read is in flight");
         assert!(overlay.picked(again, Some(held(5))).is_none());
-        assert_eq!(overlay.model(now, 0).selected.map(|cell| cell.count), Some(5));
+        assert_eq!(overlay.model(now, 0, METRIC).selected.map(|cell| cell.count), Some(5));
     }
 
     #[test]
@@ -1243,7 +1788,7 @@ mod tests {
 
         assert_eq!((center.lat, center.lon), (0.51, 0.51));
         assert!(overlay.picked(center, None).is_none());
-        assert_eq!(overlay.model(now, 0).selected, None, "the commit dropped the cell");
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None, "the commit dropped the cell");
     }
 
     /// A file at `path` holding two rows of three cells of one gang near 0° N 0° E.
@@ -1305,6 +1850,370 @@ mod tests {
         let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
         let read = read_view(&dir.path().join("none.db"), view, 5, false, 2, TerritoryBand::Cells);
         assert_eq!(read, TerritoryCells::View(TerritoryView::empty(2, TerritoryBand::Cells)));
+    }
+
+    /// A synthetic point in open ocean, near 0° N 30° W.
+    const HERE: (f64, f64) = (0.5, -30.5);
+
+    /// Words a stack might use, to prove none reaches a line.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+    /// The keep's report: `outcome`, the file read as holding nothing.
+    fn kept(outcome: KeepOutcome) -> KeepReport {
+        KeepReport { outcome, stored: Some(Stored::default()) }
+    }
+
+    /// Whether `job` is a view's.
+    fn is_view(job: Option<&Job>) -> bool {
+        matches!(job, Some(Job::View(_)))
+    }
+
+    /// Whether `job` is a keep's.
+    fn is_keep(job: Option<&Job>) -> bool {
+        matches!(job, Some(Job::Keep(_)))
+    }
+
+    /// An overlay on and keyed, hidden, with a keep of 80 km running.
+    fn keeping(now: Instant) -> Overlay {
+        let mut overlay = Overlay::new(true);
+        overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
+        let job = overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now);
+        assert!(is_keep(job.as_ref()), "the slot is free");
+        overlay
+    }
+
+    #[test]
+    fn keep_radius_meters_match_words_when_each_unit() {
+        let cases = [
+            (KeepRadius::Small, Distance::Feet, 80_467.2, "50 mi"),
+            (KeepRadius::Medium, Distance::Feet, 160_934.4, "100 mi"),
+            (KeepRadius::Large, Distance::Feet, 402_336.0, "250 mi"),
+            (KeepRadius::Small, Distance::Meters, 80_000.0, "80 km"),
+            (KeepRadius::Medium, Distance::Meters, 160_000.0, "160 km"),
+            (KeepRadius::Large, Distance::Meters, 400_000.0, "400 km"),
+        ];
+        for (radius, distance, meters, words) in cases {
+            assert!((radius.meters(distance) - meters).abs() < 1e-6, "{radius:?} {distance:?}");
+            assert_eq!(words::keep_radius(radius, distance), words);
+        }
+        let feet = Units { distance: Distance::Feet, ..METRIC };
+        let labels: Vec<String> = Overlay::new(false)
+            .model(Instant::now(), 0, feet)
+            .keep_radii
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+        assert_eq!(labels, ["50 mi", "100 mi", "250 mi"]);
+    }
+
+    #[test]
+    fn territory_keep_waits_for_view_job_and_view_plans_after_keep() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let view = overlay.due(now + SETTLE);
+        assert!(is_view(view.as_ref()));
+
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        let waiting = overlay.model(now, 0, METRIC).keep_progress.expect("waiting");
+        assert_eq!((waiting.on, waiting.of, waiting.line.as_str()), (0, 0, "starting"));
+
+        // The view's commit hands the slot to the keep, before its own next plan.
+        let next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+        assert!(is_keep(next.as_ref()));
+        assert!(overlay.due(now + REPLAN_EVERY).is_none(), "the view waits for the keep");
+        assert_eq!(overlay.wake_at(), None);
+
+        overlay.keep_planned(3);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress.map(|p| p.line).unwrap(), "1 of 3");
+        assert!(overlay.keep_committed().is_none(), "nothing selected");
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("running");
+        assert_eq!((progress.on, progress.of, progress.line.as_str()), (2, 3, "2 of 3"));
+        assert_eq!(overlay.model(now, 0, METRIC).revision, 2, "each commit moves it");
+
+        let stored = Stored { cells: 1_234, oldest: Some(0) };
+        let report =
+            KeepReport { outcome: KeepOutcome::Kept { cells: 1_234 }, stored: Some(stored) };
+        let next = overlay.keep_reported(report, now);
+        assert!(is_view(next.as_ref()), "the view plans again at once");
+        let model = overlay.model(now, 3 * 3600, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(model.keep_told, Some(TextLine::new("kept 1,234 cells within 80 km", Tone::Ok)));
+        assert_eq!(
+            model.stored,
+            Some(TextLine::new("1,234 cells stored, the oldest 3 h old", Tone::Hint))
+        );
+    }
+
+    #[test]
+    fn territory_keep_runs_when_map_hidden_and_no_camera() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        assert!(overlay.due(now).is_none(), "the keep holds the slot");
+        overlay.keep_planned(0);
+        assert_eq!(
+            overlay.model(now, 0, METRIC).keep_progress.map(|p| p.line).unwrap(),
+            "starting"
+        );
+        assert!(overlay.keep_reported(kept(KeepOutcome::Kept { cells: 0 }), now).is_none());
+        assert_eq!(
+            overlay.model(now, 0, METRIC).stored,
+            Some(TextLine::new("no WDGWars territories stored", Tone::Hint))
+        );
+    }
+
+    #[test]
+    fn territory_keep_asks_nothing_when_overlay_off_no_key_or_a_keep_runs() {
+        let now = Instant::now();
+        let mut off = Overlay::new(true);
+        assert!(off.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        let mut keyless = Overlay::new(false);
+        keyless.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
+        assert!(keyless.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        assert_eq!(keyless.model(now, 0, METRIC).keep_progress, None);
+
+        let mut overlay = keeping(now);
+        assert!(overlay.keep(KeepRadius::Large, Some(HERE), Distance::Meters, now).is_none());
+    }
+
+    #[test]
+    fn territory_keep_says_no_position_when_here_is_none_or_off_globe() {
+        let now = Instant::now();
+        let mut overlay = Overlay::new(true);
+        overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
+        for here in [None, Some((f64::NAN, 0.0)), Some((91.0, 0.0))] {
+            assert!(overlay.keep(KeepRadius::Small, here, Distance::Meters, now).is_none());
+            let model = overlay.model(now, 0, METRIC);
+            assert_eq!(
+                model.keep_told,
+                Some(TextLine::new("no position yet to keep territories around", Tone::Warning))
+            );
+            assert_eq!(model.keep_progress, None);
+        }
+    }
+
+    #[test]
+    fn territory_keep_reads_canceled_at_once_when_canceled_while_waiting() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let _view = overlay.due(now + SETTLE).expect("a plan");
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+
+        overlay.cancel_keep();
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(
+            model.keep_told,
+            Some(TextLine::new("keeping territories for offline use was canceled", Tone::Hint))
+        );
+        let next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+        assert!(is_view(next.as_ref()), "no keep starts");
+    }
+
+    #[test]
+    fn territory_keep_reads_canceled_when_running_keep_is_canceled_and_its_fetch_fails() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.keep_planned(2);
+        overlay.cancel_keep();
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None, "it reads as ended");
+
+        let refused = FetchError::Site(SiteError::CredentialsRejected { reason: None });
+        overlay.keep_reported(kept(KeepOutcome::Failed(refused)), now);
+
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+    }
+
+    #[test]
+    fn territory_keep_starts_new_keep_when_asked_while_canceled_one_ends() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.keep_planned(3);
+        overlay.cancel_keep();
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None, "it reads as ended");
+
+        // The canceled job still holds the slot: the press is queued, and a later one replaces it.
+        assert!(overlay.keep(KeepRadius::Large, Some(HERE), Distance::Meters, now).is_none());
+        assert!(overlay.keep(KeepRadius::Medium, Some(HERE), Distance::Meters, now).is_none());
+        let model = overlay.model(now, 0, METRIC);
+        let waiting = model.keep_progress.expect("waiting");
+        assert_eq!((waiting.on, waiting.of, waiting.line.as_str()), (0, 0, "starting"));
+        assert_eq!(model.keep_told, None);
+        // A key change keeps it, to run with the new key.
+        assert!(overlay.key(true, now).is_none());
+        assert!(overlay.model(now, 0, METRIC).keep_progress.is_some());
+
+        let refused = FetchError::Site(SiteError::CredentialsRejected { reason: None });
+        let next = overlay.keep_reported(kept(KeepOutcome::Failed(refused)), now);
+        let Some(Job::Keep(ask)) = next else { panic!("the queued keep starts") };
+        assert_eq!(ask.meters, 160_000.0, "the later press");
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_told, None, "the canceled keep's ending is not told");
+        assert_eq!(model.keep_progress.map(|p| p.line), Some("starting".to_owned()));
+
+        // A keep that runs, not canceled, still ignores a press.
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.keep_reported(kept(KeepOutcome::Kept { cells: 5 }), now);
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new("kept 5 cells within 160 km", Tone::Ok));
+    }
+
+    #[test]
+    fn territory_keep_drops_queued_keep_when_canceled_again() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+
+        overlay.cancel_keep();
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(model.keep_told, Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint)));
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+
+        // Turned off, the queued keep is dropped and nothing is told.
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.prefs(TerritoryPrefs::default(), now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None);
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
+        assert_eq!(overlay.model(now, 0, METRIC).keep_told, None);
+        let on = TerritoryPrefs { shown: true, ..TerritoryPrefs::default() };
+        assert!(overlay.prefs(on, now).is_none(), "none starts when turned on again");
+
+        // The key cleared, it is dropped and reads as canceled.
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.key(false, now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None);
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none(), "none starts");
+    }
+
+    #[test]
+    fn territory_keep_reads_canceled_when_key_changes_during_it() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        assert!(overlay.key(true, now).is_none(), "the canceled keep still holds the slot");
+        let refused = FetchError::Site(SiteError::CredentialsRejected { reason: None });
+        overlay.keep_reported(kept(KeepOutcome::Failed(refused)), now);
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new(words::KEEP_CANCELED, Tone::Hint));
+    }
+
+    #[test]
+    fn territory_keep_forgets_how_it_ends_when_overlay_turned_off() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.prefs(TerritoryPrefs::default(), now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_progress, None);
+        overlay.keep_reported(kept(KeepOutcome::Canceled), now);
+        assert_eq!(overlay.model(now, 0, METRIC).keep_told, None);
+
+        // Waiting, it ends at once and says nothing.
+        let mut overlay = asking(now);
+        let _view = overlay.due(now + SETTLE).expect("a plan");
+        assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
+        overlay.prefs(TerritoryPrefs::default(), now);
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!((model.keep_progress, model.keep_told), (None, None));
+    }
+
+    #[test]
+    fn territory_keep_words_failure_without_error_text_when_a_fetch_fails() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        let url = format!("http://127.0.0.1:9/{POISON}");
+        let failed = FetchError::Site(SiteError::Unreached { url, error: POISON.to_owned() });
+        overlay.keep_reported(kept(KeepOutcome::Failed(failed)), now);
+
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(
+            told,
+            TextLine::new(
+                "WDGWars could not be reached: check the phone's connection",
+                Tone::Fault
+            )
+        );
+        for word in POISON.split(' ') {
+            assert!(!told.text.contains(word), "{word} in {}", told.text);
+        }
+
+        let mut overlay = keeping(now);
+        overlay.keep_reported(kept(KeepOutcome::Stopped), now);
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new(words::TERRITORY_STOPPED, Tone::Fault));
+    }
+
+    #[test]
+    fn territory_keep_passes_whole_circle_to_trim_when_fetching_each_region() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("data").join("territories.db");
+        let (lat, lon) = HERE;
+        let meters = 400_000.0;
+        let ask = KeepAsk { lat, lon, meters, cancel: Arc::new(AtomicBool::new(false)) };
+        let plan = KeepPlan::new(lat, lon, meters).expect("a plan");
+        let mut asked = Vec::new();
+        let planned = std::cell::Cell::new(None);
+        let commits = std::cell::Cell::new(0);
+
+        let report = keep_with(
+            &path,
+            &ask,
+            || 1_800_000_000,
+            |of| planned.set(Some(of)),
+            || commits.set(commits.get() + 1),
+            |region, keep, _into, now| {
+                asked.push((region, keep.to_vec(), now));
+                Ok(Fetched { tiles: region.tiles(), cells: 0, skipped: 0 })
+            },
+        );
+
+        let requests = plan.requests(&[], 1_800_000_000);
+        assert!(requests.len() > 1, "a circle wider than one region");
+        assert_eq!(planned.get(), Some(u32::try_from(requests.len()).unwrap()));
+        assert_eq!(commits.get(), requests.len());
+        let regions: Vec<Region> = asked.iter().map(|(region, _, _)| *region).collect();
+        assert_eq!(regions, requests);
+        // Each fetch keeps the whole circle, so a later one never evicts an earlier one.
+        for (_, keep, now) in &asked {
+            assert_eq!(keep, plan.keep());
+            assert_eq!(*now, 1_800_000_000);
+        }
+        assert!(matches!(report.outcome, KeepOutcome::Kept { cells: 0 }));
+        assert_eq!(report.stored, Some(Stored::default()), "the file is empty");
+    }
+
+    #[test]
+    fn territory_keep_stops_at_first_failure_when_a_fetch_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("territories.db");
+        let (lat, lon) = HERE;
+        let ask = KeepAsk { lat, lon, meters: 400_000.0, cancel: Arc::new(AtomicBool::new(false)) };
+        let fetches = std::cell::Cell::new(0);
+        let commits = std::cell::Cell::new(0);
+
+        let report = keep_with(
+            &path,
+            &ask,
+            || 0,
+            |_| {},
+            || commits.set(commits.get() + 1),
+            |region, _keep, _into, _now| {
+                fetches.set(fetches.get() + 1);
+                if fetches.get() == 2 {
+                    Err(FetchError::RegionTooLarge)
+                } else {
+                    Ok(Fetched { tiles: region.tiles(), cells: 0, skipped: 0 })
+                }
+            },
+        );
+
+        assert_eq!((fetches.get(), commits.get()), (2, 1));
+        assert!(matches!(report.outcome, KeepOutcome::Failed(FetchError::RegionTooLarge)));
     }
 
     #[test]
