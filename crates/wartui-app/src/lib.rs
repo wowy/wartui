@@ -11,7 +11,9 @@
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
 //! to WDGWars and WiGLE once the operator has said yes, alone or with every capture's new rows,
-//! from prepare to each site's outcome ([`upload`]), a capture written out as a
+//! from prepare to each site's outcome ([`upload`]), WDGWars' territories near the map, fetched
+//! one region at a time into the territory database, and which region a map view asks for next
+//! ([`territory`]), a capture written out as a
 //! WiGLE CSV and what its reports call its nodes ([`export`]), the nodes and the bridge
 //! updated over the link, from images checked before they are sent ([`update`]), and the local
 //! time, by the system's newest zone rules ([`zone`]).
@@ -23,10 +25,12 @@
 pub mod capture;
 pub mod disk;
 pub mod export;
+pub(crate) mod http;
 pub mod ops;
 pub mod position;
 pub mod session;
 pub mod settings;
+pub mod territory;
 pub mod update;
 pub mod upload;
 pub mod view;

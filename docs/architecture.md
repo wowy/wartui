@@ -53,9 +53,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and a host GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
   receiver's navigation database between runs and writes it back at the receiver's power-up
   (`aid`, `engine/aid.rs`), through a directory the runtime alone opens. `territory` is the cache of
-  WDGWars' territories, `territories.db`, apart from any capture: an import that replaces the set
-  whole in one transaction, and a reader that takes the cells meeting a map view's box and the cell
-  under a point. It fetches nothing and parses no JSON.
+  WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was
+  fetched, an import that replaces one region of whole tiles in one transaction, a trim that drops
+  the oldest tiles under a cap, outside the regions its caller keeps, and a reader that takes the
+  tiles and cells meeting a map view's box and the cell under a point. It fetches nothing and
+  parses no JSON.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -79,7 +81,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
-  cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
+  cancel and stop) and `territory` (WDGWars' territories near the map: one region of whole 1°
+  tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
+  the body arrives, never held whole, then the file trimmed to its cap beside the map view's
+  tiles; and the pure plan of which tiles are due and which region a map view asks for next)
+  and `http` (what the site clients share, the uploads' and the territories': the agent, the
+  reading of an answer, WDGWars'
+  statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
   first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`

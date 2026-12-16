@@ -2,9 +2,9 @@
 //! (`territories.db`), for a map view to read.
 //!
 //! The file is a cache of the site's answer, not a capture. Nothing in it is the operator's, so a
-//! refresh replaces it whole and nothing in it is ever brought forward. It shares nothing with the
-//! capture store. Its shape has its own marker, [`SCHEMA_VERSION`], and a file with another marker
-//! is deleted and filled again by the next refresh. [`APPLICATION_ID`] names the file as a
+//! fetch replaces what it covers and nothing in it is ever brought forward. It shares nothing with
+//! the capture store. Its shape has its own marker, [`SCHEMA_VERSION`], and a file with another
+//! marker is deleted and filled again by the next fetch. [`APPLICATION_ID`] names the file as a
 //! territory cache. [`Territories::open`] reads both before it writes anything, so a capture or
 //! any other database passed by mistake is refused, and never written to or deleted. Reading a WAL
 //! database's markers can leave an empty `-wal` and a `-shm` beside it, as any SQLite reader does.
@@ -14,6 +14,25 @@
 //! `lng` name its south-west corner, and the cell runs one step north and one step east. A line
 //! belongs to the cell north and east of it.
 //!
+//! The site is asked for the territories near the map, not the world, so the file holds what was
+//! fetched in 1° tiles on whole degrees. A tile owns the cells whose corner lies in it. A fetch asks
+//! for a [`Region`], a rectangle of whole tiles, and [`Territories::import`] replaces that region
+//! alone: its cells and its `tile` rows, and nothing outside it. Each tile keeps when it was fetched
+//! and how many cells it holds, so a caller tells a fetched tile with no held cell from one never
+//! fetched ([`Reader::tiles_in`]), plans which are due, and keeps the file under a cap by dropping
+//! the oldest whole tiles ([`Territories::trim`]). A tile and a band are the same 1°, so a region's
+//! cells are one contiguous key range per band, and a replace or a trim deletes by range.
+//!
+//! The trim leaves alone the regions its caller keeps, so a map view that holds more than the cap
+//! is never evicted by its own next fetch and asked for again without end. The file then exceeds
+//! the cap by what the kept regions hold. A tile with no cell stays too: removing it frees nothing
+//! and makes it look never fetched. A tile stamped later than the trim's `now` goes first, since a
+//! clock that moved back would make it look newest and the region just fetched oldest.
+//!
+//! The site's answer for a box also lists the cells that only touch its edges. [`Import::cell`]
+//! skips a cell the region does not own, so each cell is stored by the one fetch that owns its
+//! tile, and a neighbor's edge never overwrites a newer answer.
+//!
 //! A map view is a box, so the key is shaped for a box read. With `(lat, lng)` as the key, a box
 //! read walks a whole latitude band around the globe, or touches one page per grid row. The key is
 //! `(band, lng, lat)` instead, where `band` is the latitude in whole degrees (`BAND`): the cells
@@ -22,14 +41,22 @@
 //! loses on this data: it caps a node at 51 entries, triples the file, and takes five to ten
 //! times as long to import. `docs/territory-findings.md` has the numbers.
 //!
-//! An import is one transaction, so a reader on its own connection sees the old set or the new
-//! one, never a mix. Cells may arrive before gangs, so `cell.gang` has no foreign key.
-//! [`Import::finish`] checks what the reads rely on instead: a positive step, every corner on the
-//! grid and on the globe, and every cell's gang listed. [`Reader::cell_at`] finds a cell by
-//! arithmetic on the point, and merging joins neighbors by one step, and both are right only on a
-//! set that passes. A set that fails is rolled back, and the old one stays.
+//! An import is one transaction, so a reader on its own connection sees the old region or the new
+//! one, never a mix. Cells may arrive before gangs, so `cell.gang` has no foreign key. Gangs are
+//! shared across regions, so an import updates a gang it lists, and only a change of step or a
+//! trim deletes one.
+//! [`Import::finish`] checks what the reads rely on instead: a positive step, every corner of the
+//! region on the grid, and every one of its cells' gangs listed. Tiles outside the region passed
+//! the same checks at their own import. [`Reader::cell_at`] finds a cell by arithmetic on the
+//! point, and merging joins neighbors by one step, and both are right only on cells that pass. A
+//! region that fails is rolled back, and the old one stays.
 //!
-//! After a commit the writer truncates the WAL, which otherwise stays the size of the whole set.
+//! The file holds one grid: the `grid` row's, which is the newest fetch's. A fetch on another step
+//! deletes every tile outside its region, with its cells and the gangs no cell names any more,
+//! since those cells were cut on the other grid and the reads would misplace them.
+//!
+//! After a commit the writer truncates the WAL, which otherwise stays the size of the largest
+//! import.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -43,7 +70,7 @@ use rusqlite::{
 /// The shape of a territory file this build writes and reads. Bump it for any change to a table,
 /// column or index. `territory_keeps_schema_shape_when_schema_version_unchanged` fails on a change
 /// without a bump.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// The `application_id` that names a file as a territory cache: `WTER` in ASCII.
 pub const APPLICATION_ID: i32 = 0x5754_4552;
@@ -62,8 +89,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema, applied with both markers in one transaction.
 const SCHEMA: &str = r"
--- The import this file holds, and the only one: `id` is always 1. No row before the first import
--- commits.
+-- The newest import's grid, which every stored cell is on: `id` is always 1. No row before the
+-- first import commits.
 CREATE TABLE grid (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   -- The site's time, as the site wrote it.
@@ -72,9 +99,19 @@ CREATE TABLE grid (
   fetched_at INTEGER NOT NULL,
   -- Micro-degrees.
   lat_step INTEGER NOT NULL,
-  lng_step INTEGER NOT NULL,
-  cells INTEGER NOT NULL
+  lng_step INTEGER NOT NULL
 );
+
+-- One row per fetched tile, a tile with no held cell included. `lat` and `lng` are its south
+-- and west edges in whole degrees.
+CREATE TABLE tile (
+  lat INTEGER NOT NULL,
+  lng INTEGER NOT NULL,
+  -- Unix seconds.
+  fetched_at INTEGER NOT NULL,
+  cells INTEGER NOT NULL,
+  PRIMARY KEY (lat, lng)
+) WITHOUT ROWID;
 
 CREATE TABLE gang (
   id INTEGER PRIMARY KEY,
@@ -175,7 +212,7 @@ pub struct Cell {
 /// What an import says about its grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
-    /// The site's time the set runs through, as the site wrote it.
+    /// The site's time the answer runs through, as the site wrote it.
     pub through: String,
     /// When it was fetched, in Unix seconds.
     pub fetched_at: i64,
@@ -185,12 +222,118 @@ pub struct Grid {
     pub lng_step: i32,
 }
 
-/// The set a file holds.
+/// What a file holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// Its grid.
+    /// The newest import's grid.
     pub grid: Grid,
-    /// How many cells it holds.
+    /// How many cells its tiles hold.
+    pub cells: u32,
+    /// How many tiles it holds.
+    pub tiles: u32,
+}
+
+/// A rectangle of whole 1° tiles, half-open, in whole degrees: from `south` up to `north` and from
+/// `west` up to `east`. It never crosses the antimeridian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    south: i16,
+    west: i16,
+    north: i16,
+    east: i16,
+}
+
+impl Region {
+    /// The region between the four edges, in whole degrees. `None` when it is empty (`south` not
+    /// below `north`, or `west` not below `east`) or an edge lies off the globe.
+    #[must_use]
+    pub const fn new(south: i16, west: i16, north: i16, east: i16) -> Option<Self> {
+        if south >= north || west >= east || south < -90 || north > 90 || west < -180 || east > 180
+        {
+            return None;
+        }
+        Some(Self { south, west, north, east })
+    }
+
+    /// The regions holding every tile whose area meets `bounds`: one, or two for a box across the
+    /// antimeridian, the one holding its west edge first. A box edge on a whole degree meets the
+    /// tile north or east of it.
+    #[must_use]
+    pub fn covering(bounds: Bounds) -> Vec<Self> {
+        let south = tile_of(bounds.south).clamp(-90, 89);
+        let north = tile_of(bounds.north).clamp(-90, 89) + 1;
+        let lngs = match bounds.lngs {
+            Lngs::World => vec![(-180, 180)],
+            Lngs::Span { west, east } if west <= east => vec![(tile_of(west), tile_of(east) + 1)],
+            Lngs::Span { west, east } => {
+                let (eastward, westward) = ((tile_of(west), 180), (-180, tile_of(east) + 1));
+                // Two spans that overlap or meet cover every tile.
+                if westward.1 >= eastward.0 { vec![(-180, 180)] } else { vec![eastward, westward] }
+            }
+        };
+        lngs.into_iter().map(|(west, east)| Self { south, west, north, east }).collect()
+    }
+
+    /// The south edge, in whole degrees.
+    #[must_use]
+    pub const fn south(self) -> i16 {
+        self.south
+    }
+
+    /// The west edge, in whole degrees.
+    #[must_use]
+    pub const fn west(self) -> i16 {
+        self.west
+    }
+
+    /// The north edge, in whole degrees: the region stops short of it.
+    #[must_use]
+    pub const fn north(self) -> i16 {
+        self.north
+    }
+
+    /// The east edge, in whole degrees: the region stops short of it.
+    #[must_use]
+    pub const fn east(self) -> i16 {
+        self.east
+    }
+
+    /// How many tiles it holds.
+    #[must_use]
+    pub const fn tiles(self) -> u32 {
+        // Both factors are positive and at most 360.
+        (self.north - self.south) as u32 * (self.east - self.west) as u32
+    }
+
+    /// Whether the region owns the cell whose corner is at `lat`, `lng` in micro-degrees.
+    fn owns(self, lat: i32, lng: i32) -> bool {
+        let (lat, lng) = (lat.div_euclid(BAND), lng.div_euclid(BAND));
+        (i32::from(self.south)..i32::from(self.north)).contains(&lat)
+            && (i32::from(self.west)..i32::from(self.east)).contains(&lng)
+    }
+
+    /// Whether the region holds the tile whose south and west edges are `lat` and `lng`, in whole
+    /// degrees.
+    fn holds_tile(self, lat: i16, lng: i16) -> bool {
+        (self.south..self.north).contains(&lat) && (self.west..self.east).contains(&lng)
+    }
+
+    /// The region's longitudes in micro-degrees, half-open.
+    fn lng_micro(self) -> (i32, i32) {
+        (i32::from(self.west) * BAND, i32::from(self.east) * BAND)
+    }
+}
+
+/// A fetched tile: 1° on whole degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tile {
+    /// Its south edge, in whole degrees.
+    pub lat: i16,
+    /// Its west edge, in whole degrees.
+    pub lng: i16,
+    /// When it was fetched, in Unix seconds.
+    pub fetched_at: i64,
+    /// How many held cells it holds.
     pub cells: u32,
 }
 
@@ -208,7 +351,7 @@ pub enum TerritoryError {
     NotTerritories(PathBuf),
     /// The file is a territory database of another shape. The writer rebuilds it.
     #[error(
-        "the territory database is v{found}, and this build reads only v{ours}: the next refresh \
+        "the territory database is v{found}, and this build reads only v{ours}: the next fetch \
          rebuilds it"
     )]
     OtherVersion {
@@ -231,7 +374,7 @@ pub enum TerritoryError {
     DuplicateCell,
 }
 
-/// The writer: the one connection that replaces the set.
+/// The writer: the one connection that replaces regions and trims tiles.
 pub struct Territories {
     conn: Connection,
 }
@@ -267,46 +410,148 @@ impl Territories {
         Ok(Self { conn })
     }
 
-    /// Begin replacing the set. The old set is cleared inside the import's transaction, so a
-    /// reader sees it until [`Import::finish`] commits, and dropping the import keeps it.
+    /// Begin replacing `region`. Its cells and tiles are cleared inside the import's transaction,
+    /// so a reader sees them until [`Import::finish`] commits, and dropping the import keeps them.
+    /// Everything outside the region stays as it is.
     ///
     /// # Errors
-    /// [`TerritoryError::Sqlite`] if the transaction cannot begin or the old set cannot be
-    /// cleared.
-    pub fn import(&mut self) -> Result<Import<'_>, TerritoryError> {
+    /// [`TerritoryError::Sqlite`] if the transaction cannot begin or the region cannot be cleared.
+    pub fn import(&mut self, region: Region) -> Result<Import<'_>, TerritoryError> {
         // Unchecked so the import keeps the connection for the checkpoint after its commit. The
         // `&mut self` still rules out a second transaction.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM cell; DELETE FROM gang; DELETE FROM grid;")?;
-        Ok(Import { conn: &self.conn, tx, cells: 0 })
+        let (west, east) = region.lng_micro();
+        {
+            let mut cells =
+                tx.prepare_cached("DELETE FROM cell WHERE band = ?1 AND lng >= ?2 AND lng < ?3")?;
+            for band in region.south..region.north {
+                cells.execute(params![band, west, east])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM tile WHERE lat >= ?1 AND lat < ?2 AND lng >= ?3 AND lng < ?4",
+            params![region.south, region.north, region.west, region.east],
+        )?;
+        Ok(Import { conn: &self.conn, tx, region, counts: HashMap::new() })
+    }
+
+    /// Remove whole tiles until the tiles' cells add up to no more than `max_cells`, then the
+    /// gangs no cell names. Writes nothing when they already fit, or when no tile can go.
+    ///
+    /// A tile inside a region of `keep` stays, and so does a tile with no cell: removing it frees
+    /// nothing and forgets that it was fetched. The rest go in order: those stamped later than
+    /// `now` (Unix seconds) first, since a clock that moved back would make them look newest, then
+    /// the oldest fetched, ties south-west first.
+    ///
+    /// Afterwards the cells add up to no more than `max_cells`, or every tile that still holds a
+    /// cell is inside `keep`: the file exceeds the cap by at most what the kept regions hold.
+    ///
+    /// Returns how many tiles it removed.
+    ///
+    /// # Errors
+    /// [`TerritoryError::Sqlite`] if a read or a delete fails. Nothing is removed then.
+    pub fn trim(
+        &mut self,
+        max_cells: u32,
+        now: i64,
+        keep: &[Region],
+    ) -> Result<u32, TerritoryError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let mut total: i64 =
+            tx.query_row("SELECT COALESCE(SUM(cells), 0) FROM tile", [], |r| r.get(0))?;
+        if total <= i64::from(max_cells) {
+            // Dropped, so it rolls back having written nothing.
+            return Ok(0);
+        }
+        let mut evicted: Vec<(i16, i16)> = Vec::new();
+        {
+            let mut tiles = tx.prepare_cached(
+                "SELECT lat, lng, cells FROM tile WHERE cells > 0 \
+                 ORDER BY fetched_at > ?1 DESC, fetched_at, lat, lng",
+            )?;
+            let mut rows = tiles.query(params![now])?;
+            while total > i64::from(max_cells)
+                && let Some(row) = rows.next()?
+            {
+                let (lat, lng, cells): (i16, i16, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                if keep.iter().any(|region| region.holds_tile(lat, lng)) {
+                    continue;
+                }
+                total -= cells;
+                evicted.push((lat, lng));
+            }
+        }
+        if evicted.is_empty() {
+            // Only kept tiles hold cells. Dropped, so it rolls back having written nothing.
+            return Ok(0);
+        }
+        {
+            let mut cells =
+                tx.prepare_cached("DELETE FROM cell WHERE band = ?1 AND lng >= ?2 AND lng < ?3")?;
+            let mut tile = tx.prepare_cached("DELETE FROM tile WHERE lat = ?1 AND lng = ?2")?;
+            for &(lat, lng) in &evicted {
+                let west = i32::from(lng) * BAND;
+                cells.execute(params![lat, west, west + BAND])?;
+                tile.execute(params![lat, lng])?;
+            }
+        }
+        tx.execute(PRUNE_GANGS, [])?;
+        tx.commit()?;
+        truncate_wal(&self.conn);
+        Ok(u32::try_from(evicted.len()).unwrap_or(u32::MAX))
     }
 }
 
-/// A replacement of the set in progress. Dropping it rolls back, and the old set stays.
+/// Delete the gangs no cell names.
+const PRUNE_GANGS: &str = "DELETE FROM gang WHERE id NOT IN (SELECT gang FROM cell)";
+
+/// Truncate the WAL after a commit. Best effort: the pass waits up to the busy timeout for a
+/// reader's short read, which is what lets it truncate; a reader that holds on past it leaves the
+/// WAL for the next pass. SQLite reports that as a busy row, not an error.
+fn truncate_wal(conn: &Connection) {
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => tracing::debug!("a reader held the territory WAL, so it was not truncated"),
+        Err(e) => tracing::debug!("truncating the territory WAL failed: {e}"),
+    }
+}
+
+/// A replacement of one region in progress. Dropping it rolls back, and the old region stays.
 pub struct Import<'a> {
     conn: &'a Connection,
     tx: Transaction<'a>,
-    cells: u32,
+    region: Region,
+    /// The cells stored so far, by tile.
+    counts: HashMap<(i16, i16), u32>,
 }
 
 impl Import<'_> {
-    /// Add a gang.
+    /// Add a gang, or update the name, color and logo of one already held.
     ///
     /// # Errors
-    /// [`TerritoryError::Sqlite`] if the insert fails, a gang listed twice included.
+    /// [`TerritoryError::Sqlite`] if the write fails.
     pub fn gang(&mut self, gang: &Gang) -> Result<(), TerritoryError> {
         self.tx
-            .prepare_cached("INSERT INTO gang (id, name, color, logo) VALUES (?1, ?2, ?3, ?4)")?
+            .prepare_cached(
+                "INSERT INTO gang (id, name, color, logo) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                 name = excluded.name, color = excluded.color, logo = excluded.logo",
+            )?
             .execute(params![gang.id, gang.name, gang.color.rgb(), gang.logo])?;
         Ok(())
     }
 
-    /// Add a cell. Its gang may come later.
+    /// Add a cell and return `true`, or return `false` and store nothing when the region does not
+    /// own its corner. The site's answer for a box lists the cells that only touch its edges, so a
+    /// skip is expected. Its gang may come later.
     ///
     /// # Errors
     /// [`TerritoryError::DuplicateCell`] for a second cell at one corner, otherwise
     /// [`TerritoryError::Sqlite`] if the insert fails.
-    pub fn cell(&mut self, cell: &Cell) -> Result<(), TerritoryError> {
+    pub fn cell(&mut self, cell: &Cell) -> Result<bool, TerritoryError> {
+        if !self.region.owns(cell.lat, cell.lng) {
+            return Ok(false);
+        }
         self.tx
             .prepare_cached(
                 "INSERT INTO cell (band, lng, lat, gang, count, users, user_id, relay, towers) \
@@ -329,56 +574,92 @@ impl Import<'_> {
                 }
                 _ => TerritoryError::Sqlite(e),
             })?;
-        self.cells = self.cells.saturating_add(1);
-        Ok(())
+        let tile = (tile_of(cell.lat), tile_of(cell.lng));
+        let count = self.counts.entry(tile).or_insert(0);
+        *count = count.saturating_add(1);
+        Ok(true)
     }
 
-    /// Check the set against `grid`, write the grid row and commit. On a refusal nothing is
-    /// committed, and the old set stays.
+    /// Check the region's cells against `grid`, write its tiles and the grid row, and commit. On a
+    /// refusal nothing is committed, and the old region stays.
+    ///
+    /// A `grid` on another step than the stored one deletes every tile outside the region, with
+    /// its cells and the gangs no cell names any more: the file holds one grid.
     ///
     /// # Errors
     /// [`TerritoryError::BadStep`] for a step that is not positive, [`TerritoryError::OffGrid`]
-    /// for a cell whose corner is not a multiple of the step or lies outside `[−90°, 90°)` in
-    /// latitude or `[−180°, 180°)` in longitude, [`TerritoryError::UnknownGang`] for a cell whose
-    /// gang was not added, otherwise [`TerritoryError::Sqlite`].
+    /// for a cell of the region whose corner is not a multiple of the step,
+    /// [`TerritoryError::UnknownGang`] for a cell of the region whose gang is not held, otherwise
+    /// [`TerritoryError::Sqlite`].
     pub fn finish(self, grid: &Grid) -> Result<(), TerritoryError> {
         if grid.lat_step <= 0 || grid.lng_step <= 0 {
             return Err(TerritoryError::BadStep);
         }
-        // A corner off the globe is stored where no read looks: `cell_at` takes 180° as −180°.
+        let Region { south, west, north, east } = self.region;
+        let (west_micro, east_micro) = self.region.lng_micro();
+
+        if let Some(steps) = grid_step_unchecked(&self.tx)?
+            && steps != (grid.lat_step, grid.lng_step)
+        {
+            // The region's own tiles were cleared when the import began.
+            self.tx.execute(
+                "DELETE FROM cell WHERE NOT (band >= ?1 AND band < ?2 AND lng >= ?3 AND lng < ?4)",
+                params![south, north, west_micro, east_micro],
+            )?;
+            self.tx.execute("DELETE FROM tile", [])?;
+            self.tx.execute(PRUNE_GANGS, [])?;
+        }
+
+        // The region lies on the globe, and `cell` stored only what it owns, so every corner
+        // checked here is on the globe too.
+        let region_cells = "FROM cell WHERE band >= ?1 AND band < ?2 AND lng >= ?3 AND lng < ?4";
         let off_grid: bool = self.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM cell WHERE lat % ?1 != 0 OR lng % ?2 != 0 \
-             OR lat < ?3 OR lat >= ?4 OR lng < ?5 OR lng >= ?6)",
-            params![grid.lat_step, grid.lng_step, -MAX_LAT, MAX_LAT, -MAX_LNG, MAX_LNG],
+            &format!(
+                "SELECT EXISTS (SELECT 1 {region_cells} AND (lat % ?5 != 0 OR lng % ?6 != 0))"
+            ),
+            params![south, north, west_micro, east_micro, grid.lat_step, grid.lng_step],
             |row| row.get(0),
         )?;
         if off_grid {
             return Err(TerritoryError::OffGrid);
         }
         let unknown_gang: bool = self.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM cell WHERE gang NOT IN (SELECT id FROM gang))",
-            [],
+            &format!(
+                "SELECT EXISTS (SELECT 1 {region_cells} AND gang NOT IN (SELECT id FROM gang))"
+            ),
+            params![south, north, west_micro, east_micro],
             |row| row.get(0),
         )?;
         if unknown_gang {
             return Err(TerritoryError::UnknownGang);
         }
+
+        {
+            let mut tile = self.tx.prepare_cached(
+                "INSERT INTO tile (lat, lng, fetched_at, cells) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for lat in south..north {
+                for lng in west..east {
+                    let cells = self.counts.get(&(lat, lng)).copied().unwrap_or(0);
+                    tile.execute(params![lat, lng, grid.fetched_at, cells])?;
+                }
+            }
+        }
         self.tx.execute(
-            "INSERT INTO grid (id, grid_through, fetched_at, lat_step, lng_step, cells) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-            params![grid.through, grid.fetched_at, grid.lat_step, grid.lng_step, self.cells],
+            "INSERT OR REPLACE INTO grid (id, grid_through, fetched_at, lat_step, lng_step) \
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![grid.through, grid.fetched_at, grid.lat_step, grid.lng_step],
         )?;
         self.tx.commit()?;
-        // Best effort. The pass waits up to the busy timeout for a reader's short read, which is
-        // what lets it truncate; a reader that holds on past it leaves the WAL for the next
-        // import's pass. SQLite reports that as a busy row, not an error.
-        match self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
-            Ok(0) => {}
-            Ok(_) => tracing::debug!("a reader held the territory WAL, so it was not truncated"),
-            Err(e) => tracing::debug!("truncating the territory WAL failed: {e}"),
-        }
+        truncate_wal(self.conn);
         Ok(())
     }
+}
+
+/// The tile edge, in whole degrees, at or south or west of `micro` micro-degrees.
+fn tile_of(micro: i32) -> i16 {
+    // Within ±180 for any corner a region owns and any edge a `Bounds` holds.
+    micro.div_euclid(BAND) as i16
 }
 
 /// A view's box, in micro-degrees.
@@ -549,30 +830,68 @@ impl Reader {
         }
     }
 
-    /// The set the file holds, or `None` before the first import commits.
+    /// What the file holds, or `None` before the first import commits.
     ///
     /// # Errors
     /// [`TerritoryError::Sqlite`] if the read fails.
     pub fn status(&self) -> Result<Option<Status>, TerritoryError> {
-        let status = self
-            .conn
+        // One read transaction, so the grid and the totals belong to one import.
+        let tx = self.conn.unchecked_transaction()?;
+        let grid = tx
             .query_row(
-                "SELECT grid_through, fetched_at, lat_step, lng_step, cells FROM grid WHERE id = 1",
+                "SELECT grid_through, fetched_at, lat_step, lng_step FROM grid WHERE id = 1",
                 [],
                 |row| {
-                    Ok(Status {
-                        grid: Grid {
-                            through: row.get(0)?,
-                            fetched_at: row.get(1)?,
-                            lat_step: row.get(2)?,
-                            lng_step: row.get(3)?,
-                        },
-                        cells: row.get(4)?,
+                    Ok(Grid {
+                        through: row.get(0)?,
+                        fetched_at: row.get(1)?,
+                        lat_step: row.get(2)?,
+                        lng_step: row.get(3)?,
                     })
                 },
             )
             .optional()?;
-        Ok(status)
+        let Some(grid) = grid else {
+            return Ok(None);
+        };
+        let (cells, tiles): (i64, i64) =
+            tx.query_row("SELECT COALESCE(SUM(cells), 0), COUNT(*) FROM tile", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(Some(Status { grid, cells: count(cells), tiles: count(tiles) }))
+    }
+
+    /// The stored tiles whose area meets `bounds`, south to north, then west to east. A tile on
+    /// the box's north or east edge meets it.
+    ///
+    /// # Errors
+    /// [`TerritoryError::Sqlite`] if a read fails.
+    pub fn tiles_in(&self, bounds: Bounds) -> Result<Vec<Tile>, TerritoryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut read = tx.prepare_cached(
+            "SELECT lat, lng, fetched_at, cells FROM tile \
+             WHERE lat >= ?1 AND lat < ?2 AND lng >= ?3 AND lng < ?4",
+        )?;
+        let mut tiles = Vec::new();
+        for region in Region::covering(bounds) {
+            let rows = read.query_map(
+                params![region.south, region.north, region.west, region.east],
+                |r| {
+                    Ok(Tile {
+                        lat: r.get(0)?,
+                        lng: r.get(1)?,
+                        fetched_at: r.get(2)?,
+                        cells: r.get(3)?,
+                    })
+                },
+            )?;
+            for row in rows {
+                tiles.push(row?);
+            }
+        }
+        tiles.sort_unstable_by_key(|tile| (tile.lat, tile.lng));
+        Ok(tiles)
     }
 
     /// The held cells whose area meets `bounds`, in row order. A cell whose corner lies less than
@@ -753,7 +1072,7 @@ fn markers(conn: &Connection, path: &Path) -> Result<Found, TerritoryError> {
 
 /// The writer's connection, with the capture store's pragmas: WAL so a reader and the writer never
 /// wait on each other, and NORMAL since a cache that loses its last import to a power cut is
-/// filled again by the next refresh.
+/// filled again by the next fetch.
 fn writer(path: &Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -779,17 +1098,20 @@ fn remove(path: &Path) -> Result<(), std::io::Error> {
 /// The committed grid's steps, or `None` before the first import commits. A step that is not
 /// positive is refused: the reads divide by it, and only [`Import::finish`] checks it.
 fn grid_step(conn: &Connection) -> Result<Option<(i32, i32)>, TerritoryError> {
-    let steps: Option<(i32, i32)> = conn
-        .query_row("SELECT lat_step, lng_step FROM grid WHERE id = 1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
-    match steps {
+    match grid_step_unchecked(conn)? {
         Some((lat_step, lng_step)) if lat_step <= 0 || lng_step <= 0 => {
             Err(TerritoryError::BadStep)
         }
         steps => Ok(steps),
     }
+}
+
+/// The committed grid's steps as stored, or `None` before the first import commits.
+fn grid_step_unchecked(conn: &Connection) -> Result<Option<(i32, i32)>, rusqlite::Error> {
+    conn.query_row("SELECT lat_step, lng_step FROM grid WHERE id = 1", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .optional()
 }
 
 #[cfg(test)]

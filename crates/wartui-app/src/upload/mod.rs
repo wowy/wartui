@@ -84,7 +84,6 @@
 //! part the site took cannot be taken back.
 
 pub mod batch;
-mod http;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod wdgwars;
@@ -105,7 +104,7 @@ use wartui_core::store::{
     open_readwrite, record_upload, set_upload_result,
 };
 
-pub use http::SiteError;
+pub use crate::http::SiteError;
 
 use crate::export::parts::{Built, PART_CSV, PartsError, build_parts};
 use crate::settings::ApiKeys;

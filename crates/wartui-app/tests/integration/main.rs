@@ -10,6 +10,7 @@ mod pair;
 mod session;
 mod settings;
 mod settings_form;
+mod territory;
 mod upload_batch;
 mod upload_log;
 mod view;

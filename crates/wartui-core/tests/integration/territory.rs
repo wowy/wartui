@@ -8,14 +8,17 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use wartui_core::territory::{
-    APPLICATION_ID, Bounds, Cell, CellsIn, Color, Gang, Grid, Held, Reader, Run, SCHEMA_VERSION,
-    Status, Territories, TerritoryError, View,
+    APPLICATION_ID, Bounds, Cell, CellsIn, Color, Gang, Grid, Held, Reader, Region, Run,
+    SCHEMA_VERSION, Status, Territories, TerritoryError, Tile, View,
 };
 
 use crate::store::{ShapeFile, schema_shape, shape_check, shape_failure, split_shape};
 
 /// A cell's side, in micro-degrees: 0.02°.
 const STEP: i32 = 20_000;
+
+/// One degree, in micro-degrees: a tile's side.
+const DEG: i32 = 1_000_000;
 
 /// Open ocean: 30° W.
 const LNG0: i32 = -30_000_000;
@@ -25,6 +28,9 @@ const DEG_180: i32 = 180_000_000;
 
 /// Room for every cell a test holds.
 const NO_CAP: usize = 1_000_000;
+
+/// When [`grid`] says it was fetched.
+const FETCHED_AT: i64 = 1_767_225_600;
 
 fn gang(id: u32) -> Gang {
     let color = Color::from_hex(&format!("#{:06x}", id * 0x01_0203)).expect("a color");
@@ -38,10 +44,29 @@ fn cell(lat: i32, lng: i32, gang: u32) -> Cell {
 fn grid() -> Grid {
     Grid {
         through: "2026-01-01 00:00:00".to_owned(),
-        fetched_at: 1_767_225_600,
+        fetched_at: FETCHED_AT,
         lat_step: STEP,
         lng_step: STEP,
     }
+}
+
+/// [`grid`], fetched at `fetched_at`.
+fn grid_at(fetched_at: i64) -> Grid {
+    Grid { fetched_at, ..grid() }
+}
+
+fn region(south: i16, west: i16, north: i16, east: i16) -> Region {
+    Region::new(south, west, north, east).expect("a region")
+}
+
+/// The tiles around 0° N 30° W: 2° each way, 16 tiles.
+fn ocean_region() -> Region {
+    region(-2, -32, 2, -28)
+}
+
+/// Every tile.
+fn world() -> Region {
+    region(-90, -180, 90, 180)
 }
 
 /// Degrees for `micro` micro-degrees, which convert back exactly.
@@ -53,23 +78,39 @@ fn bounds(south: i32, west: i32, north: i32, east: i32) -> Bounds {
     Bounds::from_degrees(deg(south), deg(west), deg(north), deg(east)).expect("bounds")
 }
 
-/// Replace the set with `gangs` and `cells`.
-fn fill(writer: &mut Territories, gangs: &[Gang], cells: &[Cell]) {
-    let mut import = writer.import().expect("beginning the import");
+/// Replace `region` with `gangs` and `cells`, every one of which it owns, as `grid` fetched.
+fn fill_grid(
+    writer: &mut Territories,
+    region: Region,
+    gangs: &[Gang],
+    cells: &[Cell],
+    grid: &Grid,
+) {
+    let mut import = writer.import(region).expect("beginning the import");
     for gang in gangs {
         import.gang(gang).expect("adding a gang");
     }
     for cell in cells {
-        import.cell(cell).expect("adding a cell");
+        assert!(import.cell(cell).expect("adding a cell"), "{cell:?} lies outside {region:?}");
     }
-    import.finish(&grid()).expect("finishing the import");
+    import.finish(grid).expect("finishing the import");
 }
 
-/// A writer on a new file at `path`, filled with `gangs` and `cells`.
-fn filled(path: &Path, gangs: &[Gang], cells: &[Cell]) -> Territories {
+/// Replace `region` with `gangs` and `cells`, every one of which it owns.
+fn fill(writer: &mut Territories, region: Region, gangs: &[Gang], cells: &[Cell]) {
+    fill_grid(writer, region, gangs, cells, &grid());
+}
+
+/// A writer on a new file at `path`, with `region` filled with `gangs` and `cells`.
+fn filled_in(path: &Path, region: Region, gangs: &[Gang], cells: &[Cell]) -> Territories {
     let mut writer = Territories::open(path).expect("opening the writer");
-    fill(&mut writer, gangs, cells);
+    fill(&mut writer, region, gangs, cells);
     writer
+}
+
+/// A writer on a new file at `path`, with [`ocean_region`] filled with `gangs` and `cells`.
+fn filled(path: &Path, gangs: &[Gang], cells: &[Cell]) -> Territories {
+    filled_in(path, ocean_region(), gangs, cells)
 }
 
 fn view(reader: &Reader, bounds: Bounds, cap: usize, merge: bool) -> View {
@@ -86,43 +127,126 @@ fn corners(reader: &Reader, bounds: Bounds) -> Vec<(i32, i32)> {
 
 /// A box around every cell near 0° N 30° W.
 fn ocean() -> Bounds {
-    bounds(-1_000_000, LNG0 - 1_000_000, 1_000_000, LNG0 + 1_000_000)
+    bounds(-DEG, LNG0 - DEG, DEG, LNG0 + DEG)
 }
 
-/// The old set the refusal tests start from: one cell of gang 1.
+/// The stored tiles that meet [`ocean`], as `(lat, lng, fetched_at, cells)`.
+fn ocean_tiles(reader: &Reader) -> Vec<(i16, i16, i64, u32)> {
+    let tiles = reader.tiles_in(ocean()).expect("reading tiles");
+    tiles.iter().map(|t| (t.lat, t.lng, t.fetched_at, t.cells)).collect()
+}
+
+/// The ids of the gangs the file at `path` holds, in order.
+fn gang_ids(path: &Path) -> Vec<u32> {
+    let conn = Connection::open(path).expect("opening");
+    let mut ids = conn.prepare("SELECT id FROM gang ORDER BY id").expect("preparing");
+    ids.query_map([], |r| r.get(0)).expect("reading").collect::<Result<_, _>>().expect("ids")
+}
+
+/// The tile the old region holds: 0° N 30° W.
+fn old_region() -> Region {
+    region(0, -30, 1, -29)
+}
+
+/// The old region the refusal tests start from: one tile, with one cell of gang 1.
 fn old_set(path: &Path) -> Territories {
-    filled(path, &[gang(1)], &[cell(0, LNG0, 1)])
+    filled_in(path, old_region(), &[gang(1)], &[cell(0, LNG0, 1)])
 }
 
 fn assert_old_set(path: &Path) {
     let reader = Reader::open(path).expect("opening the reader");
     assert_eq!(corners(&reader, ocean()), vec![(0, LNG0)]);
-    assert_eq!(reader.status().expect("status").expect("a set").cells, 1);
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (1, 1));
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT, 1)]);
 }
 
 #[test]
-fn territory_replaces_set_atomically_when_reader_open_throughout() {
+fn territory_replaces_region_atomically_when_reader_open_throughout() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
     let reader = Reader::open(&path).expect("opening the reader");
     assert_eq!(corners(&reader, ocean()), vec![(0, LNG0)]);
 
-    let mut import = writer.import().expect("beginning the import");
+    let mut import = writer.import(old_region()).expect("beginning the import");
     import.gang(&gang(2)).expect("adding a gang");
-    import.cell(&cell(STEP, LNG0 + STEP, 2)).expect("adding a cell");
-    import.cell(&cell(2 * STEP, LNG0, 2)).expect("adding a cell");
-    // The old set is cleared and the new rows are in, uncommitted: the reader sees the old set.
+    assert!(import.cell(&cell(STEP, LNG0 + STEP, 2)).expect("adding a cell"));
+    assert!(import.cell(&cell(2 * STEP, LNG0, 2)).expect("adding a cell"));
+    // The old region is cleared and the new rows are in, uncommitted: the reader sees the old one.
     let before = view(&reader, ocean(), NO_CAP, false);
     assert_eq!(before.runs, vec![Run { lat: 0, lng: LNG0, cells: 1, color: gang(1).color }]);
-    assert_eq!(reader.status().expect("status").expect("a set").cells, 1);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT, 1)]);
 
-    let mut through = grid();
-    through.through = "2026-01-02 00:00:00".to_owned();
+    let through = Grid { through: "2026-01-02 00:00:00".to_owned(), ..grid_at(FETCHED_AT + 60) };
     import.finish(&through).expect("finishing the import");
     assert_eq!(corners(&reader, ocean()), vec![(STEP, LNG0 + STEP), (2 * STEP, LNG0)]);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT + 60, 2)]);
     let status = reader.status().expect("status").expect("a set");
-    assert_eq!(status, Status { grid: through, cells: 2 });
+    assert_eq!(status, Status { grid: through, cells: 2, tiles: 1 });
+}
+
+#[test]
+fn territory_keeps_other_tiles_when_region_replaced() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // Three tiles in a row: 31° W, 30° W and 29° W.
+    let west = cell(0, LNG0 - STEP, 1);
+    let east = cell(0, LNG0 + DEG, 3);
+    let mut writer = filled_in(&path, region(0, -31, 1, -30), &[gang(1)], &[west]);
+    fill_grid(&mut writer, region(0, -29, 1, -28), &[gang(3)], &[east], &grid_at(FETCHED_AT + 1));
+    fill_grid(
+        &mut writer,
+        old_region(),
+        &[gang(2)],
+        &[cell(0, LNG0, 2), cell(STEP, LNG0, 2)],
+        &grid_at(FETCHED_AT + 2),
+    );
+
+    // The middle tile again, with one cell.
+    let middle = cell(2 * STEP, LNG0 + STEP, 2);
+    fill_grid(&mut writer, old_region(), &[gang(2)], &[middle], &grid_at(FETCHED_AT + 3));
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(
+        corners(&reader, ocean()),
+        vec![(west.lat, west.lng), (east.lat, east.lng), (middle.lat, middle.lng)]
+    );
+    assert_eq!(
+        ocean_tiles(&reader),
+        vec![(0, -31, FETCHED_AT, 1), (0, -30, FETCHED_AT + 3, 1), (0, -29, FETCHED_AT + 1, 1)]
+    );
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!(status, Status { grid: grid_at(FETCHED_AT + 3), cells: 3, tiles: 3 });
+}
+
+#[test]
+fn territory_skips_cell_when_region_does_not_own_corner() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = Territories::open(&path).expect("opening the writer");
+
+    let mut import = writer.import(old_region()).expect("beginning the import");
+    import.gang(&gang(1)).expect("adding a gang");
+    let skipped = [
+        ("a step south", cell(-STEP, LNG0, 1)),
+        ("a step west", cell(0, LNG0 - STEP, 1)),
+        ("on the north edge", cell(DEG, LNG0, 1)),
+        ("on the east edge", cell(0, LNG0 + DEG, 1)),
+        ("on the north-east corner", cell(DEG, LNG0 + DEG, 1)),
+    ];
+    for (name, outside) in skipped {
+        assert!(!import.cell(&outside).expect("offering a cell"), "{name}");
+    }
+    let owned = [cell(0, LNG0, 1), cell(DEG - STEP, LNG0 + DEG - STEP, 1)];
+    for inside in owned {
+        assert!(import.cell(&inside).expect("adding a cell"), "{inside:?}");
+    }
+    import.finish(&grid()).expect("finishing the import");
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(corners(&reader, ocean()), owned.iter().map(|c| (c.lat, c.lng)).collect::<Vec<_>>());
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT, 2)]);
 }
 
 #[test]
@@ -131,7 +255,7 @@ fn territory_keeps_old_set_when_import_dropped() {
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
 
-    let mut import = writer.import().expect("beginning the import");
+    let mut import = writer.import(old_region()).expect("beginning the import");
     import.gang(&gang(2)).expect("adding a gang");
     import.cell(&cell(STEP, LNG0, 2)).expect("adding a cell");
     drop(import);
@@ -146,7 +270,7 @@ fn territory_keeps_old_set_when_finish_refuses_step() {
     let mut writer = old_set(&path);
 
     for (lat_step, lng_step) in [(0, STEP), (STEP, 0), (-STEP, STEP), (STEP, -STEP)] {
-        let mut import = writer.import().expect("beginning the import");
+        let mut import = writer.import(old_region()).expect("beginning the import");
         import.gang(&gang(2)).expect("adding a gang");
         import.cell(&cell(STEP, LNG0, 2)).expect("adding a cell");
         let bad = Grid { lat_step, lng_step, ..grid() };
@@ -162,32 +286,45 @@ fn territory_keeps_old_set_when_finish_finds_cell_off_grid() {
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
 
-    // The last four are multiples of the step that lie off the globe.
-    let corners_refused = [
-        (STEP / 2, LNG0),
-        (STEP, LNG0 + 1),
-        (-1, LNG0),
-        (0, DEG_180),
-        (0, -DEG_180 - STEP),
-        (90_000_000, LNG0),
-        (-90_000_000 - STEP, LNG0),
-    ];
-    for (lat, lng) in corners_refused {
-        let mut import = writer.import().expect("beginning the import");
+    // Inside a region around the old tile, each off the grid.
+    let around = region(-1, -31, 1, -29);
+    for (lat, lng) in [(STEP / 2, LNG0), (STEP, LNG0 + 1), (-1, LNG0)] {
+        let mut import = writer.import(around).expect("beginning the import");
         import.gang(&gang(2)).expect("adding a gang");
         import.cell(&cell(0, LNG0, 2)).expect("adding a cell");
-        import.cell(&cell(lat, lng, 2)).expect("adding a cell");
+        assert!(import.cell(&cell(lat, lng, 2)).expect("adding a cell"), "{lat}, {lng}");
         let refused = import.finish(&grid());
         assert!(matches!(refused, Err(TerritoryError::OffGrid)), "{lat}, {lng}: {refused:?}");
         assert_old_set(&path);
     }
+}
 
+#[test]
+fn territory_skips_cell_when_corner_off_globe() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = Territories::open(&path).expect("opening the writer");
+
+    // Multiples of the step that lie off the globe: no region owns them.
+    let mut import = writer.import(world()).expect("beginning the import");
+    import.gang(&gang(2)).expect("adding a gang");
+    let off_globe =
+        [(0, DEG_180), (0, -DEG_180 - STEP), (90 * DEG, LNG0), (-90 * DEG - STEP, LNG0)];
+    for (lat, lng) in off_globe {
+        assert!(!import.cell(&cell(lat, lng, 2)).expect("offering a cell"), "{lat}, {lng}");
+    }
     // The globe's south-west corner and its north-east cell are on it.
-    let edges = [cell(-90_000_000, -DEG_180, 2), cell(90_000_000 - STEP, DEG_180 - STEP, 2)];
-    fill(&mut writer, &[gang(2)], &edges);
+    let edges = [cell(-90 * DEG, -DEG_180, 2), cell(90 * DEG - STEP, DEG_180 - STEP, 2)];
+    for edge in edges {
+        assert!(import.cell(&edge).expect("adding a cell"), "{edge:?}");
+    }
+    import.finish(&grid()).expect("finishing the import");
+
     let reader = Reader::open(&path).expect("opening the reader");
-    let world = Bounds::from_degrees(-90.0, -180.0, 90.0, 180.0).expect("bounds");
-    assert_eq!(corners(&reader, world), edges.iter().map(|c| (c.lat, c.lng)).collect::<Vec<_>>());
+    let globe = Bounds::from_degrees(-90.0, -180.0, 90.0, 180.0).expect("bounds");
+    assert_eq!(corners(&reader, globe), edges.iter().map(|c| (c.lat, c.lng)).collect::<Vec<_>>());
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (2, 180 * 360));
 }
 
 #[test]
@@ -196,7 +333,7 @@ fn territory_keeps_old_set_when_finish_finds_unknown_gang() {
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
 
-    let mut import = writer.import().expect("beginning the import");
+    let mut import = writer.import(old_region()).expect("beginning the import");
     import.cell(&cell(0, LNG0, 2)).expect("adding a cell");
     import.gang(&gang(2)).expect("adding a gang");
     import.cell(&cell(STEP, LNG0, 3)).expect("adding a cell");
@@ -205,7 +342,33 @@ fn territory_keeps_old_set_when_finish_finds_unknown_gang() {
     assert_old_set(&path);
 
     // The writer is free for the next import.
-    fill(&mut writer, &[gang(2)], &[cell(0, LNG0, 2)]);
+    fill(&mut writer, old_region(), &[gang(2)], &[cell(0, LNG0, 2)]);
+}
+
+#[test]
+fn territory_checks_only_region_when_other_tile_breaks_rules() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = old_set(&path);
+    // A cell west of the old tile, off the grid and of an unlisted gang, written some other way:
+    // `finish` checks a tile at its own import, so an import elsewhere does not look at it.
+    let raw = Connection::open(&path).expect("reopening");
+    raw.execute(
+        "INSERT INTO cell (band, lng, lat, gang, count, users, user_id, relay, towers) \
+         VALUES (0, ?1, 0, 99, 1, 1, 1, 0, 0)",
+        [LNG0 - STEP + 1],
+    )
+    .expect("writing a cell");
+    drop(raw);
+
+    fill(&mut writer, region(0, -29, 1, -28), &[gang(2)], &[cell(0, LNG0 + DEG, 2)]);
+    // The old tile's gang need not be listed again.
+    fill(&mut writer, old_region(), &[], &[cell(STEP, LNG0, 1)]);
+    // Importing the tile that holds the bad cell clears it.
+    fill(&mut writer, region(0, -31, 1, -30), &[], &[]);
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(corners(&reader, ocean()), vec![(0, LNG0 + DEG), (STEP, LNG0)]);
 }
 
 #[test]
@@ -214,7 +377,7 @@ fn territory_keeps_old_set_when_cell_duplicated() {
     let path = dir.path().join("territories.db");
     let mut writer = old_set(&path);
 
-    let mut import = writer.import().expect("beginning the import");
+    let mut import = writer.import(old_region()).expect("beginning the import");
     import.gang(&gang(2)).expect("adding a gang");
     import.cell(&cell(STEP, LNG0, 2)).expect("adding a cell");
     let refused = import.cell(&cell(STEP, LNG0, 1));
@@ -222,6 +385,214 @@ fn territory_keeps_old_set_when_cell_duplicated() {
     drop(import);
 
     assert_old_set(&path);
+}
+
+#[test]
+fn territory_deletes_other_tiles_when_step_changes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // Gang 1 west of the old tile, gang 2 in it, and gang 4 in both; gang 3 comes with the new
+    // step.
+    let beside = region(0, -31, 1, -30);
+    let mut writer = filled_in(
+        &path,
+        beside,
+        &[gang(1), gang(4)],
+        &[cell(0, LNG0 - STEP, 1), cell(STEP, LNG0 - STEP, 4)],
+    );
+    fill(&mut writer, old_region(), &[gang(2), gang(4)], &[cell(0, LNG0, 2), cell(STEP, LNG0, 4)]);
+    assert_eq!(gang_ids(&path), vec![1, 2, 4]);
+
+    let coarse = Grid { lat_step: 2 * STEP, lng_step: 2 * STEP, ..grid_at(FETCHED_AT + 1) };
+    fill_grid(&mut writer, old_region(), &[gang(3)], &[cell(2 * STEP, LNG0, 3)], &coarse);
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(corners(&reader, ocean()), vec![(2 * STEP, LNG0)]);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT + 1, 1)]);
+    assert_eq!(reader.status().expect("status").expect("a set").grid, coarse);
+    assert_eq!(gang_ids(&path), vec![3]);
+}
+
+#[test]
+fn territory_updates_gang_when_listed_again() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = old_set(&path);
+
+    let renamed = Gang {
+        id: 1,
+        name: "Renamed".to_owned(),
+        color: Color::from_hex("#abcdef").expect("a color"),
+        logo: Some("logo".to_owned()),
+    };
+    // Listed by a region that holds none of its cells.
+    fill(&mut writer, region(0, -31, 1, -30), std::slice::from_ref(&renamed), &[]);
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    let held = reader.cell_at(deg(STEP / 2), deg(LNG0 + STEP / 2)).expect("reading");
+    let held = held.expect("a cell");
+    assert_eq!((held.gang, held.name, held.color), (1, renamed.name, renamed.color));
+}
+
+#[test]
+fn territory_trims_oldest_tiles_when_cells_over_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // 31° W: two cells of gang 1, fetched first. 30° W and 29° W, fetched together: two cells of
+    // gang 2, then one of gang 3.
+    let mut writer = filled_in(
+        &path,
+        region(0, -31, 1, -30),
+        &[gang(1)],
+        &[cell(0, LNG0 - STEP, 1), cell(STEP, LNG0 - STEP, 1)],
+    );
+    fill_grid(
+        &mut writer,
+        region(0, -30, 1, -28),
+        &[gang(2), gang(3)],
+        &[cell(0, LNG0, 2), cell(STEP, LNG0, 2), cell(0, LNG0 + DEG, 3)],
+        &grid_at(FETCHED_AT + 1),
+    );
+    let reader = Reader::open(&path).expect("opening the reader");
+    let all = ocean_tiles(&reader);
+    assert_eq!(all.len(), 3);
+
+    for cap in [5, 6, u32::MAX] {
+        assert_eq!(writer.trim(cap, FETCHED_AT + 1, &[]).expect("trimming"), 0, "{cap}");
+        assert_eq!(ocean_tiles(&reader), all, "{cap}");
+    }
+    assert_eq!(gang_ids(&path), vec![1, 2, 3]);
+
+    // The oldest tile goes, and the three cells left fit.
+    assert_eq!(writer.trim(4, FETCHED_AT + 1, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), all[1..].to_vec());
+    assert_eq!(gang_ids(&path), vec![2, 3]);
+
+    // A tie goes west first.
+    assert_eq!(writer.trim(1, FETCHED_AT + 1, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), all[2..].to_vec());
+    assert_eq!(corners(&reader, ocean()), vec![(0, LNG0 + DEG)]);
+    assert_eq!(gang_ids(&path), vec![3]);
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (1, 1));
+
+    assert_eq!(writer.trim(0, FETCHED_AT + 1, &[]).expect("trimming"), 1);
+    assert!(ocean_tiles(&reader).is_empty());
+    assert!(gang_ids(&path).is_empty());
+}
+
+/// `conn`'s `data_version`, which moves when another connection commits.
+fn data_version(conn: &Connection) -> i64 {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0)).expect("reading data_version")
+}
+
+#[test]
+fn territory_trim_keeps_empty_tiles_when_past_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // 31° W fetched first and holding nothing; 30° W fetched later, holding two cells.
+    let mut writer = filled_in(&path, region(0, -31, 1, -30), &[], &[]);
+    fill_grid(
+        &mut writer,
+        region(0, -30, 1, -29),
+        &[gang(1)],
+        &[cell(0, LNG0, 1), cell(STEP, LNG0, 1)],
+        &grid_at(FETCHED_AT + 1),
+    );
+
+    // The empty tile is the oldest, but removing it frees nothing.
+    assert_eq!(writer.trim(1, FETCHED_AT + 1, &[]).expect("trimming"), 1);
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(ocean_tiles(&reader), vec![(0, -31, FETCHED_AT, 0)]);
+    assert!(gang_ids(&path).is_empty());
+
+    // Over no cap with only an empty tile left, nothing goes.
+    assert_eq!(writer.trim(0, FETCHED_AT + 1, &[]).expect("trimming"), 0);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -31, FETCHED_AT, 0)]);
+}
+
+#[test]
+fn territory_trim_keeps_tiles_in_kept_regions_when_past_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // 31° W: two cells, fetched first. 30° W: two cells, then 29° W: one, each fetched later.
+    let mut writer = filled_in(
+        &path,
+        region(0, -31, 1, -30),
+        &[gang(1)],
+        &[cell(0, LNG0 - DEG, 1), cell(STEP, LNG0 - DEG, 1)],
+    );
+    fill_grid(
+        &mut writer,
+        region(0, -30, 1, -29),
+        &[gang(2)],
+        &[cell(0, LNG0, 2), cell(STEP, LNG0, 2)],
+        &grid_at(FETCHED_AT + 1),
+    );
+    fill_grid(
+        &mut writer,
+        region(0, -29, 1, -28),
+        &[gang(3)],
+        &[cell(0, LNG0 + DEG, 3)],
+        &grid_at(FETCHED_AT + 2),
+    );
+    let now = FETCHED_AT + 2;
+    let oldest = [region(0, -31, 1, -30)];
+    let reader = Reader::open(&path).expect("opening the reader");
+    let all = ocean_tiles(&reader);
+    assert_eq!(all.len(), 3);
+
+    // The oldest tile is kept, so the next oldest goes in its place.
+    assert_eq!(writer.trim(3, now, &oldest).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![all[0], all[2]]);
+    assert_eq!(gang_ids(&path), vec![1, 3]);
+
+    // Under a cap of none, every tile outside the kept region goes, and the kept one stays over
+    // the cap.
+    let watcher = Connection::open(&path).expect("opening");
+    let before = data_version(&watcher);
+    assert_eq!(writer.trim(0, now, &oldest).expect("trimming"), 1);
+    assert_ne!(data_version(&watcher), before, "a trim that removes a tile commits");
+    assert_eq!(ocean_tiles(&reader), vec![all[0]]);
+    assert_eq!(gang_ids(&path), vec![1]);
+
+    // Only kept tiles hold cells: nothing goes, and nothing is written.
+    let before = data_version(&watcher);
+    for keep in [&oldest[..], &[region(0, -32, 1, -28)], &[region(-1, -40, 1, -30), oldest[0]]] {
+        assert_eq!(writer.trim(0, now, keep).expect("trimming"), 0, "{keep:?}");
+    }
+    assert_eq!(data_version(&watcher), before);
+    assert_eq!(ocean_tiles(&reader), vec![all[0]]);
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (2, 1));
+}
+
+#[test]
+fn territory_trim_removes_future_stamped_tiles_first_when_clock_moved_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let now = FETCHED_AT + 10;
+    // One cell each: 31° W stamped ahead of `now`, 30° W the oldest, 29° W just before `now`.
+    let mut writer = Territories::open(&path).expect("opening the writer");
+    for (west, at) in [(-31, now + 1000), (-30, FETCHED_AT), (-29, now - 1)] {
+        let corner = i32::from(west) * DEG;
+        fill_grid(
+            &mut writer,
+            region(0, west, 1, west + 1),
+            &[gang(1)],
+            &[cell(0, corner, 1)],
+            &grid_at(at),
+        );
+    }
+    let reader = Reader::open(&path).expect("opening the reader");
+
+    // The future tile looks newest, and goes first.
+    assert_eq!(writer.trim(2, now, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT, 1), (0, -29, now - 1, 1)]);
+
+    // Then the oldest.
+    assert_eq!(writer.trim(1, now, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -29, now - 1, 1)]);
 }
 
 #[test]
@@ -248,14 +619,21 @@ fn territory_refuses_read_when_stored_step_not_positive() {
 }
 
 #[test]
-fn territory_counts_zero_cells_when_import_empty() {
+fn territory_stores_empty_tiles_when_region_holds_no_cell() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("territories.db");
-    let _writer = filled(&path, &[], &[]);
+    let _writer = filled_in(&path, region(0, -31, 2, -29), &[], &[]);
 
     let reader = Reader::open(&path).expect("opening the reader");
-    assert_eq!(reader.status().expect("status").expect("a set").cells, 0);
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (0, 4));
     assert!(corners(&reader, ocean()).is_empty());
+    let tiles = reader.tiles_in(ocean()).expect("reading tiles");
+    let expected: Vec<Tile> = [(0, -31), (0, -30), (1, -31), (1, -30)]
+        .iter()
+        .map(|&(lat, lng)| Tile { lat, lng, fetched_at: FETCHED_AT, cells: 0 })
+        .collect();
+    assert_eq!(tiles, expected);
 }
 
 #[test]
@@ -268,6 +646,75 @@ fn territory_reports_nothing_when_file_new() {
     assert_eq!(reader.status().expect("status"), None);
     assert_eq!(reader.cells_in(ocean(), NO_CAP, false).expect("reading"), CellsIn::NoData);
     assert_eq!(reader.cell_at(0.01, -29.99).expect("reading"), None);
+    assert!(reader.tiles_in(ocean()).expect("reading tiles").is_empty());
+}
+
+#[test]
+fn territory_reads_tiles_on_both_sides_when_bounds_cross_antimeridian() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = filled_in(&path, region(0, 178, 1, 180), &[], &[]);
+    fill(&mut writer, region(0, -180, 1, -178), &[], &[]);
+    fill(&mut writer, region(0, 0, 1, 1), &[], &[]);
+
+    let reader = Reader::open(&path).expect("opening the reader");
+    // From 179.5° E across the line to 179.5° W.
+    let across = bounds(DEG / 2, DEG_180 - DEG / 2, DEG / 2, -DEG_180 + DEG / 2);
+    let found: Vec<(i16, i16)> =
+        reader.tiles_in(across).expect("reading tiles").iter().map(|t| (t.lat, t.lng)).collect();
+    assert_eq!(found, vec![(0, -180), (0, 179)]);
+}
+
+#[test]
+fn territory_refuses_region_when_empty_or_off_globe() {
+    let refused = [
+        (0, 0, 0, 1),
+        (1, 0, 0, 1),
+        (0, 0, 1, 0),
+        (0, 1, 1, 0),
+        (-91, 0, 0, 1),
+        (0, 0, 91, 1),
+        (0, -181, 1, 0),
+        (0, 0, 1, 181),
+    ];
+    for (south, west, north, east) in refused {
+        assert_eq!(Region::new(south, west, north, east), None, "{south} {west} {north} {east}");
+    }
+    let whole = world();
+    assert_eq!((whole.south(), whole.west(), whole.north(), whole.east()), (-90, -180, 90, 180));
+    assert_eq!(whole.tiles(), 180 * 360);
+    assert_eq!(region(0, -31, 2, -29).tiles(), 4);
+}
+
+#[test]
+fn territory_covers_tiles_that_meet_bounds_when_region_planned() {
+    let covering = |s: f64, w: f64, n: f64, e: f64| {
+        Region::covering(Bounds::from_degrees(s, w, n, e).expect("bounds"))
+    };
+    let cases = [
+        ("a plain box", (0.5, -30.5, 1.5, -29.5), vec![region(0, -31, 2, -29)]),
+        // A whole-degree edge on the north or east meets the tile beyond it.
+        ("whole-degree edges", (0.0, -30.0, 1.0, -29.0), vec![region(0, -30, 2, -28)]),
+        ("south of zero", (-0.5, -0.5, -0.25, -0.25), vec![region(-1, -1, 0, 0)]),
+        ("the poles", (-90.0, 10.0, 90.0, 10.5), vec![region(-90, 10, 90, 11)]),
+        ("the world", (-90.0, -180.0, 90.0, 180.0), vec![world()]),
+        (
+            "across the antimeridian",
+            (0.5, 179.5, 0.5, -179.5),
+            vec![region(0, 179, 1, 180), region(0, -180, 1, -179)],
+        ),
+        // 180° is −180°, and an east edge there meets the tile east of it.
+        (
+            "east edge on the antimeridian",
+            (0.5, 179.0, 0.5, 180.0),
+            vec![region(0, 179, 1, 180), region(0, -180, 1, -179)],
+        ),
+        // The two spans meet at 10° E, so every longitude is covered.
+        ("spans that meet", (0.5, 10.5, 0.5, 9.5), vec![region(0, -180, 1, 180)]),
+    ];
+    for (name, (s, w, n, e), expected) in cases {
+        assert_eq!(covering(s, w, n, e), expected, "{name}");
+    }
 }
 
 #[test]
@@ -331,7 +778,7 @@ fn territory_reads_both_sides_when_bounds_cross_antimeridian() {
     let path = dir.path().join("territories.db");
     let lngs = [DEG_180 - 100_000, DEG_180 - STEP, -DEG_180, -DEG_180 + 2 * STEP, 0];
     let cells: Vec<Cell> = lngs.iter().map(|&lng| cell(0, lng, 1)).collect();
-    let _writer = filled(&path, &[gang(1)], &cells);
+    let _writer = filled_in(&path, world(), &[gang(1)], &cells);
 
     let reader = Reader::open(&path).expect("opening the reader");
     // From 179.95° E across the line to 179.95° W.
@@ -352,7 +799,7 @@ fn territory_reads_every_cell_when_bounds_span_world() {
     let corners_held =
         [(-1_000_000, -DEG_180), (0, LNG0), (0, DEG_180 - STEP), (1_000_000, 100_000_000)];
     let cells: Vec<Cell> = corners_held.iter().map(|&(lat, lng)| cell(lat, lng, 1)).collect();
-    let _writer = filled(&path, &[gang(1)], &cells);
+    let _writer = filled_in(&path, world(), &[gang(1)], &cells);
 
     let reader = Reader::open(&path).expect("opening the reader");
     for (west, east) in [(-180.0, 180.0), (-400.0, 0.0), (10.0, 370.0)] {
@@ -426,7 +873,7 @@ fn territory_stops_run_when_row_reaches_antimeridian() {
     let path = dir.path().join("territories.db");
     let lngs = [DEG_180 - 2 * STEP, DEG_180 - STEP, -DEG_180, -DEG_180 + STEP];
     let cells: Vec<Cell> = lngs.iter().map(|&lng| cell(0, lng, 1)).collect();
-    let _writer = filled(&path, &[gang(1)], &cells);
+    let _writer = filled_in(&path, world(), &[gang(1)], &cells);
 
     let reader = Reader::open(&path).expect("opening the reader");
     let color = gang(1).color;
@@ -556,7 +1003,7 @@ fn territory_rebuilds_file_empty_when_user_version_differs() {
     let mut writer = Territories::open(&path).expect("rebuilding");
     let reader = Reader::open(&path).expect("opening the reader");
     assert_eq!(reader.status().expect("status"), None);
-    fill(&mut writer, &[gang(1)], &[cell(0, LNG0, 1)]);
+    fill(&mut writer, old_region(), &[gang(1)], &[cell(0, LNG0, 1)]);
     assert_eq!(corners(&reader, ocean()), vec![(0, LNG0)]);
 }
 
@@ -644,7 +1091,7 @@ fn territory_creates_schema_when_file_empty() {
     std::fs::write(&path, b"").expect("creating an empty file");
 
     let mut writer = Territories::open(&path).expect("opening the writer");
-    fill(&mut writer, &[gang(1)], &[cell(0, LNG0, 1)]);
+    fill(&mut writer, old_region(), &[gang(1)], &[cell(0, LNG0, 1)]);
     let reader = Reader::open(&path).expect("opening the reader");
     assert_eq!(corners(&reader, ocean()), vec![(0, LNG0)]);
 }
@@ -698,14 +1145,15 @@ fn territory_imports_and_reads_within_bounds_when_set_large() {
     let mut writer = Territories::open(&path).expect("opening the writer");
 
     let started = Instant::now();
-    let mut import = writer.import().expect("beginning the import");
+    // 12° by 10°: one import of 120 tiles.
+    let mut import = writer.import(region(0, -30, 12, -20)).expect("beginning the import");
     for id in 1..=GANGS {
         import.gang(&gang(u32::try_from(id).expect("an id"))).expect("adding a gang");
     }
     for row in 0..ROWS {
         for col in 0..COLS {
             let held = cell(row * STEP, LNG0 + col * STEP, large_gang(row, col));
-            import.cell(&held).expect("adding a cell");
+            assert!(import.cell(&held).expect("adding a cell"), "{held:?}");
         }
     }
     import.finish(&grid()).expect("finishing the import");
@@ -716,6 +1164,7 @@ fn territory_imports_and_reads_within_bounds_when_set_large() {
     let started = Instant::now();
     let status = reader.status().expect("status").expect("a set");
     assert_eq!(status.cells, u32::try_from(ROWS * COLS).expect("a count"));
+    assert_eq!(status.tiles, 120);
 
     // Rows 100 to 199 and columns 50 to 149: the box's edges are grid lines, so the row and column
     // one step south and west stay out.
