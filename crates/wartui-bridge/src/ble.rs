@@ -97,11 +97,20 @@
 //! - **[`DisconnectCause::NotBonded`]** is the C6's own answer: an ATT authentication or encryption
 //!   error on the subscription to Up or on a write request to Down ([`RadioErrorKind::NotBonded`],
 //!   which the desktop adapter reads with `wartui-desktop`'s `refused_for_bonding`).
-//! - **[`DisconnectCause::MaybeNotBonded`]** is timing: a link that drops before any `Ready`, 8 to
-//!   35 s after connecting, which is when the C6 disconnects a central that has not bonded
-//!   ([`dropped_as_unbonded`]). A bonded host waiting behind a USB host and then losing the link
-//!   to a P4 reset or to range drops the same way, so `wartui bluetooth pair` acts only on the
-//!   first.
+//! - **[`DisconnectCause::MaybeNotBonded`]** has two sources, and neither is certain:
+//!   - Timing: a link that drops before any `Ready`, 8 to 35 s after connecting, which is when the
+//!     C6 disconnects a central that has not bonded ([`dropped_as_unbonded`]). A bonded host
+//!     waiting behind a USB host and then losing the link to a P4 reset or to range drops the same
+//!     way.
+//!   - The adapter's [`RadioErrorKind::PairingFailed`]: the OS began pairing on a link to a peer
+//!     it held no bond for, and the link ended with no bond made. The C6 drops a central that
+//!     pairs outside the window within a second, too soon for the timing, and a link lost to range
+//!     mid-pairing ends the same way.
+//!
+//!   `wartui bluetooth pair` acts only on [`DisconnectCause::NotBonded`]. An adapter's
+//!   `PairingFailed` is worded as the timing is, whichever call ended the try, since the stack's
+//!   words name no remedy. Those words go to the log, so a bug report keeps the stack's status.
+//!   It is retried, so a try after the operator opens the pairing window pairs.
 //!
 //! **A bond only this host holds is a timeout on macOS.** CoreBluetooth's connect never
 //! completes and reports no failure, so the transport's timeout at [`CONNECT_WITHIN`] is the only
@@ -795,13 +804,15 @@ enum EndedOn<'a> {
 
 /// The cause a try that ended on `ended` reports: the one place a cause is named for a failure
 /// (§ "Causes a front end acts on"). [`RadioErrorKind::NotBonded`] is [`refusal`]'s only where the
-/// C6 answers, and [`DisconnectCause::MaybeNotBonded`] is the drop's timing in `connect`.
+/// C6 answers. [`DisconnectCause::MaybeNotBonded`] is [`RadioErrorKind::PairingFailed`]'s here, and
+/// the drop's timing in `connect`, which words both ([`reworded`]).
 const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
     match ended {
         EndedOn::Radio(RadioErrorKind::PoweredOff) => DisconnectCause::RadioOff,
         EndedOn::Radio(RadioErrorKind::Unauthorized) => DisconnectCause::NotAuthorized,
         EndedOn::Radio(RadioErrorKind::PeerForgotBond) => DisconnectCause::StaleBond,
         EndedOn::Radio(RadioErrorKind::NoBond) => DisconnectCause::NoBond,
+        EndedOn::Radio(RadioErrorKind::PairingFailed) => DisconnectCause::MaybeNotBonded,
         EndedOn::Radio(
             RadioErrorKind::NoAdapter
             | RadioErrorKind::NotBonded
@@ -1275,7 +1286,7 @@ async fn connect(
         Ok(Err(e)) => {
             let Failure { reason, cause } =
                 Failure::radio(format!("could not connect to {label}: {e}"), e.kind);
-            return End::Over { reason, cause, announced: false };
+            return reworded(End::Over { reason, cause, announced: false }, &label, unreported);
         }
         Err(_) => {
             // The connect is still pending in the OS, and could complete after this process has
@@ -1297,13 +1308,10 @@ async fn connect(
             if dropped_as_unbonded(connected_at.map(|at| at.elapsed()), false)
                 && !connection.is_connected().await =>
         {
-            End::Over {
-                reason: TransportError::MaybeNotBonded { bridge: label.clone() }.to_string(),
-                cause: DisconnectCause::MaybeNotBonded,
-                announced: false,
-            }
+            let Failure { reason, cause } = maybe_refusal(&label);
+            End::Over { reason, cause, announced: false }
         }
-        end => end,
+        end => reworded(end, &label, unreported),
     };
     // A quit lets the bridge go at once; any other end leaves the subscription to the next
     // connection, which the bridge serves from its first `Ready`.
@@ -1635,6 +1643,34 @@ fn refusal(label: &str) -> Failure {
     Failure {
         reason: TransportError::NotBonded { bridge: label.to_owned() }.to_string(),
         cause: DisconnectCause::NotBonded,
+    }
+}
+
+/// A drop that may be the C6's refusal of this host for want of a bond: the drop's timing in
+/// [`connect`], or the adapter's [`RadioErrorKind::PairingFailed`].
+fn maybe_refusal(label: &str) -> Failure {
+    Failure {
+        reason: TransportError::MaybeNotBonded { bridge: label.to_owned() }.to_string(),
+        cause: DisconnectCause::MaybeNotBonded,
+    }
+}
+
+/// `end`, with [`maybe_refusal`]'s reason when its cause is [`DisconnectCause::MaybeNotBonded`],
+/// whichever call it ended at. The stack's words for a failed pairing name no remedy, so they go
+/// to the log, which a bug report carries, at info only while the failure is `unreported`.
+fn reworded(end: End, label: &str, unreported: bool) -> End {
+    match end {
+        End::Over { reason: said, cause: DisconnectCause::MaybeNotBonded, announced } => {
+            let failed = "the pairing failed before the device served this host";
+            if unreported {
+                tracing::info!(bridge = %label, said = %said, "{failed}");
+            } else {
+                tracing::debug!(bridge = %label, said = %said, "{failed}");
+            }
+            let Failure { reason, cause } = maybe_refusal(label);
+            End::Over { reason, cause, announced }
+        }
+        end => end,
     }
 }
 

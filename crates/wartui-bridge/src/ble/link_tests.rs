@@ -677,6 +677,71 @@ async fn ble_link_reports_maybe_not_bonded_when_link_drops_ten_seconds_after_con
     assert_eq!(cause, DisconnectCause::MaybeNotBonded);
 }
 
+/// Android 17's words for a link that ended as it paired.
+const GATT_257: &str = "the link ended: Android gave no reason (GATT status 257)";
+
+/// The reason and cause of a link that may have been refused for want of a bond.
+fn maybe_refused() -> (String, DisconnectCause) {
+    let reason = TransportError::MaybeNotBonded { bridge: "44:C0".to_owned() }.to_string();
+    (reason, DisconnectCause::MaybeNotBonded)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_maybe_not_bonded_when_pairing_fails_before_subscription() {
+    // The C6 drops a central that pairs outside its window within a second, too soon for the
+    // timing to name it: the adapter's kind does.
+    let failed = Subscribes::FailsAs(RadioErrorKind::PairingFailed, GATT_257);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: failed, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_maybe_not_bonded_when_pairing_fails_at_connect() {
+    let failed = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    let fake = radio_on(PHONE, [FakeBridge { connects: failed, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_maybe_not_bonded_when_link_drops_as_pairing_fails_before_ready() {
+    // A second in: the timing alone would name nothing.
+    let fake = radio_on(PHONE, [FakeBridge { answers: None, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    fake.drop_link_as(PEER_A, RadioError::new(RadioErrorKind::PairingFailed, GATT_257));
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_other_when_bonded_link_drops_before_subscription() {
+    let dropped = Subscribes::FailsAs(RadioErrorKind::Disconnected, GATT_257);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: dropped, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!(reason, format!("could not subscribe to 44:C0: {GATT_257}"));
+    assert_eq!(cause, DisconnectCause::Other);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_retries_when_pairing_fails() {
+    let failed = Subscribes::FailsAs(RadioErrorKind::PairingFailed, GATT_257);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: failed, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+
+    // The operator power-cycles the device, which opens its pairing window.
+    fake.set_subscribes(PEER_A, Subscribes::Answers);
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    let tries = [Did::Connect(PEER_A.into(), true), Did::Connect(PEER_A.into(), true)];
+    assert_eq!(connects(&fake), tries);
+}
+
 #[tokio::test(start_paused = true)]
 async fn ble_link_keeps_radio_off_when_link_drops_powered_off_before_ready() {
     // Inside the unbonded drop's timing, but the OS named why.

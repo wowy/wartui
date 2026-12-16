@@ -712,7 +712,12 @@ pub fn usb_may_hold() -> String {
 /// A problem's line: the device refused a phone it holds no bond for.
 pub const REFUSED: &str = "the device refused this phone";
 
-/// What [`REFUSED`] asks of the operator: a pairing window, and a stale bond forgotten first.
+/// A problem's line when the link dropped as the phone paired, which a refusal and a loss of range
+/// both do.
+pub const MAY_HAVE_REFUSED: &str = "the device may have refused this phone";
+
+/// What [`REFUSED`] and [`MAY_HAVE_REFUSED`] ask of the operator: a pairing window, and a stale
+/// bond forgotten first.
 #[must_use]
 pub fn refused_detail() -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
@@ -1129,6 +1134,8 @@ mod tests {
         }
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
+        texts.extend([REFUSED, MAY_HAVE_REFUSED].map(str::to_owned));
+        texts.extend(refused_detail());
         let planning = [
             Planning::Shares { held: 2, of: 3 },
             Planning::NoneUsable { alive: 2 },

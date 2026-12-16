@@ -207,6 +207,11 @@ and changes no node's outcome: the nodes may miss networks until the device is s
 - **Refuse a `connect` that may not pair to a peer the OS holds no bond for.** With `mayPair`
   false, answer `Completion.Failed` with `RadioErrorKind.NoBond` before connecting, so the
   library's own reconnects never show a pairing request.
+- **Name a pairing that failed.** When the OS began pairing on a link to a peer it held no bond
+  for, and the link ends or a request fails with no bond made, answer `Completion.Failed`, or
+  `Radio.dropped`, with `RadioErrorKind.PairingFailed`. The library says the device may have
+  refused the phone, since range lost mid-pairing ends the same way. A link's end the OS names as
+  a timeout stays `RadioErrorKind.Disconnected`.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;
   the device serves 247, and the transport cuts its writes to the MTU it reads from `mtu`.
 - **A fix is stamped on this device's clock.** `LocationFix.atMs` is when it was taken, in Unix

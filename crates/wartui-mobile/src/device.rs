@@ -503,6 +503,7 @@ pub(crate) fn problem(
             | RadioErrorKind::NoService
             | RadioErrorKind::PeerForgotBond
             | RadioErrorKind::NoBond
+            | RadioErrorKind::PairingFailed
             | RadioErrorKind::Other => (fault(&error.text), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
@@ -531,11 +532,9 @@ fn disconnect(
         DisconnectCause::AwaitingPairing => accept_pairing(),
         // A USB takeover comes only once the device has announced itself, never in the wait.
         DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(over),
-        DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => (
-            fault(wording::REFUSED),
-            wording::refused_detail().into_iter().map(hint).collect(),
-            Remedy::PowerCycleBridge,
-        ),
+        DisconnectCause::NotBonded => refused(wording::REFUSED),
+        // The link dropped as the phone paired, which range also does.
+        DisconnectCause::MaybeNotBonded => refused(wording::MAY_HAVE_REFUSED),
         DisconnectCause::StaleBond => (
             fault(wording::FORGOT),
             vec![hint(wording::FORGOT_DETAIL)],
@@ -562,6 +561,12 @@ fn disconnect(
 fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
     let detail = wording::NONE_ADVERTISING_DETAIL.into_iter().map(hint).collect();
     (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
+}
+
+/// The device refused this phone, or may have, as `line` says: a pairing window asked for.
+fn refused(line: &str) -> (TextLine, Vec<TextLine>, Remedy) {
+    let detail = wording::refused_detail().into_iter().map(hint).collect();
+    (fault(line), detail, Remedy::PowerCycleBridge)
 }
 
 /// The phone's pairing request waits on the operator, maybe as a notification.
@@ -788,10 +793,15 @@ mod tests {
 
     #[test]
     fn device_model_says_power_cycle_the_bridge_when_it_refuses_an_unbonded_phone() {
-        for cause in [DisconnectCause::NotBonded, DisconnectCause::MaybeNotBonded] {
+        let causes = [
+            (DisconnectCause::NotBonded, wording::REFUSED),
+            (DisconnectCause::MaybeNotBonded, wording::MAY_HAVE_REFUSED),
+        ];
+        for (cause, line) in causes {
             let problem = ended(&NotReady::Retried { reason: "refused".to_owned(), cause });
-            assert_eq!(problem.line.text, wording::REFUSED);
-            assert_eq!(problem.remedy, Remedy::PowerCycleBridge);
+            assert_eq!(problem.line.text, line, "{cause:?}");
+            assert_eq!(problem.remedy, Remedy::PowerCycleBridge, "{cause:?}");
+            assert_eq!(texts(&problem.detail), wording::refused_detail(), "{cause:?}");
             assert!(problem.detail[0].text.contains("within 2 minutes"), "{:?}", problem.detail);
             assert!(problem.detail[1].text.contains("forget the device"), "{:?}", problem.detail);
         }
@@ -856,6 +866,7 @@ mod tests {
             RadioErrorKind::Unauthorized,
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
+            RadioErrorKind::PairingFailed,
             RadioErrorKind::Other,
         ];
         let errors: Vec<RadioError> =
