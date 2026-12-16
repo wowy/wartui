@@ -41,10 +41,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      # setup-gradle's cleanup removes every POM and module file this build fetches. With it on,
+      # the cache `main` saves never holds them, each run fetches some 170 files from Maven
+      # Central, and any one failed request fails the run. With it off, a warm run fetches nothing.
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-cleanup: never
-          cache-read-only: false
       - name: ktlint
         working-directory: android
-        run: ./gradlew ktlintCheck --info --stacktrace
+        run: ./gradlew ktlintCheck
