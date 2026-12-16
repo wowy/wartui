@@ -98,11 +98,13 @@
 //! **An update is held like the watch, and owns the link while it runs** (`crate::update`). Its
 //! download runs on the blocking pool first, while the watch still holds the link, so a failed or
 //! stopped download leaves the watch running and sends nothing. Only a download that succeeded
-//! stops the watch and hands its link to the update task. A download's report carries its number,
-//! and one stopped or overtaken by a close is dropped. The task gives the link back when it ends,
-//! and a watch starts on it. A stop asks the task to stop, which leaves every node with a
-//! firmware that runs. How the update ended stays on the Device tab until it is dismissed or the
-//! next UPDATE starts.
+//! stops the watch and hands its link to the update task. While the download runs, the watch
+//! keeps the link but takes no command: the Settings tab shows the device locked, and a setting
+//! or a format sent then would be cut off when the update takes the link. A download's report
+//! carries its number, and one stopped or overtaken by a close is dropped. The task gives the link
+//! back when it ends, and a watch starts on it. A stop asks the task to stop, which leaves every
+//! node with a firmware that runs. How the update ended stays on the Device tab until it is
+//! dismissed or the next UPDATE starts.
 //!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
@@ -961,11 +963,24 @@ impl Core {
         }
     }
 
-    /// The controls of the watch or the capture held.
-    fn controls(&self) -> Option<Controls> {
+    /// The controls of the watch or the capture held, with its snapshots. None while an update
+    /// runs: the watch keeps the link through the download but takes no command (the module's
+    /// `//!`).
+    fn commanded(&self) -> Option<(Controls, &watch::Receiver<Arc<Snapshot>>)> {
+        if self.at == At::Updating {
+            return None;
+        }
+        self.held_controls()
+    }
+
+    /// The controls of the watch or the capture held, with its snapshots, whatever the stage.
+    /// Only the sky takes them while an update downloads: it sets which sentences the receiver
+    /// sends, a setting each status poll writes again, so a download cut short leaves nothing half
+    /// done, and the watch that runs on shows the sky the operator asked for.
+    fn held_controls(&self) -> Option<(Controls, &watch::Receiver<Arc<Snapshot>>)> {
         match &self.held {
-            Held::Watching { watch, .. } => Some(watch.controls()),
-            Held::Capturing { session, .. } => Some(session.controls()),
+            Held::Watching { watch, snapshots } => Some((watch.controls(), snapshots)),
+            Held::Capturing { session, snapshots } => Some((session.controls(), snapshots)),
             Held::Nothing
             | Held::Surveying { .. }
             | Held::Opening { .. }
@@ -975,9 +990,14 @@ impl Core {
         }
     }
 
+    /// The controls of the watch or the capture held, while they take commands.
+    fn controls(&self) -> Option<Controls> {
+        self.commanded().map(|(controls, _)| controls)
+    }
+
     /// Whether a watch or a capture is held, whose controls take commands.
     fn controls_live(&self) -> bool {
-        matches!(self.held, Held::Watching { .. } | Held::Capturing { .. })
+        self.commanded().is_some()
     }
 
     /// The problem `cause` names for the link being opened.
@@ -1349,7 +1369,8 @@ impl Core {
             }
             Effect::ShowSky(on) => {
                 self.sky = on;
-                if let Some(controls) = self.controls() {
+                // With an update's task held, the next watch takes `self.sky`.
+                if let Some((controls, _)) = self.held_controls() {
                     controls.show_sky(on);
                 }
                 None
@@ -1950,20 +1971,8 @@ impl Core {
     /// Put what is staged in force: through the watch's or the capture's controls, or saved with
     /// no device. Between the two, nothing takes it and it stays staged.
     fn apply_settings(&mut self) {
-        let live = match &self.held {
-            Held::Watching { watch, snapshots } => {
-                Some((watch.controls(), snapshots.borrow().clone()))
-            }
-            Held::Capturing { session, snapshots } => {
-                Some((session.controls(), snapshots.borrow().clone()))
-            }
-            Held::Nothing
-            | Held::Surveying { .. }
-            | Held::Opening { .. }
-            | Held::Linked { .. }
-            | Held::Stopping { .. }
-            | Held::Updating { .. } => None,
-        };
+        let live =
+            self.commanded().map(|(controls, snapshots)| (controls, snapshots.borrow().clone()));
         let applying = match live {
             Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
             None => {
