@@ -1609,12 +1609,13 @@ nothing and says how many networks it left out.
   lists each satellite in view with its signal strength and whether the fix uses it. `Esc`, `q` or
   `g` closes it.
 - **A named receiver that is missing is a fault; an unfound one is not.** `--gps` asks for a port,
-  so its absence is reported as a fault: `gps unreadable: could not read PATH`, and the header
-  reads `gps: could not read PATH`. The OS's words for it go to the log (`--log-file`). A receiver
-  the search found and lost reads `PATH is no longer attached` when it was unplugged, and `PATH
-  stopped sending NMEA` when it is still plugged in. When neither the host nor the device has a
-  receiver, the header reads `gps no receiver`. Until the device says whether its port has one, it reads
-  `gps connecting`.
+  so its absence is reported as a fault: `this PC's gps unreadable: could not read PATH`, and the
+  header reads `gps: could not read PATH`. The fault is only about a receiver on the host's USB:
+  the device's own receiver never raises it. The OS's words for it go to the log (`--log-file`).
+  A receiver the search found and lost reads `PATH is no longer attached` when it was unplugged,
+  and `PATH stopped sending NMEA` when it is still plugged in. When neither the host nor the device
+  has a receiver, the header reads `gps no receiver`. Until the device says whether its port has
+  one, it reads `gps connecting`.
 - **A fix must be recent.** Past `--gps-max-age` seconds the position falls back a tier and the
   header says `gps fix is stale`. At driving speed a minute-old fix is another neighborhood, and
   falling back beats quietly claiming it. The reader logs that age limit too, even when the receiver

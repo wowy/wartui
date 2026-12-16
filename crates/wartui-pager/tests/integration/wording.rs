@@ -731,11 +731,11 @@ fn receiver_wording_says_unreadable_alone_when_the_receiver_fails_in_os_words() 
         status: ReceiverStatus::Failed { reason: POISON.to_owned() },
         ..receiver(&on_usb(with_sky(9)))
     };
-    assert_eq!(wording::receiver_summary(&failed), "gps unreadable");
+    assert_eq!(wording::receiver_summary(&failed), "the Pager's gps unreadable");
     assert_eq!(wording::receiver_status_on(Some(&failed)), "failed");
     assert_eq!(wording::receiver_status(Some(&failed)), "failed");
     let fault = wording::fault(&Fault::GpsUnreadable { reason: POISON.to_owned() });
-    assert_eq!(fault, "gps unreadable");
+    assert_eq!(fault, "the Pager's gps unreadable");
 }
 
 #[test]

@@ -134,7 +134,8 @@ fn fault_line(fault: &Fault) -> String {
             crate::text::channel_list(channel_set(channels))
         ),
         // Plain at its source (`wartui_desktop::gps`), so shown whole, as a link's reason is.
-        Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
+        // Only the host's own reader raises it, never the device's receiver, so it names the PC.
+        Fault::GpsUnreadable { reason } => format!("this PC's gps unreadable: {reason}"),
         // `--gps-baud` is blamed only when the operator set it.
         Fault::GpsRejects { lines, from } => {
             let rejected = thousands(*lines);
@@ -851,7 +852,7 @@ mod tests {
             PositionSource::Static,
         );
         let drawn = rendered(&failed);
-        assert!(drawn.contains("gps unreadable: could not read /dev/cu.gps"), "{drawn}");
+        assert!(drawn.contains("this PC's gps unreadable: could not read /dev/cu.gps"), "{drawn}");
 
         // `--gps-baud` is the answer only when the operator chose the rate.
         let mistuned = with_pinned_gps(
@@ -871,7 +872,7 @@ mod tests {
                 PositionSource::Static,
             );
             let faults = faults(&failed);
-            assert!(faults.contains(&format!("gps unreadable: {reason}")), "{faults:?}");
+            assert!(faults.contains(&format!("this PC's gps unreadable: {reason}")), "{faults:?}");
             for line in faults.iter().chain(fault_lines(&faults, 80).iter()) {
                 assert_eq!(crate::text::jargon_in(line), None, "{line}");
             }

@@ -379,7 +379,7 @@ Elsewhere:
 | `could not start the simulator` · `could not read the captures` | Home |
 | `deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted` | Captures, after a delete |
 | `; could not save` | the end of the settings' notice |
-| `gps unreadable` · `failed` · `gps: failed` | the nodes header, the faults and the GPS screen's title · the GPS screen's status · the wait for a fix |
+| `the Pager's gps unreadable` · `failed` · `gps: failed` | the nodes header, the faults and the GPS screen's title · the GPS screen's status · the wait for a fix |
 | `WiGLE could not be reached: check the Pager's connection` · `WiGLE sent an answer wartui could not read` | an upload |
 | `the capture could not be opened` · `the capture could not be read` · `the upload's file could not be written` · `the export's file could not be created` | an upload or an export |
 

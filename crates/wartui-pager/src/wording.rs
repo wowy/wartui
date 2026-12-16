@@ -568,8 +568,9 @@ pub const CAPTURES_UNREAD: &str = "could not read the captures";
 /// Why a delete said nothing of what it removed: its thread ended without a result.
 pub const DELETE_STOPPED: &str = "the delete stopped unexpectedly";
 
-/// A GPS receiver the Pager cannot read, as a fault and as the header says it.
-pub const GPS_UNREADABLE: &str = "gps unreadable";
+/// A GPS receiver the Pager cannot read, as a fault and as the header says it. Only the Pager's
+/// own reader raises it, never the device's receiver, so it names the Pager.
+pub const GPS_UNREADABLE: &str = "the Pager's gps unreadable";
 
 /// The transport's `reason` for a failure it names no cause for, in the Pager's words, or as it is
 /// when the Pager has none:
