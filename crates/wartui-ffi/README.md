@@ -230,6 +230,8 @@ and changes no node's outcome: the nodes may miss networks until the device is s
   update opens its own link to that device. Its confirm warns that a device whose update fails is
   recovered from a computer. STOP aborts the device's image while it is sent; from `Installing`
   until the nodes step starts, `UpdateRunning.stopLock` says why STOP is refused.
+  `UpdateRunning.noticeLine` is the line a notification shows under the step: the device's line,
+  or how many of the chosen nodes are done.
 - **Run either in a background task the OS does not suspend.** A device update can run several
   minutes and reads its outcome across reconnects. A `Stopper`, or an await the app cancels,
   cancels a node update, telling each node under way. It stops a device update only while the

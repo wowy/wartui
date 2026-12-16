@@ -232,6 +232,16 @@ pub fn sending(count: usize) -> String {
     format!("updating {}", nodes(count))
 }
 
+/// The notification's line in the nodes step: `done` of the `chosen` nodes, and the lowest
+/// `percent` still being sent: `2 of 7 done, 41%`, or `2 of 7 done` with none being sent.
+#[must_use]
+pub fn nodes_notice(done: usize, chosen: usize, percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!("{done} of {chosen} done, {percent}%"),
+        None => format!("{done} of {chosen} done"),
+    }
+}
+
 /// `1 node`, `7 nodes`.
 fn nodes(count: usize) -> String {
     if count == 1 { "1 node".to_owned() } else { format!("{count} nodes") }
@@ -704,6 +714,7 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         texts.extend([nodes_offer(7, FROM, TO), nodes_offer(1, FROM, TO), sending(7), sending(1)]);
+        texts.extend([nodes_notice(2, 7, Some(41)), nodes_notice(2, 7, None)]);
         texts.extend([versions(FROM, Some(TO)), versions(FROM, None)]);
         let actions = [
             Action::Update,
@@ -906,5 +917,15 @@ mod tests {
         assert_eq!(phase(streaming), ("41%".to_owned(), Some(41)));
         assert_eq!(action(Action::Same(TO), Some(TO)), "skipped: already 0.2.0");
         assert_eq!(node_outcome(&ota::Outcome::Failed(Failure::NoAnswer)), "failed: no answer");
+    }
+
+    #[test]
+    fn wording_update_reads_count_and_percent_when_a_node_is_sent_its_image() {
+        assert_eq!(nodes_notice(2, 7, Some(41)), "2 of 7 done, 41%");
+    }
+
+    #[test]
+    fn wording_update_reads_count_alone_when_no_node_is_sent_its_image() {
+        assert_eq!(nodes_notice(2, 7, None), "2 of 7 done");
     }
 }
