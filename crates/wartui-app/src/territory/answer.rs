@@ -167,11 +167,14 @@ impl<'t> Answer<'t> {
         E::custom("the territory answer was refused")
     }
 
-    /// Store a cell, or count it skipped.
+    /// Store a cell, or count it skipped. A cell off the globe is skipped: no region owns it, and
+    /// the site lists the cells that only touch a box's edges, which at a pole or the antimeridian
+    /// lie off it. Refusing one would leave a region on the globe's edge unfetchable.
     fn cell(&mut self, raw: &RawCell) -> Result<(), FetchError> {
         let lat = (raw.lat.abs() <= 90.0).then(|| micro_degrees(raw.lat)).flatten();
         let (Some(lat), Some(lng)) = (lat, micro_degrees(raw.lng)) else {
-            return Err(AnswerError::BadCoordinate.into());
+            self.count(false);
+            return Ok(());
         };
         let cell = Cell {
             lat,
@@ -184,10 +187,15 @@ impl<'t> Answer<'t> {
             towers: raw.towers.unwrap_or(0),
         };
         let stored = self.import.cell(&cell)?;
+        self.count(stored);
+        Ok(())
+    }
+
+    /// Count a cell stored, or skipped.
+    fn count(&mut self, stored: bool) {
         let (cells, skipped) = self.cells.get_or_insert((0, 0));
         let count = if stored { cells } else { skipped };
         *count = count.saturating_add(1);
-        Ok(())
     }
 
     /// Store a gang.

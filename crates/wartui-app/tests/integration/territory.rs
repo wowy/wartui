@@ -71,7 +71,7 @@ fn fetch(
 ) -> (Result<Fetched, FetchError>, String) {
     let (base, server) = serve_once_with(status, headers, body);
     let outcome =
-        Client::new(&base, KEY.to_owned()).fetch(region, into, now, &AtomicBool::new(false));
+        Client::new(&base, KEY.to_owned()).fetch(region, &[], into, now, &AtomicBool::new(false));
     (outcome, String::from_utf8_lossy(&server.join().unwrap()).into_owned())
 }
 
@@ -341,24 +341,33 @@ fn territory_client_fails_when_zoom_skipped_cells() {
 }
 
 #[test]
-fn territory_client_refuses_when_coordinate_off_globe() {
-    for cell in [
-        r#"{"lat":90.02,"lng":-30.5,"gang_id":7}"#,
-        r#"{"lat":-91,"lng":-30.5,"gang_id":7}"#,
-        r#"{"lat":0.5,"lng":180.02,"gang_id":7}"#,
-        r#"{"lat":0.5,"lng":-200,"gang_id":7}"#,
+fn territory_client_skips_cell_when_off_globe() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut territories) = open(dir.path());
+    // Past the north pole, west of the antimeridian and east of it, beside a good cell.
+    let body = answer(&[
+        GRID,
+        GANGS,
+        r#""cells":[{"lat":90.02,"lng":-30.5,"gang_id":7},{"lat":0.5,"lng":-180.02,"gang_id":7},
+            {"lat":0.5,"lng":-30.5,"gang_id":7},{"lat":0.5,"lng":180.5,"gang_id":9}]"#,
+    ]);
+    let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
+    assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 1, skipped: 3 });
+    assert_eq!(cells(&path, inside()), [(500_000, -30_500_000, 0x12_3456)]);
+}
+
+#[test]
+fn territory_client_refuses_when_grid_step_out_of_range() {
+    for grid in [
+        r#""grid_lat":180.02,"grid_lng":0.02,"grid_through":"2026-01-01 00:00:00""#,
+        r#""grid_lat":0.02,"grid_lng":-200,"grid_through":"2026-01-01 00:00:00""#,
     ] {
-        let body = answer(&[GRID, GANGS, &format!(r#""cells":[{cell}]"#)]);
-        let error = refused("200 OK", "", &body);
+        let error = refused("200 OK", "", &answer(&[grid, GANGS, CELLS]));
         assert!(
             matches!(error, FetchError::Answer(AnswerError::BadCoordinate)),
-            "{cell}: {error:?}"
+            "{grid}: {error:?}"
         );
     }
-    // JSON carries no infinity: a number too large for a double is no JSON number serde reads.
-    let body = answer(&[GRID, GANGS, r#""cells":[{"lat":1e999,"lng":-30.5,"gang_id":7}]"#]);
-    let error = refused("200 OK", "", &body);
-    assert!(matches!(error, FetchError::Answer(AnswerError::Malformed { .. })), "{error:?}");
 }
 
 #[test]
@@ -379,6 +388,8 @@ fn territory_client_refuses_malformed_when_answer_not_territory_json() {
         r#"{"cells":{}}"#,
         r#"{"cells":[{"lat":"north","lng":-30.5,"gang_id":7}]}"#,
         r#"{"cells":[{"lng":-30.5,"gang_id":7}]}"#,
+        // JSON carries no infinity: a number too large for a double is no JSON number serde reads.
+        r#"{"cells":[{"lat":1e999,"lng":-30.5,"gang_id":7}]}"#,
         r##"{"gangs":{"seven":{"name":"Synthetic","color":"#123456"}}}"##,
         &format!("{} trailing", good()),
     ] {
@@ -457,7 +468,7 @@ fn territory_client_sends_nothing_when_canceled_before_call() {
     let (path, mut territories) = seeded(dir.path());
     let (listener, base) = silent();
     let error = Client::new(&base, KEY.to_owned())
-        .fetch(region(), &mut territories, NOW, &AtomicBool::new(true))
+        .fetch(region(), &[], &mut territories, NOW, &AtomicBool::new(true))
         .unwrap_err();
     assert!(matches!(error, FetchError::Canceled), "{error:?}");
     std::thread::sleep(Duration::from_millis(100));
@@ -476,7 +487,7 @@ fn territory_client_sends_nothing_when_region_past_max_side() {
         Region::new(0, -40, 1, -40 + MAX_SIDE + 1).unwrap(),
         Region::new(0, -31, MAX_SIDE + 1, -30).unwrap(),
     ] {
-        let error = client.fetch(region, &mut territories, NOW, &cancel).unwrap_err();
+        let error = client.fetch(region, &[], &mut territories, NOW, &cancel).unwrap_err();
         assert!(matches!(error, FetchError::RegionTooLarge), "{error:?}");
     }
     std::thread::sleep(Duration::from_millis(100));
@@ -508,10 +519,34 @@ fn territory_client_reports_unreached_without_query_when_nothing_listens() {
     let dir = tempfile::tempdir().unwrap();
     let (_, mut territories) = open(dir.path());
     let error = Client::new(&base, KEY.to_owned())
-        .fetch(region(), &mut territories, NOW, &AtomicBool::new(false))
+        .fetch(region(), &[], &mut territories, NOW, &AtomicBool::new(false))
         .unwrap_err();
     let FetchError::Site(SiteError::Unreached { url, .. }) = &error else { panic!("{error:?}") };
     assert_eq!(url, &format!("{base}/api/member-territories"));
+    assert_quiet(&error);
+}
+
+#[test]
+fn territory_client_cuts_location_query_when_redirected_to_login() {
+    let location =
+        "Location: /login?next=%2Fapi%2Fmember-territories%3Fbbox%3D-31%2C0%2C-30%2C1\r\n";
+    let error = refused("302 Found", location, "");
+    let FetchError::Site(SiteError::LoginRequired { location }) = &error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(location, "/login");
+    for text in [error.to_string(), format!("{error:?}")] {
+        for secret in ["bbox", "-31"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+}
+
+#[test]
+fn territory_client_cuts_location_query_when_redirected_elsewhere() {
+    let error = refused("302 Found", "Location: /elsewhere?bbox=-31,0,-30,1#frag\r\n", "");
+    let FetchError::Site(SiteError::Redirected { location }) = &error else { panic!("{error:?}") };
+    assert_eq!(location.as_deref(), Some("/elsewhere"));
     assert_quiet(&error);
 }
 

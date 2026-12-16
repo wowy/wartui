@@ -23,6 +23,12 @@
 //! the oldest whole tiles ([`Territories::trim`]). A tile and a band are the same 1°, so a region's
 //! cells are one contiguous key range per band, and a replace or a trim deletes by range.
 //!
+//! The trim leaves alone the regions its caller keeps, so a map view that holds more than the cap
+//! is never evicted by its own next fetch and asked for again without end. The file then exceeds
+//! the cap by what the kept regions hold. A tile with no cell stays too: removing it frees nothing
+//! and makes it look never fetched. A tile stamped later than the trim's `now` goes first, since a
+//! clock that moved back would make it look newest and the region just fetched oldest.
+//!
 //! The site's answer for a box also lists the cells that only touch its edges. [`Import::cell`]
 //! skips a cell the region does not own, so each cell is stored by the one fetch that owns its
 //! tile, and a neighbor's edge never overwrites a newer answer.
@@ -306,6 +312,12 @@ impl Region {
             && (i32::from(self.west)..i32::from(self.east)).contains(&lng)
     }
 
+    /// Whether the region holds the tile whose south and west edges are `lat` and `lng`, in whole
+    /// degrees.
+    fn holds_tile(self, lat: i16, lng: i16) -> bool {
+        (self.south..self.north).contains(&lat) && (self.west..self.east).contains(&lng)
+    }
+
     /// The region's longitudes in micro-degrees, half-open.
     fn lng_micro(self) -> (i32, i32) {
         (i32::from(self.west) * BAND, i32::from(self.east) * BAND)
@@ -423,15 +435,27 @@ impl Territories {
         Ok(Import { conn: &self.conn, tx, region, counts: HashMap::new() })
     }
 
-    /// Remove whole tiles, the oldest fetched first and ties south-west first, until the tiles'
-    /// cells add up to no more than `max_cells`, then the gangs no cell names. Writes nothing when
-    /// they already fit.
+    /// Remove whole tiles until the tiles' cells add up to no more than `max_cells`, then the
+    /// gangs no cell names. Writes nothing when they already fit, or when no tile can go.
+    ///
+    /// A tile inside a region of `keep` stays, and so does a tile with no cell: removing it frees
+    /// nothing and forgets that it was fetched. The rest go in order: those stamped later than
+    /// `now` (Unix seconds) first, since a clock that moved back would make them look newest, then
+    /// the oldest fetched, ties south-west first.
+    ///
+    /// Afterwards the cells add up to no more than `max_cells`, or every tile that still holds a
+    /// cell is inside `keep`: the file exceeds the cap by at most what the kept regions hold.
     ///
     /// Returns how many tiles it removed.
     ///
     /// # Errors
     /// [`TerritoryError::Sqlite`] if a read or a delete fails. Nothing is removed then.
-    pub fn trim(&mut self, max_cells: u32) -> Result<u32, TerritoryError> {
+    pub fn trim(
+        &mut self,
+        max_cells: u32,
+        now: i64,
+        keep: &[Region],
+    ) -> Result<u32, TerritoryError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let mut total: i64 =
             tx.query_row("SELECT COALESCE(SUM(cells), 0) FROM tile", [], |r| r.get(0))?;
@@ -439,24 +463,33 @@ impl Territories {
             // Dropped, so it rolls back having written nothing.
             return Ok(0);
         }
-        let mut oldest: Vec<(i16, i16, i64)> = Vec::new();
+        let mut evicted: Vec<(i16, i16)> = Vec::new();
         {
-            let mut tiles = tx
-                .prepare_cached("SELECT lat, lng, cells FROM tile ORDER BY fetched_at, lat, lng")?;
-            let mut rows = tiles.query([])?;
+            let mut tiles = tx.prepare_cached(
+                "SELECT lat, lng, cells FROM tile WHERE cells > 0 \
+                 ORDER BY fetched_at > ?1 DESC, fetched_at, lat, lng",
+            )?;
+            let mut rows = tiles.query(params![now])?;
             while total > i64::from(max_cells)
                 && let Some(row) = rows.next()?
             {
                 let (lat, lng, cells): (i16, i16, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+                if keep.iter().any(|region| region.holds_tile(lat, lng)) {
+                    continue;
+                }
                 total -= cells;
-                oldest.push((lat, lng, cells));
+                evicted.push((lat, lng));
             }
+        }
+        if evicted.is_empty() {
+            // Only kept tiles hold cells. Dropped, so it rolls back having written nothing.
+            return Ok(0);
         }
         {
             let mut cells =
                 tx.prepare_cached("DELETE FROM cell WHERE band = ?1 AND lng >= ?2 AND lng < ?3")?;
             let mut tile = tx.prepare_cached("DELETE FROM tile WHERE lat = ?1 AND lng = ?2")?;
-            for &(lat, lng, _) in &oldest {
+            for &(lat, lng) in &evicted {
                 let west = i32::from(lng) * BAND;
                 cells.execute(params![lat, west, west + BAND])?;
                 tile.execute(params![lat, lng])?;
@@ -465,7 +498,7 @@ impl Territories {
         tx.execute(PRUNE_GANGS, [])?;
         tx.commit()?;
         truncate_wal(&self.conn);
-        Ok(u32::try_from(oldest.len()).unwrap_or(u32::MAX))
+        Ok(u32::try_from(evicted.len()).unwrap_or(u32::MAX))
     }
 }
 

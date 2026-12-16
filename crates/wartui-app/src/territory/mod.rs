@@ -9,23 +9,31 @@
 //!
 //! A map view larger than one region, or across the antimeridian, takes several requests. The
 //! caller plans again after each commit ([`next_request`]), and each plan holds at least one due
-//! tile, so plan, fetch and plan again always ends. Nothing is asked below [`MIN_ZOOM`], where the
-//! site sends no cells.
+//! tile, so plan, fetch and plan again always ends. The trim after a commit cannot undo it: the
+//! caller passes the view's regions as `keep`, so a commit never evicts a tile of the view being
+//! filled. Nothing is asked below [`MIN_ZOOM`], where the site sends no cells.
 //!
 //! The body is streamed, compressed or not, from the decoder into the import, one cell at a time:
 //! an answer is never held whole, so memory stays flat however many cells it carries. Nothing
 //! counts the cells. The database stores only the cells the region owns, one per corner, on the
 //! grid, with a listed gang, which bounds what one region holds; a cap on the decoded bytes bounds
-//! the transaction; and a trim after each commit bounds what the file keeps
-//! ([`MAX_STORED_CELLS`]).
+//! the transaction; and a trim after each commit keeps the file to [`MAX_STORED_CELLS`] beyond
+//! what the kept view holds.
 //! Any failure before the commit rolls the import back, and the region keeps what it held.
 //!
 //! The request always sends `zoom=8`: the site answers cells rather than hulls from zoom 6 up, and
 //! 8 is the zoom the endpoint was measured at. The map's own zoom decides only whether to ask.
 //!
 //! A request's query names where the map looks, and so where the operator is. An operator
-//! attaches errors and logs to a bug report, so an error carries the URL without its query, and
-//! nothing here logs or prints the key or a request's head.
+//! attaches errors and logs to a bug report, so an error names the URL without its query and a
+//! redirect's location without its query. A refusal's reason is the site's own words, quoted as
+//! the site wrote them. Nothing here logs or prints the key or a request's head.
+//!
+//! `ureq` itself writes a request's path and query to its `log` lines once `trace` is on for any
+//! target. Only the phone fetches territories, and its log bridges no `log` (`wartui-ffi`'s
+//! `log`), so no box reaches a log. A front end that carries `log` lines into a file caps the
+//! `ureq` target at `info` before it fetches territories. A cap at `debug` does not hide the
+//! query: with `trace` on anywhere, `ureq` puts it in a `debug` line.
 
 mod answer;
 mod plan;
@@ -46,8 +54,8 @@ pub const MIN_ZOOM: f64 = 6.0;
 /// zoom 6 on a desktop.
 pub const MAX_SIDE: i16 = 8;
 
-/// The most cells the database keeps: every cell of the largest request on the site's 0.02° grid,
-/// about 4.5 MiB.
+/// The most cells the database keeps beyond the map view being filled: every cell of the largest
+/// request on the site's 0.02° grid, about 4.5 MiB.
 pub const MAX_STORED_CELLS: u32 = 160_000;
 
 /// The soonest an operator's refresh asks again: the answer's `Cache-Control: max-age`.
@@ -73,7 +81,8 @@ pub struct Fetched {
     pub tiles: u32,
     /// The cells stored.
     pub cells: u32,
-    /// The cells the answer listed that the region does not own: they only touch its edges.
+    /// The cells the answer listed that the region does not own: they only touch its edges, or
+    /// lie off the globe.
     pub skipped: u32,
 }
 
@@ -106,8 +115,8 @@ pub enum AnswerError {
     /// The site sent no cells because of the zoom.
     #[error("the territory answer skipped its cells for the zoom")]
     ZoomSkipped,
-    /// A cell's corner, or the grid's step, lies off the globe.
-    #[error("a territory cell lies off the globe")]
+    /// The grid's step is more than 180°.
+    #[error("the territory grid's step is out of range")]
     BadCoordinate,
     /// A gang's color is not `#rrggbb`.
     #[error("a gang's color is not #rrggbb")]
@@ -145,8 +154,11 @@ impl Client {
     }
 
     /// Fetch `region` into `into`, stamping its tiles `now` (Unix seconds), then trim the file to
-    /// [`MAX_STORED_CELLS`]. Blocking. `cancel` is read before the request and as the body
-    /// arrives; once set, nothing is committed.
+    /// [`MAX_STORED_CELLS`] beyond what `keep` and `region` hold. Blocking. `cancel` is read
+    /// before the request and as the body arrives; once set, nothing is committed.
+    ///
+    /// `keep` holds the regions the trim leaves alone beside `region`: the tiles of the map view
+    /// being filled ([`Region::covering`] of it), or of a pre-fetch. It may be empty.
     ///
     /// A trim that fails is logged, and the fetch still succeeds: the region is committed.
     ///
@@ -158,12 +170,14 @@ impl Client {
     pub fn fetch(
         &self,
         region: Region,
+        keep: &[Region],
         into: &mut Territories,
         now: i64,
         cancel: &AtomicBool,
     ) -> Result<Fetched, FetchError> {
         self.fetch_with(
             region,
+            keep,
             into,
             now,
             cancel,
@@ -174,6 +188,7 @@ impl Client {
     fn fetch_with(
         &self,
         region: Region,
+        keep: &[Region],
         into: &mut Territories,
         now: i64,
         cancel: &AtomicBool,
@@ -203,22 +218,42 @@ impl Client {
                 let error = error.to_string().replace(&format!("?{query}"), "");
                 SiteError::Unreached { url: url.clone(), error }
             })?;
-        let body = wdgwars_status(response)?.into_body().into_reader();
+        let body = wdgwars_status(response).map_err(without_query)?.into_body().into_reader();
         let imported = answer::import(body, region, into, now, cancel, limits.decoded)?;
-        if let Err(error) = into.trim(limits.stored) {
+        // The region just stored is kept too, so a fetch never evicts what it stored.
+        let keep = [keep, &[region]].concat();
+        if let Err(error) = into.trim(limits.stored, now, &keep) {
             tracing::warn!("trimming the territory database failed: {error}");
         }
         Ok(Fetched { tiles: region.tiles(), cells: imported.cells, skipped: imported.skipped })
     }
 }
 
+/// `error` with a redirect's location cut at its query or fragment, which can name the box.
+fn without_query(error: SiteError) -> SiteError {
+    let cut = |mut location: String| {
+        if let Some(at) = location.find(['?', '#']) {
+            location.truncate(at);
+        }
+        location
+    };
+    match error {
+        SiteError::LoginRequired { location } => {
+            SiteError::LoginRequired { location: cut(location) }
+        }
+        SiteError::Redirected { location } => SiteError::Redirected { location: location.map(cut) },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
-    use wartui_core::territory::{Region, Territories};
+    use wartui_core::territory::{Bounds, Reader, Region, Territories};
 
-    use super::{Client, Limits};
+    use super::{Client, Limits, next_request};
     use crate::upload::testing::serve_sequence;
 
     /// An answer of one gang holding `cells`, each `(lat, lng)` in degrees, on a 0.02° grid.
@@ -249,9 +284,9 @@ mod tests {
 
         let west = Region::new(0, -31, 1, -30).unwrap();
         let east = Region::new(0, -30, 1, -29).unwrap();
-        client.fetch_with(west, &mut territories, 100, &cancel, limits).unwrap();
+        client.fetch_with(west, &[], &mut territories, 100, &cancel, limits).unwrap();
         // Five cells against a cap of four: the older tile goes.
-        client.fetch_with(east, &mut territories, 200, &cancel, limits).unwrap();
+        client.fetch_with(east, &[], &mut territories, 200, &cancel, limits).unwrap();
         server.join().unwrap();
 
         let reader = wartui_core::territory::Reader::open(&path).unwrap();
@@ -261,5 +296,68 @@ mod tests {
         let tiles = reader.tiles_in(bounds).unwrap();
         assert_eq!(tiles.len(), 1);
         assert_eq!((tiles[0].lat, tiles[0].lng, tiles[0].fetched_at), (0, -30, 200));
+    }
+
+    #[test]
+    fn territory_client_keeps_view_tiles_when_view_holds_more_than_cap() {
+        let first = answer(&[(0.5, -30.5), (0.52, -30.5)]);
+        let second = answer(&[(0.5, -29.5), (0.52, -29.5), (0.54, -29.5)]);
+        let (base, server) = serve_sequence(&[("200 OK", &first), ("200 OK", &second)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("territories.db");
+        let mut territories = Territories::open(&path).unwrap();
+        let client = Client::new(&base, "secret".to_owned());
+        let cancel = AtomicBool::new(false);
+        let limits = Limits { decoded: 1024 * 1024, stored: 4 };
+
+        // One view of two tiles, holding five cells against a cap of four.
+        let west = Region::new(0, -31, 1, -30).unwrap();
+        let east = Region::new(0, -30, 1, -29).unwrap();
+        let keep = [west, east];
+        client.fetch_with(west, &keep, &mut territories, 100, &cancel, limits).unwrap();
+        client.fetch_with(east, &keep, &mut territories, 200, &cancel, limits).unwrap();
+        server.join().unwrap();
+
+        let reader = Reader::open(&path).unwrap();
+        let status = reader.status().unwrap().unwrap();
+        assert_eq!((status.tiles, status.cells), (2, 5));
+        // The plan finds nothing left to ask for, so plan, fetch and plan again ends.
+        let view = Bounds::from_degrees(0.0, -31.0, 0.9, -29.1).unwrap();
+        let stored = reader.tiles_in(view).unwrap();
+        let hour = Some(Duration::from_secs(3600));
+        assert_eq!(next_request(view, 8.0, &stored, 201, hour), None);
+    }
+
+    #[test]
+    fn territory_client_evicts_tiles_outside_view_when_past_stored_cap() {
+        let outside = answer(&[(0.5, -31.5)]);
+        let first = answer(&[(0.5, -30.5), (0.52, -30.5)]);
+        let second = answer(&[(0.5, -29.5), (0.52, -29.5), (0.54, -29.5)]);
+        let (base, server) =
+            serve_sequence(&[("200 OK", &outside), ("200 OK", &first), ("200 OK", &second)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("territories.db");
+        let mut territories = Territories::open(&path).unwrap();
+        let client = Client::new(&base, "secret".to_owned());
+        let cancel = AtomicBool::new(false);
+        let limits = Limits { decoded: 1024 * 1024, stored: 5 };
+
+        let older = Region::new(0, -32, 1, -31).unwrap();
+        let west = Region::new(0, -31, 1, -30).unwrap();
+        let east = Region::new(0, -30, 1, -29).unwrap();
+        let keep = [west, east];
+        client.fetch_with(older, &[], &mut territories, 50, &cancel, limits).unwrap();
+        client.fetch_with(west, &keep, &mut territories, 100, &cancel, limits).unwrap();
+        // Six cells against a cap of five: the older tile outside the view goes.
+        client.fetch_with(east, &keep, &mut territories, 200, &cancel, limits).unwrap();
+        server.join().unwrap();
+
+        let reader = Reader::open(&path).unwrap();
+        let status = reader.status().unwrap().unwrap();
+        assert_eq!((status.tiles, status.cells), (2, 5));
+        let around = Bounds::from_degrees(0.0, -32.0, 0.9, -29.1).unwrap();
+        let tiles: Vec<(i16, i16)> =
+            reader.tiles_in(around).unwrap().iter().map(|t| (t.lat, t.lng)).collect();
+        assert_eq!(tiles, [(0, -31), (0, -30)]);
     }
 }

@@ -89,8 +89,10 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   is not positive.
 - The file holds one grid. An import on another step deletes every tile outside its region, with
   its cells and the gangs no cell names.
-- `trim` keeps the tiles' cells under a cap by removing whole tiles, oldest fetched first, then the
-  gangs no cell names. Under the cap it writes nothing.
+- `trim` keeps the tiles' cells under a cap by removing whole tiles, then the gangs no cell names:
+  tiles stamped after its `now` first, then the oldest fetched. It never removes a tile inside a
+  region its caller keeps, or one with no cell, so the file exceeds the cap by at most what the
+  kept regions hold. Under the cap, or with nothing it may remove, it writes nothing.
 - Coordinates are integer micro-degrees, and a cell is named by its south-west corner.
 - A cell meets a box when its area meets it: a corner less than a step south or west of the box
   meets it, and so does one on its north or east edge. A line belongs to the cell north and east

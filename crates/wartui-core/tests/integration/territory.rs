@@ -458,27 +458,141 @@ fn territory_trims_oldest_tiles_when_cells_over_cap() {
     assert_eq!(all.len(), 3);
 
     for cap in [5, 6, u32::MAX] {
-        assert_eq!(writer.trim(cap).expect("trimming"), 0, "{cap}");
+        assert_eq!(writer.trim(cap, FETCHED_AT + 1, &[]).expect("trimming"), 0, "{cap}");
         assert_eq!(ocean_tiles(&reader), all, "{cap}");
     }
     assert_eq!(gang_ids(&path), vec![1, 2, 3]);
 
     // The oldest tile goes, and the three cells left fit.
-    assert_eq!(writer.trim(4).expect("trimming"), 1);
+    assert_eq!(writer.trim(4, FETCHED_AT + 1, &[]).expect("trimming"), 1);
     assert_eq!(ocean_tiles(&reader), all[1..].to_vec());
     assert_eq!(gang_ids(&path), vec![2, 3]);
 
     // A tie goes west first.
-    assert_eq!(writer.trim(1).expect("trimming"), 1);
+    assert_eq!(writer.trim(1, FETCHED_AT + 1, &[]).expect("trimming"), 1);
     assert_eq!(ocean_tiles(&reader), all[2..].to_vec());
     assert_eq!(corners(&reader, ocean()), vec![(0, LNG0 + DEG)]);
     assert_eq!(gang_ids(&path), vec![3]);
     let status = reader.status().expect("status").expect("a set");
     assert_eq!((status.cells, status.tiles), (1, 1));
 
-    assert_eq!(writer.trim(0).expect("trimming"), 1);
+    assert_eq!(writer.trim(0, FETCHED_AT + 1, &[]).expect("trimming"), 1);
     assert!(ocean_tiles(&reader).is_empty());
     assert!(gang_ids(&path).is_empty());
+}
+
+/// `conn`'s `data_version`, which moves when another connection commits.
+fn data_version(conn: &Connection) -> i64 {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0)).expect("reading data_version")
+}
+
+#[test]
+fn territory_trim_keeps_empty_tiles_when_past_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // 31° W fetched first and holding nothing; 30° W fetched later, holding two cells.
+    let mut writer = filled_in(&path, region(0, -31, 1, -30), &[], &[]);
+    fill_grid(
+        &mut writer,
+        region(0, -30, 1, -29),
+        &[gang(1)],
+        &[cell(0, LNG0, 1), cell(STEP, LNG0, 1)],
+        &grid_at(FETCHED_AT + 1),
+    );
+
+    // The empty tile is the oldest, but removing it frees nothing.
+    assert_eq!(writer.trim(1, FETCHED_AT + 1, &[]).expect("trimming"), 1);
+    let reader = Reader::open(&path).expect("opening the reader");
+    assert_eq!(ocean_tiles(&reader), vec![(0, -31, FETCHED_AT, 0)]);
+    assert!(gang_ids(&path).is_empty());
+
+    // Over no cap with only an empty tile left, nothing goes.
+    assert_eq!(writer.trim(0, FETCHED_AT + 1, &[]).expect("trimming"), 0);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -31, FETCHED_AT, 0)]);
+}
+
+#[test]
+fn territory_trim_keeps_tiles_in_kept_regions_when_past_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    // 31° W: two cells, fetched first. 30° W: two cells, then 29° W: one, each fetched later.
+    let mut writer = filled_in(
+        &path,
+        region(0, -31, 1, -30),
+        &[gang(1)],
+        &[cell(0, LNG0 - DEG, 1), cell(STEP, LNG0 - DEG, 1)],
+    );
+    fill_grid(
+        &mut writer,
+        region(0, -30, 1, -29),
+        &[gang(2)],
+        &[cell(0, LNG0, 2), cell(STEP, LNG0, 2)],
+        &grid_at(FETCHED_AT + 1),
+    );
+    fill_grid(
+        &mut writer,
+        region(0, -29, 1, -28),
+        &[gang(3)],
+        &[cell(0, LNG0 + DEG, 3)],
+        &grid_at(FETCHED_AT + 2),
+    );
+    let now = FETCHED_AT + 2;
+    let oldest = [region(0, -31, 1, -30)];
+    let reader = Reader::open(&path).expect("opening the reader");
+    let all = ocean_tiles(&reader);
+    assert_eq!(all.len(), 3);
+
+    // The oldest tile is kept, so the next oldest goes in its place.
+    assert_eq!(writer.trim(3, now, &oldest).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![all[0], all[2]]);
+    assert_eq!(gang_ids(&path), vec![1, 3]);
+
+    // Under a cap of none, every tile outside the kept region goes, and the kept one stays over
+    // the cap.
+    let watcher = Connection::open(&path).expect("opening");
+    let before = data_version(&watcher);
+    assert_eq!(writer.trim(0, now, &oldest).expect("trimming"), 1);
+    assert_ne!(data_version(&watcher), before, "a trim that removes a tile commits");
+    assert_eq!(ocean_tiles(&reader), vec![all[0]]);
+    assert_eq!(gang_ids(&path), vec![1]);
+
+    // Only kept tiles hold cells: nothing goes, and nothing is written.
+    let before = data_version(&watcher);
+    for keep in [&oldest[..], &[region(0, -32, 1, -28)], &[region(-1, -40, 1, -30), oldest[0]]] {
+        assert_eq!(writer.trim(0, now, keep).expect("trimming"), 0, "{keep:?}");
+    }
+    assert_eq!(data_version(&watcher), before);
+    assert_eq!(ocean_tiles(&reader), vec![all[0]]);
+    let status = reader.status().expect("status").expect("a set");
+    assert_eq!((status.cells, status.tiles), (2, 1));
+}
+
+#[test]
+fn territory_trim_removes_future_stamped_tiles_first_when_clock_moved_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let now = FETCHED_AT + 10;
+    // One cell each: 31° W stamped ahead of `now`, 30° W the oldest, 29° W just before `now`.
+    let mut writer = Territories::open(&path).expect("opening the writer");
+    for (west, at) in [(-31, now + 1000), (-30, FETCHED_AT), (-29, now - 1)] {
+        let corner = i32::from(west) * DEG;
+        fill_grid(
+            &mut writer,
+            region(0, west, 1, west + 1),
+            &[gang(1)],
+            &[cell(0, corner, 1)],
+            &grid_at(at),
+        );
+    }
+    let reader = Reader::open(&path).expect("opening the reader");
+
+    // The future tile looks newest, and goes first.
+    assert_eq!(writer.trim(2, now, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -30, FETCHED_AT, 1), (0, -29, now - 1, 1)]);
+
+    // Then the oldest.
+    assert_eq!(writer.trim(1, now, &[]).expect("trimming"), 1);
+    assert_eq!(ocean_tiles(&reader), vec![(0, -29, now - 1, 1)]);
 }
 
 #[test]
