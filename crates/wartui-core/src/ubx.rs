@@ -239,16 +239,16 @@ fn period_ms(rate_hz: u8) -> u16 {
     1000 / u16::from(clamp_rate(rate_hz))
 }
 
-/// One `UBX-CFG-VALSET`, layer RAM, of a host receiver on UART1: the navigation rate, the NMEA set
-/// [`Sentence::every`] gives on UART1, and no NMEA on I2C. For an M9 or M10 behind a USB serial
-/// chip.
+/// One `UBX-CFG-VALSET`, layer RAM, of a host receiver: the navigation rate, the NMEA set
+/// [`Sentence::every`] gives on UART1 while `read` and none otherwise, and none on I2C. For an M9
+/// or M10 on UART1 behind a USB serial chip or, with `read` false, an M9 on its own USB.
 ///
 /// **UART1's output protocols are left as they are**, unlike [`valset_rate`]'s: UART1 is the
-/// port the host reads, so this frame never turns it off. I2C's NMEA is off, since nobody reads
-/// it and its backlog would take the transmit buffers UART1 shares. SPI is left alone: a receiver
-/// without it would refuse the whole frame.
+/// port a puck's serial chip reads, so this frame never turns it off. Its sentences and I2C's NMEA
+/// are off where unread, since an unread port's backlog takes the transmit buffers the read port
+/// shares. SPI is left alone: a receiver without it would refuse the whole frame.
 #[must_use]
-pub fn valset_host_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
+pub fn valset_host_rate(rate_hz: u8, sky: bool, read: bool) -> Vec<u8> {
     let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
     payload.extend_from_slice(&CFG_RATE_MEAS.to_le_bytes());
     payload.extend_from_slice(&period_ms(rate_hz).to_le_bytes());
@@ -256,34 +256,35 @@ pub fn valset_host_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
     payload.extend_from_slice(&1u16.to_le_bytes());
     for sentence in Sentence::ALL {
         payload.extend_from_slice(&sentence.uart1_key().to_le_bytes());
-        payload.push(sentence.every(rate_hz, sky));
+        payload.push(if read { sentence.every(rate_hz, sky) } else { 0 });
     }
     payload.extend_from_slice(&CFG_I2COUTPROT_NMEA.to_le_bytes());
     payload.push(0);
     encode(CLASS_CFG, ID_CFG_VALSET, &payload)
 }
 
-/// One `UBX-CFG-VALSET`, layer RAM, of the NMEA set [`Sentence::every`] gives on USB, for an M9 on
-/// its own USB port. A frame of its own, since a receiver refuses a `VALSET` that names a key it
-/// lacks, and an M10 has no USB.
+/// One `UBX-CFG-VALSET`, layer RAM, of the NMEA set [`Sentence::every`] gives on USB while `read`,
+/// and none otherwise, for an M9's USB port. A frame of its own, since a receiver refuses a
+/// `VALSET` that names a key it lacks, and an M10 has no USB.
 #[must_use]
-pub fn valset_host_usb(rate_hz: u8, sky: bool) -> Vec<u8> {
+pub fn valset_host_usb(rate_hz: u8, sky: bool, read: bool) -> Vec<u8> {
     let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
     for sentence in Sentence::ALL {
         payload.extend_from_slice(&sentence.usb_key().to_le_bytes());
-        payload.push(sentence.every(rate_hz, sky));
+        payload.push(if read { sentence.every(rate_hz, sky) } else { 0 });
     }
     encode(CLASS_CFG, ID_CFG_VALSET, &payload)
 }
 
-/// The legacy `UBX-CFG-MSG` of u-blox 6, 7 and M8: `sentence` every `every` solutions on UART1
-/// and USB, the ports a host reads, 0 off, and off on the rest, whose unread backlog would take
-/// the transmit buffers the read port shares.
+/// The legacy `UBX-CFG-MSG` of u-blox 6, 7 and M8: `sentence` every `uart1` solutions on UART1 and
+/// every `usb` on USB, 0 off, and off on I2C, UART2 and SPI, which a host never reads. A host
+/// reads one of UART1 and USB, and the other is set off too: an unread port's backlog takes the
+/// transmit buffers the read port shares.
 #[must_use]
-pub fn cfg_msg(sentence: Sentence, every: u8) -> Vec<u8> {
+pub fn cfg_msg(sentence: Sentence, uart1: u8, usb: u8) -> Vec<u8> {
     // The standard NMEA class, the id, then one rate for each I/O target: I2C (DDC), UART1, UART2,
     // USB, SPI and a reserved one.
-    let payload = [0xF0, sentence.legacy_id(), 0, every, 0, every, 0, 0];
+    let payload = [0xF0, sentence.legacy_id(), 0, uart1, 0, usb, 0, 0];
     encode(CLASS_CFG, ID_CFG_MSG, &payload)
 }
 
@@ -702,7 +703,20 @@ mod tests {
             0xCA, 0x00, 0x91, 0x20, 0x00, 0xB1, 0x00, 0x91, 0x20, 0x00, 0x02, 0x00, 0x72, 0x10,
             0x00, 0x4F, 0xF3,
         ];
-        assert_eq!(valset_host_rate(5, true), expected);
+        assert_eq!(valset_host_rate(5, true, true), expected);
+    }
+
+    #[test]
+    fn ubx_encodes_host_valset_byte_for_byte_when_uart1_is_unread() {
+        // The rate as before, UART1's six sentences off, and CFG-I2COUTPROT-NMEA off.
+        let expected = [
+            0xB5, 0x62, 0x06, 0x8A, 0x33, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x21, 0x30,
+            0xC8, 0x00, 0x02, 0x00, 0x21, 0x30, 0x01, 0x00, 0xBB, 0x00, 0x91, 0x20, 0x00, 0xAC,
+            0x00, 0x91, 0x20, 0x00, 0xC0, 0x00, 0x91, 0x20, 0x00, 0xC5, 0x00, 0x91, 0x20, 0x00,
+            0xCA, 0x00, 0x91, 0x20, 0x00, 0xB1, 0x00, 0x91, 0x20, 0x00, 0x02, 0x00, 0x72, 0x10,
+            0x00, 0x43, 0x01,
+        ];
+        assert_eq!(valset_host_rate(5, true, false), expected);
     }
 
     #[test]
@@ -714,7 +728,7 @@ mod tests {
             0xCA, 0x00, 0x91, 0x20, 0x00, 0xB1, 0x00, 0x91, 0x20, 0x00, 0x02, 0x00, 0x72, 0x10,
             0x00, 0x68, 0x18,
         ];
-        assert_eq!(valset_host_rate(1, false), expected);
+        assert_eq!(valset_host_rate(1, false, true), expected);
     }
 
     #[test]
@@ -725,7 +739,7 @@ mod tests {
             0x01, 0xAE, 0x00, 0x91, 0x20, 0x01, 0xC2, 0x00, 0x91, 0x20, 0x05, 0xC7, 0x00, 0x91,
             0x20, 0x05, 0xCC, 0x00, 0x91, 0x20, 0x00, 0xB3, 0x00, 0x91, 0x20, 0x00, 0x58, 0x6E,
         ];
-        assert_eq!(valset_host_usb(5, true), expected);
+        assert_eq!(valset_host_usb(5, true, true), expected);
     }
 
     #[test]
@@ -735,23 +749,39 @@ mod tests {
             0x01, 0xAE, 0x00, 0x91, 0x20, 0x01, 0xC2, 0x00, 0x91, 0x20, 0x00, 0xC7, 0x00, 0x91,
             0x20, 0x00, 0xCC, 0x00, 0x91, 0x20, 0x00, 0xB3, 0x00, 0x91, 0x20, 0x00, 0x4E, 0xE7,
         ];
-        assert_eq!(valset_host_usb(2, false), expected);
+        assert_eq!(valset_host_usb(2, false, true), expected);
     }
 
     #[test]
-    fn ubx_encodes_cfg_msg_byte_for_byte_when_setting_a_sentence_on_the_read_ports() {
-        // GSV every fifth solution on UART1 and USB and off on I2C, UART2, SPI and the reserved
-        // target; and VTG off.
-        let gsv = [
-            0xB5, 0x62, 0x06, 0x01, 0x08, 0x00, 0xF0, 0x03, 0x00, 0x05, 0x00, 0x05, 0x00, 0x00,
-            0x0C, 0x60,
+    fn ubx_encodes_host_usb_valset_byte_for_byte_when_usb_is_unread() {
+        // USB's six sentences off, whatever the rate and the sky.
+        let expected = [
+            0xB5, 0x62, 0x06, 0x8A, 0x22, 0x00, 0x00, 0x01, 0x00, 0x00, 0xBD, 0x00, 0x91, 0x20,
+            0x00, 0xAE, 0x00, 0x91, 0x20, 0x00, 0xC2, 0x00, 0x91, 0x20, 0x00, 0xC7, 0x00, 0x91,
+            0x20, 0x00, 0xCC, 0x00, 0x91, 0x20, 0x00, 0xB3, 0x00, 0x91, 0x20, 0x00, 0x4C, 0xB8,
         ];
-        assert_eq!(cfg_msg(Sentence::Gsv, 5), gsv);
+        assert_eq!(valset_host_usb(5, true, false), expected);
+    }
+
+    #[test]
+    fn ubx_encodes_cfg_msg_byte_for_byte_when_setting_a_sentence_on_the_read_port() {
+        // GSV every fifth solution on UART1 only, then on USB only, and off on I2C, UART2, SPI and
+        // the reserved target; and VTG off everywhere.
+        let on_uart1 = [
+            0xB5, 0x62, 0x06, 0x01, 0x08, 0x00, 0xF0, 0x03, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00,
+            0x07, 0x51,
+        ];
+        assert_eq!(cfg_msg(Sentence::Gsv, 5, 0), on_uart1);
+        let on_usb = [
+            0xB5, 0x62, 0x06, 0x01, 0x08, 0x00, 0xF0, 0x03, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00,
+            0x07, 0x47,
+        ];
+        assert_eq!(cfg_msg(Sentence::Gsv, 0, 5), on_usb);
         let vtg = [
             0xB5, 0x62, 0x06, 0x01, 0x08, 0x00, 0xF0, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x04, 0x46,
         ];
-        assert_eq!(cfg_msg(Sentence::Vtg, 0), vtg);
+        assert_eq!(cfg_msg(Sentence::Vtg, 0, 0), vtg);
     }
 
     #[test]
@@ -768,18 +798,18 @@ mod tests {
     #[test]
     fn ubx_turns_unread_ports_off_when_setting_a_legacy_sentence() {
         for sentence in Sentence::ALL {
-            let frame = cfg_msg(sentence, 3);
+            let frame = cfg_msg(sentence, 3, 4);
             // The six targets: I2C (DDC), UART1, UART2, USB, SPI, reserved.
             let rates = &frame[HEADER + 2..HEADER + 8];
-            assert_eq!(rates, [0, 3, 0, 3, 0, 0], "{sentence:?}");
+            assert_eq!(rates, [0, 3, 0, 4, 0, 0], "{sentence:?}");
         }
     }
 
     #[test]
     fn ubx_turns_i2c_nmea_off_when_configuring_a_host_receiver_on_uart1() {
         for rate in RATE_HZ {
-            for sky in [false, true] {
-                let frame = valset_host_rate(rate, sky);
+            for (sky, read) in [(false, false), (false, true), (true, false), (true, true)] {
+                let frame = valset_host_rate(rate, sky, read);
                 let mut key_and_value = CFG_I2COUTPROT_NMEA.to_le_bytes().to_vec();
                 key_and_value.push(0);
                 assert!(frame.windows(5).any(|w| w == key_and_value), "{frame:02X?}");
@@ -790,9 +820,9 @@ mod tests {
     #[test]
     fn ubx_clamps_host_frames_when_rate_is_out_of_range() {
         for sky in [false, true] {
-            assert_eq!(valset_host_rate(0, sky), valset_host_rate(1, sky));
-            assert_eq!(valset_host_rate(9, sky), valset_host_rate(5, sky));
-            assert_eq!(valset_host_usb(9, sky), valset_host_usb(5, sky));
+            assert_eq!(valset_host_rate(0, sky, true), valset_host_rate(1, sky, true));
+            assert_eq!(valset_host_rate(9, sky, true), valset_host_rate(5, sky, true));
+            assert_eq!(valset_host_usb(9, sky, true), valset_host_usb(5, sky, true));
         }
         assert_eq!(cfg_rate(0), cfg_rate(1));
         assert_eq!(cfg_rate(9), cfg_rate(5));

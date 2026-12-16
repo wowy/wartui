@@ -1,11 +1,11 @@
 //! Finding an NMEA receiver, against recorded streams rather than a serial port.
 
 use wartui_bridge::ports::{self, ESPRESSIF_VID, PortCandidate, candidate};
-use wartui_core::receiver::rate_for;
+use wartui_core::receiver::{ReceiverLink, rate_for};
 use wartui_core::ubx;
 use wartui_desktop::discover::{
-    BAUD_LADDER, SENTENCES_ON_A_NAMED_PORT, SENTENCES_TO_BELIEVE, candidates, looks_like_nmea,
-    sentences_in, settle,
+    BAUD_LADDER, SENTENCES_ON_A_NAMED_PORT, SENTENCES_TO_BELIEVE, candidates, link_of,
+    looks_like_nmea, sentences_in, settle,
 };
 
 /// What a u-blox 7 says every second, as this bench's puck says it.
@@ -144,10 +144,26 @@ fn discover_settle_skips_port_when_silent() {
 
 #[test]
 fn discover_first_rung_carries_full_rate_when_sky_shown() {
-    // A receiver on its own USB ignores the rate and settles on the first rung, and the rate
-    // written to it is capped by that rung's line, so a slow first rung would hold it down.
+    // A USB-CDC receiver ignores the rate and settles on the first rung, and unless it is a
+    // u-blox the rate written to it is capped by that rung's line, so a slow first rung would hold
+    // it down.
     let full = *ubx::RATE_HZ.end();
     assert_eq!(rate_for(full, BAUD_LADDER[0], true), full);
+}
+
+#[test]
+fn discover_links_own_usb_when_port_shows_ublox_vendor() {
+    // Listed by a udev link, named by its device node or the link.
+    let own = PortCandidate {
+        path: "/dev/serial/by-id/usb-u-blox-if00".to_owned(),
+        ..puck("/dev/ttyACM0")
+    };
+    let attached = [own, uart("/dev/ttyUSB0")];
+    assert_eq!(link_of(&attached, "/dev/ttyACM0"), ReceiverLink::OwnUsb);
+    assert_eq!(link_of(&attached, "/dev/serial/by-id/usb-u-blox-if00"), ReceiverLink::OwnUsb);
+    assert_eq!(link_of(&attached, "/dev/ttyUSB0"), ReceiverLink::Serial);
+    // A port the listing does not show is a serial line.
+    assert_eq!(link_of(&attached, "/dev/ttyACM9"), ReceiverLink::Serial);
 }
 
 #[test]

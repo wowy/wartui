@@ -1610,12 +1610,12 @@ nothing and says how many networks it left out.
   port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is
   open, and `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10), a MediaTek or an Airoha receiver,
   such as Quectel's LC29H, takes it; any other keeps its own rate. The receiver keeps none of it
-  through a power cycle, so `run` writes it again each time the port opens. A slow line holds the rate lower, and lower still while `g` is open,
-  since the sky's `GSA` and `GSV` share the line: at 4800 baud 2 Hz, or 1 Hz with `g` open; at 9600,
-  5 Hz, or 1 Hz with `g` open; at 19200, 5 Hz, or 3 Hz with `g` open; from 38400 up, the rate set.
-  Beyond that the receiver would drop sentences. A receiver on its own USB, with no serial chip,
-  ignores the baud and is read at 115200, so it runs at the rate set. No other command writes to a
-  receiver.
+  through a power cycle, so `run` writes it again each time the port opens. A slow line holds the
+  rate lower, and lower still while `g` is open, since the sky's `GSA` and `GSV` share the line: at
+  4800 baud 2 Hz, or 1 Hz with `g` open; at 9600, 5 Hz, or 1 Hz with `g` open; at 19200, 5 Hz, or
+  3 Hz with `g` open; from 38400 up, the rate set.
+  Beyond that the receiver would drop sentences. A u-blox on its own USB, with no serial chip, has
+  no line to share, so it runs at the rate set. No other command writes to a receiver.
 - **`g` shows why a receiver will not lock.** The left side has the fix: 2D or 3D, satellites used,
   time, position, speed, the HDOP accuracy estimate (not a measurement), the port and the rate. The
   right side lists each satellite in view with its signal strength and whether the fix uses it.
