@@ -29,6 +29,7 @@ import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.RowCard
 import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.ScanModel
+import racing.deadbear.wartui.core.SelectedCell
 import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
@@ -349,6 +350,7 @@ fun territoryModel(
     drawZoom: Double = 6.0,
     mergeZoom: Double = 6.0,
     tapZoom: Double = 6.0,
+    selected: SelectedCell? = null,
 ): TerritoryModel =
     TerritoryModel(
         state = state,
@@ -359,7 +361,7 @@ fun territoryModel(
         revision = revision,
         line = line,
         told = told,
-        selected = null,
+        selected = selected,
         keepRadii = emptyList(),
         keepProgress = null,
         keepTold = null,

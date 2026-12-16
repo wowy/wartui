@@ -32,6 +32,9 @@ interface MapSurface {
 
     /** The WDGWars territories, which replace the ones drawn. */
     fun setTerritory(drawing: TerritoryDrawing)
+
+    /** The selected cell's outline, which replaces the one drawn; null clears it. */
+    fun setSelected(outline: SelectedOutline?)
 }
 
 /** A place, in degrees. */
@@ -90,6 +93,23 @@ data class ViewBounds(
     val west: Double,
     val north: Double,
     val east: Double,
+)
+
+/** A territory cell's edges, in degrees. */
+data class CellBounds(
+    val south: Double,
+    val west: Double,
+    val north: Double,
+    val east: Double,
+)
+
+/**
+ * The selected cell's edges and the zoom its outline starts at: the core's draw boundary, from the
+ * model, so the outline does not follow a drawing emptied below that boundary, whose zoom is 0.
+ */
+data class SelectedOutline(
+    val bounds: CellBounds,
+    val fromZoom: Double,
 )
 
 /**

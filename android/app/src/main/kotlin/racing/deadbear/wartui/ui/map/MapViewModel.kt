@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.MapPoint
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
@@ -40,6 +41,10 @@ import racing.deadbear.wartui.ui.territoryLines
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. [TerritoryFollower]
  * reads the territories for each rest and builds their GeoJSON on [build]; it runs while the tab
  * is hidden too, so a commit while away is drawn on the return.
+ *
+ * A tap on the map goes to the core as its place alone, whatever the overlay's state: the core
+ * finds the cell, applies the toggle and ignores a tap below its tap zoom. The selected cell comes
+ * back in the model, and a tap leaves following alone.
  */
 class MapViewModel(
     private val core: AppCore,
@@ -103,6 +108,9 @@ class MapViewModel(
      * it for the trail shown, as a new move even if it is the last one again.
      */
     fun reset() = fold.update { it.reset() }
+
+    /** The operator tapped the map at [at]. */
+    fun tapped(at: LatLon) = core.send(WartuiIntent.Map(MapIntent.Tap(MapPoint(at.lat, at.lon))))
 
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }
@@ -241,4 +249,12 @@ private fun Fold.ui(): MapUiState =
         territory = territoryLines(model.territory),
         layersOpen = layersOpen,
         territoryDrawing = territoryDrawing,
+        selected =
+            model.territory.selected?.let {
+                SelectedCellBox(
+                    outline = SelectedOutline(CellBounds(it.south, it.west, it.north, it.east), fromZoom = model.territory.drawZoom),
+                    gang = it.gang,
+                    countLine = it.countLine,
+                )
+            },
     )

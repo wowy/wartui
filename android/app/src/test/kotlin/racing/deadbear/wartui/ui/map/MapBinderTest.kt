@@ -173,6 +173,67 @@ class MapBinderTest {
         verify(surface, times(1)).setTerritory(any())
     }
 
+    private fun box(
+        countLine: String = "12 APs",
+        north: Double = 0.505,
+    ) = SelectedCellBox(SelectedOutline(CellBounds(0.5, 0.25, north, 0.26), fromZoom = 6.0), "Synthetic Gang", countLine)
+
+    @Test
+    fun `map binder sets the selected cell when the state holds one`() {
+        MapBinder().bind(state.copy(selected = box()), surface)
+
+        verify(surface).setSelected(box().outline)
+    }
+
+    @Test
+    fun `map binder clears the selected cell when a fresh surface is given none`() {
+        MapBinder().bind(state, fresh)
+
+        verify(fresh).setSelected(null)
+    }
+
+    @Test
+    fun `map binder leaves the selected cell alone when it repeats`() {
+        val binder = MapBinder()
+        val selected = state.copy(selected = box())
+        binder.bind(selected, surface)
+
+        binder.bind(selected.copy(here = Here(10.001, 20.0, 5.0)), surface)
+
+        verify(surface, times(1)).setSelected(any())
+    }
+
+    @Test
+    fun `map binder leaves the selected cell alone when only its words change`() {
+        val binder = MapBinder()
+        binder.bind(state.copy(selected = box()), surface)
+
+        binder.bind(state.copy(selected = box(countLine = "13 APs")), surface)
+
+        verify(surface, times(1)).setSelected(any())
+    }
+
+    @Test
+    fun `map binder sets the selected cell again when another cell is selected`() {
+        val binder = MapBinder()
+        binder.bind(state.copy(selected = box()), surface)
+
+        binder.bind(state.copy(selected = box(north = 0.51)), surface)
+
+        verify(surface).setSelected(box(north = 0.51).outline)
+    }
+
+    @Test
+    fun `map binder sets the selected cell when given a fresh surface`() {
+        val selected = state.copy(selected = box())
+        val binder = MapBinder()
+        binder.bind(selected, surface)
+
+        binder.bind(selected, fresh)
+
+        verify(fresh).setSelected(box().outline)
+    }
+
     @Test
     fun `map binder picks no basemap when preferences have not loaded`() {
         MapBinder().bind(state.copy(basemap = null), surface)

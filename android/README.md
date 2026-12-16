@@ -379,6 +379,10 @@ What the Map tab draws:
   map says part of the view has no data.
 - **While a fetch runs**, the cells already drawn. The new ones replace them when it lands.
 - **With no network**, every territory the phone holds, whatever its age.
+- **A tap on a held cell** outlines it in yellow and shows its gang and AP count in a box over the
+  map, under its lines. A second tap on that cell hides them, and so does a tap on an unheld cell
+  or where the phone holds no territories. Zooming out past zoom 6 hides them too. A tap never
+  turns FOLLOW off.
 
 ## Previews
 

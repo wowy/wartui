@@ -53,11 +53,23 @@ data class MapUiState(
     val layersOpen: Boolean = false,
     /** The WDGWars territories to draw, compared by id alone. */
     val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
+    /** The territory cell the operator tapped, outlined on the map and named in a box over it. */
+    val selected: SelectedCellBox? = null,
 ) {
     /** No capture exists, so the map offers the Scan tab. */
     val offersScan: Boolean
         get() = trail == TrailState.Empty(EmptyWhy.NO_CAPTURE)
 }
+
+/**
+ * The cell the operator tapped, as the core gives it: Kotlin decides neither which cell a tap names
+ * nor when it clears. The box's text is the core's words, [countLine] included.
+ */
+data class SelectedCellBox(
+    val outline: SelectedOutline,
+    val gang: String,
+    val countLine: String,
+)
 
 /**
  * The camera's latest rest, and the id of the latest [CameraMove] published when it arrived, 0 for

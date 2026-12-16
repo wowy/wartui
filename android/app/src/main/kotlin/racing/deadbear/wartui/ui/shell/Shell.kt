@@ -357,6 +357,7 @@ private fun MapRoute(
             MapActions(
                 onFollow = map::follow,
                 onDrag = map::dragged,
+                onTap = map::tapped,
                 onShowDefault = map::showDefault,
                 onScan = onScan,
                 onStyleLoaded = map::styleLoaded,

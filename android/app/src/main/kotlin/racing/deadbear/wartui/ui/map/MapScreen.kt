@@ -44,6 +44,7 @@ import racing.deadbear.wartui.ui.TerritoryLines
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.HeatLegend
 import racing.deadbear.wartui.ui.kit.MapButton
+import racing.deadbear.wartui.ui.kit.MapNote
 import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
@@ -62,6 +63,8 @@ object MapTags {
 class MapActions(
     val onFollow: () -> Unit,
     val onDrag: () -> Unit,
+    /** The operator tapped the map here. */
+    val onTap: (LatLon) -> Unit,
     /** Return from a picked capture to the default. */
     val onShowDefault: () -> Unit,
     val onScan: () -> Unit,
@@ -87,7 +90,9 @@ class MapActions(
  *
  * The lines and LAYERS share the map's top edge in one row, the lines taking what LAYERS leaves,
  * so they never overlap on a narrow phone: the trail's line, then the WDGWars territories' line
- * under it when the map is zoomed out past them or part of the view has no data.
+ * under it when the map is zoomed out past them or part of the view has no data, then the box that
+ * names the tapped territory cell's gang and AP count. The box sits under the lines, not over the
+ * cell: it never covers the outline the operator just tapped.
  */
 @Composable
 fun MapScreen(
@@ -104,6 +109,7 @@ fun MapScreen(
             TrailMap(
                 state = state,
                 onDrag = actions.onDrag,
+                onTap = actions.onTap,
                 onStyleLoaded = actions.onStyleLoaded,
                 onCameraRest = actions.onCameraRest,
                 modifier = Modifier.fillMaxSize(),
@@ -116,6 +122,7 @@ fun MapScreen(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Told(state, actions.onScan, Modifier.fillMaxWidth())
                     state.territory.mapLine?.let { TerritoryMapLine(it, Modifier.fillMaxWidth()) }
+                    state.selected?.let { MapNote(title = it.gang, line = it.countLine, modifier = Modifier.fillMaxWidth()) }
                 }
                 MapButton(text = stringResource(R.string.map_layers), onClick = actions.onLayers)
             }
@@ -230,13 +237,15 @@ private fun TerritoryMapLine(
 /**
  * The map itself, a [MapLibreSurface] made for this composition and destroyed with it, which
  * [MapBinder] brings up to [state] after each composition. The surface reports each rest through
- * [onCameraRest], so the next one opens where this one was left. A preview has no map, so it draws the
+ * [onCameraRest], so the next one opens where this one was left, and each tap's place through
+ * [onTap]. A preview has no map, so it draws the
  * ground.
  */
 @Composable
 private fun TrailMap(
     state: MapUiState,
     onDrag: () -> Unit,
+    onTap: (LatLon) -> Unit,
     onStyleLoaded: (Basemap) -> Unit,
     onCameraRest: (CameraView) -> Unit,
     modifier: Modifier = Modifier,
@@ -249,6 +258,7 @@ private fun TrailMap(
     val colors = WartuiTheme.colors
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val drag by rememberUpdatedState(onDrag)
+    val tap by rememberUpdatedState(onTap)
     val styleLoaded by rememberUpdatedState(onStyleLoaded)
     val cameraRest by rememberUpdatedState(onCameraRest)
     var loaded by remember { mutableStateOf<Basemap?>(null) }
@@ -263,6 +273,7 @@ private fun TrailMap(
                 },
                 onDrag = { drag() },
                 onCameraRest = { cameraRest(it) },
+                onTap = { tap(it) },
             )
         }
     val binder = remember { MapBinder() }
@@ -373,6 +384,56 @@ private fun MapScreenNoCaptureTerritoryNarrowPreview() {
     )
 }
 
+/** A tapped cell's gang and AP count, in a box under the map's lines. */
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenSelectedCellPreview() {
+    SelectedCellPreview(gang = "Synthetic Gang", countLine = "12 APs")
+}
+
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenSelectedCellNarrowPreview() {
+    SelectedCellPreview(gang = "Synthetic Gang", countLine = "12 APs")
+}
+
+/** A gang name of 47 characters wraps whole, beside LAYERS. */
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenSelectedCellLongNamePreview() {
+    SelectedCellPreview(gang = LONG_GANG, countLine = "1 AP")
+}
+
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenSelectedCellLongNameNarrowPreview() {
+    SelectedCellPreview(gang = LONG_GANG, countLine = "1 AP")
+}
+
+/** A synthetic gang name of 47 characters, as long a name as a preview needs to wrap. */
+private const val LONG_GANG = "The Very Long Synthetic Gang Name Used In Tests"
+
+@Composable
+private fun SelectedCellPreview(
+    gang: String,
+    countLine: String,
+) {
+    PreviewFrame {
+        MapScreen(
+            state =
+                MapUiState(
+                    epoch = 1u,
+                    title = TextLine("running", Tone.TEXT),
+                    totalAps = 0UL,
+                    trail = TrailState.Live,
+                    selected = SelectedCellBox(SelectedOutline(CellBounds(0.5, 0.5, 0.505, 0.51), fromZoom = 6.0), gang, countLine),
+                ),
+            actions = NoMapActions,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 private fun TerritoryMapPreview(
     territory: TerritoryLines,
@@ -398,6 +459,7 @@ private val NoMapActions =
     MapActions(
         onFollow = {},
         onDrag = {},
+        onTap = {},
         onShowDefault = {},
         onScan = {},
         onStyleLoaded = {},

@@ -51,6 +51,12 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  * worker thread, and each layer starts at the core's boundary, so a pinch out hides them at once,
  * before the rest that empties their sources.
  *
+ * A tap reports its place through [onTap] and nothing more: the core finds the cell under it by
+ * arithmetic, so no rendered feature is queried, and a layer's order or start zoom cannot change
+ * which cell a tap names. A tap is no move, so it never turns FOLLOW off. The selected cell's
+ * outline sits above every cell's fill and outline and under the trail, and starts at the core's
+ * draw boundary, so a pinch out hides it at once, before the rest clears the selection in the core.
+ *
  * The camera waits until the map is ready and its view has a size: fitting bounds needs the view's
  * size, and a surface made on a return to the tab is given the operator's last view, and any newer
  * move, before its first layout. A waiting restore and a waiting move are held apart, so neither
@@ -69,6 +75,7 @@ class MapLibreSurface(
     private val onStyleLoaded: (Basemap) -> Unit,
     private val onDrag: () -> Unit,
     private val onCameraRest: (CameraView) -> Unit,
+    private val onTap: (LatLon) -> Unit,
 ) : MapSurface {
     private val density = context.resources.displayMetrics.density
 
@@ -88,6 +95,7 @@ class MapLibreSurface(
     private var open: DrawnSegment? = null
     private var here: Here? = null
     private var territory: TerritoryDrawing = TerritoryDrawing.None
+    private var selected: SelectedOutline? = null
 
     /** The zooms the territory layers start at, null until a style has them. */
     private var territoryZooms: TerritoryZooms? = null
@@ -171,6 +179,13 @@ class MapLibreSurface(
                 override fun onMoveEnd(detector: MoveGestureDetector) = Unit
             },
         )
+        ready.addOnMapClickListener { point ->
+            // A tap on a world copy past the antimeridian reads as the same place on the first.
+            val at = point.wrap()
+            onTap(LatLon(at.latitude, at.longitude))
+            // The map's own handling of the tap goes on.
+            false
+        }
         ready.addOnCameraIdleListener {
             drawGrid()
             rested()
@@ -211,6 +226,13 @@ class MapLibreSurface(
             style.getLayer(TERRITORY_OUTLINE)?.minZoom = zooms.outline
             style.getLayer(TERRITORY_GRID)?.minZoom = zooms.grid
         }
+    }
+
+    override fun setSelected(outline: SelectedOutline?) {
+        selected = outline
+        source(TERRITORY_SELECTED)?.setGeoJson(GeoJson.cell(outline?.bounds))
+        // With no style, the next load's layer takes the stored outline's zoom.
+        if (outline != null) style?.getLayer(TERRITORY_SELECTED_LINE)?.minZoom = outline.fromZoom.toFloat()
     }
 
     override fun moveCamera(to: CameraTarget) {
@@ -304,6 +326,7 @@ class MapLibreSurface(
             setOpen(open)
             setHere(here)
             setTerritory(territory)
+            setSelected(selected)
             drawGrid()
             onStyleLoaded(basemap)
         }
@@ -311,12 +334,14 @@ class MapLibreSurface(
 
     /**
      * The territories' sources and layers, over the basemap's and under the trail's: the gray grid,
-     * then the cells' fill and outline in their gang's color, as the site draws them. The outline
-     * and the grid draw only in the closest band: further out a cell is a dot or two across.
+     * then the cells' fill and outline in their gang's color, as the site draws them, then the
+     * selected cell's outline in the warning color, which no gang's color can hide. The cells'
+     * outline and the grid draw only in the closest band: further out a cell is a dot or two across.
      */
     private fun addTerritory(style: Style) {
         style.addSource(GeoJsonSource(TERRITORY_GRID, GeoJson.EMPTY))
         style.addSource(GeoJsonSource(TERRITORY, GeoJson.EMPTY))
+        style.addSource(GeoJsonSource(TERRITORY_SELECTED, GeoJson.EMPTY))
         val color = Expression.toColor(Expression.get(GeoJson.COLOR))
         val zooms = TerritoryZooms(territory)
         style.addLayer(
@@ -341,6 +366,14 @@ class MapLibreSurface(
                     PropertyFactory.lineWidth(CELL_LINE_WIDTH),
                     PropertyFactory.lineOpacity(CELL_LINE_OPACITY),
                 ).apply { minZoom = zooms.outline },
+        )
+        style.addLayer(
+            LineLayer(TERRITORY_SELECTED_LINE, TERRITORY_SELECTED)
+                .withProperties(
+                    PropertyFactory.lineColor(colors.warning.toArgb()),
+                    PropertyFactory.lineWidth(SELECTED_WIDTH),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                ).apply { minZoom = (selected?.fromZoom ?: NO_OUTLINE_ZOOM).toFloat() },
         )
         territoryZooms = zooms
     }
@@ -454,6 +487,8 @@ class MapLibreSurface(
         const val TERRITORY_GRID = "wartui-territory-grid"
         const val TERRITORY_FILL = "wartui-territory-fill"
         const val TERRITORY_OUTLINE = "wartui-territory-outline"
+        const val TERRITORY_SELECTED = "wartui-territory-selected"
+        const val TERRITORY_SELECTED_LINE = "wartui-territory-selected-line"
 
         /** The grid style's own source, which the graticule fills (`assets/map/style-grid.json`). */
         const val GRID = "grid"
@@ -466,6 +501,9 @@ class MapLibreSurface(
         const val CELL_LINE_OPACITY = 0.55f
         const val GRID_WIDTH = 0.5f
         const val GRID_OPACITY = 0.5f
+
+        /** The selected cell's outline: wide enough to find at a glance over its gang's fill. */
+        const val SELECTED_WIDTH = 2.5f
         const val DOT_RADIUS = 7f
         const val DOT_STROKE = 2f
         const val LINE_BASE = 1.5f
