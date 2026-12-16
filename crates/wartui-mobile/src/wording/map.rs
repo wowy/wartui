@@ -52,15 +52,14 @@ pub fn territory_age(secs: i64) -> String {
     }
 }
 
-/// Why a territory fetch stored nothing.
+/// Why a territory fetch stored nothing. The line holds no error's text; the fetch job logs the
+/// whole error at `warn`.
 #[must_use]
 pub fn territory_failed(error: &FetchError) -> String {
     match error {
         FetchError::Site(error) => site_error(UploadSite::Wdgwars, error),
         FetchError::Answer(_) => "WDGWars sent territories wartui cannot read".to_owned(),
-        FetchError::Store(error) => {
-            format!("the WDGWars territory data could not be saved: {error}")
-        }
+        FetchError::Store(_) => "the WDGWars territory data could not be saved".to_owned(),
         FetchError::Canceled => "the WDGWars territory fetch was canceled".to_owned(),
         FetchError::RegionTooLarge => {
             "the view asks WDGWars for too many territories at once".to_owned()

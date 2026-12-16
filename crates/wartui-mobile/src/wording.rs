@@ -1555,6 +1555,21 @@ mod tests {
     }
 
     #[test]
+    fn wording_shows_no_error_text_when_territories_cannot_be_saved() {
+        use wartui_app::territory::FetchError;
+        use wartui_core::territory::TerritoryError;
+
+        let errors = [
+            TerritoryError::Io(std::io::Error::other(POISON)),
+            TerritoryError::NotTerritories(std::path::PathBuf::from(POISON)),
+        ];
+        for error in errors {
+            let text = map::territory_failed(&FetchError::Store(error));
+            assert_eq!(text, "the WDGWars territory data could not be saved");
+        }
+    }
+
+    #[test]
     fn wording_lists_unready_nodes_when_some_are_not_ok() {
         let others = [("N4".to_owned(), NodeStatus::Stale)];
         assert_eq!(nodes_line(13, 14, &others), "13 of 14 ok   N4 stale");

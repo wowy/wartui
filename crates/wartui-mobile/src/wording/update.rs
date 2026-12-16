@@ -5,8 +5,9 @@
 //! `ota::Outcome`, `ota::Failure`, `image::ImageError` or `UpdateState` fails to compile here until
 //! it is worded.
 //!
-//! **An operator reads "device" and "firmware"**, never the board's parts, and no release URL: a
-//! failed fetch says what failed, not where it went. The terminal names its commands as the fix;
+//! **An operator reads "device" and "firmware"**, never the board's parts, and no release URL or
+//! error text: a failed fetch says what failed, not where it went or what the client said. The
+//! terminal names its commands as the fix;
 //! the phone names UPDATE, or switching the device off and on, and a computer for the device's own
 //! firmware, which UPDATE does not send.
 
@@ -313,17 +314,20 @@ pub fn download(error: &DownloadError) -> String {
     }
 }
 
-/// Why a release's asset could not be had, with no URL.
+/// Why a release's asset could not be had. The line holds neither a URL nor the error's text;
+/// `Core::downloaded` logs the whole error at `warn`.
 #[must_use]
 pub fn release(error: &ReleaseError) -> String {
     match error {
-        ReleaseError::Fetch { error, .. } => format!("the request failed ({error})"),
-        ReleaseError::Read { error, .. } => format!("the download did not finish ({error})"),
+        ReleaseError::Fetch { .. } => "the request failed; check the phone's connection".to_owned(),
+        ReleaseError::Read { .. } => {
+            "the download did not finish; check the phone's connection".to_owned()
+        }
         ReleaseError::SumsNotText(_) => "its checksums are not text".to_owned(),
         ReleaseError::Unlisted { .. } => "its checksums do not list the node firmware".to_owned(),
         ReleaseError::Mismatch { .. } => "the node firmware does not match its checksum".to_owned(),
-        ReleaseError::CreateDir { error, .. } | ReleaseError::Write { error, .. } => {
-            format!("it could not be saved on the phone ({error})")
+        ReleaseError::CreateDir { .. } | ReleaseError::Write { .. } => {
+            "it could not be saved on the phone".to_owned()
         }
     }
 }
@@ -436,12 +440,16 @@ mod tests {
         ]
     }
 
+    /// A stack's words, which no line the phone shows may hold.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+    /// Every release error, each one's error text [`POISON`].
     fn every_release_error() -> Vec<ReleaseError> {
         let url = "https://example.invalid/releases/download/v1/x.bin".to_owned();
         let not_text = String::from_utf8(vec![0xFF]).expect_err("not UTF-8");
         vec![
-            ReleaseError::Fetch { url: url.clone(), error: "http status: 404".to_owned() },
-            ReleaseError::Read { url, error: "the connection reset".to_owned() },
+            ReleaseError::Fetch { url: url.clone(), error: POISON.to_owned() },
+            ReleaseError::Read { url, error: POISON.to_owned() },
             ReleaseError::SumsNotText(not_text),
             ReleaseError::Unlisted { asset: "x.bin".to_owned() },
             ReleaseError::Mismatch {
@@ -451,11 +459,11 @@ mod tests {
             },
             ReleaseError::CreateDir {
                 dir: PathBuf::from("/files/firmware/v1"),
-                error: std::io::Error::other("read-only"),
+                error: std::io::Error::other(POISON),
             },
             ReleaseError::Write {
                 path: PathBuf::from("/files/firmware/v1/x.bin"),
-                error: std::io::Error::other("full"),
+                error: std::io::Error::other(POISON),
             },
         ]
     }
@@ -587,6 +595,30 @@ mod tests {
             assert!(text.starts_with("could not download the release: "), "{text}");
             assert!(!text.contains("example.invalid"), "{text}");
             assert!(!text.contains("x.bin"), "{text}");
+        }
+    }
+
+    #[test]
+    fn wording_update_shows_no_error_text_when_a_release_fails() {
+        let expected = [
+            "could not download the release: the request failed; check the phone's connection",
+            "could not download the release: the download did not finish; check the phone's \
+             connection",
+            "could not download the release: its checksums are not text",
+            "could not download the release: its checksums do not list the node firmware",
+            "could not download the release: the node firmware does not match its checksum",
+            "could not download the release: it could not be saved on the phone",
+            "could not download the release: it could not be saved on the phone",
+        ];
+        let errors = every_release_error();
+        assert_eq!(errors.len(), expected.len());
+        for (error, expected) in errors.into_iter().zip(expected) {
+            let text = download(&DownloadError::Release(error));
+            assert_eq!(text, expected);
+            for word in ["GATT", "257", "CCCD", "D-Bus", "os error"] {
+                assert!(!text.contains(word), "{text}");
+            }
+            assert_eq!(jargon_in(&text), None, "{text}");
         }
     }
 
