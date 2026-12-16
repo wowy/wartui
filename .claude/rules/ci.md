@@ -29,3 +29,9 @@ labels mark the same files, for the release notes. Each test job writes its suit
 run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
 cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local
 command.
+
+Every `setup-gradle` step sets `cache-cleanup: never`. With cleanup on, the dependency cache `main`
+saves alternates between a full copy and one without hundreds of POM and module files. A run that
+restores the stripped copy fetches them all again from Maven Central, which answers shared runners
+with 429, and one failed request fails the build. Longer retries do not get past that limit: a run
+that retried the same 429 five times over 30 s was refused each time.

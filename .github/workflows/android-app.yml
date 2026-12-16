@@ -75,7 +75,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      # No cleanup, so the cache `main` saves stays whole: `.claude/rules/ci.md`.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: never
 
       # From the cache `main` saved when no crate it builds from has changed since, so an
       # app-only change compiles no Rust; built otherwise.
