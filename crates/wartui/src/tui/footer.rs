@@ -133,7 +133,9 @@ fn fault_line(fault: &Fault) -> String {
             "channels {pool}: {} unswept, no node can tune them",
             crate::text::channel_list(channel_set(channels))
         ),
-        Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
+        // Plain at its source (`wartui_desktop::gps`), so shown whole, as a link's reason is.
+        // Only the host's own reader raises it, never the device's receiver, so it names the PC.
+        Fault::GpsUnreadable { reason } => format!("this PC's gps unreadable: {reason}"),
         // `--gps-baud` is blamed only when the operator set it.
         Fault::GpsRejects { lines, from } => {
             let rejected = thousands(*lines);
@@ -756,6 +758,82 @@ mod tests {
         assert!(faults(&snapshot)[0].starts_with("link down: "));
     }
 
+    /// Every cause a transport reports a drop with. The match fails to compile when one is added.
+    fn causes() -> [DisconnectCause; 13] {
+        let every = [
+            DisconnectCause::Other,
+            DisconnectCause::RadioFailed,
+            DisconnectCause::UsbTookBridge,
+            DisconnectCause::AwaitingPairing,
+            DisconnectCause::AwaitingReady,
+            DisconnectCause::NotBonded,
+            DisconnectCause::MaybeNotBonded,
+            DisconnectCause::RadioOff,
+            DisconnectCause::NotAuthorized,
+            DisconnectCause::StaleBond,
+            DisconnectCause::NoBond,
+            DisconnectCause::NotAdvertising,
+            DisconnectCause::SeveralAdvertising,
+        ];
+        for cause in every {
+            match cause {
+                DisconnectCause::Other
+                | DisconnectCause::RadioFailed
+                | DisconnectCause::UsbTookBridge
+                | DisconnectCause::AwaitingPairing
+                | DisconnectCause::AwaitingReady
+                | DisconnectCause::NotBonded
+                | DisconnectCause::MaybeNotBonded
+                | DisconnectCause::RadioOff
+                | DisconnectCause::NotAuthorized
+                | DisconnectCause::StaleBond
+                | DisconnectCause::NoBond
+                | DisconnectCause::NotAdvertising
+                | DisconnectCause::SeveralAdvertising => {}
+            }
+        }
+        every
+    }
+
+    #[test]
+    fn view_shows_no_jargon_or_stack_words_when_link_is_down_for_any_reason_and_cause() {
+        for reason in wartui_bridge::reasons::samples() {
+            for cause in causes() {
+                let mut snapshot = busy();
+                snapshot.link_up = false;
+                snapshot.link_error = Some(reason.clone());
+                snapshot.link_cause = Some(cause);
+                let view = view(&snapshot);
+                let mut lines = fault_texts(&view);
+                lines.extend(view.notes.iter().map(note_line));
+                lines.extend(fault_lines(&fault_texts(&view), 80));
+                for line in &lines {
+                    assert_eq!(crate::text::jargon_in(line), None, "{cause:?}: {line}");
+                }
+                let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("test backend");
+                terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
+                let screen = terminal.backend().to_string();
+                assert_eq!(crate::text::jargon_in(&screen), None, "{cause:?}: {screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn fault_lines_fits_every_link_down_reason_at_80_columns_when_it_stands_alone() {
+        // A reason that needs more than the box's lines is cut to `+N more`; report it here
+        // rather than shorten a line other front ends share.
+        let mut cut = Vec::new();
+        for reason in wartui_bridge::reasons::samples() {
+            let fault = format!("link down: {reason}");
+            let lines = fault_lines(std::slice::from_ref(&fault), 80);
+            assert!(lines.iter().all(|line| line.chars().count() <= 80), "{lines:?}");
+            if lines.iter().any(|line| line.trim().starts_with('+')) {
+                cut.push(lines);
+            }
+        }
+        assert_eq!(cut, Vec::<Vec<String>>::new());
+    }
+
     #[test]
     fn view_displays_link_error_details_when_link_is_down() {
         let mut terminal = Terminal::new(TestBackend::new(120, 20)).expect("test backend");
@@ -769,11 +847,12 @@ mod tests {
     #[test]
     fn view_reports_gps_fault_when_receiver_is_unreadable_or_baud_rate_is_wrong() {
         let failed = with_gps(
-            GpsStatus::Failed("/dev/cu.gps: No such file or directory".to_owned()),
+            GpsStatus::Failed("could not read /dev/cu.gps".to_owned()),
             GpsCounters::default(),
             PositionSource::Static,
         );
-        assert!(rendered(&failed).contains("gps unreadable"));
+        let drawn = rendered(&failed);
+        assert!(drawn.contains("this PC's gps unreadable: could not read /dev/cu.gps"), "{drawn}");
 
         // `--gps-baud` is the answer only when the operator chose the rate.
         let mistuned = with_pinned_gps(
@@ -781,6 +860,27 @@ mod tests {
             GpsCounters { sentences: 0, fixes: 0, rejected: 300 },
         );
         assert!(rendered(&mistuned).contains("wrong --gps-baud"));
+    }
+
+    #[test]
+    fn view_shows_gps_reason_whole_and_plain_when_the_desktop_reader_sets_any() {
+        // Each reason is plain at its source, so the fault box, header and modal show it whole.
+        for reason in wartui_desktop::gps::failure_samples() {
+            let failed = with_gps(
+                GpsStatus::Failed(reason.clone()),
+                GpsCounters::default(),
+                PositionSource::Static,
+            );
+            let faults = faults(&failed);
+            assert!(faults.contains(&format!("this PC's gps unreadable: {reason}")), "{faults:?}");
+            for line in faults.iter().chain(fault_lines(&faults, 80).iter()) {
+                assert_eq!(crate::text::jargon_in(line), None, "{line}");
+            }
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("test backend");
+            terminal.draw(|frame| draw(frame, &failed, &mut idle())).expect("drawing");
+            let screen = terminal.backend().to_string();
+            assert_eq!(crate::text::jargon_in(&screen), None, "{screen}");
+        }
     }
 
     #[test]

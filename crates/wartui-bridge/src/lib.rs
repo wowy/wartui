@@ -57,6 +57,12 @@
 //! The Bluetooth transport reaches the radio through [`pipe::Radio`] the same way, and
 //! `wartui-desktop`'s `BleRadio` is the adapter built on btleplug. A stack that pairs on request is
 //! a [`pairer::Pairer`]. This crate names no desktop I/O library, so it compiles for a phone.
+//!
+//! **A transport's reason is the operator's text.** Every front end shows a
+//! [`LinkEvent::Disconnected`]'s reason and a [`TransportError`]'s text as they are, for a cause it
+//! does not word itself, so each is a line from [`reasons`], and the stack's own words go to the
+//! log. A [`TransportError`] holds them apart ([`TransportError::said`]) and exposes no source:
+//! `wartui`'s `main` prints each source of a failure as a `Caused by:` line.
 
 pub mod ble;
 mod gate;
@@ -64,6 +70,7 @@ pub mod pace;
 pub mod pairer;
 pub mod pipe;
 pub mod ports;
+pub mod reasons;
 pub mod remember;
 pub mod serial;
 pub mod sim;
@@ -307,6 +314,11 @@ pub const USB_TOOK_DEVICE: &str = "the USB host took the device";
 pub enum DisconnectCause {
     /// Nothing the transport can name: a cable, range, a port or a connect that failed, a reset.
     Other,
+    /// This host's own Bluetooth failed the search: it has no adapter
+    /// ([`TransportError::NoAdapter`]), or a scan, the OS's listing or the recall of the
+    /// remembered address failed or went unanswered ([`TransportError::Radio`]). A front end words
+    /// it for its own radio.
+    RadioFailed,
     /// A USB host took the bridge from this Bluetooth central, which stays subscribed for the
     /// handback.
     UsbTookBridge,
@@ -361,13 +373,7 @@ pub const RECOVERY_ADDRESS: &str = recovery_address!();
 /// the reason it ends fits a 58-column screen's fault box.
 pub const NO_FIRMWARE_P4: &str = concat!("No firmware? See ", recovery_address!());
 
-/// How [`TransportError::Forbidden`] and [`TransportError::Open`] start, the port after it. Public
-/// for the same reason as [`serial::ANSWERED`], as the next is.
-pub const NOT_OPENED: &str = "could not open";
-
-/// How [`TransportError::Forbidden`] ends, after the port.
-pub const PORT_FORBIDDEN: &str = "permission denied. A serial port belongs to the `dialout` \
-                                  group: `sudo usermod -aG dialout $USER`, then log in again";
+pub use reasons::{NOT_OPENED, PORT_FORBIDDEN};
 
 /// Why the link could not be established or used.
 #[derive(Debug, Error)]
@@ -411,26 +417,24 @@ pub enum TransportError {
         /// The port path.
         port: String,
     },
-    /// Opening the port failed.
-    #[error("{} {port}: {source}", NOT_OPENED)]
+    /// Opening the port failed for a reason other than permission ([`Self::open`]).
+    #[error("{}", reasons::open_failed(.port, *.busy))]
     Open {
         /// The port path.
         port: String,
-        /// The OS's reason.
-        #[source]
-        source: std::io::Error,
+        /// The OS said another holds the port.
+        busy: bool,
+        /// The OS's words, for the log ([`Self::said`]).
+        said: String,
     },
-    /// Enumerating serial ports failed.
-    #[error("could not list serial ports: {0}")]
-    Enumerate(#[source] std::io::Error),
-    /// The bridge speaks a different revision of the link protocol.
-    #[error("{0}")]
-    Protocol(LinkError),
+    /// Enumerating serial ports failed ([`Self::enumerate`]).
+    #[error("{}", reasons::LIST_FAILED)]
+    Enumerate {
+        /// The OS's words, for the log ([`Self::said`]).
+        said: String,
+    },
     /// The OS has no Bluetooth adapter to use.
-    #[error(
-        "no Bluetooth adapter is available: check this PC has one, that it is on, and that its \
-         Bluetooth service is running"
-    )]
+    #[error("{}", reasons::NO_ADAPTER)]
     NoAdapter,
     /// No bridge the spec names advertised its id within the scan.
     #[error(
@@ -471,9 +475,61 @@ pub enum TransportError {
         /// The bridge, as its last two octets.
         bridge: String,
     },
-    /// The Bluetooth stack failed, in its own words.
-    #[error("Bluetooth: {0}")]
+    /// This host's Bluetooth stack failed a call of the search, or did not answer one in time,
+    /// as `kind`.
+    #[error("{}", reasons::radio_failed(*.kind))]
+    Radio {
+        /// What the stack named, which words the line.
+        kind: pipe::RadioErrorKind,
+        /// The stack's words, for the log ([`Self::said`]).
+        said: String,
+    },
+    /// The transport refused what it was asked, in words of its own: no stack's failure.
+    #[error("{0}")]
     Bluetooth(String),
+}
+
+impl TransportError {
+    /// The OS failed to open `port` with `error`, for a reason other than permission, which is
+    /// [`Self::Forbidden`]. Its words are kept apart ([`Self::said`]) and logged by whatever
+    /// reports the failure: a transport's supervisor, or the one-shot call that returns it.
+    #[must_use]
+    pub fn open(port: impl Into<String>, error: &std::io::Error) -> Self {
+        let port = port.into();
+        Self::Open {
+            busy: error.kind() == std::io::ErrorKind::ResourceBusy,
+            said: error.to_string(),
+            port,
+        }
+    }
+
+    /// The OS failed to list its serial ports with `error`, kept and logged as [`Self::open`]'s is.
+    #[must_use]
+    pub fn enumerate(error: &std::io::Error) -> Self {
+        Self::Enumerate { said: error.to_string() }
+    }
+
+    /// The stack's or the OS's own words for this failure, which its text leaves out: for the
+    /// log, never for a screen.
+    #[must_use]
+    pub fn said(&self) -> Option<&str> {
+        match self {
+            Self::Open { said, .. } | Self::Enumerate { said } | Self::Radio { said, .. } => {
+                Some(said)
+            }
+            Self::NoBridgeFound
+            | Self::NoSuchBridge { .. }
+            | Self::AmbiguousBridge { .. }
+            | Self::AmbiguousName { .. }
+            | Self::Forbidden { .. }
+            | Self::NoAdapter
+            | Self::NotFound { .. }
+            | Self::SeveralAdvertising { .. }
+            | Self::NotBonded { .. }
+            | Self::MaybeNotBonded { .. }
+            | Self::Bluetooth(_) => None,
+        }
+    }
 }
 
 /// What [`TransportError::NotFound`] says did not advertise: the `bridge` named, or any.
@@ -497,7 +553,7 @@ pub enum SendError {
     Full,
     /// The last `Ready` heard was this bridge's, whose rest this host did not read, so it takes
     /// `Identify`, `Reset` and `Update` alone ([`Compatibility`]).
-    #[error("the device shares only the frozen core with this host")]
+    #[error("the device runs other firmware: update it")]
     Incompatible(BridgeCore),
 }
 
@@ -1023,12 +1079,22 @@ mod tests {
     }
 
     #[test]
-    fn transport_error_words_open_failure_when_given_the_os_reason() {
-        let error = TransportError::Open {
-            port: "/dev/ttyACM0".into(),
-            source: std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory"),
-        };
-        assert_eq!(error.to_string(), "could not open /dev/ttyACM0: No such file or directory");
+    fn transport_error_keeps_os_words_out_of_its_text_when_open_fails() {
+        let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory");
+        let error = TransportError::open("/dev/ttyACM0", &gone);
+        assert_eq!(
+            error.to_string(),
+            "could not open /dev/ttyACM0; unplug the device and plug it back in"
+        );
+        assert_eq!(error.said(), Some("No such file or directory"));
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn transport_error_says_another_program_may_hold_port_when_os_says_busy() {
+        let busy = std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+        let error = TransportError::open("/dev/ttyACM0", &busy);
+        assert_eq!(error.to_string(), "could not open /dev/ttyACM0; another program may hold it");
     }
 
     #[test]
@@ -1042,11 +1108,12 @@ mod tests {
     }
 
     #[test]
-    fn transport_error_keeps_os_reason_as_its_source_when_listing_fails() {
-        let error = TransportError::Enumerate(std::io::Error::other("udev is unavailable"));
-        let source = std::error::Error::source(&error).expect("the OS's reason");
-        assert_eq!(source.to_string(), "udev is unavailable");
-        assert_eq!(error.to_string(), "could not list serial ports: udev is unavailable");
+    fn transport_error_keeps_os_words_apart_when_listing_fails() {
+        // `wartui`'s `main` prints a source as `Caused by:`, so the OS's words are no source.
+        let error = TransportError::enumerate(&std::io::Error::other("udev is unavailable"));
+        assert!(std::error::Error::source(&error).is_none());
+        assert_eq!(error.said(), Some("udev is unavailable"));
+        assert_eq!(error.to_string(), "could not list this PC's serial ports");
     }
 
     /// A bridge announcing itself.

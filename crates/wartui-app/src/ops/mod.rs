@@ -135,7 +135,7 @@ pub enum LinkError {
     #[error("{error}")]
     Queue { request: Request, error: SendError },
     /// The bridge shares only the frozen core with this host, so it takes no command here.
-    #[error("the device {} shares only the frozen core with this host", .0.version)]
+    #[error("the device runs other firmware, {}: update it", .0.version)]
     Incompatible(BridgeCore),
 }
 

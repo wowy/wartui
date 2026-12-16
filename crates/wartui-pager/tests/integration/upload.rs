@@ -535,7 +535,7 @@ fn upload_shows_cannot_upload_page_when_capture_is_missing() {
     let page = upload.page();
     assert_eq!(page.title, "Cannot upload");
     assert!(has(&page, "wartui-2026-05-01-18-00-00.db"), "{page:?}");
-    assert_eq!(tone_of(&page, "opening the capture: "), Some(Tone::Fault), "{page:?}");
+    assert_eq!(tone_of(&page, "the capture could not be opened"), Some(Tone::Fault), "{page:?}");
 }
 
 #[test]

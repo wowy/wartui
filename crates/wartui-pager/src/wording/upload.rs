@@ -2,6 +2,11 @@
 //!
 //! Each line keeps `wartui upload`'s meaning (`crates/wartui/README.md` § "Uploading") in the few
 //! words a 480 px line holds, and each names its site, since both sites share a page.
+//!
+//! A failure is worded by the step that failed, never by its error's chain, which holds SQLite's,
+//! the OS's or the network library's words. `wartui_app::upload` logs a refusal's and an unopened
+//! capture's error, and the export's caller logs its own (`crate::captures`). A site's own answer is
+//! what the operator acts on, so it is shown.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -16,6 +21,7 @@ use wartui_app::upload::{
     SiteRefusal,
 };
 use wartui_app::zone;
+use wartui_core::export::ExportError as CoreExportError;
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -69,6 +75,17 @@ pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 pub const UPLOAD_STOPPED: &str = "the upload stopped unexpectedly";
 /// The line when "Upload this capture" finds no capture running.
 pub const NO_CAPTURE_RUNNING: &str = "no capture is running";
+
+/// Why an upload or an export did not go: the capture could not be opened.
+pub const CAPTURE_UNOPENED: &str = "the capture could not be opened";
+/// Why an upload or an export did not go: the capture could not be read.
+pub const CAPTURE_UNREAD: &str = "the capture could not be read";
+/// Why an upload did not go: its file could not be written.
+pub const UPLOAD_FILE_UNWRITTEN: &str = "the upload's file could not be written";
+/// Why an export wrote nothing: its file could not be made.
+pub const EXPORT_FILE_UNCREATED: &str = "the export's file could not be created";
+/// Why an export wrote nothing: a row could not be written.
+pub const EXPORT_UNWRITTEN: &str = "the export could not be written";
 
 /// A site's line when its send's thread ended without an outcome.
 #[must_use]
@@ -170,7 +187,7 @@ pub fn file_name(path: &Path) -> String {
         .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-/// `error` and each of its sources, joined by `: `.
+/// `error` and each of its sources, joined by `: `, for the log.
 #[must_use]
 pub fn chain(error: &(dyn Error + 'static)) -> String {
     let mut text = error.to_string();
@@ -216,12 +233,20 @@ pub fn nothing_new(n: usize) -> String {
     }
 }
 
-/// Why the whole upload of a capture is refused.
+/// Why the whole upload of a capture is refused: the step that failed.
 #[must_use]
 pub fn refusal(refusal: &Refusal) -> String {
     match refusal {
         Refusal::TestData => TEST_DATA.to_owned(),
-        other => chain(other),
+        // Their own words, which carry no source.
+        Refusal::NoCredentials | Refusal::Canceled => refusal.to_string(),
+        Refusal::Unopened(_) => CAPTURE_UNOPENED.to_owned(),
+        Refusal::Unread(_) | Refusal::Export(CoreExportError::Sqlite(_)) => {
+            CAPTURE_UNREAD.to_owned()
+        }
+        Refusal::Export(CoreExportError::Io(_)) | Refusal::Write(_) => {
+            UPLOAD_FILE_UNWRITTEN.to_owned()
+        }
     }
 }
 
@@ -353,9 +378,11 @@ fn with_reason(head: String, reason: Option<&String>) -> String {
 pub fn site_error(site: UploadSite, error: &SiteError) -> String {
     let label = site_name(site);
     match error {
-        // The answer may be what was lost, so the site may hold the file.
-        SiteError::Unsent { error, .. } => format!("{label} send failed: {error}"),
-        SiteError::Unreached { error, .. } => format!("{label} unreachable: {error}"),
+        // The network library's words are left out. A send's answer may be what was lost, so
+        // the site may hold the file; a retry is the remedy either way.
+        SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
+            format!("{label} could not be reached: check the Pager's connection")
+        }
         SiteError::LoginRequired { .. } => format!("{label} wants a login, not the key"),
         SiteError::Redirected { location } => {
             format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
@@ -374,7 +401,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
         SiteError::Status { code, said } => {
             with_reason(format!("{label} answered {code}"), said.as_ref())
         }
-        SiteError::Unread { error } => format!("{} answer unreadable: {error}", possessive(site)),
+        SiteError::Unread { .. } => format!("{label} sent an answer wartui could not read"),
         SiteError::NotText => format!("{} answer is not UTF-8", possessive(site)),
         SiteError::NotJson { quoted } => format!("{label} answered with non-JSON: {quoted}"),
         SiteError::Refused { reason } => format!("{label} refused: {reason}"),
@@ -397,7 +424,7 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
     let label = site_name(site);
     match error {
         SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
-        SendError::Capture(error) => format!("{label} not sent: {}", chain(error)),
+        SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
         SendError::Site(error) => site_error(site, error),
         // The site holds the rows and the capture no cutoff.
         SendError::Unrecorded { job, .. } => {
@@ -539,13 +566,16 @@ pub fn exported(done: &ExportDone) -> Vec<(String, Tone)> {
     lines
 }
 
-/// Why an export wrote nothing.
+/// Why an export wrote nothing: the step that failed.
 #[must_use]
 pub fn export_failed(error: &ExportError) -> String {
     match error {
         ExportError::Exists(_) => "already exported".to_owned(),
         ExportError::IsCapture(_) => "the export's name is the capture's".to_owned(),
-        other => chain(other),
+        ExportError::Open(_) => CAPTURE_UNOPENED.to_owned(),
+        ExportError::Create(_) => EXPORT_FILE_UNCREATED.to_owned(),
+        ExportError::Export(CoreExportError::Sqlite(_)) => CAPTURE_UNREAD.to_owned(),
+        ExportError::Export(CoreExportError::Io(_)) => EXPORT_UNWRITTEN.to_owned(),
     }
 }
 
@@ -691,15 +721,59 @@ mod tests {
         assert_eq!(nothing_new(2), "2 captures with nothing new");
     }
 
+    /// A stack's words, which no line shows.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
     #[test]
-    fn upload_words_chain_sources_when_capture_cannot_be_read() {
+    fn upload_words_name_failed_step_when_capture_cannot_be_read() {
         assert_eq!(refusal(&Refusal::TestData), TEST_DATA);
-        assert_eq!(
-            refusal(&Refusal::Unopened(StoreError::NotACapture)),
-            "opening the capture: this file is not a wartui capture: it has no capture table"
-        );
-        let io = std::io::Error::other("disk full");
-        assert_eq!(refusal(&Refusal::Write(io)), "writing the upload's file: disk full");
+        let poison = || std::io::Error::other(POISON);
+        for (refused, said) in [
+            (Refusal::Unopened(StoreError::NotACapture), CAPTURE_UNOPENED),
+            (Refusal::Unread(StoreError::NotACapture), CAPTURE_UNREAD),
+            (Refusal::Export(CoreExportError::Io(poison())), UPLOAD_FILE_UNWRITTEN),
+            (Refusal::Write(poison()), UPLOAD_FILE_UNWRITTEN),
+        ] {
+            assert_eq!(refusal(&refused), said, "{refused:?}");
+        }
+        assert_eq!(refusal(&Refusal::NoCredentials), "no upload credentials");
+    }
+
+    #[test]
+    fn upload_words_name_failed_step_when_export_fails_in_stack_words() {
+        let poison = || std::io::Error::other(POISON);
+        for (error, said) in [
+            (ExportError::Open(StoreError::NotACapture), CAPTURE_UNOPENED),
+            (ExportError::Create(poison()), EXPORT_FILE_UNCREATED),
+            (ExportError::Export(CoreExportError::Io(poison())), EXPORT_UNWRITTEN),
+        ] {
+            assert_eq!(export_failed(&error), said, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn upload_words_leave_out_network_words_when_site_is_not_reached() {
+        let url = || "http://127.0.0.1:9/upload".to_owned();
+        for (site, error, said) in [
+            (
+                W,
+                SiteError::Unsent { url: url(), error: POISON.to_owned() },
+                "WDGWars could not be reached: check the Pager's connection",
+            ),
+            (
+                G,
+                SiteError::Unreached { url: url(), error: POISON.to_owned() },
+                "WiGLE could not be reached: check the Pager's connection",
+            ),
+            (
+                W,
+                SiteError::Unread { error: POISON.to_owned() },
+                "WDGWars sent an answer wartui could not read",
+            ),
+        ] {
+            assert_eq!(site_error(site, &error), said);
+            assert_eq!(send_error(site, &SendError::Site(error)), said);
+        }
     }
 
     #[test]
@@ -825,12 +899,12 @@ mod tests {
             (
                 W,
                 SiteError::Unsent { url: "http://x".into(), error: "reset".into() },
-                "WDGWars send failed: reset",
+                "WDGWars could not be reached: check the Pager's connection",
             ),
             (
                 G,
                 SiteError::Unreached { url: "http://x".into(), error: "timed out".into() },
-                "WiGLE unreachable: timed out",
+                "WiGLE could not be reached: check the Pager's connection",
             ),
             (
                 W,
@@ -856,7 +930,11 @@ mod tests {
                 SiteError::Status { code: 400, said: reason("bad file") },
                 "WiGLE answered 400: bad file",
             ),
-            (W, SiteError::Unread { error: "reset".into() }, "WDGWars' answer unreadable: reset"),
+            (
+                W,
+                SiteError::Unread { error: "reset".into() },
+                "WDGWars sent an answer wartui could not read",
+            ),
             (G, SiteError::NotText, "WiGLE's answer is not UTF-8"),
             (
                 W,
@@ -883,7 +961,7 @@ mod tests {
             "WDGWars not sent: the yes was for another upload"
         );
         let capture = SendError::Capture(StoreError::ReadOnly(PathBuf::from("/tmp/a.db")));
-        assert_eq!(send_error(G, &capture), "WiGLE not sent: /tmp/a.db cannot be written");
+        assert_eq!(send_error(G, &capture), "WiGLE not sent: the capture could not be opened");
         let site = SendError::Site(SiteError::TooLarge);
         assert_eq!(send_error(W, &site), "WDGWars refused it as too large");
         let unrecorded =
@@ -1025,9 +1103,6 @@ mod tests {
         let capture = ExportError::IsCapture(PathBuf::from("wartui-2026-12-05-14-30-07.csv.gz"));
         assert_eq!(export_failed(&capture), "the export's name is the capture's");
         let open = ExportError::Open(StoreError::NotACapture);
-        assert_eq!(
-            export_failed(&open),
-            "opening the capture: this file is not a wartui capture: it has no capture table"
-        );
+        assert_eq!(export_failed(&open), "the capture could not be opened");
     }
 }

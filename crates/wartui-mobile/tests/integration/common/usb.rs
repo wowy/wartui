@@ -96,7 +96,7 @@ impl Ports for FakePorts {
     fn open(&self, candidate: &PortCandidate) -> Result<Box<dyn SerialPipe>, TransportError> {
         let Some(plugged) = self.held().clone() else {
             let source = std::io::Error::new(ErrorKind::NotFound, "nothing is plugged in");
-            return Err(TransportError::Open { port: candidate.path.clone(), source });
+            return Err(TransportError::open(candidate.path.clone(), &source));
         };
         self.opens.fetch_add(1, Ordering::Relaxed);
         let _inside = self.runtime.enter();

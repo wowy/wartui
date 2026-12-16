@@ -631,6 +631,9 @@ pub enum LinkFaultKind {
     NotBonded,
     /// The bridge dropped this host before serving it, as it drops one it holds no bond for.
     MaybeNotBonded,
+    /// This host's own Bluetooth failed the search for the bridge, or it has no adapter: the
+    /// phone's radio, which turning Bluetooth off and on may bring back.
+    RadioFailed,
     /// The OS's Bluetooth is turned off.
     RadioOff,
     /// The OS does not let this app use Bluetooth.

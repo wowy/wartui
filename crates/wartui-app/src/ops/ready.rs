@@ -180,6 +180,7 @@ fn pairing_deadline(
 const fn retried(cause: DisconnectCause) -> bool {
     match cause {
         DisconnectCause::Other
+        | DisconnectCause::RadioFailed
         | DisconnectCause::RadioOff
         | DisconnectCause::NotAuthorized
         | DisconnectCause::StaleBond
@@ -337,6 +338,7 @@ mod tests {
     #[test]
     fn ready_wait_keeps_waiting_and_names_last_failure_when_bluetooth_retries_a_named_cause() {
         for cause in [
+            DisconnectCause::RadioFailed,
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
             DisconnectCause::StaleBond,

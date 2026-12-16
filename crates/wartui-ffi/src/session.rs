@@ -152,7 +152,7 @@ pub enum StartError {
     /// The link's bridge shares only the frozen core with this library: `bridge` is its firmware,
     /// `host` the one this library builds, and `standing` another major or another build. No store
     /// was created; `updateBridge` updates it.
-    #[error("the device {bridge:?} shares only the frozen core with this library")]
+    #[error("the device runs other firmware, {bridge:?}: update it")]
     Incompatible { bridge: Version, host: Version, standing: Standing },
 }
 

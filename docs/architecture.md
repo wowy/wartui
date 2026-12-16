@@ -43,7 +43,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   same way (`src/lib.rs` `//!`). `wartui`'s
   `main.rs::open` is the one place a link is picked. It also owns what the OS says a serial port
   is (`ports`) and the judgments made on that, so anything else that opens a device shares one
-  description. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
+  description. Every line a transport gives the operator is in `reasons`, worded by the call that
+  failed; the stack's and the OS's own words go to the log. Both transports are generic over the byte pipes in `pipe` (`pipe::Ports`,
   `pipe::Radio`), whose adapters are `wartui-desktop`'s, `wartui-usb`'s, `wartui-central`'s and
   `wartui-ffi`'s. A Bluetooth stack that pairs on request is a `pairer::Pairer`: BlueZ in
   `wartui-desktop`, and `wartui-central`'s `CentralRadio`.
@@ -122,7 +123,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   held to one device, and the wait for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
-  compile there until it is worded. It names no UniFFI, which CI checks
+  compile there until it is worded. A failure is worded by what failed, and no line shows a
+  stack's own words: they go to the log where the failure is reported. It names no UniFFI, which CI checks
   (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
@@ -198,7 +200,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   its backlight behind `Panel`;
   `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
   own, in
-  the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
+  the TUI's terms and the atlas's characters, and words a failure by what failed, with no stack's
+  own words, which go to the log where the failure is reported; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
   WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words
   the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI

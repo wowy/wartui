@@ -34,7 +34,7 @@ class SettingsGateTest {
 
     private val file: File get() = File(dir, "wartui.toml")
 
-    private val malformed = SettingsException.Malformed("wartui.toml", "expected `=`")
+    private val malformed = SettingsException.Malformed("wartui.toml", "line 1, column 8")
 
     @Test
     fun `settings gate starts no app core when settings cannot be opened`() =

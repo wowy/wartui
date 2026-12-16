@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use wartui_app::settings::{ApiKeys, Invalid, SsidRefusal};
 use wartui_ffi::{
-    Link, Radio, Saved, Session, Settings, SettingsEdit, SettingsError, SteerError,
-    check_excluded_ssid, settings_limits,
+    Link, Radio, Saved, Session, Settings, SettingsEdit, SettingsError, SettingsStore, SteerError,
+    StoreFailure, check_excluded_ssid, settings_limits,
 };
 
 use crate::common::{
@@ -19,7 +19,8 @@ fn settings_open_fails_when_stored_text_is_malformed() {
         panic!("{opened:?}");
     };
     assert_eq!(place, "memory");
-    assert!(!detail.is_empty());
+    let detail = detail.expect("the parser names a place");
+    assert!(detail.starts_with("line 1, column "), "{detail}");
 }
 
 #[test]
@@ -29,8 +30,50 @@ fn settings_open_quotes_no_value_when_api_key_unquoted() {
     let Err(SettingsError::Malformed { detail, .. }) = opened else {
         panic!("{opened:?}");
     };
+    let detail = detail.expect("the parser names a place");
     assert!(!detail.contains("abc123"), "{detail}");
-    assert!(detail.contains("line 2, column "), "{detail}");
+    assert!(detail.starts_with("line 2, column "), "{detail}");
+}
+
+#[test]
+fn settings_open_gives_only_line_and_column_when_parser_quotes_the_value() {
+    // toml quotes a value of the wrong type in its message.
+    let poison = "GATT status 257 CCCD D-Bus os error 16";
+    let opened = Settings::open(Memory::holding(&format!("excluded-ssids = \"{poison}\"\n")), None);
+    let Err(SettingsError::Malformed { detail, .. }) = opened else {
+        panic!("{opened:?}");
+    };
+    let detail = detail.expect("the parser names a place");
+    let (line, column) = detail.split_once(", ").expect("a line and a column");
+    assert_eq!(line, "line 1", "{detail}");
+    let column = column.strip_prefix("column ").expect("a column");
+    assert!(column.parse::<usize>().is_ok(), "{detail}");
+}
+
+#[test]
+fn settings_open_carries_no_store_words_when_store_cannot_read() {
+    let opened = Settings::open(Arc::new(Unreadable), None);
+    let Err(error @ SettingsError::Read { .. }) = opened else { panic!("{opened:?}") };
+    let SettingsError::Read { place } = &error else { unreachable!() };
+    assert_eq!(place, "unreadable");
+    assert!(!error.to_string().contains("GATT"), "{error}");
+}
+
+/// A store whose text cannot be read, failing in a stack's words.
+struct Unreadable;
+
+impl SettingsStore for Unreadable {
+    fn load(&self) -> Result<Option<String>, StoreFailure> {
+        Err(StoreFailure::Failed { detail: "GATT status 257 CCCD D-Bus os error 16".to_owned() })
+    }
+
+    fn save(&self, _text: String, _secret: bool) -> Result<(), StoreFailure> {
+        Ok(())
+    }
+
+    fn place(&self) -> Result<String, StoreFailure> {
+        Ok("unreadable".to_owned())
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

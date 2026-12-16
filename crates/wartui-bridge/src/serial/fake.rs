@@ -42,6 +42,10 @@ pub(super) enum Behavior {
     Garbage,
     /// Will not open, for this reason.
     Refused(ErrorKind),
+    /// Will not open, for this reason, in these words.
+    RefusedSaying(ErrorKind, &'static str),
+    /// Opens, and will not split into handles, in these words.
+    Unsplittable(&'static str),
 }
 
 /// One board, as the fake lists it and as it has been spoken to.
@@ -51,6 +55,8 @@ struct Board {
     behavior: Behavior,
     /// Still attached: listed, and readable through any pipe open on it.
     plugged: bool,
+    /// The OS's words for a read or a write once it is unplugged.
+    unplugged_says: &'static str,
     /// What the host has said to it, across every open.
     decoded: Vec<HostToBridge>,
     /// `Identify`s it has heard, against `Behavior::Bridge`'s `ignore`.
@@ -75,7 +81,8 @@ struct Shared {
     lines: Vec<Line>,
     /// Each path opened, in order.
     opened: Vec<String>,
-    list_fails: bool,
+    /// The OS's words for a list that fails, once it does.
+    list_fails: Option<&'static str>,
 }
 
 /// Fake boards, shared by every clone, so a test keeps one to watch and steer.
@@ -91,6 +98,7 @@ impl FakePorts {
             candidate,
             behavior,
             plugged: true,
+            unplugged_says: "the board was unplugged",
             decoded: Vec::new(),
             identifies: 0,
             booted: Instant::now(),
@@ -115,16 +123,27 @@ impl FakePorts {
 
     /// Pull the board at `path`: it leaves the list, and every read and write on it fails.
     pub(super) fn unplug(&self, path: &str) {
+        self.unplug_saying(path, "the board was unplugged");
+    }
+
+    /// [`Self::unplug`], with the OS's words `says` for each read and write that fails.
+    pub(super) fn unplug_saying(&self, path: &str, says: &'static str) {
         for board in &mut self.lock().boards {
             if board.candidate.path == path {
                 board.plugged = false;
+                board.unplugged_says = says;
             }
         }
     }
 
     /// Make every later `list` fail.
     pub(super) fn fail_list(&self) {
-        self.lock().list_fails = true;
+        self.fail_list_saying("the fake will not list");
+    }
+
+    /// Make every later `list` fail, in the OS's words `says`.
+    pub(super) fn fail_list_saying(&self, says: &'static str) {
+        self.lock().list_fails = Some(says);
     }
 
     /// As a trait object, the way the transports take it.
@@ -140,8 +159,8 @@ impl FakePorts {
 impl Ports for FakePorts {
     fn list(&self) -> Result<Vec<PortCandidate>, TransportError> {
         let shared = self.lock();
-        if shared.list_fails {
-            return Err(TransportError::Enumerate(io::Error::other("the fake will not list")));
+        if let Some(says) = shared.list_fails {
+            return Err(TransportError::enumerate(&io::Error::other(says)));
         }
         Ok(shared
             .boards
@@ -159,7 +178,7 @@ impl Ports for FakePorts {
             .iter()
             .position(|board| board.plugged && board.candidate.path == candidate.path)
         else {
-            return Err(TransportError::Open { port, source: ErrorKind::NotFound.into() });
+            return Err(TransportError::open(port, &ErrorKind::NotFound.into()));
         };
         // As the desktop adapter words a refusal.
         match shared.boards[board].behavior {
@@ -167,7 +186,10 @@ impl Ports for FakePorts {
                 return Err(TransportError::Forbidden { port });
             }
             Behavior::Refused(kind) => {
-                return Err(TransportError::Open { port, source: kind.into() });
+                return Err(TransportError::open(port, &kind.into()));
+            }
+            Behavior::RefusedSaying(kind, says) => {
+                return Err(TransportError::open(port, &io::Error::new(kind, says)));
             }
             _ => {}
         }
@@ -191,8 +213,8 @@ impl Pipe {
     }
 }
 
-fn unplugged() -> io::Error {
-    io::Error::new(ErrorKind::BrokenPipe, "the board was unplugged")
+fn unplugged(says: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::BrokenPipe, says)
 }
 
 impl Read for Pipe {
@@ -203,7 +225,7 @@ impl Read for Pipe {
             let line = &mut lines[self.line];
             let board = &boards[line.board];
             if !board.plugged {
-                return Err(unplugged());
+                return Err(unplugged(board.unplugged_says));
             }
             let garbage = matches!(board.behavior, Behavior::Garbage);
             if garbage && line.inbound.is_empty() {
@@ -230,7 +252,7 @@ impl Write for Pipe {
         let line = &mut lines[self.line];
         let board = &mut boards[line.board];
         if !board.plugged {
-            return Err(unplugged());
+            return Err(unplugged(board.unplugged_says));
         }
         for &byte in buf {
             let Some(cmd) =
@@ -263,6 +285,16 @@ impl Write for Pipe {
 
 impl SerialPipe for Pipe {
     fn split(self: Box<Self>) -> io::Result<SerialParts> {
+        let unsplittable = {
+            let shared = self.lock();
+            match shared.boards[shared.lines[self.line].board].behavior {
+                Behavior::Unsplittable(says) => Some(says),
+                _ => None,
+            }
+        };
+        if let Some(says) = unsplittable {
+            return Err(io::Error::other(says));
+        }
         Ok(SerialParts {
             reader: Box::new((*self).clone()),
             writer: Box::new((*self).clone()),

@@ -48,7 +48,7 @@ pub fn serial_ports() -> Arc<dyn Ports> {
 
 impl Ports for SerialPorts {
     fn list(&self) -> Result<Vec<PortCandidate>, TransportError> {
-        list().map_err(|e| TransportError::Enumerate(e.into()))
+        list().map_err(|e| TransportError::enumerate(&e.into()))
     }
 
     fn open(&self, candidate: &PortCandidate) -> Result<Box<dyn SerialPipe>, TransportError> {
@@ -239,7 +239,7 @@ fn open_failure(path: &str, error: &serialport::Error) -> TransportError {
     if matches!(error.kind(), serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied)) {
         return TransportError::Forbidden { port: path.to_owned() };
     }
-    TransportError::Open { port: path.to_owned(), source: error.clone().into() }
+    TransportError::open(path, &error.clone().into())
 }
 
 /// `serialport`'s enumeration, in [`ports`]' terms. Non-USB ports are dropped:

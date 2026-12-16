@@ -11,7 +11,9 @@
 //!
 //! **One problem, named by its cause.** [`problem`] matches every `DisconnectCause`, `NotReady`,
 //! `RadioErrorKind` and `Standing` with no wildcard arm, so a new cause fails to compile here until
-//! it is worded and given a [`Remedy`]. `SeveralAdvertising` alone gives none: the survey that
+//! it is worded and given a [`Remedy`]. A problem's lines are the phone's: a radio's own words
+//! never reach one, and a transport's reason only as `wording::unnamed` words it.
+//! `SeveralAdvertising` alone gives none: the survey that
 //! follows fills the picker. The problem lasts until the next cause replaces it, a `FindBridges`,
 //! `Connect` or `ConnectUsb` clears it, or the device announces itself
 //! ([`ConnectModel::announced`]).
@@ -696,13 +698,14 @@ pub(crate) fn problem(
                 (fault(wording::BLUETOOTH_REFUSED), vec![], Remedy::GrantBluetooth)
             }
             RadioErrorKind::NoAdapter => (fault(wording::NO_BLUETOOTH), vec![], Remedy::Wait),
+            // `crate::app` logs the radio's words.
             RadioErrorKind::NotBonded
             | RadioErrorKind::Disconnected
             | RadioErrorKind::NoService
             | RadioErrorKind::PeerForgotBond
             | RadioErrorKind::NoBond
             | RadioErrorKind::PairingFailed
-            | RadioErrorKind::Other => (fault(&error.text), vec![], Remedy::Retry),
+            | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
         Cause::Silent | Cause::Through => not_answering(over),
@@ -719,6 +722,9 @@ fn disconnect(
     over: Option<LinkOver>,
 ) -> Option<Problem> {
     let (line, detail, remedy) = match cause {
+        DisconnectCause::RadioFailed => {
+            (fault(wording::RADIO_FAILED), vec![hint(wording::RADIO_FAILED_DETAIL)], Remedy::Retry)
+        }
         DisconnectCause::RadioOff => {
             (fault(wording::BLUETOOTH_OFF), vec![], Remedy::TurnBluetoothOn)
         }
@@ -812,7 +818,8 @@ mod tests {
     use std::time::Instant;
 
     use wartui_app::settings::Link;
-    use wartui_bridge::serial::{ANSWERED, NOT_ATTACHED, READ_FAILED, WRITER_STOPPED};
+    use wartui_app::view::{Fault, LinkFault, LinkFaultKind};
+    use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED, USB_DROPPED};
     use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
     use wartui_core::engine::{
         BridgeStatus, EngineConfig, FleetEngine, NodeState, NodeView, Now, Snapshot, StoreStats,
@@ -1039,6 +1046,7 @@ mod tests {
             DisconnectCause::AwaitingReady,
             DisconnectCause::NotBonded,
             DisconnectCause::MaybeNotBonded,
+            DisconnectCause::RadioFailed,
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
             DisconnectCause::StaleBond,
@@ -1121,22 +1129,22 @@ mod tests {
     #[test]
     fn device_model_offers_retry_when_usb_transport_names_no_cause() {
         let silent = format!("nothing on usb:1a86:55d3 {ANSWERED} in 6s");
-        let gone = format!("the device 02:00:5E:10:44:C0 {NOT_ATTACHED}");
+        let gone = format!("the device 44:C0 {NOT_ATTACHED}");
         let port = || "usb:1a86:55d3".to_owned();
         let refused = TransportError::Forbidden { port: port() };
         let source = std::io::Error::other("the last connection's handles are still open");
-        let failed = TransportError::Open { port: port(), source };
-        // The phone has no words of its own for this one, so it passes through.
-        let split = "could not split usb:1a86:55d3: refused";
+        let failed = TransportError::open(port(), &source);
+        let unusable = wartui_bridge::reasons::unusable(&port());
+        let talking = wartui_bridge::reasons::talking(&port());
         let cases = [
             (TransportError::NoBridgeFound.to_string(), wording::NO_USB_DEVICE, vec![]),
             (silent, wording::NO_ANSWER, vec![wording::NO_ANSWER_DETAIL]),
-            (format!("{READ_FAILED}: gone"), wording::USB_DROPPED, vec![]),
-            (WRITER_STOPPED.to_owned(), wording::USB_DROPPED, vec![]),
+            (USB_DROPPED.to_owned(), wording::USB_DROPPED, vec![]),
             (gone, wording::UNPLUGGED, vec![]),
             (refused.to_string(), wording::USB_REFUSED, vec![]),
             (failed.to_string(), wording::USB_NOT_OPENED, vec![]),
-            (split.to_owned(), split, vec![]),
+            (unusable, wording::USB_NOT_OPENED, vec![]),
+            (talking, wording::NO_USB_DEVICE, vec![]),
         ];
         for (reason, line, detail) in cases {
             let why = down(&reason, DisconnectCause::Other);
@@ -1146,6 +1154,99 @@ mod tests {
             assert_eq!(texts(&problem.detail), detail, "{reason}");
             assert_eq!(problem.remedy, Remedy::Retry, "{reason}");
             assert_eq!(problem.over, Some(LinkOver::Usb), "{reason}");
+        }
+    }
+
+    /// Every `DisconnectCause`.
+    const EVERY_CAUSE: [DisconnectCause; 13] = [
+        DisconnectCause::Other,
+        DisconnectCause::RadioFailed,
+        DisconnectCause::UsbTookBridge,
+        DisconnectCause::AwaitingPairing,
+        DisconnectCause::AwaitingReady,
+        DisconnectCause::NotBonded,
+        DisconnectCause::MaybeNotBonded,
+        DisconnectCause::RadioOff,
+        DisconnectCause::NotAuthorized,
+        DisconnectCause::StaleBond,
+        DisconnectCause::NoBond,
+        DisconnectCause::NotAdvertising,
+        DisconnectCause::SeveralAdvertising,
+    ];
+
+    /// Every `LinkFaultKind`.
+    const EVERY_KIND: [LinkFaultKind; 10] = [
+        LinkFaultKind::Other,
+        LinkFaultKind::NotAdvertising,
+        LinkFaultKind::NotBonded,
+        LinkFaultKind::MaybeNotBonded,
+        LinkFaultKind::RadioFailed,
+        LinkFaultKind::RadioOff,
+        LinkFaultKind::NotAuthorized,
+        LinkFaultKind::StaleBond,
+        LinkFaultKind::NoBond,
+        LinkFaultKind::SeveralAdvertising,
+    ];
+
+    /// Asserts `text` holds no stack's word, no jargon and nothing only a desktop has.
+    fn phone_plain(text: &str) {
+        assert_eq!(wording::jargon_in(text), None, "{text}");
+        assert_eq!(wartui_bridge::reasons::desktop_words_in(text), None, "{text}");
+    }
+
+    #[test]
+    fn device_wording_shows_phone_words_when_any_transport_line_ends_link_under_any_cause() {
+        let base = view(&snapshot(NodeBoard::Carrier14, &[]));
+        for reason in wartui_bridge::reasons::samples() {
+            for cause in EVERY_CAUSE {
+                for why in [
+                    NotReady::Down { reason: reason.clone(), cause },
+                    NotReady::Retried { reason: reason.clone(), cause },
+                ] {
+                    // The notice, and the waiting line after `link down: `.
+                    phone_plain(&wording::not_ready(&why));
+                    for over in [LinkOver::Bluetooth, LinkOver::Usb] {
+                        let Some(problem) = problem(Cause::NotReady(&why), None, Some(over)) else {
+                            assert_eq!(cause, DisconnectCause::SeveralAdvertising);
+                            continue;
+                        };
+                        phone_plain(&problem.line.text);
+                        problem.detail.iter().for_each(|line| phone_plain(&line.text));
+                    }
+                }
+            }
+            for kind in EVERY_KIND {
+                let link = LinkFault { kind, detail: reason.clone() };
+                // The fault list, and the device card's link line.
+                phone_plain(&wording::fault(&Fault::LinkDown(link.clone())));
+                let mut down = base.clone();
+                down.link.up = false;
+                down.faults = vec![Fault::LinkDown(link)];
+                for over in [LinkOver::Bluetooth, LinkOver::Usb] {
+                    phone_plain(&wording::link_line(Some(over), Some(&down), None).text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn device_problem_says_search_failed_when_radio_fails_in_its_own_words() {
+        let poison = "GATT status 257 CCCD D-Bus os error 16";
+        let kinds = [
+            RadioErrorKind::NotBonded,
+            RadioErrorKind::Disconnected,
+            RadioErrorKind::NoService,
+            RadioErrorKind::PeerForgotBond,
+            RadioErrorKind::NoBond,
+            RadioErrorKind::PairingFailed,
+            RadioErrorKind::Other,
+        ];
+        for kind in kinds {
+            let error = RadioError::new(kind, poison);
+            let problem = problem(Cause::Survey(&error), None, None).expect("a problem");
+            assert_eq!(problem.line, fault(wording::SEARCH_FAILED), "{kind:?}");
+            assert_eq!(problem.detail, [], "{kind:?}");
+            assert_eq!(problem.remedy, Remedy::Retry, "{kind:?}");
         }
     }
 

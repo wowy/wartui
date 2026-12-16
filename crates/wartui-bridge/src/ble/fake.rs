@@ -60,6 +60,8 @@ pub(super) enum Discovers {
     Found,
     /// It offers none.
     NoService,
+    /// It fails as this kind, in these words.
+    FailsAs(RadioErrorKind, &'static str),
 }
 
 /// How a fake bridge answers the subscription to Up.
@@ -86,9 +88,12 @@ pub(super) enum Writes {
     NeverAnswered,
     /// With the C6's refusal for want of a bond, and the write's bytes are not taken.
     Refused,
+    /// Every write fails as this kind, in these words, and its bytes are not taken.
+    FailsAs(RadioErrorKind, &'static str),
 }
 
-/// A search call the fake OS can be made never to answer, as a phone's stack with a callback lost.
+/// A search call the fake OS can be made never to answer, as a phone's stack with a callback lost,
+/// or to fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Call {
     Recall,
@@ -187,6 +192,8 @@ struct Shared {
     no_adapter: bool,
     /// The calls that never answer.
     unanswered: Vec<Call>,
+    /// The calls that fail, each with its error.
+    failing: Vec<(Call, RadioError)>,
     bridges: Vec<FakeBridge>,
     /// `Identify`s each bridge has heard, against its `answers`.
     identifies: Vec<u32>,
@@ -214,6 +221,7 @@ impl FakeRadio {
             traits,
             no_adapter: false,
             unanswered: Vec::new(),
+            failing: Vec::new(),
             bridges: Vec::new(),
             identifies: Vec::new(),
             links: Vec::new(),
@@ -235,6 +243,11 @@ impl FakeRadio {
     /// Make `call` never answer from now on. It is still recorded as asked.
     pub(super) fn never_answers(&self, call: Call) {
         self.lock().unanswered.push(call);
+    }
+
+    /// Make `call` fail with `error` from now on, once asked.
+    pub(super) fn fails(&self, call: Call, error: RadioError) {
+        self.lock().failing.push((call, error));
     }
 
     /// Hold every scan start until `until`, in [`Radio::scan_slot`] and in [`Radio::scan`] alike,
@@ -375,16 +388,18 @@ impl FakeRadio {
         self.lock().record(did);
     }
 
-    /// Record `did`, then pend forever when `call` never answers.
-    async fn ask(&self, call: Call, did: Did) {
-        let unanswered = {
+    /// Record `did`, then pend forever when `call` never answers, or fail when it fails.
+    async fn ask(&self, call: Call, did: Did) -> Result<(), RadioError> {
+        let (unanswered, failing) = {
             let mut shared = self.lock();
             shared.record(did);
-            shared.unanswered.contains(&call)
+            let failing = shared.failing.iter().find(|(failing, _)| *failing == call);
+            (shared.unanswered.contains(&call), failing.map(|(_, error)| error.clone()))
         };
         if unanswered {
             std::future::pending::<()>().await;
         }
+        failing.map_or(Ok(()), Err)
     }
 
     /// `NoAdapter` when the OS has none.
@@ -439,7 +454,7 @@ impl Radio for FakeRadio {
     fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
         async move {
             self.adapter()?;
-            self.ask(Call::Recall, Did::Recall(key.to_owned())).await;
+            self.ask(Call::Recall, Did::Recall(key.to_owned())).await?;
             let shared = self.lock();
             let recalled =
                 shared.bridges.iter().find(|bridge| bridge.recalled && bridge.peer == key);
@@ -456,7 +471,7 @@ impl Radio for FakeRadio {
             self.adapter()?;
             // A start is held in the call too, as a budgeted radio's is.
             self.scan_slot().await;
-            self.ask(Call::Scan, Did::ScanStarted).await;
+            self.ask(Call::Scan, Did::ScanStarted).await?;
             let (tx, mut rx) = mpsc::unbounded_channel();
             let mut shared = self.lock();
             for bridge in 0..shared.bridges.len() {
@@ -505,7 +520,7 @@ impl Radio for FakeRadio {
     fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
         async move {
             self.adapter()?;
-            self.ask(Call::Known, Did::Known).await;
+            self.ask(Call::Known, Did::Known).await?;
             let shared = self.lock();
             let listed = (0..shared.bridges.len()).filter(|&b| shared.bridges[b].listed);
             Ok(listed.map(|bridge| shared.sighting(bridge, false)).collect())
@@ -585,6 +600,7 @@ impl Connection for FakeConnection {
                 Discovers::NoService => {
                     Err(RadioError::new(RadioErrorKind::NoService, "no link service"))
                 }
+                Discovers::FailsAs(kind, text) => Err(RadioError::new(kind, text)),
             }
         }
         .boxed()
@@ -628,12 +644,18 @@ impl Connection for FakeConnection {
                 }
                 let bridge = shared.links[self.link].bridge;
                 let writes = shared.bridges[bridge].writes;
-                if kind == WriteKind::Command || writes != Writes::Refused {
+                let taken = match writes {
+                    Writes::FailsAs(..) => false,
+                    Writes::Refused => kind == WriteKind::Command,
+                    Writes::Answered | Writes::NeverAnswered => true,
+                };
+                if taken {
                     take(&mut shared, self.link, bytes);
                 }
                 writes
             };
             match (kind, writes) {
+                (_, Writes::FailsAs(kind, text)) => Err(RadioError::new(kind, text)),
                 (WriteKind::Command, _) | (WriteKind::Request, Writes::Answered) => Ok(()),
                 (WriteKind::Request, Writes::NeverAnswered) => std::future::pending().await,
                 (WriteKind::Request, Writes::Refused) => {

@@ -14,18 +14,22 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use common::{
-    all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching, view,
-    with_each_fault, with_sky,
+    POISON, all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching,
+    view, with_each_fault, with_sky,
 };
 use pagerctl::{Config, FakeBackend, Pager};
+use wartui_app::capture::Deleted;
+use wartui_app::export::ExportError;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, Settings};
-use wartui_app::view::View;
-use wartui_bridge::{DisconnectCause, TransportError};
+use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
+use wartui_app::upload::{SendError, SiteError};
+use wartui_app::view::{ReceiverStatus, ReceiverSummary, View};
+use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
+use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
@@ -67,14 +71,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut home_notice = UiState::new();
     home_notice.home(Some("the link closed".to_owned()));
     let mut refused = UiState::new();
-    refused.refused(
-        "creating /root/loot/wartui/wartui-2026-12-05-09-20-00.db: the file exists".to_owned(),
-    );
-    let mut connecting = UiState::at(Screen::Connecting);
-    connecting.say(
-        "no device found: nothing on /dev/ttyACM0 answered the link protocol".to_owned(),
-        None,
-    );
+    refused.refused(wording::CAPTURE_NOT_CREATED.to_owned());
+    // As the wait for the device says a transport's line.
+    let usb_line = |reason: String| {
+        let mut ui = UiState::at(Screen::Connecting);
+        ui.say(
+            wording::not_ready(&NotReady::Retried { reason, cause: DisconnectCause::Other }),
+            None,
+        );
+        ui
+    };
+    let connecting = usb_line(reasons::silent("/dev/ttyACM0", 6));
+    let connecting_unlisted = usb_line(reasons::LIST_FAILED.to_owned());
+    let connecting_dropped = usb_line(reasons::USB_DROPPED.to_owned());
+    let home_said = |text: &str| {
+        let mut ui = UiState::new();
+        ui.home(Some(text.to_owned()));
+        ui
+    };
+    // The receiver failed, in the OS's words.
+    let mut gps_failed = over_bluetooth(&on_usb(with_sky(30)));
+    if let Some(receiver) = gps_failed.receiver.as_mut() {
+        receiver.summary = ReceiverSummary::Failed { reason: POISON.to_owned() };
+        receiver.status = ReceiverStatus::Failed { reason: POISON.to_owned() };
+    }
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
     let settings = |screen, cursor| {
         UiState::at(Screen::Settings {
@@ -94,6 +114,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .to_owned(),
         Some(fleet.now_ms),
     );
+    let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
+    let store_failed = Applied {
+        remember: None,
+        wait_for_fix_moved: false,
+        saved: Err(SaveError::Store(std::io::Error::other(POISON))),
+    };
+    let edit =
+        SettingsEdit { fan: Some(wartui_proto::fan::FanDuty::FULL), ..SettingsEdit::default() };
+    unsaved_applied.say(wording::applied(&edit, None, &store_failed), Some(fleet.now_ms));
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
@@ -131,9 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = |cursor| Screen::Home { cursor };
     let mut still_held = UiState::at(home(HomeItem::Wifi));
     still_held.say(wording::ADAPTER_STILL_HELD.to_owned(), None);
-    let unsaved = wording::link_unsaved(
-        "writing /root/.config/wartui/wartui.toml.tmp: Read-only file system (os error 30)",
-    );
+    let unsaved = wording::LINK_UNSAVED;
     let none_near = TransportError::NotFound { bridge: None, secs: 12 };
     let none_near = wording::not_ready(&NotReady::Retried {
         reason: none_near.to_string(),
@@ -159,6 +186,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let unserved = PairFailure::Unserved { found: common::heard(), dropped: true };
     let not_heard = TransportError::NotFound { bridge: Some("9D:6C".to_owned()), secs: 12 };
     let not_heard = PairFailure::NotFound(not_heard);
+    let radio_failed = PairFailure::Stack(POISON.to_owned());
+    let not_paired = PairFailure::CouldNotPair { found: common::heard(), why: POISON.to_owned() };
 
     let page = |title: &str, stage, lines: &[(&str, Tone)]| Page {
         title: title.to_owned(),
@@ -193,6 +222,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ],
     );
+    let poison = || std::io::Error::other(POISON);
+    let unreached = SiteError::Unreached { url: String::new(), error: POISON.to_owned() };
+    let failed_page = Page {
+        title: wording::SENT_TITLE.to_owned(),
+        lines: vec![
+            (wording::site_error(UploadSite::Wdgwars, &unreached), Tone::Fault),
+            (
+                wording::site_error(UploadSite::Wigle, &SiteError::Unread { error: POISON.into() }),
+                Tone::Fault,
+            ),
+            (
+                wording::send_error(
+                    UploadSite::Wigle,
+                    &SendError::Capture(wartui_core::store::StoreError::NotACapture),
+                ),
+                Tone::Fault,
+            ),
+            (wording::refusal(&wartui_app::upload::Refusal::Write(poison())), Tone::Fault),
+        ],
+        stage: PageStage::Ended,
+    };
+    let export_failed = not_exported(wording::export_failed(&ExportError::Create(poison())));
     let exported = page(
         "Exported",
         PageStage::Ended,
@@ -216,13 +267,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut deleted =
         UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH });
     deleted.say("deleted 7 captures, 4 exports".to_owned(), None);
+    let mut delete_failed =
+        UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH });
+    let stayed = PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
+    let stayed = Deleted { captures: 6, exports: 4, failures: vec![(stayed, poison())] };
+    delete_failed.say(wording::deleted(&stayed), None);
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
         ("home-link", UiState::at(home(HomeItem::Link)), None),
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
-        ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(&unsaved)), None),
+        ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
@@ -230,6 +286,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
         ("home-adapter-held", still_held, None),
+        ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),
+        ("home-not-simulated", home_said(wording::NOT_SIMULATED), None),
+        ("home-captures-unread", home_said(wording::CAPTURES_UNREAD), None),
+        ("home-delete-stopped", home_said(wording::DELETE_STOPPED), None),
         ("readying", bluetooth(Screen::Readying, None), None),
         ("returning", bluetooth(Screen::Returning, None), None),
         ("pairing", pairing(&first, None), None),
@@ -238,7 +298,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("pairing-not-kept", pairing(&again, Some(Err(not_kept))), None),
         ("pairing-unserved", pairing(&again[..2], Some(Err(unserved))), None),
         ("pairing-not-heard", pairing(&[], Some(Err(not_heard))), None),
+        ("pairing-radio-failed", pairing(&first, Some(Err(radio_failed))), None),
+        ("pairing-not-paired", pairing(&first, Some(Err(not_paired))), None),
         ("connecting", connecting, None),
+        ("connecting-unlisted", connecting_unlisted, None),
+        ("connecting-dropped", connecting_dropped, None),
         ("connecting-bluetooth", bluetooth(Screen::Connecting, Some(&none_near)), None),
         ("refused", refused, None),
         ("fleet-14", UiState::at(Screen::Fleet { selected: 2 }), Some(&fleet)),
@@ -255,6 +319,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("fleet-gps-device", UiState::at(Screen::Fleet { selected: 0 }), Some(&device_gps)),
         ("fleet-gps-usb", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_gps)),
         ("fleet-gps-usb-searching", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_looks)),
+        ("fleet-gps-failed", UiState::at(Screen::Fleet { selected: 0 }), Some(&gps_failed)),
         ("fleet-notice", noticed, Some(&fleet)),
         ("node-rebooted", UiState::at(Screen::Node { index: 2 }), Some(&fleet)),
         ("node-pending", UiState::at(Screen::Node { index: 1 }), Some(&fleet)),
@@ -263,6 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
+        ("menu-unsaved", unsaved_applied, Some(&fleet)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
         ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),
@@ -273,6 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("gps-device", UiState::at(Screen::Gps), Some(&device_gps)),
         ("gps-usb", UiState::at(Screen::Gps), Some(&usb_gps)),
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),
+        ("gps-failed", UiState::at(Screen::Gps), Some(&gps_failed)),
         ("faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&longest)),
         ("faults-scrolled", UiState::at(Screen::Faults { scroll: 17 }), Some(&longest)),
         ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
@@ -293,6 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("captures-deleted", deleted, None),
+        ("captures-delete-failed", delete_failed, None),
         (
             "captures-scrolled",
             UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_FIRST + 18 }),
@@ -321,6 +389,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         ("upload-confirm", upload(confirm_page), None),
         ("upload-ended", upload(ended_page), None),
+        ("upload-failed", upload(failed_page), None),
         (
             "exporting",
             UiState::at(Screen::Exported {
@@ -335,6 +404,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "exported",
             UiState::at(Screen::Exported {
                 page: exported,
+                scroll: 0,
+                list: capture_rows(3),
+                at: 1,
+            }),
+            None,
+        ),
+        (
+            "export-failed",
+            UiState::at(Screen::Exported {
+                page: export_failed,
                 scroll: 0,
                 list: capture_rows(3),
                 at: 1,

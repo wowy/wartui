@@ -91,7 +91,6 @@
 //! read. If the captures cannot be read again, Home's notice says what went and why.
 
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -112,7 +111,7 @@ use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
-use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle};
+use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle, TransportError};
 use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
@@ -462,9 +461,9 @@ async fn run(
                     Effect::Quit => break,
                     Effect::SaveLink(link) => {
                         let saved = save_link(args, link);
-                        unsaved = saved.is_err().then_some(link);
-                        if let Err(error) = saved {
-                            ui.say(wording::link_unsaved(&error), None);
+                        unsaved = (!saved).then_some(link);
+                        if !saved {
+                            ui.say(wording::LINK_UNSAVED.to_owned(), None);
                         }
                     }
                     Effect::Pair => phase = begin_pairing(args, &keeper, &mut ui),
@@ -522,8 +521,20 @@ async fn run(
                             })
                             .await;
                             match deleted {
-                                Ok(deleted) => wording::deleted(&deleted),
-                                Err(error) => format!("deleting: {error}"),
+                                Ok(deleted) => {
+                                    for (path, error) in &deleted.failures {
+                                        tracing::warn!(
+                                            path = %path.display(),
+                                            %error,
+                                            "not deleted"
+                                        );
+                                    }
+                                    wording::deleted(&deleted)
+                                }
+                                Err(error) => {
+                                    tracing::error!(%error, "the delete's thread ended");
+                                    wording::DELETE_STOPPED.to_owned()
+                                }
                             }
                         };
                         match reread(&mut ui, cursor).await {
@@ -732,8 +743,14 @@ async fn reread(ui: &mut UiState, cursor: usize) -> Result<(), String> {
             ui.captures(list, cursor);
             Ok(())
         }
-        Ok(Err(error)) => Err(format!("reading {LOOT_DIR}: {error}")),
-        Err(error) => Err(format!("reading {LOOT_DIR}: {error}")),
+        Ok(Err(error)) => {
+            tracing::warn!(dir = LOOT_DIR, %error, "reading the captures");
+            Err(wording::CAPTURES_UNREAD.to_owned())
+        }
+        Err(error) => {
+            tracing::error!(%error, "reading the captures: the thread ended");
+            Err(wording::CAPTURES_UNREAD.to_owned())
+        }
     }
 }
 
@@ -808,10 +825,9 @@ fn shown_link(args: &Args, unsaved: Option<Link>, shown: Link) -> Link {
     })
 }
 
-/// Save `link` as the config's, over the file as it is now.
-fn save_link(args: &Args, link: Link) -> Result<(), String> {
-    let (_, settings) = load_settings(args)?;
-    settings.save_link(link).map(drop).map_err(|error| error.to_string())
+/// Save `link` as the config's, over the file as it is now. Whether it was saved.
+fn save_link(args: &Args, link: Link) -> bool {
+    load_settings(args).is_ok_and(|(_, settings)| settings.save_link(link).is_ok())
 }
 
 /// `shown`, with the LED and the motor brought up to it.
@@ -961,7 +977,8 @@ async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) 
         {
             Ok(link) => link,
             Err(error) => {
-                ui.home(Some(format!("starting the simulator: {error}")));
+                tracing::warn!(%error, "the simulator did not start");
+                ui.home(Some(wording::NOT_SIMULATED.to_owned()));
                 return Phase::Idle;
             }
         };
@@ -984,15 +1001,16 @@ async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) 
         }
         Err(error) => {
             capture::give_back(borrowed, false).await;
-            ui.home(Some(cannot_open(error)));
+            ui.home(Some(cannot_open(&error)));
             Phase::Idle
         }
     }
 }
 
-/// The link could not be opened.
-fn cannot_open(error: impl Display) -> String {
-    format!("opening the link: {error}")
+/// The link could not be opened: logged, and worded for Home.
+fn cannot_open(error: &TransportError) -> String {
+    tracing::warn!(%error, said = error.said(), "the link did not open");
+    wording::CANNOT_CONNECT.to_owned()
 }
 
 /// Home's Pair device: the wait for the Bluetooth adapter, or Home saying why not.
@@ -1034,7 +1052,7 @@ fn proceed(adapter: Box<Adapter>, then: Then, ui: &mut UiState) -> Result<Phase,
                     let connecting = Connecting { link, settings, saved, borrowed, bluetooth };
                     Ok(Phase::Connecting(Box::new(connecting)))
                 }
-                Err(error) => Err((Phase::Refused { link: None, borrowed }, cannot_open(error))),
+                Err(error) => Err((Phase::Refused { link: None, borrowed }, cannot_open(&error))),
             }
         }
         Then::Pair { preferred } => {
@@ -1094,7 +1112,21 @@ fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, parse, temp_dir_needed};
+    use wartui_bridge::TransportError;
+    use wartui_bridge::pipe::RadioErrorKind;
+    use wartui_pager::wording;
+
+    use super::{Args, cannot_open, parse, temp_dir_needed};
+
+    #[test]
+    fn cannot_open_says_could_not_connect_when_the_link_fails_in_stack_words() {
+        let said = "GATT status 257 CCCD D-Bus os error 16".to_owned();
+        let radio = TransportError::Radio { kind: RadioErrorKind::Other, said };
+        let path = TransportError::Bluetooth("/dev/ttyACM0 is a USB port: --device XX:YY".into());
+        for error in [radio, path] {
+            assert_eq!(cannot_open(&error), wording::CANNOT_CONNECT);
+        }
+    }
 
     fn args(text: &str) -> Result<Args, String> {
         parse(text.split_whitespace().map(Into::into))

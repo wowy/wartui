@@ -10,6 +10,14 @@
 //! [`SerialPipe`](crate::pipe::SerialPipe) whose contract (`pipe`) the threads below rely on;
 //! `wartui-desktop`'s `SerialPorts` is the one built on `serialport`.
 //!
+//! **A reason is a line from [`reasons`](crate::reasons), and the OS's words go to the log.** A
+//! connection's end carries both apart ([`Down`]), and [`supervise`] logs the OS's words beside the
+//! reason on the lines it writes, so one `--log-file` holds both and no screen shows them. A sweep
+//! that tried several ports gives one reason for all of them, and the log holds each port's. The
+//! calls a command makes with no supervisor, [`discover_ports`], [`discover_bridges`], [`probe`]
+//! and [`probe_all`], log their own failures' words. Each failure is logged once, where it is
+//! reported, and a repeat is the same line in the same words.
+//!
 //! [`HOST_BAUD`]: wartui_proto::link::HOST_BAUD
 
 use std::io::{ErrorKind, Read, Write};
@@ -29,6 +37,7 @@ use crate::gate::{Admitted, Gate};
 use crate::gate::is_a_new_life;
 use crate::pipe::{Abort, Ports, SerialParts};
 use crate::ports::{self, PortCandidate};
+use crate::reasons::{self, LastDown, USB_DROPPED};
 use crate::remember::BridgeMemory;
 use crate::spec::BridgeSpec;
 use crate::wire::encode_for_wire;
@@ -95,21 +104,44 @@ const KEEPALIVE: Duration = Duration::from_secs(10);
 /// kernel holds in `write` or `close` is left behind after this ([`connect`]).
 const PORT_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 
-/// What every reason a pass gives for silent boards says, worded for a terminal. A front end with
-/// words of its own for a silent device finds it in the reason, so the two cannot drift.
-pub const ANSWERED: &str = "answered the link protocol";
+/// Why a connection or a pass ended: the operator's line, and the OS's words for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Down {
+    reason: String,
+    said: Option<String>,
+}
 
-/// How the reason for a connection whose port failed a read starts, the OS's error after it: what
-/// a pulled cable gives first. Public for the same reason as [`ANSWERED`], as the next two are.
-pub const READ_FAILED: &str = "read failed";
+impl Down {
+    /// `reason`, with no words of the OS's.
+    fn plain(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), said: None }
+    }
 
-/// The whole reason for a connection whose writer ended before its reader said why: a pulled cable
-/// too, when a write meets it first.
-pub const WRITER_STOPPED: &str = "writer stopped";
+    /// `reason`, and the OS's words `said`.
+    fn said(reason: impl Into<String>, said: impl ToString) -> Self {
+        Self { reason: reason.into(), said: Some(said.to_string()) }
+    }
 
-/// How the reason for a pass ends when the device this run settled on is off the port list, its
-/// full address before it.
-pub const NOT_ATTACHED: &str = "is no longer attached";
+    /// A [`TransportError`]'s text, and its OS's words.
+    fn of(error: &TransportError) -> Self {
+        Self { reason: error.to_string(), said: error.said().map(str::to_owned) }
+    }
+
+    /// For the log: `port`, its reason, and the OS's words when there are any.
+    fn on(&self, port: &str) -> String {
+        match &self.said {
+            Some(said) => format!("{port}: {} ({said})", self.reason),
+            None => format!("{port}: {}", self.reason),
+        }
+    }
+}
+
+/// Log `error`, which no transport's supervisor reports, with the OS's words: the one record of
+/// them for a command that only prints its text.
+fn logged(error: TransportError) -> TransportError {
+    tracing::warn!(reason = %error, said = error.said(), "the serial ports failed");
+    error
+}
 
 /// Slowest retry after a sweep that opened several boards and found no bridge.
 ///
@@ -124,11 +156,17 @@ const MAX_SWEEP_DELAY: Duration = Duration::from_secs(5);
 /// # Errors
 /// [`TransportError::Enumerate`] if the ports cannot be listed.
 pub fn discover_ports(ports: &dyn Ports) -> Result<Vec<PortCandidate>, TransportError> {
-    let mut found = ports.list()?;
-    found.retain(|candidate| {
+    Ok(boards_among(ports.list().map_err(logged)?))
+}
+
+/// The fleet's boards out of everything the OS listed, for a caller that lists the ports itself
+/// and logs a failed listing its own way.
+#[must_use]
+pub fn boards_among(mut listed: Vec<PortCandidate>) -> Vec<PortCandidate> {
+    listed.retain(|candidate| {
         ports::is_wartui_board(candidate) && ports::is_usable_path(&candidate.path)
     });
-    Ok(found)
+    listed
 }
 
 /// The CH343s attached, the only ports worth writing to when looking for a bridge.
@@ -136,7 +174,7 @@ pub fn discover_ports(ports: &dyn Ports) -> Result<Vec<PortCandidate>, Transport
 /// # Errors
 /// [`TransportError::Enumerate`] if the ports cannot be listed.
 pub fn discover_bridges(ports: &dyn Ports) -> Result<Vec<PortCandidate>, TransportError> {
-    Ok(bridges_among(ports.list()?))
+    Ok(bridges_among(ports.list().map_err(logged)?))
 }
 
 /// The CH343s out of everything the OS listed.
@@ -194,12 +232,25 @@ impl Probed {
 /// own (`ports`). Only CH343s are probed, and a CH343 always drains its UART, so asking again
 /// costs nothing and reaches a P4 that lost the first `Identify` while booting.
 pub async fn probe(ports: &Arc<dyn Ports>, candidate: PortCandidate) -> Probed {
-    probe_with(ports, candidate, PROBE_WAIT, IDENTIFY_INTERVAL).await
+    told(probe_with(ports, candidate, PROBE_WAIT, IDENTIFY_INTERVAL).await)
 }
 
 /// [`probe`] each candidate in turn, never at once, in the order given.
 pub async fn probe_all(ports: &Arc<dyn Ports>, candidates: &[PortCandidate]) -> Vec<Probed> {
-    probe_each(ports, candidates, PROBE_WAIT, IDENTIFY_INTERVAL).await
+    let asked = probe_each(ports, candidates, PROBE_WAIT, IDENTIFY_INTERVAL).await;
+    asked.into_iter().map(told).collect()
+}
+
+/// A probe, and why its port did not open, when it did not.
+type Asked = (Probed, Option<TransportError>);
+
+/// A probe a command asked for, its port's failure to open logged: no supervisor reports it.
+fn told((probed, unopened): Asked) -> Probed {
+    if let Some(error) = unopened {
+        let (port, said) = (&probed.candidate.path, error.said());
+        tracing::warn!(port = %port, reason = %error, said, "the probe could not open the port");
+    }
+    probed
 }
 
 /// [`probe`], waiting up to `wait` and asking every `every`.
@@ -208,13 +259,16 @@ async fn probe_with(
     candidate: PortCandidate,
     wait: Duration,
     every: Duration,
-) -> Probed {
+) -> Asked {
     let ports = Arc::clone(ports);
     let asking = candidate.clone();
     let asked =
         tokio::task::spawn_blocking(move || probe_port(ports.as_ref(), &asking, wait, every)).await;
-    let (opened, mac) = asked.unwrap_or((false, None));
-    Probed { candidate, opened, mac }
+    match asked {
+        Ok(Ok(mac)) => (Probed { candidate, opened: true, mac }, None),
+        Ok(Err(error)) => (Probed { candidate, opened: false, mac: None }, Some(error)),
+        Err(_) => (Probed { candidate, opened: false, mac: None }, None),
+    }
 }
 
 /// [`probe_all`], waiting up to `wait` on each and asking every `every`.
@@ -223,7 +277,7 @@ async fn probe_each(
     candidates: &[PortCandidate],
     wait: Duration,
     every: Duration,
-) -> Vec<Probed> {
+) -> Vec<Asked> {
     let mut probed = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         probed.push(probe_with(ports, candidate.clone(), wait, every).await);
@@ -231,19 +285,19 @@ async fn probe_each(
     probed
 }
 
-/// [`probe`]'s blocking half: whether the port opened, and the address it answered with.
+/// [`probe`]'s blocking half: the address the port answered with, or why it did not open.
 fn probe_port(
     ports: &dyn Ports,
     candidate: &PortCandidate,
     wait: Duration,
     every: Duration,
-) -> (bool, Option<Mac>) {
-    let Ok(mut port) = ports.open(candidate) else { return (false, None) };
+) -> Result<Option<Mac>, TransportError> {
+    let mut port = ports.open(candidate)?;
     let mac = identify(&mut *port, wait, every);
     if mac.is_none() {
         tracing::debug!(port = %candidate.path, "probed, and nothing answered");
     }
-    (true, mac)
+    Ok(mac)
 }
 
 /// Write `Identify` into `port`, the first behind a lone `0x00` and again every `every`, and
@@ -500,7 +554,7 @@ async fn supervise(transport: SerialTransport, mut plumbing: crate::LinkPlumbing
     // as it runs, and the log file the README sends operators to would be those
     // same few lines a hundred thousand times over. A whole sweep folds to one
     // reason for the same purpose — otherwise the flood is per board per retry.
-    let mut previous: Option<String> = None;
+    let mut previous = LastDown::default();
     let mut repeats = 0_u32;
     let mut delay = transport.reconnect_delay;
     // The board this run has settled on. `remembered` only orders the first sweep;
@@ -512,14 +566,14 @@ async fn supervise(transport: SerialTransport, mut plumbing: crate::LinkPlumbing
         let unreported = previous.is_none();
         let pass =
             sweep(&transport, &mut plumbing, settled.as_ref(), remembered.as_deref(), unreported);
-        let reason = match pass.await {
+        let Down { reason, said } = match pass.await {
             Pass::HandleDropped => return, // Nobody is listening.
             Pass::Connected(board) => {
                 // The address was remembered the moment this board announced
                 // itself, not here: `run` holds its connection until the view
                 // has stopped, and the view is what saves it.
                 settled = Some(board);
-                previous = None;
+                previous = LastDown::default();
                 repeats = 0;
                 delay = transport.reconnect_delay;
                 // Waited out like any other retry, rather than reopening at once.
@@ -530,7 +584,7 @@ async fn supervise(transport: SerialTransport, mut plumbing: crate::LinkPlumbing
                 tokio::time::sleep(delay).await;
                 continue;
             }
-            Pass::Failed { reason, opened } => {
+            Pass::Failed { down, opened } => {
                 // One open is one port, retried cheaply. Several is a sweep, and
                 // repeating one every 750 ms opens every attached tty twice a
                 // second for as long as the capture runs.
@@ -539,19 +593,18 @@ async fn supervise(transport: SerialTransport, mut plumbing: crate::LinkPlumbing
                 } else {
                     transport.reconnect_delay
                 };
-                reason
+                down
             }
         };
 
-        if previous.as_deref() == Some(reason.as_str()) {
+        if previous.repeats(&reason, said.as_deref()) {
             repeats = repeats.saturating_add(1);
-            tracing::debug!(reason = %reason, repeats, "link still down");
+            tracing::debug!(reason = %reason, said = said.as_deref(), repeats, "link still down");
         } else {
             // The view has one line to say this on and shares it with everything
             // else, so a log file is where a link that keeps failing the same way
             // becomes obvious.
-            tracing::warn!(reason = %reason, retry_in = ?delay, "link down");
-            previous = Some(reason.clone());
+            tracing::warn!(reason = %reason, said = said.as_deref(), retry_in = ?delay, "link down");
             repeats = 0;
         }
         let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
@@ -593,7 +646,7 @@ enum Pass {
     /// is what decides how long to wait before trying again: a candidate the OS
     /// refused, or that vanished between the enumeration and the open, cost no time
     /// and is no reason to wait longer.
-    Failed { reason: String, opened: usize },
+    Failed { down: Down, opened: usize },
 }
 
 /// Try each candidate in turn until one answers, or the list runs out.
@@ -608,9 +661,10 @@ async fn sweep(
     remembered: Option<&str>,
     unreported: bool,
 ) -> Pass {
-    let attached = match discover_bridges(transport.ports.as_ref()) {
-        Ok(attached) => attached,
-        Err(e) => return Pass::Failed { reason: e.to_string(), opened: 0 },
+    // Listed here rather than through `discover_bridges`, which logs: `supervise` logs this.
+    let attached = match transport.ports.list() {
+        Ok(listed) => bridges_among(listed),
+        Err(e) => return Pass::Failed { down: Down::of(&e), opened: 0 },
     };
     let mut opened = 0;
     // A run that has found its bridge wants that board and no other, so the list
@@ -621,29 +675,49 @@ async fn sweep(
         // is opened to stay. A tail several answer to, or none, is refused here, so the
         // reason says which.
         (None, Some(spec @ (BridgeSpec::Mac(_) | BridgeSpec::Tail(_)))) => {
-            let probed = probe_each(
+            let asked = probe_each(
                 &transport.ports,
                 &select(&attached, Some(spec), remembered),
                 transport.cadence.probe_wait,
                 transport.cadence.identify_every,
             )
             .await;
+            let unopened: Vec<String> = asked
+                .iter()
+                .filter_map(|(board, error)| {
+                    Some(Down::of(error.as_ref()?).on(&board.candidate.path))
+                })
+                .collect();
+            let probed: Vec<Probed> = asked.into_iter().map(|(board, _)| board).collect();
             opened += probed.iter().filter(|board| board.opened).count();
             match named_board(&probed, spec) {
-                Ok(board) => vec![board.candidate.clone()],
-                Err(error) => return Pass::Failed { reason: error.to_string(), opened },
+                Ok(board) => {
+                    // The board named answered, so the others' failures end nothing.
+                    if !unopened.is_empty() {
+                        let unopened = unopened.join("; ");
+                        tracing::info!(%unopened, "the probe could not open other ports");
+                    }
+                    vec![board.candidate.clone()]
+                }
+                Err(error) => {
+                    // The ports that did not open may hold the one named: their words go to
+                    // the log beside the pass's reason.
+                    let mut down = Down::of(&error);
+                    if !unopened.is_empty() {
+                        down.said = Some(unopened.join("; "));
+                    }
+                    return Pass::Failed { down, opened };
+                }
             }
         }
         (None, spec) => select(&attached, spec.as_ref(), remembered),
     };
     if candidates.is_empty() {
         let reason = match settled {
-            Some(settled) => {
-                format!("the device {} {NOT_ATTACHED}", mac::full(&settled.mac))
-            }
+            Some(settled) => reasons::unattached(&mac::short(&settled.mac).to_string()),
             None => TransportError::NoBridgeFound.to_string(),
         };
-        return Pass::Failed { reason, opened };
+        return Pass::Failed { down: Down::plain(reason), opened };
     }
 
     // Whether this pass has anywhere else to go. It decides both how long each board
@@ -659,7 +733,7 @@ async fn sweep(
         );
     }
 
-    let mut reasons = Vec::new();
+    let mut failures = Vec::new();
     // Set only by the remembered board being opened and then saying nothing, which
     // is the one thing that means it has stopped being the bridge.
     let mut remembered_went_quiet = false;
@@ -673,7 +747,7 @@ async fn sweep(
             connect(transport, candidate, patience(alone), alone, &state, plumbing, unreported);
         match attempt.await {
             Ok(()) => return Pass::HandleDropped,
-            Err(reason) => {
+            Err(down) => {
                 let was_opened = state.opened.load(Ordering::Relaxed);
                 if was_opened {
                     opened += 1;
@@ -687,14 +761,16 @@ async fn sweep(
                 // A board that announced itself and then went away is not a failed
                 // candidate: the sweep is over and what is left is a reconnection.
                 if let Some(mac) = announced {
-                    tracing::warn!(reason = %reason, mac = %mac::full(&mac), "link down");
+                    let Down { reason, said } = down;
+                    let said = said.as_deref();
+                    tracing::warn!(reason = %reason, said, mac = %mac::full(&mac), "link down");
                     let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
                     if plumbing.events.send(down).await.is_err() {
                         return Pass::HandleDropped;
                     }
                     return Pass::Connected(Settled { mac, port: candidate.clone() });
                 }
-                reasons.push(reason);
+                failures.push((candidate.path.clone(), down));
             }
         }
     }
@@ -726,14 +802,16 @@ async fn sweep(
     }
 
     // One reason for the whole pass. Reporting each would put a line per board per
-    // retry into the log, and the view has one line to say any of it on.
-    let reason = match reasons.as_slice() {
-        [only] => only.clone(),
+    // retry into the log, and the view has one line to say any of it on. Each board's goes to
+    // the log as the pass's words, which `supervise` writes beside its reason.
+    let down = match failures.as_mut_slice() {
+        [(_, only)] => std::mem::replace(only, Down::plain(String::new())),
         several => {
-            format!("swept {} boards and none {ANSWERED}: {}", several.len(), several.join("; "))
+            let each: Vec<String> = several.iter().map(|(port, down)| down.on(port)).collect();
+            Down::said(reasons::swept(several.len()), each.join("; "))
         }
     };
-    Pass::Failed { reason, opened }
+    Pass::Failed { down, opened }
 }
 
 /// What the reader thread and the connection loop share about one attempt.
@@ -866,7 +944,7 @@ impl Tally {
 }
 
 /// One candidate's turn, opened through `transport`'s ports and timed on its cadence. `Err`
-/// carries a reason to show the user.
+/// carries a reason to show the user, and the OS's words for the log.
 ///
 /// `patience` is the whole difference between a probe and settling on a board: the
 /// open, the guard, the threads and the frame are one code path either way, which
@@ -881,7 +959,7 @@ async fn connect(
     state: &Arc<Attempt>,
     plumbing: &mut crate::LinkPlumbing,
     unreported: bool,
-) -> Result<(), String> {
+) -> Result<(), Down> {
     let path = candidate.path.as_str();
     let memory = &transport.memory;
     let cadence = transport.cadence;
@@ -894,7 +972,7 @@ async fn connect(
     }
     progress!(port = %path, "opening the device");
 
-    let port = transport.ports.open(candidate).map_err(|e| e.to_string())?;
+    let port = transport.ports.open(candidate).map_err(|e| Down::of(&e))?;
     // Distinct from being connected: the port is ours, and whether anything is
     // listening is the next question. Which line is last in the log is the diagnosis.
     state.opened.store(true, Ordering::Relaxed);
@@ -902,10 +980,10 @@ async fn connect(
     // The reader's, the writer's, and a third handle, given to the guard below so that the
     // cleanup it does is owned by a value rather than by a code path.
     let SerialParts { reader: port, writer, abort } =
-        port.split().map_err(|e| format!("could not split {path}: {e}"))?;
+        port.split().map_err(|e| Down::said(reasons::unusable(path), e))?;
     let (hold, closed) = register_in(&OPEN_PORTS, path);
 
-    let (dead_tx, mut dead_rx) = mpsc::channel::<String>(1);
+    let (dead_tx, mut dead_rx) = mpsc::channel::<Down>(1);
     // Unbounded, and deliberately so. The biased select below arbitrates when a
     // command is taken rather than when it reaches the wire, so a burst of bulk
     // commands drains into this queue and an urgent one behind them inherits the
@@ -934,7 +1012,7 @@ async fn connect(
                 let _ = dead_tx.blocking_send(reason);
             }
         })
-        .map_err(|e| format!("could not start reader thread: {e}"))?;
+        .map_err(|e| Down::said(reasons::unusable(path), e))?;
 
     // Before the second spawn, not after both: a `?` there would otherwise
     // return with the reader thread still running on a port nobody will ever
@@ -951,7 +1029,7 @@ async fn connect(
                 drop(hold);
             }
         })
-        .map_err(|e| format!("could not start writer thread: {e}"))?;
+        .map_err(|e| Down::said(reasons::unusable(path), e))?;
 
     // The P4 writes to its host only once a host frame arrives
     // (`firmware/p4-bridge/src/host.rs`), so a connection opening the port hears nothing
@@ -990,42 +1068,30 @@ async fn connect(
     let outcome = loop {
         tokio::select! {
             biased;
-            reason = dead_rx.recv() => {
-                break Err(reason.unwrap_or_else(|| "reader stopped".to_owned()));
+            down = dead_rx.recv() => {
+                break Err(down.unwrap_or_else(|| Down::said(USB_DROPPED, "the reader stopped")));
             }
             _ = identify.tick(), if !state.announced.load(Ordering::Relaxed) => {
                 // Never applied to a proven board: a bridge forwarding a busy fleet
                 // down a bad cable produces undecodable frames too, and giving up
                 // on it would tear down a working link every few seconds.
                 if !proven && state.garbled.load(Ordering::Relaxed) >= PROBE_GARBLE_LIMIT {
-                    break Err(format!(
-                        "{path} is talking, and none of it is the link protocol"
-                    ));
+                    break Err(Down::plain(reasons::talking(path)));
                 }
                 // Frames that decode ahead of a `Ready` count for nothing here: they are
                 // dropped as stale (`read_loop`), and a connection whose `Identify` went
                 // unanswered delivers nothing until it gives up and the next one asks again.
                 if waited >= patience {
-                    // Says what was observed, and stops short of concluding
-                    // "it is not a device", which may be false: a device that has
-                    // stopped answering may still read every frame sent to it,
-                    // which is why the remedy named here is a command rather than a
-                    // shrug.
                     let millis = cadence.identify_every.as_millis() * u128::from(patience);
                     // A board that was named or remembered is the one the advice is
                     // for; one passed over in a sweep may be another fleet's bridge, and
                     // telling an operator to reset it would be telling them to reboot
                     // the wrong board.
-                    break Err(if proven {
-                        format!(
-                            "nothing on {path} {ANSWERED} in {}s; \
-                             if it is the device, `wartui reset` reboots one that has \
-                             stopped answering",
-                            millis / 1000
-                        )
+                    break Err(Down::plain(if proven {
+                        reasons::silent(path, millis / 1000)
                     } else {
-                        format!("nothing on {path} {ANSWERED} in {millis}ms")
-                    });
+                        reasons::silent_briefly(path, millis)
+                    }));
                 }
                 waited += 1;
                 // The first tick of a tokio interval fires immediately, so the first ask
@@ -1035,7 +1101,7 @@ async fn connect(
                     && write_tx.send(Outgoing { cmd: HostToBridge::Identify, counted: false })
                         .is_err()
                 {
-                    break Err(WRITER_STOPPED.to_owned());
+                    break Err(Down::said(USB_DROPPED, "the writer stopped"));
                 }
             }
             _ = keepalive.tick(), if state.announced.load(Ordering::Relaxed) => {
@@ -1047,7 +1113,7 @@ async fn connect(
                 };
                 let keep = Outgoing { cmd, counted: false };
                 if write_tx.send(keep).is_err() {
-                    break Err(WRITER_STOPPED.to_owned());
+                    break Err(Down::said(USB_DROPPED, "the writer stopped"));
                 }
             }
             Some(()) = report_rx.recv() => {
@@ -1062,7 +1128,7 @@ async fn connect(
                     // Counted done on the writer's report, or at the end if it never comes.
                     tally.hand();
                     if write_tx.send(Outgoing { cmd, counted: true }).is_err() {
-                        break Err(WRITER_STOPPED.to_owned());
+                        break Err(Down::said(USB_DROPPED, "the writer stopped"));
                     }
                     keepalive.reset();
                 }
@@ -1155,7 +1221,7 @@ fn describe_garbled(frame: &[u8], read_len: usize, offset: usize, prev_ok: Optio
     line
 }
 
-/// Blocking read loop. Returns the reason it stopped.
+/// Blocking read loop. Returns why it stopped.
 ///
 /// Generic over the port only so a test can feed it bytes.
 fn read_loop<R: Read>(
@@ -1164,7 +1230,7 @@ fn read_loop<R: Read>(
     compatibility: &Compatibility,
     state: &Attempt,
     memory: &BridgeMemory,
-) -> String {
+) -> Down {
     let mut gate = Gate::new();
     let reason = read_frames(port, events, compatibility, state, memory, &mut gate);
     // Said when the `Ready` arrives otherwise. A connection that ends without one shows
@@ -1177,6 +1243,10 @@ fn read_loop<R: Read>(
 
 /// [`read_loop`]'s body: what decodes goes through this connection's [`Gate`], which drops
 /// what arrives ahead of the first `Ready` (`crate::gate`). Each `Ready` sets `compatibility`.
+///
+/// What it returns reaches the operator only when the port fails or the engine stops listening.
+/// It stops for its stop flag only once [`connect`] has ended the connection for a reason of its
+/// own, so the last line's words reach no one.
 fn read_frames<R: Read>(
     mut port: R,
     events: &mpsc::Sender<LinkEvent>,
@@ -1184,7 +1254,7 @@ fn read_frames<R: Read>(
     state: &Attempt,
     memory: &BridgeMemory,
     gate: &mut Gate,
-) -> String {
+) -> Down {
     let mut acc = FrameAccumulator::<MAX_FRAME>::new();
     let mut buf = [0u8; 1024];
     // Whether the last completed chunk decoded, and a copy of the current one taken before
@@ -1201,7 +1271,7 @@ fn read_frames<R: Read>(
             // A timeout just means the fleet is quiet.
             Err(e) if e.kind() == ErrorKind::TimedOut => continue,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return format!("{READ_FAILED}: {e}"),
+            Err(e) => return Down::said(USB_DROPPED, format!("read failed: {e}")),
         };
 
         for (at, &byte) in buf[..read].iter().enumerate() {
@@ -1260,15 +1330,11 @@ fn read_frames<R: Read>(
                 }
             };
             if events.blocking_send(event).is_err() {
-                return "engine stopped listening".to_owned();
+                return Down::said(USB_DROPPED, "the engine stopped listening");
             }
         }
     }
-    if state.announced.load(Ordering::Relaxed) {
-        "link closed".to_owned()
-    } else {
-        "device never announced itself".to_owned()
-    }
+    Down::said(USB_DROPPED, "the connection was stopped")
 }
 
 /// A `Ready` from `mac` arrived: the board is the bridge.
@@ -1806,7 +1872,8 @@ mod tests {
 
         assert!(received.try_recv().is_err(), "nothing passed on");
         assert!(!state.announced.load(Ordering::Relaxed));
-        assert!(reason.starts_with("read failed"));
+        assert_eq!(reason.reason, crate::reasons::USB_DROPPED);
+        assert_eq!(reason.said.as_deref(), Some("read failed: end of test bytes"));
     }
 
     #[test]

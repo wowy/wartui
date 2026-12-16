@@ -10,7 +10,7 @@ use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired, Refusal};
 use wartui_app::settings::Link;
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
 use wartui_bridge::ble::Advertiser;
-use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
+use wartui_bridge::{BridgeCore, BridgeInfo, TransportError, reasons};
 use wartui_core::engine::{
     BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats, WriteFailure,
 };
@@ -324,10 +324,13 @@ pub fn longest() -> Snapshot {
     snapshot
 }
 
-/// A transport's account of a failure, longer than any screen line.
-pub const LONG_REASON: &str = "nothing on /dev/ttyACM0 answered the link protocol in 3000ms — \
-    is it running node firmware rather than device firmware, or held by another program? \
-    `wartui ports` lists what is attached; --log-file records what the transport tried…";
+/// A transport's account of a failure, longer than any screen line: the text of
+/// `TransportError::AmbiguousName`, which the Pager shows as it is.
+pub const LONG_REASON: &str = "several attached wartui devices end with C4 (02:00:5E:10:96:C4, \
+    02:00:5E:10:44:C4); name one by more of its address";
+
+/// A stack's own words, which no line on the Pager's screen shows.
+pub const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
 /// Every kind of fault, with long figures.
 pub fn every_fault() -> Vec<Fault> {
@@ -374,8 +377,8 @@ pub fn every_note() -> Vec<Note> {
         Note::LowSpace { free: WARN - 1, reserve: RESERVE },
         Note::BufferFull { wifi: 1_234_567, bluetooth: 89 },
         Note::UsbHoldsBridge,
-        Note::WaitingOnPairing { notice: "pairing: click Connect if a dialog shows".to_owned() },
-        Note::WaitingOnReady { notice: "subscribed; waiting for the device to answer".to_owned() },
+        Note::WaitingOnPairing { notice: reasons::pairing_notice("9D:6C", false) },
+        Note::WaitingOnReady { notice: reasons::ready_notice("9D:6C") },
         Note::BridgeMinorApart {
             bridge: Version::new(0, 1, 0),
             host: Version::new(0, 2, 0),

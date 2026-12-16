@@ -268,7 +268,9 @@ async fn try_pairing(
     let mut tries = 1;
     loop {
         match pairer.pair(&found.address).await {
-            Err(PairerError::NotReached(_)) if tries < PAIR_TRIES => {
+            Err(PairerError::NotReached(why)) if tries < PAIR_TRIES => {
+                // The step carries no words of the stack's, so this is their one record.
+                tracing::warn!(%why, "the stack did not reach the device; trying once more");
                 step(PairStep::NotReached(found.clone()));
                 tokio::time::sleep(SECOND_TRY_AFTER).await;
                 tries += 1;

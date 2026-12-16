@@ -15,7 +15,7 @@ use wartui_app::upload::testing::{dated_capture, serve_once};
 
 use wartui_mobile::{
     App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, Intent, JobModel, ScanIntent, Seams,
-    ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich,
+    ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich, wording,
 };
 
 use crate::common::{
@@ -593,5 +593,37 @@ async fn app_removes_leftover_upload_directories_when_started() {
 
     assert!(!leftover.exists());
     assert!(other.is_dir());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_shows_no_os_words_when_captures_could_not_be_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A file where the directory goes, so the read fails in the OS's words.
+    std::fs::write(dir.path().join("captures"), b"not a directory").expect("writing the file");
+    let app = App::start(deps(dir.path(), None));
+    let model =
+        until(&app, |model| model.captures.loaded && model.captures.error.is_some()).await.value;
+    let error = model.captures.error.expect("a line").text;
+    assert_eq!(error, wording::captures::NOT_READ);
+    assert!(!error.contains("os error"), "{error}");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_says_upload_folder_not_created_when_temp_cannot_be_made() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    // A file where the upload's folder goes, so making it fails in the OS's words.
+    std::fs::write(dir.path().join("temp"), b"not a directory").expect("writing the file");
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(NOWHERE)));
+    let _ = loaded(&app, 1).await;
+    send(&app, CapturesIntent::PrepareUpload { which: UploadWhich::One(NAME.to_owned()) });
+    let JobModel::Failed { line } = job(&app, |job| matches!(job, JobModel::Failed { .. })).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(line.text, wording::UPLOAD_FOLDER_NOT_CREATED);
+    assert!(!line.text.contains("os error"), "{}", line.text);
     app.shutdown().await;
 }

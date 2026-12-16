@@ -20,8 +20,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use wartui_app::settings::{
-    self as app, ApiKeys, GPS_RATE_HZ, Invalid, SSID_MAX_BYTES, SaveError, SerializeError,
-    SettingsError as AppError, Split, SsidRefusal,
+    self as app, ApiKeys, GPS_RATE_HZ, Invalid, Malformed, SSID_MAX_BYTES, SaveError,
+    SerializeError, SettingsError as AppError, Split, SsidRefusal,
 };
 use wartui_app::view::PlannerShown;
 use wartui_proto::fan::FanDuty;
@@ -114,15 +114,21 @@ pub struct ApiKeys {
     pub wigle_token: String,
 }
 
-/// Why the stored settings were refused. `place` is the store's, `detail` the reason.
+/// Why the stored settings were refused. `place` is the store's.
+///
+/// What a variant carries is what the phone's refusal screen may show, so it holds no store's or
+/// parser's words. The phone's store raised the read's failure, and keeps its words. The parser's
+/// message can quote the offending value, an API key or an excluded SSID, so only where it points
+/// crosses, and nothing here logs it (`wartui_app::settings`, `TomlError`).
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SettingsError {
     /// The store could not give its text.
-    #[error("reading {place}: {detail}")]
-    Read { place: String, detail: String },
-    /// The text is not TOML, or not this schema.
-    #[error("parsing {place}: {detail}")]
-    Malformed { place: String, detail: String },
+    #[error("reading {place}")]
+    Read { place: String },
+    /// The text is not TOML, or not this schema. `detail` is where, `line 4, column 9`, when the
+    /// parser names a place.
+    #[error("parsing {place}")]
+    Malformed { place: String, detail: Option<String> },
     /// The settings break a rule.
     #[error("in {place}: {reason}")]
     Invalid { place: String, reason: Invalid },
@@ -131,11 +137,17 @@ pub enum SettingsError {
 impl From<AppError> for SettingsError {
     fn from(error: AppError) -> Self {
         match error {
-            AppError::Read { place, source } => Self::Read { place, detail: chain(&source) },
-            AppError::Parse { place, source } => Self::Malformed { place, detail: chain(&source) },
+            AppError::Read { place, source: _ } => Self::Read { place },
+            AppError::Parse { place, source } => Self::Malformed { place, detail: at(&source) },
             AppError::Invalid { place, source } => Self::Invalid { place, reason: source },
         }
     }
+}
+
+/// Where `malformed` text fails, `line 4, column 9`, when the parser names a place.
+fn at(malformed: &Malformed) -> Option<String> {
+    let (Malformed::Toml(error) | Malformed::BridgeSetting { source: error, .. }) = malformed;
+    error.at.map(|(line, column)| format!("line {line}, column {column}"))
 }
 
 /// `error` and every source under it, joined.

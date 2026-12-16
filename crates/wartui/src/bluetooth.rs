@@ -265,7 +265,8 @@ async fn open_window(named: Option<&BridgeSpec>, remembered: Option<Mac>) -> Win
     match open_over_usb(&board.candidate.path).await {
         Ok((mac, status)) if status.window != PairWindow::Closed => Window::Opened { mac, status },
         Ok(_) => Window::Failed("the device reported its window still closed".to_owned()),
-        Err(why) => Window::Failed(format!("{why:#}")),
+        // A link's failure is its plain line, which may carry the fix (`crate::error_line`).
+        Err(why) => Window::Failed(crate::error_line(&why)),
     }
 }
 
@@ -315,7 +316,7 @@ fn step_line(step: &PairStep, window: &Window) -> Option<String> {
         }
         PairStep::Pairing(found) => format!("pairing with {}", found.label()),
         PairStep::NotReached(found) => {
-            format!("BlueZ did not reach {}; trying once more", found.label())
+            format!("could not reach {}; trying once more", found.label())
         }
     })
 }
@@ -326,27 +327,54 @@ fn paired_line(Paired { found, status, .. }: &Paired) -> String {
     format!("{} paired and bonded, {}", found.label(), bonds_text(status.bonds))
 }
 
-/// What `pair` fails with, with the pairing window as it stood.
+/// What `pair` says when this PC's Bluetooth service does not answer.
+#[cfg(any(target_os = "linux", test))]
+const UNAVAILABLE: &str = "this PC's Bluetooth service did not answer; check it is running";
+
+/// What `pair` says when this PC's Bluetooth fails a call beside the pairing.
+#[cfg(any(target_os = "linux", test))]
+const STACK_FAILED: &str =
+    "this PC's Bluetooth failed the pairing; run `wartui bluetooth pair` again";
+
+/// What `pair` fails with, with the pairing window as it stood. The stack's words each failure
+/// carries go to the log here, where it is reported, and never into the line.
 #[cfg(any(target_os = "linux", test))]
 fn failure(failure: PairFailure, window: &Window) -> anyhow::Error {
     let text = match failure {
+        // The transport's own line, which it logged with the stack's words.
         PairFailure::NotFound(error) => return error.into(),
-        PairFailure::NotListed(found) => format!(
-            "BlueZ does not list {} at {}, which a scan just heard",
-            found.label(),
-            found.address
-        ),
-        PairFailure::Unavailable(why) => why,
-        PairFailure::Stack(why) => format!("BlueZ: {why}"),
-        PairFailure::CouldNotPair { found, why } => pair_failed(&found, &why),
-        PairFailure::NotKept { refusal: Refusal::Rejected(why), .. } => not_kept(window, &why),
-        PairFailure::NotKept { refusal: Refusal::Unbonded, .. } => {
-            not_kept(window, "it refused this PC as unbonded")
+        PairFailure::NotListed(found) => {
+            // A full address is the log's, never a screen's.
+            tracing::warn!(address = %found.address, "BlueZ does not list the device a scan heard");
+            format!(
+                "this PC lost sight of {} after hearing it; run `wartui bluetooth pair` again",
+                found.label()
+            )
+        }
+        PairFailure::Unavailable(why) => {
+            tracing::warn!(%why, "BlueZ did not answer");
+            UNAVAILABLE.to_owned()
+        }
+        PairFailure::Stack(why) => {
+            tracing::warn!(%why, "BlueZ failed a call beside the pairing");
+            STACK_FAILED.to_owned()
+        }
+        PairFailure::CouldNotPair { found, why } => {
+            tracing::warn!(%why, "BlueZ could not pair");
+            pair_failed(&found)
+        }
+        PairFailure::NotKept { refusal, .. } => {
+            if let Refusal::Rejected(why) = &refusal {
+                tracing::warn!(%why, "the device rejected the pairing");
+            } else {
+                tracing::warn!("the device refused this PC as unbonded after the pairing");
+            }
+            not_kept(window)
         }
         PairFailure::Unserved { found, dropped } => unserved(&found, dropped),
         PairFailure::Unproved { found, held, error } => {
-            let error = link_error(error, NO_STATUS);
-            return if held { error.context(fresh_hint(found.octets)) } else { error };
+            let line = crate::status::link_text(&error, NO_STATUS);
+            if held { format!("{line}\n{}", fresh_hint(found.octets)) } else { line }
         }
     };
     anyhow::Error::msg(text)
@@ -355,10 +383,10 @@ fn failure(failure: PairFailure, window: &Window) -> anyhow::Error {
 /// Why a pairing BlueZ could not finish failed, and what to do: the bridge did not refuse it, so
 /// the next try may well succeed.
 #[cfg(any(target_os = "linux", test))]
-fn pair_failed(found: &Advertiser, why: &str) -> String {
+fn pair_failed(found: &Advertiser) -> String {
     format!(
-        "could not pair with {} (BlueZ: {why}). The device may be starting or out of range; \
-         run `wartui bluetooth pair` again",
+        "could not pair with {}. The device may be starting or out of range; run `wartui \
+         bluetooth pair` again",
         found.label()
     )
 }
@@ -366,16 +394,16 @@ fn pair_failed(found: &Advertiser, why: &str) -> String {
 /// Why the bridge did not keep a pairing, and what to do: with the window opened over USB, a
 /// rejection; without, most likely a closed window.
 #[cfg(any(target_os = "linux", test))]
-fn not_kept(window: &Window, why: &str) -> String {
+fn not_kept(window: &Window) -> String {
     match window {
-        Window::Opened { .. } => format!(
-            "the device did not keep the pairing although its window was open ({why}). Run \
-             `wartui bluetooth pair` again; `wartui status` over USB shows its pairing counters"
-        ),
+        Window::Opened { .. } => "the device did not keep the pairing although its window was \
+                                  open. Run `wartui bluetooth pair` again; `wartui status` over \
+                                  USB shows its pairing counters"
+            .to_owned(),
         _ => format!(
-            "the device did not keep the pairing ({why}), so its pairing window is most likely \
-             closed. Plug in its USB cable and run `wartui bluetooth pair` again, or power-cycle \
-             the device and pair within {PAIR_WINDOW_SECS} s of it powering up"
+            "the device did not keep the pairing, so its pairing window is most likely closed. \
+             Plug in its USB cable and run `wartui bluetooth pair` again, or power-cycle the \
+             device and pair within {PAIR_WINDOW_SECS} s of it powering up"
         ),
     }
 }
@@ -386,8 +414,8 @@ fn not_kept(window: &Window, why: &str) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn unserved(found: &Advertiser, dropped: bool) -> String {
     let dropped = if dropped {
-        ", and dropped it before serving it as it drops a PC it holds no bond for, which a P4 \
-         reset or a weak signal does too"
+        ", and dropped it before serving it as it drops a PC it holds no bond for, which a reset \
+         of the device or a weak signal does too"
     } else {
         ""
     };
@@ -450,8 +478,8 @@ mod linux {
         .await;
         let devices = match listed {
             Ok(Ok(devices)) => devices,
-            Ok(Err(error)) => return println!("could not forget {name} on this PC: {error}"),
-            Err(error) => return println!("could not forget {name} on this PC: {error:#}"),
+            Ok(Err(error)) => return not_forgotten(&name, &error, error.said()),
+            Err(error) => return not_forgotten(&name, &error, ""),
         };
         if devices.is_empty() {
             return println!("this PC held no pairing with {name}");
@@ -459,10 +487,16 @@ mod linux {
         for device in devices {
             match blocking(move || bluez::remove(&device)).await {
                 Ok(Ok(())) => println!("forgot {name} on this PC"),
-                Ok(Err(error)) => println!("could not forget {name} on this PC: {error}"),
-                Err(error) => println!("could not forget {name} on this PC: {error:#}"),
+                Ok(Err(error)) => not_forgotten(&name, &error, error.said()),
+                Err(error) => not_forgotten(&name, &error, ""),
             }
         }
+    }
+
+    /// Say that `name` was not forgotten on this PC, and log why: `error` and BlueZ's `said`.
+    fn not_forgotten(name: &str, error: &dyn std::fmt::Display, said: &str) {
+        tracing::warn!(%error, said, "could not remove the device from BlueZ");
+        println!("{}", super::not_forgotten_text(name));
     }
 
     /// Run a blocking BlueZ call off the async runtime.
@@ -569,6 +603,12 @@ async fn cleared(link: &mut LinkHandle, over: Link) -> Result<()> {
         bail!("the device did not clear its bonds");
     }
     Ok(())
+}
+
+/// What `forget` says when BlueZ would not remove `name` on this PC.
+#[cfg(any(target_os = "linux", test))]
+fn not_forgotten_text(name: &str) -> String {
+    format!("could not forget {name} on this PC; remove it in the system's Bluetooth settings")
 }
 
 /// What `forget` says every other host must do.
@@ -687,6 +727,8 @@ mod tests {
         format!("{:?}", failure(error, window))
     }
 
+    const POISON: &str = crate::text::POISON;
+
     const FRESH_HINT: &str = "If the device has forgotten this PC, run `wartui bluetooth pair \
                               --fresh --device 44:C0`";
 
@@ -733,7 +775,7 @@ mod tests {
             ),
             (PairStep::Pairing(device()), "pairing with wartui 44:C0"),
             (PairStep::Pairing(found(None)), "pairing with device 44:C0"),
-            (PairStep::NotReached(device()), "BlueZ did not reach wartui 44:C0; trying once more"),
+            (PairStep::NotReached(device()), "could not reach wartui 44:C0; trying once more"),
         ] {
             assert_eq!(step_line(&step, &opened(0)).as_deref(), Some(line));
             assert_eq!(step_line(&step, &Window::NotOnUsb).as_deref(), Some(line));
@@ -782,57 +824,119 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_pair_fails_in_bluezs_words_when_bluez_fails_beside_the_pairing() {
+    fn bluetooth_pair_fails_in_its_own_words_when_bluez_fails_beside_the_pairing() {
         assert_eq!(
             printed(PairFailure::NotListed(found(None)), &Window::NotOnUsb),
-            "BlueZ does not list device 44:C0 at 02:00:5E:10:44:C0, which a scan just heard"
+            "this PC lost sight of device 44:C0 after hearing it; run `wartui bluetooth pair` again"
         );
-        let why = "BlueZ did not answer over D-Bus (no bus); check the bluetooth service is \
-                   running";
-        assert_eq!(printed(PairFailure::Unavailable(why.to_owned()), &Window::NotOnUsb), why);
-        let why = "NotReady: Resource Not Ready".to_owned();
         assert_eq!(
-            printed(PairFailure::Stack(why), &Window::NotOnUsb),
-            "BlueZ: NotReady: Resource Not Ready"
+            printed(PairFailure::Unavailable(POISON.to_owned()), &Window::NotOnUsb),
+            "this PC's Bluetooth service did not answer; check it is running"
+        );
+        assert_eq!(
+            printed(PairFailure::Stack(POISON.to_owned()), &Window::NotOnUsb),
+            "this PC's Bluetooth failed the pairing; run `wartui bluetooth pair` again"
         );
     }
 
     #[test]
     fn bluetooth_pair_asks_for_another_try_when_bluez_could_not_pair() {
-        let why = "ConnectionAttemptFailed: Page Timeout".to_owned();
+        let why = POISON.to_owned();
         assert_eq!(
             printed(PairFailure::CouldNotPair { found: found(None), why }, &Window::NotOnUsb),
-            "could not pair with device 44:C0 (BlueZ: ConnectionAttemptFailed: Page Timeout). The \
-             device may be starting or out of range; run `wartui bluetooth pair` again"
+            "could not pair with device 44:C0. The device may be starting or out of range; run \
+             `wartui bluetooth pair` again"
         );
     }
 
     #[test]
     fn bluetooth_pair_blames_the_window_only_when_it_was_not_opened() {
-        for (refusal, why) in [
-            (Refusal::Rejected("AuthenticationFailed".to_owned()), "AuthenticationFailed"),
-            (Refusal::Unbonded, "it refused this PC as unbonded"),
-        ] {
+        for refusal in [Refusal::Rejected(POISON.to_owned()), Refusal::Unbonded] {
             let failure = || PairFailure::NotKept { found: found(None), refusal: refusal.clone() };
             assert_eq!(
                 printed(failure(), &opened(0)),
-                format!(
-                    "the device did not keep the pairing although its window was open ({why}). Run \
-                     `wartui bluetooth pair` again; `wartui status` over USB shows its pairing \
-                     counters"
-                )
+                "the device did not keep the pairing although its window was open. Run `wartui \
+                 bluetooth pair` again; `wartui status` over USB shows its pairing counters"
             );
             for window in unopened() {
                 assert_eq!(
                     printed(failure(), &window),
-                    format!(
-                        "the device did not keep the pairing ({why}), so its pairing window is \
-                         most likely closed. Plug in its USB cable and run `wartui bluetooth pair` \
-                         again, or power-cycle the device and pair within 120 s of it powering up"
-                    )
+                    "the device did not keep the pairing, so its pairing window is most likely \
+                     closed. Plug in its USB cable and run `wartui bluetooth pair` again, or \
+                     power-cycle the device and pair within 120 s of it powering up"
                 );
             }
         }
+    }
+
+    #[test]
+    fn bluetooth_pair_shows_no_stack_words_or_full_address_when_any_failure_carries_them() {
+        let failures = || {
+            [
+                PairFailure::NotListed(found(None)),
+                PairFailure::Unavailable(POISON.to_owned()),
+                PairFailure::Stack(POISON.to_owned()),
+                PairFailure::CouldNotPair { found: found(None), why: POISON.to_owned() },
+                PairFailure::NotKept {
+                    found: found(None),
+                    refusal: Refusal::Rejected(POISON.to_owned()),
+                },
+                PairFailure::NotKept { found: found(None), refusal: Refusal::Unbonded },
+                PairFailure::Unserved { found: found(None), dropped: true },
+                PairFailure::Unproved { found: found(None), held: true, error: LinkError::Closed },
+                PairFailure::NotFound(TransportError::Radio {
+                    kind: wartui_bridge::pipe::RadioErrorKind::Other,
+                    said: POISON.to_owned(),
+                }),
+            ]
+        };
+        for window in [opened(0), Window::NotOnUsb] {
+            for failure in failures() {
+                let text = printed(failure, &window);
+                assert_eq!(crate::text::poisoned(&text), None, "{text}");
+                assert!(!text.contains("02:00:5E:10:44:C0"), "{text}");
+                assert!(!text.contains("Caused by"), "{text}");
+                assert!(!text.contains("P4"), "{text}");
+            }
+        }
+        for step in [PairStep::NotReached(found(None)), PairStep::Pairing(found(None))] {
+            let line = step_line(&step, &Window::NotOnUsb).expect("a line");
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn bluetooth_pair_keeps_usb_reason_whole_when_the_window_does_not_open() {
+        // The transport's plain line, which carries the fix: kept whole, with no chain after it.
+        let error = anyhow::Error::new(TransportError::Forbidden { port: "/dev/ttyACM0".into() })
+            .context("opening the link");
+        let line = Window::Failed(crate::error_line(&error)).line();
+        assert_eq!(
+            line,
+            format!(
+                "could not open the pairing window over USB: {}",
+                TransportError::Forbidden { port: "/dev/ttyACM0".into() }
+            )
+        );
+        assert!(line.contains("sudo usermod"), "{line}");
+        let open = TransportError::Open {
+            port: "/dev/ttyACM0".into(),
+            busy: true,
+            said: POISON.to_owned(),
+        };
+        let line = Window::Failed(crate::error_line(&anyhow::Error::new(open))).line();
+        assert_eq!(crate::text::poisoned(&line), None, "{line}");
+    }
+
+    #[test]
+    fn bluetooth_forget_names_the_system_settings_when_bluez_will_not_forget() {
+        let text = super::not_forgotten_text("device 44:C0");
+        assert_eq!(
+            text,
+            "could not forget device 44:C0 on this PC; remove it in the system's Bluetooth \
+             settings"
+        );
+        assert_eq!(crate::text::poisoned(&text), None, "{text}");
     }
 
     #[test]
@@ -851,8 +955,8 @@ mod tests {
             unserved(true),
             format!(
                 "wartui 44:C0 did not serve this PC over Bluetooth, and dropped it before serving \
-                 it as it drops a PC it holds no bond for, which a P4 reset or a weak signal does \
-                 too. {rest}\n{FRESH_HINT}"
+                 it as it drops a PC it holds no bond for, which a reset of the device or a weak \
+                 signal does too. {rest}\n{FRESH_HINT}"
             )
         );
     }
@@ -864,7 +968,7 @@ mod tests {
             printed(PairFailure::Unproved { found: found(None), held, error }, &Window::NotOnUsb)
         };
         assert_eq!(unproved(false), "the link closed");
-        assert_eq!(unproved(true), format!("{FRESH_HINT}\n\nCaused by:\n    the link closed"));
+        assert_eq!(unproved(true), format!("the link closed\n{FRESH_HINT}"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -875,10 +979,7 @@ mod tests {
         let unproved = PairFailure::Unproved { found: found(None), held: true, error };
         assert_eq!(
             printed(unproved, &Window::NotOnUsb),
-            format!(
-                "{FRESH_HINT}\n\nCaused by:\n    0: the device did not answer a status request\n    \
-                 1: deadline has elapsed"
-            )
+            format!("the device did not answer\n{FRESH_HINT}")
         );
     }
 }

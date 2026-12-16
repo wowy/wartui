@@ -726,7 +726,7 @@ C6, and the run prints that progress for up to 30 s. A P4 already running the im
 **A device on another major, or another build of this one, is updated all the same.** Every other
 command refuses it ("Another major or build" below), and `update-device` is the fix: its update
 travels in the part of the link every build shares, so it first prints what it found,
-`runs device firmware 1.0.0, newer than wartui 0.1.0; updating it over the frozen core`, then
+`runs other firmware, device firmware 1.0.0, newer than wartui 0.1.0; updating it`, then
 updates as above. An image that brings the device onto another major is judged the same way; the
 C6's progress is not printed for it, since this build does not read that device's lines. When the
 device already runs the image being sent, the run fails instead, with `already runs this image`:
@@ -761,9 +761,9 @@ The run fails, and the P4 keeps the image it ran, when:
   stop the transfer.
 - The P4 does not announce itself within 10 s: another program, such as a running `wartui run`,
   holds the port, or the device is still starting. Try again.
-- The P4 sends frames that fail this build's frame check, or names no image and does not answer
-  the update: it runs firmware from before the frozen core, which takes no update over its link.
-  Flash it once by hand ("Building or recovering a device").
+- The P4 sends frames this build cannot read, or names no image and does not answer the update:
+  the run says `the device runs other firmware, too old to take an update over its link`. Flash it
+  once by hand ("Building or recovering a device").
 - The P4 refuses the update: it has no second app slot, as on espflash's default partition table.
   Flash it once by hand with its own table ("Building or recovering a device").
 - The device's port stops taking the image: the run says at what percent, then that the port has
@@ -1609,9 +1609,13 @@ nothing and says how many networks it left out.
   lists each satellite in view with its signal strength and whether the fix uses it. `Esc`, `q` or
   `g` closes it.
 - **A named receiver that is missing is a fault; an unfound one is not.** `--gps` asks for a port,
-  so its absence is reported as a fault. When neither the host nor the device has a receiver, the
-  header reads `gps no receiver`. Until the device says whether its port has one, it reads
-  `gps connecting`.
+  so its absence is reported as a fault: `this PC's gps unreadable: could not read PATH`, and the
+  header reads `gps: could not read PATH`. The fault is only about a receiver on the host's USB:
+  the device's own receiver never raises it. The OS's words for it go to the log (`--log-file`).
+  A receiver the search found and lost reads `PATH is no longer attached` when it was unplugged,
+  and `PATH stopped sending NMEA` when it is still plugged in. When neither the host nor the device
+  has a receiver, the header reads `gps no receiver`. Until the device says whether its port has
+  one, it reads `gps connecting`.
 - **A fix must be recent.** Past `--gps-max-age` seconds the position falls back a tier and the
   header says `gps fix is stale`. At driving speed a minute-old fix is another neighborhood, and
   falling back beats quietly claiming it. The reader logs that age limit too, even when the receiver
@@ -1875,7 +1879,9 @@ A PC BlueZ already lists as paired is checked first. When the device refuses it 
 removed too, and the run fails: `its pairing window is most likely closed` names both fixes, the
 USB cable or a power cycle. A device that only drops this PC, or does not serve it within 40 s,
 proves nothing about the bond: `pair` removes nothing, says `A USB host may hold the device`, and
-asks for another try. When the device has forgotten this PC, `pair --fresh` removes this PC's
+asks for another try. A failure of this PC's own Bluetooth reads `this PC's Bluetooth failed the
+pairing`, or `this PC's Bluetooth service did not answer; check it is running`, and BlueZ's words
+for it go to the log (`--log-file`). When the device has forgotten this PC, `pair --fresh` removes this PC's
 pairing first and pairs again; on other OSes, remove it in the system's Bluetooth settings. `pair` saves nothing to `wartui.toml`; the next `run --link bluetooth`
 remembers the device. On other OSes `pair` opens the window and stops: the OS pairs on the first
 `--link bluetooth` connection inside it.
@@ -1907,7 +1913,9 @@ by default, removes the device from BlueZ on Linux, and says what it costs: ever
 paired with the device keeps a bond the device dropped, and cannot connect until it forgets the
 device too, in its own Bluetooth settings, and pairs again. A Bluetooth host connected when the
 bonds clear is disconnected, this PC too when `forget` runs over Bluetooth. With no bond, the
-device's window stays open until a host pairs. `forget` saves nothing to `wartui.toml` either.
+device's window stays open until a host pairs. When BlueZ will not remove the device, `forget`
+says `could not forget … on this PC; remove it in the system's Bluetooth settings`. `forget` saves
+nothing to `wartui.toml` either.
 
 **`wartui bluetooth wardrive-esp on` lets a phone app read the device as a WardriveESP board,**
 with no pairing. `off` stops it, and no word prints the setting. The device keeps it, off by
@@ -1988,7 +1996,8 @@ background link cannot hold the device's one connection. wartui subscribes withi
 
 **When the Bluetooth link does not come up**, the reason names the fix. A one-shot command such as
 `status` keeps waiting through a failed try, since the transport tries again a second later, and
-names the last one when its wait runs out:
+names the last one when its wait runs out. The OS's own words for a failure go to the log
+(`--log-file`), beside the reason:
 
 | Says                                                                  | Do                                                                   |
 |-----------------------------------------------------------------------|----------------------------------------------------------------------|
@@ -1997,6 +2006,11 @@ names the last one when its wait runs out:
 | `could not connect to XX:YY in 10s`                                   | Power the device, and come closer: a paired device is tried even when it is not heard. Another host, or a linked phone, may hold the device's one connection: USB takes it from a phone |
 | `could not connect to XX:YY in 10s, though it advertises`             | On a Mac. Come closer. If the device dropped this Mac's bond, as after `forget`, forget the device in System Settings → Bluetooth, then pair again inside the pairing window |
 | `several wartui devices advertise over Bluetooth`                     | Name one: `--device XX:YY`                                           |
+| `could not connect to XX:YY over Bluetooth; check the device is powered and in range` | Power the device, and come closer |
+| `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | Try again; if it repeats, power-cycle the device |
+| `XX:YY did not answer as a wartui device over Bluetooth`              | The address may not be a wartui device: check `--device`             |
+| `Bluetooth on this PC is not responding; check its Bluetooth service is running` | Restart the PC's Bluetooth service, or turn Bluetooth off and on |
+| `link down: the Bluetooth connection dropped`, or `link down: the device stopped answering over Bluetooth` | Nothing: the link comes back by itself when the device is in range |
 | `refused this PC over Bluetooth because they are not paired`          | `wartui bluetooth pair`; after `forget`, or a device that forgot this PC, `pair --fresh` |
 | `dropped this PC over Bluetooth before serving it`                    | Try again: an unpaired PC, a P4 reset and a weak signal read the same. Then `pair` |
 | `nothing has identified itself as a wartui device … over Bluetooth after …` | A USB host holds the device, or it is starting. Quit the USB program, or wait 15 s after it goes quiet. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
@@ -2020,7 +2034,7 @@ those counts that rose.
 ## When nothing arrives
 
 **wartui finds the device by asking.** It opens each USB serial port that could be the device, in
-turn, and never a node, and keeps the first that answers the link protocol. `run` saves that address
+turn, and never a node, and keeps the first that answers as a wartui device. `run` saves that address
 to `wartui.toml` as `[device] mac`, and the port's USB serial number as `serial`, so later runs open
 only that port. A capture given `--device` saves the named board once it answers, since naming it
 for a capture is choosing it. `update-device` over USB saves the board it found and flashed.
@@ -2038,13 +2052,16 @@ start.
 
 The header's `waiting for device` has five causes; the fault box names it:
 
-- **`link down: could not open …`**: the port is not ours. Nearly always another `wartui`, `screen`,
-  an IDE's serial monitor, or ModemManager holds it. ModemManager clears on its own: where it runs,
-  it opens each new CDC-ACM device for a few seconds to ask whether it is a modem.
+- **`link down: could not open …; another program may hold it`**: the port is not ours. Nearly
+  always another `wartui`, `screen`, an IDE's serial monitor, or ModemManager holds it.
+  ModemManager clears on its own: where it runs, it opens each new CDC-ACM device for a few
+  seconds to ask whether it is a modem. `could not open …; unplug the device and plug it back in`
+  is any other failure to open it.
 - **No fault**: the port opened and the device is not answering, or a program that took no lock on
   the port, such as `cat`, is reading its answers. A P4 that is still booting misses the one
   question; the next attempt asks again.
-- **`swept N boards and none answered`**: no USB serial port plugged in answered.
+- **`tried N USB serial ports and none answered as a wartui device`**: no USB serial port plugged
+  in answered. The log names each port and why it failed.
 - **`no wartui device found: connect its DATA port, or name one with --device PATH`**: plug the
   device's DATA port in, or name a device on another port by its path.
 - **``run `wartui update-device`: …``** or **`update wartui: …`**: the device answered, on another

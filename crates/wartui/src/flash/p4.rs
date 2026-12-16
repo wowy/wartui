@@ -21,13 +21,16 @@
 //! **A bridge this build reads only for its frozen core is updated all the same.** One on another
 //! major, or another build of this one, answers with a `Ready` whose rest this build does not
 //! read, which every other command refuses (`NotReady::Incompatible`). The core names its image,
-//! and the update needs nothing more, so this command says what it found and updates it.
+//! and the update needs nothing more, so this command says what it found and updates it. The
+//! operator reads that as other firmware, as the incompatible fault words it, and never as the
+//! frozen core.
 //!
 //! **A P4 that cannot take an update names the fix.** One running firmware from before the frozen
 //! core sends frames that fail this build's frame check, and one on espflash's default partition
 //! table refuses the `Begin`. Both need one last wired flash. A P4 that sends nothing at all is
 //! more likely held by another program, or still starting, so that advice is kept for frames that
-//! arrived garbled.
+//! arrived garbled. A silence's reason is the transport's line, which carries its own fix, so the
+//! line keeps it.
 
 use std::io::{IsTerminal, Write};
 use std::sync::{Mutex, PoisonError};
@@ -146,26 +149,30 @@ fn before_update(
     }
     if core.image == Some(*digest) {
         return Err(format!(
-            "{label} already runs this image, device firmware {}, which this build of wartui \
-             ({BRIDGE_VERSION}) reads only for its frozen core. Use a wartui built from the tree \
-             the image came from, or send a different image",
-            core.version
+            "{label} already runs this image: device firmware {}, {}, which this wartui only \
+             updates or resets. Use a wartui built from the tree the image came from, or send a \
+             different image",
+            core.version,
+            against(core)
         ));
     }
     Ok(Some(found_text(core)))
 }
 
-/// What this command says of a bridge it reads only for its frozen core, before it updates it.
-fn found_text(core: &BridgeCore) -> String {
-    let bridge = core.version;
-    let against = match core.standing {
+/// How the firmware of a bridge whose `Ready` carried `core` stands against this build's.
+fn against(core: &BridgeCore) -> String {
+    match core.standing {
         Standing::Apart { older: End::Bridge } => format!("older than wartui {BRIDGE_VERSION}"),
         Standing::Apart { older: End::Host } => format!("newer than wartui {BRIDGE_VERSION}"),
         Standing::OtherBuild | Standing::Same | Standing::Fewer { .. } => {
             format!("another build than wartui {BRIDGE_VERSION}'s")
         }
-    };
-    format!("runs device firmware {bridge}, {against}; updating it over the frozen core")
+    }
+}
+
+/// What this command says of a bridge it reads only for its frozen core, before it updates it.
+fn found_text(core: &BridgeCore) -> String {
+    format!("runs other firmware, device firmware {}, {}; updating it", core.version, against(core))
 }
 
 /// Open the link to the bridge `target` names and wait for its `Ready`: the link, which it is,
@@ -297,11 +304,7 @@ async fn open_bluetooth(
 /// found nothing arrives as the transport's own reason.
 fn no_ready_over_bluetooth(board: &str, why: &str, garbled: bool) -> String {
     if garbled {
-        format!(
-            "{board} sent frames over Bluetooth that fail this build's frame check ({why}): it \
-             runs firmware from before the frozen core, which takes no update over its link. \
-             Flash it once by hand: see {RECOVERY_ADDRESS}"
-        )
+        too_old(&format!("{board} sent frames over Bluetooth that this wartui cannot read"))
     } else {
         format!("{board} did not announce itself over Bluetooth: {why}")
     }
@@ -312,17 +315,22 @@ fn no_ready_over_bluetooth(board: &str, why: &str, garbled: bool) -> String {
 /// a held port or a bridge still starting.
 fn no_ready_text(board: &str, path: &str, why: &str, garbled: bool) -> String {
     if garbled {
-        format!(
-            "{board} on {path} sent frames that fail this build's frame check ({why}): it runs \
-             firmware from before the frozen core, which takes no update over its link. Flash it \
-             once by hand: see {RECOVERY_ADDRESS}"
-        )
+        too_old(&format!("{board} on {path} sent frames that this wartui cannot read"))
     } else {
         format!(
             "{board} on {path} did not announce itself ({why}). Another program may hold the \
              port, such as a running `wartui run`, or the device is still starting; try again"
         )
     }
+}
+
+/// `head`, then why: the device runs other firmware, too old to take an update over its link,
+/// and what fixes it.
+fn too_old(head: &str) -> String {
+    format!(
+        "{head}: the device runs other firmware, too old to take an update over its link. Flash \
+         it once by hand: see {RECOVERY_ADDRESS}"
+    )
 }
 
 /// What follows a confirm that was not seen.
@@ -343,7 +351,7 @@ fn failed_error(label: &str, failed: Failed) -> anyhow::Error {
         ),
         Failed::PortStalled { percent } => anyhow!(port_stall_text(percent)),
         Failed::Sender { failure, image_known } => anyhow!(failure_text(failure, image_known)),
-        Failed::Queue(error) => anyhow::Error::new(error).context("queueing an update op"),
+        Failed::Queue(error) => anyhow!(crate::status::send_text(&error, "the update")),
         Failed::Stopped => anyhow!(stopped_text(label)),
         Failed::NoComeBack { over: Link::Usb, secs } => anyhow!(
             "the device did not come back within {secs} s of the install; read its log on its \
@@ -401,7 +409,9 @@ fn failure_text(failure: Failure, image_known: bool) -> String {
         Failure::Refused(UpdateState::TooLarge) => {
             "the image is larger than the device's update slot".to_owned()
         }
-        Failure::Refused(state) => format!("the device refused the update: {state:?}"),
+        Failure::Refused(state) => {
+            format!("the device refused the update: {}", crate::text::update_state_text(state))
+        }
         Failure::SwitchFailed(_) => "the device received the image whole, but switching to it \
                                      failed; run update-device again"
             .to_owned(),
@@ -568,7 +578,7 @@ mod tests {
         let target = Target::Bluetooth { bridge, memory: BridgeMemory::none() };
         let refused = run(&args, target).await.unwrap_err();
         let expected = format!(
-            "{} carries no appended digest, which names the image to the P4",
+            "{} carries no appended digest, which names the image to the device",
             path.display()
         );
         assert_eq!(format!("{refused:?}"), expected);
@@ -611,15 +621,81 @@ mod tests {
     fn flash_p4_names_wired_flash_when_frames_fail_the_frame_check() {
         // A build from before the frozen core: no `Ready` of it reads, so only a wire reaches it.
         let text = no_ready_text("71:F4", "/dev/ttyACM0", "no answer in 10 s", true);
-        assert!(
-            text.contains("before the frozen core") && text.contains(RECOVERY_ADDRESS),
-            "{text}"
-        );
+        assert!(text.contains("runs other firmware") && text.contains(RECOVERY_ADDRESS), "{text}");
         let text = no_ready_over_bluetooth("71:F4", "no answer in 30 s", true);
-        assert!(
-            text.contains("before the frozen core") && text.contains(RECOVERY_ADDRESS),
-            "{text}"
-        );
+        assert!(text.contains("runs other firmware") && text.contains(RECOVERY_ADDRESS), "{text}");
+    }
+
+    #[test]
+    fn flash_p4_says_no_frozen_core_or_stack_words_when_any_line_names_the_firmware() {
+        let version = wartui_proto::bus::Version::new(BRIDGE_VERSION.major + 1, 0, 0);
+        let digest = [0x11; DIGEST_LEN];
+        let mut lines = vec![
+            no_ready_text("71:F4", "/dev/ttyACM0", "no answer in 10 s", true),
+            no_ready_over_bluetooth("71:F4", "no answer in 30 s", true),
+        ];
+        for standing in [
+            Standing::of(version, BRIDGE_VERSION, false),
+            Standing::Apart { older: End::Bridge },
+            Standing::OtherBuild,
+        ] {
+            let core = BridgeCore {
+                mac: [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0],
+                image: Some(digest),
+                version,
+                trial: wartui_proto::link::Trial::Settled,
+                uptime_ms: 400,
+                standing,
+            };
+            lines.push(found_text(&core));
+            lines.push(before_update("44:C0", &core, &digest).expect_err("already runs it"));
+        }
+        for state in [
+            UpdateState::Idle,
+            UpdateState::Receiving,
+            UpdateState::Verified,
+            UpdateState::WrongBoard,
+            UpdateState::Unknown(9),
+        ] {
+            lines.push(failure_text(Failure::Refused(state), true));
+        }
+        for error in [wartui_bridge::SendError::Full, wartui_bridge::SendError::Closed] {
+            lines.push(format!("{:?}", failed_error("71:F4", Failed::Queue(error))));
+        }
+        for line in lines {
+            assert!(!line.contains("frozen core"), "{line}");
+            assert!(!line.contains("P4"), "{line}");
+            assert!(!line.contains("Caused by"), "{line}");
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+            // `{:?}` of a state would print its variant's name.
+            assert!(!line.contains("Unknown(") && !line.contains("WrongBoard"), "{line}");
+        }
+    }
+
+    #[test]
+    fn flash_p4_keeps_the_transports_line_when_device_does_not_announce_itself() {
+        // The reason is the transport's plain line, which carries its fix; no stack's words reach
+        // it, since the transport keeps them apart.
+        let forbidden =
+            wartui_bridge::TransportError::Forbidden { port: "/dev/ttyACM0".to_owned() };
+        let open = wartui_bridge::TransportError::Open {
+            port: "/dev/ttyACM0".to_owned(),
+            busy: true,
+            said: crate::text::POISON.to_owned(),
+        };
+        for why in [forbidden.to_string(), open.to_string()] {
+            let usb = no_ready_text("71:F4", "/dev/ttyACM0", &why, false);
+            assert!(usb.contains(&format!("({why})")), "{usb}");
+            let bluetooth = no_ready_over_bluetooth("71:F4", &why, false);
+            assert!(bluetooth.ends_with(&why), "{bluetooth}");
+            for line in [usb, bluetooth] {
+                assert_eq!(crate::text::poisoned(&line), None, "{line}");
+            }
+        }
+        for reason in wartui_bridge::reasons::samples() {
+            let line = no_ready_over_bluetooth("71:F4", &reason, false);
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+        }
     }
 
     #[test]
@@ -653,13 +729,27 @@ mod tests {
             standing: Standing::of(version, BRIDGE_VERSION, false),
         };
         let refused = before_update("44:C0", &core, &digest).expect_err("a failure");
-        assert!(refused.starts_with("44:C0 already runs this image"), "{refused}");
-        assert!(refused.contains("reads only for its frozen core"), "{refused}");
-        assert!(refused.contains("a wartui built from the tree the image came from"), "{refused}");
+        assert_eq!(
+            refused,
+            format!(
+                "44:C0 already runs this image: device firmware {version}, newer than wartui \
+                 {BRIDGE_VERSION}, which this wartui only updates or resets. Use a wartui built \
+                 from the tree the image came from, or send a different image"
+            )
+        );
 
         // Another image is sent, and a readable bridge is said nothing of.
         let other = before_update("44:C0", &core, &[0x22; DIGEST_LEN]).expect("sent");
-        assert!(other.is_some_and(|found| found.contains("updating it over the frozen core")));
+        assert_eq!(
+            other.as_deref(),
+            Some(
+                format!(
+                    "runs other firmware, device firmware {version}, newer than wartui \
+                     {BRIDGE_VERSION}; updating it"
+                )
+                .as_str()
+            )
+        );
         let readable = BridgeCore { version: BRIDGE_VERSION, standing: Standing::Same, ..core };
         assert_eq!(before_update("44:C0", &readable, &digest), Ok(None));
     }
@@ -728,11 +818,12 @@ mod tests {
     }
 
     #[test]
-    fn flash_p4_keeps_queue_error_as_cause_when_an_op_cannot_be_queued() {
+    fn flash_p4_says_update_was_not_sent_when_an_op_cannot_be_queued() {
         let error = failed_error("71:F4", Failed::Queue(wartui_bridge::SendError::Full));
         assert_eq!(
             format!("{error:?}"),
-            "queueing an update op\n\nCaused by:\n    command queue full"
+            "could not send the update: too many commands are waiting for the device; run the \
+             command again"
         );
     }
 }

@@ -425,16 +425,28 @@ pub(super) fn apply(
             }
             text.push_str(&format!("; saved to {place}"));
         }
-        Err(error) => text.push_str(&unsaved(&error)),
+        Err(error) => text.push_str(unsaved(&error)),
     }
     Ok(text)
 }
 
-/// The notice suffix saying why nothing was saved.
-pub(super) fn unsaved(error: &SaveError) -> String {
+/// The notice suffix saying why nothing was saved. A file's error is neither shown nor logged:
+/// its words name no fix, and a parser's can quote a key or an excluded SSID.
+pub(super) fn unsaved(error: &SaveError) -> &'static str {
     match error {
-        SaveError::Nowhere => "; nowhere to save it — use --config".to_owned(),
-        SaveError::Invalid(_) | SaveError::Store(_) => format!("; could not save: {error}"),
+        SaveError::Nowhere => SAVE_NOWHERE,
+        SaveError::Invalid(_) | SaveError::Store(_) => "; could not save",
+    }
+}
+
+/// The notice suffix for a save with no `wartui.toml` to go to.
+const SAVE_NOWHERE: &str = "; nowhere to save it — use --config";
+
+/// What the waiting-for-GPS pop-up says when its box was not saved.
+pub(super) fn not_saved(error: &SaveError) -> String {
+    match error {
+        SaveError::Nowhere => format!("not saved: {}", SAVE_NOWHERE.trim_start_matches("; ")),
+        SaveError::Invalid(_) | SaveError::Store(_) => "not saved".to_owned(),
     }
 }
 
@@ -451,7 +463,7 @@ pub(super) fn apply_excluded(
     let saved = controls.apply_excluded(modal.form.excluded()).map_err(|Busy| ENGINE_BUSY)?;
     let saved = match saved {
         Ok(place) => format!("; saved to {place}"),
-        Err(error) => unsaved(&error),
+        Err(error) => unsaved(&error).to_owned(),
     };
     Ok(format!("excluded ssids: {}{saved}", excluded_count(modal.form.excluded())))
 }
@@ -1567,6 +1579,14 @@ mod tests {
     }
 
     #[test]
+    fn ui_says_not_saved_without_os_words_when_a_save_fails() {
+        let store = || SaveError::Store(std::io::Error::other(crate::text::POISON));
+        assert_eq!(unsaved(&store()), "; could not save");
+        assert_eq!(not_saved(&store()), "not saved");
+        assert_eq!(not_saved(&SaveError::Nowhere), "not saved: nowhere to save it — use --config");
+    }
+
+    #[test]
     fn ui_applies_pool_when_save_fails_with_pool_moved() {
         // A regular file where the config's directory should be, so the save
         // cannot create it.
@@ -1582,7 +1602,8 @@ mod tests {
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
 
         let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("could not save"), "{notice}");
+        // The OS's words name no fix, so the notice ends at the failure.
+        assert!(notice.ends_with("; could not save"), "{notice}");
         // The bridge is sent the pool whether or not the file saves.
         assert_eq!(rx.try_recv().unwrap(), Command::SetPool { pool: ChannelPool::Eu });
     }

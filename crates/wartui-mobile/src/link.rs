@@ -136,7 +136,7 @@ pub(crate) fn open(
                 .remember_in(settings.memory())
                 .may_pair(*may_pair)
                 .start()
-                .map_err(|error| wording::not_opened(&error))?;
+                .map_err(|error| not_opened(&error))?;
             Ok(Opened { link, pinned })
         }
         Opening::Usb => {
@@ -145,14 +145,24 @@ pub(crate) fn open(
                 .remember_in(settings.memory())
                 .keep_address_when_silent()
                 .start()
-                .map_err(|error| wording::not_opened(&error))?;
+                .map_err(|error| not_opened(&error))?;
             Ok(Opened { link, pinned: true })
         }
         Opening::Simulated { nodes } => {
-            let link = simulator(*nodes).map_err(|error| wording::not_simulated(&error))?;
+            let link = simulator(*nodes).map_err(|error| {
+                tracing::warn!(%error, said = error.said(), "the simulator did not start");
+                wording::NOT_SIMULATED.to_owned()
+            })?;
             Ok(Opened { link, pinned: true })
         }
     }
+}
+
+/// [`wording::NOT_CONNECTED`] for a transport that did not start, its `error` logged with the
+/// stack's words beside it.
+fn not_opened(error: &TransportError) -> String {
+    tracing::warn!(%error, said = error.said(), "the link did not start");
+    wording::NOT_CONNECTED.to_owned()
 }
 
 /// One round of the wait for the bridge over `link`, ended at the first news, keeping a notice in
@@ -168,6 +178,8 @@ pub(crate) async fn ready_round(
 
 #[cfg(test)]
 mod tests {
+    use wartui_bridge::pipe::RadioErrorKind;
+
     use super::*;
 
     /// A locally administered address.
@@ -191,5 +203,30 @@ mod tests {
     #[test]
     fn link_refuses_a_port_when_named_as_the_device() {
         assert!(spec(Some("/dev/ttyACM0"), None).is_err());
+    }
+
+    /// A stack's words, which no line the phone shows may hold.
+    const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
+
+    #[test]
+    fn link_open_says_simulator_did_not_start_when_simulator_fails() {
+        let simulator: Simulator = Arc::new(|_| {
+            Err(TransportError::Radio { kind: RadioErrorKind::Other, said: POISON.to_owned() })
+        });
+        let opened =
+            open(&Opening::Simulated { nodes: 3 }, None, None, &simulator, &Settings::default());
+        assert_eq!(opened.err().as_deref(), Some(wording::NOT_SIMULATED));
+    }
+
+    #[test]
+    fn link_not_opened_says_could_not_connect_when_transport_fails_in_stack_words() {
+        let failures = [
+            TransportError::open("usb:1a86:55d3", &std::io::Error::other(POISON)),
+            TransportError::Radio { kind: RadioErrorKind::Other, said: POISON.to_owned() },
+            TransportError::Bluetooth(POISON.to_owned()),
+        ];
+        for error in failures {
+            assert_eq!(not_opened(&error), wording::NOT_CONNECTED, "{error}");
+        }
     }
 }

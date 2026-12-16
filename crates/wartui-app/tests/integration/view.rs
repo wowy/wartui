@@ -892,6 +892,7 @@ fn view_lists_link_fault_of_its_kind_when_transport_names_a_cause() {
     };
     assert_eq!(kind(DisconnectCause::NotBonded), LinkFaultKind::NotBonded);
     assert_eq!(kind(DisconnectCause::MaybeNotBonded), LinkFaultKind::MaybeNotBonded);
+    assert_eq!(kind(DisconnectCause::RadioFailed), LinkFaultKind::RadioFailed);
     assert_eq!(kind(DisconnectCause::RadioOff), LinkFaultKind::RadioOff);
     assert_eq!(kind(DisconnectCause::NotAuthorized), LinkFaultKind::NotAuthorized);
     assert_eq!(kind(DisconnectCause::StaleBond), LinkFaultKind::StaleBond);

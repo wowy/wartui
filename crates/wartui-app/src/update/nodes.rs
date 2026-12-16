@@ -333,7 +333,7 @@ pub enum Failed {
     #[error("canceled")]
     Canceled,
     /// The bridge shares only the frozen core with this host, which carries no node update.
-    #[error("the device {} shares only the frozen core with this host", .0.version)]
+    #[error("the device runs other firmware, {}: update it", .0.version)]
     Incompatible(BridgeCore),
     /// `failed` of `total` nodes did not update.
     #[error("{failed} of {total} nodes failed")]

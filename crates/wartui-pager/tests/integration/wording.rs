@@ -1,11 +1,13 @@
 //! The Pager's words call the board a device and name none of its parts: no text it words for the
-//! operator says "bridge", "CH343", "carrier" or the chip `C5`, or a state named for them. Over
+//! operator says "bridge", "CH343", "carrier" or the chip `C5`, or a state named for them. None
+//! holds a stack's own words or a remedy only a desktop has (`wartui_bridge::reasons`). Over
 //! Bluetooth, none names what owns the Pager's adapter, a protocol's parts, or a desktop's command.
 
 use crate::common::{
-    BOARDS, SIZES, every_fault, every_note, every_pair_failure, every_pair_step, fleet_of,
-    longest_view, on_usb, paired, searching, view, with_sky,
+    BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
+    every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
 };
+use wartui_app::capture::Deleted;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
@@ -13,6 +15,8 @@ use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, ReceiverPort, ReceiverStatus,
     ReceiverSummary, ReceiverView, View,
 };
+use wartui_bridge::pipe::RadioErrorKind;
+use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
 use wartui_core::space::{RESERVE, WARN};
@@ -55,8 +59,8 @@ fn assert_plain_bluetooth(text: &str) {
 }
 
 /// Fails when `text` says a word an everyday screen never says: the board's parts, the states
-/// named for them, or the chip `C5` as a word of its own. A `:` joins a word, so an address's
-/// octet is never read as the chip.
+/// named for them, the chip `C5` as a word of its own, a stack's words, or a desktop's remedy. A
+/// `:` joins a word, so an address's octet is never read as the chip.
 fn assert_plain(text: &str) {
     let lower = text.to_lowercase();
     for word in ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"] {
@@ -64,6 +68,118 @@ fn assert_plain(text: &str) {
     }
     let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
     assert!(!text.split(|c: char| !joined(c)).any(|word| word == "C5"), "C5: {text}");
+    assert_eq!(stack_words_in(text), None, "{text}");
+    assert_eq!(desktop_words_in(text), None, "{text}");
+}
+
+/// Every cause a transport gives a link's end.
+const EVERY_CAUSE: [DisconnectCause; 13] = [
+    DisconnectCause::Other,
+    DisconnectCause::RadioFailed,
+    DisconnectCause::UsbTookBridge,
+    DisconnectCause::AwaitingPairing,
+    DisconnectCause::AwaitingReady,
+    DisconnectCause::NotBonded,
+    DisconnectCause::MaybeNotBonded,
+    DisconnectCause::RadioOff,
+    DisconnectCause::NotAuthorized,
+    DisconnectCause::StaleBond,
+    DisconnectCause::NoBond,
+    DisconnectCause::NotAdvertising,
+    DisconnectCause::SeveralAdvertising,
+];
+
+/// Every kind of a running capture's link fault.
+const EVERY_KIND: [LinkFaultKind; 10] = [
+    LinkFaultKind::NotBonded,
+    LinkFaultKind::MaybeNotBonded,
+    LinkFaultKind::RadioFailed,
+    LinkFaultKind::RadioOff,
+    LinkFaultKind::NotAuthorized,
+    LinkFaultKind::StaleBond,
+    LinkFaultKind::NoBond,
+    LinkFaultKind::NotAdvertising,
+    LinkFaultKind::SeveralAdvertising,
+    LinkFaultKind::Other,
+];
+
+#[test]
+fn wording_is_plain_when_any_transport_line_ends_the_link_under_any_cause() {
+    for reason in reasons::samples() {
+        for cause in EVERY_CAUSE {
+            for why in [
+                NotReady::Down { reason: reason.clone(), cause },
+                NotReady::Retried { reason: reason.clone(), cause },
+            ] {
+                assert_plain(&wording::not_ready(&why));
+            }
+        }
+        for kind in EVERY_KIND {
+            let text = wording::fault(&Fault::LinkDown(LinkFault { kind, detail: reason.clone() }));
+            assert!(text.starts_with("link down: "), "{text}");
+            assert_plain(&text);
+        }
+    }
+}
+
+#[test]
+fn wording_shows_transport_line_as_it_is_when_pager_has_no_words_of_its_own() {
+    // The transport's lines are plain, so one that names no desktop remedy reaches the screen whole.
+    assert_eq!(
+        LONG_REASON,
+        TransportError::AmbiguousName {
+            spec: "C4".to_owned(),
+            boards: "02:00:5E:10:96:C4, 02:00:5E:10:44:C4".to_owned(),
+        }
+        .to_string()
+    );
+    for reason in
+        [reasons::USB_DROPPED.to_owned(), reasons::connect_failed("9D:6C"), LONG_REASON.to_owned()]
+    {
+        let cause = DisconnectCause::Other;
+        assert_eq!(wording::not_ready(&NotReady::Down { reason: reason.clone(), cause }), reason);
+        let link = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+        assert_eq!(wording::fault(&Fault::LinkDown(link)), format!("link down: {reason}"));
+    }
+}
+
+#[test]
+fn wording_gives_pagers_words_when_transport_line_names_a_desktop_remedy() {
+    let port = "/dev/ttyACM0";
+    let cases = [
+        (TransportError::NoBridgeFound.to_string(), wording::NO_BRIDGE),
+        (reasons::silent(port, 6), wording::NO_ANSWER),
+        (TransportError::Forbidden { port: port.to_owned() }.to_string(), wording::USB_REFUSED),
+        (reasons::LIST_FAILED.to_owned(), wording::USB_NOT_LISTED),
+        (reasons::NO_ADAPTER.to_owned(), wording::ADAPTER_ABSENT),
+        (
+            TransportError::AmbiguousBridge { boards: port.to_owned() }.to_string(),
+            wording::CANNOT_CONNECT,
+        ),
+        (
+            TransportError::NotBonded { bridge: "9D:6C".to_owned() }.to_string(),
+            wording::CANNOT_CONNECT,
+        ),
+    ];
+    let cause = DisconnectCause::Other;
+    for (reason, said) in cases {
+        assert!(desktop_words_in(&reason).is_some(), "{reason}");
+        assert_eq!(wording::not_ready(&NotReady::Retried { reason: reason.clone(), cause }), said);
+        let link = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+        assert_eq!(wording::fault(&Fault::LinkDown(link)), format!("link down: {said}"));
+    }
+    // The radio's lines are worded by the cause each stands for.
+    let not_responding = NotReady::Down { reason: reasons::RADIO_NOT_RESPONDING.to_owned(), cause };
+    assert_eq!(
+        wording::not_ready(&not_responding),
+        "the Pager's Bluetooth failed; if it stays, press B and start again"
+    );
+    let forgot =
+        LinkFault { kind: LinkFaultKind::Other, detail: reasons::DEVICE_FORGOT.to_owned() };
+    assert_eq!(
+        wording::fault(&Fault::LinkDown(forgot)),
+        "link down: the device is not paired with this Pager: pick Pair device on Home"
+    );
 }
 
 #[test]
@@ -411,10 +527,8 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
             assert_plain_bluetooth(wording::home_item(item, link));
         }
     }
-    assert_eq!(
-        wording::link_unsaved("wartui.toml: permission denied"),
-        "the link is kept for this run only, not saved: wartui.toml: permission denied"
-    );
+    assert_eq!(wording::LINK_UNSAVED, "the link is kept for this run only: it could not be saved");
+    assert_plain_bluetooth(wording::LINK_UNSAVED);
 }
 
 #[test]
@@ -444,11 +558,7 @@ fn pairing_wording_is_plain_when_given_any_result() {
     assert_eq!(wording::paired(&paired(true)), "already paired with 9D:6C");
     for failure in every_pair_failure() {
         let text = wording::pair_failure(&failure);
-        assert_plain(&text);
-        // A failure of the Pager's own Bluetooth ends in the stack's words.
-        if !text.contains("the Pager's Bluetooth failed") {
-            assert_plain_bluetooth(&text);
-        }
+        assert_plain_bluetooth(&text);
         let said = match failure {
             PairFailure::NotFound(TransportError::NotFound { bridge: Some(_), .. }) => {
                 "9D:6C was not heard over Bluetooth: check it is powered and near"
@@ -479,7 +589,6 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
     let pair = "pick Pair device on Home";
     let none_near = TransportError::NotFound { bridge: Some(bridge()), secs: 12 };
     let several = TransportError::SeveralAdvertising { bridges: "9D:6C, 44:C0".to_owned() };
-    let failed = TransportError::Bluetooth("the device is gone".to_owned());
     let off = "the radio is off: turn it on in this PC's settings".to_owned();
     vec![
         (
@@ -531,10 +640,17 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
             "the Pager's Bluetooth is off",
         ),
         (
+            DisconnectCause::RadioFailed,
+            LinkFaultKind::RadioFailed,
+            wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned(),
+            "the Pager's Bluetooth failed; if it stays, ",
+        ),
+        // Shown as the transport words it.
+        (
             DisconnectCause::Other,
             LinkFaultKind::Other,
-            failed.to_string(),
-            "the Pager's Bluetooth failed: the device is gone",
+            wartui_bridge::reasons::BLUETOOTH_DROPPED.to_owned(),
+            wartui_bridge::reasons::BLUETOOTH_DROPPED,
         ),
     ]
 }
@@ -559,11 +675,91 @@ fn bluetooth_wording_names_the_pagers_answer_when_the_link_is_down() {
 
 #[test]
 fn bluetooth_wording_says_to_start_again_when_the_radio_died_in_a_capture() {
-    let detail = TransportError::Bluetooth("the device is gone".to_owned()).to_string();
-    let fault = Fault::LinkDown(LinkFault { kind: LinkFaultKind::Other, detail });
+    let detail = wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned();
+    let fault = Fault::LinkDown(LinkFault { kind: LinkFaultKind::RadioFailed, detail });
     assert_eq!(
         wording::fault(&fault),
-        "link down: the Pager's Bluetooth failed: the device is gone; if it stays, stop the \
-         capture and start again"
+        "link down: the Pager's Bluetooth failed; if it stays, stop the capture and start again"
     );
+    let why = NotReady::Down {
+        reason: wartui_bridge::reasons::RADIO_NOT_RESPONDING.to_owned(),
+        cause: DisconnectCause::RadioFailed,
+    };
+    assert_eq!(
+        wording::not_ready(&why),
+        "the Pager's Bluetooth failed; if it stays, press B and start again"
+    );
+}
+
+#[test]
+fn pairing_wording_leaves_out_stack_words_when_the_pagers_bluetooth_fails() {
+    let radio = TransportError::Radio { kind: RadioErrorKind::Other, said: POISON.to_owned() };
+    for failure in [
+        PairFailure::NotFound(TransportError::Bluetooth(POISON.to_owned())),
+        PairFailure::NotFound(radio),
+        PairFailure::Unavailable(POISON.to_owned()),
+        PairFailure::Stack(POISON.to_owned()),
+    ] {
+        assert_eq!(wording::pair_failure(&failure), "the Pager's Bluetooth failed; try again");
+    }
+    let unpaired = PairFailure::CouldNotPair { found: heard(), why: POISON.to_owned() };
+    assert_eq!(wording::pair_failure(&unpaired), "could not pair with 9D:6C; try again");
+}
+
+#[test]
+fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
+    let failed = || SaveError::Store(std::io::Error::other(POISON));
+    assert_eq!(wording::unsaved(&failed()), "; could not save");
+    let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
+    let text = wording::applied(&SettingsEdit::default(), None, &applied);
+    assert_eq!(text, "settings applied; could not save");
+}
+
+#[test]
+fn wording_names_the_file_alone_when_a_delete_fails_in_os_words() {
+    let path = std::path::PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
+    let failures = vec![(path, std::io::Error::other(POISON))];
+    let text = wording::deleted(&Deleted { captures: 6, exports: 0, failures });
+    assert_eq!(text, "deleted 6 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted");
+    assert_plain(&text);
+}
+
+#[test]
+fn receiver_wording_says_unreadable_alone_when_the_receiver_fails_in_os_words() {
+    let failed = ReceiverView {
+        summary: ReceiverSummary::Failed { reason: POISON.to_owned() },
+        status: ReceiverStatus::Failed { reason: POISON.to_owned() },
+        ..receiver(&on_usb(with_sky(9)))
+    };
+    assert_eq!(wording::receiver_summary(&failed), "the Pager's gps unreadable");
+    assert_eq!(wording::receiver_status_on(Some(&failed)), "failed");
+    assert_eq!(wording::receiver_status(Some(&failed)), "failed");
+    let fault = wording::fault(&Fault::GpsUnreadable { reason: POISON.to_owned() });
+    assert_eq!(fault, "the Pager's gps unreadable");
+}
+
+#[test]
+fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
+    use wartui_app::export::ExportError;
+    use wartui_app::upload::{Refusal, SendError, SiteError};
+    use wartui_core::store::UploadSite;
+
+    let poison = || std::io::Error::other(POISON);
+    let site = |error| wording::site_error(UploadSite::Wigle, &error);
+    let lines = [
+        wording::refusal(&Refusal::Write(poison())),
+        wording::export_failed(&ExportError::Create(poison())),
+        site(SiteError::Unsent { url: "http://127.0.0.1:9".to_owned(), error: POISON.to_owned() }),
+        site(SiteError::Unreached {
+            url: "http://127.0.0.1:9".to_owned(),
+            error: POISON.to_owned(),
+        }),
+        site(SiteError::Unread { error: POISON.to_owned() }),
+        wording::send_error(UploadSite::Wdgwars, &SendError::NoConsent),
+    ];
+    for line in &lines {
+        assert_plain(line);
+        assert!(!line.contains("257"), "{line}");
+    }
+    assert_eq!(lines[2], "WiGLE could not be reached: check the Pager's connection");
 }

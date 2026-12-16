@@ -160,7 +160,7 @@ async fn session_scans_wifi_only_when_started_without_bluetooth() {
 }
 
 #[test]
-fn session_config_names_directory_when_it_cannot_be_created() {
+fn session_config_says_file_not_created_when_loot_cannot_be_made() {
     let dir = tempfile::tempdir().expect("a temp dir");
     // A file where the directory would go.
     let blocked = dir.path().join("loot");
@@ -175,10 +175,8 @@ fn session_config_names_directory_when_it_cannot_be_created() {
         None,
     )
     .expect_err("refused");
-    assert!(
-        refused.starts_with(&format!("creating {}", blocked.join("wartui").display())),
-        "{refused}"
-    );
+    // The OS's words go to the log, not the screen.
+    assert_eq!(refused, "could not create the capture file");
 }
 
 #[test]

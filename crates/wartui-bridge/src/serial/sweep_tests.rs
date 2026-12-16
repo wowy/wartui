@@ -13,7 +13,7 @@ use wartui_proto::link::HostToBridge;
 use wartui_proto::mac::{self, Mac};
 
 use super::fake::{Behavior, FakePorts};
-use super::{Cadence, SerialTransport, probe};
+use super::{Cadence, Down, Pass, SerialTransport, probe, sweep};
 use crate::ports::{
     CH343_PID, CH343_VID, ESPRESSIF_VID, PortCandidate, SERIAL_JTAG_PID, candidate,
 };
@@ -156,12 +156,28 @@ async fn serial_sweep_passes_over_board_when_it_talks_and_none_of_it_is_the_prot
     let fake = FakePorts::default();
     fake.attach(ch343(ACM0, SERIAL_A), Behavior::Garbage)
         .attach(ch343(ACM1, SERIAL_B), Behavior::Silent);
-    let mut handle = start(SerialTransport::new(fake.ports()).reconnect_delay(TICK));
+    let transport = SerialTransport::new(fake.ports()).cadence(cadence());
+    let (_handle, mut plumbing) = crate::link_pair();
 
     // A pass that read fewer than the garble limit before the board's window closed says it
-    // was silent instead, and the next pass reads more.
-    let talking = "/dev/ttyACM0 is talking, and none of it is the link protocol";
-    disconnected_until(&mut handle, |reason| reason.contains(talking)).await;
+    // was silent instead, and the next pass reads more. A pass of several boards gives one
+    // reason, and each board's goes to the log as its words.
+    let talking = "/dev/ttyACM0: /dev/ttyACM0 is talking, but not as a wartui device";
+    let pass = async {
+        loop {
+            match sweep(&transport, &mut plumbing, None, None, true).await {
+                Pass::Failed { down: Down { reason, said: Some(said) }, .. }
+                    if said.contains(talking) =>
+                {
+                    return reason;
+                }
+                Pass::Failed { .. } => {}
+                Pass::HandleDropped | Pass::Connected(_) => panic!("nothing answered"),
+            }
+        }
+    };
+    let reason = tokio::time::timeout(WITHIN * 3, pass).await.expect("in time");
+    assert_eq!(reason, "tried 2 USB serial ports and none answered as a wartui device");
     assert_eq!(fake.opened()[..2], [ACM0, ACM1]);
 }
 
@@ -198,7 +214,7 @@ async fn serial_sweep_waits_for_settled_board_when_it_is_unplugged() {
     let opened = fake.opened();
 
     fake.unplug(path);
-    let gone = format!("the device {} is no longer attached", mac::full(&settled));
+    let gone = format!("the device {} is no longer attached", mac::short(&settled));
     disconnected_until(&mut handle, |reason| reason == gone).await;
     assert_eq!(fake.opened(), opened, "nothing more was opened");
 }
@@ -260,10 +276,7 @@ async fn serial_link_reports_listing_failure_when_ports_cannot_be_listed() {
     fake.attach(ch343(ACM0, SERIAL_A), bridge(1)).fail_list();
     let mut handle = start(SerialTransport::new(fake.ports()));
 
-    assert_eq!(
-        disconnected(&mut handle).await,
-        "could not list serial ports: the fake will not list"
-    );
+    assert_eq!(disconnected(&mut handle).await, "could not list this PC's serial ports");
     assert!(fake.opened().is_empty());
 }
 
@@ -303,7 +316,7 @@ async fn serial_link_asks_once_when_named_path_is_not_a_ch343() {
     let mut handle = start(transport);
 
     let reason = disconnected(&mut handle).await;
-    assert!(reason.starts_with("nothing on /dev/ttyACM0 answered the link protocol"), "{reason}");
+    assert!(reason.starts_with("nothing on /dev/ttyACM0 answered as a wartui device"), "{reason}");
     // The next attempt waits a minute, longer than the test, so this is one connection's.
     assert_eq!(fake.opened(), [ACM0]);
     assert_eq!(fake.decoded(ACM0), [HostToBridge::Identify]);
@@ -379,4 +392,80 @@ async fn serial_probe_reports_port_unopened_when_open_is_refused() {
     let probed = probe(&fake.ports(), ch343(ACM0, SERIAL_A)).await;
     assert!(!probed.opened);
     assert_eq!(probed.mac, None);
+}
+
+// The OS's words.
+
+/// The OS's words at their worst: an errno, a library's name and the stack's terms.
+const POISON: &str = "Device or resource busy (os error 16) CDC-ACM GATT status 257";
+
+/// That `reason`, a line a screen shows, holds none of [`POISON`].
+fn assert_plain(reason: &str) {
+    assert_eq!(crate::reasons::stack_words_in(reason), None, "{reason}");
+    assert!(!reason.contains("16") && !reason.contains("257"), "{reason}");
+}
+
+#[tokio::test]
+async fn serial_link_keeps_os_words_out_of_reason_when_port_will_not_open() {
+    for (kind, said) in [
+        (ErrorKind::ResourceBusy, "could not open /dev/ttyACM0; another program may hold it"),
+        (ErrorKind::NotFound, "could not open /dev/ttyACM0; unplug the device and plug it back in"),
+        (ErrorKind::Other, "could not open /dev/ttyACM0; unplug the device and plug it back in"),
+    ] {
+        let fake = FakePorts::default();
+        fake.attach(ch343(ACM0, SERIAL_A), Behavior::RefusedSaying(kind, POISON));
+        let mut handle = start(SerialTransport::new(fake.ports()));
+
+        let reason = disconnected(&mut handle).await;
+        assert_plain(&reason);
+        assert_eq!(reason, said, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn serial_link_keeps_os_words_out_of_reason_when_port_will_not_split() {
+    let fake = FakePorts::default();
+    fake.attach(ch343(ACM0, SERIAL_A), Behavior::Unsplittable(POISON));
+    let mut handle = start(SerialTransport::new(fake.ports()));
+
+    let reason = disconnected(&mut handle).await;
+    assert_plain(&reason);
+    assert_eq!(reason, "could not use /dev/ttyACM0; unplug the device and plug it back in");
+}
+
+#[tokio::test]
+async fn serial_link_keeps_os_words_out_of_reason_when_read_fails() {
+    let fake = FakePorts::default();
+    fake.attach(ch343(ACM0, SERIAL_A), bridge(1));
+    let mut handle = start(SerialTransport::new(fake.ports()).reconnect_delay(TICK));
+    connected(&mut handle).await;
+
+    fake.unplug_saying(ACM0, POISON);
+    let reason = disconnected(&mut handle).await;
+    assert_plain(&reason);
+    assert_eq!(reason, crate::reasons::USB_DROPPED);
+}
+
+#[tokio::test]
+async fn serial_link_keeps_os_words_out_of_reason_when_ports_cannot_be_listed() {
+    let fake = FakePorts::default();
+    fake.fail_list_saying(POISON);
+    let mut handle = start(SerialTransport::new(fake.ports()));
+
+    let reason = disconnected(&mut handle).await;
+    assert_plain(&reason);
+    assert_eq!(reason, "could not list this PC's serial ports");
+}
+
+#[tokio::test]
+async fn serial_sweep_keeps_each_ports_reason_out_of_its_own_when_several_fail() {
+    // Each port's reason, and the OS's words in it, go to the log.
+    let fake = FakePorts::default();
+    fake.attach(ch343(ACM0, SERIAL_A), Behavior::RefusedSaying(ErrorKind::ResourceBusy, POISON))
+        .attach(ch343(ACM1, SERIAL_B), Behavior::Silent);
+    let mut handle = start(SerialTransport::new(fake.ports()));
+
+    let reason = disconnected(&mut handle).await;
+    assert_plain(&reason);
+    assert_eq!(reason, "tried 2 USB serial ports and none answered as a wartui device");
 }

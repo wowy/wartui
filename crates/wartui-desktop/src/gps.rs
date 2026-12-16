@@ -196,22 +196,82 @@ pub fn spawn(config: GpsConfig) -> Gps {
 fn spawn_on(config: GpsConfig, ports: Arc<dyn ReceiverPorts>) -> Gps {
     let gps = Gps::for_reader(config.port.is_some(), config.baud.is_some(), config.max_age);
     let worker = gps.clone();
+    let named = config.port.clone();
     let started = std::thread::Builder::new()
         .name("wartui-gps".to_owned())
-        .spawn(move || Reader { gps: &worker, ports: ports.as_ref() }.read_forever(&config));
+        .spawn(move || Reader::new(&worker, ports.as_ref()).read_forever(&config));
     if let Err(e) = started {
-        gps.set_status(GpsStatus::Failed(format!("starting the reader thread: {e}")));
+        let what = named.as_deref().unwrap_or("the GPS receiver");
+        tracing::warn!(error = %e, "the GPS reader thread did not start");
+        gps.set_status(GpsStatus::Failed(could_not_read(what)));
     }
     gps
+}
+
+/// What the view says of a port the reader could not open or read. The OS's words go to the log
+/// ([`Reader::log_failure`]), never to the screen.
+fn could_not_read(port: &str) -> String {
+    format!("could not read {port}")
+}
+
+/// What the view says of a searched port that left the OS's listing: it was unplugged.
+fn no_longer_attached(port: &str) -> String {
+    format!("{port} is no longer attached")
+}
+
+/// What the view says of a searched port still listed that stopped talking: reconfigured, a
+/// failing cable, or held by another program, so the line names no cable.
+fn stopped_sending(port: &str) -> String {
+    format!("{port} stopped sending NMEA")
+}
+
+/// What the view says of a named port that opened and answered no NMEA.
+fn answered_no_nmea(port: &str) -> String {
+    format!("{port} answered no NMEA at any rate tried")
+}
+
+/// What the view says when the receiver ended the read.
+const PORT_CLOSED: &str = "the receiver closed the port";
+
+/// One instance of every reason the reader sets as [`GpsStatus::Failed`], for a front end's
+/// wording tests. Each is plain at its source, so a front end shows it whole.
+#[must_use]
+pub fn failure_samples() -> Vec<String> {
+    let port = "/dev/ttyACM0";
+    vec![
+        could_not_read(port),
+        could_not_read("the GPS receiver"),
+        no_longer_attached(port),
+        stopped_sending(port),
+        answered_no_nmea(port),
+        PORT_CLOSED.to_owned(),
+    ]
 }
 
 /// The reader thread's view: the receiver it feeds, and the ports it reads.
 struct Reader<'a> {
     gps: &'a Gps,
     ports: &'a dyn ReceiverPorts,
+    /// The failure last logged, until a port opens: a port that keeps failing is retried every
+    /// backoff, and logs once.
+    logged: std::cell::RefCell<Option<String>>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(gps: &'a Gps, ports: &'a dyn ReceiverPorts) -> Self {
+        Self { gps, ports, logged: std::cell::RefCell::default() }
+    }
+
+    /// Log `said`, the OS's words for a failure the view words as `reason`, unless it was the
+    /// last failure logged.
+    fn log_failure(&self, reason: &str, said: &dyn std::fmt::Display) {
+        let mut logged = self.logged.borrow_mut();
+        if logged.as_deref() != Some(reason) {
+            tracing::warn!(reason, %said, "the GPS port failed");
+            *logged = Some(reason.to_owned());
+        }
+    }
+
     /// Whether the reader should let go of what it is doing: stopping, or standing down.
     fn halted(&self) -> bool {
         self.gps.is_stopped() || self.gps.is_suspended()
@@ -272,7 +332,13 @@ impl Reader<'_> {
                 if self.halted() {
                     continue;
                 }
-                let why = |path: &str| why_not(self.ports, path);
+                let why = |path: &str| {
+                    let (reason, said) = why_not(self.ports, path);
+                    if let Some(said) = said {
+                        self.log_failure(&reason, &said);
+                    }
+                    reason
+                };
                 self.gps.set_status(nothing_found(config.port.as_deref(), lost.as_deref(), why));
                 self.pause(backoff);
                 backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -288,11 +354,12 @@ impl Reader<'_> {
 
             match self.ports.open(&port, baud) {
                 Ok(handle) => {
+                    self.logged.replace(None);
                     if !matches!(self.gps.view().status, GpsStatus::Fixed { .. }) {
                         self.gps.set_status(GpsStatus::Searching);
                     }
                     let opened = Instant::now();
-                    let Some(reason) = self.read_port(handle) else {
+                    let Some(reason) = self.read_port(&port, handle) else {
                         // Halted, not failed: nothing is retried or backed off. A stand-down is
                         // handled at the top of the loop, and one already lifted reopens the
                         // settled port.
@@ -314,7 +381,11 @@ impl Reader<'_> {
                     self.gps.set_status(GpsStatus::Failed(reason));
                 }
                 Err(_) if self.halted() => continue,
-                Err(e) => self.gps.set_status(GpsStatus::Failed(format!("{port}: {e}"))),
+                Err(e) => {
+                    let reason = could_not_read(&port);
+                    self.log_failure(&reason, &e);
+                    self.gps.set_status(GpsStatus::Failed(reason));
+                }
             }
 
             // Look past a port that keeps failing or has gone, unless the operator named it:
@@ -326,11 +397,7 @@ impl Reader<'_> {
                 // still there that stopped talking is reconfigured, a failing cable, or held by
                 // another program, and sending the operator to check a plugged-in cable wastes the
                 // one thing the note buys.
-                lost = Some(if gone {
-                    format!("{port} is no longer attached")
-                } else {
-                    format!("{port} stopped sending NMEA")
-                });
+                lost = Some(if gone { no_longer_attached(&port) } else { stopped_sending(&port) });
                 settled = None;
                 self.gps.unsettle();
             }
@@ -400,14 +467,14 @@ impl Reader<'_> {
         sample
     }
 
-    /// Read until the port fails, returning why in terms fit to show a user, or `None` when the
-    /// reader was halted (stopped or standing down) rather than the port failing.
-    fn read_port(&self, mut port: Box<dyn Read + Send>) -> Option<String> {
+    /// Read `path`'s `port` until it fails, returning why in terms fit to show a user, or `None`
+    /// when the reader was halted (stopped or standing down) rather than the port failing.
+    fn read_port(&self, path: &str, mut port: Box<dyn Read + Send>) -> Option<String> {
         let mut lines = Lines::default();
         let mut buf = [0u8; 512];
         while !self.halted() {
             match port.read(&mut buf) {
-                Ok(0) => return Some("the receiver closed the port".to_owned()),
+                Ok(0) => return Some(PORT_CLOSED.to_owned()),
                 Ok(n) => {
                     let now_ms = jiff::Timestamp::now().as_millisecond();
                     lines.push(&buf[..n], |line| self.gps.feed(line, now_ms));
@@ -415,7 +482,11 @@ impl Reader<'_> {
                 // Silence does not break the port, but it still ages the retained fix.
                 Err(e) if e.kind() == ErrorKind::TimedOut => {}
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Some(e.to_string()),
+                Err(e) => {
+                    let reason = could_not_read(path);
+                    self.log_failure(&reason, &e);
+                    return Some(reason);
+                }
             }
             self.gps.tick(jiff::Timestamp::now().as_millisecond());
         }
@@ -445,13 +516,13 @@ fn nothing_found(
     }
 }
 
-/// Why a named port produced no receiver, in the OS's own words where it has any.
-fn why_not(ports: &dyn ReceiverPorts, path: &str) -> String {
+/// Why a named port produced no receiver, and the OS's own words when it has any, for the log.
+fn why_not(ports: &dyn ReceiverPorts, path: &str) -> (String, Option<String>) {
     match ports.open(path, BAUD_LADDER[0]) {
-        Err(e) => format!("{path}: {e}"),
+        Err(e) => (could_not_read(path), Some(e.to_string())),
         // It opened, so it is there and it is not a receiver — or not one talking
         // NMEA, which a u-blox configured to emit only UBX binary is not.
-        Ok(_) => format!("{path} answered no NMEA at any rate tried"),
+        Ok(_) => (answered_no_nmea(path), None),
     }
 }
 
@@ -494,6 +565,8 @@ mod tests {
     enum Script {
         /// Refuse to open, for this reason.
         Refuse(ErrorKind),
+        /// Refuse to open, in these words.
+        RefuseSaying(&'static str),
         /// Yield these bytes, then report the port closed (`Ok(0)`).
         Ends(Vec<u8>),
         /// Yield these bytes, then time out on every read.
@@ -561,6 +634,7 @@ mod tests {
             let (bytes, ends) = match bench.scripts.get(path) {
                 None => return Err(ErrorKind::NotFound.into()),
                 Some(Script::Refuse(kind)) => return Err((*kind).into()),
+                Some(Script::RefuseSaying(said)) => return Err(std::io::Error::other(*said)),
                 Some(Script::Ends(bytes)) => (bytes.clone(), true),
                 Some(Script::Quiet(bytes)) => (bytes.clone(), false),
             };
@@ -680,14 +754,25 @@ mod tests {
     }
 
     #[test]
-    fn gps_reader_fails_with_os_reason_when_named_port_will_not_open() {
+    fn gps_reader_fails_without_os_words_when_named_port_will_not_open() {
+        // The OS's words go to the log; the view names the port.
         let ports = FakePorts::default();
         ports.script("/dev/ttyACM0", Script::Refuse(ErrorKind::PermissionDenied));
         let gps = spawn_on(GpsConfig::pinned("/dev/ttyACM0"), ports.shared());
-        let reason = std::io::Error::from(ErrorKind::PermissionDenied);
-        let want = GpsStatus::Failed(format!("/dev/ttyACM0: {reason}"));
+        let want = GpsStatus::Failed("could not read /dev/ttyACM0".to_owned());
         assert!(eventually(|| gps.view().status == want), "{:?}", gps.view());
         gps.stop();
+    }
+
+    #[test]
+    fn gps_why_not_keeps_os_words_apart_when_named_port_will_not_open() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Refuse(ErrorKind::ResourceBusy));
+        let (reason, said) = why_not(&ports, "/dev/ttyACM0");
+        assert_eq!(reason, "could not read /dev/ttyACM0");
+        let busy = std::io::Error::from(ErrorKind::ResourceBusy).to_string();
+        assert_eq!(said, Some(busy));
+        assert_eq!(wartui_bridge::reasons::stack_words_in(&reason), None);
     }
 
     #[test]
@@ -750,10 +835,52 @@ mod tests {
         let stopped = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
         stopped.stop();
         for gps in [&suspended, &stopped] {
-            let reader = Reader { gps, ports: &ports };
+            let reader = Reader::new(gps, &ports);
             let port = ports.open("/dev/ttyACM0", BAUD_LADDER[0]).expect("a scripted port");
-            assert_eq!(reader.read_port(port), None);
+            assert_eq!(reader.read_port("/dev/ttyACM0", port), None);
         }
+    }
+
+    #[test]
+    fn gps_reader_sets_only_sampled_reasons_without_os_words_when_os_words_feed_them() {
+        // The OS's words, as a stack gives them, fed in wherever an `io::Error` reaches a reason.
+        const POISON: &str = "GATT status 257 CCCD D-Bus org.bluez.Error.Failed os error 16";
+        /// A port whose every read fails in [`POISON`]'s words.
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other(POISON))
+            }
+        }
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::RefuseSaying(POISON));
+        let gps = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+        let reader = Reader::new(&gps, &ports);
+        let reasons = [
+            why_not(&ports, "/dev/ttyACM0").0,
+            reader.read_port("/dev/ttyACM0", Box::new(Failing)).expect("a failure"),
+            reader.read_port("/dev/ttyACM0", Box::new(std::io::empty())).expect("closed"),
+        ];
+        let samples = failure_samples();
+        for reason in reasons {
+            assert!(samples.contains(&reason), "{reason} is not sampled");
+        }
+        for sample in samples {
+            assert!(!sample.contains("257") && !sample.contains("org.bluez"), "{sample}");
+            assert_eq!(wartui_bridge::reasons::stack_words_in(&sample), None, "{sample}");
+        }
+    }
+
+    #[test]
+    fn gps_reader_logs_a_failure_once_when_the_port_keeps_failing_alike() {
+        // The search retries a named port every backoff, and each pass would log the OS's words.
+        let ports = FakePorts::default();
+        let gps = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+        let reader = Reader::new(&gps, &ports);
+        reader.log_failure("could not read /dev/ttyACM0", &"No such file or directory");
+        assert_eq!(reader.logged.borrow().as_deref(), Some("could not read /dev/ttyACM0"));
+        reader.log_failure("could not read /dev/ttyACM1", &"Permission denied");
+        assert_eq!(reader.logged.borrow().as_deref(), Some("could not read /dev/ttyACM1"));
     }
 
     /// `ports` held to the USB port `1-1.1`, over the scratch sysfs at `sysfs`.

@@ -8,7 +8,7 @@ use wartui_core::engine::{
 use wartui_proto::bus::Slot;
 
 use super::gps;
-use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, unsaved};
+use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, not_saved};
 use super::stopped::Stopped;
 use super::upload::{CanceledPrepare, Upload, UploadTarget};
 use crate::config;
@@ -292,8 +292,7 @@ impl Ui {
                 let wait = !settings.saved().gps.waits_for_fix();
                 // A failed save leaves the box as the file has it.
                 if let Err(why) = settings.save_wait_for_fix(wait) {
-                    let why = unsaved(&why);
-                    self.say(format!("not saved: {}", why.trim_start_matches("; ")), snapshot);
+                    self.say(not_saved(&why), snapshot);
                 }
             }
             KeyCode::Enter => {

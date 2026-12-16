@@ -25,7 +25,12 @@ pub fn spawn_export(db: PathBuf, excluded_ssids: Vec<String>, tx: UnboundedSende
         }));
         let page = match exported {
             Ok(Ok(done)) => ended(wording::EXPORTED_TITLE, wording::exported(&done)),
-            Ok(Err(error)) => not_exported(wording::export_failed(&error)),
+            Ok(Err(error)) => {
+                // An export's error is SQLite's or the OS's: it holds no key and no SSID.
+                let chain = wording::chain(&error);
+                tracing::warn!(db = %db.display(), error = chain, "the export failed");
+                not_exported(wording::export_failed(&error))
+            }
             Err(_) => not_exported(wording::EXPORT_STOPPED.to_owned()),
         };
         let _ = tx.send(page);
