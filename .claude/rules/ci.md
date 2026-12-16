@@ -11,21 +11,21 @@ CI mirrors the workspace split: host crates on every push and PR; each firmware 
 it compiles changes, and `firmware/common` when it, `wartui-proto` or a firmware's `Cargo.toml`
 does. It runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that reaches
 the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
-firmware's included, on every push and PR. Its `Kotlin format` job runs ktlint's check then too,
-its `Phone targets` job builds the portable crates for Android and iOS, and its `licenses` job
-writes the phone apps' Rust license notices, failing on a license nobody has accepted. The phone
-workflows are path-filtered, as the firmware ones are, and no label starts or skips them:
-`.github/workflows/bindings.yml` (the binding's smoke tests, the Swift package and its simulator
-test, the Android AAR and its emulator test) runs when the binding's code or its build inputs
-change, and `.github/workflows/android-app.yml` (the app's build, unit tests and emulator test) when
-the app, the Gradle project or the binding's code does. On `main` both also run for any crate the
-library compiles. Each workflow's header lists its paths, and
-`gh workflow run <file> --ref <branch>` runs one by hand. The app's job takes the generated binding
-from a cache keyed on what it is built from, so an app-only change compiles no Rust
-(`.github/actions/android-binding`). Each of its runs uploads the debug APK,
+firmware's included, on every push and PR. Its `Phone targets` job builds the portable crates for
+Android and iOS, and its `licenses` job writes the phone apps' Rust license notices, failing on a
+license nobody has accepted. The phone workflows are path-filtered, as the firmware ones are, and no
+label starts or skips them: `.github/workflows/bindings.yml` (the binding's smoke tests, the Swift
+package and its simulator test, the Android AAR and its emulator test) runs when the binding's code
+or its build inputs change, and `.github/workflows/android-app.yml` (the app's build, unit tests and
+emulator test) when the app, the Gradle project or the binding's code does. On `main` both also run
+for any crate the library compiles. `.github/workflows/kotlin-format.yml` runs ktlint's check when
+the Kotlin or the Gradle project changes, the binding's smoke test included. Each workflow's header
+lists its paths, and `gh workflow run <file> --ref <branch>` runs one by hand. The app's job takes
+the generated binding from a cache keyed on what it is built from, so an app-only change compiles no
+Rust (`.github/actions/android-binding`). Each of its runs uploads the debug APK,
 `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded, and the
-Compose previews (`wartui-app-previews`). The labeler's `bindings`, `android-app` and `ios-app` labels
-mark the same files, for the release notes. Each test job writes its suite's count to the run's
-summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
+Compose previews (`wartui-app-previews`). The labeler's `bindings`, `android-app` and `ios-app`
+labels mark the same files, for the release notes. Each test job writes its suite's count to the
+run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
 cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local
 command.

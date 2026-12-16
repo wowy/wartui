@@ -4,7 +4,17 @@
 
 pluginManagement {
     repositories {
-        google()
+        // Google is asked only for its own groups. Gradle asks a repository again a day after it
+        // last answered "missing", and a failed request on an earlier repository fails the build
+        // rather than falling through to the next, so an unfiltered Google fails a CI run for
+        // anything Maven Central hosts whenever dl.google.com errs.
+        google {
+            content {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google.android")
+            }
+        }
         mavenCentral()
     }
 }
@@ -12,7 +22,13 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
     repositories {
-        google()
+        google {
+            content {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google.android")
+            }
+        }
         mavenCentral()
     }
 }
