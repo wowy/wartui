@@ -1,0 +1,350 @@
+package racing.deadbear.wartui.ui.map
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.MapCamera
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.TerritoryBand
+import racing.deadbear.wartui.core.TerritoryCells
+import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TerritoryState
+import racing.deadbear.wartui.core.TerritoryView
+import racing.deadbear.wartui.core.WartuiIntent
+import kotlin.math.floor
+
+/**
+ * How far a read reaches past the view on each side, as a share of the view's span. Half the view
+ * each way makes the window twice the view's size each way, so a pan of up to half a screen, or
+ * FOLLOW's camera moving with each fix, rests inside it and reads nothing. #700 sets it.
+ */
+internal const val PAD = 0.5
+
+/** The latitude a window is held to: the map's square projection ends there. */
+private const val WINDOW_LAT = 85.05
+
+private const val TURN = 360.0
+
+/**
+ * Follows the camera's rests and the model's territory overlay into [drawing], the WDGWars
+ * territories the Map tab draws.
+ *
+ * Rendering is the critical metric, so nothing here runs per frame of a gesture: it acts only on a
+ * rest and on a change to the overlay's state, revision or boundaries. Each read asks for a window
+ * padded past the view, and a rest inside the window at the same band and revision reads nothing.
+ * The core reads on its blocking pool and the GeoJSON is built on [build], so the main thread only
+ * hands the text to the map.
+ *
+ * A new read cancels the one in flight, and each carries a number: an answer a newer read has
+ * overtaken is dropped even when it races its cancellation. While a read runs the drawing already
+ * published stays, so the old cells stay on the map until the new ones land.
+ *
+ * Nothing here logs: a camera's and a cell's edges say where the operator looks.
+ */
+class TerritoryFollower(
+    private val core: AppCore,
+    private val build: CoroutineDispatcher,
+) {
+    private val camera = MutableStateFlow<CameraView?>(null)
+    private val state = MutableStateFlow(TerritoryDrawing.None)
+
+    /** [TerritoryDrawing.None] until the first read lands. */
+    val drawing: StateFlow<TerritoryDrawing> = state.asStateFlow()
+
+    /**
+     * The camera came to rest at [view]. The core is told on every rest, the overlay off and
+     * zoomed out included: it decides what to fetch from it, and a tap's zoom is read from it.
+     */
+    fun rested(view: CameraView) {
+        val bounds = view.bounds
+        val at = MapCamera(south = bounds.south, west = bounds.west, north = bounds.north, east = bounds.east, zoom = view.zoom)
+        core.send(WartuiIntent.Map(MapIntent.Camera(at)))
+        camera.value = view
+    }
+
+    /** Follows until cancelled. */
+    suspend fun run() {
+        coroutineScope {
+            val answers = Channel<Answer>(Channel.UNLIMITED)
+            val moves =
+                combine(camera, core.models.map { it.map.territory.inputs() }.distinctUntilChanged()) { view, inputs ->
+                    Moved(view, inputs)
+                }
+            val following = Following(this, answers)
+            // One collector takes both the inputs and the reads' answers, so the follower's state
+            // changes in one place, one event at a time.
+            merge(moves, answers.receiveAsFlow()).collect(following::on)
+        }
+    }
+
+    /** The follower's state while [run] runs. Only [on] touches it. */
+    private inner class Following(
+        private val scope: CoroutineScope,
+        private val answers: Channel<Answer>,
+    ) {
+        /** What the drawing published, or the read in flight, covers. */
+        private var target: Target? = null
+        private var reading: Job? = null
+
+        /** The number of the latest read: only its answer publishes. */
+        private var latest = 0L
+        private var ids = 0L
+        private var last: Moved? = null
+
+        fun on(event: Event) {
+            when (event) {
+                is Moved -> {
+                    last = event
+                    act(event)
+                }
+
+                is Answer.Drawn -> {
+                    if (event.seq != latest) return
+                    reading = null
+                    target = target?.copy(revision = event.revision)
+                    state.value = TerritoryDrawing(++ids, event.cells, event.grid, event.inputs.drawZoom, event.inputs.mergeZoom)
+                }
+
+                is Answer.Refused -> {
+                    if (event.seq != latest) return
+                    reading = null
+                    // Only this exact view is known refused: a zoom in from it may fit the cap, and a
+                    // rest the window covered while the read ran is read now.
+                    target = Target(event.view.bounds.held(), event.band, event.revision, refused = event.view)
+                    state.value = TerritoryDrawing.None
+                    last?.let(::act)
+                }
+
+                is Answer.Off -> {
+                    if (event.seq != latest) return
+                    // The overlay was off when the read began: the next input reads again.
+                    reading = null
+                    target = null
+                    state.value = TerritoryDrawing.None
+                }
+            }
+        }
+
+        private fun act(moved: Moved) {
+            when (val next = plan(target, moved.view, moved.inputs)) {
+                Plan.Empty -> {
+                    reading?.cancel()
+                    reading = null
+                    latest++
+                    target = null
+                    state.value = TerritoryDrawing.None
+                }
+
+                Plan.Keep -> {
+                    Unit
+                }
+
+                is Plan.Read -> {
+                    reading?.cancel()
+                    target = next.target
+                    val seq = ++latest
+                    reading = scope.launch { answers.send(read(seq, next.target, next.view, moved.inputs)) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Reads [target]'s window, then the bare view once if the window is past the core's cell cap,
+     * and builds the answer's GeoJSON on [build]. An answer's revision is its tag, or the model's
+     * when the read began if that is later: the model's moving past it is what reads again, and a
+     * tag behind a model already seen would read again at once, without end.
+     */
+    private suspend fun read(
+        seq: Long,
+        target: Target,
+        view: CameraView,
+        inputs: TerritoryInputs,
+    ): Answer {
+        val padded = core.territoryCells(target.window.mapBounds(), view.zoom)
+        val answer =
+            when (padded) {
+                is TerritoryCells.TooMany -> core.territoryCells(view.bounds.held().mapBounds(), view.zoom)
+                is TerritoryCells.View, TerritoryCells.Off -> padded
+            }
+        return when (answer) {
+            is TerritoryCells.View -> {
+                val (cells, grid) = shapes(answer.v1)
+                Answer.Drawn(seq, maxOf(answer.v1.revision, target.revision), cells, grid, inputs)
+            }
+
+            is TerritoryCells.TooMany -> {
+                Answer.Refused(seq, maxOf(answer.revision, target.revision), target.band, view)
+            }
+
+            TerritoryCells.Off -> {
+                Answer.Off(seq)
+            }
+        }
+    }
+
+    /** The cells' polygons and, in the closest band, the grid over the stored tiles. */
+    private suspend fun shapes(view: TerritoryView): Pair<String, String> =
+        withContext(build) {
+            val step = view.step ?: return@withContext GeoJson.EMPTY to GeoJson.EMPTY
+            val grid =
+                when (view.band) {
+                    TerritoryBand.CELLS -> GeoJson.lines(territoryGridLines(view.tiles, step))
+                    TerritoryBand.MERGED, TerritoryBand.HIDDEN -> GeoJson.EMPTY
+                }
+            GeoJson.territory(view.cells, step) to grid
+        }
+}
+
+/** What the follower reads by in the model: the rest of it moves without a read. */
+internal data class TerritoryInputs(
+    val state: TerritoryState,
+    val revision: ULong,
+    val drawZoom: Double,
+    val mergeZoom: Double,
+)
+
+internal fun TerritoryModel.inputs() = TerritoryInputs(state, revision, drawZoom, mergeZoom)
+
+/** The band [zoom] falls in, by the model's boundaries: none is written in Kotlin. */
+internal fun TerritoryInputs.band(zoom: Double): TerritoryBand =
+    when {
+        !zoom.isFinite() || zoom < drawZoom -> TerritoryBand.HIDDEN
+        zoom < mergeZoom -> TerritoryBand.MERGED
+        else -> TerritoryBand.CELLS
+    }
+
+/**
+ * What a read, in flight or answered, covers: its [window] at [band], read at [revision]. A
+ * refusal past the cap covers only the [refused] view itself.
+ */
+internal data class Target(
+    val window: ViewBounds,
+    val band: TerritoryBand,
+    val revision: ULong,
+    val refused: CameraView? = null,
+)
+
+internal sealed interface Plan {
+    /** Draw nothing, and read nothing. */
+    data object Empty : Plan
+
+    /** What is drawn, or on its way, covers the view. */
+    data object Keep : Plan
+
+    data class Read(
+        val target: Target,
+        val view: CameraView,
+    ) : Plan
+}
+
+/** What the follower does for [view] and [inputs], given what it has read or is reading. */
+internal fun plan(
+    target: Target?,
+    view: CameraView?,
+    inputs: TerritoryInputs,
+): Plan {
+    if (inputs.state == TerritoryState.OFF || view == null) return Plan.Empty
+    val band = inputs.band(view.zoom)
+    if (band == TerritoryBand.HIDDEN) return Plan.Empty
+    if (target != null && target.covers(view, band, inputs.revision)) return Plan.Keep
+    return Plan.Read(Target(padded(view.bounds), band, inputs.revision), view)
+}
+
+private fun Target.covers(
+    view: CameraView,
+    band: TerritoryBand,
+    revision: ULong,
+): Boolean {
+    if (this.band != band || this.revision < revision) return false
+    return if (refused != null) refused == view else window.contains(view.bounds)
+}
+
+/**
+ * [view] grown by [PAD] of its span on each side, its latitudes held to the map's and its
+ * longitudes unwrapped so east lies east of west, at most a full turn apart.
+ */
+internal fun padded(view: ViewBounds): ViewBounds {
+    val held = view.held()
+    val lat = (held.north - held.south) * PAD
+    val lng = (held.east - held.west) * PAD
+    val west = held.west - lng
+    return ViewBounds(
+        south = (held.south - lat).coerceAtLeast(-WINDOW_LAT),
+        west = west,
+        north = (held.north + lat).coerceAtMost(WINDOW_LAT),
+        east = minOf(held.east + lng, west + TURN),
+    )
+}
+
+/**
+ * The view with its latitudes held to the map's and its east edge unwrapped past its west: a view
+ * across the antimeridian comes with its west edge east of its east edge.
+ */
+internal fun ViewBounds.held(): ViewBounds {
+    val unwrapped = if (east < west) east + TURN else east
+    return ViewBounds(
+        south = south.coerceIn(-WINDOW_LAT, WINDOW_LAT),
+        west = west,
+        north = north.coerceIn(-WINDOW_LAT, WINDOW_LAT),
+        east = minOf(unwrapped, west + TURN),
+    )
+}
+
+/** Whether [view] lies inside this window, on whichever world copy the window's longitudes name. */
+internal fun ViewBounds.contains(view: ViewBounds): Boolean {
+    val inner = view.held()
+    if (inner.south < south || inner.north > north) return false
+    val turns = floor((inner.west - west) / TURN) * TURN
+    return inner.west - turns >= west && inner.east - turns <= east
+}
+
+private fun ViewBounds.mapBounds() = MapBounds(south = south, west = west, north = north, east = east)
+
+private sealed interface Event
+
+private data class Moved(
+    val view: CameraView?,
+    val inputs: TerritoryInputs,
+) : Event
+
+/** A read's answer, numbered as the read was. */
+private sealed interface Answer : Event {
+    val seq: Long
+
+    /** The view's GeoJSON, read at [revision]. */
+    class Drawn(
+        override val seq: Long,
+        val revision: ULong,
+        val cells: String,
+        val grid: String,
+        val inputs: TerritoryInputs,
+    ) : Answer
+
+    /** The bare [view] is past the cap too, at [revision]. */
+    class Refused(
+        override val seq: Long,
+        val revision: ULong,
+        val band: TerritoryBand,
+        val view: CameraView,
+    ) : Answer
+
+    /** The overlay was off when the read began. */
+    class Off(
+        override val seq: Long,
+    ) : Answer
+}

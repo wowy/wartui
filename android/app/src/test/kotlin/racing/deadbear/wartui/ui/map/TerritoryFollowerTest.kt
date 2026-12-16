@@ -1,0 +1,360 @@
+package racing.deadbear.wartui.ui.map
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.mockito.Mock
+import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
+import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.mapModel
+import racing.deadbear.wartui.appcore.territoryModel
+import racing.deadbear.wartui.core.CellRun
+import racing.deadbear.wartui.core.GridStep
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.MapCamera
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.StoredTile
+import racing.deadbear.wartui.core.TerritoryBand
+import racing.deadbear.wartui.core.TerritoryCells
+import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TerritoryState
+import racing.deadbear.wartui.core.TerritoryView
+import racing.deadbear.wartui.core.WartuiIntent
+
+// Every place here is open ocean near 0° N 0° E, or on the antimeridian at the equator.
+@OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MockitoExtension::class)
+class TerritoryFollowerTest {
+    @Mock private lateinit var core: AppCore
+
+    private val dispatcher = StandardTestDispatcher()
+
+    private val models = MutableStateFlow(appModel(map = mapModel(territory = territoryModel(TerritoryState.READY))))
+
+    /** Half a degree square at zoom 10: its padded window is exactly 0° to 1° each way. */
+    private val view = CameraView(LatLon(0.5, 0.5), zoom = 10.0, bounds = ViewBounds(0.25, 0.25, 0.75, 0.75))
+    private val window = MapBounds(0.0, 0.0, 1.0, 1.0)
+
+    /** Inside [window], at the same zoom. */
+    private val inside = CameraView(LatLon(0.5, 0.5), zoom = 10.0, bounds = ViewBounds(0.375, 0.375, 0.625, 0.625))
+
+    /** Two degrees east of [view], outside [window]. */
+    private val outside = CameraView(LatLon(0.5, 2.5), zoom = 10.0, bounds = ViewBounds(0.25, 2.25, 0.75, 2.75))
+    private val outsideWindow = MapBounds(0.0, 2.0, 1.0, 3.0)
+
+    private fun TestScope.follower(): TerritoryFollower {
+        whenever(core.models).thenReturn(models)
+        return TerritoryFollower(core, dispatcher).also { follower ->
+            backgroundScope.launch { follower.run() }
+            runCurrent()
+        }
+    }
+
+    private fun overlay(territory: TerritoryModel) {
+        models.value = appModel(map = mapModel(territory = territory))
+    }
+
+    private fun cells(
+        color: UInt,
+        revision: ULong = 0UL,
+    ) = TerritoryCells.View(
+        TerritoryView(
+            revision = revision,
+            band = TerritoryBand.CELLS,
+            step = GridStep(0.25, 0.25),
+            cells = listOf(CellRun(south = 0.5, west = 0.5, cells = 1u, color = color)),
+            tiles = listOf(StoredTile(0, 0, 0L)),
+        ),
+    )
+
+    private fun camera(of: CameraView) =
+        WartuiIntent.Map(MapIntent.Camera(MapCamera(of.bounds.south, of.bounds.west, of.bounds.north, of.bounds.east, of.zoom)))
+
+    @Test
+    fun `territory follower sends the camera when the overlay is off`() =
+        runTest(dispatcher) {
+            overlay(territoryModel(TerritoryState.OFF))
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            verify(core).send(camera(view))
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower sends the camera when zoomed out past the draw boundary`() =
+        runTest(dispatcher) {
+            // The core reads a tap's zoom from the camera, so it hears a rest it draws nothing for.
+            val far = view.copy(zoom = 4.0)
+            val follower = follower()
+
+            follower.rested(far)
+            runCurrent()
+
+            verify(core).send(camera(far))
+            verifyBlocking(core, never()) { territoryCells(any(), any()) }
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower reads the padded window when the camera rests at the draw zoom`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            val drawing = follower.drawing.value
+            assertTrue(drawing.id != 0L, "a drawing is published")
+            assertTrue(drawing.cells.contains("#ff0000"), drawing.cells)
+            assertEquals(6.0, drawing.drawZoom)
+        }
+
+    @Test
+    fun `territory follower reads again when the revision moves`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u), cells(0x00FF00u, revision = 1UL))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            overlay(territoryModel(TerritoryState.READY, revision = 1UL))
+            runCurrent()
+
+            verifyBlocking(core, times(2)) { territoryCells(window, 10.0) }
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#00ff00"),
+            )
+        }
+
+    @Test
+    fun `territory follower reads nothing when the camera rests inside the loaded window`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+            val first = follower.drawing.value
+
+            follower.rested(inside)
+            runCurrent()
+
+            verifyBlocking(core, times(1)) { territoryCells(any(), any()) }
+            assertEquals(first, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower reads again when the camera rests outside the loaded window`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(outside)
+            runCurrent()
+
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#0000ff"),
+            )
+        }
+
+    @Test
+    fun `territory follower reads again when the camera crosses the merge boundary`() =
+        runTest(dispatcher) {
+            overlay(territoryModel(TerritoryState.READY, drawZoom = 6.0, mergeZoom = 8.0))
+            whenever { core.territoryCells(eq(window), any()) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 8.5) }.thenReturn(cells(0x00FF00u))
+            val follower = follower()
+            follower.rested(view.copy(zoom = 7.0))
+            runCurrent()
+
+            // Closer in, inside the window, and still merged: nothing to read.
+            follower.rested(inside.copy(zoom = 7.5))
+            runCurrent()
+            verifyBlocking(core, times(1)) { territoryCells(any(), any()) }
+
+            // Inside the window again, but in the closest band.
+            follower.rested(inside.copy(zoom = 8.5))
+            runCurrent()
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#00ff00"),
+            )
+        }
+
+    @Test
+    fun `territory follower drops an answer when a newer rest overtakes it`() =
+        runTest(dispatcher) {
+            val stale = CompletableDeferred<TerritoryCells>()
+            // The first answer lands whatever its cancellation, as a read racing it would.
+            whenever { core.territoryCells(window, 10.0) } doSuspendableAnswer { withContext(NonCancellable) { stale.await() } }
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(outside)
+            runCurrent()
+            stale.complete(cells(0xFF0000u))
+            runCurrent()
+
+            val drawing = follower.drawing.value
+            assertTrue(drawing.cells.contains("#0000ff"), drawing.cells)
+        }
+
+    @Test
+    fun `territory follower empties the drawing when the camera rests below the draw zoom`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(view.copy(zoom = 5.0))
+            runCurrent()
+
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower empties the drawing when the overlay turns off`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            overlay(territoryModel(TerritoryState.OFF))
+            runCurrent()
+
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower reads the bare view when the padded window is past the cap`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#ff0000"),
+            )
+        }
+
+    @Test
+    fun `territory follower empties the drawing when the bare view is past the cap too`() =
+        runTest(dispatcher) {
+            // The last stub that matches answers: every window at zoom 10 but the first is refused.
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
+            whenever { core.territoryCells(any(), eq(11.0)) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(outside)
+            runCurrent()
+
+            follower.rested(view)
+            runCurrent()
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+
+            // Closer in, inside the refused window: nothing stays empty that might now fit.
+            follower.rested(inside.copy(zoom = 11.0))
+            runCurrent()
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#ff0000"),
+            )
+        }
+
+    @Test
+    fun `territory follower reads again on the next change when the read answers off`() =
+        runTest(dispatcher) {
+            // The second answer's tag, 0, is behind the model's revision: it is drawn, and read once.
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.Off, cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+
+            overlay(territoryModel(TerritoryState.READY, revision = 1UL))
+            runCurrent()
+
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#ff0000"),
+            )
+        }
+
+    @Test
+    fun `territory follower reads the window unwrapped when the view crosses the antimeridian`() =
+        runTest(dispatcher) {
+            // The map reports a view across the antimeridian with its west edge east of its east.
+            val across = CameraView(LatLon(0.0, 180.0), zoom = 10.0, bounds = ViewBounds(-0.25, 179.75, 0.25, -179.75))
+            whenever { core.territoryCells(MapBounds(-0.5, 179.5, 0.5, 180.5), 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+            follower.rested(across)
+            runCurrent()
+
+            // Wholly east of the antimeridian, inside the window's east half.
+            follower.rested(CameraView(LatLon(0.0, -179.75), zoom = 10.0, bounds = ViewBounds(-0.125, -179.875, 0.125, -179.625)))
+            runCurrent()
+
+            verifyBlocking(core, times(1)) { territoryCells(any(), any()) }
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#ff0000"),
+            )
+        }
+
+    @Test
+    fun `territory follower keeps the old drawing while a read runs`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(outsideWindow, 10.0) } doSuspendableAnswer { awaitCancellation() }
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+            val first = follower.drawing.value
+
+            follower.rested(outside)
+            runCurrent()
+
+            assertEquals(first, follower.drawing.value)
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#ff0000"),
+            )
+        }
+}

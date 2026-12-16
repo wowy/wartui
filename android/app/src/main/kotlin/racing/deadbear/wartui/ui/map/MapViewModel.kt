@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.map
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,14 +37,18 @@ import racing.deadbear.wartui.ui.territoryLines
  * cleared it, and once the grid has loaded the streets' sources are gone with their requests.
  *
  * The layers sheet's switch saves the phone's preference, which
- * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core.
+ * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. [TerritoryFollower]
+ * reads the territories for each rest and builds their GeoJSON on [build]; it runs while the tab
+ * is hidden too, so a commit while away is drawn on the return.
  */
 class MapViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
+    build: CoroutineDispatcher,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
+    private val territories = TerritoryFollower(core, build)
 
     private val fold = MutableStateFlow(Fold(model = core.models.value.map))
 
@@ -54,6 +59,10 @@ class MapViewModel(
 
     init {
         viewModelScope.launch { follower.run() }
+        viewModelScope.launch { territories.run() }
+        viewModelScope.launch {
+            territories.drawing.collect { drawing -> fold.update { it.copy(territoryDrawing = drawing) } }
+        }
         viewModelScope.launch {
             follower.trail.filterNotNull().collect { trail -> fold.update { it.copy(trail = trail).settled() } }
         }
@@ -99,7 +108,10 @@ class MapViewModel(
     fun dragged() = fold.update { it.copy(following = false) }
 
     /** The camera came to rest at [view], after whichever move was published last. */
-    fun cameraRested(view: CameraView) = fold.update { it.copy(resting = Resting(view, afterMove = it.camera?.id ?: 0L)) }
+    fun cameraRested(view: CameraView) {
+        fold.update { it.copy(resting = Resting(view, afterMove = it.camera?.id ?: 0L)) }
+        territories.rested(view)
+    }
 
     /** The operator tapped LAYERS. */
     fun openLayers() = fold.update { it.copy(layersOpen = true) }
@@ -138,6 +150,7 @@ private data class Fold(
     val resting: Resting? = null,
     val territoriesOn: Boolean? = null,
     val layersOpen: Boolean = false,
+    val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
 )
 
 private fun Fold.settled(): Fold {
@@ -227,4 +240,5 @@ private fun Fold.ui(): MapUiState =
         territoriesOn = territoriesOn,
         territory = territoryLines(model.territory),
         layersOpen = layersOpen,
+        territoryDrawing = territoryDrawing,
     )

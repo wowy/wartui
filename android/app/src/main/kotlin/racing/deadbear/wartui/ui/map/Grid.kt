@@ -1,8 +1,11 @@
 package racing.deadbear.wartui.ui.map
 
+import racing.deadbear.wartui.core.GridStep
+import racing.deadbear.wartui.core.StoredTile
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.pow
+import kotlin.math.roundToLong
 
 // With streets off the map draws a graticule in their place, which needs no network: lines
 // generated for the view each time the camera comes to rest, spaced by `gridStepDegrees`.
@@ -67,4 +70,79 @@ internal fun graticuleLines(
             .filter { it >= south }
             .map { lat -> listOf(LatLon(lat, west), LatLon(lat, east)) }
     return (meridians + parallels).take(MAX_LINES * 2).toList()
+}
+
+/**
+ * The WDGWars territories' gray grid over the stored [tiles]: one line per grid row and one per
+ * grid column, [step] apart, each clipped to the tiles it crosses. Unheld cells are not in the
+ * data, so the grid outlines them at their true edges in N + M lines rather than a polygon each.
+ *
+ * A tile not stored gets no line inside it: there the phone does not know which cells are unheld.
+ * Where stored tiles abut, a row's or a column's pieces join into one line. Lines are keyed by
+ * their whole grid index, so an edge two tiles share is drawn once: a line drawn twice draws
+ * darker. A column on the antimeridian is keyed at -180 whichever side's tile it comes from, so
+ * the map's world copies draw it once too. Tiles are whole degrees in the core's wrapped frame, so
+ * no line crosses the antimeridian.
+ */
+internal fun territoryGridLines(
+    tiles: List<StoredTile>,
+    step: GridStep,
+): List<List<LatLon>> {
+    if (tiles.isEmpty() || !(step.lat > 0.0) || !(step.lng > 0.0)) return emptyList()
+    val world = (FULL_TURN / step.lng).roundToLong()
+    // Each row's longitudes and each column's latitudes, in whole degrees, by grid index.
+    val rows = HashMap<Long, MutableList<Span>>()
+    val columns = HashMap<Long, MutableList<Span>>()
+    for (tile in tiles) {
+        for (row in gridIndex(tile.south, step.lat)..gridIndex(tile.south + 1, step.lat)) {
+            rows.getOrPut(row) { mutableListOf() } += Span(tile.west, tile.west + 1)
+        }
+        for (column in gridIndex(tile.west, step.lng)..gridIndex(tile.west + 1, step.lng)) {
+            columns.getOrPut(onOneWorld(column, world)) { mutableListOf() } += Span(tile.south, tile.south + 1)
+        }
+    }
+    val parallels =
+        rows.keys.sorted().flatMap { row ->
+            val lat = row * step.lat
+            joined(rows.getValue(row)).map { listOf(LatLon(lat, it.from.toDouble()), LatLon(lat, it.to.toDouble())) }
+        }
+    val meridians =
+        columns.keys.sorted().flatMap { column ->
+            val lon = column * step.lng
+            joined(columns.getValue(column)).map { listOf(LatLon(it.from.toDouble(), lon), LatLon(it.to.toDouble(), lon)) }
+        }
+    return parallels + meridians
+}
+
+/** A stretch between two whole degrees. */
+private data class Span(
+    val from: Int,
+    val to: Int,
+)
+
+/** The grid line nearest [degrees], counted from 0 in steps of [step]. */
+private fun gridIndex(
+    degrees: Int,
+    step: Double,
+): Long = (degrees / step).roundToLong()
+
+/** [column] on the world from -180 to below 180, of [world] columns, so 180 and -180 are one. */
+private fun onOneWorld(
+    column: Long,
+    world: Long,
+): Long = if (world > 0) Math.floorMod(column + world / 2, world) - world / 2 else column
+
+/** [spans] with every two that overlap or abut joined, west or south first. */
+private fun joined(spans: List<Span>): List<Span> {
+    val sorted = spans.sortedBy { it.from }
+    val out = mutableListOf<Span>()
+    for (span in sorted) {
+        val last = out.lastOrNull()
+        if (last != null && span.from <= last.to) {
+            out[out.lastIndex] = Span(last.from, maxOf(last.to, span.to))
+        } else {
+            out += span
+        }
+    }
+    return out
 }

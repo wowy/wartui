@@ -95,7 +95,8 @@ class MapBinderTest {
     }
 
     /** The operator zoomed in and panned after move 1, then left the tab. */
-    private val rest = Resting(CameraView(LatLon(10.002, 20.003), zoom = 17.5), afterMove = 1L)
+    private val rest =
+        Resting(CameraView(LatLon(10.002, 20.003), zoom = 17.5, bounds = ViewBounds(10.001, 20.002, 10.003, 20.004)), afterMove = 1L)
 
     @Test
     fun `map binder restores the resting view when given a fresh surface`() {
@@ -132,6 +133,43 @@ class MapBinderTest {
         binder.bind(state.copy(resting = rest), surface)
 
         verifyNoInteractions(surface)
+    }
+
+    private fun drawing(id: Long) = TerritoryDrawing(id, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 6.0)
+
+    @Test
+    fun `map binder sets the territory drawing when given a fresh surface`() {
+        val drawn = state.copy(territoryDrawing = drawing(3L))
+        val binder = MapBinder()
+        binder.bind(drawn, surface)
+
+        binder.bind(drawn, fresh)
+
+        verify(fresh).setTerritory(drawing(3L))
+    }
+
+    @Test
+    fun `map binder sets the territory drawing when its id moves`() {
+        val binder = MapBinder()
+        binder.bind(state.copy(territoryDrawing = drawing(1L)), surface)
+
+        binder.bind(state.copy(territoryDrawing = drawing(2L)), surface)
+
+        val order = inOrder(surface)
+        order.verify(surface).setTerritory(drawing(1L))
+        order.verify(surface).setTerritory(drawing(2L))
+    }
+
+    @Test
+    fun `map binder leaves the territory drawing alone when another field changes or it repeats`() {
+        val binder = MapBinder()
+        val drawn = state.copy(territoryDrawing = drawing(1L))
+        binder.bind(drawn, surface)
+
+        binder.bind(drawn.copy(here = Here(10.001, 20.0, 5.0)), surface)
+        binder.bind(drawn.copy(here = Here(10.001, 20.0, 5.0)), surface)
+
+        verify(surface, times(1)).setTerritory(any())
     }
 
     @Test
