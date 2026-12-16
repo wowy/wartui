@@ -274,8 +274,11 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 ///   names flags and commands a phone lacks.
 /// - A port that failed a read or a write is [`USB_DROPPED`], found by the transport's own line.
 /// - A device off the port list is [`UNPLUGGED`]: the transport's text gives its octets.
-/// - A port the OS refused is [`USB_REFUSED`], and one that did not open otherwise
-///   [`USB_NOT_OPENED`]: the transport's text names the port, and a desktop's commands.
+/// - A port the OS refused is [`USB_REFUSED`], and one that did not open otherwise, or opened and
+///   could not be used, [`USB_NOT_OPENED`]: the transport's text names the port, and a desktop's
+///   commands.
+/// - A port that talks but not as a device is [`NO_USB_DEVICE`]: the transport's text names the
+///   port.
 /// - A port list the OS would not give is [`USB_NOT_LISTED`]: the transport's names the PC.
 /// - The radio's lines are the phone's own for the same failure, since the transport's name this
 ///   PC or this host.
@@ -296,6 +299,10 @@ pub fn unnamed(reason: &str) -> &str {
     } else if reason.starts_with(NOT_OPENED) {
         // Both start alike, so the refusal is told by its end.
         if reason.ends_with(PORT_FORBIDDEN) { USB_REFUSED } else { USB_NOT_OPENED }
+    } else if reason.starts_with(reasons::NOT_USED) {
+        USB_NOT_OPENED
+    } else if reason.ends_with(reasons::TALKING) {
+        NO_USB_DEVICE
     } else if let Some(words) = radio(reason) {
         words
     } else if reasons::desktop_words_in(reason).is_some() {
@@ -1379,7 +1386,7 @@ mod tests {
     #[test]
     fn words_keep_transport_text_when_phone_has_none_of_its_own() {
         // The transport's lines are plain, so one the phone has no words for is shown as it is.
-        let reason = reasons::unusable("usb:1a86:55d3");
+        let reason = reasons::connect_failed("96:C4");
         assert_eq!(unnamed(&reason), reason);
         for line in reasons::samples() {
             if unnamed(&line) == line {
@@ -1387,6 +1394,32 @@ mod tests {
                 assert_eq!(reasons::desktop_words_in(&line), None, "{line}");
             }
         }
+    }
+
+    #[test]
+    fn words_say_replug_or_no_device_when_usb_port_opened_and_did_not_serve() {
+        let port = "usb:1a86:55d3";
+        assert_eq!(unnamed(&reasons::unusable(port)), USB_NOT_OPENED);
+        assert_eq!(unnamed(&reasons::talking(port)), NO_USB_DEVICE);
+    }
+
+    /// Whether `text` holds a phone's technical port name: `usb:` and a hex id.
+    fn names_usb_port(text: &str) -> bool {
+        text.match_indices("usb:").any(|(at, _)| {
+            let id = &text[at + 4..];
+            id.len() >= 4 && id[..4].chars().all(|c| c.is_ascii_hexdigit())
+        })
+    }
+
+    #[test]
+    fn words_show_no_technical_port_name_when_any_transport_line_names_the_port() {
+        // The samples name a desktop's port; the phone's is `usb:` and its ids.
+        for line in reasons::samples() {
+            let line = line.replace("/dev/ttyACM0", "usb:1a86:55d3");
+            let shown = unnamed(&line);
+            assert!(!names_usb_port(shown), "{line} shows as {shown}");
+        }
+        assert!(names_usb_port("could not use usb:1a86:55d3"));
     }
 
     #[test]

@@ -62,28 +62,42 @@ pub const PAIR_WITHIN: Duration = Duration::from_secs(40);
 /// How often the pairing call looks for its reply between agent requests.
 const POP_EVERY: Duration = Duration::from_millis(250);
 
-/// Why a call to BlueZ failed.
+/// Why a call to BlueZ failed. Its text is a plain line; each variant keeps BlueZ's or D-Bus's own
+/// words ([`BluezError::said`]) for the log, never for a screen (`wartui_bridge::reasons`).
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum BluezError {
     /// The system bus or BlueZ on it did not answer.
-    #[error("BlueZ did not answer over D-Bus ({0}); check the bluetooth service is running")]
+    #[error("this PC's Bluetooth service did not answer; check it is running")]
     Unreachable(String),
     /// The bridge ended the pairing.
-    #[error("the device refused the pairing ({0})")]
+    #[error("the device refused the pairing")]
     Rejected(String),
     /// BlueZ never reached the device, so the pairing did not start.
-    #[error("BlueZ: {0}")]
+    #[error("this PC's Bluetooth did not reach the device")]
     NotReached(String),
-    /// Anything else, in BlueZ's words.
-    #[error("BlueZ: {0}")]
+    /// Anything else.
+    #[error("this PC's Bluetooth failed the request")]
     Failed(String),
+}
+
+impl BluezError {
+    /// BlueZ's or D-Bus's own words for this failure, which its text leaves out: for the log.
+    #[must_use]
+    pub fn said(&self) -> &str {
+        match self {
+            Self::Unreachable(said)
+            | Self::Rejected(said)
+            | Self::NotReached(said)
+            | Self::Failed(said) => said,
+        }
+    }
 }
 
 impl From<BluezError> for PairerError {
     fn from(error: BluezError) -> Self {
         match error {
-            // Whole, since what to check is BlueZ's own.
-            BluezError::Unreachable(_) => Self::Unavailable(error.to_string()),
+            // The stack's words: the pairing flow's front end words each kind and logs them.
+            BluezError::Unreachable(why) => Self::Unavailable(why),
             BluezError::Rejected(why) => Self::Rejected(why),
             BluezError::NotReached(why) => Self::NotReached(why),
             BluezError::Failed(why) => Self::Failed(why),
@@ -327,7 +341,9 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, PairerError> {
     match tokio::task::spawn_blocking(call).await {
         Ok(answered) => answered.map_err(PairerError::from),
-        Err(error) => Err(PairerError::Unavailable(format!("a BlueZ call panicked: {error}"))),
+        // BlueZ answered nothing this call could read, so the call failed rather than the
+        // service.
+        Err(error) => Err(PairerError::Failed(format!("a BlueZ call panicked: {error}"))),
     }
 }
 
@@ -455,15 +471,29 @@ mod tests {
     #[test]
     fn bluez_error_keeps_its_kind_and_words_when_the_pairing_flow_reads_it() {
         let why = || "said".to_owned();
-        let unreachable = BluezError::Unreachable(why());
-        let whole = unreachable.to_string();
-        assert_eq!(PairerError::from(unreachable), PairerError::Unavailable(whole));
         for (error, kind) in [
+            (BluezError::Unreachable(why()), PairerError::Unavailable(why())),
             (BluezError::Rejected(why()), PairerError::Rejected(why())),
             (BluezError::NotReached(why()), PairerError::NotReached(why())),
             (BluezError::Failed(why()), PairerError::Failed(why())),
         ] {
             assert_eq!(PairerError::from(error), kind);
+        }
+    }
+
+    #[test]
+    fn bluez_error_text_holds_no_bluez_words_when_bluez_gives_them() {
+        let said = "org.freedesktop.DBus.Error.ServiceUnknown D-Bus BlueZ (os error 16)";
+        for error in [
+            BluezError::Unreachable(said.to_owned()),
+            BluezError::Rejected(said.to_owned()),
+            BluezError::NotReached(said.to_owned()),
+            BluezError::Failed(said.to_owned()),
+        ] {
+            let text = error.to_string();
+            assert_eq!(wartui_bridge::reasons::stack_words_in(&text), None, "{text}");
+            assert!(!text.contains("org."), "{text}");
+            assert_eq!(error.said(), said);
         }
     }
 

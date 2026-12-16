@@ -30,7 +30,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use wartui_app::ops::NotReady;
 use wartui_bridge::ports::PortCandidate;
@@ -105,7 +105,8 @@ pub async fn run(args: Args) -> Result<()> {
     // Sent immediately, without waiting to be told the bridge is there: the case
     // this command is for is the one where nothing ever announces itself, and the
     // writer thread is ready as soon as the port is open.
-    link.send_urgent(HostToBridge::Reset).context("queueing the reset")?;
+    link.send_urgent(HostToBridge::Reset)
+        .map_err(|error| anyhow::Error::msg(crate::status::send_text(&error, "the reset")))?;
     println!("reset sent to {board}");
 
     match tokio::time::timeout(RECOVERY_TIMEOUT, wait_for_reboot(&mut link, None)).await {
@@ -162,7 +163,8 @@ async fn over_bluetooth(named: Option<&str>, remembered: &crate::config::Bridge)
             super::no_bridge_notice(Some(&board), Link::Bluetooth).await
         ),
     };
-    link.send_urgent(HostToBridge::Reset).context("queueing the reset")?;
+    link.send_urgent(HostToBridge::Reset)
+        .map_err(|error| anyhow::Error::msg(crate::status::send_text(&error, "the reset")))?;
     println!("reset sent to {board} over Bluetooth");
     let recovery = BLUETOOTH_RECOVERY_TIMEOUT;
     match tokio::time::timeout(recovery, wait_for_reboot(&mut link, Some(before))).await {

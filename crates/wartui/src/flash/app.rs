@@ -82,10 +82,10 @@ pub fn image_error_text(error: &ImageError) -> String {
             format!("{len} bytes, and an app slot holds {SLOT_LEN}")
         }
         ImageError::TooLarge { len, of: ImageOf::Bridge } => {
-            format!("{len} bytes, and the P4's app slot holds {BRIDGE_SLOT_LEN}")
+            format!("{len} bytes, and the device's firmware slot holds {BRIDGE_SLOT_LEN}")
         }
         ImageError::NoAppendedDigest => {
-            "it carries no appended digest, which names the image to the P4".to_owned()
+            "it carries no appended digest, which names the image to the device".to_owned()
         }
     }
 }
@@ -98,7 +98,7 @@ pub fn image_error_text(error: &ImageError) -> String {
 pub fn checked<T>(path: &Path, parsed: Result<T, ImageError>) -> Result<T> {
     parsed.map_err(|error| match error {
         ImageError::NoAppendedDigest => anyhow!(
-            "{} carries no appended digest, which names the image to the P4",
+            "{} carries no appended digest, which names the image to the device",
             path.display()
         ),
         error => anyhow!(image_error_text(&error)).context(format!("checking {}", path.display())),
@@ -215,7 +215,10 @@ mod tests {
         let error = node_refusal(fixture(Board::Esp32c5, "0.1.1", SLOT_LEN + 16));
         assert_eq!(error, format!("{} bytes, and an app slot holds {SLOT_LEN}", SLOT_LEN + 16));
         let error = image_error_text(&ImageError::TooLarge { len: 7, of: ImageOf::Bridge });
-        assert_eq!(error, format!("7 bytes, and the P4's app slot holds {BRIDGE_SLOT_LEN}"));
+        assert_eq!(
+            error,
+            format!("7 bytes, and the device's firmware slot holds {BRIDGE_SLOT_LEN}")
+        );
     }
 
     #[test]
@@ -294,7 +297,7 @@ mod tests {
         let error = checked::<()>(&path, Err(ImageError::NoAppendedDigest)).unwrap_err();
         assert_eq!(
             format!("{error:?}"),
-            "fw.bin carries no appended digest, which names the image to the P4"
+            "fw.bin carries no appended digest, which names the image to the device"
         );
     }
 }

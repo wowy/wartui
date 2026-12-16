@@ -1,6 +1,12 @@
 //! What `wartui upload` and the fleet view's `u` say of an upload, from the typed values
 //! `wartui_app::upload` hands back. Both front ends word a site, a refusal or a site's answer
 //! alike, so the operator reads one account of an upload whichever started it.
+//!
+//! **A failure of the capture, a file or the network is the step that failed, never its error's
+//! words**, as the phone words them (`wartui_mobile::wording::captures`). A store's, SQLite's or
+//! the HTTP client's words name no fix. `wartui_app::upload` logs each refusal's source and each
+//! site's failure; a store error that left an upload unrecorded is logged here, where it is
+//! reported. What a site answered, its status and its reason, is kept: it is the site's to say.
 
 use std::path::Path;
 
@@ -10,6 +16,7 @@ use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed,
 use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal,
 };
+use wartui_core::export::ExportError;
 use wartui_core::store::{StoreError, UploadSite, open_readonly};
 
 use crate::export::details;
@@ -126,7 +133,8 @@ pub(crate) fn part_text(
                 line.push_str(&format!("; WiGLE warns: {warning}"));
             }
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
+                let unrecorded = queued_unrecorded_text(&queued.trans_id, error, db);
+                line.push_str(&format!("; {unrecorded}"));
             }
             line
         }
@@ -150,7 +158,7 @@ pub(crate) fn part_text(
                 Waited::Failed(message) => format!("{head}: job {job} could not import: {message}"),
             };
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", end_unrecorded_text(*job, error)));
+                line.push_str(&format!("; {}", end_unrecorded_text(*job, error, db)));
             }
             line
         }
@@ -188,6 +196,15 @@ pub(crate) fn utc_minute(ms: i64) -> String {
     at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
+/// Why an upload did not go: the capture would not open.
+const CAPTURE_UNOPENED: &str = "the capture could not be opened";
+
+/// Why an upload did not go: the capture would not read.
+const CAPTURE_UNREAD: &str = "the capture could not be read";
+
+/// Why an upload did not go: its file could not be written.
+const FILE_UNWRITTEN: &str = "the upload's file could not be written";
+
 /// Where the settings live, as a refusal names them: `config`, or the default file's name.
 fn config_file(config: Option<&Path>) -> String {
     config.map_or_else(|| "wartui.toml".to_owned(), |path| path.display().to_string())
@@ -206,10 +223,9 @@ pub(crate) fn refusal_text(refusal: &Refusal, db: &Path, config: Option<&Path>) 
         Refusal::TestData => {
             format!("{db} holds test data (made with --sim or --lat/--lon), so it is not uploaded")
         }
-        Refusal::Unopened(error) => format!("opening {db}: {error}"),
-        Refusal::Unread(error) => format!("reading {db}: {error}"),
-        Refusal::Export(error) => error.to_string(),
-        Refusal::Write(error) => format!("writing the upload's file: {error}"),
+        Refusal::Unopened(_) => CAPTURE_UNOPENED.to_owned(),
+        Refusal::Unread(_) | Refusal::Export(ExportError::Sqlite(_)) => CAPTURE_UNREAD.to_owned(),
+        Refusal::Export(ExportError::Io(_)) | Refusal::Write(_) => FILE_UNWRITTEN.to_owned(),
         Refusal::Canceled => "the upload was canceled".to_owned(),
     }
 }
@@ -251,8 +267,10 @@ fn with_reason(head: String, reason: Option<&String>) -> String {
 pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
     let label = site.label();
     match error {
-        SiteError::Unsent { url, error } => format!("sending the upload to {url}: {error}"),
-        SiteError::Unreached { url, error } => format!("reaching {url}: {error}"),
+        // The answer may be what was lost, so a send's failure and a poll's read alike.
+        SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
+            format!("{label} could not be reached: check this PC's connection")
+        }
         SiteError::LoginRequired { location } => format!(
             "{label} redirected to its login page ({location}): the endpoint wants a logged-in \
              session rather than the API key"
@@ -274,7 +292,7 @@ pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
         SiteError::Status { code, said } => {
             with_reason(format!("{label} answered {code}"), said.as_ref())
         }
-        SiteError::Unread { error } => format!("reading {} answer: {error}", possessive(site)),
+        SiteError::Unread { .. } => format!("{label} sent an answer wartui could not read"),
         SiteError::NotText => format!("{} answer is not UTF-8", possessive(site)),
         SiteError::NotJson { quoted } => {
             format!("{label} answered with something other than a JSON object: {quoted}")
@@ -291,15 +309,27 @@ pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
 
 /// Why the upload of `db` to `site` did not end recorded.
 pub(crate) fn send_error_text(site: UploadSite, error: &SendError, db: &Path) -> String {
-    let db = db.display();
     match error {
         SendError::NoConsent => "nothing sent: the confirmation was for another upload".to_owned(),
-        SendError::Capture(error) => format!("opening {db}: {error}"),
+        // `wartui_app::upload` logs the store's error.
+        SendError::Capture(_) => CAPTURE_UNOPENED.to_owned(),
         SendError::Site(error) => site_error_text(site, error),
+        // The site holds the rows, and the capture no cutoff.
         SendError::Unrecorded { job, error } => {
-            format!("recording {} {job} in {db}: {error}", site.job())
+            unrecorded(db, error);
+            format!(
+                "{} {job} was sent but could not be recorded in the capture; the next upload \
+                 sends it again",
+                site.job()
+            )
         }
     }
+}
+
+/// Log `error`, which left an upload unrecorded in the capture at `db`. A store's error holds no
+/// key and no SSID.
+fn unrecorded(db: &Path, error: &StoreError) {
+    tracing::warn!(db = %db.display(), %error, "upload not recorded in the capture");
 }
 
 /// What a WDGWars job in `state` is, as the operator reads it.
@@ -333,14 +363,16 @@ pub(crate) fn import_failed_text(job: u64, message: &str) -> String {
     format!("WDGWars could not import job {job}: {message}")
 }
 
-/// WiGLE queued `trans_id`, and its `queued` result could not be written.
-pub(crate) fn queued_unrecorded_text(trans_id: &str, error: &StoreError) -> String {
-    format!("recording transaction {trans_id} as queued: {error}")
+/// WiGLE queued `trans_id`, and its `queued` result could not be written to the capture at `db`.
+pub(crate) fn queued_unrecorded_text(trans_id: &str, error: &StoreError, db: &Path) -> String {
+    unrecorded(db, error);
+    format!("transaction {trans_id} could not be recorded as queued")
 }
 
-/// How WDGWars' `job` ended could not be written.
-pub(crate) fn end_unrecorded_text(job: u64, error: &StoreError) -> String {
-    format!("recording how job {job} ended: {error}")
+/// How WDGWars' `job` ended could not be written to the capture at `db`.
+pub(crate) fn end_unrecorded_text(job: u64, error: &StoreError, db: &Path) -> String {
+    unrecorded(db, error);
+    format!("how job {job} ended could not be recorded")
 }
 
 /// A count's value as the operator reads it: a number with thousands separators, or the site's
@@ -508,13 +540,10 @@ mod tests {
         let lines: Vec<String> =
             (1..).zip(&attempted).map(|(n, part)| part_text(W, n, 4, part, db)).collect();
         assert_eq!(lines[0], "WDGWars upload 1 of 4: job 41 done: imported 1,200, captured 17");
-        assert!(
-            lines[1].starts_with(
-                "WDGWars upload 2 of 4: job 42 done; WDGWars sent no counts; recording how job 42 \
-                 ended: "
-            ),
-            "{}",
-            lines[1]
+        assert_eq!(
+            lines[1],
+            "WDGWars upload 2 of 4: job 42 done; WDGWars sent no counts; how job 42 ended could \
+             not be recorded"
         );
         assert_eq!(lines[2], "WDGWars upload 3 of 4: job 43 could not import: bad rows");
     }
@@ -534,12 +563,10 @@ mod tests {
             (1..).zip(&attempted).map(|(n, part)| part_text(G, n, 3, part, db)).collect();
         assert_eq!(lines[0], "WiGLE upload 1 of 3: queued as transaction 20261122-00017");
         assert_eq!(lines[1], "WiGLE upload 2 of 3: queued as transaction 20261122-00018");
-        assert!(
-            lines[2].starts_with(
-                "WiGLE upload 3 of 3 failed: recording transaction 20261122-00019 in /tmp/a.db: "
-            ),
-            "{}",
-            lines[2]
+        assert_eq!(
+            lines[2],
+            "WiGLE upload 3 of 3 failed: transaction 20261122-00019 was sent but could not be \
+             recorded in the capture; the next upload sends it again"
         );
     }
 
@@ -575,21 +602,19 @@ mod tests {
     }
 
     #[test]
-    fn upload_refusal_text_names_capture_when_it_cannot_be_read() {
+    fn upload_refusal_text_says_which_step_failed_when_capture_or_file_fails() {
+        // The store's, SQLite's and the OS's words go to the log, never to the line.
         let db = Path::new("/tmp/a.db");
         let text = refusal_text(&Refusal::Unopened(StoreError::NotACapture), db, None);
-        assert_eq!(
-            text,
-            "opening /tmp/a.db: this file is not a wartui capture: it has no capture table"
-        );
+        assert_eq!(text, "the capture could not be opened");
         let text = refusal_text(&Refusal::Unread(StoreError::NotACapture), db, None);
-        assert!(text.starts_with("reading /tmp/a.db: this file is not"), "{text}");
-        let io = std::io::Error::other("disk full");
+        assert_eq!(text, "the capture could not be read");
+        let io = std::io::Error::other(crate::text::POISON);
         let text = refusal_text(&Refusal::Write(io), db, None);
-        assert_eq!(text, "writing the upload's file: disk full");
-        let export = wartui_core::export::ExportError::Io(std::io::Error::other("disk full"));
+        assert_eq!(text, "the upload's file could not be written");
+        let export = super::ExportError::Io(std::io::Error::other(crate::text::POISON));
         let text = refusal_text(&Refusal::Export(export), db, None);
-        assert_eq!(text, "could not write the export: disk full");
+        assert_eq!(text, "the upload's file could not be written");
     }
 
     #[test]
@@ -625,17 +650,18 @@ mod tests {
     }
 
     #[test]
-    fn upload_site_error_text_names_url_when_transport_fails() {
+    fn upload_site_error_text_names_site_when_transport_fails() {
         let url = "http://127.0.0.1:9/api/v2/file/upload".to_owned();
-        let unsent = SiteError::Unsent { url: url.clone(), error: "refused".to_owned() };
+        // The HTTP client's words go to the log (`wartui_app::upload`), never to the line.
+        let unsent = SiteError::Unsent { url: url.clone(), error: crate::text::POISON.to_owned() };
         assert_eq!(
             site_error_text(G, &unsent),
-            "sending the upload to http://127.0.0.1:9/api/v2/file/upload: refused"
+            "WiGLE could not be reached: check this PC's connection"
         );
-        let unreached = SiteError::Unreached { url, error: "timed out".to_owned() };
+        let unreached = SiteError::Unreached { url, error: crate::text::POISON.to_owned() };
         assert_eq!(
             site_error_text(W, &unreached),
-            "reaching http://127.0.0.1:9/api/v2/file/upload: timed out"
+            "WDGWars could not be reached: check this PC's connection"
         );
     }
 
@@ -691,10 +717,10 @@ mod tests {
     }
 
     #[test]
-    fn upload_site_error_text_quotes_answer_when_it_cannot_be_read() {
-        let unread = SiteError::Unread { error: "connection reset".to_owned() };
-        assert_eq!(site_error_text(W, &unread), "reading WDGWars' answer: connection reset");
-        assert_eq!(site_error_text(G, &unread), "reading WiGLE's answer: connection reset");
+    fn upload_site_error_text_says_answer_unread_when_it_cannot_be_read() {
+        let unread = SiteError::Unread { error: crate::text::POISON.to_owned() };
+        assert_eq!(site_error_text(W, &unread), "WDGWars sent an answer wartui could not read");
+        assert_eq!(site_error_text(G, &unread), "WiGLE sent an answer wartui could not read");
         assert_eq!(site_error_text(W, &SiteError::NotText), "WDGWars' answer is not UTF-8");
         assert_eq!(site_error_text(G, &SiteError::NotText), "WiGLE's answer is not UTF-8");
         let not_json = SiteError::NotJson { quoted: "<html>".to_owned() };
@@ -725,19 +751,16 @@ mod tests {
     }
 
     #[test]
-    fn upload_send_error_text_names_capture_when_it_cannot_be_written() {
+    fn upload_send_error_text_says_which_step_failed_when_capture_cannot_be_written() {
         let db = Path::new("/tmp/a.db");
         let capture = SendError::Capture(StoreError::ReadOnly(db.to_owned()));
-        assert_eq!(
-            send_error_text(W, &capture, db),
-            "opening /tmp/a.db: /tmp/a.db cannot be written"
-        );
+        assert_eq!(send_error_text(W, &capture, db), "the capture could not be opened");
         let unrecorded =
             SendError::Unrecorded { job: "42".to_owned(), error: StoreError::NotACapture };
-        assert!(
-            send_error_text(W, &unrecorded, db).starts_with("recording job 42 in /tmp/a.db: "),
-            "{}",
-            send_error_text(W, &unrecorded, db)
+        assert_eq!(
+            send_error_text(W, &unrecorded, db),
+            "job 42 was sent but could not be recorded in the capture; the next upload sends it \
+             again"
         );
         let site = SendError::Site(rejected("bad key"));
         assert_eq!(send_error_text(W, &site, db), "WDGWars rejected the API key: bad key");
@@ -760,7 +783,8 @@ mod tests {
         let failed = Unfollowed::TimedOut { secs: 60, last: Some(Last::PollFailed(error)) };
         assert_eq!(
             unfollowed_text(&failed),
-            "no answer within 60 seconds; the last poll failed: reaching http://x: timed out"
+            "no answer within 60 seconds; the last poll failed: WDGWars could not be reached: \
+             check this PC's connection"
         );
         let silent = Unfollowed::TimedOut { secs: 49, last: None };
         assert_eq!(unfollowed_text(&silent), "no answer within 49 seconds");
@@ -791,11 +815,13 @@ mod tests {
     #[test]
     fn upload_text_names_job_when_import_failed_or_unrecorded() {
         assert_eq!(import_failed_text(42, "bad"), "WDGWars could not import job 42: bad");
+        // The store's words go to the log, never to the line.
         let error = StoreError::NotACapture;
-        assert!(
-            queued_unrecorded_text("20261122-00017", &error)
-                .starts_with("recording transaction 20261122-00017 as queued: ")
+        let db = Path::new("capture.db");
+        assert_eq!(
+            queued_unrecorded_text("20261122-00017", &error, db),
+            "transaction 20261122-00017 could not be recorded as queued"
         );
-        assert!(end_unrecorded_text(8, &error).starts_with("recording how job 8 ended: "));
+        assert_eq!(end_unrecorded_text(8, &error, db), "how job 8 ended could not be recorded");
     }
 }

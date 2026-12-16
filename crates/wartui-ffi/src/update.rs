@@ -491,7 +491,7 @@ pub enum UpdateError {
     /// The bridge shares only the frozen core with this library, which carries no node update:
     /// `bridge` is its firmware, `host` the one this library builds, and `standing` another major
     /// or another build. `updateBridge` updates it first.
-    #[error("the device {bridge:?} shares only the frozen core with this library")]
+    #[error("the device runs other firmware, {bridge:?}: update it")]
     Incompatible { bridge: Version, host: Version, standing: Standing },
 }
 

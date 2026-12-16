@@ -365,7 +365,10 @@ fn watch(
             Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::Interrupted) => {
                 continue;
             }
-            Err(error) => return Err(Stopped::Port(format!("reading its port failed ({error})"))),
+            Err(error) => {
+                tracing::warn!(%error, "reading the P4's port failed while the loader ran");
+                return Err(Stopped::Port("reading its port failed".to_owned()));
+            }
         };
         for said in lines.feed(&buffer[..read]) {
             heard = Instant::now();
@@ -494,7 +497,10 @@ pub(super) async fn run(args: &Args, named: bool, silent: Vec<PortCandidate>) ->
         let (path, label) = (path.clone(), label.clone());
         tokio::task::spawn_blocking(move || {
             let mut port = wartui_desktop::serial::open_reader(&path, 115_200, READ_TIMEOUT)
-                .map_err(|error| Stopped::Port(format!("its port would not open ({error})")))?;
+                .map_err(|error| {
+                    tracing::warn!(%error, "the P4's port would not open for the loader");
+                    Stopped::Port("its port would not open".to_owned())
+                })?;
             let mut lines = Lines::new(label);
             watch(port.as_mut(), QUIET, WATCH_FOR, |said| {
                 if let Some(line) = lines.of(said) {
@@ -920,6 +926,22 @@ mod tests {
             );
             assert!(text.contains(RECOVERY_ADDRESS), "{text}");
         }
+    }
+
+    #[test]
+    fn setup_shows_no_os_words_when_reading_the_port_fails() {
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other(crate::text::POISON))
+            }
+        }
+        let stopped = watch(&mut Failing, Duration::from_secs(5), Duration::from_secs(5), |_| {})
+            .expect_err("the read fails");
+        assert_eq!(stopped, Stopped::Port("reading its port failed".to_owned()));
+        let text = loader_failed_text("/dev/ttyACM0", &stopped);
+        assert!(text.contains("stopped: reading its port failed. The P4 runs"), "{text}");
+        assert_eq!(crate::text::poisoned(&text), None, "{text}");
     }
 
     #[test]

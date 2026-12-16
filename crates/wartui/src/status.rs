@@ -37,7 +37,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use wartui_app::ops::{self, LinkError, NotReady, ReadyNotice, Request, Status};
-use wartui_bridge::{BridgeInfo, LinkHandle};
+use wartui_bridge::{BridgeInfo, LinkHandle, SendError};
 use wartui_core::engine::board_text;
 use wartui_proto::bus::{MAX_SLOTS, NodeBoard, Slot};
 use wartui_proto::fan::FanStats;
@@ -514,7 +514,7 @@ pub(crate) fn not_ready_text(why: NotReady) -> String {
 }
 
 /// What every command says when the bridge does not answer its status request in time.
-pub(crate) const NO_STATUS: &str = "the device did not answer a status request";
+pub(crate) const NO_STATUS: &str = "the device did not answer";
 
 /// Print a fault the bridge reports while a command waits, as `status` prints it. The bridge
 /// announces a standing fault as an `Error` once a host connects, such as a P4 updating its
@@ -528,38 +528,59 @@ pub(crate) fn fault_line(message: &str) -> String {
     format!("fault      {message}")
 }
 
-/// `error`, from a wait whose answer, when it did not come in time, `no_answer` names. A command
-/// that could not be queued says which; the link's own failures say themselves.
+/// `error`, from a wait whose answer, when it did not come in time, `no_answer` names, as one
+/// line with no source: `main` prints a source as `Caused by:`, and a link's failure reads as the
+/// fault box does.
 pub(crate) fn link_error(error: LinkError, no_answer: &str) -> anyhow::Error {
-    match &error {
-        LinkError::Queue { request, .. } => {
-            let queueing = queueing(*request);
-            anyhow::Error::new(error).context(queueing)
-        }
-        LinkError::NoAnswer(_) => anyhow::Error::new(error).context(no_answer.to_owned()),
-        LinkError::Down(_) | LinkError::Closed => anyhow::Error::new(error),
-        LinkError::Incompatible(core) => anyhow::anyhow!(
-            "{}",
+    anyhow::Error::msg(link_text(&error, no_answer))
+}
+
+/// [`link_error`]'s line. A command that could not be queued says which; the link's own failures
+/// say themselves.
+pub(crate) fn link_text(error: &LinkError, no_answer: &str) -> String {
+    match error {
+        LinkError::Down(reason) => reason.clone(),
+        LinkError::Closed => CLOSED.to_owned(),
+        LinkError::NoAnswer(_) => no_answer.to_owned(),
+        LinkError::Queue { request, error } => send_text(error, queued(*request)),
+        LinkError::Incompatible(core) => {
             crate::text::incompatible_text(core.version, BRIDGE_VERSION, core.standing)
+        }
+    }
+}
+
+/// What a command whose link closed says.
+const CLOSED: &str = "the link closed";
+
+/// Why `what` could not be sent, `error` having kept it from the link's queue.
+pub(crate) fn send_text(error: &SendError, what: &str) -> String {
+    match error {
+        SendError::Closed => CLOSED.to_owned(),
+        SendError::Full => format!(
+            "could not send {what}: too many commands are waiting for the device; run the \
+             command again"
         ),
+        SendError::Incompatible(core) => {
+            crate::text::incompatible_text(core.version, BRIDGE_VERSION, core.standing)
+        }
     }
 }
 
 /// What a command that could not be queued was for.
-const fn queueing(request: Request) -> &'static str {
+const fn queued(request: Request) -> &'static str {
     match request {
-        Request::Status => "queueing the status request",
-        Request::FanDuty => "queueing the fan duty",
-        Request::Pool => "queueing the channels",
-        Request::SdLog | Request::SdSpeed | Request::WardriveEsp => "queueing the setting",
-        Request::OpenPairing | Request::ClearBonds => "queueing the request",
-        Request::PowerCycle => "queueing the power-cycle",
-        Request::RestartNodes => "queueing the restart of the nodes",
-        Request::FormatSd => "queueing the format",
-        Request::SdFiles => "queueing the listing",
-        Request::SdRead => "queueing the read",
-        Request::SdDelete => "queueing the delete",
-        Request::StartScan => "queueing the start",
+        Request::Status => "the status request",
+        Request::FanDuty => "the fan duty",
+        Request::Pool => "the channels",
+        Request::SdLog | Request::SdSpeed | Request::WardriveEsp => "the setting",
+        Request::OpenPairing | Request::ClearBonds => "the request",
+        Request::PowerCycle => "the power-cycle",
+        Request::RestartNodes => "the restart of the nodes",
+        Request::FormatSd => "the format",
+        Request::SdFiles => "the listing",
+        Request::SdRead => "the read",
+        Request::SdDelete => "the delete",
+        Request::StartScan => "the start",
     }
 }
 
@@ -1021,18 +1042,36 @@ mod tests {
         let queue = LinkError::Queue { request: Request::Status, error: SendError::Full };
         assert_eq!(
             format!("{:?}", link_error(queue, NO_STATUS)),
-            "queueing the status request\n\nCaused by:\n    command queue full"
+            "could not send the status request: too many commands are waiting for the device; \
+             run the command again"
         );
+        let closed = LinkError::Queue { request: Request::Status, error: SendError::Closed };
+        assert_eq!(format!("{:?}", link_error(closed, NO_STATUS)), "the link closed");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn status_cmd_words_no_answer_as_a_timed_out_request_when_status_never_comes() {
+    async fn status_cmd_words_no_answer_as_one_line_when_status_never_comes() {
         let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
             .await
             .expect_err("runs out");
-        assert_eq!(
-            format!("{:?}", link_error(LinkError::NoAnswer(elapsed), NO_STATUS)),
-            "the device did not answer a status request\n\nCaused by:\n    deadline has elapsed"
-        );
+        let error = link_error(LinkError::NoAnswer(elapsed), NO_STATUS);
+        assert_eq!(format!("{error:?}"), "the device did not answer");
+        assert_eq!(error.chain().count(), 1, "no source to print as `Caused by:`");
+    }
+
+    #[test]
+    fn status_cmd_words_link_errors_plainly_when_reason_carries_stack_words() {
+        // A `Down` reason is the transport's line, which step 1 keeps plain; the rest are words
+        // of this module's own.
+        for reason in wartui_bridge::reasons::samples() {
+            let line = format!("{:?}", link_error(LinkError::Down(reason.clone()), NO_STATUS));
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+            assert!(!line.contains("Caused by"), "{line}");
+        }
+        for error in [SendError::Closed, SendError::Full] {
+            let queue = LinkError::Queue { request: Request::Status, error };
+            let line = format!("{:?}", link_error(queue, NO_STATUS));
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+        }
     }
 }

@@ -267,6 +267,18 @@ mod tests {
     }
 
     #[test]
+    fn gps_modal_names_port_alone_when_receiver_cannot_be_read() {
+        // The desktop reader words a port that fails as this; the OS's words go to the log.
+        let mut snapshot = with_sky(8);
+        snapshot.gps.as_mut().expect("a receiver").status =
+            GpsStatus::Failed("could not read /dev/ttyACM1".to_owned());
+        assert_eq!(
+            status(view(&snapshot).receiver.as_ref()),
+            "failed: could not read /dev/ttyACM1"
+        );
+    }
+
+    #[test]
     fn gps_modal_says_searching_when_gga_reports_no_fix_after_3d_mode() {
         // That quality 0 outranks the mode is `wartui_app::view`'s rule; this is its word.
         let mut snapshot = with_sky(8);

@@ -24,6 +24,11 @@
 //! the error. So `main` builds its runtime by hand, prints the error itself, names each port still
 //! held after 2 s (`serial::held_ports`) so the operator knows to replug it, and shuts the
 //! runtime down without waiting on it.
+//!
+//! **A link's failure prints as one line, and any other with its causes** (`error_text`). A link's
+//! causes are a stack's words, which the transport logs and a screen never shows
+//! (`wartui_bridge::reasons`). A file's or a site's causes are the OS's or the library's words,
+//! which name what to fix, so they stay, less the OS's error number.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -152,7 +157,7 @@ fn main() -> std::process::ExitCode {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            eprintln!("Error: {}", error_text(&error));
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -173,7 +178,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
     let log = match logging(cli.log_file.as_deref()) {
         Ok(log) => log,
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            eprintln!("Error: {}", error_text(&error));
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -212,7 +217,7 @@ async fn command(cli: Cli) -> std::process::ExitCode {
         // A ctrl-c says nothing, as a shell's own interrupt does.
         Err(error) if error.is::<Interrupted>() => std::process::ExitCode::from(INTERRUPTED_EXIT),
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            eprintln!("Error: {}", error_text(error));
             std::process::ExitCode::FAILURE
         }
     };
@@ -227,6 +232,62 @@ async fn command(cli: Cli) -> std::process::ExitCode {
     }
     drop(log);
     code
+}
+
+/// What `main` prints after `Error: ` for a command that failed with `error`.
+///
+/// A link's failure is one line, as the fault box gives it: the transport's or the wait's own,
+/// with no `Caused by:`, since a link's sources are a stack's words and the transport logs them
+/// ([`link_line`]). Any other failure, a file's or a site's, keeps its context and its causes, the
+/// OS's words included, which name what to fix; only the OS's error number goes.
+pub(crate) fn error_text(error: &anyhow::Error) -> String {
+    match error.chain().find_map(link_line) {
+        Some(line) => line,
+        None => without_os_error(&format!("{error:?}")),
+    }
+}
+
+/// [`error_text`] on one line, its causes joined by `: `, for a line that quotes a failure.
+pub(crate) fn error_line(error: &anyhow::Error) -> String {
+    match error.chain().find_map(link_line) {
+        Some(line) => line,
+        None => without_os_error(&format!("{error:#}")),
+    }
+}
+
+/// The operator's line for `error` when it is a link's failure: a transport's, a wait's, a queue's,
+/// or a wait that ran out.
+fn link_line(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    if let Some(error) = error.downcast_ref::<wartui_bridge::TransportError>() {
+        return Some(error.to_string());
+    }
+    if let Some(error) = error.downcast_ref::<wartui_app::ops::LinkError>() {
+        return Some(status::link_text(error, status::NO_STATUS));
+    }
+    if let Some(error) = error.downcast_ref::<wartui_bridge::SendError>() {
+        return Some(status::send_text(error, "the command"));
+    }
+    error.is::<tokio::time::error::Elapsed>().then(|| status::NO_STATUS.to_owned())
+}
+
+/// `text` without the ` (os error 2)` a Rust I/O error appends to the OS's words.
+fn without_os_error(text: &str) -> String {
+    const MARK: &str = " (os error ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MARK) {
+        let after = &rest[at + MARK.len()..];
+        let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+        if digits > 0 && after[digits..].starts_with(')') {
+            out.push_str(&rest[..at]);
+            rest = &after[digits + 1..];
+        } else {
+            out.push_str(&rest[..at + MARK.len()]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The exit status after a ctrl-c: 128 plus `SIGINT`, as a shell reports one.
@@ -695,11 +756,15 @@ async fn listing_here(_bridge: Option<&str>) -> Listing {
     Listing::Absent
 }
 
+/// What [`silence_notice`] says of a port that opened and did not answer.
+const OPENED_SILENT: &str =
+    "The port opened, so a board is there, but it does not answer as a wartui device.";
+
 /// What to say about a silence, given the CH343s attached.
 ///
 /// The case that otherwise produces no output at all, spelled out because each cause needs
 /// its own action and the symptom is identical. A failure to *open* the port is not this:
-/// that arrives as [`LinkEvent::Disconnected`] carrying the OS's own message. The wedged
+/// that arrives as [`LinkEvent::Disconnected`] carrying the transport's reason. The wedged
 /// case is the hard one — the port opens, the writes succeed, and nothing comes back — and
 /// a reset is the only way to tell.
 ///
@@ -722,22 +787,18 @@ fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
         .join("\n");
     }
     let (where_, wartui_reset, opened) = match (bridge, &named) {
-        (Some(name), Some(BridgeSpec::Path(path))) => (
-            format!("on {path}"),
-            format!("wartui reset --device {name}"),
-            "The port opened, so a board is there and it is not speaking the link protocol.",
-        ),
+        (Some(name), Some(BridgeSpec::Path(path))) => {
+            (format!("on {path}"), format!("wartui reset --device {name}"), OPENED_SILENT)
+        }
         (Some(name), _) => (
             format!("as {name}"),
             format!("wartui reset --device {name}"),
             "Each USB serial port that could be the device was asked, and none answered with that \
              address.",
         ),
-        (None, _) => (
-            "on the board that was detected".to_owned(),
-            "wartui reset".to_owned(),
-            "The port opened, so a board is there and it is not speaking the link protocol.",
-        ),
+        (None, _) => {
+            ("on the board that was detected".to_owned(), "wartui reset".to_owned(), OPENED_SILENT)
+        }
     };
     // Assembled a line at a time: a continued literal puts the source's own
     // indentation inside the string.
@@ -771,7 +832,8 @@ mod tests {
 
     use super::{
         BridgeInfo, BridgeSpec, Command, Link, Listing, bluetooth_silence_text, connect_wait,
-        describe, last_reset_line, link_for, no_boards_notice, parse, silence_notice, spec,
+        describe, error_line, error_text, last_reset_line, link_for, no_boards_notice, parse,
+        silence_notice, spec,
     };
     use wartui_proto::link::LoopPhase;
     use wartui_proto::reset::ResetCause;
@@ -1601,5 +1663,88 @@ mod tests {
         for cause in ["node firmware", "wedged", "another program"] {
             assert!(notice.contains(cause), "missing {cause}: {notice}");
         }
+    }
+
+    #[test]
+    fn error_text_prints_one_plain_line_when_command_fails_on_its_link() {
+        use wartui_bridge::TransportError;
+        let said = || crate::text::POISON.to_owned();
+        let failures = [
+            anyhow::Error::new(TransportError::Open {
+                port: "/dev/ttyACM0".to_owned(),
+                busy: true,
+                said: said(),
+            })
+            .context("opening the link"),
+            anyhow::Error::new(TransportError::Radio {
+                kind: wartui_bridge::pipe::RadioErrorKind::Other,
+                said: said(),
+            })
+            .context("opening the link")
+            .context("pairing"),
+            anyhow::Error::new(wartui_app::ops::LinkError::Down(
+                wartui_bridge::reasons::USB_DROPPED.to_owned(),
+            ))
+            .context("reading the answer"),
+            anyhow::Error::new(wartui_bridge::SendError::Full).context("queueing the reset"),
+        ];
+        for error in failures {
+            let text = error_text(&error);
+            assert!(!text.contains('\n'), "{text}");
+            assert!(!text.contains("Caused by"), "{text}");
+            assert_eq!(crate::text::poisoned(&text), None, "{text}");
+            assert_eq!(error_line(&error), text);
+        }
+        let open = anyhow::Error::new(TransportError::Open {
+            port: "/dev/ttyACM0".to_owned(),
+            busy: true,
+            said: said(),
+        })
+        .context("opening the link");
+        assert_eq!(error_text(&open), "could not open /dev/ttyACM0; another program may hold it");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn error_text_says_device_did_not_answer_when_a_wait_runs_out() {
+        let never = std::future::pending::<()>();
+        let elapsed = tokio::time::timeout(std::time::Duration::ZERO, never).await.unwrap_err();
+        let error = anyhow::Error::new(elapsed).context("waiting for the answer");
+        assert_eq!(error_text(&error), "the device did not answer");
+    }
+
+    #[test]
+    fn error_text_keeps_context_and_os_words_without_error_number_when_a_file_fails() {
+        let missing = std::io::Error::from_raw_os_error(2);
+        let said = missing.to_string();
+        assert!(said.ends_with(" (os error 2)"), "{said}");
+        let error = anyhow::Error::new(missing).context("opening tonight.db");
+        let words = said.trim_end_matches(" (os error 2)");
+        assert_eq!(error_text(&error), format!("opening tonight.db\n\nCaused by:\n    {words}"));
+        assert_eq!(error_line(&error), format!("opening tonight.db: {words}"));
+    }
+
+    #[test]
+    fn error_text_leaves_parentheses_alone_when_they_are_not_an_error_number() {
+        for text in ["a (os error x) b", "trailing (os error ", "(os error 12"] {
+            let error = anyhow::anyhow!("{text}");
+            assert_eq!(error_text(&error), text);
+        }
+        let error = anyhow::anyhow!("one (os error 1) two (os error 22)");
+        assert_eq!(error_text(&error), "one two");
+    }
+
+    #[test]
+    fn silence_notice_holds_no_stack_words_when_a_port_opened_and_stayed_silent() {
+        for bridge in [Some("/dev/x"), Some("44:C0"), None] {
+            let notice = silence_notice(bridge, &[p4_bridge("/dev/ttyACM0")]);
+            assert_eq!(crate::text::poisoned(&notice), None, "{notice}");
+        }
+        let notice = silence_notice(Some("/dev/x"), &[]);
+        assert!(
+            notice.contains(
+                "The port opened, so a board is there, but it does not answer as a wartui device."
+            ),
+            "{notice}"
+        );
     }
 }

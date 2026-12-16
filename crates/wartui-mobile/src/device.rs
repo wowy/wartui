@@ -935,8 +935,8 @@ mod tests {
         let refused = TransportError::Forbidden { port: port() };
         let source = std::io::Error::other("the last connection's handles are still open");
         let failed = TransportError::open(port(), &source);
-        // The phone has no words of its own for this one, so it passes through.
-        let split = wartui_bridge::reasons::unusable(&port());
+        let unusable = wartui_bridge::reasons::unusable(&port());
+        let talking = wartui_bridge::reasons::talking(&port());
         let cases = [
             (TransportError::NoBridgeFound.to_string(), wording::NO_USB_DEVICE, vec![]),
             (silent, wording::NO_ANSWER, vec![wording::NO_ANSWER_DETAIL]),
@@ -944,7 +944,8 @@ mod tests {
             (gone, wording::UNPLUGGED, vec![]),
             (refused.to_string(), wording::USB_REFUSED, vec![]),
             (failed.to_string(), wording::USB_NOT_OPENED, vec![]),
-            (split.clone(), split.as_str(), vec![]),
+            (unusable, wording::USB_NOT_OPENED, vec![]),
+            (talking, wording::NO_USB_DEVICE, vec![]),
         ];
         for (reason, line, detail) in cases {
             let why = down(&reason, DisconnectCause::Other);

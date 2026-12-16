@@ -231,16 +231,37 @@ pub(super) fn remember(args: &Args, named: bool, board: &PortCandidate, mac: Mac
     if named {
         return;
     }
-    let saved = config::path(args.config.as_deref())
-        .ok_or_else(|| anyhow!("there is no default location for it; use --config"))
-        .and_then(|path| remember_flashed(&path, mac, board.serial.clone()));
+    let saved = match config::path(args.config.as_deref()) {
+        None => Err(Unremembered::Nowhere),
+        // A settings file's error is not logged: a parser's message can quote a key.
+        Some(path) => remember_flashed(&path, mac, board.serial.clone())
+            .map_err(|_| Unremembered::Unsaved(path)),
+    };
     if let Err(why) = saved {
-        println!(
-            "{:<6} not remembered as the device, so `run` and the next update-device will not \
-             open it first: {why:#}",
-            mac::short(&mac)
-        );
+        println!("{}", unremembered_text(mac, &why));
     }
+}
+
+/// Why the flashed board was not remembered.
+#[derive(Debug)]
+enum Unremembered {
+    /// There is no default `wartui.toml`, and none was named.
+    Nowhere,
+    /// The `wartui.toml` at this path could not be read or written.
+    Unsaved(PathBuf),
+}
+
+/// What `update-device` says of `mac` when it was not remembered, `why`.
+fn unremembered_text(mac: Mac, why: &Unremembered) -> String {
+    let why = match why {
+        Unremembered::Nowhere => "there is no default location for it; use --config".to_owned(),
+        Unremembered::Unsaved(path) => format!("{} could not be saved", path.display()),
+    };
+    format!(
+        "{:<6} not remembered as the device, so `run` and the next update-device will not open it \
+         first: {why}",
+        mac::short(&mac)
+    )
 }
 
 /// Save `mac`, on the CH343 with `serial`, as the bridge in the `wartui.toml` at `path`, keeping
@@ -348,6 +369,16 @@ mod tests {
     /// Another device, and one whose address ends as [`BRIDGE_MAC`] does.
     const OTHER_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x71, 0xF4];
     const TWIN_MAC: Mac = [0x02, 0x00, 0x5E, 0x20, 0x44, 0xC0];
+
+    #[test]
+    fn flash_bridge_names_file_without_its_error_when_device_is_not_remembered() {
+        let saved = Unremembered::Unsaved(PathBuf::from("/home/op/wartui.toml"));
+        let text = unremembered_text(BRIDGE_MAC, &saved);
+        assert!(text.ends_with("will not open it first: /home/op/wartui.toml could not be saved"));
+        let text = unremembered_text(BRIDGE_MAC, &Unremembered::Nowhere);
+        assert!(text.ends_with("there is no default location for it; use --config"), "{text}");
+        assert_eq!(crate::text::poisoned(&text), None, "{text}");
+    }
 
     fn named(given: &str) -> (&str, BridgeSpec) {
         (given, spec(given))

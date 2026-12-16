@@ -67,6 +67,14 @@ pub const NOT_ATTACHED: &str = "is no longer attached";
 /// front end that words a port that did not open finds it.
 pub const NOT_OPENED: &str = "could not open";
 
+/// How the reason for a port that opened and could not be used starts, the port after it
+/// ([`unusable`]), so a front end that does not show a port's name finds it.
+pub const NOT_USED: &str = "could not use";
+
+/// How the reason for a port that sends no frame that decodes ends, after the port ([`talking`]),
+/// so a front end that does not show a port's name finds it.
+pub const TALKING: &str = "is talking, but not as a wartui device";
+
 /// How [`TransportError::Forbidden`] ends, after the port: the fix, so it is kept whole.
 pub const PORT_FORBIDDEN: &str = "permission denied. A serial port belongs to the `dialout` \
                                   group: `sudo usermod -aG dialout $USER`, then log in again";
@@ -173,13 +181,13 @@ pub fn open_failed(port: &str, busy: bool) -> String {
 /// `port` opened, and the OS would not give the transport its handles or threads.
 #[must_use]
 pub fn unusable(port: &str) -> String {
-    format!("could not use {port}; unplug the device and plug it back in")
+    format!("{NOT_USED} {port}; unplug the device and plug it back in")
 }
 
 /// `port` sends a stream in which no frame decodes.
 #[must_use]
 pub fn talking(port: &str) -> String {
-    format!("{port} is talking, but not as a wartui device")
+    format!("{port} {TALKING}")
 }
 
 /// Nothing on `port`, a board named or remembered, answered in `secs`. It says what was observed,
@@ -256,7 +264,8 @@ pub fn samples() -> Vec<String> {
         unattached(label),
     ]);
     lines.extend(radio_kinds().map(|kind| radio_failed(kind).to_owned()));
-    // `ANSWERED`, `NOT_ATTACHED`, `NOT_OPENED` and `PORT_FORBIDDEN` are parts of the lines above.
+    // `ANSWERED`, `NOT_ATTACHED`, `NOT_OPENED`, `NOT_USED`, `TALKING` and `PORT_FORBIDDEN` are
+    // parts of the lines above.
     lines.extend(transport_errors().iter().map(ToString::to_string));
     lines
 }

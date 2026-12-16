@@ -188,7 +188,7 @@ fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
             }
             // WiGLE has the file and the row is a cutoff, so this is no failed upload.
             if let Some(error) = unrecorded {
-                eprintln!("{}", queued_unrecorded_text(&queued.trans_id, error));
+                eprintln!("{}", queued_unrecorded_text(&queued.trans_id, error, db));
             }
         }
         PartOutcome::Wdgwars { job, url, waited, unrecorded } => {
@@ -203,7 +203,7 @@ fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
                 Waited::Failed(message) => eprintln!("{}", import_failed_text(*job, message)),
             }
             if let Some(error) = unrecorded {
-                eprintln!("{}", end_unrecorded_text(*job, error));
+                eprintln!("{}", end_unrecorded_text(*job, error, db));
             }
         }
     }

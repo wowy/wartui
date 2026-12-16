@@ -452,7 +452,10 @@ fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
         PartOutcome::Wigle { queued, unrecorded } => {
             let mut line = queued_line(queued);
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", queued_unrecorded_text(&queued.trans_id, error)));
+                line.push_str(&format!(
+                    "; {}",
+                    queued_unrecorded_text(&queued.trans_id, error, db)
+                ));
             }
             line
         }
@@ -466,7 +469,7 @@ fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
                 Waited::Failed(message) => format!("upload: WDGWars job {job} failed: {message}"),
             };
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", end_unrecorded_text(*job, error)));
+                line.push_str(&format!("; {}", end_unrecorded_text(*job, error, db)));
             }
             line
         }
@@ -806,12 +809,10 @@ mod tests {
 
         let lines = ui.upload().status_lines();
         let [line] = lines.as_slice() else { panic!("{lines:?}") };
-        assert!(
-            line.starts_with(
-                "upload: WiGLE queued as 20261122-00017; see wigle.net/uploads; recording \
-                 transaction 20261122-00017 as queued: "
-            ),
-            "{line}"
+        assert_eq!(
+            *line,
+            "upload: WiGLE queued as 20261122-00017; see wigle.net/uploads; transaction \
+             20261122-00017 could not be recorded as queued"
         );
         server.join().unwrap();
     }
@@ -886,13 +887,11 @@ mod tests {
         let earlier =
             Outcome { parts: 3, attempted: vec![unrecorded, done(42, vec![]), done(43, vec![])] };
         let line = outcome_line(UploadSite::Wdgwars, &earlier, db);
-        assert!(
-            line.starts_with(
-                "upload: WDGWars job 41 done; WDGWars sent no counts; recording how job 41 ended: "
-            ),
-            "{line}"
+        assert_eq!(
+            line,
+            "upload: WDGWars job 41 done; WDGWars sent no counts; how job 41 ended could not be \
+             recorded; 3 of 3 uploads sent; jobs 41, 42, 43"
         );
-        assert!(line.ends_with("; 3 of 3 uploads sent; jobs 41, 42, 43"), "{line}");
     }
 
     #[test]

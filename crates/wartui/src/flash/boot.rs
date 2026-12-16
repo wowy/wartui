@@ -13,12 +13,16 @@
 //!
 //! **The port is found by address on every pass and opened without touching DTR or RTS.** The
 //! device node can move when the board re-enumerates on reset, and moving either line is the
-//! reset sequence (`wartui_bridge::ports`).
+//! reset sequence (`wartui_bridge::ports`). A listing that fails is logged once per watch: the
+//! watch lists the ports ten times a second.
 
 use std::io::{ErrorKind, Read};
 use std::time::{Duration, Instant};
 
-use wartui_bridge::serial::discover_ports;
+use wartui_bridge::TransportError;
+use wartui_bridge::pipe::Ports;
+use wartui_bridge::ports::PortCandidate;
+use wartui_bridge::serial::boards_among;
 use wartui_proto::mac::{self, Mac};
 
 /// How long one read waits before the deadline is checked again.
@@ -34,8 +38,10 @@ const RETRY: Duration = Duration::from_millis(100);
 pub(super) fn seen_booting(address: Mac, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     let mut buffer = [0u8; 512];
+    let mut listing = Listing::default();
     while Instant::now() < deadline {
-        if let Some(mut port) = open(address) {
+        let listed = listing.of(wartui_desktop::SerialPorts.list());
+        if let Some(mut port) = open(address, listed) {
             let mut watch = BootWatch::new(address);
             loop {
                 if Instant::now() >= deadline {
@@ -59,11 +65,28 @@ pub(super) fn seen_booting(address: Mac, within: Duration) -> bool {
     false
 }
 
-/// Open the board at `address`, wherever it is attached now.
-fn open(address: Mac) -> Option<Box<dyn Read + Send>> {
-    let found = discover_ports(&wartui_desktop::SerialPorts).ok()?;
-    let candidate = found.into_iter().find(|candidate| candidate.mac() == Some(address))?;
+/// Open the board at `address` among the ports `listed` now, wherever it is attached.
+fn open(address: Mac, listed: Vec<PortCandidate>) -> Option<Box<dyn Read + Send>> {
+    let candidate = boards_among(listed).into_iter().find(|c| c.mac() == Some(address))?;
     wartui_desktop::serial::open_reader(&candidate.path, 115_200, READ_TIMEOUT).ok()
+}
+
+/// One watch's port listings: whether a failed one has been logged.
+#[derive(Debug, Default)]
+struct Listing {
+    logged: bool,
+}
+
+impl Listing {
+    /// The ports `listed` gives, none when it failed, logging the watch's first failure.
+    fn of(&mut self, listed: Result<Vec<PortCandidate>, TransportError>) -> Vec<PortCandidate> {
+        listed.unwrap_or_else(|error| {
+            if !std::mem::replace(&mut self.logged, true) {
+                tracing::warn!(reason = %error, said = error.said(), "the serial ports failed");
+            }
+            Vec::new()
+        })
+    }
 }
 
 /// Lines read from one board, joined across reads, until one says it booted.
@@ -105,6 +128,16 @@ mod tests {
 
     fn banner(address: &Mac) -> String {
         format!("wartui node {} v0.9.0\r\n", mac::full(address))
+    }
+
+    #[test]
+    fn flash_logs_a_failed_listing_once_when_every_listing_fails() {
+        let failed = || Err(TransportError::Enumerate { said: "udev is unavailable".to_owned() });
+        let mut listing = Listing::default();
+        assert!(listing.of(failed()).is_empty());
+        assert!(listing.logged);
+        assert!(listing.of(failed()).is_empty());
+        assert!(listing.of(Ok(Vec::new())).is_empty());
     }
 
     #[test]

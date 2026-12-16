@@ -553,7 +553,7 @@ pub enum SendError {
     Full,
     /// The last `Ready` heard was this bridge's, whose rest this host did not read, so it takes
     /// `Identify`, `Reset` and `Update` alone ([`Compatibility`]).
-    #[error("the device shares only the frozen core with this host")]
+    #[error("the device runs other firmware: update it")]
     Incompatible(BridgeCore),
 }
 

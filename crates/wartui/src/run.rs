@@ -163,9 +163,10 @@ pub async fn run(args: Args) -> Result<()> {
     // be written is no reason to stop a capture.
     if let Some(path) = file.as_ref().map(ConfigFile::path)
         && args.sim.is_none()
-        && let Err(error) = config::create_if_missing(path)
+        && config::create_if_missing(path).is_err()
     {
-        eprintln!("warning: could not create {}: {error:#}", path.display());
+        // The OS's words name no fix, and a settings file's error is not logged.
+        eprintln!("warning: could not create {}", path.display());
     }
 
     // Whether the capture was named by hand decides what the parting line can tell them

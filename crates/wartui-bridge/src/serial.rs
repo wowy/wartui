@@ -156,11 +156,17 @@ const MAX_SWEEP_DELAY: Duration = Duration::from_secs(5);
 /// # Errors
 /// [`TransportError::Enumerate`] if the ports cannot be listed.
 pub fn discover_ports(ports: &dyn Ports) -> Result<Vec<PortCandidate>, TransportError> {
-    let mut found = ports.list().map_err(logged)?;
-    found.retain(|candidate| {
+    Ok(boards_among(ports.list().map_err(logged)?))
+}
+
+/// The fleet's boards out of everything the OS listed, for a caller that lists the ports itself
+/// and logs a failed listing its own way.
+#[must_use]
+pub fn boards_among(mut listed: Vec<PortCandidate>) -> Vec<PortCandidate> {
+    listed.retain(|candidate| {
         ports::is_wartui_board(candidate) && ports::is_usable_path(&candidate.path)
     });
-    Ok(found)
+    listed
 }
 
 /// The CH343s attached, the only ports worth writing to when looking for a bridge.

@@ -341,12 +341,12 @@ mod tests {
         // The seconds after the receiver is unplugged. Rows still carry its fix, but
         // the port is gone.
         let unplugged = with_gps(
-            GpsStatus::Failed("/dev/cu.gps: Device not configured".to_owned()),
+            GpsStatus::Failed("could not read /dev/cu.gps".to_owned()),
             GpsCounters { sentences: 400, fixes: 200, rejected: 0 },
             PositionSource::Gps,
         );
         let screen = rendered(&unplugged);
-        assert!(screen.contains("Device not configured"), "{screen}");
+        assert!(screen.contains("gps: could not read /dev/cu.gps"), "{screen}");
         assert!(!screen.contains("gps ok"), "{screen}");
     }
 

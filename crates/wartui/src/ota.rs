@@ -299,7 +299,7 @@ fn cache_failure(failure: update::Failure) -> String {
             "the image arrived corrupted (hash mismatch)".to_owned()
         }
         update::Failure::Refused(state) | update::Failure::SwitchFailed(state) => {
-            format!("it refused the image: {state:?}")
+            format!("it refused the image: {}", crate::text::update_state_text(state))
         }
         update::Failure::Silent => "it stopped answering".to_owned(),
         update::Failure::LostSession => "it kept dropping the upload".to_owned(),
@@ -785,6 +785,58 @@ mod tests {
         let refused = update::Failure::Refused(UpdateState::TooLarge);
         assert_eq!(cache_failure(refused), "the image is too large for its cache");
         assert_eq!(cache_failure(update::Failure::LostSession), "it kept dropping the upload");
+    }
+
+    #[test]
+    fn ota_cmd_words_refused_state_when_the_device_names_one_this_build_does_not_word() {
+        let states = [
+            UpdateState::Idle,
+            UpdateState::Receiving,
+            UpdateState::Verified,
+            UpdateState::WrongBoard,
+            UpdateState::Unknown(9),
+        ];
+        for state in states {
+            for failure in [update::Failure::Refused(state), update::Failure::SwitchFailed(state)] {
+                let line = failed_text(Failed::Upload { failure, done: 0 });
+                assert!(line.contains("it refused the image: "), "{line}");
+                assert!(!line.contains(&format!("{state:?}")), "{line}");
+                assert_eq!(crate::text::poisoned(&line), None, "{line}");
+            }
+        }
+        let wrong = cache_failure(update::Failure::Refused(UpdateState::WrongBoard));
+        assert_eq!(wrong, "it refused the image: the image is for another board");
+    }
+
+    #[test]
+    fn ota_cmd_words_incompatible_device_as_other_firmware_when_it_refuses_the_update() {
+        let version = Version::new(wartui_proto::link::BRIDGE_VERSION.major + 1, 0, 0);
+        let core = wartui_bridge::BridgeCore {
+            mac: BRIDGE,
+            image: None,
+            version,
+            trial: wartui_proto::link::Trial::Settled,
+            uptime_ms: 400,
+            standing: wartui_proto::link::Standing::of(
+                version,
+                wartui_proto::link::BRIDGE_VERSION,
+                false,
+            ),
+        };
+        let line = failed_text(Failed::Incompatible(core));
+        assert!(!line.contains("frozen core"), "{line}");
+        assert!(line.contains(&version.to_string()), "{line}");
+        assert_eq!(crate::text::poisoned(&line), None, "{line}");
+        // The shared texts read the same way, for any front end that shows them.
+        let shared = [
+            Failed::Incompatible(core).to_string(),
+            wartui_app::ops::LinkError::Incompatible(core).to_string(),
+            wartui_bridge::SendError::Incompatible(core).to_string(),
+        ];
+        for text in shared {
+            assert!(text.contains("runs other firmware"), "{text}");
+            assert!(!text.contains("frozen core"), "{text}");
+        }
     }
 
     #[test]

@@ -114,7 +114,7 @@ pub enum ReadyError {
     /// The bridge answered, and shares only the frozen core with this library: `bridge` is its
     /// firmware, `host` the one this library builds, and `standing` another major or another
     /// build. No capture runs over it; `updateBridge` updates it.
-    #[error("the device {bridge:?} shares only the frozen core with this library")]
+    #[error("the device runs other firmware, {bridge:?}: update it")]
     Incompatible { bridge: Version, host: Version, standing: Standing },
     /// A session or another wait holds the link.
     #[error("the link is in use")]

@@ -12,7 +12,9 @@
 
 use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
 use wartui_core::space::{RESERVE, whole_mib};
-use wartui_proto::bus::{Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, Version};
+use wartui_proto::bus::{
+    Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, UpdateState, Version,
+};
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
 };
@@ -434,14 +436,30 @@ fn push_run(out: &mut String, start: u8, end: u8) {
     let _ = if first == last { write!(out, "{first}") } else { write!(out, "{first}-{last}") };
 }
 
+/// Why a board refused an image, by the state its update status gave: the end of `refused the
+/// update: …` and `refused the image: …`.
+pub(crate) const fn update_state_text(state: UpdateState) -> &'static str {
+    match state {
+        UpdateState::Idle => "its update session had ended",
+        UpdateState::Receiving => "the image was not finished",
+        UpdateState::Verified => "it had already verified the image",
+        UpdateState::HashMismatch => "the image arrived damaged",
+        UpdateState::WrongBoard => "the image is for another board",
+        UpdateState::TooLarge => "the image is too large for it",
+        UpdateState::FlashError => "writing its flash failed",
+        UpdateState::Unknown(_) => "for a reason this wartui does not know",
+    }
+}
+
 /// Words an everyday screen never says, in lowercase: the board's parts, and states named for
 /// them. `sniff` and `sd-log` keep them, being diagnostics.
 #[cfg(test)]
 pub(crate) const JARGON: [&str; 6] =
     ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
 
-/// The first of [`JARGON`] in `text`, ignoring case, or the chip `C5` as a word of its own. A `:`
-/// joins a word, so an address's octet is never read as the chip.
+/// The first of [`JARGON`] in `text`, ignoring case, the chip `C5` as a word of its own, or a
+/// stack's word ([`wartui_bridge::reasons::stack_words_in`]). A `:` joins a word, so an address's
+/// octet is never read as the chip.
 #[cfg(test)]
 pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
@@ -449,7 +467,25 @@ pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
         return Some(word);
     }
     let joined = |c: char| c.is_alphanumeric() || c == ':' || c == '_';
-    text.split(|c: char| !joined(c)).any(|word| word == "C5").then_some("C5")
+    if text.split(|c: char| !joined(c)).any(|word| word == "C5") {
+        return Some("C5");
+    }
+    wartui_bridge::reasons::stack_words_in(text)
+}
+
+/// A stack's own words, for tests that feed them in where a failure starts and check that none
+/// reaches a line a screen shows.
+#[cfg(test)]
+pub(crate) const POISON: &str =
+    "GATT status 257 CCCD D-Bus org.bluez.Error.AuthenticationFailed os error 16";
+
+/// The first word of [`POISON`] in `text`, else what [`jargon_in`] finds.
+#[cfg(test)]
+pub(crate) fn poisoned(text: &str) -> Option<&'static str> {
+    ["257", "org.bluez", "AuthenticationFailed", "os error 16"]
+        .into_iter()
+        .find(|word| text.contains(word))
+        .or_else(|| jargon_in(text))
 }
 
 #[cfg(test)]
