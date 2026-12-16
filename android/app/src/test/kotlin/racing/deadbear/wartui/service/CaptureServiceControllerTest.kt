@@ -19,13 +19,16 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.deviceModel
 import racing.deadbear.wartui.appcore.scanModel
+import racing.deadbear.wartui.appcore.updateRunning
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.UpdateModel
 import racing.deadbear.wartui.core.Wants
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionState
@@ -49,7 +52,7 @@ class CaptureServiceControllerTest {
 
     private fun TestScope.controller(models: MutableStateFlow<AppModel>) {
         whenever(starter.refused).thenReturn(refused)
-        CaptureServiceController(models, permissions, starter, CaptureNotifier(models, poster), backgroundScope)
+        CaptureServiceController(models, permissions, starter, ServiceNotifier(models, poster), backgroundScope)
         runCurrent()
     }
 
@@ -193,6 +196,67 @@ class CaptureServiceControllerTest {
             verify(starter, times(1)).start(setOf(ServiceType.ConnectedDevice))
             verify(starter, never()).stop()
         }
+
+    @Test
+    fun `capture service controller starts service as connected device alone when updating`() =
+        runTest {
+            // Every grant is held, location's included: an update places nothing.
+            val models = MutableStateFlow(idle)
+            controller(models)
+
+            models.value = updating()
+            runCurrent()
+
+            verify(starter).start(setOf(ServiceType.ConnectedDevice))
+        }
+
+    @Test
+    fun `capture service controller stops service when update ends`() =
+        runTest {
+            val models = MutableStateFlow(updating())
+            controller(models)
+
+            models.value = idle
+            runCurrent()
+
+            inOrder(starter) {
+                verify(starter).start(setOf(ServiceType.ConnectedDevice))
+                verify(starter).stop()
+            }
+        }
+
+    @Test
+    fun `capture service controller notifies an update when the model has no capture and no step`() =
+        runTest {
+            // An update's model before its first step: the default scan model, and nothing running.
+            controller(MutableStateFlow(keptAlive(appModel(stage = Stage.UPDATING))))
+
+            verify(starter).start(setOf(ServiceType.ConnectedDevice))
+            verifyBlocking(poster) { post(ServiceNotice.Update(title = null, text = null)) }
+        }
+
+    @Test
+    fun `capture service controller primes notification before it starts service`() =
+        runTest {
+            val models = MutableStateFlow(idle)
+            controller(models)
+
+            models.value = updating()
+            runCurrent()
+
+            inOrder(poster, starter) {
+                verify(poster).prime(ServiceNotice.Update(title = "updating 13 nodes", text = "0 of 13 done, 41%"))
+                verify(starter).start(setOf(ServiceType.ConnectedDevice))
+            }
+        }
+
+    private fun updating() =
+        keptAlive(
+            appModel(
+                stage = Stage.UPDATING,
+                device = deviceModel(update = UpdateModel(offer = null, running = updateRunning(), outcome = null)),
+            ),
+        )
 
     private fun overUsb(up: Boolean) =
         capturing.copy(link = LinkModel(LinkOver.USB, up, TextLine(if (up) "USB 44:C0 up" else "link down", Tone.TEXT)))

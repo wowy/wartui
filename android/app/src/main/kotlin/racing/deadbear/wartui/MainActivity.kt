@@ -136,6 +136,10 @@ class MainActivity : ComponentActivity() {
                     scan.stop()
                 }
 
+                NotificationTap.Device -> {
+                    shell.show(Tab.Device)
+                }
+
                 null -> {
                     return@LaunchedEffect
                 }

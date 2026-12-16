@@ -12,16 +12,16 @@ import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.appcore.LogcatLog
 
 /**
- * Keeps the process, and with it the app core's capture, alive with the screen off. It holds no
- * capture state: the app core lives in the process, and [CaptureServiceController] starts and
- * stops this service as the core's model says.
+ * Keeps the process, and with it the app core's capture or update, alive with the screen off. It
+ * holds no state of either: the app core lives in the process, and [CaptureServiceController]
+ * starts and stops this service as the core's model says.
  *
  * Each start carries the types to run as, worked out from the grants and the link, and calls
  * `startForeground` again, which changes the types of a service already running. Refused them
  * all, it tries each type alone before it gives up. It holds a partial wake lock while it runs.
  *
  * It is not sticky. A process the system kills leaves a capture file complete up to its WAL, and
- * nothing resumes the capture.
+ * nothing resumes the capture or the update.
  */
 class CaptureService : Service() {
     private val log: AppLog = LogcatLog()
@@ -65,7 +65,7 @@ class CaptureService : Service() {
     override fun onDestroy() {
         running = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        // The next capture's service starts plain, not with this one's title and count.
+        // The next service starts with its own primed notice, not this one's.
         (application as WartuiApplication).notices.clear()
         release()
         log.info("capture service stopped")
@@ -98,8 +98,8 @@ class CaptureService : Service() {
             false
         }
 
-    // Held for the whole capture, which may run for hours, so no timeout fits. It is released in
-    // onDestroy, and by the process's death.
+    // Held for the whole capture or update, and a capture may run for hours, so no timeout fits. It
+    // is released in onDestroy, and by the process's death.
     @SuppressLint("WakelockTimeout")
     private fun hold() {
         if (wakeLock != null) return
@@ -120,7 +120,7 @@ class CaptureService : Service() {
         /** The types to run as, a `ServiceInfo` mask. */
         internal const val EXTRA_TYPES = "racing.deadbear.wartui.extra.SERVICE_TYPES"
 
-        /** The capture's notification. The emulator test reads it. */
+        /** The service's notification. The emulator test reads it. */
         internal const val NOTIFICATION_ID = 1
 
         private const val WAKE_LOCK_TAG = "wartui:capture"

@@ -300,6 +300,10 @@ STOP asks first. What a stop leaves:
 | The device installing its firmware | STOP is locked: the update runs to its end. |
 | The nodes' | Each node keeps a firmware that runs. |
 
+The update runs on with the screen off. Its notification shows the step and how far it has got
+(`updating 7 nodes`, `2 of 7 done, 41%`), and a tap opens the Device tab. It has no STOP: STOP is
+on the Device tab.
+
 The `update` box says how it ended, and stays until DISMISS. A device whose update failed and needs
 a computer says so: connect it to one at its DATA port and run `wartui update-device`
 ([`crates/wartui/README.md` § "Updating"](../crates/wartui/README.md#updating)).
@@ -314,10 +318,10 @@ with nobody having acted, so that asks for nothing.
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
-| `POST_NOTIFICATIONS` | The capture's notification. The capture runs without it. | Start and Start without a fix, after location. |
+| `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. | Never: granted at install. |
-| `WAKE_LOCK` | The service's partial wake lock while a capture runs. | Never: granted at install. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
+| `WAKE_LOCK` | The service's partial wake lock while a capture or an update runs. | Never: granted at install. |
 | `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
 | `INTERNET` | Street tiles, WDGWars territories and uploads. | Never: it is not a runtime permission. |
 

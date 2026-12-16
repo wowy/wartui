@@ -69,10 +69,10 @@ import racing.deadbear.wartui.platform.usb.UsbAutoConnect
 import racing.deadbear.wartui.platform.usb.UsbGate
 import racing.deadbear.wartui.service.AndroidBuzz
 import racing.deadbear.wartui.service.AndroidServiceStarter
-import racing.deadbear.wartui.service.CaptureNotifications
-import racing.deadbear.wartui.service.CaptureNotifier
 import racing.deadbear.wartui.service.CaptureServiceController
 import racing.deadbear.wartui.service.LinkBuzzer
+import racing.deadbear.wartui.service.ServiceNotifications
+import racing.deadbear.wartui.service.ServiceNotifier
 import racing.deadbear.wartui.ui.map.MAP_LOG_TAG
 import java.io.File
 
@@ -114,11 +114,11 @@ class WartuiApplication : Application() {
     lateinit var tileCache: TileCache
         private set
 
-    /** The capture's notification, for the service that shows it. */
-    lateinit var notices: CaptureNotifications
+    /** The service's notification, a capture's or an update's, for the service that shows it. */
+    lateinit var notices: ServiceNotifications
         private set
 
-    /** What starts the capture's service, which also hears when the service is refused. */
+    /** What starts the service, which also hears when the service is refused. */
     lateinit var serviceStarter: AndroidServiceStarter
         private set
 
@@ -172,7 +172,7 @@ class WartuiApplication : Application() {
         // whether or not a core runs.
         tileCache = MapLibreTileCache(this, Dispatchers.Main, Dispatchers.IO, LogcatLog(MAP_LOG_TAG))
         MapPrefsWatch(phonePrefs, tileCache, scope)
-        notices = CaptureNotifications(this, Dispatchers.Main)
+        notices = ServiceNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
         androidScreens = AndroidSystemScreens(this, gate, prompts, Dispatchers.Main)
         screens = androidScreens
@@ -221,7 +221,7 @@ class WartuiApplication : Application() {
                 models = core.models,
                 permissions = gate.state,
                 starter = serviceStarter,
-                notifier = CaptureNotifier(core.models, notices),
+                notifier = ServiceNotifier(core.models, notices),
                 scope = scope,
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)

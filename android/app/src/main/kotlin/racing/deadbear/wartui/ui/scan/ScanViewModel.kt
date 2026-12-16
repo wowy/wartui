@@ -186,7 +186,7 @@ private fun scanUiState(
     // Ungranted wins when both hold: it is the one the operator can act on.
     val foregroundOnly =
         when {
-            serviceTypes(permissions, model.link.kind).isEmpty() -> ForegroundOnly.Ungranted
+            serviceTypes(permissions, model.link.kind, model.stage).isEmpty() -> ForegroundOnly.Ungranted
             serviceRefused -> ForegroundOnly.Refused
             else -> null
         }
