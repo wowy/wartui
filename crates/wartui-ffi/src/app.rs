@@ -186,8 +186,9 @@ impl App {
 
     /// The held cells and the stored tiles in `bounds` at `zoom`, tagged with the revision the
     /// read began at, which may be older than the data, never newer: read again when the model's
-    /// revision moves past it. Nothing with the overlay off or below `TerritoryModel.draw_zoom`,
-    /// and `TooMany` past the cell cap: draw nothing then.
+    /// revision moves past it, or when its territory state leaves `Off`. `Off` while the model
+    /// shows the overlay off, an empty view below `TerritoryModel.draw_zoom`, and `TooMany` past
+    /// the cell cap: draw nothing then.
     pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
         let app = Arc::clone(&self.app);
         match spawn(async move { app.territory_cells(bounds, zoom).await }).await {
@@ -1002,11 +1003,15 @@ pub struct MapBounds {
     pub east: f64,
 }
 
-/// What a view's read of the stored territories found.
+/// What a view's read of the stored territories found. Read again when the model's revision moves
+/// past the tag, or when its territory state leaves `Off`.
 #[uniffi::remote(Enum)]
 pub enum TerritoryCells {
     /// The cells and stored tiles in view.
     View(TerritoryView),
+    /// The overlay was off when the read began: draw none, and read again once the model's
+    /// territory state leaves `Off`.
+    Off,
     /// More cells meet the view than the cap allows: draw none.
     TooMany {
         /// The revision the read was made at.

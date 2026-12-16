@@ -124,7 +124,10 @@
 //! connection, so neither a fetch nor the task's queue holds it up. It takes the overlay's state and
 //! revision from the last model before it reads: a commit between the two leaves the data newer
 //! than its tag, which costs one more read when the new revision arrives. The other order could
-//! tag old data with the new revision, and the phone would keep it.
+//! tag old data with the new revision, and the phone would keep it. A model that shows the overlay
+//! off answers `TerritoryCells::Off`, untagged: the phone may read before the task publishes the
+//! overlay turned on, and with nothing due no commit would move the revision. The phone reads
+//! again when the revision moves past the tag, or when the state leaves `Off`.
 //!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
@@ -416,9 +419,10 @@ impl App {
     }
 
     /// The held cells and the stored tiles in `bounds` at `zoom`, tagged with the revision the
-    /// read began at. Nothing with the overlay off, below [`DRAW_ZOOM`](map::DRAW_ZOOM), or for
-    /// bounds that are not a box; [`TerritoryCells::TooMany`] past [`CELL_CAP`](map::CELL_CAP).
-    /// It reads on the blocking pool, outside the task.
+    /// read began at. [`TerritoryCells::Off`] while the last model shows the overlay off; an empty
+    /// view below [`DRAW_ZOOM`](map::DRAW_ZOOM) or for bounds that are not a box;
+    /// [`TerritoryCells::TooMany`] past [`CELL_CAP`](map::CELL_CAP). It reads on the blocking
+    /// pool, outside the task.
     pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
         // Before the read (the module's `//!`): the data may be newer than its tag, never older.
         let (shown, revision) = {
@@ -426,13 +430,16 @@ impl App {
             let territory = &model.value.map.territory;
             (territory.state != TerritoryState::Off, territory.revision)
         };
+        if !shown {
+            return TerritoryCells::Off;
+        }
         let band = map::band(zoom);
         let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
         let MapBounds { south, west, north, east } = bounds;
         let Some(view) = Bounds::from_degrees(south, west, north, east) else {
             return empty;
         };
-        if !shown || band == TerritoryBand::Hidden {
+        if band == TerritoryBand::Hidden {
             return empty;
         }
         let path = self.territories.clone();

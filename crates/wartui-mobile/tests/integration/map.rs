@@ -1173,11 +1173,11 @@ fn seed_a_and_b(dir: &Path, fetched_at: i64) {
     seed_cells(&cache(dir), home_tile(), &cells, fetched_at);
 }
 
-/// The view `cells` holds, failing on a refusal.
+/// The view `cells` holds, failing on `Off` or a refusal.
 fn view_of(cells: TerritoryCells) -> TerritoryView {
     match cells {
         TerritoryCells::View(view) => view,
-        TerritoryCells::TooMany { .. } => panic!("a view, not a refusal"),
+        other => panic!("a view, not {other:?}"),
     }
 }
 
@@ -1244,9 +1244,33 @@ async fn territory_cells_returns_nothing_when_overlay_is_off() {
     let app = keyed_app(dir.path(), &site, KEY);
     send(&app, MapIntent::Visible(true));
 
+    let cells = app.territory_cells(home_view(), 10.0).await;
+
+    assert_eq!(cells, TerritoryCells::Off);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_reads_off_until_model_leaves_off_when_overlay_is_turned_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Fresh, so nothing is due and no commit moves the revision.
+    seed_a_and_b(dir.path(), unix_now() - 60);
+    let site = Site::answering();
+    let app = keyed_app(dir.path(), &site, KEY);
+    send(&app, MapIntent::Visible(true));
+    send(&app, over(0.0, 0.0));
+    territory(&app, |model| model.state == TerritoryState::Off).await;
+
+    // The task has not yet taken the intent, so the model still shows the overlay off.
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    let early = app.territory_cells(home_view(), 10.0).await;
+    on(&app).await;
     let view = view_of(app.territory_cells(home_view(), 10.0).await);
 
-    assert_eq!((view.step, view.cells, view.tiles), (None, Vec::new(), Vec::new()));
+    assert_eq!(early, TerritoryCells::Off);
+    assert_eq!((view.revision, view.cells), (0, vec![run_at(A), run_at(B)]));
+    assert_eq!(app.model().value.map.territory.revision, 0);
+    assert_eq!(site.asked(), 0);
     app.shutdown().await;
 }
 

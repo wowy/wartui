@@ -34,8 +34,10 @@ interface AppCore {
 
     /**
      * The Map tab's stored territory cells and tiles in [bounds] at [zoom], tagged with the
-     * revision the read began at: read again once the model's territory revision moves past it.
-     * `TooMany` past the cell cap, when nothing is drawn.
+     * revision the read began at. Read again once the model's territory revision moves past the
+     * answer's, or once its territory state leaves `OFF`: a read sent just after the overlay
+     * turns on can arrive before the model shows it on. `Off` means the overlay was off when the
+     * read began, and `TooMany` that the view is past the cell cap. Nothing is drawn for either.
      */
     suspend fun territoryCells(
         bounds: MapBounds,

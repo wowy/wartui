@@ -55,7 +55,11 @@
 //! **A front end reads the cells for its view itself** ([`read_view`], outside the task), and the
 //! answer carries the revision read before it: a commit between the two can only make the tag
 //! older than the data, which costs one more read when the newer revision arrives, never a stale
-//! draw left standing. Past [`CELL_CAP`] the answer is a refusal, never a part of the view.
+//! draw left standing. A read begun while the model shows the overlay off answers
+//! [`TerritoryCells::Off`], not an empty view: the phone may read before the task publishes the
+//! overlay turned on, and with every tile fresh no commit would move the revision to prompt a
+//! second read. So a front end reads again when the revision moves past the tag, or when the
+//! state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of the view.
 //!
 //! **The tapped cell is found by arithmetic on the point and one key read** ([`pick`], on the job
 //! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
@@ -167,11 +171,15 @@ impl fmt::Debug for MapPoint {
     }
 }
 
-/// What a view's read of the stored territories found.
+/// What a view's read of the stored territories found. Read again when the model's revision moves
+/// past the tag, or when its territory state leaves [`TerritoryState::Off`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TerritoryCells {
     /// The cells and stored tiles in view.
     View(TerritoryView),
+    /// The overlay was off when the read began: draw none, and read again once the model's
+    /// territory state leaves [`TerritoryState::Off`].
+    Off,
     /// More than [`CELL_CAP`] cells meet the view: draw none.
     TooMany {
         /// The revision the read was made at.

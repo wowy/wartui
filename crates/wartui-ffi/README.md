@@ -79,8 +79,10 @@ CANCEL, holds automatic requests for a minute; REFRESH tries at once.
 the grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Draw the
 gray grid only over the stored tiles: a part of the view with none has no data, which is not the
 same as unheld. The revision may be older than the data, never newer, so read again when the
-model's revision moves past it. Past the cell cap it answers `TooMany`, and the phone draws
-nothing. With the overlay off or below `drawZoom` it answers an empty view.
+model's revision moves past it, or when its territory state leaves `Off`. While the model shows
+the overlay off it answers `Off`: a read sent just after the overlay is turned on can arrive
+before the model shows it on. Past the cell cap it answers `TooMany`, and the phone draws nothing.
+Below `drawZoom` it answers an empty view.
 
 | Band | Zoom | Cells |
 |---|---|---|

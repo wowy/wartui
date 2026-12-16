@@ -28,7 +28,12 @@ interface CoreHandle {
         rev: ULong,
     ): TrailDelta?
 
-    /** The stored territory cells and tiles in [bounds] at [zoom], or `TooMany` past the cell cap. */
+    /**
+     * The stored territory cells and tiles in [bounds] at [zoom]. Read again once the model's
+     * territory revision moves past the answer's, or once its territory state leaves `OFF`.
+     * `Off` means the overlay was off when the read began, and `TooMany` that the view is past
+     * the cell cap. Nothing is drawn for either.
+     */
     suspend fun territoryCells(
         bounds: MapBounds,
         zoom: Double,
