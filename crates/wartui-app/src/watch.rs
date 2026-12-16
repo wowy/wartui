@@ -85,7 +85,7 @@ impl Watch {
                 link: over,
                 // What a settings form is seeded from, so the saved list, not an empty one.
                 excluded_ssids: excluded_ssid_bytes(&saved.excluded_ssids).collect(),
-                gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+                gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
                 ..EngineConfig::default()
             },
             started,
@@ -98,7 +98,7 @@ impl Watch {
             watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
         let (stop, stop_rx) = oneshot::channel();
         let (commands, command_rx) = mpsc::channel(COMMAND_QUEUE);
-        let controls = Controls::new(commands, settings);
+        let controls = Controls::new(commands, settings, Vec::new());
         let task = tokio::spawn(async move {
             let mut link = link;
             runtime::watch(&mut link, announced, engine, snapshot_tx, command_rx, stop_rx, health)

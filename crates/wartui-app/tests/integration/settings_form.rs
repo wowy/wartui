@@ -476,7 +476,7 @@ fn settings_form_seeds_excluded_list_from_saved_settings_when_offline() {
     // No view to read the list in force from, so the saved list stands in for it: an apply with
     // no bridge must not wipe it.
     let text = "excluded-ssids = [\"HomeNet\", \"Pixel 9\"]\n\n\
-                [gps]\ndevice-rate-hz = 3\nwait-for-fix = false\n\n\
+                [gps]\nrate-hz = 3\nwait-for-fix = false\n\n\
                 [api-keys]\nwdgwars = \"abc123def456\"\n";
 
     let form = Form::offline(&kept(text));

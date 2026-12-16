@@ -273,6 +273,12 @@ impl PositionChain {
         self.receivers().find(|gps| !gps.is_bridged())
     }
 
+    /// Every receiver read on a host port, in order: each one a session sets the rate of.
+    #[must_use]
+    pub fn host_receivers(&self) -> Vec<Gps> {
+        self.receivers().filter(|gps| !gps.is_bridged()).cloned().collect()
+    }
+
     /// The platform's feed, if this chain has one: its first [`Provider::Fixes`] tier's.
     #[must_use]
     pub fn feed(&self) -> Option<&FixFeed> {
@@ -566,6 +572,19 @@ mod tests {
         assert!(chain.host_receiver().is_some_and(|gps| !gps.is_bridged()));
         assert!(PositionChain::empty().bridge_receiver().is_none());
         assert!(PositionChain::empty().host_receiver().is_none());
+    }
+
+    #[test]
+    fn position_chain_lists_every_host_receiver_when_asked_for_them() {
+        let (bridge, pinned, searched) =
+            (Gps::bridged(DEFAULT_MAX_AGE), Gps::detached_pinned(), Gps::detached());
+        let tiers =
+            vec![Tier::receiver(pinned), Tier::receiver(bridge), Tier::receiver(searched), fixed()];
+        let receivers = chain(tiers).host_receivers();
+        let kinds: Vec<_> =
+            receivers.iter().map(|gps| (gps.is_bridged(), gps.is_pinned())).collect();
+        assert_eq!(kinds, [(false, true), (false, false)]);
+        assert!(PositionChain::empty().host_receivers().is_empty());
     }
 
     #[test]

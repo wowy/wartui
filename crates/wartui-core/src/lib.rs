@@ -24,6 +24,7 @@ pub mod health;
 pub mod nmea;
 pub mod ota;
 pub mod position;
+pub mod receiver;
 pub mod record;
 pub mod runtime;
 pub mod space;

@@ -363,7 +363,7 @@ mod tests {
         let missing = dir.path().join("wartui.toml");
         let file = ConfigFile::resolve(None, || Some(missing)).expect("the default file");
         assert!(file.load().unwrap().is_none(), "nothing stored yet");
-        assert!(load(&file).unwrap().gps.bridge_rate_hz.is_none());
+        assert!(load(&file).unwrap().gps.rate_hz.is_none());
     }
 
     #[test]
@@ -392,7 +392,7 @@ mod tests {
                 bluetooth_address: Some("02:00:5E:10:44:C1".to_owned()),
                 link: Some(Link::Bluetooth),
             },
-            gps: Gps { bridge_rate_hz: Some(2), wait_for_fix: Some(false) },
+            gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
             pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),
@@ -404,7 +404,7 @@ mod tests {
 
     /// A `Config` with only the bridge's GPS rate set.
     fn rate_only(rate: u8) -> Config {
-        Config { gps: Gps { bridge_rate_hz: Some(rate), wait_for_fix: None }, ..Config::default() }
+        Config { gps: Gps { rate_hz: Some(rate), wait_for_fix: None }, ..Config::default() }
     }
 
     #[test]
@@ -415,7 +415,7 @@ mod tests {
         save(&target, &full()).unwrap();
 
         let saved = reload(&target).unwrap();
-        assert_eq!(saved.gps.bridge_rate_hz, Some(2));
+        assert_eq!(saved.gps.rate_hz, Some(2));
     }
 
     #[test]
@@ -433,7 +433,7 @@ mod tests {
         let saved = reload(&target).unwrap();
         assert!(saved.excluded_ssids.is_empty(), "the file holds only what was saved");
         assert_eq!(saved.bridge.remember, None);
-        assert_eq!(saved.gps.bridge_rate_hz, Some(3));
+        assert_eq!(saved.gps.rate_hz, Some(3));
     }
 
     #[test]
@@ -454,14 +454,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real.toml");
         let link = dir.path().join("wartui.toml");
-        std::fs::write(&real, "[gps]\ndevice-rate-hz = 1\n").unwrap();
+        std::fs::write(&real, "[gps]\nrate-hz = 1\n").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
         save(&link, &rate_only(3)).unwrap();
 
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
         let saved = reload(&real).unwrap();
-        assert_eq!(saved.gps.bridge_rate_hz, Some(3), "the file it pointed to got the change");
+        assert_eq!(saved.gps.rate_hz, Some(3), "the file it pointed to got the change");
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "still a link");
         assert_eq!(std::fs::read_link(&link).unwrap(), target, "still points at the same place");
         let saved = reload(&target).unwrap();
-        assert_eq!(saved.gps.bridge_rate_hz, Some(3), "the link's target got created");
+        assert_eq!(saved.gps.rate_hz, Some(3), "the link's target got created");
     }
 
     #[test]
@@ -497,7 +497,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert!(std::fs::symlink_metadata(&middle).unwrap().file_type().is_symlink());
         let saved = reload(&target).unwrap();
-        assert_eq!(saved.gps.bridge_rate_hz, Some(4), "the chain's final target got created");
+        assert_eq!(saved.gps.rate_hz, Some(4), "the chain's final target got created");
     }
 
     #[test]
@@ -520,7 +520,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\nrate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         save(&target, &rate_only(3)).unwrap();
@@ -550,7 +550,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\nrate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         save(&target, &full()).unwrap();
@@ -566,7 +566,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\nrate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
         let config = Config {
             api_keys: ApiKeys { wigle_token: "exampletoken789".to_owned(), ..ApiKeys::default() },
@@ -602,7 +602,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[gps]\ndevice-rate-hz = 1\n").unwrap();
+        std::fs::write(&target, "[gps]\nrate-hz = 1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         save(&target, &rate_only(3)).unwrap();

@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::mpsc;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, Snapshot};
+use wartui_core::gps::Gps as Receiver;
 use wartui_core::ubx;
 use wartui_proto::fan::FanDuty;
 use wartui_proto::mac::Mac;
@@ -88,8 +89,8 @@ pub struct SettingsEdit {
     pub wardrive_esp: Option<bool>,
     pub sd_log: Option<bool>,
     pub sd_speed: Option<SdSpeed>,
-    /// The bridge receiver's rate. Unmoved means the rate in force, `snapshot.gps_rate_hz`, which
-    /// the store keeps as it had it.
+    /// The GPS receiver's rate, the device's or one on a host port. Unmoved means the rate in
+    /// force, `snapshot.gps_rate_hz`, which the store keeps as it had it.
     pub gps_rate: Option<u8>,
     /// Whether `run` remembers the bridge it connects to.
     pub remember_bridge: bool,
@@ -407,7 +408,7 @@ impl State {
         let rate = edit
             .gps_rate
             .or(shown)
-            .unwrap_or_else(|| self.saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ));
+            .unwrap_or_else(|| self.saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ));
         (remember, wait_for_fix_moved, self.prepare_edit(edit, rate))
     }
 
@@ -424,8 +425,8 @@ impl State {
         } else {
             wait_for_fix_key(edit.wait_for_fix)
         };
-        let saved_rate = self.saved.gps.bridge_rate_hz;
-        let bridge_rate_hz = if rate == saved_rate.unwrap_or(ubx::DEFAULT_RATE_HZ) {
+        let saved_rate = self.saved.gps.rate_hz;
+        let rate_hz = if rate == saved_rate.unwrap_or(ubx::DEFAULT_RATE_HZ) {
             saved_rate
         } else {
             Some(rate)
@@ -442,7 +443,7 @@ impl State {
                 remember: Some(edit.remember_bridge),
                 ..Bridge::default()
             },
-            gps: Gps { bridge_rate_hz, wait_for_fix },
+            gps: Gps { rate_hz, wait_for_fix },
             pager: Pager { screen },
             api_keys: edit.api_keys.trimmed(),
         };
@@ -510,7 +511,8 @@ fn link_written(link: Link, saved: Option<Link>) -> Option<Link> {
     }
 }
 
-/// Send `edit`'s moved rows to the engine, set the remember switch, and save every row.
+/// Send `edit`'s moved rows to the engine, and a moved rate to each of `receivers` on a host
+/// port, set the remember switch, and save every row.
 ///
 /// # Errors
 /// [`Busy`] when the engine takes no command, and then nothing is sent, switched or saved.
@@ -519,6 +521,7 @@ pub(crate) fn apply(
     snapshot: &Snapshot,
     commands: &mpsc::Sender<Command>,
     settings: &Settings,
+    receivers: &[Receiver],
 ) -> Result<Applied, Busy> {
     // Reserve every slot first, so a full queue applies none of the edit rather than part of it.
     // The excluded list is not among them: a front end sends it on its own, through
@@ -538,6 +541,11 @@ pub(crate) fn apply(
     let Ok(permits) = commands.try_reserve_many(sends.len()) else { return Err(Busy) };
     for (permit, command) in permits.zip(sends) {
         permit.send(command);
+    }
+    if let Some(rate) = edit.gps_rate {
+        for gps in receivers {
+            gps.want_rate(rate);
+        }
     }
 
     let connected = snapshot.bridge.as_ref().map(|bridge| bridge.mac);

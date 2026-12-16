@@ -15,6 +15,11 @@
 //! [`wartui_bridge::ports::is_wartui_board`], so the fleet's boards are never listed. The bridge
 //! sweep writes into whatever it opens, and the two must not meet on one port.
 //!
+//! **The vendor ID says which of a u-blox's ports is read** ([`link_of`]). Only a u-blox's own USB
+//! shows u-blox's vendor ID, since a puck behind a USB-to-UART chip shows the chip's. A receiver
+//! read there gets its sentences on USB, and its rate has no line to fit
+//! ([`wartui_core::receiver::ReceiverLink`]).
+//!
 //! **A search can be held to one USB port of the host** ([`is_behind`]), for a host whose own
 //! hardware has serial ports that pass for receivers. Where a port is plugged in is then what keeps
 //! them out, since a vendor ID does not.
@@ -26,13 +31,18 @@ use wartui_bridge::ports::{self, PortCandidate};
 
 use wartui_core::gps::Lines;
 use wartui_core::nmea::Nmea;
+use wartui_core::receiver::ReceiverLink;
 
 /// Line rates to try, in the order they are worth trying.
 ///
-/// 9600 is what most receivers ship at, and u-blox modules are often set to 38400. 4800 is the NMEA
-/// 0183 standard and turns up on older pucks, and 115200 is the rest. A USB-CDC receiver ignores
-/// the rate, so the ladder costs nothing there and is the whole difference on a UART.
-pub const BAUD_LADDER: [u32; 4] = [9_600, 38_400, 4_800, 115_200];
+/// Highest first. A USB-CDC receiver ignores the rate and settles on the first rung, and unless it
+/// is a u-blox, whose own USB is never capped whatever the rung, the rate written to it is capped
+/// by that rung's bytes a second ([`wartui_core::receiver::rate_for`]). So the first rung must
+/// carry the highest rate with the sky on. A receiver behind a USB-to-UART chip is found once the
+/// rung matches, each wrong rung costing one [`PROBE_WINDOW`], so a 9600 puck is found in the third
+/// window. 9600 is what most receivers ship at, u-blox modules are often set to 38400, and 4800 is
+/// the NMEA 0183 standard on older pucks.
+pub const BAUD_LADDER: [u32; 4] = [115_200, 38_400, 9_600, 4_800];
 
 /// How many sentences must pass their checksum before an *unknown* port is believed to be a
 /// receiver.
@@ -53,11 +63,14 @@ pub const PROBE_WINDOW: Duration = Duration::from_millis(1_200);
 /// Words a device puts in its own USB strings when it wants to be found.
 const HINTS: [&str; 6] = ["gps", "gnss", "glonass", "u-blox", "ublox", "navi"];
 
+/// u-blox's USB vendor ID, which only a u-blox's own USB shows.
+pub const UBLOX_VID: u16 = 0x1546;
+
 /// Vendors whose devices are only ever receivers.
 const RECEIVER_VIDS: [u16; 3] = [
-    0x1546, // u-blox
-    0x091E, // Garmin
-    0x1BD2, // STMicroelectronics-based SiRF pucks
+    UBLOX_VID, // u-blox
+    0x091E,    // Garmin
+    0x1BD2,    // STMicroelectronics-based SiRF pucks
 ];
 
 /// How many sentences in this sample passed their checksum.
@@ -101,6 +114,21 @@ pub fn candidates(attached: Vec<PortCandidate>, reserved: &[String]) -> Vec<Port
     // about itself and is still usually the receiver.
     found.sort_by_key(|candidate| (rank(candidate), candidate.path.clone()));
     found
+}
+
+/// Which of its receiver's ports the port at `path` reads, by its entry in `attached`, compared by
+/// path or device: a u-blox's own USB when it shows [`UBLOX_VID`], else a serial line. A port not
+/// in `attached` is a serial line, which caps its rate by the baud.
+#[must_use]
+pub fn link_of(attached: &[PortCandidate], path: &str) -> ReceiverLink {
+    let listed = attached.iter().find(|candidate| {
+        same_device(path, &candidate.path) || same_device(path, &candidate.device)
+    });
+    if listed.is_some_and(|candidate| candidate.vid == Some(UBLOX_VID)) {
+        ReceiverLink::OwnUsb
+    } else {
+        ReceiverLink::Serial
+    }
 }
 
 /// Whether the serial port `device` is on the USB port at `location`, such as `1-1.1`, or on a hub

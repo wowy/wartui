@@ -1,5 +1,5 @@
 //! What each button does on each screen, and what reaches the capture through `steer`: each test
-//! that steers builds `Controls::new(tx, settings)` and reads what arrives on `rx`.
+//! that steers builds `Controls::new(tx, settings, Vec::new())` and reads what arrives on `rx`.
 
 use crate::common;
 
@@ -744,7 +744,7 @@ fn ui_state_ignores_upload_page_when_no_upload_is_up() {
 /// Controls whose engine is `rx`, saving through `settings`.
 fn controls(settings: Settings) -> (Controls, mpsc::Receiver<Command>) {
     let (tx, rx) = mpsc::channel(16);
-    (Controls::new(tx, settings), rx)
+    (Controls::new(tx, settings, Vec::new()), rx)
 }
 
 /// Every command waiting on `rx`.

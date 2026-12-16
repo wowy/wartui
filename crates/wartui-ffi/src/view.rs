@@ -274,7 +274,7 @@ pub struct SettingsShown {
     pub sd_speed: Option<SdSpeed>,
     /// Whether Bluetooth is in the scan. `None` while the scan is stopped.
     pub bluetooth: Option<bool>,
-    /// The bridge receiver's rate, in hertz.
+    /// The GPS receiver's rate, in hertz.
     pub gps_rate_hz: u8,
     /// The Wi-Fi networks never captured.
     pub excluded_ssids: Vec<String>,

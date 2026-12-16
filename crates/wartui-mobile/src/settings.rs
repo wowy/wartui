@@ -1005,6 +1005,9 @@ mod tests {
             heard_ms: None,
             max_age: Duration::from_secs(5),
             via_bridge: true,
+            rate_hz: None,
+            written_rate_hz: None,
+            rate_below_since_ms: None,
         });
         snapshot
     }
@@ -1302,7 +1305,7 @@ mod tests {
         let view = view(&reporting());
         let mut tab = Tab::new(Form::open(&view, &settings));
         let (commands, mut received) = mpsc::channel(8);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
 
         let edit = ListEdit::Add("HomeNet".to_owned());
         let said = tab.edit_excluded(edit, Put::Live(&controls), clock());
@@ -1325,7 +1328,7 @@ mod tests {
         let view = view(&reporting());
         let mut tab = Tab::new(Form::open(&view, &settings));
         let (commands, mut received) = mpsc::channel(1);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
         controls.command(Command::OpenPairing).expect("room for one");
         let busy = TextLine::new(wording::ENGINE_BUSY, Tone::Warning);
 
@@ -1350,7 +1353,7 @@ mod tests {
         let mut tab = Tab::new(Form::open(&view, &settings));
         tab.step(Row::Pool, 1, Some(&view), false);
         let (commands, _received) = mpsc::channel(8);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
 
         let edit = ListEdit::Add("HomeNet".to_owned());
         assert_eq!(tab.edit_excluded(edit, Put::Live(&controls), clock()), None);
@@ -1369,7 +1372,7 @@ mod tests {
         let view = view(&snapshot);
         let mut tab = Tab::new(Form::open(&view, &settings));
         let (commands, mut received) = mpsc::channel(8);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
         let edit = ListEdit::Add("HomeNet".to_owned());
         assert_eq!(tab.edit_excluded(edit, Put::Live(&controls), clock()), None);
         assert!(matches!(received.try_recv(), Ok(Command::SetExcludedSsids { .. })));
@@ -1502,7 +1505,7 @@ mod tests {
         let mut tab = idle(&view);
         tab.step(Row::Pool, 1, Some(&view), false);
         let (commands, mut received) = mpsc::channel(1);
-        let controls = Controls::new(commands, kept(""));
+        let controls = Controls::new(commands, kept(""), Vec::new());
         controls.command(Command::OpenPairing).expect("room for one");
 
         let applying = tab.apply_live(&controls, &snapshot, clock());
@@ -1523,7 +1526,7 @@ mod tests {
         let mut tab = idle(&view);
         tab.step(Row::Fan, 1, Some(&view), false);
         let (commands, received) = mpsc::channel(8);
-        let controls = Controls::new(commands, kept(""));
+        let controls = Controls::new(commands, kept(""), Vec::new());
         let at = clock();
         let applying = tab.apply_live(&controls, &snapshot, at);
         assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
@@ -1587,7 +1590,8 @@ mod tests {
         // Back at the reported value, which `Form::edit` leaves out.
         tab.step(Row::Fan, -1, Some(&old), false);
         let (commands, mut again) = mpsc::channel(8);
-        let applying = tab.apply_live(&Controls::new(commands, kept("")), &reporting(), at);
+        let applying =
+            tab.apply_live(&Controls::new(commands, kept(""), Vec::new()), &reporting(), at);
 
         assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
         let sent = again.try_recv().expect("a command");
@@ -1602,7 +1606,7 @@ mod tests {
         let mut tab = idle(&old);
         tab.step(Row::Pool, 1, Some(&old), false);
         let (commands, _received) = mpsc::channel(8);
-        let controls = Controls::new(commands, kept(""));
+        let controls = Controls::new(commands, kept(""), Vec::new());
         let at = clock();
         let edit = ListEdit::Add("HomeNet".to_owned());
         // Kept nowhere, so it says not saved; the list is in force all the same.
@@ -1628,7 +1632,7 @@ mod tests {
         let (mut tab, _received, at) = fan_applied();
         let (old, settings) = (fan_at(40), kept(""));
         let (commands, _sent) = mpsc::channel(8);
-        let controls = Controls::new(commands, kept(""));
+        let controls = Controls::new(commands, kept(""), Vec::new());
         let edit = ListEdit::Add("HomeNet".to_owned());
         let just_before = at + HOLD_FOR - Duration::from_secs(1);
         tab.edit_excluded(edit, Put::Live(&controls), just_before).expect("a notice");
@@ -1740,7 +1744,7 @@ mod tests {
         let mut tab = Tab::new(Form::open(&view, &settings));
         tab.step(Row::Fan, 1, Some(&view), false);
         let (commands, _received) = mpsc::channel(8);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
         let at = clock();
         let applying = tab.apply_live(&controls, &snapshot, at);
         assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
@@ -1796,7 +1800,7 @@ mod tests {
         let snapshot = reporting();
         let view = view(&snapshot);
         let (commands, _received) = mpsc::channel(8);
-        let controls = Controls::new(commands, settings.clone());
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
         let done = |applying| match applying {
             Applying::Done(line) => line,
             Applying::Staged(line) => panic!("staged: {line:?}"),

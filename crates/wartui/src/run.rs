@@ -90,8 +90,8 @@ pub struct Args {
     #[arg(long, hide = true)]
     no_gps_aid: bool,
 
-    /// Line rate of the GPS. Detected when omitted, by trying each of 9600, 38400,
-    /// 4800 and 115200 until one produces valid sentences.
+    /// Line rate of the GPS. Detected when omitted, by trying each of 115200, 38400,
+    /// 9600 and 4800 until one produces valid sentences.
     #[arg(long, value_name = "BAUD")]
     gps_baud: Option<u32>,
 
@@ -239,7 +239,7 @@ pub async fn run(args: Args) -> Result<()> {
     let memory = config.bridge.memory();
     let link = crate::open(args.bridge.as_deref(), args.sim, over, memory.clone())?;
 
-    let gps_rate_hz = config.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
+    let gps_rate_hz = config.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
     let wait_for_fix = sources.waits_for_fix(config.gps.waits_for_fix(), args.sim.is_some());
     let holds_test_data = test_data(args.sim, args.lat);
     // The simulated bridge has no receiver, and `--no-gps` reads none.

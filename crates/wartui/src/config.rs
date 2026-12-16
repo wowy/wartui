@@ -268,12 +268,10 @@ mod tests {
     fn config_save_refuses_out_of_range_value_and_leaves_file_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        let original = "[gps]\ndevice-rate-hz = 1\n";
+        let original = "[gps]\nrate-hz = 1\n";
         std::fs::write(&target, original).unwrap();
-        let invalid = Config {
-            gps: Gps { bridge_rate_hz: Some(9), wait_for_fix: None },
-            ..Config::default()
-        };
+        let invalid =
+            Config { gps: Gps { rate_hz: Some(9), wait_for_fix: None }, ..Config::default() };
 
         let result = save(&target, &invalid);
 
@@ -293,14 +291,14 @@ mod tests {
         let config = load(Some(&target)).unwrap();
         assert_eq!(config.api_keys.wdgwars, "");
         assert!(config.excluded_ssids.is_empty());
-        assert!(config.gps.bridge_rate_hz.is_none());
+        assert!(config.gps.rate_hz.is_none());
     }
 
     #[test]
     fn config_create_if_missing_leaves_file_untouched_when_present() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        let original = "# mine\n[gps]\ndevice-rate-hz = 1\n";
+        let original = "# mine\n[gps]\nrate-hz = 1\n";
         std::fs::write(&target, original).unwrap();
 
         assert!(!create_if_missing(&target).unwrap());

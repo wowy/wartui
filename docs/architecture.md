@@ -51,9 +51,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-core`** — the headless half. Draws nothing, parses no arguments, and opens no
   serial port. It reads the host's health through an injected `health::HealthReader` and the
   disk's free space through an injected `space::FreeSpace`, which says when a capture ends itself,
-  and a host GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
-  receiver's navigation database between runs and writes it back at the receiver's power-up
-  (`aid`, `engine/aid.rs`), through a directory the runtime alone opens. `territory` is the cache of
+  and a host GPS receiver's reader drives its `gps::Gps` from outside the crate, writing the rate
+  and sky `Gps::wanted` asks for in the frames `receiver::host_config` builds: every dialect, u-blox,
+  MediaTek and Airoha, the sentence set before the rate, on the receiver's port the host reads,
+  capped by a serial line. It keeps the bridge receiver's navigation database between runs and
+  writes it back at the receiver's power-up (`aid`, `engine/aid.rs`), through a directory the
+  runtime alone opens. `territory` is the cache of
   WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was
   fetched, an import that replaces one region of whole tiles in one transaction, a trim that drops
   the oldest tiles under a cap, outside the regions its caller keeps, and a reader that takes the
@@ -66,7 +69,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
-  lists whether or not a view draws, and gives the link back, open, when it stops) and `watch` (a
+  lists whether or not a view draws, and gives the link back, open, when it stops; its `Controls`
+  hold the capture's receivers on a host port, and set their rate and sky) and `watch` (a
   session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
@@ -79,7 +83,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
-  format) and `export` (a capture written as a WiGLE CSV, and what a report calls its nodes) and
+  format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
+  screens, outside `View` since the binding mirrors that) and `export` (a capture written as a
+  WiGLE CSV, and what a report calls its nodes) and
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
@@ -135,7 +141,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
-  search, which feed a core `Gps`) and `discover` (which ports the search listens to and what
+  search, which feed a core `Gps`, write nothing while searching and write the port they settle on
+  its rate) and `discover` (which ports the search listens to and what
   counts as a receiver), `radio::BleRadio` on btleplug, with a task that queues a link's
   notifications for the driver (`radio::incoming`), `bluez` (BlueZ's pairing calls, and the
   `Pairer` over them that `wartui bluetooth pair` runs the flow on), `health` (the Raspberry Pi

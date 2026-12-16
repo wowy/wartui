@@ -423,7 +423,7 @@ async fn start(
         wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), simulated),
         record_raw: config.record_raw,
         excluded_ssids: saved.excluded_ssids,
-        gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+        gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
         // The simulated bridge has no receiver to aid.
         gps_aid_dir: config.gps_aid_dir.filter(|_| !simulated).map(PathBuf::from),
         // A phone sets its clock from the network.

@@ -6,14 +6,16 @@
 //!
 //! **It has no thread of its own; two kinds of reader feed it.** The bridge's receiver has no
 //! thread at all: its bytes arrive on the link, and the runtime hands them to
-//! [`Gps::feed_bytes`], which splits UBX from NMEA ([`crate::ubx::Demux`]) and feeds the same
-//! parser a puck does. The receiver's aiding replies, its navigation database and its answers to
+//! [`Gps::feed_bytes`], which splits UBX from NMEA ([`crate::ubx::Demux`]) and feeds the parser.
+//! A puck's reader feeds it the same way, since a puck answers its configuration in UBX too. The
+//! receiver's aiding replies, its navigation database and its answers to
 //! aiding, are returned to the runtime rather than kept: `Gps` stays a parser, and what to do with
 //! the database is the engine's. A host port's reader lives outside the crate
 //! (`wartui-desktop`'s `gps`), since only a desktop reads a USB receiver: it builds its receiver
-//! with [`Gps::for_reader`] and drives it through [`Gps::feed`], [`Gps::tick`],
-//! [`Gps::set_status`], [`Gps::settle`], [`Gps::unsettle`] and [`Gps::hold_no_port`], polling
-//! [`Gps::is_stopped`] and [`Gps::is_suspended`]. This crate names no serial port.
+//! with [`Gps::for_reader`] and drives it through [`Gps::feed_bytes`], [`Gps::reset_stream`],
+//! [`Gps::tick`], [`Gps::set_status`], [`Gps::settle`], [`Gps::unsettle`] and
+//! [`Gps::hold_no_port`], polling [`Gps::is_stopped`], [`Gps::is_suspended`] and [`Gps::wanted`].
+//! This crate names no serial port.
 //!
 //! **A host port's reader stands down while the connected bridge's receiver is sending
 //! sentences** ([`Gps::is_talking`], [`Gps::set_suspended`], which
@@ -34,13 +36,28 @@
 //! Diagnostics use the same age limit, including on read timeouts, without changing the retained
 //! fix or the screen status. Logging belongs here so resolving a position stays free of effects.
 //!
+//! **A host receiver is set to the rate the session asks for.** [`Gps::want_rate`] and
+//! [`Gps::want_sky`] say what is wanted, and the reader writes [`Gps::wanted`] to the port it
+//! settles on, again after each change ([`crate::receiver`] says what it writes). Nothing asks
+//! until a capture's session does, so every other command writes nothing. The bridge's receiver
+//! takes its rate from the engine instead.
+//!
+//! **The measured rate reads the receiver's clock, not the host's** ([`GpsView::rate_hz`]): the
+//! spacing of its `GGA` fix times, which USB and the link cannot jitter. It counts only within a
+//! fix run, so a lost lock or a silence does not read as a slow rate. The time it first falls
+//! below the rate written ([`Gps::note_written`]) is kept here, from the times its fixes are read,
+//! so a front end that says the rate fell short reads a stamp and keeps no timer.
+//!
 //! The sky starts over whenever the reader settles on a port or gives one up ([`Gps::settle`],
 //! [`Gps::unsettle`]), so a lost or replaced receiver shows none of the old one's satellites. The
 //! retained fix is not reset: the chain ages it.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use jiff::civil::Time;
 
 use crate::nmea::{Nmea, NmeaError, Report, Sky};
 use crate::position::{DEFAULT_MAX_AGE, Fix, PositionSource, is_fresh};
@@ -55,6 +72,13 @@ const MAX_LINE: usize = 256;
 /// A report after a longer gap starts a new run.
 /// At 1 Hz this rides out one late report; a receiver that has gone quiet past it holds nothing.
 pub const FIX_GAP: Duration = Duration::from_millis(1_500);
+
+/// How many `GGA` fix times the measured rate is read from. The shortest spacing among them
+/// is the rate: a lost sentence doubles one spacing and never shortens one.
+const RATE_WINDOW: usize = 5;
+
+/// Milliseconds in a day, for a `GGA` time that crosses UTC midnight.
+const DAY_MS: i64 = 86_400_000;
 
 /// What the receiver is doing, in terms fit to put on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +144,27 @@ pub struct GpsView {
     pub max_age: Duration,
     /// Whether this is the bridge's receiver, read over the link rather than a host port.
     pub via_bridge: bool,
+    /// The fix rate the receiver runs at, in whole hertz, measured from the UTC times of its
+    /// `GGA` fixes. `None` before two in a row.
+    pub rate_hz: Option<u8>,
+    /// The rate the receiver was last set to ([`Gps::note_written`]): a host port's reader's
+    /// last write that went through, or the engine's rate for the bridge's receiver. `None` before
+    /// one, and again once a host port is given up.
+    pub written_rate_hz: Option<u8>,
+    /// Unix milliseconds `rate_hz` first fell below `written_rate_hz` in the current fix run,
+    /// since the last write. `None` while it is not below.
+    pub rate_below_since_ms: Option<i64>,
+}
+
+/// The rate and sky a host receiver is to be set to ([`Gps::wanted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    /// The fix rate, in hertz.
+    pub rate_hz: u8,
+    /// Whether `GSA` and `GSV` are wanted, for a sky on screen.
+    pub sky: bool,
+    /// Moves on every change to either, so a reader can tell it has a new one to write.
+    pub revision: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,8 +189,7 @@ struct Inner {
     diagnostic: Option<Diagnostic>,
     last_failure: Option<String>,
     max_age: Duration,
-    /// The bridge's stream, split and reassembled. Unused by the puck reader, which keeps its own
-    /// [`Lines`] on its thread.
+    /// The receiver's stream, split and reassembled.
     demux: Demux,
     lines: Lines,
     /// Whether a sentence has parsed since the stream last restarted ([`Gps::reset_stream`]).
@@ -154,6 +198,19 @@ struct Inner {
     valset: Option<ValsetReply>,
     /// Whether the receiver has said its transmit buffer is full, so that is logged once.
     txbuf_full: bool,
+    /// The rate a host receiver is to be set to, once something has asked ([`Gps::want_rate`]).
+    want_rate: Option<u8>,
+    /// Whether a host receiver is to send its sky ([`Gps::want_sky`]).
+    want_sky: bool,
+    /// Moves on every change to `want_rate` or `want_sky`.
+    want_revision: u64,
+    /// Milliseconds since UTC midnight of the latest `GGA` fixes in the current fix run, oldest
+    /// first, at most [`RATE_WINDOW`].
+    gga_times: VecDeque<i64>,
+    /// The rate the receiver was last set to ([`Gps::note_written`]).
+    written_rate: Option<u8>,
+    /// When the measured rate first fell below `written_rate`.
+    below_since_ms: Option<i64>,
 }
 
 impl Inner {
@@ -205,6 +262,48 @@ impl Inner {
         self.nmea = Nmea::new();
         self.nmea.set_sky_lists(sky_lists);
         self.heard_ms = None;
+        self.clear_rate();
+    }
+
+    /// Drop the fix times and the time the rate fell short, as a fix run ends.
+    fn clear_rate(&mut self) {
+        self.gga_times.clear();
+        self.below_since_ms = None;
+    }
+
+    /// Note the UTC time of a `GGA` fix, read at `now_ms`, for the measured rate and whether it
+    /// falls short of the rate written. A repeat of the last is the same solution again.
+    fn note_gga_time(&mut self, time: Time, now_ms: i64) {
+        let Ok(ms) = i64::try_from(time.duration_since(Time::midnight()).as_millis()) else {
+            return;
+        };
+        if self.gga_times.back() == Some(&ms) {
+            return;
+        }
+        self.gga_times.push_back(ms);
+        if self.gga_times.len() > RATE_WINDOW {
+            self.gga_times.pop_front();
+        }
+        let short = self.measured_rate().zip(self.written_rate).is_some_and(|(hz, w)| hz < w);
+        if short {
+            self.below_since_ms.get_or_insert(now_ms);
+        } else {
+            self.below_since_ms = None;
+        }
+    }
+
+    /// The fix rate, from the shortest spacing of the `GGA` fix times held, rounded to whole hertz
+    /// and at least 1.
+    fn measured_rate(&self) -> Option<u8> {
+        let spacing = self
+            .gga_times
+            .iter()
+            .zip(self.gga_times.iter().skip(1))
+            .map(|(a, b)| (b - a).rem_euclid(DAY_MS))
+            .filter(|ms| *ms > 0)
+            .min()?;
+        let hz = ((1_000 + spacing / 2) / spacing).max(1);
+        Some(u8::try_from(hz).unwrap_or(u8::MAX))
     }
 
     fn note_fix(&mut self) {
@@ -222,13 +321,20 @@ impl Inner {
     /// The host writes the rate with every bridge status poll, so the receiver answers every few
     /// seconds. Only a change is worth a line. Takes the field rather than `self`, so the demux's
     /// packet callback can hold it while the line callback holds the parser.
-    fn note_valset(seen: &mut Option<ValsetReply>, reply: ValsetReply) {
+    ///
+    /// A refusal is a `warn` from the bridge's receiver, whose one `VALSET` must be taken, and a
+    /// `debug` from a host receiver, which is sent every dialect and refuses those it does not
+    /// speak ([`crate::receiver`]).
+    fn note_valset(seen: &mut Option<ValsetReply>, reply: ValsetReply, bridged: bool) {
         if *seen == Some(reply) {
             return;
         }
         match reply {
             ValsetReply::Accepted => tracing::debug!("the GPS receiver took its rate"),
-            ValsetReply::Refused => tracing::warn!("the GPS receiver refused its rate"),
+            ValsetReply::Refused if bridged => {
+                tracing::warn!("the GPS receiver refused its rate");
+            }
+            ValsetReply::Refused => tracing::debug!("the GPS receiver refused one of its rates"),
         }
         *seen = Some(reply);
     }
@@ -280,13 +386,22 @@ impl Inner {
                 // A report after a silence past the gap starts a new run.
                 if self.received_at_ms.is_none_or(|at_ms| !is_fresh(at_ms, now_ms, FIX_GAP)) {
                     self.fixed_since_ms = None;
+                    self.clear_rate();
                 }
                 self.received_at_ms = Some(now_ms);
                 self.fixed_since_ms.get_or_insert(now_ms);
+                // Only `GGA`: `RMC` reports the same solution, so the two together would halve the
+                // spacing.
+                if line.get(3..6) == Some(b"GGA")
+                    && let Some(time) = self.nmea.sky().time
+                {
+                    self.note_gga_time(time, now_ms);
+                }
             }
             Ok(Report::NoFix) => {
                 self.last_failure = None;
                 self.fixed_since_ms = None;
+                self.clear_rate();
                 self.counters.sentences += 1;
                 // Keep the last fix: losing lock under a bridge has not moved the host, and the
                 // chain's staleness rule decides when to stop believing it.
@@ -345,6 +460,12 @@ impl Gps {
                 heard_in_stream: false,
                 valset: None,
                 txbuf_full: false,
+                want_rate: None,
+                want_sky: false,
+                want_revision: 0,
+                gga_times: VecDeque::new(),
+                written_rate: None,
+                below_since_ms: None,
             })),
             stop: Arc::new(AtomicBool::new(false)),
             suspended: Arc::new(AtomicBool::new(false)),
@@ -435,10 +556,10 @@ impl Gps {
         Self { pinned: true, ..Self::detached() }
     }
 
-    /// Start the bridge's stream over: drop a partial line or UBX packet, so bytes from before a
-    /// reconnect never join the next stream, and require a new sentence before
-    /// [`Self::is_talking`] holds. The retained fix and the sky stay, as the chain and the view
-    /// age them.
+    /// Start the stream over, at the bridge's reconnect or a host port's open: drop a partial line
+    /// or UBX packet, so bytes from before it never join the next stream, and require a new
+    /// sentence before [`Self::is_talking`] holds. The retained fix and the sky stay, as the chain
+    /// and the view age them.
     pub fn reset_stream(&self) {
         let mut inner = self.lock();
         inner.demux = Demux::new();
@@ -488,7 +609,50 @@ impl Gps {
             heard_ms: inner.heard_ms,
             max_age: inner.max_age,
             via_bridge: self.bridged,
+            rate_hz: inner.measured_rate(),
+            written_rate_hz: inner.written_rate,
+            rate_below_since_ms: inner.below_since_ms,
         }
+    }
+
+    /// Ask for the receiver to run at `rate_hz`. A host port's reader writes it
+    /// ([`crate::receiver::host_config`]) once something has asked ([`Self::wanted`]); the
+    /// bridge's receiver takes its rate from the engine instead. Only a change moves
+    /// [`Wanted::revision`].
+    pub fn want_rate(&self, rate_hz: u8) {
+        let mut inner = self.lock();
+        if inner.want_rate != Some(rate_hz) {
+            inner.want_rate = Some(rate_hz);
+            inner.want_revision += 1;
+        }
+    }
+
+    /// Ask for the receiver's `GSA` and `GSV` while `sky`, for a sky on screen. Only a change moves
+    /// [`Wanted::revision`].
+    pub fn want_sky(&self, sky: bool) {
+        let mut inner = self.lock();
+        if inner.want_sky != sky {
+            inner.want_sky = sky;
+            inner.want_revision += 1;
+        }
+    }
+
+    /// Record that the receiver was set to `rate_hz`: by a host port's reader once a write went
+    /// through, or by the runtime with the engine's rate for the bridge's receiver. The time the
+    /// measured rate falls short starts over, so the receiver has its run to take the new rate.
+    pub fn note_written(&self, rate_hz: u8) {
+        let mut inner = self.lock();
+        inner.written_rate = Some(rate_hz);
+        inner.below_since_ms = None;
+    }
+
+    /// The rate and sky a host port's reader writes to its receiver, or `None` while nothing has
+    /// asked for a rate ([`Self::want_rate`]), and then the reader writes nothing.
+    #[must_use]
+    pub fn wanted(&self) -> Option<Wanted> {
+        let inner = self.lock();
+        let rate_hz = inner.want_rate?;
+        Some(Wanted { rate_hz, sky: inner.want_sky, revision: inner.want_revision })
     }
 
     /// Offer one line to the parser, as of `now_ms`. Public as the seam the reader thread and the
@@ -497,10 +661,10 @@ impl Gps {
         self.lock().feed(line, now_ms);
     }
 
-    /// Offer a piece of the bridge's receiver stream, as of `now_ms`, in whatever pieces the
-    /// bridge read it. Complete NMEA lines reach the parser. The receiver's answer to its rate is
-    /// logged, its aiding replies completed in this piece are returned in order, and other UBX is
-    /// ignored. The list is empty but while the receiver answers aiding.
+    /// Offer a piece of the receiver's stream, as of `now_ms`, in whatever pieces the bridge or a
+    /// host port read it. Complete NMEA lines reach the parser. The receiver's answer to its rate
+    /// is logged, its aiding replies completed in this piece are returned in order, and other UBX
+    /// is ignored. The list is empty but while the receiver answers aiding.
     #[must_use]
     pub fn feed_bytes(&self, bytes: &[u8], now_ms: i64) -> Vec<AidReply> {
         let mut guard = self.lock();
@@ -517,7 +681,7 @@ impl Gps {
             |run| lines.push(run, |line| inner.feed_line(line, now_ms)),
             |packet| {
                 if let Some(reply) = packet.valset_reply() {
-                    Inner::note_valset(&mut valset, reply);
+                    Inner::note_valset(&mut valset, reply, self.bridged);
                 } else if let Some(reply) = packet.aiding() {
                     replies.push(reply);
                 }
@@ -554,6 +718,7 @@ impl Gps {
     pub fn settle(&self, port: &str, baud: u32) {
         let mut inner = self.lock();
         inner.settled = Some((port.to_owned(), baud));
+        inner.written_rate = None;
         inner.forget_receiver();
     }
 
@@ -561,6 +726,7 @@ impl Gps {
     pub fn unsettle(&self) {
         let mut inner = self.lock();
         inner.settled = None;
+        inner.written_rate = None;
         inner.forget_receiver();
     }
 
@@ -570,6 +736,7 @@ impl Gps {
     pub fn hold_no_port(&self) {
         let mut inner = self.lock();
         inner.settled = None;
+        inner.written_rate = None;
         inner.forget_receiver();
         inner.status = GpsStatus::Connecting;
         inner.diagnostic = None;
@@ -1277,6 +1444,168 @@ mod tests {
         gps.reset_stream();
         assert_eq!(gps.latest(), latest);
         assert_eq!(gps.view().sky, sky);
+    }
+
+    /// A `GGA` fix at `time` (`hhmmss.ss`), checksummed.
+    fn gga_at(time: &str) -> Vec<u8> {
+        let body = format!("GPGGA,{time},4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+        let sum = body.bytes().fold(0u8, |acc, b| acc ^ b);
+        format!("${body}*{sum:02X}").into_bytes()
+    }
+
+    #[test]
+    fn gps_measures_rate_from_gga_times_when_fixes_arrive_at_5_hz() {
+        let gps = Gps::detached();
+        assert_eq!(gps.view().rate_hz, None);
+        gps.feed(&gga_at("123519.00"), 1_000);
+        assert_eq!(gps.view().rate_hz, None, "one fix is no spacing");
+        // Host arrival times jitter; the receiver's own times do not.
+        for (time, now_ms) in [("123519.20", 1_150), ("123519.40", 1_420), ("123519.60", 1_590)] {
+            gps.feed(&gga_at(time), now_ms);
+        }
+        assert_eq!(gps.view().rate_hz, Some(5));
+    }
+
+    #[test]
+    fn gps_measures_rate_from_gga_times_when_fixes_arrive_at_1_hz() {
+        let gps = Gps::detached();
+        for (time, now_ms) in [("235958.00", 1_000), ("235959.00", 2_000), ("000000.00", 3_000)] {
+            gps.feed(&gga_at(time), now_ms);
+        }
+        // Across UTC midnight too.
+        assert_eq!(gps.view().rate_hz, Some(1));
+    }
+
+    #[test]
+    fn gps_keeps_measured_rate_when_one_sentence_is_lost_or_rmc_repeats_the_time() {
+        let gps = Gps::detached();
+        for (time, now_ms) in [("123519.00", 1_000), ("123519.20", 1_200), ("123519.60", 1_600)] {
+            gps.feed(&gga_at(time), now_ms);
+            gps.feed(b"$GNRMC,123519.00,A,4807.038,N,01131.000,E,0.06,31.66,050926,,,A*73", now_ms);
+        }
+        assert_eq!(gps.view().rate_hz, Some(5));
+    }
+
+    #[test]
+    fn gps_forgets_measured_rate_when_fix_is_lost() {
+        let gps = Gps::detached();
+        gps.feed(&gga_at("123519.00"), 1_000);
+        gps.feed(&gga_at("123520.00"), 2_000);
+        assert_eq!(gps.view().rate_hz, Some(1));
+        gps.feed(GGA_NO_FIX, 3_000);
+        assert_eq!(gps.view().rate_hz, None);
+        gps.feed(&gga_at("123522.00"), 4_000);
+        assert_eq!(gps.view().rate_hz, None, "a new run starts its own count");
+    }
+
+    /// `times` (`hhmmss.ss`) fed one a second of host time from `start_ms`.
+    fn feed_fixes(gps: &Gps, times: &[&str], start_ms: i64) {
+        for (time, now_ms) in times.iter().zip((start_ms..).step_by(1_000)) {
+            gps.feed(&gga_at(time), now_ms);
+        }
+    }
+
+    #[test]
+    fn gps_stamps_rate_below_written_when_measured_rate_falls_short() {
+        let gps = Gps::detached();
+        gps.note_written(5);
+        feed_fixes(&gps, &["123519.00", "123520.00", "123521.00"], 1_000);
+        let view = gps.view();
+        assert_eq!((view.rate_hz, view.written_rate_hz), (Some(1), Some(5)));
+        assert_eq!(view.rate_below_since_ms, Some(2_000), "from the first fix that measured it");
+    }
+
+    #[test]
+    fn gps_stamps_nothing_when_measured_rate_meets_written() {
+        let gps = Gps::detached();
+        gps.note_written(1);
+        feed_fixes(&gps, &["123519.00", "123520.00"], 1_000);
+        assert_eq!(gps.view().rate_below_since_ms, None);
+    }
+
+    #[test]
+    fn gps_starts_rate_below_over_when_rate_is_written_again() {
+        let gps = Gps::detached();
+        gps.note_written(5);
+        feed_fixes(&gps, &["123519.00", "123520.00"], 1_000);
+        assert_eq!(gps.view().rate_below_since_ms, Some(2_000));
+        gps.note_written(5);
+        assert_eq!(gps.view().rate_below_since_ms, None);
+        feed_fixes(&gps, &["123521.00"], 3_000);
+        assert_eq!(gps.view().rate_below_since_ms, Some(3_000));
+    }
+
+    #[test]
+    fn gps_clears_rate_below_when_fix_is_lost() {
+        let gps = Gps::detached();
+        gps.note_written(5);
+        feed_fixes(&gps, &["123519.00", "123520.00"], 1_000);
+        gps.feed(GGA_NO_FIX, 3_000);
+        assert_eq!(gps.view().rate_below_since_ms, None);
+    }
+
+    #[test]
+    fn gps_forgets_written_rate_when_host_port_is_given_up() {
+        let gps = Gps::detached();
+        gps.settle("/dev/ttyACM0", 9_600);
+        gps.note_written(5);
+        feed_fixes(&gps, &["123519.00", "123520.00"], 1_000);
+        gps.unsettle();
+        let view = gps.view();
+        assert_eq!((view.written_rate_hz, view.rate_below_since_ms), (None, None));
+        gps.note_written(5);
+        gps.settle("/dev/ttyACM1", 9_600);
+        assert_eq!(gps.view().written_rate_hz, None, "a new port is written to afresh");
+    }
+
+    #[test]
+    fn gps_wants_nothing_when_no_rate_has_been_asked_for() {
+        let gps = Gps::detached();
+        assert_eq!(gps.wanted(), None);
+        gps.want_sky(true);
+        assert_eq!(gps.wanted(), None, "a sky alone asks for no rate");
+    }
+
+    #[test]
+    fn gps_moves_wanted_revision_when_rate_or_sky_changes() {
+        let gps = Gps::detached();
+        gps.want_rate(5);
+        let first = gps.wanted().expect("a rate");
+        assert_eq!((first.rate_hz, first.sky), (5, false));
+        gps.want_rate(5);
+        assert_eq!(gps.wanted(), Some(first), "the same rate is no change");
+        gps.want_sky(true);
+        let second = gps.wanted().expect("a rate");
+        assert_eq!((second.rate_hz, second.sky), (5, true));
+        assert!(second.revision > first.revision);
+        gps.want_rate(2);
+        let third = gps.wanted().expect("a rate");
+        assert_eq!((third.rate_hz, third.sky), (2, true));
+        assert!(third.revision > second.revision);
+    }
+
+    #[test]
+    fn gps_logs_no_warning_when_host_receiver_refuses_a_valset() {
+        // A host receiver is sent every dialect, and refuses those it does not speak.
+        let logs = Logs::capture();
+        let gps = Gps::detached();
+        let _ = gps.feed_bytes(&NAK_VALSET, 1_000);
+        let _ = gps.feed_bytes(&ACK_VALSET, 1_001);
+        assert_eq!(gps.view().counters.rejected, 0);
+        logs.assert_messages(&[]);
+    }
+
+    #[test]
+    fn gps_counts_no_rejected_line_when_host_stream_interleaves_ubx_and_nmea() {
+        let gps = Gps::for_reader(false, false, DEFAULT_MAX_AGE);
+        let mut stream = streamed(GGA);
+        stream.extend_from_slice(&ACK_VALSET);
+        stream.extend_from_slice(&streamed(GGA));
+        for chunk in stream.chunks(5) {
+            let _ = gps.feed_bytes(chunk, 1_000);
+        }
+        assert_eq!(gps.view().counters.fixes, 2);
+        assert_eq!(gps.view().counters.rejected, 0);
     }
 
     #[test]

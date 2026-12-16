@@ -12,8 +12,8 @@ use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::view::{
-    Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, ReceiverStatus,
-    ReceiverSummary, ScanShown, Severity, View, approx,
+    Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
+    ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
 };
 use wartui_core::engine::StopReason;
 use wartui_core::space::RESERVE;
@@ -922,6 +922,27 @@ fn screen_shows_receiver_port_clear_of_hint_when_gps_screen_is_up() {
         assert_eq!(size, Fonts::SMALL);
         assert!(above <= top && bottom <= hint && right <= WIDTH / 2, "{top} {bottom} {hint}");
     }
+}
+
+#[test]
+fn screen_shows_receiver_rate_under_port_when_gps_screen_is_up() {
+    let mut ui = UiState::at(Screen::Gps);
+    // The longest the row says.
+    ui.rate = Some(RateShown { measured: Some(5), asked: Some(5) });
+    let frame = screen::draw(&ui, Some(&view(&on_usb(with_sky(30)))), &fonts());
+    let row = |wanted: &str| {
+        frame.items.iter().find_map(|item| match item {
+            Item::Text { text, y, x, w, h, size, .. } if text == wanted => {
+                Some((*y, x + w, y + h, *size))
+            }
+            _ => None,
+        })
+    };
+    let (top, right, bottom, size) = row("rate 5 Hz, asked 5 Hz").expect("the rate row");
+    let (_, _, above, _) = row("port /dev/ttyUSB0 @ 115200").expect("the port row");
+    let (hint, ..) = row("B back to the menu").expect("the hint");
+    assert_eq!(size, Fonts::SMALL);
+    assert!(above <= top && bottom <= hint && right <= WIDTH / 2, "{top} {bottom} {hint}");
 }
 
 #[test]

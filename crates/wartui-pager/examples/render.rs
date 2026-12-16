@@ -24,7 +24,7 @@ use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
 use wartui_app::upload::{SendError, SiteError};
-use wartui_app::view::{ReceiverStatus, ReceiverSummary, View};
+use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
 use wartui_core::store::{UploadRecord, UploadSite};
@@ -336,8 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),
-        ("gps-device", UiState::at(Screen::Gps), Some(&device_gps)),
-        ("gps-usb", UiState::at(Screen::Gps), Some(&usb_gps)),
+        ("gps-device", rated(RateShown { measured: Some(5), asked: None }), Some(&device_gps)),
+        ("gps-usb", rated(RateShown { measured: Some(1), asked: Some(5) }), Some(&usb_gps)),
         ("gps-off", UiState::at(Screen::Gps), Some(&fleet)),
         ("gps-failed", UiState::at(Screen::Gps), Some(&gps_failed)),
         ("faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&longest)),
@@ -450,4 +450,11 @@ fn write_png(path: &Path, frame: &[u16]) -> Result<(), Box<dyn std::error::Error
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&rgb)?;
     Ok(())
+}
+
+/// The GPS screen with the receiver's rate at `rate`.
+fn rated(rate: RateShown) -> UiState {
+    let mut ui = UiState::at(Screen::Gps);
+    ui.rate = Some(rate);
+    ui
 }

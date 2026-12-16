@@ -1798,7 +1798,7 @@ impl Core {
             wait_for_fix: sources.waits_for_fix(self.settings.waits_for_fix(), simulated),
             record_raw: false,
             excluded_ssids: saved.excluded_ssids,
-            gps_rate_hz: saved.gps.bridge_rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
+            gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
             gps_aid_dir: None,
             clock_trusted: true,
             build: Some(self.build.clone()),

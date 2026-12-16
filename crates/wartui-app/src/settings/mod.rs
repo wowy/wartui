@@ -129,16 +129,16 @@ impl From<Link> for wartui_core::record::HostLink {
     }
 }
 
-/// The `[gps]` table: how often the device's GPS receiver reports a fix, in whole hertz
-/// within [`GPS_RATE_HZ`], and whether `run` holds the scan until a receiver holds a fix.
-/// `device-rate-hz` absent means [`wartui_core::ubx::DEFAULT_RATE_HZ`], and
+/// The `[gps]` table: how often the GPS receiver read reports a fix, the device's or one on a
+/// host port, in whole hertz within [`GPS_RATE_HZ`], and whether `run` holds the scan until a
+/// receiver holds a fix. `rate-hz` absent means [`wartui_core::ubx::DEFAULT_RATE_HZ`], and
 /// `wait-for-fix` absent means wait. [`crate::session::Controls::apply`] writes both, and leaves
 /// each as the stored copy had it while its row is unmoved.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Gps {
-    #[serde(rename = "device-rate-hz", skip_serializing_if = "Option::is_none")]
-    pub bridge_rate_hz: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_hz: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_fix: Option<bool>,
 }
@@ -152,7 +152,7 @@ impl Gps {
 
     /// Whether no key is set, so [`serialize`] writes no `[gps]` table at all.
     fn is_empty(&self) -> bool {
-        self.bridge_rate_hz.is_none() && self.wait_for_fix.is_none()
+        self.rate_hz.is_none() && self.wait_for_fix.is_none()
     }
 }
 
@@ -436,7 +436,7 @@ fn read_mac<'de, D: Deserializer<'de>>(
     })
 }
 
-/// Valid `[gps] device-rate-hz` values: the rates the receiver configuration takes.
+/// Valid `[gps] rate-hz` values: the rates every receiver configuration takes.
 pub const GPS_RATE_HZ: RangeInclusive<u8> = wartui_core::ubx::RATE_HZ;
 
 /// Each excluded SSID as the bytes a sighting's SSID is matched against.
@@ -449,7 +449,7 @@ pub fn excluded_ssid_bytes(ssids: &[String]) -> impl Iterator<Item = Vec<u8>> + 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Invalid {
     #[error(
-        "gps.device-rate-hz = {0} is outside {low} to {high} Hz",
+        "gps.rate-hz = {0} is outside {low} to {high} Hz",
         low = GPS_RATE_HZ.start(),
         high = GPS_RATE_HZ.end()
     )]
@@ -478,7 +478,7 @@ impl Config {
     /// # Errors
     /// The first rule broken.
     pub fn validate(&self) -> Result<(), Invalid> {
-        if let Some(rate) = self.gps.bridge_rate_hz
+        if let Some(rate) = self.gps.rate_hz
             && !GPS_RATE_HZ.contains(&rate)
         {
             return Err(Invalid::GpsRate(rate));

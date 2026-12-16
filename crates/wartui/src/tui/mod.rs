@@ -256,7 +256,7 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
         draw_settings_modal(frame, modal, &view);
     }
     if ui.gps_open() {
-        draw_gps_modal(frame, &view);
+        draw_gps_modal(frame, &view, wartui_app::view::receiver_rate(snapshot));
     }
     if let Some(lines) = ui.power_confirm_lines() {
         draw_confirm_modal(frame, " power-cycle ", &lines);

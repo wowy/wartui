@@ -47,8 +47,8 @@ use wartui_proto::reset::ResetCause;
 pub use faults::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom};
 pub use nodes::{FirmwareShown, NodeRow, NodeStatus, PowerCycle, Severity, ShareShown, SlotShown};
 pub use receiver::{
-    Augmentation, FixShown, ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView,
-    SatelliteShown, SkyDate, SkyView,
+    Augmentation, FixShown, RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, ReceiverView, SatelliteShown, SkyDate, SkyView, receiver_rate,
 };
 pub use settings::{
     Answers, PlannerShown, PowerAnswered, SdAnswered, SdLogShown, SdShown, SettingsShown,

@@ -35,12 +35,14 @@ pointer before changing the rule.
   a run opens that port first. `update-device` asks every CH343 only when neither a `--device` path
   nor the remembered port settles which board it is (`crates/wartui/src/flash/bridge.rs` `//!`).
   The GPS search is the other side: it opens everything but the fleet's boards (any CH343 and any
-  Espressif vendor ID), and writes to none of them. The Pager holds it to its USB-A port by USB
+  Espressif vendor ID), writes to none of them while searching, and only the rate configuration to
+  the port it settles on. The Pager holds it to its USB-A port by USB
   location (`GpsConfig::behind`), since the serial chip inside the Pager passes for a receiver.
   `discover_ports` lists those boards for `flash-nodes`, `update-device`, boot watching and
   `wartui ports`, and `discover_bridges` is what the sweep, the probe and `reset` read.
   → `crates/wartui-bridge/src/ports.rs` `//!`, `serial::probe` /
-  `serial::select` / `serial::unambiguous_bridge`, `crates/wartui-desktop/src/discover.rs` `//!`
+  `serial::select` / `serial::unambiguous_bridge`, `crates/wartui-desktop/src/discover.rs` `//!`,
+  `crates/wartui-desktop/src/gps.rs` `//!`
 - **A connection starts at its first `Ready`, on both links, and asks with `Identify` until one
   answers.** What decodes ahead of it was written before the connection and is dropped
   (`gate`), and until a `Ready` whose rest the host reads, it decodes only the frozen messages. Over USB a connection asks a CH343 every 500 ms, and any other port once. A CH343
