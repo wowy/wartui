@@ -19,11 +19,27 @@
 //! in [`REPLAN_EVERY`], as tiles age past the setting. A camera that moves during a job is planned
 //! for when the job reports.
 //!
+//! **A job's reading of the view holds only for the tiles it was read for.** The state and the age
+//! come from the last job's reading, tagged with the tiles covering its view. A camera over other
+//! tiles reads as unknown, part missing and no age, until a job reads it; one that moves within the
+//! same tiles keeps the reading, so the age does not flicker on each small pan.
+//!
 //! **A failure holds automatic requests for [`FAILED_HOLD`]**, so a site that is down is not asked
 //! again on every pan, and says why until a commit, a key change or the overlay turned off.
 //! REFRESH ignores the hold: the operator asked. CANCEL holds as a failure does, without a reason,
 //! or the next plan would restart the fetch the operator just stopped. A canceled or failed fetch
 //! commits nothing, so the stored data stays drawn.
+//!
+//! **A key change cancels the running job**, whose request carries the old key, and holds nothing.
+//! A canceled job's failure, from CANCEL, the overlay turned off or a key change, reads as the
+//! cancel: no reason and no hold of its own. The request may fail before the job reads its cancel,
+//! and a 401 on the old key says nothing about the new one.
+//!
+//! **REFRESH applies to the view it was pressed for.** A camera over other tiles ends it, so the
+//! next view plans with the setting, not [`MIN_REFETCH`]: a refresh at Never would otherwise fetch
+//! what the setting forbids. During a live job REFRESH starts nothing. During a canceled one it
+//! waits and runs as that job reports: the job ends only when it next reads its cancel, which may
+//! be a connect or a response away, and the press would otherwise be lost.
 //!
 //! **The camera's bounds never reach a log.** They say where the operator is. [`MapCamera`]'s
 //! `Debug` prints the zoom alone, an [`Ask`] has no `Debug`, and the job logs tile and cell counts.
@@ -196,13 +212,20 @@ pub(crate) struct ViewSummary {
     missing: bool,
 }
 
+impl ViewSummary {
+    /// A view no job has read: nothing in it is known to be stored.
+    const UNKNOWN: Self = Self { oldest: None, missing: true };
+}
+
 /// The job running.
 struct Running {
     cancel: Arc<AtomicBool>,
     /// It has planned a region and is fetching it.
     fetching: bool,
-    /// CANCEL or the overlay turned off asked it to end.
+    /// CANCEL, the overlay turned off or a key change asked it to end.
     canceled: bool,
+    /// The tiles covering the view it plans for.
+    tiles: Vec<Region>,
 }
 
 /// The territory overlay's state (the module's `//!`). It holds no key.
@@ -217,10 +240,15 @@ pub(crate) struct Overlay {
     plan_at: Option<Instant>,
     /// Automatic requests wait until then.
     held_until: Option<Instant>,
-    /// REFRESH asked, and a plan has not yet found nothing due.
+    /// REFRESH asked for this view's tiles, and a plan has not yet found nothing due.
     refreshing: bool,
-    /// The last job's view.
+    /// REFRESH was pressed while a canceled job had yet to report.
+    refresh_queued: bool,
+    /// The last job's reading of its view.
     summary: ViewSummary,
+    /// The tiles covering the view [`Self::summary`] was read for. Beside it, not in it:
+    /// [`ViewSummary`]'s `Debug` would print where the view is.
+    summary_tiles: Vec<Region>,
     revision: u64,
     told: Option<TextLine>,
 }
@@ -229,12 +257,17 @@ impl Overlay {
     /// The overlay off, with a WDGWars key set or not. Before a job reports, nothing in view is
     /// known to be stored.
     pub(crate) fn new(key_set: bool) -> Self {
-        Self { key_set, summary: ViewSummary { oldest: None, missing: true }, ..Self::default() }
+        Self { key_set, summary: ViewSummary::UNKNOWN, ..Self::default() }
     }
 
-    /// The camera rested at `camera`.
+    /// The camera rested at `camera`. Over other tiles, it ends a refresh.
     pub(crate) fn camera(&mut self, camera: MapCamera, now: Instant) {
+        let before = self.tiles();
         self.camera = Some(camera);
+        if self.tiles() != before {
+            self.refreshing = false;
+            self.refresh_queued = false;
+        }
         self.plan_at = self.asks().then(|| (now + SETTLE).max(self.after_hold(now)));
     }
 
@@ -250,6 +283,7 @@ impl Overlay {
             self.told = None;
             self.held_until = None;
             self.refreshing = false;
+            self.refresh_queued = false;
             self.plan_at = None;
             return None;
         }
@@ -257,10 +291,12 @@ impl Overlay {
         self.due(now)
     }
 
-    /// The WDGWars key changed: set, cleared or replaced. The last failure is forgotten.
+    /// The WDGWars key changed: set, cleared or replaced. A running job, which holds the old key,
+    /// is canceled without a hold, and the last failure is forgotten.
     pub(crate) fn key(&mut self, set: bool, now: Instant) -> Option<Ask> {
         self.key_set = set;
         self.told = None;
+        self.cancel_job();
         self.replan(now);
         self.due(now)
     }
@@ -276,9 +312,16 @@ impl Overlay {
     }
 
     /// The operator's REFRESH: ask at once for the view's tiles past [`MIN_REFETCH`], ignoring a
-    /// hold. During a job it starts nothing.
+    /// hold. During a live job it starts nothing; during a canceled one it runs as that job
+    /// reports.
     pub(crate) fn refresh(&mut self, now: Instant) -> Option<Ask> {
-        if self.job.is_some() || !self.asks() {
+        if !self.asks() {
+            return None;
+        }
+        if let Some(job) = &self.job {
+            if job.canceled {
+                self.refresh_queued = true;
+            }
             return None;
         }
         self.refreshing = true;
@@ -296,6 +339,7 @@ impl Overlay {
         let end = now + FAILED_HOLD;
         self.held_until = Some(end);
         self.refreshing = false;
+        self.refresh_queued = false;
         // A running job's report plans.
         self.plan_at = (self.job.is_none() && self.asks()).then_some(end);
     }
@@ -318,7 +362,9 @@ impl Overlay {
         let (view, zoom) = self.view()?;
         self.plan_at = None;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.job = Some(Running { cancel: Arc::clone(&cancel), fetching: false, canceled: false });
+        let tiles = Region::covering(view);
+        self.job =
+            Some(Running { cancel: Arc::clone(&cancel), fetching: false, canceled: false, tiles });
         let age = if self.refreshing { Some(MIN_REFETCH) } else { self.prefs.refresh.age() };
         Some(Ask { view, zoom, age, cancel })
     }
@@ -332,11 +378,18 @@ impl Overlay {
 
     /// The running job ended with `report`. Returns the next job when it is due at once.
     pub(crate) fn reported(&mut self, report: Report, now: Instant) -> Option<Ask> {
-        self.job = None;
-        if let Some(view) = report.view {
+        let job = self.job.take();
+        let canceled = job.as_ref().is_some_and(|job| job.canceled);
+        if let (Some(view), Some(job)) = (report.view, job) {
             self.summary = view;
+            self.summary_tiles = job.tiles;
         }
-        let next = match report.outcome {
+        let outcome = match report.outcome {
+            // The request may fail before the job reads its cancel.
+            Outcome::Failed(_) if canceled => Outcome::Failed(FetchError::Canceled),
+            outcome => outcome,
+        };
+        let next = match outcome {
             Outcome::Fetched => {
                 self.revision += 1;
                 self.told = None;
@@ -347,8 +400,8 @@ impl Overlay {
                 now + REPLAN_EVERY
             }
             Outcome::Failed(FetchError::Canceled) => {
-                // CANCEL set its hold. The overlay turned off forgot any, and turned on again it
-                // asks at once.
+                // CANCEL set its hold and a key change sets none. The overlay turned off forgot
+                // any, and turned on again it asks at once.
                 self.refreshing = false;
                 self.after_hold(now)
             }
@@ -361,6 +414,13 @@ impl Overlay {
                 self.hold(now + FAILED_HOLD)
             }
         };
+        if std::mem::take(&mut self.refresh_queued) && self.asks() {
+            // REFRESH pressed while this job was canceled.
+            self.refreshing = true;
+            self.held_until = None;
+            self.plan_at = Some(now);
+            return self.due(now);
+        }
         // Something asked for a plan during the job, such as a camera: plan for it, though not
         // inside a hold.
         let next = match self.plan_at {
@@ -376,7 +436,7 @@ impl Overlay {
         let state = self.state(now);
         let age = match state {
             TerritoryState::Fetching | TerritoryState::Ready | TerritoryState::PartlyMissing => {
-                self.summary.oldest.map(|oldest| {
+                self.summary().oldest.map(|oldest| {
                     let past = tile_due(unix_now, Some(oldest), self.prefs.refresh.age());
                     let tone = if past { Tone::Warning } else { Tone::Hint };
                     TextLine::new(words::territory_age(unix_now.saturating_sub(oldest)), tone)
@@ -416,7 +476,7 @@ impl Overlay {
         if self.job.as_ref().is_some_and(|job| job.fetching && !job.canceled) {
             return TerritoryState::Fetching;
         }
-        if !self.summary.missing {
+        if !self.summary().missing {
             return TerritoryState::Ready;
         }
         let held = self.held_until.is_some_and(|end| end > now);
@@ -437,6 +497,20 @@ impl Overlay {
         }
         let view = Bounds::from_degrees(camera.south, camera.west, camera.north, camera.east)?;
         Some((view, camera.zoom))
+    }
+
+    /// The tiles covering the camera's view, when it has one.
+    fn tiles(&self) -> Option<Vec<Region>> {
+        self.view().map(|(view, _)| Region::covering(view))
+    }
+
+    /// The last job's reading, when it was read for the camera's tiles; unknown otherwise.
+    fn summary(&self) -> ViewSummary {
+        if self.tiles().as_ref() == Some(&self.summary_tiles) {
+            self.summary
+        } else {
+            ViewSummary::UNKNOWN
+        }
     }
 
     /// Whether the overlay asks: visible, on, a key set and the camera close enough.
@@ -576,6 +650,12 @@ mod tests {
         Report { view: Some(ViewSummary { oldest, missing }), outcome }
     }
 
+    /// Give `overlay` a reading of its camera's view, as a job's report would.
+    fn read(overlay: &mut Overlay, oldest: Option<i64>, missing: bool) {
+        overlay.summary = ViewSummary { oldest, missing };
+        overlay.summary_tiles = overlay.tiles().expect("a view");
+    }
+
     #[test]
     fn territory_state_follows_the_order_when_each_condition_breaks_in_turn() {
         let now = Instant::now();
@@ -596,7 +676,7 @@ mod tests {
 
         // Hidden, a view never stored cannot be asked for.
         overlay.camera(camera(8.0), now);
-        overlay.summary = ViewSummary { oldest: None, missing: true };
+        read(&mut overlay, None, true);
         assert_eq!(overlay.model(now, 0).state, TerritoryState::PartlyMissing);
 
         // Visible, the plan is pending.
@@ -628,11 +708,46 @@ mod tests {
     }
 
     #[test]
+    fn territory_reads_partly_missing_without_age_when_camera_moves_to_other_tiles_in_a_hold() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        overlay.fetching();
+        // The view's tile is stored but stale, and the refetch fails.
+        let failed = report(Some(0), false, Outcome::Failed(FetchError::RegionTooLarge));
+        assert!(overlay.reported(failed, now).is_none(), "held");
+        assert_eq!(overlay.model(now, 3600).state, TerritoryState::Ready);
+
+        // Two degrees east: another tile, never read.
+        overlay.camera(MapCamera { south: 0.2, west: 2.2, north: 0.4, east: 2.4, zoom: 8.0 }, now);
+        let model = overlay.model(now, 3600);
+
+        assert_eq!(model.state, TerritoryState::PartlyMissing);
+        assert_eq!(model.age, None, "the last reading is of another view");
+    }
+
+    #[test]
+    fn territory_keeps_age_when_camera_moves_within_the_same_tiles() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        overlay.fetching();
+        let failed = report(Some(0), false, Outcome::Failed(FetchError::RegionTooLarge));
+        assert!(overlay.reported(failed, now).is_none(), "held");
+
+        overlay.camera(MapCamera { south: 0.5, west: 0.5, north: 0.7, east: 0.7, zoom: 9.0 }, now);
+        let model = overlay.model(now, 3600);
+
+        assert_eq!(model.state, TerritoryState::Ready);
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
+
+    #[test]
     fn territory_age_warns_when_oldest_tile_is_past_the_setting() {
         let now = Instant::now();
         let mut overlay = asking(now);
         let three_hours = 3 * 3600;
-        overlay.summary = ViewSummary { oldest: Some(0), missing: false };
+        read(&mut overlay, Some(0), false);
 
         let fresh = overlay.model(now, three_hours - 1).age.expect("an age");
         assert_eq!(fresh, TextLine::new("2 h old", Tone::Hint));

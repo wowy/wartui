@@ -1,5 +1,5 @@
 //! A local WDGWars for the map's territory tests: it answers each territory request with no held
-//! cell, records what was asked, can fail a request with a chosen status, and can hold each answer
+//! cell, records what was asked and with which key, can fail a request with a chosen status, and can hold each answer
 //! until the test releases it. No test reaches the real site.
 //!
 //! It also seeds the territory cache with tiles fetched at a chosen time, and reads it back.
@@ -28,6 +28,8 @@ const ARRIVES_WITHIN: Duration = Duration::from_secs(20);
 struct Shared {
     /// Each request's target, path and query, in order of arrival.
     targets: Mutex<Vec<String>>,
+    /// Each request's `X-API-Key`, in order of arrival.
+    keys: Mutex<Vec<String>>,
     /// The statuses the next requests answer with; `200 OK` once it is empty.
     statuses: Mutex<VecDeque<&'static str>>,
     /// Each answer waits for a release.
@@ -105,6 +107,11 @@ impl Site {
             .collect()
     }
 
+    /// Each request's key, in order of arrival.
+    pub fn keys(&self) -> Vec<String> {
+        lock(&self.shared.keys).clone()
+    }
+
     /// How many requests have arrived.
     pub fn asked(&self) -> usize {
         lock(&self.shared.targets).len()
@@ -144,6 +151,12 @@ fn answer(mut stream: TcpStream, shared: &Shared) {
     }
     let head = String::from_utf8_lossy(&head);
     let target = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+    let key = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("x-api-key").then(|| value.trim().to_owned())
+    });
+    // The key first: a test reads it once the target has arrived.
+    lock(&shared.keys).push(key.unwrap_or_default());
     lock(&shared.targets).push(target);
     let status = lock(&shared.statuses).pop_front().unwrap_or("200 OK");
     if shared.holding {

@@ -17,13 +17,15 @@ use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, EmptyWhy, Here, Intent, JobModel,
-    MapCamera, MapIntent, RefreshAge, ScanIntent, Stage, TerritoryModel, TerritoryPrefs,
-    TerritoryState, TextLine, Tone, TrailState,
+    App, AppModel, CapturesIntent, DeleteWhat, Deps, DeviceIntent, EmptyWhy, Here, Intent,
+    JobModel, KeyName, MapCamera, MapIntent, RefreshAge, ScanIntent, SettingsIntent, Stage,
+    TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone, TrailState,
 };
 
 use crate::common::territory::{Site, cache, seed, stored, unix_now};
-use crate::common::{Held, WAIT, deps, deps_with, fleet, north, trail_capture, trail_of, until};
+use crate::common::{
+    Held, Kept, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until,
+};
 
 /// The two captures the saved tests list, newest first.
 const NEWER: &str = "2026-05-02-18-00-00";
@@ -632,6 +634,9 @@ async fn app_ends_trail_when_shut_down() {
 /// An obviously fake WDGWars key.
 const KEY: &str = "fake-wdgwars-key-7Q9";
 
+/// Another obviously fake WDGWars key, which replaces [`KEY`].
+const NEW_KEY: &str = "fake-wdgwars-key-8R2";
+
 /// A camera over the box, in degrees, at `zoom`.
 fn camera(south: f64, west: f64, north: f64, east: f64, zoom: f64) -> MapIntent {
     MapIntent::Camera(MapCamera { south, west, north, east, zoom })
@@ -920,6 +925,92 @@ async fn territory_starts_nothing_when_refresh_is_pressed_during_a_fetch() {
     tokio::time::sleep(Duration::from_secs(150)).await;
 
     assert_eq!(site.asked(), 1);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_once_canceled_fetch_ends_when_refresh_follows_cancel() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - 2 * 3600);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    send(&app, MapIntent::CancelTerritories);
+    territory(&app, |model| model.state != TerritoryState::Fetching).await;
+    // The canceled job still waits on its answer.
+    send(&app, MapIntent::RefreshTerritories);
+    real_pause(Duration::from_millis(50)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+    site.release();
+    site.until_asked(2).await;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1", "0,0,1,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_for_new_view_when_camera_moves_during_a_refresh() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache(dir.path());
+    let hour_ago = unix_now() - 3600;
+    seed(&path, Region::new(0, 0, 1, 1).expect("a region"), hour_ago);
+    seed(&path, Region::new(0, 2, 1, 3).expect("a region"), hour_ago);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::Never);
+
+    send(&app, over(0.0, 0.0));
+    territory(&app, |model| model.age.is_some()).await;
+    send(&app, MapIntent::RefreshTerritories);
+    site.until_asked(1).await;
+    // The refresh was pressed for the first view, not this one.
+    send(&app, over(0.0, 2.0));
+    real_pause(Duration::from_millis(50)).await;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+    // Answers for any further request, so one fails the test rather than hanging it.
+    site.release();
+    site.release();
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_with_new_key_at_once_when_key_is_replaced_during_a_fetch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    site.fail_next("401 Unauthorized");
+    let file = Kept::holding("");
+    let keychain = Kept::holding(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n"));
+    let app =
+        App::start(Deps { endpoints: site.endpoints(), ..deps_kept(dir.path(), &file, &keychain) });
+    send(&app, MapIntent::Visible(true));
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    let new_key = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: NEW_KEY.to_owned() };
+    app.send(Intent::Settings(new_key)).expect("the app takes it");
+    real_pause(Duration::from_millis(50)).await;
+    // The old key's request is refused once the key it carries is gone.
+    site.release();
+    // No hold: the paused clock stands still.
+    site.until_asked(2).await;
+    real_pause(Duration::from_millis(50)).await;
+    let asking = app.model().value.map.territory;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+
+    assert_eq!(asking.told, None, "the old key's refusal says nothing of the new key");
+    assert_eq!(site.keys(), [KEY, NEW_KEY]);
     app.shutdown().await;
 }
 
