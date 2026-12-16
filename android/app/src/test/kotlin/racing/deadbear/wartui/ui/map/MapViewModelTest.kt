@@ -83,10 +83,10 @@ class MapViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun TestScope.viewModel(): MapViewModel {
+    private fun TestScope.viewModel(bench: Boolean = false): MapViewModel {
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return MapViewModel(core, prefs, tiles, dispatcher).also { advanceUntilIdle() }
+        return MapViewModel(core, prefs, tiles, dispatcher, bench).also { advanceUntilIdle() }
     }
 
     /** The core answers the follower's first ask with [delta], then holds the next ask open. */
@@ -534,5 +534,80 @@ class MapViewModelTest {
             val drawing = map.uiState.value.territoryDrawing
             assertTrue(drawing.id != 0L, "a drawing is published")
             assertTrue(drawing.cells.contains("#ff0000"), "the cell is drawn in its gang's color")
+        }
+
+    /** Boundaries that differ, so each band and the tap fall at a zoom of their own. */
+    private val boundaries = territoryModel(drawZoom = 6.0, mergeZoom = 8.0, tapZoom = 10.0)
+
+    private fun TestScope.restedAt(
+        map: MapViewModel,
+        zoom: Double,
+    ): ZoomReadout? {
+        map.cameraRested(ocean.copy(zoom = zoom))
+        advanceUntilIdle()
+        return map.uiState.value.zoomReadout
+    }
+
+    @Test
+    fun `map view model shows no zoom readout when the camera rests outside a bench build`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = false)
+
+            assertNull(restedAt(map, 9.0))
+        }
+
+    @Test
+    fun `map view model shows no zoom readout when a bench build has had no rest`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = true)
+
+            assertNull(map.uiState.value.zoomReadout)
+        }
+
+    @Test
+    fun `map view model shows the rested zoom when a bench camera rests`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = true)
+
+            assertEquals(9.25, restedAt(map, 9.25)?.zoom)
+        }
+
+    @Test
+    fun `map view model names the band by the model boundaries when a bench camera rests`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = true)
+
+            assertEquals(TerritoryBand.HIDDEN, restedAt(map, 5.9)?.band)
+            assertEquals(TerritoryBand.MERGED, restedAt(map, 6.0)?.band)
+            assertEquals(TerritoryBand.MERGED, restedAt(map, 7.9)?.band)
+            assertEquals(TerritoryBand.CELLS, restedAt(map, 8.0)?.band)
+            assertEquals(TerritoryBand.CELLS, restedAt(map, 12.0)?.band)
+        }
+
+    @Test
+    fun `map view model says a tap selects from the tap zoom when a bench camera rests`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = true)
+
+            assertEquals(false, restedAt(map, 9.9)?.taps)
+            assertEquals(true, restedAt(map, 10.0)?.taps)
+        }
+
+    @Test
+    fun `map view model names the new band when the model boundaries change`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = boundaries))
+            val map = viewModel(bench = true)
+            restedAt(map, 7.0)
+
+            show(mapModel(territory = territoryModel(drawZoom = 6.0, mergeZoom = 7.0, tapZoom = 7.0)))
+            advanceUntilIdle()
+
+            assertEquals(ZoomReadout(zoom = 7.0, band = TerritoryBand.CELLS, taps = true), map.uiState.value.zoomReadout)
         }
 }

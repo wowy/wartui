@@ -208,6 +208,13 @@
     <string name="map_layers">LAYERS</string>
     <!-- The street map's data, credited on the map as its terms ask. -->
     <string name="map_attribution">© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors</string>
+    <!-- The bench build's zoom readout, never in a release: the rested zoom, its territory band, and
+         whether a tap there selects a cell. A bench's diagnostics, so its words are plain: z 9.46 · merged · tap. -->
+    <string name="map_bench_zoom">z %1$s · %2$s</string>
+    <string name="map_bench_zoom_tap">z %1$s · %2$s · tap</string>
+    <string name="map_bench_cells">cells</string>
+    <string name="map_bench_merged">merged</string>
+    <string name="map_bench_hidden">hidden</string>
 
     <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
     <string name="capture_channel">Capture</string>

@@ -96,13 +96,14 @@ android {
         versionName = "$major.$minor.$patch"
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         buildConfigField("String", "RELEASE_TAG", releaseTag?.let { "\"$it\"" } ?: "null")
+        buildConfigField("boolean", "BENCH", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
         compose = true
-        // The build's version, commit and release tag, and the Device tab's simulator in a debug
-        // build only.
+        // The build's version, commit and release tag, the Device tab's simulator in a debug build
+        // only, and the bench build's tools.
         buildConfig = true
     }
 
@@ -116,6 +117,18 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+    }
+
+    // A release ships a debug build, so `DEBUG` cannot keep a tool out of it. The bench build is the
+    // debug build, signed with the same key so it updates the installed app in place, plus the
+    // tools a bench of the Map tab reads, behind `BENCH`. No workflow builds it.
+    buildTypes {
+        create("bench") {
+            initWith(getByName("debug"))
+            buildConfigField("boolean", "BENCH", "true")
+            // `:wartui-core` has no bench build type: its debug build is the one this matches.
+            matchingFallbacks += listOf("debug")
         }
     }
 

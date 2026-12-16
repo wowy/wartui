@@ -12,10 +12,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
+import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
@@ -45,12 +47,16 @@ import racing.deadbear.wartui.ui.territoryLines
  * A tap on the map goes to the core as its place alone, whatever the overlay's state: the core
  * finds the cell, applies the toggle and ignores a tap below its tap zoom. The selected cell comes
  * back in the model, and a tap leaves following alone.
+ *
+ * [bench] adds the bench build's [ZoomReadout]: a release ships a debug build, so `DEBUG` cannot
+ * keep it out.
  */
 class MapViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
     build: CoroutineDispatcher,
+    private val bench: Boolean = BuildConfig.BENCH,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
     private val territories = TerritoryFollower(core, build)
@@ -59,8 +65,8 @@ class MapViewModel(
 
     val uiState: StateFlow<MapUiState> =
         fold
-            .map { it.ui() }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, fold.value.ui())
+            .map { it.ui(bench) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, fold.value.ui(bench))
 
     init {
         viewModelScope.launch { follower.run() }
@@ -229,7 +235,7 @@ private fun fit(trail: Trail): CameraTarget? {
     return if (southWest == northEast) CameraTarget.Point(southWest) else CameraTarget.Bounds(southWest, northEast)
 }
 
-private fun Fold.ui(): MapUiState =
+private fun Fold.ui(bench: Boolean): MapUiState =
     MapUiState(
         epoch = trail?.epoch ?: 0u,
         closed = trail?.closed.orEmpty(),
@@ -257,4 +263,15 @@ private fun Fold.ui(): MapUiState =
                     countLine = it.countLine,
                 )
             },
+        zoomReadout = if (bench) resting?.let { zoomReadout(it.view.zoom, model.territory) } else null,
     )
+
+/** The band by the model's boundaries, and the tap by its tap zoom and the core's rule, `taps_at`: no boundary is written in Kotlin. */
+private fun zoomReadout(
+    zoom: Double,
+    territory: TerritoryModel,
+) = ZoomReadout(
+    zoom = zoom,
+    band = territory.inputs().band(zoom),
+    taps = zoom.isFinite() && zoom >= territory.tapZoom,
+)

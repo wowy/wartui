@@ -35,6 +35,7 @@ import racing.deadbear.wartui.R
 import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
+import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailState
@@ -48,6 +49,7 @@ import racing.deadbear.wartui.ui.kit.MapNote
 import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
+import java.util.Locale
 import racing.deadbear.wartui.ui.kit.Tone as KitTone
 
 /** The tags the emulator test finds the Map tab's nodes by. */
@@ -93,6 +95,10 @@ class MapActions(
  * under it when the map is zoomed out past them or part of the view has no data, then the box that
  * names the tapped territory cell's gang and AP count. The box sits under the lines, not over the
  * cell: it never covers the outline the operator just tapped.
+ *
+ * The street map's attribution sits in the map's bottom-left corner. The bench build's zoom readout
+ * sits in its bottom-right, above the attribution's line, so a long attribution on a narrow phone
+ * never runs under it.
  */
 @Composable
 fun MapScreen(
@@ -126,17 +132,12 @@ fun MapScreen(
                 }
                 MapButton(text = stringResource(R.string.map_layers), onClick = actions.onLayers)
             }
-            if (state.basemap == Basemap.Streets) {
-                Text(
-                    text = stringResource(R.string.map_attribution),
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomStart)
-                            .background(WartuiTheme.colors.ground)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    color = WartuiTheme.colors.hint,
-                    style = WartuiTheme.type.small,
-                )
+            Column(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                state.zoomReadout?.let { ZoomLine(it, Modifier.align(Alignment.End)) }
+                if (state.basemap == Basemap.Streets) MapCaption(stringResource(R.string.map_attribution))
             }
         }
         if (state.legend.isNotEmpty()) {
@@ -232,6 +233,40 @@ private fun TerritoryMapLine(
     Box(modifier = modifier.background(WartuiTheme.colors.raised).padding(12.dp)) {
         StatusLine(line, maxLines = Int.MAX_VALUE)
     }
+}
+
+/** A small line on the map's ground, in the hint's color: the attribution, and the bench build's readout. */
+@Composable
+private fun MapCaption(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        modifier = modifier.background(WartuiTheme.colors.ground).padding(horizontal = 4.dp, vertical = 2.dp),
+        color = WartuiTheme.colors.hint,
+        style = WartuiTheme.type.small,
+    )
+}
+
+/**
+ * The bench build's zoom readout. Its words are a bench's diagnostics, not an operator's line. The
+ * zoom is formatted in the root locale, so a bench's notes read the same from any phone.
+ */
+@Composable
+private fun ZoomLine(
+    readout: ZoomReadout,
+    modifier: Modifier = Modifier,
+) {
+    val band =
+        when (readout.band) {
+            TerritoryBand.CELLS -> R.string.map_bench_cells
+            TerritoryBand.MERGED -> R.string.map_bench_merged
+            TerritoryBand.HIDDEN -> R.string.map_bench_hidden
+        }
+    val zoom = String.format(Locale.ROOT, "%.2f", readout.zoom)
+    val line = if (readout.taps) R.string.map_bench_zoom_tap else R.string.map_bench_zoom
+    MapCaption(stringResource(line, zoom, stringResource(band)), modifier)
 }
 
 /**
@@ -448,6 +483,28 @@ private fun TerritoryMapPreview(
                     totalAps = 0UL,
                     trail = trail,
                     territory = territory,
+                ),
+            actions = NoMapActions,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** The bench build's readout, beside the street map's attribution, on a narrow phone. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenBenchZoomNarrowPreview() {
+    PreviewFrame {
+        MapScreen(
+            state =
+                MapUiState(
+                    epoch = 1u,
+                    title = TextLine("running", Tone.TEXT),
+                    totalAps = 0UL,
+                    trail = TrailState.Live,
+                    basemap = Basemap.Streets,
+                    territory = NoTerritory.copy(mapLine = TextLine("zoom in to see WDGWars territories", Tone.HINT)),
+                    zoomReadout = ZoomReadout(zoom = 9.4567, band = TerritoryBand.MERGED, taps = true),
                 ),
             actions = NoMapActions,
             modifier = Modifier.weight(1f),

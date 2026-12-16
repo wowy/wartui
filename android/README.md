@@ -128,6 +128,23 @@ built.
   `platform-tools/` is x86-64 only on Linux.
 - The emulator tests and `tools/android/previews.sh` need macOS or an x86-64 Linux host.
 
+### A bench build
+
+A bench build is the debug build plus tools for measuring the app on a phone:
+
+```sh
+cd android
+./gradlew :app:assembleBench
+```
+
+The APK lands in `app/build/outputs/apk/bench/app-bench.apk`. Its Map tab shows the camera's zoom
+in the map's bottom-right corner, read at each rest: the zoom, the territory band it falls in
+(`hidden`, `merged` or `cells`), and `tap` where a tap selects a territory cell.
+
+It is signed with the debug key, so it updates the installed app in place, captures and settings
+kept, and any debug APK goes back over it the same way. No CI run or release builds it: a release
+ships the debug build, which shows none of these tools.
+
 ### On an emulator
 
 Use an arm64 or x86_64 emulator on API 33 or later: the binding ships for those two ABIs. A debug

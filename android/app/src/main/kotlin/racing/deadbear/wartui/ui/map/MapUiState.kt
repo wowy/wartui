@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.ui.NoTerritory
@@ -55,6 +56,8 @@ data class MapUiState(
     val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
     /** The territory cell the operator tapped, outlined on the map and named in a box over it. */
     val selected: SelectedCellBox? = null,
+    /** The bench build's zoom readout, null in any other build and before the camera's first rest. */
+    val zoomReadout: ZoomReadout? = null,
 ) {
     /** No capture exists, so the map offers the Scan tab. */
     val offersScan: Boolean
@@ -80,4 +83,16 @@ data class SelectedCellBox(
 data class Resting(
     val view: CameraView,
     val afterMove: Long,
+)
+
+/**
+ * The bench build's readout of the camera's last rest: its [zoom], the territory [band] the model's
+ * boundaries put it in, and whether a tap there selects a cell. It moves on a rest and on a change
+ * to the boundaries, never per frame of a gesture: a recomposition each frame would skew the frame
+ * times the bench measures.
+ */
+data class ZoomReadout(
+    val zoom: Double,
+    val band: TerritoryBand,
+    val taps: Boolean,
 )
