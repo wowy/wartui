@@ -31,9 +31,10 @@ import java.util.concurrent.ConcurrentHashMap
  *   before connecting. Android would pair on the connect, and the library decides whether that
  *   may happen. The adapter only reports the bond.
  * - **A pairing that failed is `PAIRING_FAILED`**: on a link to a peer Android held no bond for at
- *   connect, the link saw Android's bond state rise to bonding and fall back to none, and the link
- *   ended or a request failed with no bond made since. A fall the link did not see begin may be
- *   an earlier try's pairing. The adapter reports what Android said; the library words it.
+ *   connect, with no bond made since, either the link saw Android's bond state rise to bonding and
+ *   fall back to none and then ended or a request failed, or the link ended while its
+ *   subscription waited for an answer. A fall the link did not see begin may be an earlier try's
+ *   pairing. The adapter reports what it saw; the library words it.
  *
  * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
  * a queue, and starts an operation when the one before it has answered.
@@ -45,11 +46,13 @@ import java.util.concurrent.ConcurrentHashMap
  * one that arrives after it: the library's next request races the drop to [serial], and a
  * bare "no link" would hide why.
  *
- * Android says that a pairing failed apart from the link's end too: a peer it held no bond for at
- * connect may end the link as Android pairs, which a device outside its pairing window does, and
- * the broadcast can follow the end. So the end of such a link that came up, before its
- * subscription succeeded, waits [BOND_WORD_WITHIN_MS] for that word the same way. An end Android names as a timeout does
- * not wait: range ends a pairing so, and the timeout is the better account.
+ * Android pairs with a peer it held no bond for at connect as the phone subscribes, and may never
+ * say that it began: against a device outside its pairing window, a phone on Android 13 sees the
+ * device end the link before Android's bond state leaves none, and the end's status is 0. So the
+ * end of such a link while its subscription waits for an answer is a failed pairing, with or
+ * without Android's word, and is reported at once. An end Android names as a timeout is not:
+ * range ends a pairing so, and the timeout is the better account. Nor is an end once the phone
+ * holds a bond, since Android may pair again on the same link.
  *
  * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
  * fails that request as its own security takes a link down, a few milliseconds before it says
@@ -314,7 +317,8 @@ class GattDriver(
     /**
      * One link, and what Android says of it. Every member runs on [serial]. [unbonded]: Android
      * held no bond for the peer at connect, so a pairing that begins while the link is held is
-     * this link's, and a bond falling to none after it is that pairing failing.
+     * this link's, and a bond falling to none after it, or the link ending as it subscribes, is
+     * that pairing failing.
      */
     private inner class Held(
         val peer: String,
@@ -337,6 +341,11 @@ class GattDriver(
          * it: an earlier try's pairing can fail after this link is made, and is not this link's.
          */
         private var pairingBegan = false
+
+        /**
+         * This link's pairing failed: Android said so, after it said the pairing began, or the
+         * link ended while its subscription waited for an answer.
+         */
         private var pairingFailed = false
 
         /**
@@ -344,9 +353,6 @@ class GattDriver(
          * bond, since Android may pair again on the same link and bond.
          */
         private val unpaired get() = pairingFailed && !stack.bonded(peer)
-
-        /** Android brought the link up, so a pairing may have begun on it. */
-        private var rose = false
 
         /** The MTU Android last reported, which the link has once it is up. */
         private var size = MIN_MTU
@@ -359,7 +365,7 @@ class GattDriver(
         private var disconnecting = false
         private var closed = false
 
-        /** Dropped, and waiting on Android's word about the bond or the pairing before saying so. */
+        /** Dropped, and waiting on Android's word about the bond before saying so. */
         var ending = false
             private set
         private var endStatus = Statuses.SUCCESS
@@ -517,7 +523,6 @@ class GattDriver(
         override fun connected() =
             serial.run {
                 if (!current || connecting == null) return@run
-                rose = true
                 waiting.addFirst(Op.Mtu)
                 pump()
             }
@@ -529,12 +534,11 @@ class GattDriver(
                 ending = true
                 endStatus = status
                 up.remove(peer)
+                // Android pairs as the phone subscribes, and may never say so. Any status counts
+                // but a timeout, 0 included: Android 13 gives it for the device's end.
+                if (unbonded && running is Op.Subscribe && !Statuses.timedOut(status)) pairingFailed = true
                 val unexplained = status != Statuses.SUCCESS && !keyMissing && stack.bonded(peer)
-                // A pairing Android began on this link may have failed, and it may say so after.
-                val pairing =
-                    unbonded && rose && !subscribed && !keyMissing && !pairingFailed &&
-                        status != Statuses.SUCCESS && !Statuses.timedOut(status)
-                if (unexplained || pairing) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
+                if (unexplained) serial.later(BOND_WORD_WITHIN_MS) { conclude() } else conclude()
             }
 
         /** Report the link's end, once, and let go of Android's client. */
@@ -602,12 +606,12 @@ class GattDriver(
                 if (current && !closing && unbonded) pairingBegan = true
             }
 
+        // Concludes nothing either: only the end of a link to a peer the phone holds a bond for
+        // waits on Android's word, and this word is of a pairing that made none.
         override fun pairingFailed() =
             serial.run {
                 // Only a pairing this link saw begin, so only on a link that held no bond at connect.
-                if (!current || closing || !pairingBegan) return@run
-                pairingFailed = true
-                conclude()
+                if (current && !closing && pairingBegan) pairingFailed = true
             }
 
         private fun name(op: Op) =
@@ -636,10 +640,7 @@ class GattDriver(
         /** How long a connect whose MTU request failed waits for the link to end. */
         const val MTU_END_WITHIN_MS = 500L
 
-        /**
-         * How long a dropped link waits on Android's word about the bond: a bonded peer's that the
-         * peer refused it, or an unbonded peer's that the pairing failed.
-         */
+        /** How long a bonded peer's dropped link waits on Android's word that the peer refused the bond. */
         const val BOND_WORD_WITHIN_MS = 500L
     }
 }

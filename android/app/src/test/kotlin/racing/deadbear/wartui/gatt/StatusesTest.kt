@@ -55,6 +55,15 @@ class StatusesTest {
     }
 
     @Test
+    fun `gatt status gives no reason when link ends with status 0`() {
+        // Android 13 gives 0 for an end the peer asked for, and the driver reports no end it asked for.
+        assertEquals(
+            "the pairing failed, and the link ended: Android gave no reason (GATT status 0)",
+            Statuses.end(Statuses.SUCCESS, keyMissing = false, pairingFailed = true).text,
+        )
+    }
+
+    @Test
     fun `gatt status reads as disconnected when link times out as it pairs`() {
         // Range ends a pairing so too, and Android names the timeout.
         listOf(8, 62, 147).forEach { status ->

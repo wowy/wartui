@@ -67,7 +67,9 @@
 //!   failed pairing ended (the connect, the discovery, the subscription, a write, or the stream's
 //!   [`Incoming::Dropped`]) as [`RadioErrorKind::PairingFailed`]. The driver reports it as a
 //!   device that may have refused this host, since a link lost to range mid-pairing ends the same
-//!   way. An adapter that cannot tell reports the end as any other.
+//!   way. An OS may never say that it began pairing, so the adapter also reads a pairing from
+//!   where its OS pairs: Android's as the host subscribes. An adapter that cannot tell reports
+//!   the end as any other.
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
 //!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
