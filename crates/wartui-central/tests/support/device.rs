@@ -25,6 +25,8 @@ pub struct Seen {
     pub encryptions: usize,
     /// Every write to Down, in order.
     pub written: Vec<Vec<u8>>,
+    /// The values [`Device::notify`] asked for that the device has sent.
+    pub notified: usize,
 }
 
 enum Do {
@@ -298,7 +300,11 @@ async fn run(
                             let _ = done.send(());
                         }
                         Some(Do::ForgetBonds(done)) => forget(done),
-                        Some(Do::Notify(values)) => notify(&link, &up, values).await,
+                        Some(Do::Notify(values)) => {
+                            let count = values.len();
+                            notify(&link, &up, values).await;
+                            note().notified += count;
+                        }
                     },
                 }
             }

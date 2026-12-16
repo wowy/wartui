@@ -1,23 +1,17 @@
-//! The queue between btleplug's streams and the link's driver.
+//! The task between btleplug's streams and the link's driver.
 //!
 //! **btleplug drops what is read late, and says nothing.** On macOS it hands notifications over
 //! through a broadcast channel of 16 slots, and its stream filters out the error that says a reader
 //! fell behind and lost the oldest. Up is a byte stream, so one lost notification cuts a frame or
 //! more. The driver reads nothing while a write waits for its answer, up to [`WRITE_WITHIN`], or
 //! while the engine's queue is full, and 16 notifications are about 25 ms of a full link. So a task
-//! of its own reads both streams, from before the subscription is asked for, and the driver reads
-//! from the task's queue. On Linux both streams wait in unbounded queues under btleplug, and come
-//! through this one too.
+//! of its own reads both streams, from before the subscription is asked for, into an [`Inbox`],
+//! and the driver reads from that. On Linux both streams wait in unbounded queues under btleplug,
+//! and come through this one too. The inbox's bound, its reserved last slot and [`QUEUE`]'s size
+//! are `wartui_bridge::pipe`'s (`inbox.rs`).
 //!
-//! **The queue is fixed, and a full one ends the link.** An unbounded one would grow for as long as
-//! the engine stalls. Dropping a notification would lose bytes with no sign of it. Ending the link
-//! gives the operator a reason, [`FELL_BEHIND`], behind everything queued before it, and the driver
-//! reconnects. That last item has a slot of its own, so it always fits.
-//!
-//! **[`QUEUE`] outlasts the longest wait for a write.** The fastest link measured, [`PEAK_RATE`],
-//! is about 640 notifications of 244 bytes a second, so 4,096 are about 6.4 s, against the 5 s
-//! after which the driver ends the link itself. Full, the queue holds about 1.2 MB, allocated as it
-//! fills.
+//! **A notification ready beside the drop goes first**, as the adapter contract asks, so the task
+//! polls the notifications before the adapter's events.
 //!
 //! **The adapter's events are read here too**, since they sit in 16 slots of their own, where later
 //! events push a disconnect out. That loss would cost only time: the driver asks every 2 s whether
@@ -26,87 +20,62 @@
 //! **What this cannot reach:** btleplug's own task forwards every notification waiting for it
 //! without yielding. More than 16 piled up ahead of that task are lost before any reader on the
 //! runtime runs, and show as garbled frames or gaps in the batches.
+//!
+//! [`WRITE_WITHIN`]: wartui_bridge::ble::WRITE_WITHIN
+//! [`QUEUE`]: wartui_bridge::pipe::QUEUE
 
 use std::pin::pin;
 
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt as _};
-use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::mpsc::{self, OwnedPermit, Sender};
-use wartui_bridge::ble::WRITE_WITHIN;
-use wartui_bridge::pipe::{Incoming, RadioError, RadioErrorKind};
-use wartui_bridge::reasons::FELL_BEHIND;
-use wartui_proto::ble::ATT_MTU;
-
-/// How many notifications wait for the driver before the link ends.
-pub(super) const QUEUE: usize = 4096;
-
-/// The fastest the device has sent to a host over Bluetooth, in bytes a second: 155.8 KB/s
-/// (`docs/ble-host-link-findings.md` § "The packet pool at 251").
-const PEAK_RATE: usize = 155_800;
-
-const _: () = assert!(
-    QUEUE * (ATT_MTU as usize - 3) >= PEAK_RATE * WRITE_WITHIN.as_secs() as usize,
-    "the queue fills while a write may still be answered"
-);
+use wartui_bridge::pipe::{self, Inbox, Incoming, RadioError};
 
 /// What a subscription carries: `values`, Up's notifications, then the first of `drops`, the link's
-/// drop. A task reads both from now on and holds up to `capacity` notifications. One more ends the
-/// stream with a drop, behind those held. The stream ends when `values` does, and dropping it ends
-/// the task.
+/// drop. A task reads both from now on into an inbox of `capacity` notifications. The stream ends
+/// when `values` does, and dropping it ends the task.
 pub(super) fn queued(
     values: impl Stream<Item = Vec<u8>> + Send + 'static,
     drops: impl Stream<Item = RadioError> + Send + 'static,
     capacity: usize,
 ) -> BoxStream<'static, Incoming> {
-    let (tx, mut rx) = mpsc::channel(capacity + 1);
-    let last = tx.clone().try_reserve_owned().expect("a new channel has a slot free");
+    let (inbox, incoming) = pipe::inbox(capacity);
     tokio::spawn(async move {
-        let queued_at_most = drain(values, drops, tx, last, capacity).await;
+        let queued_at_most = drain(values, drops, inbox).await;
         tracing::debug!(queued_at_most, "stopped reading Bluetooth notifications");
     });
-    stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed()
+    incoming
 }
 
-/// Move `values` to `tx` until they end, the link drops, the queue fills or its reader goes. A drop
-/// takes the reserved slot, `last`. Returns the most notifications ever queued.
+/// Move `values` into `inbox` until they end, the link drops, the inbox fills or its reader goes.
+/// Returns the most notifications ever queued.
 async fn drain(
     values: impl Stream<Item = Vec<u8>>,
     drops: impl Stream<Item = RadioError>,
-    tx: Sender<Incoming>,
-    last: OwnedPermit<Incoming>,
-    capacity: usize,
+    mut inbox: Inbox,
 ) -> usize {
     let (mut values, mut drops) = (pin!(values), pin!(drops));
-    let mut most = 0;
     loop {
         tokio::select! {
             // A notification ready beside the drop goes first.
             biased;
-            () = tx.closed() => return most,
+            () = inbox.closed() => break,
             value = values.next() => {
-                let Some(value) = value else { return most };
-                match tx.try_send(Incoming::Notified(value)) {
-                    // `last` holds its slot throughout, so the rest are the notifications'.
-                    Ok(()) => most = most.max(capacity - tx.capacity()),
-                    Err(TrySendError::Full(_)) => {
-                        let behind = RadioError::new(RadioErrorKind::Other, FELL_BEHIND);
-                        last.send(Incoming::Dropped(behind));
-                        return most;
-                    }
-                    Err(TrySendError::Closed(_)) => return most,
+                let Some(value) = value else { break };
+                if !inbox.notified(value) {
+                    break;
                 }
             }
             error = drops.next() => {
                 // With nothing left to report a drop, the stream ends as the notifications' end
                 // ends it.
                 if let Some(error) = error {
-                    last.send(Incoming::Dropped(error));
+                    inbox.dropped(error);
                 }
-                return most;
+                break;
             }
         }
     }
+    inbox.queued_at_most()
 }
 
 #[cfg(test)]
@@ -122,9 +91,10 @@ mod tests {
     use tokio_stream::wrappers::BroadcastStream;
     use wartui_bridge::ble::{BleTransport, WRITE_WITHIN};
     use wartui_bridge::pipe::{
-        Connected, Connection, Incoming, Radio, RadioError, RadioErrorKind, RadioTraits, Recalled,
-        Sighting, WriteKind,
+        Connected, Connection, Incoming, QUEUE, Radio, RadioError, RadioErrorKind, RadioTraits,
+        Recalled, Sighting, WriteKind,
     };
+    use wartui_bridge::reasons::FELL_BEHIND;
     use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle};
     use wartui_proto::ble::ATT_MTU;
     use wartui_proto::bus::NodeBoard;
@@ -135,7 +105,7 @@ mod tests {
     use wartui_proto::mac::Mac;
     use wartui_proto::reset::ResetCause;
 
-    use super::{FELL_BEHIND, QUEUE, queued};
+    use super::queued;
 
     /// The slots in each of btleplug's broadcast channels.
     const BTLEPLUG_SLOTS: usize = 16;

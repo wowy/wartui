@@ -48,8 +48,9 @@ pub const DEVICE_FORGOT: &str = "the device holds no pairing with this host; rem
 /// This host holds no bond for the device, and the try was not allowed to pair.
 pub const HOST_FORGOT: &str = "this host holds no pairing with the device; connect again to pair";
 
-/// A Bluetooth link the driver ended because the host fell behind its notifications. The driver
-/// gives it as its drop's text, and the transport passes this line, and only this one, through.
+/// A Bluetooth link the adapter ended because the host fell behind its notifications. Its
+/// [`Inbox`](crate::pipe::Inbox) gives it as the drop's text, and the transport passes this line,
+/// and only this one, through.
 pub const FELL_BEHIND: &str = "wartui fell too far behind the device over Bluetooth";
 
 /// A USB link that was open and failed a read or a write, or whose threads stopped: what a pulled

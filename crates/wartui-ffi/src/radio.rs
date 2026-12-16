@@ -22,8 +22,11 @@
 //!   is the last one heard, and it is live once heard advertising in this scan. A repeat that
 //!   changes neither is dropped. [`Radio::heard`] outside a scan is dropped too.
 //! - A subscription's stream is made before the driver is asked, so nothing sent on its answer is
-//!   missed. Notifications and the drop share one ordered channel, so a notification that came
-//!   before the drop is yielded first. [`Radio::dropped`] ends the stream, once.
+//!   missed. Notifications and the drop share one ordered `pipe::Inbox`, so a notification that
+//!   came before the drop is yielded first. [`Radio::dropped`] ends the stream, once.
+//! - The inbox holds `pipe::QUEUE` notifications while the driver is not reading. One more ends
+//!   the stream with `reasons::FELL_BEHIND` behind those held, and ends the subscription, so a
+//!   later [`Radio::dropped`] for it is ignored.
 //! - `mtu` is never below 23 and reads 23 when the driver throws. `is_connected` reads `false`
 //!   when it throws, and `pairs_on_connect` reads `true`.
 //! - A connect that may not pair reaches [`RadioDriver::connect`] with `may_pair` false. A phone
@@ -346,7 +349,7 @@ struct Scan {
 struct Subscription {
     /// The connection that made it.
     connection: u64,
-    incoming: mpsc::UnboundedSender<Incoming>,
+    incoming: pipe::Inbox,
 }
 
 /// What a request asked for, named in a failure.
@@ -401,10 +404,13 @@ impl Radio {
 
     /// One notification's value from `peer`'s Up, on its current link.
     pub fn notified(&self, peer: String, bytes: Vec<u8>) {
-        let state = self.inner.lock();
-        if let Some(subscription) = state.subscriptions.get(&peer) {
-            // A stream the driver let go of takes nothing.
-            let _ = subscription.incoming.send(Incoming::Notified(bytes));
+        let mut state = self.inner.lock();
+        if let Some(subscription) = state.subscriptions.get_mut(&peer)
+            && !subscription.incoming.notified(bytes)
+        {
+            // Full, the inbox ended the stream with the reason, and a stream the driver let go of
+            // takes nothing: either way the subscription is over.
+            state.subscriptions.remove(&peer);
         }
     }
 
@@ -413,9 +419,8 @@ impl Radio {
     /// `connect` to it: a late drop for a link since replaced ends the new one's subscription.
     pub fn dropped(&self, peer: String, error: RadioError) {
         let subscription = self.inner.lock().subscriptions.remove(&peer);
-        if let Some(subscription) = subscription {
-            // Its sender goes with it, which ends the stream after the drop.
-            let _ = subscription.incoming.send(Incoming::Dropped(error));
+        if let Some(mut subscription) = subscription {
+            subscription.incoming.dropped(error);
         }
     }
 }
@@ -671,16 +676,15 @@ impl Connection for PeerLink {
 
     fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
         async move {
-            // Unbounded: the transport drains it into the link's events, which a capture or a
-            // parked link's task always reads (`wartui_app::ops::park`), so the link's own rate
-            // bounds it.
-            let (incoming, received) = mpsc::unbounded_channel();
+            // Bounded: the driver stops reading while a write waits or the engine's queue is
+            // full, and a full inbox ends the link with the reason rather than grow.
+            let (incoming, received) = pipe::inbox(pipe::QUEUE);
             let subscription = Subscription { connection: self.serial, incoming };
             // Before the request, so nothing sent on its answer is missed.
             self.radio.lock().subscriptions.insert(self.peer.clone(), subscription);
             let peer = self.peer.clone();
             match self.done(Asked::Subscribe, |driver, id| driver.subscribe(id, peer)).await {
-                Ok(()) => Ok(receive(received)),
+                Ok(()) => Ok(received),
                 Err(error) => {
                     self.unsubscribed();
                     Err(error)

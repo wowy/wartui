@@ -42,7 +42,7 @@ pub(crate) enum Command {
 /// What a [`Link`] asks of the connection it holds.
 pub(crate) enum Request {
     Discover(Reply<()>),
-    Subscribe(Reply<mpsc::UnboundedReceiver<Incoming>>),
+    Subscribe(Reply<BoxStream<'static, Incoming>>),
     Write { bytes: Vec<u8>, kind: WriteKind, reply: Reply<()> },
 }
 
@@ -466,11 +466,7 @@ impl Connection for Link {
     }
 
     fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
-        async move {
-            let mut incoming = self.ask(Request::Subscribe).await?;
-            Ok(stream::poll_fn(move |cx| incoming.poll_recv(cx)).boxed())
-        }
-        .boxed()
+        self.ask(Request::Subscribe).boxed()
     }
 
     fn mtu(&self) -> u16 {
