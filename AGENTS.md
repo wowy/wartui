@@ -123,7 +123,7 @@ the bottom one and a crate of its own.
 - `crates/wartui-core` — the headless half: the engine, the runtime, the store, positions and the
   territory cache. Draws nothing and opens no serial port.
 - `crates/wartui-app` — the headless app layer every front end shares: settings, session, ops, view,
-  export, upload, update, capture.
+  export, upload, territory, update, capture.
 - `crates/wartui-mobile` — the app core the Android and iOS apps share. Names no UniFFI.
 - `crates/wartui-desktop` — what only a desktop does. The only host crate that names `serialport`,
   `btleplug`, `dbus` or `libc`.

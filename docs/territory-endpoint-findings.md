@@ -154,8 +154,7 @@ Read from the map page's own script.
   nothing.
 - **Every refresh interval finds newer data.** The grid moves every five minutes. A refresh
   interval is a choice of data cost against freshness, never a wasted fetch.
-- **A bounding box works.** #690 fetches the whole world so the site never learns where the map is
-  looking. That remains a choice: a box would cut a refresh from 3.9 MB to kilobytes.
+- **A bounding box works.** A box cuts a fetch from 3.9 MB to kilobytes, so #690 fetches by box.
 - **#698's styles**: fill 0.58, outline 0.7 px at 0.55, in the gang's color.
 - **#700's draw boundary**: the site switches from hulls to cells at zoom 6.
 

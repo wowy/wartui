@@ -33,8 +33,8 @@ use serde_json::{Map, Value};
 use ureq::unversioned::multipart::Form;
 
 use super::Progress;
-use super::http::{
-    Body, SiteError, agent, body, file_part, location, object, quote, reason, site_reason,
+use crate::http::{
+    SiteError, agent, file_part, object, quote, reason, success_text, wdgwars_status,
 };
 
 /// The leaderboard.
@@ -274,31 +274,10 @@ impl Client {
     }
 }
 
-/// A response's body, or why its status means it has none worth reading. The status decides
-/// first: a refusal's body is read only to quote, so one that cannot be read or is not UTF-8
-/// still gives the status's error. A redirect's body is not read: it is the page being
-/// redirected from, not an answer.
-fn answer(mut response: ureq::http::Response<ureq::Body>) -> Result<String, SiteError> {
-    let status = response.status();
-    if status.is_redirection() {
-        let location = location(&response);
-        if let Some(login) = location.as_ref().filter(|at| at.contains("/login")) {
-            return Err(SiteError::LoginRequired { location: login.clone() });
-        }
-        return Err(SiteError::Redirected { location });
-    }
-    let text = match body(&mut response) {
-        Body::Success(text) => return text,
-        Body::Refusal(text) => text,
-    };
-    Err(match status.as_u16() {
-        401 | 403 => SiteError::CredentialsRejected { reason: site_reason(&text) },
-        413 => SiteError::TooLarge,
-        // The body as it came, when there is one.
-        code => {
-            SiteError::Status { code, said: Some(quote(&text)).filter(|said| !said.is_empty()) }
-        }
-    })
+/// A response's body, or why its status means it has none worth reading
+/// ([`wdgwars_status`]).
+fn answer(response: ureq::http::Response<ureq::Body>) -> Result<String, SiteError> {
+    success_text(&mut wdgwars_status(response)?)
 }
 
 /// The job a submit was queued as.

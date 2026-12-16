@@ -1,5 +1,5 @@
-//! What both sites' clients share: the agent, the reading of an answer, and [`SiteError`], what a
-//! site's API did other than what was asked.
+//! What the site clients share, the uploads' and the territories': the agent, the reading of an
+//! answer, WDGWars' statuses, and [`SiteError`], what a site's API did other than what was asked.
 
 use std::path::Path;
 use std::time::Duration;
@@ -18,7 +18,7 @@ const GZIP: &str = "application/gzip";
 
 /// The file at `path` as an upload's part, sent as `filename`. Its length is read from the file,
 /// so the request carries it and the body streams from disk.
-pub(super) fn file_part<'a>(path: &Path, filename: &str) -> std::io::Result<Part<'a>> {
+pub(crate) fn file_part<'a>(path: &Path, filename: &str) -> std::io::Result<Part<'a>> {
     let part = Part::file(path)?.file_name(filename);
     Ok(part.mime_str(GZIP).expect("a valid MIME type"))
 }
@@ -76,7 +76,7 @@ pub enum SiteError {
 /// each client rather than by `ureq`, so a refusal is reported in the site's own terms, and
 /// redirects reach the client rather than being followed. Sending the body has no deadline: a
 /// large file over a slow tether takes as long as it takes.
-pub(super) fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(crate::USER_AGENT)
         .http_status_as_error(false)
@@ -89,34 +89,82 @@ pub(super) fn agent() -> ureq::Agent {
 }
 
 /// Where a redirect points, if it names a place.
-pub(super) fn location(response: &ureq::http::Response<ureq::Body>) -> Option<String> {
+pub(crate) fn location(response: &ureq::http::Response<ureq::Body>) -> Option<String> {
     let location = response.headers().get(ureq::http::header::LOCATION)?;
     Some(String::from_utf8_lossy(location.as_bytes()).into_owned())
 }
 
 /// A response's body, read up to a limit, as the status asked for it: a 2xx body whole, or a
 /// refusal's as text to quote, empty when it cannot be read.
-pub(super) enum Body {
+pub(crate) enum Body {
     Success(Result<String, SiteError>),
     Refusal(String),
 }
 
 /// `response`'s body, as [`Body`] says. Not for a redirect, whose body is the page being
 /// redirected from, not an answer.
-pub(super) fn body(response: &mut ureq::http::Response<ureq::Body>) -> Body {
-    let status = response.status();
-    let body = response.body_mut().with_config().limit(1024 * 1024).read_to_vec();
-    if status.is_success() {
-        let text = body
-            .map_err(|error| SiteError::Unread { error: error.to_string() })
-            .and_then(|bytes| String::from_utf8(bytes).map_err(|_| SiteError::NotText));
-        return Body::Success(text);
+pub(crate) fn body(response: &mut ureq::http::Response<ureq::Body>) -> Body {
+    if response.status().is_success() {
+        return Body::Success(success_text(response));
     }
-    Body::Refusal(body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
+    Body::Refusal(refusal_text(response))
+}
+
+/// The most of a body read whole.
+const MAX_READ: u64 = 1024 * 1024;
+
+/// A 2xx body, read whole up to a limit, as text.
+pub(crate) fn success_text(
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<String, SiteError> {
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_READ)
+        .read_to_vec()
+        .map_err(|error| SiteError::Unread { error: error.to_string() })
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| SiteError::NotText))
+}
+
+/// A refusal's body as text to quote, empty when it cannot be read.
+fn refusal_text(response: &mut ureq::http::Response<ureq::Body>) -> String {
+    let body = response.body_mut().with_config().limit(MAX_READ).read_to_vec();
+    body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// A WDGWars response with a 2xx status, its body unread, or why its status means it has no
+/// answer: a redirect to the login page is [`SiteError::LoginRequired`], another redirect
+/// [`SiteError::Redirected`], a 401 or 403 [`SiteError::CredentialsRejected`], a 413
+/// [`SiteError::TooLarge`], and any other [`SiteError::Status`]. A refusal's body is read only to
+/// quote, so one that cannot be read or is not UTF-8 still gives the status's error. A redirect's
+/// body is not read: it is the page being redirected from, not an answer.
+pub(crate) fn wdgwars_status(
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<ureq::http::Response<ureq::Body>, SiteError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status.is_redirection() {
+        let location = location(&response);
+        if let Some(login) = location.as_ref().filter(|at| at.contains("/login")) {
+            return Err(SiteError::LoginRequired { location: login.clone() });
+        }
+        return Err(SiteError::Redirected { location });
+    }
+    let text = refusal_text(&mut response);
+    Err(match status.as_u16() {
+        401 | 403 => SiteError::CredentialsRejected { reason: site_reason(&text) },
+        413 => SiteError::TooLarge,
+        // The body as it came, when there is one.
+        code => {
+            SiteError::Status { code, said: Some(quote(&text)).filter(|said| !said.is_empty()) }
+        }
+    })
 }
 
 /// The site's reason in a refusal's body: its `error` or `message`, or the quoted text.
-pub(super) fn site_reason(text: &str) -> Option<String> {
+pub(crate) fn site_reason(text: &str) -> Option<String> {
     let reason = match serde_json::from_str(text) {
         Ok(Value::Object(object)) => reason(&object),
         _ => None,
@@ -125,7 +173,7 @@ pub(super) fn site_reason(text: &str) -> Option<String> {
 }
 
 /// At most [`QUOTE_CHARS`] of `text`, trimmed.
-pub(super) fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(QUOTE_CHARS) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -134,7 +182,7 @@ pub(super) fn quote(text: &str) -> String {
 }
 
 /// `text` as a JSON object.
-pub(super) fn object(text: &str) -> Result<Map<String, Value>, SiteError> {
+pub(crate) fn object(text: &str) -> Result<Map<String, Value>, SiteError> {
     match serde_json::from_str(text) {
         Ok(Value::Object(object)) => Ok(object),
         _ => Err(SiteError::NotJson { quoted: quote(text) }),
@@ -142,6 +190,6 @@ pub(super) fn object(text: &str) -> Result<Map<String, Value>, SiteError> {
 }
 
 /// The site's explanation, under `error` or `message`.
-pub(super) fn reason(object: &Map<String, Value>) -> Option<String> {
+pub(crate) fn reason(object: &Map<String, Value>) -> Option<String> {
     ["error", "message"].iter().find_map(|key| object.get(*key)?.as_str().map(str::to_owned))
 }

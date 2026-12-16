@@ -80,7 +80,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
-  cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
+  cancel and stop) and `territory` (WDGWars' territories near the map: one region of whole 1°
+  tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
+  the body arrives, never held whole, then the file trimmed to its cap; and the pure plan of which
+  tiles are due and which region a map view asks for next) and `http` (what the site clients
+  share, the uploads' and the territories': the agent, the reading of an answer, WDGWars'
+  statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS`, the node plan and
   its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
   across its reboot) and

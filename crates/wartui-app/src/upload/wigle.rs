@@ -32,7 +32,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 use ureq::unversioned::multipart::Form;
 
-use super::http::{
+use crate::http::{
     Body, SiteError, agent, body, file_part, location, object, quote, reason, site_reason,
 };
 
