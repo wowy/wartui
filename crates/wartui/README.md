@@ -18,7 +18,7 @@ device is set up by "Building or recovering a device".
 Run `wartui update-device`, then `wartui update-nodes`. A device on another major takes nothing
 but its update, and an updated device gives channels only to nodes on its own major and minor, so
 update the device first and bring the nodes up to it. "Updating the device" and "Updating over the
-air" have the detail.
+air" have the detail. The phone app's UPDATE does the same, in the same order.
 
 ## Words wartui uses
 

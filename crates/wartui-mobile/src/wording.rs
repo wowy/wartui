@@ -824,14 +824,13 @@ pub fn both_versions(bridge: Version, host: Version) -> String {
 }
 
 /// The fix for a device older than the app.
-pub const UPDATE_DEVICE: &str = "update the device from a computer with wartui update-device";
+pub const UPDATE_DEVICE: &str = "tap UPDATE to bring the device to this app's firmware";
 
 /// The fix for an app older than the device.
 pub const UPDATE_APP: &str = "update the app";
 
 /// The fix for a device on another build of the app's version.
-pub const FLASH_THIS_BUILD: &str =
-    "put this build's firmware on the device with wartui update-device";
+pub const FLASH_THIS_BUILD: &str = "tap UPDATE to put this app's firmware on the device";
 
 /// What a connect is doing: `connecting to 96:C4`, or `connecting to a device` with none named.
 #[must_use]

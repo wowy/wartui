@@ -1,10 +1,11 @@
 //! A phone's USB port, faked: [`FakePorts`] offers a port whose other end is a simulated bridge
 //! ([`WireSim`]). The serial driver reads and writes it from OS threads, so a test over it runs on
-//! the real clock.
+//! the real clock. Each open starts a new device, but one from [`FakePorts::bridge_with`] stays
+//! powered across a replug, as a device on its own supply does: each open reaches the same one.
 
 use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::runtime::Handle;
@@ -29,12 +30,43 @@ pub struct FakePorts {
     /// so a pipe from before a replug stays dead.
     plugged: Mutex<Option<Arc<AtomicBool>>>,
     opens: AtomicUsize,
+    /// The device every open reaches, when it stays powered across a replug.
+    powered: Option<Powered>,
+}
+
+/// A device that stays powered: where to write to it, and where what it sends goes, the pipe
+/// opened last.
+#[derive(Debug)]
+struct Powered {
+    down: WireDown,
+    to: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
 }
 
 impl FakePorts {
     /// A port the device's CH343 is on. Call it inside a tokio runtime.
     pub fn bridge() -> Arc<Self> {
         Self::offering(ch343(), true)
+    }
+
+    /// A port the device's CH343 is on, the device simulated as `config` says and powered across
+    /// a replug. Call it inside a tokio runtime.
+    pub fn bridge_with(config: SimConfig) -> Arc<Self> {
+        let sim = WireSim::start(config, ATT_MTU).expect("starting the simulator");
+        let (down, mut up) = sim.split();
+        let to: Arc<Mutex<Option<Sender<Vec<u8>>>>> = Arc::default();
+        let sending = Arc::clone(&to);
+        tokio::spawn(async move {
+            while let Some(value) = up.notified().await {
+                let to = sending.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(to) = to.as_ref() {
+                    let _ = to.send(value);
+                }
+            }
+        });
+        let mut ports = Self::new(ch343(), true);
+        ports.powered = Some(Powered { down, to });
+        ports.plug();
+        Arc::new(ports)
     }
 
     /// A port the device's CH343 is on, with nothing heard from behind it.
@@ -55,15 +87,20 @@ impl FakePorts {
     }
 
     fn offering(port: PortCandidate, answers: bool) -> Arc<Self> {
-        let ports = Self {
+        let ports = Self::new(port, answers);
+        ports.plug();
+        Arc::new(ports)
+    }
+
+    fn new(port: PortCandidate, answers: bool) -> Self {
+        Self {
             runtime: Handle::current(),
             port,
             answers,
             plugged: Mutex::default(),
             opens: AtomicUsize::new(0),
-        };
-        ports.plug();
-        Arc::new(ports)
+            powered: None,
+        }
     }
 
     /// The cable goes in: the port is offered.
@@ -99,6 +136,12 @@ impl Ports for FakePorts {
             return Err(TransportError::open(candidate.path.clone(), &source));
         };
         self.opens.fetch_add(1, Ordering::Relaxed);
+        if let Some(Powered { down, to }) = &self.powered {
+            let (bytes, arrived) = channel();
+            *to.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
+            let reader = Reader { arrived, left: Vec::new(), plugged: Arc::clone(&plugged) };
+            return Ok(Box::new(Pipe { reader, writer: Writer { down: down.clone(), plugged } }));
+        }
         let _inside = self.runtime.enter();
         let sim = WireSim::start(
             SimConfig { node_count: 3, speed: 10.0, ..Default::default() },

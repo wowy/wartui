@@ -10,16 +10,21 @@
 //! **An update needs a link held to one device** (`crate::update`). A Bluetooth link opened to a
 //! device named or remembered is; one opened to the only device advertising is not, and the update
 //! opens it again, named by the address the device announced. [`open`] says which it opened. USB
-//! and the simulator count as held: the simulator has one device, and a phone's USB port one
-//! cable.
+//! and the simulator count as held: the simulator has one device, and a USB transport that has
+//! heard a device's `Ready` looks after a drop only for its board's serial number, so the device's
+//! reboot cannot hand the update to another board on the same port
+//! (`wartui_bridge::serial`, `Settled`). [`reopen`] opens the link an incompatible device's update
+//! runs on, which no watch held: by the address its `Ready` named over Bluetooth, and as the
+//! problem's link was opened otherwise.
 //!
 //! **USB goes through the ports the phone handed over**, as the terminal's does through the
 //! desktop's: `SerialTransport` lists them, asks the device to identify itself, and lists them
 //! again after a drop, so a device replugged under a capture is found. The settings remember it as
 //! they do over Bluetooth. A device silent on USB loses only the port it is remembered on, since
 //! Bluetooth is the phone's usual way back to it. The terminal forgets it whole, because
-//! `update-device` reads a remembered address as a device that still answers, and a phone runs no
-//! `update-device` (`SerialTransport::keep_address_when_silent`).
+//! `update-device` reads a remembered address as a device that still answers. The phone's UPDATE
+//! updates the device on the link it holds and reads no remembered address to pick one, so keeping
+//! the address costs it nothing (`SerialTransport::keep_address_when_silent`).
 //!
 //! **The simulator** is a `SimTransport`, which stands in for USB in the view, as it does for the
 //! terminal and the Pager.
@@ -41,7 +46,7 @@ use wartui_bridge::pipe::{Ports, Radio};
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
-use wartui_bridge::{LinkHandle, TransportError};
+use wartui_bridge::{BridgeCore, LinkHandle, TransportError};
 use wartui_core::record::HostLink;
 use wartui_proto::mac::Mac;
 
@@ -154,6 +159,34 @@ pub(crate) fn open(
                 wording::NOT_SIMULATED.to_owned()
             })?;
             Ok(Opened { link, pinned: true })
+        }
+    }
+}
+
+/// The link an update of the incompatible device `core` runs on, whose problem came from a link
+/// opened by `opening` (the module's `//!`). It may not pair: the operator asked for an update.
+///
+/// # Errors
+/// Why it did not open, in the operator's words.
+pub(crate) fn reopen(
+    core: &BridgeCore,
+    opening: &Opening,
+    radio: Option<&Arc<dyn Radio>>,
+    ports: Option<&Arc<dyn Ports>>,
+    simulator: &Simulator,
+    settings: &Settings,
+) -> Result<LinkHandle, String> {
+    match opening {
+        Opening::Bluetooth { .. } => {
+            let radio = radio.ok_or_else(|| wording::NO_RADIO.to_owned())?;
+            BleTransport::with_spec(Arc::clone(radio), BridgeSpec::Mac(core.mac))
+                .remember_in(settings.memory())
+                .may_pair(false)
+                .start()
+                .map_err(|error| not_opened(&error))
+        }
+        Opening::Usb | Opening::Simulated { .. } => {
+            open(opening, radio, ports, simulator, settings).map(|opened| opened.link)
         }
     }
 }

@@ -10,9 +10,12 @@
 //!
 //! - **It says nothing until asked.** The first `Identify` attaches the central. Until then it
 //!   sends no notification, as a P4 with its host gate closed sends none. Each `Identify` is
-//!   answered with a `Ready` built from the simulator's announcement, its uptime counted on from
-//!   it, so two answers read as one life (`crate::gate`). One that comes before the announcement
-//!   is answered when it arrives.
+//!   answered with a `Ready` built from the simulator's latest announcement, its uptime counted on
+//!   from it, so two answers read as one life (`crate::gate`), and a new announcement, after the
+//!   simulator takes an update of its own image, as a new one. One that comes before the
+//!   announcement is answered when it arrives. The simulator hears each `Identify` too, a host
+//!   frame that confirms an image on trial, and its answer moves the image and trial the next
+//!   `Ready` names.
 //! - **What came with the announcement follows the first `Ready`.** A real P4 queues `Ready` first
 //!   when a host attaches, and its announcement repeats the receiver's fault and carries the plan.
 //!   The simulator sends those once, right after it announces itself, so until the central
@@ -36,7 +39,7 @@ use wartui_proto::link::{
 use wartui_proto::mac::Mac;
 
 use super::{BRIDGE_MAC, SimConfig, SimTransport};
-use crate::{BridgeInfo, LinkEvent, LinkHandle, TransportError};
+use crate::{BridgeCore, BridgeInfo, LinkEvent, LinkHandle, TransportError};
 
 /// The ATT header a notification carries ahead of its value.
 const ATT_HEADER: u16 = 3;
@@ -163,6 +166,15 @@ impl Side {
         }
     }
 
+    /// The simulator answered an `Identify` from the life it announced: the next `Ready` names the
+    /// image and trial it gave.
+    fn again(&mut self, core: &BridgeCore) {
+        if let Some((info, _)) = &mut self.announced {
+            info.image = core.image;
+            info.trial = core.trial;
+        }
+    }
+
     /// Send `msg` to Up as one frame, cut into values.
     fn notify(&self, msg: &BridgeToHost) {
         let mut buf = [0u8; MAX_FRAME];
@@ -199,7 +211,12 @@ async fn run(mut link: LinkHandle, mut down: mpsc::UnboundedReceiver<Vec<u8>>, m
                 for &byte in &bytes {
                     let Some(frame) = acc.push(byte) else { continue };
                     match decode_host_frame(frame) {
-                        Ok(Some(HostToBridge::Identify)) => side.identify(),
+                        // The simulator hears it too: it is a host frame, which confirms an
+                        // image on trial, and its answer carries the trial.
+                        Ok(Some(HostToBridge::Identify)) => {
+                            side.identify();
+                            let _ = link.send_bulk(HostToBridge::Identify);
+                        }
                         Ok(Some(cmd)) => {
                             if let Err(e) = link.send_bulk(cmd) {
                                 tracing::debug!(error = %e, "the simulator did not take a command");
@@ -212,6 +229,7 @@ async fn run(mut link: LinkHandle, mut down: mpsc::UnboundedReceiver<Vec<u8>>, m
             }
             event = link.recv() => match event {
                 Some(LinkEvent::Connected(info)) => side.announce(info),
+                Some(LinkEvent::Again(core)) => side.again(&core),
                 Some(LinkEvent::Message(msg)) => side.message(msg),
                 Some(_) => {}
                 None => return,

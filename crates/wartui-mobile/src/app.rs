@@ -103,8 +103,17 @@
 //! or a format sent then would be cut off when the update takes the link. A download's report
 //! carries its number, and one stopped or overtaken by a close is dropped. The task gives the link
 //! back when it ends, and a watch starts on it. A stop asks the task to stop, which leaves every
-//! node with a firmware that runs. How the update ended stays on the Device tab until it is
-//! dismissed or the next UPDATE starts.
+//! node with a firmware that runs. Once the device installs its new firmware STOP is refused with
+//! the progress's lock until the nodes step starts, and a close then waits for the task: the
+//! device's update runs to its outcome, and the close drops the stop's sender, which ends the
+//! nodes step at once. How the update ended stays on the Device tab until it is dismissed or the
+//! next UPDATE starts.
+//!
+//! **An incompatible device's problem offers UPDATE** (`Core::offer`). `ready` keeps the core the
+//! device announced, with how its link was opened, and an UPDATE at `NoBridge` downloads with no
+//! link held. The update's link is then opened again (`link::reopen`), held to that device. An
+//! update that leaves it incompatible, or ends before it reaches it, returns to `NoBridge` with
+//! the problem the device's `Ready` gives; one that brings it to this app's firmware watches it.
 //!
 //! **The map's WDGWars territories are one more job on the job channel**, one at a time, run by
 //! `map::territory`'s `Overlay`, which says when to ask and holds no key. The task holds the key
@@ -142,7 +151,7 @@
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
 //! the window is open or a scan start would be held, publishing only on change.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -166,7 +175,6 @@ use wartui_app::session::{
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::territory::Client;
-use wartui_app::update::image::NodeImage;
 use wartui_app::update::offer::{self, Offer};
 use wartui_app::update::release::Releases;
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
@@ -185,7 +193,7 @@ use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::territory::{Bounds, Held as TerritoryHeld};
 use wartui_core::ubx;
-use wartui_proto::bus::{Board, Slot};
+use wartui_proto::bus::Slot;
 use wartui_proto::link::BRIDGE_VERSION;
 
 use crate::captures::{
@@ -193,7 +201,7 @@ use crate::captures::{
     UploadWhich,
 };
 use crate::device::{
-    self, Cause, ConnectModel, DeviceIntent, UpdateOutcome, UpdateRunning, UpdateShown,
+    self, Cause, ConnectModel, DeviceIntent, Remedy, UpdateOutcome, UpdateRunning, UpdateShown,
 };
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
@@ -207,7 +215,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
-use crate::update::{self, DownloadError, Pin, Updated};
+use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
 use crate::wording::captures as words;
 use crate::wording::settings as settings_words;
@@ -647,7 +655,7 @@ enum Done {
     /// A share's files are ready, or not.
     Shared { capture: String, to: ShareTo, result: Result<Result<Shared, TextLine>, Unwound> },
     /// An update's download ended. Only the download numbered `seq`, the latest, counts.
-    Downloaded { seq: u64, result: Result<HashMap<Board, NodeImage>, DownloadError> },
+    Downloaded { seq: u64, result: Result<Images, DownloadError> },
     /// The territory job planned a region and is fetching it.
     TerritoryFetching,
     /// The territory job ended.
@@ -795,6 +803,11 @@ struct Core {
     download_seq: u64,
     /// How the last update ended, until it is dismissed or the next starts.
     update_outcome: Option<UpdateOutcome>,
+    /// How the link held, or last held, was opened.
+    opening: Option<flow::Opening>,
+    /// The incompatible device the last link opened gave up on, and how that link was opened, for
+    /// UPDATE from its problem. Cleared by the next open.
+    incompatible: Option<(BridgeCore, flow::Opening)>,
 }
 
 /// An update, as the task holds it.
@@ -802,9 +815,10 @@ enum UpdateTask {
     /// The download numbered `seq` runs.
     Downloading { seq: u64 },
     /// The images are downloaded, for the run about to start.
-    Downloaded { images: HashMap<Board, NodeImage> },
-    /// The update's task runs, and `stop` asks it to stop.
-    Running { stop: watch::Sender<bool> },
+    Downloaded { images: Images },
+    /// The update's task runs, and `stop` asks it to stop. `opened`: it runs on a link opened to an
+    /// incompatible device's problem.
+    Running { stop: watch::Sender<bool>, opened: bool },
 }
 
 /// The Map tab, as the task holds it.
@@ -903,6 +917,8 @@ impl Core {
             update: None,
             download_seq: 0,
             update_outcome: None,
+            opening: None,
+            incompatible: None,
             overlay: Overlay::new(!wdgwars_key.is_empty()),
             wdgwars_key,
             wdgwars,
@@ -958,10 +974,16 @@ impl Core {
         }
     }
 
-    /// What UPDATE offers for the device and the view held, or `None` with neither.
+    /// What UPDATE offers for the device and the view held, else for the incompatible device whose
+    /// problem says to update it, or `None`.
     fn offer(&self) -> Option<Offer> {
-        let (core, view) = (self.device.as_ref()?, self.view.as_ref()?);
-        Some(Offer::of(offer::Device::from(core), &view.nodes, self.build.release_tag.as_deref()))
+        let tag = self.build.release_tag.as_deref();
+        if let (Some(core), Some(view)) = (self.device.as_ref(), self.view.as_ref()) {
+            return Some(Offer::of(offer::Device::from(core), &view.nodes, tag));
+        }
+        let (core, _) = self.incompatible.as_ref()?;
+        let remedy = self.connect.problem.as_ref()?.remedy;
+        (remedy == Remedy::UpdateBridge).then(|| Offer::of(offer::Device::from(core), &[], tag))
     }
 
     /// The update running, as the model shows it.
@@ -1153,27 +1175,26 @@ impl Core {
             return;
         }
         if let Intent::Device(DeviceIntent::Update) = intent
-            && matches!(self.at, At::Idle | At::Summary)
+            && matches!(self.at, At::Idle | At::Summary | At::NoBridge)
         {
             let up = self.view.as_ref().is_some_and(|view| view.link.up);
-            let offer = self.offer();
-            let offered = device::offer(self.at.stage(), offer.as_ref(), up);
-            match offered.map(|offered| offered.lock) {
-                None => {
-                    // An `Offer::Update` that offers nothing has no node behind, only the device,
-                    // whose step UPDATE does not send.
-                    let said = match offer {
-                        Some(Offer::Update(_)) => update_words::NODES_UP_TO_DATE,
-                        _ => update_words::NOTHING_TO_UPDATE,
-                    };
-                    self.say(TextLine::new(said, Tone::Hint));
+            let offered = device::offer(self.at.stage(), self.offer().as_ref(), up);
+            match (offered.map(|offered| offered.lock), self.at) {
+                // No offer at `NoBridge`: the flow says a device is needed.
+                (None, At::NoBridge) => {}
+                (None, _) => {
+                    self.say(TextLine::new(update_words::NOTHING_TO_UPDATE, Tone::Hint));
                     return;
                 }
-                Some(Some(lock)) => {
+                (Some(Some(lock)), _) => {
                     self.say(TextLine::new(lock.text, Tone::Warning));
                     return;
                 }
-                Some(None) => {}
+                (Some(None), At::NoBridge) => {
+                    self.feed(Event::UpdateIncompatible).await;
+                    return;
+                }
+                (Some(None), _) => {}
             }
         }
         if let Intent::Device(DeviceIntent::DismissUpdate) = intent {
@@ -1335,6 +1356,9 @@ impl Core {
                 | NotReady::Incompatible(_)
                 | NotReady::Down { cause: DisconnectCause::NoBond, .. }),
             ) => {
+                if let (NotReady::Incompatible(core), Some(opening)) = (&why, &self.opening) {
+                    self.incompatible = Some((*core, opening.clone()));
+                }
                 let text = wording::not_ready(&why);
                 tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
@@ -1623,6 +1647,8 @@ impl Core {
             flow::Opening::Usb | flow::Opening::Simulated { .. } => None,
         };
         self.pairing_anchor = None;
+        self.opening = Some(opening.clone());
+        self.incompatible = None;
         self.settings = match over {
             LinkOver::Bluetooth => self.settings.clone().over(Link::Bluetooth),
             LinkOver::Usb => self.settings.clone().over(Link::Usb),
@@ -1685,8 +1711,10 @@ impl Core {
                 }
             },
             Held::Updating { task, .. } => {
-                if let Some(UpdateTask::Running { stop }) = &self.update {
-                    stop.send_replace(true);
+                // Dropping the stop's sender stops what takes a stop now, and ends the nodes step
+                // after a device's install at once (`crate::update`'s `//!`).
+                if let Some(UpdateTask::Running { .. }) = &self.update {
+                    self.update = None;
                 }
                 match task.await {
                     Ok(updated) => {
@@ -1906,20 +1934,25 @@ impl Core {
     fn download(&mut self) -> Option<Event> {
         let Some(Offer::Update(steps)) = self.offer() else {
             // `intent` refuses an Update with no offer to run; the flow moved on regardless.
-            return Some(Event::DownloadEnded);
+            return Some(self.download_ended());
         };
-        let rows = self.view.as_ref().map(|view| view.nodes.as_slice()).unwrap_or_default();
-        let boards = update::boards(&steps.nodes, rows);
+        // With a device step the nodes step plans against the nodes heard after it (`update`'s
+        // `//!`).
+        let boards = match (&self.view, steps.device.is_some()) {
+            (Some(view), false) => update::boards(&steps.nodes, &view.nodes),
+            (Some(_), true) | (None, _) => update::every_board(),
+        };
+        let device = steps.device.is_some();
         self.update_outcome = None;
         self.download_seq += 1;
         let seq = self.download_seq;
         self.update = Some(UpdateTask::Downloading { seq });
-        tracing::info!(tag = steps.tag, ?boards, "downloading the release");
+        tracing::info!(tag = steps.tag, device, ?boards, "downloading the release");
         let (releases, cache, jobs) =
             (self.releases.clone(), self.firmware.clone(), self.jobs.clone());
         tokio::task::spawn_blocking(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
-                update::download(&releases, &steps.tag, &cache, &boards)
+                update::download(&releases, &steps.tag, &cache, device, &boards)
             }));
             let result = result.unwrap_or(Err(DownloadError::Panicked));
             let _ = jobs.send(Done::Downloaded { seq, result });
@@ -1927,12 +1960,17 @@ impl Core {
         None
     }
 
+    /// What a download that failed or was stopped leads to: back to the watch it never stopped, or
+    /// to the problem it started from, with no link held.
+    fn download_ended(&self) -> Event {
+        match self.held {
+            Held::Nothing => Event::UpdateLeftIncompatible,
+            _ => Event::DownloadEnded,
+        }
+    }
+
     /// The download numbered `seq` ended: run the update on what it fetched, or say why not.
-    async fn downloaded(
-        &mut self,
-        seq: u64,
-        result: Result<HashMap<Board, NodeImage>, DownloadError>,
-    ) {
+    async fn downloaded(&mut self, seq: u64, result: Result<Images, DownloadError>) {
         if !matches!(self.update, Some(UpdateTask::Downloading { seq: current }) if current == seq)
         {
             return;
@@ -1947,32 +1985,43 @@ impl Core {
                 let line = TextLine::new(update_words::download(&error), Tone::Fault);
                 self.update_outcome = Some(UpdateOutcome::said(line));
                 self.update = None;
-                self.feed(Event::DownloadEnded).await;
+                let ended = self.download_ended();
+                self.feed(ended).await;
             }
         }
     }
 
-    /// Stop the watch and hand its link to the update's task, with the images downloaded.
+    /// Hand the update's task its link, with the images downloaded: the watch's, stopped, or one
+    /// opened to the incompatible device whose problem offered the update.
     async fn run_update(&mut self) -> Option<Event> {
         let Some(UpdateTask::Downloaded { images }) = self.update.take() else {
-            return Some(Event::DownloadEnded);
+            return Some(self.download_ended());
         };
-        let watch = match std::mem::take(&mut self.held) {
-            Held::Watching { watch, .. } => watch,
+        let (link, bridge, reached) = match std::mem::take(&mut self.held) {
+            Held::Watching { watch, .. } => match watch.stop().await {
+                Ok(end) => (end.link, end.bridge, Reached::Announced),
+                Err(error) => {
+                    // The watch's task panicked and took the link with it, before anything was
+                    // sent.
+                    tracing::error!(%error, "stopping the watch for the update");
+                    let closed = TextLine::new(update_words::CLOSED_NOTHING_SENT, Tone::Warning);
+                    self.update_outcome = Some(UpdateOutcome::said(closed));
+                    return Some(Event::UpdateEnded { link_back: false, ended: true });
+                }
+            },
+            Held::Nothing => match self.reopen() {
+                Ok(link) => (link, None, Reached::Opened),
+                Err(why) => {
+                    tracing::warn!(why, "the link to update the device did not open");
+                    let line = TextLine::new(update_words::NOT_REACHED, Tone::Fault);
+                    self.update_outcome = Some(UpdateOutcome::said(line));
+                    return Some(Event::UpdateLeftIncompatible);
+                }
+            },
             other => {
-                // Only a watch is held in `Idle` and `Summary`.
+                // Only a watch is held in `Idle` and `Summary`, and nothing at `NoBridge`.
                 self.held = other;
                 return Some(Event::DownloadEnded);
-            }
-        };
-        let end = match watch.stop().await {
-            Ok(end) => end,
-            Err(error) => {
-                // The watch's task panicked and took the link with it, before anything was sent.
-                tracing::error!(%error, "stopping the watch for the update");
-                let closed = TextLine::new(update_words::CLOSED_NOTHING_SENT, Tone::Warning);
-                self.update_outcome = Some(UpdateOutcome::said(closed));
-                return Some(Event::UpdateEnded { link_back: false, ended: true });
             }
         };
         let pin = match (self.link_pinned, &self.radio) {
@@ -1981,48 +2030,97 @@ impl Core {
             }
             (true, _) | (false, None) => None,
         };
+        let over = link::link(self.over.unwrap_or(LinkOver::Simulated));
+        let job = update::Job { link, over, bridge, reached, images, pin };
         let (stop, stopped) = watch::channel(false);
         let (said, progress) = watch::channel(update::downloading());
-        let task = tokio::spawn(update::run(end.link, end.bridge, images, pin, stopped, said));
-        self.update = Some(UpdateTask::Running { stop });
+        let task = tokio::spawn(update::run(job, stopped, said));
+        self.update = Some(UpdateTask::Running { stop, opened: reached == Reached::Opened });
         self.held = Held::Updating { task, progress };
         None
     }
 
-    /// Stop the download, which sends nothing, or ask the update's task to stop.
+    /// The link to the incompatible device kept from the last open, held to it (`link::reopen`).
+    fn reopen(&mut self) -> Result<LinkHandle, String> {
+        let Some((core, opening)) = self.incompatible.clone() else {
+            return Err(wording::NOT_CONNECTED.to_owned());
+        };
+        let (radio, ports) = (self.radio.as_ref(), self.ports.as_ref());
+        let link = link::reopen(&core, &opening, radio, ports, &self.simulator, &self.settings)?;
+        let over = link::over(&opening);
+        self.over = Some(over);
+        self.settings = match over {
+            LinkOver::Bluetooth => self.settings.clone().over(Link::Bluetooth),
+            LinkOver::Usb => self.settings.clone().over(Link::Usb),
+            LinkOver::Simulated => self.settings.clone().simulated(),
+        };
+        self.link_pinned = true;
+        Ok(link)
+    }
+
+    /// Stop the download, which sends nothing, or ask the update's task to stop, unless its
+    /// progress locks STOP: then say why.
     fn stop_update(&mut self) -> Option<Event> {
         match &self.update {
             Some(UpdateTask::Downloading { .. } | UpdateTask::Downloaded { .. }) => {
                 let stopped = TextLine::new(update_words::STOPPED_NOTHING_SENT, Tone::Warning);
                 self.update_outcome = Some(UpdateOutcome::said(stopped));
                 self.update = None;
-                Some(Event::DownloadEnded)
+                Some(self.download_ended())
             }
-            Some(UpdateTask::Running { stop }) => {
-                stop.send_replace(true);
+            Some(UpdateTask::Running { stop, .. }) => {
+                let lock = match &self.held {
+                    Held::Updating { progress, .. } => progress.borrow().stop_lock.clone(),
+                    _ => None,
+                };
+                match lock {
+                    Some(lock) => self.say(TextLine::new(lock.text, Tone::Warning)),
+                    None => {
+                        stop.send_replace(true);
+                    }
+                }
                 None
             }
             None => None,
         }
     }
 
-    /// The update's task ended: hold the link it gave back, keep how it ended, and watch again.
+    /// The update's task ended: hold the link it gave back, keep how it ended, and watch again, or
+    /// return to the problem of a device it left incompatible.
     async fn updated(&mut self, ended: Result<Updated, JoinError>) {
         if !matches!(self.held, Held::Updating { .. }) {
             return;
         }
+        let opened = matches!(self.update, Some(UpdateTask::Running { opened: true, .. }));
         self.held = Held::Nothing;
         self.update = None;
         let event = match ended {
-            Ok(Updated { link: Some(link), bridge, pinned, outcome }) => {
+            Ok(Updated { link: Some(link), bridge, pinned, incompatible, outcome }) => {
                 tracing::info!(outcome = outcome.line.text, "the update ended");
                 let ended = link.ended();
                 self.update_outcome = Some(outcome);
                 // The task says whether the link it gave back is held to one device: one it never
                 // pinned, with no address to pin to, is pinned by the next UPDATE.
                 self.link_pinned = pinned;
+                let reached = bridge.is_some();
                 self.held = Held::Linked { link, bridge };
-                Event::UpdateEnded { link_back: true, ended }
+                match incompatible {
+                    Some(core) => {
+                        let why = NotReady::Incompatible(core);
+                        self.connect.problem = self.problem(Cause::NotReady(&why));
+                        self.incompatible = self.opening.clone().map(|opening| (core, opening));
+                        Event::UpdateLeftIncompatible
+                    }
+                    // A link opened to the problem that reached no device keeps the problem.
+                    None if opened && !reached => Event::UpdateLeftIncompatible,
+                    None => {
+                        if opened {
+                            self.incompatible = None;
+                            self.connect.announced();
+                        }
+                        Event::UpdateEnded { link_back: true, ended }
+                    }
+                }
             }
             Ok(Updated { link: None, outcome, .. }) => {
                 tracing::warn!(outcome = outcome.line.text, "the update ended with no link");

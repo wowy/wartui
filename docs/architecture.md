@@ -116,9 +116,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the link, the watch, the capture or the update, runs the effects and publishes a numbered
   `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
   delete, share or upload at a time, and spawns the map's follower beside its task and an update's
-  download and task), `update` (UPDATE's work: the release's node images downloaded into the
-  app's data directory and pruned to the build's tag, and the task that holds the link while the
-  nodes update, through `wartui_app::update::nodes`, and gives it back), `map` (the Map tab's
+  download and task), `update` (UPDATE's work: the release's device and node images downloaded
+  into the app's data directory and pruned to the build's tag, and the task that holds the link
+  while the device updates, through `wartui_app::update::bridge`, then the nodes, through
+  `wartui_app::update::nodes`, and gives it back; an incompatible device's problem offers it too,
+  on a link the update opens to that device), `map` (the Map tab's
   model, and the follower's body: the capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
   by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s

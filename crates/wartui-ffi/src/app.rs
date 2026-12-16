@@ -525,6 +525,8 @@ pub struct UpdateRunning {
     pub nodes: Vec<NodeUpdate>,
     /// Why STOP is locked, when it is. `None` while every step takes a stop.
     pub stop_lock: Option<TextLine>,
+    /// The device's line, labeled `device`, once its step starts.
+    pub device: Option<NodeUpdate>,
 }
 
 /// A node's line while an update runs.
@@ -547,6 +549,8 @@ pub struct UpdateOutcome {
     pub failed: Vec<TextLine>,
     /// What the operator should know of an update that ended: the nodes' restart.
     pub warnings: Vec<TextLine>,
+    /// How the device's step ended, when it ran: `device 3.1.2, confirmed`, or why it failed.
+    pub device: Option<TextLine>,
 }
 
 /// Finding and connecting a device.

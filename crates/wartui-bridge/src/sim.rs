@@ -49,8 +49,8 @@
 //! speed made up from it. A `SetPool` sets the pool the core cuts, which starts at
 //! [`SimConfig::pool`], and a `SetPlanner` the planner it deals with, which starts at
 //! [`SimConfig::planner`]. A `SetWardriveEsp` sets the setting `Status` reports, off at the start;
-//! no phone links. It has no flash, and connects once and never reboots, so all four last the
-//! simulator's life, and the duty starts at full. Its node supply never fails, so `Status` reports
+//! no phone links. It has no flash, so all four last the simulator's life, its reboot included, and
+//! the duty starts at full. Its node supply never fails, so `Status` reports
 //! none lost. It holds no Bluetooth bond: an `OpenPairing` opens its pairing window for
 //! [`PAIR_WINDOW_SECS`], which `Status` counts down, and a `ClearBonds` has nothing to clear.
 //!
@@ -66,6 +66,20 @@
 //! asks for no bytes or more than one transfer. Deleting the open file opens the next at once. Its
 //! speed is 8 MHz at the start, and a `SetSdSpeed` sets it. No block is written: the card is its
 //! state and its files, in memory for the simulator's life.
+//!
+//! **It takes an update of its own image only when asked** ([`SimConfig::bridge_update`]). Without
+//! one it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready` names no
+//! image. With one, its `Ready` names the image it runs, and it takes the image into a slot sized
+//! as the P4's, with the receiver the P4 links. On `Install` of a verified image it reboots into
+//! what [`SimBoot`] says: a new life announced from uptime 0, the scan stopped, and its
+//! announcement said again. It reads no version out of an image, so the image sent boots at
+//! [`BRIDGE_VERSION`], the version this tree's tests send, on trial until the next host frame. A
+//! rollback boots the old image at [`SimConfig::bridge_version`].
+//!
+//! **A bridge on another major announces itself incompatible**: `LinkEvent::Incompatible`, the
+//! link's send rule set from its core, and nothing behind it, so no node's record reaches the host.
+//! It answers an `Identify` the same way, and takes the frozen messages alone, until an update
+//! boots it compatible.
 //!
 //! [`WireSim`] is the same bridge reached by bytes, as a central reaches a real one over
 //! Bluetooth (`sim/wire.rs`).
@@ -90,10 +104,12 @@ use wartui_proto::link::{
     HostToBridge, LogStr, LoopPhase, NO_GPS_RECEIVER, NodeImageCache, PAIR_WINDOW_SECS, PairWindow,
     PowerOutcome, RadioInfo, RadioLinkStats, SD_DATA_MAX, SD_FILES_MAX, SD_READ_MAX, SdDataBytes,
     SdFile, SdFileOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, ShortStr,
-    SupplyStats, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes, cache_chunk_body,
+    Standing, SupplyStats, Trial, UPDATE_STATUS_MAX, Undelivered, UpdateStatusBytes,
+    cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
+use wartui_proto::ota::image::{DIGEST_LEN, appended_digest_of};
 use wartui_proto::ota::{Receiver, SectorSink};
 use wartui_proto::plan::{ChannelPool, ChannelSet, NUM_SCAN_CHANNELS, PlanSettings, SCAN_CHANNELS};
 use wartui_proto::radio_link::RadioHealth;
@@ -191,6 +207,32 @@ pub struct SimConfig {
     /// Whether the bridge leaves a `RestartNodes` undone and unanswered. `false` by default. A
     /// test knob, for a host's wait on the answer.
     pub mute_restart: bool,
+    /// The bridge takes an update of its own image, and how it boots after one. `None` by
+    /// default: it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready`
+    /// names no image. A test knob, for a host's device update.
+    pub bridge_update: Option<SimBridgeUpdate>,
+}
+
+/// How the simulated bridge takes an update of its own image ([`SimConfig::bridge_update`]).
+#[derive(Debug, Clone)]
+pub struct SimBridgeUpdate {
+    /// The digest its `Ready` names before the update.
+    pub running: [u8; DIGEST_LEN],
+    /// The image it boots after `Install`.
+    pub boots: SimBoot,
+    /// Counts the `Abort`s it takes. `None` counts nothing.
+    pub aborts: Option<Arc<AtomicU32>>,
+}
+
+/// The image the simulated bridge boots after `Install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimBoot {
+    /// The image sent, on trial until the next host frame, at [`BRIDGE_VERSION`].
+    Sent,
+    /// The image it ran before, at [`SimConfig::bridge_version`]: a rollback.
+    RolledBack,
+    /// Another image, named by this digest, at [`BRIDGE_VERSION`].
+    Other([u8; DIGEST_LEN]),
 }
 
 impl Default for SimConfig {
@@ -215,6 +257,7 @@ impl Default for SimConfig {
             bridge_version: BRIDGE_VERSION,
             restart_requests: None,
             mute_restart: false,
+            bridge_update: None,
         }
     }
 }
@@ -257,6 +300,10 @@ const TRIAL_BOOTS: u64 = wartui_proto::ota::TRIAL_BOOTS as u64;
 
 /// The bytes an update slot holds, as `firmware/node/partitions.csv` sizes it.
 const SLOT_CAPACITY: u32 = 0x1E_0000;
+
+/// The bytes the bridge's app slot holds, as `firmware/p4-bridge/partitions.csv` sizes `ota_0`
+/// and `ota_1`.
+const BRIDGE_SLOT_CAPACITY: u32 = 0x7F_0000;
 
 /// How long the carrier holds a power-cycled node off, the P4's `POWER_OFF`
 /// (`firmware/p4-bridge/src/carrier.rs`). On the bridge's clock, so [`SimConfig::speed`] does not
@@ -641,6 +688,7 @@ impl SimTransport {
         let version = self.config.bridge_version;
         let restart_requests = self.config.restart_requests.clone();
         let mute_restart = self.config.mute_restart;
+        let update = self.config.bridge_update.clone();
         tokio::spawn(run_uplink(up_rx, Arc::clone(&planner)));
         tokio::spawn(run_clock(Arc::clone(&planner)));
         tokio::spawn(run_bridge(
@@ -654,6 +702,7 @@ impl SimTransport {
                 version,
                 restart_requests,
                 mute_restart,
+                update,
             },
         ));
         for (node, admin_rx) in fleet {
@@ -838,6 +887,72 @@ struct Bridge {
     version: Version,
     restart_requests: Option<Arc<AtomicU32>>,
     mute_restart: bool,
+    update: Option<SimBridgeUpdate>,
+}
+
+/// One life of the simulated bridge, from its announcement to its next reboot.
+struct Life {
+    /// What it announces. Its uptime is the announcement's, 0.
+    info: BridgeInfo,
+    /// Whether this host reads its `Ready`'s rest: another major it does not.
+    compatible: bool,
+    began: tokio::time::Instant,
+}
+
+impl Life {
+    /// A life that begins now, announcing `info`.
+    fn new(info: BridgeInfo) -> Self {
+        let compatible = info.core().compatible();
+        Self { info, compatible, began: tokio::time::Instant::now() }
+    }
+
+    /// Its `Ready`'s frozen core now, as this host reads it.
+    fn core(&self) -> BridgeCore {
+        let core = BridgeCore { uptime_ms: elapsed_ms(self.began), ..self.info.core() };
+        if self.compatible {
+            core
+        } else {
+            BridgeCore { standing: Standing::of(self.info.version, BRIDGE_VERSION, false), ..core }
+        }
+    }
+
+    /// The life it boots after `Install`, as `update` says, with the image sent in `slot`. A
+    /// rollback returns to `version`, the one it announced at the start.
+    fn after_install(&self, update: &SimBridgeUpdate, version: Version, slot: &SimSlot) -> Self {
+        let (image, version, trial) = match update.boots {
+            SimBoot::Sent => (appended_digest_of(&slot.flash), BRIDGE_VERSION, Trial::OnTrial),
+            SimBoot::RolledBack => (Some(update.running), version, Trial::Settled),
+            SimBoot::Other(digest) => (Some(digest), BRIDGE_VERSION, Trial::Settled),
+        };
+        Self::new(BridgeInfo { image, version, trial, uptime_ms: 0, ..self.info.clone() })
+    }
+}
+
+/// Say `life`'s announcement, as the P4's reaches a host that attaches: its `Ready`, the
+/// receiver's fault and the plan. An incompatible life says its `Ready` alone, and its nodes'
+/// records stay off the link. Fails once the host is gone.
+async fn announce(
+    plumbing: &crate::LinkPlumbing,
+    fleet: &SimFleet,
+    attached: &tokio::sync::watch::Sender<bool>,
+    life: &Life,
+) -> Result<(), ()> {
+    let core = life.core();
+    plumbing.compatibility.heard(&core);
+    if !life.compatible {
+        let unread = LinkEvent::Incompatible { core, fresh: true };
+        return plumbing.events.send(unread).await.map_err(|_| ());
+    }
+    plumbing.events.send(LinkEvent::Connected(life.info.clone())).await.map_err(|_| ())?;
+    // A P4 with nothing on its GPS port says so with each announcement.
+    let no_gps =
+        BridgeToHost::Error { message: LogStr::try_from(NO_GPS_RECEIVER).unwrap_or_default() };
+    plumbing.events.send(LinkEvent::Message(no_gps)).await.map_err(|_| ())?;
+    // A host attaching hears the plan, as the P4's announcement carries it.
+    let report = fleet.core.lock().await.report();
+    fleet.say(Some(report)).await?;
+    let _ = attached.send(true);
+    Ok(())
 }
 
 /// The dongle half: announces itself, routes records to nodes, plans the fleet, answers status.
@@ -852,6 +967,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         version,
         restart_requests,
         mute_restart,
+        update,
     } = bridge;
     let (routes, present, started) = (&fleet.routes, &*fleet.present, fleet.started);
     let info = BridgeInfo {
@@ -861,7 +977,7 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         // here is a fault on screen that no amount of looking could explain.
         reset_cause: ResetCause::PowerOn,
         last_phase: LoopPhase::Unknown,
-        // Announced the instant it came up, and it never reboots.
+        // Announced the instant it came up.
         uptime_ms: 0,
         // Every slot driven, so a full simulated fleet shows silk names.
         node_board: NodeBoard::Carrier14,
@@ -877,33 +993,21 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
             last_phase: LoopPhase::Unknown,
             uptime_ms: 0,
         }),
-        // No image to name: it holds no slot to update.
-        image: None,
+        // No image to name unless it takes updates: it holds no slot.
+        image: update.as_ref().map(|update| update.running),
         version,
         trial: Trial::Settled,
     };
-    // What it answers each later `Identify` with, its uptime counted from its start.
-    let core = info.core();
-    if plumbing.events.send(LinkEvent::Connected(info)).await.is_err() {
+    let mut life = Life::new(info);
+    if announce(&plumbing, &fleet, &attached, &life).await.is_err() {
         return;
     }
-    // A P4 with nothing on its GPS port says so with each announcement.
-    let no_gps =
-        BridgeToHost::Error { message: LogStr::try_from(NO_GPS_RECEIVER).unwrap_or_default() };
-    if plumbing.events.send(LinkEvent::Message(no_gps)).await.is_err() {
-        return;
-    }
-    // A host attaching hears the plan, as the P4's announcement carries it.
-    let report = fleet.core.lock().await.report();
-    if fleet.say(Some(report)).await.is_err() {
-        return;
-    }
-    let _ = attached.send(true);
 
     let mut rng = Xorshift::new(0x0DD5_EED5);
     let mut cache = sim_cache();
-    // The receiver for its own image, which has no slot to write.
+    // The receiver for its own image, and the slot it writes, when it takes updates.
     let mut own = Box::new(Receiver::new(Board::Esp32p4));
+    let mut slot = update.as_ref().map(|_| SimSlot::new(BRIDGE_SLOT_CAPACITY));
     let mut fan_duty = FanDuty::FULL;
     let mut wardrive_esp = false;
     let mut sd = SimSd::new();
@@ -930,6 +1034,12 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         if !command_latency.is_zero() {
             tokio::time::sleep(command_latency).await;
         }
+        // The first host frame a trial image decodes confirms it, as on the P4.
+        if life.info.trial == Trial::OnTrial {
+            life.info.trial = Trial::Settled;
+        }
+        // Set by an `Install` of a verified image: the bridge reboots once the command is done.
+        let mut reboot = false;
         'handled: {
             // The planner's commands are answered by the report they produce, sent with the core held.
             let planned = match &cmd {
@@ -1011,8 +1121,13 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
             if let HostToBridge::Identify = cmd {
                 // The same life answering again, as the real bridge's `Ready` reads through the
                 // gate.
-                let again = BridgeCore { uptime_ms: elapsed_ms(started), ..core };
-                if plumbing.events.send(LinkEvent::Again(again)).await.is_err() {
+                let core = life.core();
+                let again = if life.compatible {
+                    LinkEvent::Again(core)
+                } else {
+                    LinkEvent::Incompatible { core, fresh: false }
+                };
+                if plumbing.events.send(again).await.is_err() {
                     return;
                 }
                 break 'handled;
@@ -1041,11 +1156,24 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 HostToBridge::Reset => Some(BridgeToHost::Log {
                     message: LogStr::try_from("simulated reset ignored").unwrap_or_default(),
                 }),
-                // It holds no slot to update, so it refuses as a P4 on a table without one:
-                // with a status. An op it cannot read is skipped, as the P4 skips one.
+                // With no slot to update it refuses as a P4 on a table without one: with a
+                // status. An op it cannot read is skipped, as the P4 skips one.
                 HostToBridge::Update(bytes) => Op::decode(&bytes).and_then(|op| {
-                    match receive::<SimSlot>(&mut own, op, None, false) {
+                    if let (Op::Abort { .. }, Some(count)) =
+                        (&op, update.as_ref().and_then(|update| update.aborts.as_ref()))
+                    {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let trial = life.info.trial == Trial::OnTrial;
+                    match receive(&mut own, op, slot.as_mut(), trial) {
                         Received::Status(status) => status,
+                        Received::Install(_) if slot.is_some() && own.is_verified() => {
+                            reboot = true;
+                            None
+                        }
+                        // A rebooted bridge holds no session, and the sender that sent this one
+                        // no longer listens.
+                        Received::Install(_) if slot.is_some() => None,
                         // Nothing is ever verified, so the P4 answers where its receiver stands.
                         Received::Install(_) => Some(own.status()),
                     }
@@ -1140,6 +1268,21 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
             }
         }
         plumbing.commands.done(1);
+        if let (true, Some(update), Some(written)) = (reboot, &update, &slot) {
+            life = life.after_install(update, version, written);
+            *own = Receiver::new(Board::Esp32p4);
+            slot = Some(SimSlot::new(BRIDGE_SLOT_CAPACITY));
+            // The P4 boots stopped.
+            {
+                let mut core = fleet.core.lock().await;
+                core.stop(fleet.now_ms());
+                let _ = fleet.after_input(&mut core);
+            }
+            tracing::debug!(image = ?life.info.image, "the simulated device rebooted");
+            if announce(&plumbing, &fleet, &attached, &life).await.is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -2146,6 +2289,154 @@ mod tests {
         assert_eq!((commit.session, commit.state), (3, UpdateState::Idle));
         let abort = update_answer(&mut link, &Op::Abort { session: 3 }).await;
         assert_eq!((abort.session, abort.state, abort.next_offset), (3, UpdateState::Idle, 0));
+    }
+
+    /// The digest the bridge's `Ready` names before an update.
+    const RUNNING: [u8; DIGEST_LEN] = [0x22; DIGEST_LEN];
+
+    /// A P4 app image of a sector and a bit, as `appended_digest` reads one: a header, one
+    /// segment, the checksum's padding and the digest. Its bytes, their SHA-256 and the digest.
+    fn bridge_image() -> (Vec<u8>, [u8; 32], [u8; DIGEST_LEN]) {
+        use sha2::{Digest, Sha256};
+        let len: u32 = 4_200;
+        let mut bytes = vec![0u8; 24];
+        bytes[0] = 0xE9;
+        bytes[1] = 1;
+        bytes[23] = 1;
+        bytes.extend_from_slice(&0x4200_0020u32.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend((0..len).map(|i| (i % 251) as u8));
+        // The checksum byte ends a 16-byte block.
+        bytes.resize(bytes.len() + 15 - bytes.len() % 16, 0);
+        bytes.push(0xEF);
+        let digest: [u8; DIGEST_LEN] = Sha256::digest(&bytes).into();
+        bytes.extend_from_slice(&digest);
+        let sha256 = Sha256::digest(&bytes).into();
+        (bytes, sha256, digest)
+    }
+
+    /// A simulator whose bridge takes updates and boots `boots`, announcing `version` first.
+    fn updating(boots: SimBoot, version: Version, aborts: Option<Arc<AtomicU32>>) -> LinkHandle {
+        let update = SimBridgeUpdate { running: RUNNING, boots, aborts };
+        let config = SimConfig {
+            node_count: 1,
+            bridge_version: version,
+            bridge_update: Some(update),
+            ..SimConfig::default()
+        };
+        SimTransport::new(config).start().expect("starting the simulator")
+    }
+
+    /// Send `bytes` as the bridge's own image in session 1, until it reports them verified.
+    async fn send_image(link: &mut LinkHandle, bytes: &[u8], sha256: [u8; 32]) {
+        let len = u32::try_from(bytes.len()).expect("a small image");
+        let begin = update_answer(link, &Op::Begin { session: 1, len, sha256 }).await;
+        assert_eq!(begin.state, UpdateState::Receiving);
+        let chunk = wartui_proto::bus::UPDATE_CHUNK;
+        for (i, data) in bytes.chunks(chunk).enumerate() {
+            let offset = u32::try_from(i * chunk).expect("a small image");
+            update_op(link, &Op::Chunk { session: 1, offset, data });
+        }
+        while update_answer(link, &Op::Commit { session: 1 }).await.state != UpdateState::Verified {
+        }
+    }
+
+    /// Queue `op` for the bridge's own image.
+    fn update_op(link: &LinkHandle, op: &Op<'_>) {
+        let mut buf = [0u8; wartui_proto::radio_link::update::OP_MAX];
+        let len = op.encode(&mut buf);
+        let op = wartui_proto::link::UpdateOp::from_slice(&buf[..len]).expect("an op fits");
+        link.send_urgent(HostToBridge::Update(op)).expect("queued");
+    }
+
+    /// The next `Ready`'s core and whether it began a new life, readable or not.
+    async fn next_ready(link: &mut LinkHandle) -> (LinkEvent, BridgeCore) {
+        loop {
+            let event = link.recv().await.expect("the simulator runs");
+            if let Some((core, _)) = event.ready() {
+                return (event, core);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sim_bridge_boots_sent_image_when_update_is_installed() {
+        let mut link = updating(SimBoot::Sent, minor_behind(BRIDGE_VERSION), None);
+        let (_, first) = next_ready(&mut link).await;
+        assert_eq!(first.image, Some(RUNNING));
+        let (bytes, sha256, digest) = bridge_image();
+        send_image(&mut link, &bytes, sha256).await;
+        update_op(&link, &Op::Install { session: 1 });
+
+        let (event, core) = next_ready(&mut link).await;
+        let LinkEvent::Connected(info) = event else { panic!("a new life: {event:?}") };
+        assert_eq!(
+            (info.image, info.version, info.trial),
+            (Some(digest), BRIDGE_VERSION, Trial::OnTrial)
+        );
+        assert_eq!(core.uptime_ms, 0);
+        // The next host frame confirms it.
+        link.send_bulk(HostToBridge::Identify).expect("queued");
+        let (event, core) = next_ready(&mut link).await;
+        assert!(matches!(event, LinkEvent::Again(_)), "{event:?}");
+        assert_eq!((core.image, core.trial), (Some(digest), Trial::Settled));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sim_bridge_boots_old_image_when_configured_to_roll_back() {
+        let before = minor_behind(BRIDGE_VERSION);
+        let mut link = updating(SimBoot::RolledBack, before, None);
+        next_ready(&mut link).await;
+        let (bytes, sha256, _) = bridge_image();
+        send_image(&mut link, &bytes, sha256).await;
+        update_op(&link, &Op::Install { session: 1 });
+
+        let (event, core) = next_ready(&mut link).await;
+        assert!(matches!(event, LinkEvent::Connected(_)), "a new life: {event:?}");
+        assert_eq!((core.image, core.version, core.trial), (Some(RUNNING), before, Trial::Settled));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sim_bridge_announces_incompatible_when_version_is_another_major() {
+        let older = Version::new(BRIDGE_VERSION.major - 1, 0, 0);
+        let aborts = Arc::new(AtomicU32::new(0));
+        let mut link = updating(SimBoot::Sent, older, Some(Arc::clone(&aborts)));
+        let (event, core) = next_ready(&mut link).await;
+        assert!(matches!(event, LinkEvent::Incompatible { fresh: true, .. }), "{event:?}");
+        assert!(!core.compatible());
+        assert_eq!(link.incompatible(), Some(core), "its sends take the frozen messages alone");
+        assert!(link.send_bulk(HostToBridge::GetStatus).is_err());
+        // An answer to an `Identify` is the same life, still unread.
+        link.send_bulk(HostToBridge::Identify).expect("queued");
+        let (event, _) = next_ready(&mut link).await;
+        assert!(matches!(event, LinkEvent::Incompatible { fresh: false, .. }), "{event:?}");
+        // A session it is told to drop counts.
+        let (bytes, sha256, _) = bridge_image();
+        let len = u32::try_from(bytes.len()).expect("a small image");
+        update_answer(&mut link, &Op::Begin { session: 1, len, sha256 }).await;
+        update_answer(&mut link, &Op::Abort { session: 1 }).await;
+        assert_eq!(aborts.load(Ordering::Relaxed), 1);
+
+        send_image(&mut link, &bytes, sha256).await;
+        update_op(&link, &Op::Install { session: 1 });
+        let (event, core) = next_ready(&mut link).await;
+        assert!(matches!(event, LinkEvent::Connected(_)), "compatible now: {event:?}");
+        assert_eq!(core.version, BRIDGE_VERSION);
+        assert_eq!(link.incompatible(), None);
+        // Its nodes reach the host once it is compatible.
+        while !matches!(link.recv().await, Some(LinkEvent::Message(BridgeToHost::FromNode { .. })))
+        {
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sim_bridge_refuses_update_when_no_update_is_configured() {
+        let mut link = started().await;
+        assert_eq!(link.reached().and_then(|core| core.image), None, "it names no image");
+        let (bytes, sha256, _) = bridge_image();
+        let len = u32::try_from(bytes.len()).expect("a small image");
+        let begin = update_answer(&mut link, &Op::Begin { session: 1, len, sha256 }).await;
+        assert_eq!(begin.state, UpdateState::FlashError);
     }
 
     #[tokio::test(start_paused = true)]

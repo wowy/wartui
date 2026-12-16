@@ -1,15 +1,16 @@
-//! A release served on a local listener: its `SHA256SUMS` and node image, or what a test breaks
-//! of them. No test reaches the real releases.
+//! A release served on a local listener: its `SHA256SUMS`, node image and device image, or what a
+//! test breaks of them. No test reaches the real releases.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread::JoinHandle;
 
 use wartui_app::session::HostBuild;
-use wartui_app::update::image::NodeImage;
-use wartui_app::update::release::{NODE_APP_ASSET, SUMS};
-use wartui_app::update::testing::fixture;
+use wartui_app::update::image::{BRIDGE_PROJECT, BridgeImage, NodeImage};
+use wartui_app::update::release::{BRIDGE_APP_ASSET, NODE_APP_ASSET, SUMS};
+use wartui_app::update::testing::{P4_APP_HEADER, fixture, fixture_with};
 use wartui_proto::bus::{Board, NODE_VERSION};
+use wartui_proto::link::BRIDGE_VERSION;
 
 /// The release the tests' build names.
 pub const TAG: &str = "v9.9.9";
@@ -50,6 +51,23 @@ pub fn files(sums: Option<Vec<u8>>, image: Option<Vec<u8>>) -> Vec<(String, Vec<
 pub fn whole() -> Vec<(String, Vec<u8>)> {
     let image = node_image();
     files(Some(sums(&sum(&image))), Some(image))
+}
+
+/// A device image of the version this tree builds, `len` bytes long.
+pub fn device_image(len: usize) -> Vec<u8> {
+    fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, &BRIDGE_VERSION.to_string(), len)
+}
+
+/// The whole release with a device image `len` bytes long: its `SHA256SUMS` lists both images.
+/// Its update takes four requests: each image's sums and the image.
+pub fn whole_with_device(len: usize) -> Vec<(String, Vec<u8>)> {
+    let (node, device) = (node_image(), device_image(len));
+    let device_sum = BridgeImage::parse(device.clone()).expect("a device image").sha256();
+    let device_sum: String = device_sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sums = format!("{}  {NODE_APP_ASSET}\n{device_sum}  {BRIDGE_APP_ASSET}\n", sum(&node));
+    let mut files = files(Some(sums.into_bytes()), Some(node));
+    files.push((format!("/{TAG}/{BRIDGE_APP_ASSET}"), device));
+    files
 }
 
 /// Serve `files` by path for `requests` requests, then stop listening, answering anything else
