@@ -58,11 +58,12 @@ pub const MAX_SIDE: i16 = 8;
 /// request on the site's 0.02° grid, about 4.5 MiB.
 pub const MAX_STORED_CELLS: u32 = 160_000;
 
-/// The soonest an operator's refresh asks again: the answer's `Cache-Control: max-age`.
-pub const MIN_REFETCH: Duration = Duration::from_secs(60);
-
 /// How often the site rebuilds its grid: the soonest a pre-fetch asks again.
 pub const GRID_REBUILD: Duration = Duration::from_secs(5 * 60);
+
+/// The soonest an operator's refresh asks again for a tile: one grid rebuild. A younger tile has
+/// nothing newer on the site, so asking sooner only adds load on the server.
+pub const MIN_REFETCH: Duration = GRID_REBUILD;
 
 /// The most decoded bytes an answer may run to: twice the most a true answer can be, since
 /// [`MAX_STORED_CELLS`] compact cells are about 16 MB.
