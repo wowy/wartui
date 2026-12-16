@@ -26,9 +26,11 @@
 //! reads from the join. A stop before anything is sent leaves every node as it was. A stop while
 //! the device's image is sent aborts its session, and the device keeps its firmware. From
 //! `Installing` until the nodes step starts, STOP is locked ([`words::STOP_LOCKED`]): the device
-//! installs and confirms its image whatever the stop does, and a press then would carry over into
-//! the nodes step. So the nodes step after a device step takes only a press made once it starts,
-//! or the stop's sender dropped. A stop during the nodes step cancels every session, so each node
+//! installs and confirms its image whatever the stop does, so `crate::app` refuses STOP while the
+//! lock shows and sends the task none. Every stop the task receives was pressed while STOP was
+//! unlocked, so none is discarded: one that arrives after `bridge::update` stopped reading it, as
+//! when the device already runs the release or between `Install` and the lock showing, ends the
+//! update before the nodes step. A stop during the nodes step cancels every session, so each node
 //! is told and keeps a firmware that runs.
 //!
 //! **An update runs over a link held to one device.** A Bluetooth link opened with no device named
@@ -273,8 +275,7 @@ pub(crate) async fn run(
             }
             Err(outcome) => return give_back(link, bridge, *outcome),
         }
-        // The nodes step takes only a press made once it starts (the module's `//!`).
-        stop.borrow_and_update();
+        // A stop the device step did not take is honored below (the module's `//!`).
         progress.send_modify(|running| running.stop_lock = None);
     }
     let device_ran = device.is_some();
@@ -284,7 +285,7 @@ pub(crate) async fn run(
     progress.send_modify(|running| running.step = step(words::LISTENING));
     let heard = tokio::select! {
         heard = nodes::listen(&mut link, LISTEN_FOR) => heard,
-        () = stop_asked(&mut stop, device_ran) => {
+        () = stopped(&mut stop) => {
             return give_back(link, bridge, said(words::stopped_early(device_ran), Tone::Warning));
         }
     };
@@ -302,7 +303,7 @@ pub(crate) async fn run(
     progress.send_replace(nodes.running(step(&words::sending(plan.chosen()))));
     tracing::info!(chosen = plan.chosen(), heard = plan.rows().len(), "updating the nodes");
 
-    let ended = nodes::run(&mut link, &plan, stop_asked(&mut stop, device_ran), |said| {
+    let ended = nodes::run(&mut link, &plan, stopped(&mut stop), |said| {
         if nodes.take(&said) {
             progress.send_replace(nodes.running(nodes.step.clone()));
         }
@@ -492,19 +493,6 @@ async fn pinned(
 /// Resolves once `stop` turns true, or its sender drops.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
-}
-
-/// Resolves once `stop` turns true, or its sender drops: with `fresh`, only on a value sent after
-/// the one last seen.
-async fn stop_asked(stop: &mut watch::Receiver<bool>, fresh: bool) {
-    if !fresh {
-        return stopped(stop).await;
-    }
-    while stop.changed().await.is_ok() {
-        if *stop.borrow_and_update() {
-            return;
-        }
-    }
 }
 
 /// The step line `text` reads.
@@ -777,6 +765,35 @@ mod tests {
         let device = updated.outcome.device.map(|line| line.text);
         assert_eq!(device, Some(words::device_confirmed(BRIDGE_VERSION)));
         assert_eq!(updated.bridge.and_then(|bridge| bridge.image), Some(digest));
+        updated.link.expect("the link given back").close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_runs_no_nodes_step_when_stopped_while_device_was_already_current() {
+        use wartui_app::update::image::BRIDGE_PROJECT;
+        use wartui_app::update::testing::{P4_APP_HEADER, fixture_with};
+        use wartui_bridge::sim::{SimBoot, SimBridgeUpdate};
+
+        // The device already runs the release, so no install locks STOP: a stop the app took
+        // then is the operator's, and ends the update before the nodes step.
+        let bytes =
+            fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, &BRIDGE_VERSION.to_string(), 0x1000);
+        let image = BridgeImage::parse(bytes).expect("a device image");
+        let update =
+            SimBridgeUpdate { running: image.digest(), boots: SimBoot::Sent, aborts: None };
+        let config =
+            SimConfig { node_count: 1, bridge_update: Some(update), ..SimConfig::default() };
+        let mut link = SimTransport::new(config).start().expect("the simulator");
+        let notice = &mut |_| {};
+        let waited = ops::ready(&mut link, Link::Usb, PIN_WITHIN, ops::REPLY_TIMEOUT, notice).await;
+        let info = waited.ready.expect("no failure").expect("an announcement");
+        let images = Images { device: Some(image), nodes: HashMap::new() };
+        let (_stop, stopped) = watch::channel(true);
+        let (progress, _) = watch::channel(downloading());
+        let updated = run(job(link, Some(info), images, None), stopped, progress).await;
+        assert_eq!(updated.outcome.line.text, words::STOPPED_NO_NODE);
+        let device = updated.outcome.device.map(|line| line.text);
+        assert_eq!(device, Some(words::device_current(BRIDGE_VERSION)));
         updated.link.expect("the link given back").close().await;
     }
 
