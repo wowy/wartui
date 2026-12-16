@@ -1132,6 +1132,25 @@ class DeviceViewModelTest {
         }
 
     @Test
+    fun `device view model drops update confirmation when stage changes`() =
+        runTest(dispatcher) {
+            // The collector may see no device, then a device held, and never the connect between.
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect, update = update(offer = updateOffer()))))
+            device.update()
+            advanceUntilIdle()
+            assertInstanceOf(Confirming.Update::class.java, device.findingState().confirming)
+
+            models.value = offering(update(offer = updateOffer()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            device.confirmUpdate()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+        }
+
+    @Test
     fun `device view model sends one update when confirm is tapped twice`() =
         runTest(dispatcher) {
             val device = viewModel(offering(update(offer = updateOffer())))

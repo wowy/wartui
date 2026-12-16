@@ -92,7 +92,7 @@ class DeviceViewModel(
         // A pick or a confirmation outlives no node and no line it names, and a power-cycle
         // confirmation closes when the model locks its node.
         viewModelScope.launch {
-            core.models.collect { model -> local.update { it.forgetGone(model.device) } }
+            core.models.collect { model -> local.update { it.forgetGone(model.device, model.stage) } }
         }
         // Only a change counts: the first value is the grant the tab opened with.
         viewModelScope.launch {
@@ -232,14 +232,15 @@ class DeviceViewModel(
 
     /** Ask first: UPDATE runs only while the model offers it unlocked. */
     fun update() {
-        if (offered() != null) local.update { it.copy(asked = Asked.Update) }
+        if (offered() != null) local.update { it.copy(asked = Asked.Update(core.models.value.stage)) }
     }
 
     fun confirmUpdate() {
-        if (local.value.asked != Asked.Update) return
+        val asked = local.value.asked as? Asked.Update ?: return
         local.update { it.copy(asked = null) }
-        // The offer may have gone or locked since the ask, before the model's update reached it.
-        if (offered() != null) send(DeviceIntent.Update)
+        // The offer may have gone or locked since the ask, or the stage moved on, before the
+        // model's update reached it.
+        if (core.models.value.stage == asked.at && offered() != null) send(DeviceIntent.Update)
     }
 
     /** Ask first: STOP takes a tap only while the model gives it no lock. */
@@ -397,19 +398,29 @@ private sealed interface Asked {
 
     data object Disconnect : Asked
 
-    data object Update : Asked
+    /**
+     * Update, asked at stage [at]. The model is a StateFlow, so a connect can pass from no device
+     * to a device held without the collector seeing the stage between, where the offer locks: the
+     * ask would otherwise reopen over the device's own offer.
+     */
+    data class Update(
+        val at: Stage,
+    ) : Asked
 
     data object StopUpdate : Asked
 }
 
-private fun Local.forgetGone(device: DeviceModel): Local {
+private fun Local.forgetGone(
+    device: DeviceModel,
+    stage: Stage,
+): Local {
     val present = { slot: UByte -> device.nodes.any { it.slot == slot } }
     val unlocked = { slot: UByte -> device.nodes.any { it.slot == slot && it.powerCycleLock == null } }
     val asked =
         when (asked) {
             is Asked.PowerCycle -> asked.takeIf { unlocked(it.slot) }
             Asked.Disconnect -> asked.takeIf { device.disconnectConfirm != null }
-            Asked.Update -> asked.takeIf { device.update.offer.let { it != null && it.lock == null } }
+            is Asked.Update -> asked.takeIf { it.at == stage && device.update.offer.let { offer -> offer != null && offer.lock == null } }
             Asked.StopUpdate -> asked.takeIf { device.update.running.let { it != null && it.stopLock == null } }
             null -> null
         }
@@ -482,7 +493,7 @@ private fun confirming(
     when (asked) {
         is Asked.PowerCycle -> device.nodes.firstOrNull { it.slot == asked.slot }?.let { Confirming.PowerCycle(it.label) }
         Asked.Disconnect -> device.disconnectConfirm?.let { Confirming.Disconnect(it) }
-        Asked.Update -> device.update.offer?.let { Confirming.Update(it.lines, it.warning) }
+        is Asked.Update -> device.update.offer?.let { Confirming.Update(it.lines, it.warning) }
         Asked.StopUpdate -> Confirming.StopUpdate
         null -> null
     }
