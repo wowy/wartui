@@ -249,6 +249,7 @@ its `paths` name the files.
 | Firmware | the P4's cores, SD log and I2C, a node's radio, resets | `.claude/rules/firmware.md` |
 | Held dependencies | `trouble-host`, the `esp-radio` set, `colorgrad` | `.claude/rules/dependencies.md` |
 | The Pager | its Bluetooth adapter | `.claude/rules/pager.md` |
+| Operator text | how a failure is worded on each front end, and where an error's own text goes | `.claude/rules/operator-text.md` |
 
 ## Conventions
 
@@ -292,6 +293,9 @@ its `paths` name the files.
   `status`'s bus, radio-link and host-link counters, the `sd` bus clock, `--image`'s merged and
   app-only wording, and first-time setup's progress lines. Each front end's wording tests refuse
   the jargon: `crate::text::jargon_in` in wartui, and the Pager's and mobile's wording tests.
+- **A line a screen shows never holds an error's own text**: a stack's status, the OS's words, an
+  HTTP client's or an exception's message. It says what failed and what to do, and the error's
+  text goes to the log. → `.claude/rules/operator-text.md`
 - Use American spellings at all times: in prose, doc comments, identifiers, test names and
   commit messages (`meters`, `behavior`, `color`, `recognize`).
 - Write short sentences with one idea each. Lead with what the reader does or sees, then the

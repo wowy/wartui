@@ -21,6 +21,10 @@ While working:
 
 - Place and name tests as `.claude/rules/rust.md` says.
 - If view or CLI behavior changes, keep `crates/wartui/README.md` true.
+- If a line an operator reads is added or changed, on any front end, read
+  [.claude/rules/operator-text.md](../rules/operator-text.md) first, whether or not the plan names
+  it: no error's own text goes into a line, the text is logged where the failure is reported, and
+  each function that words an error gets a test that feeds it a poisoned one.
 - Keep prose — docs, comments, `//!` reasoning, your report — clear and concise: state the point
   and stop. No extended descriptions or discussion. Present tense, per AGENTS.md § Conventions.
 
