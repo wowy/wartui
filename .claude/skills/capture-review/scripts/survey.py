@@ -110,6 +110,14 @@ FLOOR_MIN_NETWORKS = 20
 DEAF_MIN_NETWORKS = 50
 DEAF_SHARE = 0.05
 
+# A node and channel with DEAF_MIN_DWELLS or more dwells in the `listen` table whose weakest frame
+# is at or above DEAF_WEAKEST_DBM for its band are deaf, measured, however few networks it heard.
+# Deaf pairs stop at -78 to -84 dBm on 5 GHz and -90 to -91 on 2.4 GHz; healthy ones reach -90 to
+# -97 on 5 GHz and -96 to -101 on 2.4 GHz. The line is absolute, not the fleet's median: when most
+# of a fleet's 5 GHz pairs are deaf, that median is itself near -84.
+DEAF_WEAKEST_DBM = {"2.4 GHz": -92, "5 GHz": -85}
+DEAF_MIN_DWELLS = 1000
+
 # A node and channel whose median noise floor, from the `listen` table, sits this many dB or more
 # above the fleet's median for that band is flagged. A C5 reads about -95 to -97 dBm, steady to a
 # dB for one node and channel.
@@ -1459,25 +1467,37 @@ def observations(db, ctx):
     if never:
         print(f"  assigned channels with no sighting at all: {never}")
 
-    # Sighting silence while the node still heartbeats.
-    silent = db.q(
-        "SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
-        "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000 "
-        "ORDER BY gap DESC LIMIT 20")
+    # Sighting silence while the node still heartbeats. A stretch in which the listen rows show
+    # the node received frames is quiet air on its channels, not a node that stopped reporting.
+    gaps_sql = ("SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
+                "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000")
+    silent = db.q(gaps_sql + " ORDER BY gap DESC LIMIT 20")
     hb = ctx.get("hb", {})
+    has_listen = "listen" in db.tables and db.one("SELECT COUNT(*) FROM listen")
     hits = []
     for slot, rx, gap in silent:
         beats = sum(1 for h in hb.get(slot, []) if rx - gap < h[2] < rx)
         if beats > 3:
-            hits.append((slot, rx, gap, beats))
-    for slot, rx, gap, beats in hits[:8]:
+            frames = (db.one("SELECT COALESCE(SUM(frames), 0) FROM listen WHERE slot=? AND "
+                             "rx_at > ? AND rx_at <= ?", (slot, rx - gap, rx))
+                      if has_listen else 0)
+            hits.append((slot, rx, gap, beats, frames))
+    for slot, rx, gap, beats, frames in hits[:8]:
+        meanwhile = f"; it received {frames} frames meanwhile" if frames else ""
         print(f"  {label(slot)} stored no sighting for {dur(gap)} before {rel(rx)} while sending "
-              f"{beats} heartbeats")
-    if hits:
+              f"{beats} heartbeats{meanwhile}")
+    quiet = sum(1 for h in hits if h[4])
+    if len(hits) - quiet:
         flag("WARN", "sightings",
-             f"{len(hits)} stretch(es) over 2 min where a node heartbeated but stored no sighting",
-             "SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
-             "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000")
+             f"{len(hits) - quiet} stretch(es) over 2 min where a node heartbeated but stored no "
+             "sighting", gaps_sql)
+    if quiet:
+        flag("INFO", "sightings",
+             f"{quiet} stretch(es) over 2 min with no sighting while the node received frames: "
+             "quiet air on its channels",
+             "SELECT g.slot, g.rx_at, g.gap, (SELECT SUM(frames) FROM listen l WHERE "
+             "l.slot=g.slot AND l.rx_at > g.rx_at - g.gap AND l.rx_at <= g.rx_at) frames FROM "
+             f"({gaps_sql}) g")
 
     odd = db.q(
         "SELECT SUM(bssid = zeroblob(6)), SUM(hex(bssid) = 'FFFFFFFFFFFF'), "
@@ -1768,15 +1788,30 @@ def floor(db, ctx):
         values = best.get((slot, channel), [])
         enough = len(values) >= FLOOR_MIN_NETWORKS
         share = low_share(values)
-        deaf = len(values) >= DEAF_MIN_NETWORKS and share < DEAF_SHARE
-        marks = []
-        if deaf:
-            marks.append("deaf")
-            flag("WARN", "floor",
-                 f"{named(slot)} on channel {channel}: {share:.1%} of {len(values)} networks at "
-                 f"or below {FLOOR_DBM} dBm, weakest decode {pctile(values, 10)} dBm: a deaf "
-                 "receiver on that channel", floor_sql(slot, channel))
+        inferred = len(values) >= DEAF_MIN_NETWORKS and share < DEAF_SHARE
         t = tally.get((slot, channel))
+        measured = (t is not None and t["weakest"] is not None
+                    and t["dwells"] >= DEAF_MIN_DWELLS
+                    and t["weakest"] >= DEAF_WEAKEST_DBM[band(channel)])
+        marks = []
+        if inferred or measured:
+            marks.append("deaf")
+            heard = (f"{share:.1%} of {len(values)} networks at or below {FLOOR_DBM} dBm, "
+                     f"weakest decode {pctile(values, 10)} dBm") if inferred else ""
+            frames = (f"weakest frame {t['weakest']} dBm over {t['dwells']:,} dwells "
+                      f"({t['frames'] / t['dwells']:.1f} frames a dwell)") if measured else ""
+            listen_sql = (f"SELECT rx_at, dwells, frames, beacons, weakest_rssi FROM listen "
+                          f"WHERE slot='{slot}' AND channel={channel} ORDER BY rx_at")
+            if inferred and measured:
+                text = f"{heard}; {frames}: a deaf receiver, inferred and measured"
+                sql = f"{floor_sql(slot, channel)}; {listen_sql}"
+            elif inferred:
+                text = f"{heard}: a deaf receiver on that channel"
+                sql = floor_sql(slot, channel)
+            else:
+                text = f"{frames}: a deaf receiver, measured"
+                sql = listen_sql
+            flag("WARN", "floor", f"{named(slot)} on channel {channel}: {text}", sql)
         median = medians.get(band(channel))
         if t and t["nf"] is not None and median is not None and t["nf"] >= median + NF_RAISED_DB:
             marks.append("noisy")
