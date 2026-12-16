@@ -114,6 +114,12 @@ interface LinkEvents {
      * for this phone. Android says so apart from the link's end, and may say it after.
      */
     fun keyMissing()
+
+    /**
+     * Android began pairing with the peer and ended with no bond: its bond state fell from
+     * bonding to none. Android says so apart from the link's end, and may say it after.
+     */
+    fun pairingFailed()
 }
 
 /**

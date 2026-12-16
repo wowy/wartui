@@ -68,27 +68,47 @@ object Statuses {
             "pairing window: the device has no pairing with this phone"
 
     /**
+     * The ends Android names as a timeout. A link lost to range ends so even while it pairs, and
+     * Android saying so is better evidence than a pairing that failed alongside.
+     */
+    private val TIMEOUTS = setOf(8, 62, 147)
+
+    /** Whether a link that ended with [status] timed out, by Android's account. */
+    fun timedOut(status: Int): Boolean = status in TIMEOUTS
+
+    /**
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no
-     * bond for this phone, which names the cause whatever the number.
+     * bond for this phone, which names the cause whatever the number. [pairingFailed]: Android
+     * began pairing with a peer it held no bond for and made none, which the number cannot say.
+     * The text keeps the number, for the log: the library words the operator's line from the kind.
      */
     fun request(
         what: String,
         status: Int,
         keyMissing: Boolean,
+        pairingFailed: Boolean,
     ): RadioError {
         if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
+        if (pairingFailed) {
+            return RadioError(RadioErrorKind.PAIRING_FAILED, "the pairing failed, and so did $what: ${words(requests, status)}")
+        }
         val bonding = status == INSUFFICIENT_AUTHENTICATION || status == INSUFFICIENT_ENCRYPTION
         val kind = if (bonding) RadioErrorKind.NOT_BONDED else RadioErrorKind.OTHER
         return RadioError(kind, "$what: ${words(requests, status)}")
     }
 
-    /** Why a link that ended with [status] ended. */
+    /** Why a link that ended with [status] ended, as [request] reads [keyMissing] and [pairingFailed]. */
     fun end(
         status: Int,
         keyMissing: Boolean,
+        pairingFailed: Boolean,
     ): RadioError {
         if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
-        return RadioError(RadioErrorKind.DISCONNECTED, "the link ended: ${words(ends, status)}")
+        val ended = "the link ended: ${words(ends, status)}"
+        if (pairingFailed && !timedOut(status)) {
+            return RadioError(RadioErrorKind.PAIRING_FAILED, "the pairing failed, and $ended")
+        }
+        return RadioError(RadioErrorKind.DISCONNECTED, ended)
     }
 
     /** Why a scan Android refused with [code], after taking the call, did not run. */
