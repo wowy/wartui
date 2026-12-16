@@ -273,6 +273,11 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onShowSky = device::showSky,
                 onDisconnect = device::disconnect,
                 onConfirmDisconnect = device::confirmDisconnect,
+                onUpdate = device::update,
+                onConfirmUpdate = device::confirmUpdate,
+                onStopUpdate = device::stopUpdate,
+                onConfirmStopUpdate = device::confirmStopUpdate,
+                onDismissUpdate = device::dismissUpdate,
                 onCancelConfirm = device::cancelConfirm,
             ),
     )

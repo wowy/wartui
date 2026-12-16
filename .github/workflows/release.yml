@@ -18,8 +18,10 @@ name: Release
 # `wartui-<target>.tar.gz` each. The Pager app ships as a payload,
 # `wartui-pager-payload-<tag>.tar.gz`, and the Android app as a debug APK,
 # `wartui-android-<tag>-debug.apk`, signed with the committed debug key
-# (`android/app/debug.keystore`), so it updates any other debug build in place; no code downloads
-# either, so no constant must match their names.
+# (`android/app/debug.keystore`), so it updates any other debug build in place. The Android app's
+# UPDATE fetches, as the host binaries do, the app-only images (`wartui-device-app-esp32p4.bin`,
+# `wartui-node-app-esp32c5.bin`) and `SHA256SUMS` of the release its tag names. No code downloads
+# the payload or the APK, so no constant must match their names.
 #
 # `verify` runs first and stops a bad tag before anything builds: the tag, less any pre-release
 # suffix, must be `v` and the workspace version, and a node firmware changed since the previous
@@ -361,6 +363,8 @@ jobs:
 
       - name: Build
         working-directory: android
+        env:
+          WARTUI_RELEASE_TAG: ${{ github.ref_name }}
         run: ./gradlew :app:assembleDebug
 
       - name: Package

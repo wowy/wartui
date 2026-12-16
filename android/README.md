@@ -138,7 +138,7 @@ device. A simulated capture is test data: no site takes it.
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)). Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
+| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING, and UPDATE with what it brings up to date), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in or that part of the view has no data ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
@@ -193,7 +193,7 @@ When a connection fails, the `not connected` box says why
 | `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
 | `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open pairing from a paired host first. |
 | `the link closed` | TRY AGAIN |
-| `the device runs firmware …, and this app …` | Update the older end: the device with `wartui update-device` from a computer, or the app. |
+| `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
 | `could not connect to XX:YY over Bluetooth; check the device is powered and in range`, or `could not connect to XX:YY in 10s; …` | Power the device and come closer. TRY AGAIN. |
 | `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | TRY AGAIN. If it repeats, power-cycle the device. |
 | `XX:YY did not answer as a wartui device over Bluetooth` | TRY AGAIN. |
@@ -269,6 +269,40 @@ USB again:
 | `the device did not answer` | TRY AGAIN. If it stays silent, power-cycle the device. |
 
 TRY AGAIN with nothing plugged in answers `no device is on the phone's USB port`.
+
+## Updating the device
+
+UPDATE brings the device, then its nodes, to the release Wartui was built from. It shows on the
+device's card with what it brings up to date (`device 0.6.0 -> 0.7.0`, `13 nodes 0.1.0 -> 0.2.0`),
+and on the `not connected` box of a device too old for the app. It asks first, and says what the
+update does to the device and the nodes. It runs over the link Wartui holds, Bluetooth or USB.
+USB is the sturdier.
+
+It fetches the device's and the nodes' app-only images and `SHA256SUMS` from that release on GitHub,
+and checks each image against them. It keeps them in the app's files, under `firmware/<tag>/`, and
+deletes any other release's. So it needs a network once per release, and a second device updates
+with none.
+
+UPDATE is locked, with the reason in its place, when:
+
+- the build names no release: a build made locally or by CI, rather than for a release;
+- a capture runs;
+- the link is down;
+- the device runs newer firmware than the app: update the app first.
+
+While the update runs, the `updating` box shows the step, then a line for the device and each node.
+STOP asks first. What a stop leaves:
+
+| Stopped during | What it leaves |
+|---|---|
+| The download | Nothing was sent. |
+| The device's firmware being sent | The device keeps its own firmware. |
+| The device installing its firmware | STOP is locked: the update runs to its end. |
+| The nodes' | Each node keeps a firmware that runs. |
+
+The `update` box says how it ended, and stays until DISMISS. A device whose update failed and needs
+a computer says so: connect it to one at its DATA port and run `wartui update-device`
+([`crates/wartui/README.md` § "Updating"](../crates/wartui/README.md#updating)).
 
 ## Permissions
 

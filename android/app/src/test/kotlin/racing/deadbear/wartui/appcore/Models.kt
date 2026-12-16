@@ -20,6 +20,7 @@ import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.NodeUpdate
 import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Problem
@@ -43,6 +44,9 @@ import racing.deadbear.wartui.core.TrailSegment
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.Units
 import racing.deadbear.wartui.core.UpdateModel
+import racing.deadbear.wartui.core.UpdateOffer
+import racing.deadbear.wartui.core.UpdateOutcome
+import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.Wants
 
 /**
@@ -166,6 +170,7 @@ fun deviceModel(
     nodes: List<NodeCard> = emptyList(),
     receiver: ReceiverCard? = null,
     disconnectConfirm: TextLine? = null,
+    update: UpdateModel = UpdateModel(offer = null, running = null, outcome = null),
 ): DeviceModel =
     DeviceModel(
         connect = connect,
@@ -177,7 +182,33 @@ fun deviceModel(
         faults = emptyList(),
         notes = emptyList(),
         disconnectConfirm = disconnectConfirm,
-        update = UpdateModel(offer = null, running = null, outcome = null),
+        update = update,
+    )
+
+/** What UPDATE offers: the device and the nodes behind, unlocked unless a test gives its [lock]. */
+fun updateOffer(lock: TextLine? = null): UpdateOffer =
+    UpdateOffer(
+        lines = listOf(TextLine("device 0.6.0 -> 0.7.0", Tone.TEXT), TextLine("13 nodes 0.1.0 -> 0.2.0", Tone.TEXT)),
+        warning = TextLine("each node stops scanning and restarts into the new firmware", Tone.WARNING),
+        lock = lock,
+    )
+
+/** An update sending the nodes their firmware, STOP open unless a test gives its [stopLock]. */
+fun updateRunning(stopLock: TextLine? = null): UpdateRunning =
+    UpdateRunning(
+        step = TextLine("updating 13 nodes", Tone.HINT),
+        nodes = listOf(NodeUpdate(label = "N1", line = TextLine("0.1.0 -> 0.2.0  41%", Tone.TEXT), percent = 41u)),
+        stopLock = stopLock,
+        device = null,
+    )
+
+/** An update that ended with one node failed. */
+fun updateOutcome(): UpdateOutcome =
+    UpdateOutcome(
+        line = TextLine("1 of 13 nodes failed to update", Tone.FAULT),
+        failed = listOf(TextLine("N9  failed: no answer", Tone.FAULT)),
+        warnings = emptyList(),
+        device = null,
     )
 
 /** Finding a device before any survey, which a test changes where its case needs. */

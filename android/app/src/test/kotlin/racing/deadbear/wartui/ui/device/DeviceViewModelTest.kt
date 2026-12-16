@@ -38,6 +38,9 @@ import racing.deadbear.wartui.appcore.deviceModel
 import racing.deadbear.wartui.appcore.nodeCard
 import racing.deadbear.wartui.appcore.problem
 import racing.deadbear.wartui.appcore.receiverCard
+import racing.deadbear.wartui.appcore.updateOffer
+import racing.deadbear.wartui.appcore.updateOutcome
+import racing.deadbear.wartui.appcore.updateRunning
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.DeviceModel
@@ -48,6 +51,10 @@ import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.UpdateModel
+import racing.deadbear.wartui.core.UpdateOffer
+import racing.deadbear.wartui.core.UpdateOutcome
+import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
@@ -1043,6 +1050,278 @@ class DeviceViewModelTest {
             sentAlone(DeviceIntent.FindBridges)
         }
 
+    /** The model's UPDATE: [offer], [running] and [outcome], each absent unless a test gives it. */
+    private fun update(
+        offer: UpdateOffer? = null,
+        running: UpdateRunning? = null,
+        outcome: UpdateOutcome? = null,
+    ) = UpdateModel(offer, running, outcome)
+
+    /** A device connected and idle, with [update] as the model's UPDATE. */
+    private fun offering(
+        update: UpdateModel,
+        stage: Stage = Stage.IDLE,
+    ) = connected(deviceModel(bridge = bridgeCard(), update = update), stage)
+
+    private val captureRuns = TextLine("a capture runs", Tone.HINT)
+
+    private val installing = TextLine("the device is installing its new firmware: the update runs to its end", Tone.HINT)
+
+    @Test
+    fun `device view model shows update offer and its lock when model gives them`() =
+        runTest(dispatcher) {
+            val offer = updateOffer()
+            val device = viewModel(offering(update(offer = offer)))
+            assertEquals(offer, device.connectedState().update.offer)
+
+            val locked = updateOffer(lock = captureRuns)
+            models.value = offering(update(offer = locked), Stage.SCANNING)
+            advanceUntilIdle()
+            assertEquals(
+                captureRuns,
+                device
+                    .connectedState()
+                    .update.offer
+                    ?.lock,
+            )
+        }
+
+    @Test
+    fun `device view model opens update confirmation and sends nothing when update is tapped`() =
+        runTest(dispatcher) {
+            val offer = updateOffer()
+            val device = viewModel(offering(update(offer = offer)))
+
+            device.update()
+            advanceUntilIdle()
+
+            assertEquals(Confirming.Update(offer.lines, offer.warning), device.connectedState().confirming)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model opens no update confirmation when offer is locked`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer(lock = captureRuns)), Stage.SCANNING))
+
+            device.update()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model drops update confirmation when offer goes or locks`() =
+        runTest(dispatcher) {
+            val open = offering(update(offer = updateOffer()))
+            val device = viewModel(open)
+            device.update()
+            advanceUntilIdle()
+
+            models.value = offering(update())
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            models.value = open
+            advanceUntilIdle()
+            device.update()
+            advanceUntilIdle()
+            models.value = offering(update(offer = updateOffer(lock = captureRuns)), Stage.SCANNING)
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model drops update confirmation when stage changes`() =
+        runTest(dispatcher) {
+            // The collector may see no device, then a device held, and never the connect between.
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect, update = update(offer = updateOffer()))))
+            device.update()
+            advanceUntilIdle()
+            assertInstanceOf(Confirming.Update::class.java, device.findingState().confirming)
+
+            models.value = offering(update(offer = updateOffer()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            device.confirmUpdate()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends one update when confirm is tapped twice`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer())))
+
+            device.update()
+            device.confirmUpdate()
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.Update))
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model sends no update when offer locks before confirm`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer())))
+            device.update()
+            advanceUntilIdle()
+
+            models.value = offering(update(offer = updateOffer(lock = captureRuns)), Stage.SCANNING)
+            // YES lands before the ViewModel collects the lock, so the tap reads the lock itself.
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends stop update only when confirmed`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(running = updateRunning()), Stage.UPDATING))
+
+            device.stopUpdate()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+            assertEquals(Confirming.StopUpdate, device.connectedState().confirming)
+            device.confirmStopUpdate()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.StopUpdate)
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model opens no stop confirmation when stop is locked`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(running = updateRunning(stopLock = installing)), Stage.UPDATING))
+
+            device.stopUpdate()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().confirming)
+            assertEquals(
+                installing,
+                device
+                    .connectedState()
+                    .update.running
+                    ?.stopLock,
+            )
+        }
+
+    @Test
+    fun `device view model drops stop confirmation when stop locks or update ends`() =
+        runTest(dispatcher) {
+            val open = offering(update(running = updateRunning()), Stage.UPDATING)
+            val device = viewModel(open)
+            device.stopUpdate()
+            advanceUntilIdle()
+
+            models.value = offering(update(running = updateRunning(stopLock = installing)), Stage.UPDATING)
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            models.value = open
+            advanceUntilIdle()
+            device.stopUpdate()
+            advanceUntilIdle()
+            models.value = offering(update(outcome = updateOutcome()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            // YES on a confirmation already gone sends nothing.
+            device.confirmStopUpdate()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends dismiss update when dismiss is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(outcome = updateOutcome())))
+
+            device.dismissUpdate()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.DismissUpdate)
+        }
+
+    @Test
+    fun `device view model shows update outcome on every screen`() =
+        runTest(dispatcher) {
+            val outcome = updateOutcome()
+            val device = viewModel(finding(deviceModel(update = update(outcome = outcome))))
+            assertEquals(outcome, device.findingState().outcome)
+
+            models.value = appModel(stage = Stage.CONNECTING, device = deviceModel(update = update(outcome = outcome)))
+            advanceUntilIdle()
+            assertEquals(outcome, device.connectingState().outcome)
+
+            models.value = offering(update(outcome = outcome))
+            advanceUntilIdle()
+            assertEquals(outcome, device.connectedState().update.outcome)
+        }
+
+    @Test
+    fun `device view model offers update on finding and opens its confirmation when device is incompatible`() =
+        runTest(dispatcher) {
+            val offer = updateOffer()
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect, update = update(offer = offer))))
+
+            val problem = device.findingState().problem
+            assertEquals(listOf(RemedyButton.Update), problem?.buttons)
+            assertEquals(offer, problem?.update)
+            assertTrue(problem?.enables(RemedyButton.Update) == true)
+            device.remedy(RemedyButton.Update)
+            advanceUntilIdle()
+
+            assertEquals(Confirming.Update(offer.lines, offer.warning), device.findingState().confirming)
+            device.confirmUpdate()
+            advanceUntilIdle()
+            sentAlone(DeviceIntent.Update)
+        }
+
+    @Test
+    fun `device view model locks update on finding when offer is locked`() =
+        runTest(dispatcher) {
+            val locked = updateOffer(lock = TextLine("this build names no release", Tone.HINT))
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect, update = update(offer = locked))))
+
+            assertFalse(device.findingState().problem?.enables(RemedyButton.Update) ?: true)
+            device.remedy(RemedyButton.Update)
+            advanceUntilIdle()
+
+            assertNull(device.findingState().confirming)
+        }
+
+    @Test
+    fun `device view model shows no update on finding when model gives no offer`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            assertEquals(emptyList<RemedyButton>(), device.findingState().problem?.buttons)
+        }
+
+    @Test
+    fun `device view model shows no update on connecting`() =
+        runTest(dispatcher) {
+            // The problem settles at no device, where UPDATE's confirmation opens.
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val device =
+                viewModel(
+                    appModel(stage = Stage.CONNECTING, device = deviceModel(connect = connect, update = update(offer = updateOffer()))),
+                )
+
+            assertEquals(emptyList<RemedyButton>(), device.connectingState().problem?.buttons)
+        }
+
     @Test
     fun `remedy buttons give an entry when asked for any remedy`() {
         val expected =
@@ -1053,7 +1332,7 @@ class DeviceViewModelTest {
                 Remedy.ACCEPT_PAIRING to emptyList(),
                 Remedy.POWER_CYCLE_BRIDGE to listOf(RemedyButton.TryAgain, RemedyButton.BluetoothSettings),
                 Remedy.FORGET_IN_SYSTEM_SETTINGS to listOf(RemedyButton.BluetoothSettings),
-                Remedy.UPDATE_BRIDGE to emptyList(),
+                Remedy.UPDATE_BRIDGE to listOf(RemedyButton.Update),
                 Remedy.UPDATE_APP to emptyList(),
                 Remedy.WAIT to emptyList(),
             )

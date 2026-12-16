@@ -50,6 +50,21 @@ val gitCommit: String =
         "unknown"
     }
 
+/**
+ * The release this build was made for, from `WARTUI_RELEASE_TAG`, which the release workflow sets
+ * to the tag it builds, as it does for the host binaries. UPDATE fetches that release's firmware,
+ * so a build with no tag, a local or a CI one, offers UPDATE locked: `this build names no release`.
+ * A tag outside `[A-Za-z0-9._+-]` fails the build, so the Java literal it becomes stays sound.
+ */
+val releaseTag: String? =
+    providers
+        .environmentVariable("WARTUI_RELEASE_TAG")
+        .orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.also { tag ->
+            require(Regex("[A-Za-z0-9._+-]+").matches(tag)) { "WARTUI_RELEASE_TAG is not a release tag: $tag" }
+        }
+
 android {
     namespace = "racing.deadbear.wartui"
     compileSdk {
@@ -80,12 +95,14 @@ android {
         versionCode = major * 10000 + minor * 100 + patch
         versionName = "$major.$minor.$patch"
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
+        buildConfigField("String", "RELEASE_TAG", releaseTag?.let { "\"$it\"" } ?: "null")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
         compose = true
-        // The build's version and commit, and the Device tab's simulator in a debug build only.
+        // The build's version, commit and release tag, and the Device tab's simulator in a debug
+        // build only.
         buildConfig = true
     }
 
