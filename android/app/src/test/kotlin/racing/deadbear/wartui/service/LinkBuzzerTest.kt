@@ -88,6 +88,8 @@ class LinkBuzzerTest {
                 model(Stage.IDLE, up = false),
                 model(Stage.NO_BRIDGE, up = false),
                 model(Stage.IDLE, up = true),
+                model(Stage.UPDATING, up = true),
+                model(Stage.UPDATING, up = false),
                 // A capture whose first model finds the link down is no drop.
                 model(Stage.SCANNING, up = false),
             )
