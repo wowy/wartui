@@ -219,6 +219,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-cleanup: never
+          cache-read-only: false
 
       # Always built here, since this job tests the build; on `main` the generated binding it
       # leaves is cached for the app's workflow.
