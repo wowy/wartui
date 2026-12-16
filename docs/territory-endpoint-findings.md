@@ -123,6 +123,36 @@ Sizes for that 1° by 0.6° box, on Wi-Fi:
 | `compact=1&slim=1&zoom=8&bbox` | 3,563 | 31,935 | 0.29 |
 | `compact=1&slim=1&zoom=5&bbox` | 1,730 | 9,085 | 0.81 |
 
+## The largest request
+
+#694 asks for a rectangle of whole 1° tiles, at most 8 a side. One request, also on 2026-12-15,
+asked for the largest: `compact=1&slim=1&zoom=8` with an 8° by 8° box on whole degrees, over a
+dense part of Europe that is not the operator's. It went over HTTP/2 with `Accept-Encoding: gzip`,
+and the network was not noted.
+
+| Measure | Value |
+| --- | --- |
+| Status | 200, `Content-Encoding: gzip`, `Cache-Control: private, max-age=60` |
+| On the wire | 178,954 bytes |
+| Decoded | 1,962,769 bytes |
+| First byte | 0.98 s |
+| Done | 1.21 s |
+| Cells | 20,916, each corner once, each on the 0.02° grid, each gang listed |
+| Gangs | 65 |
+| Hulls | None, with `zoom_skipped_hulls: true` |
+| `solo_cells` | 1,280 pairs |
+
+- **The server serves the box whole.** Nothing was cut or refused, and `ok` was true.
+- **80 of the cells lie outside the box's tiles.** Their squares touch its edge: corners one step
+  south or west of it, or on its north or east edge. The region import skips them, and stores
+  20,836.
+- **60 of the 64 tiles hold a cell.** The busiest holds 1,720, and the median tile 255.
+- **The caps have room.** The decoded body is 6% of #694's 32 MiB cap, and the cells 13% of its
+  160,000 stored.
+- **The import took 0.21 s on the MacBook Pro**, a release build fed the gzipped answer by a local
+  listener, with a peak memory footprint of 3.9 MB for the whole test process. A phone's time is
+  #700's to measure.
+
 ## The site's map
 
 Read from the map page's own script.
@@ -160,8 +190,9 @@ Read from the map page's own script.
 
 ## Not measured
 
-- **`zoom` at 6 exactly**, and the largest box the server serves. The boundary of 6 is from the
-  script's comment and its hull layer's `maxzoom`, and from answers at 5 and 8.
+- **`zoom` at 6 exactly.** The boundary of 6 is from the script's comment and its hull layer's
+  `maxzoom`, and from answers at 5 and 8.
+- **A box larger than 8° a side.** #694 never asks for one.
 - **A weak mobile link.** Both mobile fetches were from one place, back to back.
 - **Whether `grid_through` keeps a five-minute pace** at other times of day. The samples here
   ran from 21:18 to 22:12 UTC on a Tuesday.
