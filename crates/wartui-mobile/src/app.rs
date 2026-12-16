@@ -1074,10 +1074,17 @@ impl Core {
             && matches!(self.at, At::Idle | At::Summary)
         {
             let up = self.view.as_ref().is_some_and(|view| view.link.up);
-            let offered = device::offer(self.at.stage(), self.offer().as_ref(), up);
+            let offer = self.offer();
+            let offered = device::offer(self.at.stage(), offer.as_ref(), up);
             match offered.map(|offered| offered.lock) {
                 None => {
-                    self.say(TextLine::new(update_words::NOTHING_TO_UPDATE, Tone::Hint));
+                    // An `Offer::Update` that offers nothing has no node behind, only the device,
+                    // whose step UPDATE does not send.
+                    let said = match offer {
+                        Some(Offer::Update(_)) => update_words::NODES_UP_TO_DATE,
+                        _ => update_words::NOTHING_TO_UPDATE,
+                    };
+                    self.say(TextLine::new(said, Tone::Hint));
                     return;
                 }
                 Some(Some(lock)) => {
@@ -1876,7 +1883,10 @@ impl Core {
         let end = match watch.stop().await {
             Ok(end) => end,
             Err(error) => {
+                // The watch's task panicked and took the link with it, before anything was sent.
                 tracing::error!(%error, "stopping the watch for the update");
+                let closed = TextLine::new(update_words::CLOSED_NOTHING_SENT, Tone::Warning);
+                self.update_outcome = Some(UpdateOutcome::said(closed));
                 return Some(Event::UpdateEnded { link_back: false, ended: true });
             }
         };
@@ -1919,12 +1929,13 @@ impl Core {
         self.held = Held::Nothing;
         self.update = None;
         let event = match ended {
-            Ok(Updated { link: Some(link), bridge, outcome }) => {
+            Ok(Updated { link: Some(link), bridge, pinned, outcome }) => {
                 tracing::info!(outcome = outcome.line.text, "the update ended");
                 let ended = link.ended();
                 self.update_outcome = Some(outcome);
-                // A pinned link is held to one device from now on.
-                self.link_pinned = true;
+                // The task says whether the link it gave back is held to one device: one it never
+                // pinned, with no address to pin to, is pinned by the next UPDATE.
+                self.link_pinned = pinned;
                 self.held = Held::Linked { link, bridge };
                 Event::UpdateEnded { link_back: true, ended }
             }

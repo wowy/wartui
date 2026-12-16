@@ -56,7 +56,8 @@
 //! Only a download that succeeded runs the update ([`Event::Downloaded`]), and one that failed or
 //! was stopped returns to `Idle` with the watch it never stopped ([`Event::DownloadEnded`]). The
 //! update task's end comes back as [`Event::UpdateEnded`]: a watch again, or `NoBridge` when the
-//! transport ended or the task panicked. Anywhere else `Update` is refused with a notice.
+//! transport ended, or the task or the watch it took the link from panicked. Anywhere else `Update`
+//! is refused with a notice.
 //!
 //! **An update locks what would disturb it.** `Disconnect`, `Start`, `OpenPairing` and `PowerCycle`
 //! are refused while `Updating`, saying an update runs: the operator stops it first
@@ -170,8 +171,8 @@ pub(crate) enum Event {
     Downloaded,
     /// The download failed or was stopped. Nothing was sent, and the watch never stopped.
     DownloadEnded,
-    /// The update task ended, with the link given back, or not when the task panicked. `ended`:
-    /// the link given back has ended, or no link reopened.
+    /// The update task ended, with the link given back, or not when the task, or the watch it took
+    /// the link from, panicked. `ended`: the link given back has ended, or no link reopened.
     UpdateEnded { link_back: bool, ended: bool },
 }
 
@@ -244,7 +245,7 @@ pub(crate) enum Said {
     ScanStopping,
     /// `Disconnect`, Start, `OpenPairing`, `PowerCycle` or `Update`, while an update runs.
     Updating,
-    /// The update task panicked, so its link went with it.
+    /// The update task, or the watch it took the link from, panicked, so the link went with it.
     UpdateFailed,
     /// The operator disconnected, and the capture was saved.
     CaptureSaved,

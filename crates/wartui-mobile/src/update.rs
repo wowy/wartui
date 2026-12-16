@@ -16,7 +16,9 @@
 //! or remembered goes to the only one advertising, and after a node restart or a drop could reach
 //! another. Such a link is closed and opened again, named by the address the device announced,
 //! before anything is sent ([`Pin`]). The phone may not pair on it: the operator asked for an
-//! update, not a pairing.
+//! update, not a pairing. The task says whether the link it gives back is held so
+//! ([`Updated::pinned`]): one with no address to pin to is given back as it came, and the next
+//! UPDATE pins it.
 //!
 //! **The nodes' lines come from the task's progress, not the view**, which froze when the watch
 //! stopped. Each node is labeled by its slot on the board the device announced, as the terminal
@@ -123,6 +125,9 @@ pub(crate) struct Updated {
     pub(crate) link: Option<LinkHandle>,
     /// The device as the link last announced it.
     pub(crate) bridge: Option<BridgeInfo>,
+    /// The link is held to one device: opened again by [`Pin`], or held so when the task started,
+    /// with no `Pin` given.
+    pub(crate) pinned: bool,
     pub(crate) outcome: UpdateOutcome,
 }
 
@@ -143,17 +148,18 @@ pub(crate) async fn run(
             match pinned(link, bridge.as_ref(), pin, &mut stop).await {
                 Ok(pinned) => pinned,
                 Err(unpinned) => {
-                    let Unpinned { link, outcome } = *unpinned;
-                    return Updated { link, bridge, outcome };
+                    let Unpinned { link, pinned, outcome } = *unpinned;
+                    return Updated { link, bridge, pinned, outcome };
                 }
             }
         }
         None => (link, bridge),
     };
     let board = bridge.as_ref().map_or(NodeBoard::NoCarrier, |bridge| bridge.node_board);
+    // Past the pin, the link is held to one device.
     let give_back = |link: LinkHandle, outcome| {
         let bridge = link.announced().cloned().or_else(|| bridge.clone());
-        Updated { link: Some(link), bridge, outcome }
+        Updated { link: Some(link), bridge, pinned: true, outcome }
     };
 
     progress.send_modify(|running| running.step = step(words::LISTENING));
@@ -186,9 +192,11 @@ pub(crate) async fn run(
     give_back(link, outcome)
 }
 
-/// Why the link could not be pinned: the link, if one is open, and the outcome.
+/// Why the link could not be pinned: the link, if one is open, whether it is the one opened again,
+/// and the outcome.
 struct Unpinned {
     link: Option<LinkHandle>,
+    pinned: bool,
     outcome: UpdateOutcome,
 }
 
@@ -202,7 +210,8 @@ async fn pinned(
 ) -> Result<(LinkHandle, Option<BridgeInfo>), Box<Unpinned>> {
     let not_reopened = || UpdateOutcome::said(TextLine::new(words::NOT_REOPENED, Tone::Fault));
     let Some(mac) = bridge.map(|bridge| bridge.mac) else {
-        return Err(Box::new(Unpinned { link: Some(link), outcome: not_reopened() }));
+        let unpinned = Unpinned { link: Some(link), pinned: false, outcome: not_reopened() };
+        return Err(Box::new(unpinned));
     };
     link.close().await;
     let opened = BleTransport::with_spec(pin.radio, BridgeSpec::Mac(mac))
@@ -213,7 +222,7 @@ async fn pinned(
         Ok(link) => link,
         Err(error) => {
             tracing::warn!(%error, "opening the link again to pin it");
-            return Err(Box::new(Unpinned { link: None, outcome: not_reopened() }));
+            return Err(Box::new(Unpinned { link: None, pinned: false, outcome: not_reopened() }));
         }
     };
     let notice = &mut |_| {};
@@ -221,18 +230,18 @@ async fn pinned(
         waited = ops::ready(&mut link, Link::Bluetooth, PIN_WITHIN, ops::REPLY_TIMEOUT, notice) => waited,
         () = stopped(stop) => {
             let outcome = UpdateOutcome::said(TextLine::new(words::STOPPED_NOTHING_SENT, Tone::Warning));
-            return Err(Box::new(Unpinned { link: Some(link), outcome }));
+            return Err(Box::new(Unpinned { link: Some(link), pinned: true, outcome }));
         }
     };
     match waited.ready {
         Ok(Some(info)) => Ok((link, Some(info))),
         Ok(None) => {
             tracing::warn!("the device did not answer on the pinned link");
-            Err(Box::new(Unpinned { link: Some(link), outcome: not_reopened() }))
+            Err(Box::new(Unpinned { link: Some(link), pinned: true, outcome: not_reopened() }))
         }
         Err(why) => {
             tracing::warn!(why = crate::wording::not_ready(&why), "the pinned link");
-            Err(Box::new(Unpinned { link: Some(link), outcome: not_reopened() }))
+            Err(Box::new(Unpinned { link: Some(link), pinned: true, outcome: not_reopened() }))
         }
     }
 }
@@ -373,5 +382,109 @@ impl Nodes {
             })
             .collect();
         UpdateRunning { step, nodes, stop_lock: None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::StreamExt as _;
+    use futures_util::future::BoxFuture;
+    use futures_util::stream::BoxStream;
+    use wartui_bridge::pipe::{Connected, RadioError, RadioTraits, Recalled, Sighting};
+    use wartui_bridge::sim::{SimConfig, SimTransport};
+
+    use super::*;
+
+    /// A radio whose scans hear nothing and whose connects never answer.
+    #[derive(Debug)]
+    struct Quiet;
+
+    impl Radio for Quiet {
+        fn traits(&self) -> RadioTraits {
+            RadioTraits { pairs_on_connect: true, macos: false }
+        }
+
+        fn recall<'a>(
+            &'a self,
+            _key: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+            Box::pin(async { Ok(futures_util::stream::pending().boxed()) })
+        }
+
+        fn stop_scan(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+
+        fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn connect<'a>(
+            &'a self,
+            _peer: &'a str,
+            _may_pair: bool,
+        ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn pin() -> Pin {
+        Pin { radio: Arc::new(Quiet), memory: BridgeMemory::none() }
+    }
+
+    /// A simulated link, and the device it announced.
+    async fn announced() -> (LinkHandle, BridgeInfo) {
+        let mut link = SimTransport::new(SimConfig::default()).start().expect("the simulator");
+        let notice = &mut |_| {};
+        let waited = ops::ready(&mut link, Link::Usb, PIN_WITHIN, ops::REPLY_TIMEOUT, notice).await;
+        let info = waited.ready.expect("no failure").expect("an announcement");
+        (link, info)
+    }
+
+    /// Run the update on `link` with no images, stopped before it starts.
+    async fn run_stopped(
+        link: LinkHandle,
+        bridge: Option<BridgeInfo>,
+        pin: Option<Pin>,
+    ) -> Updated {
+        let (_stop, stopped) = watch::channel(true);
+        let (progress, _) = watch::channel(downloading());
+        run(link, bridge, HashMap::new(), pin, stopped, progress).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_gives_back_link_unpinned_when_device_has_not_announced() {
+        // With no address to pin to, the link comes back as it came.
+        let (link, _) = announced().await;
+        let updated = run_stopped(link, None, Some(pin())).await;
+        assert!(!updated.pinned);
+        assert_eq!(updated.outcome.line.text, words::NOT_REOPENED);
+        updated.link.expect("the link given back").close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_gives_back_link_pinned_when_stopped_on_link_opened_again() {
+        let (link, info) = announced().await;
+        let updated = run_stopped(link, Some(info), Some(pin())).await;
+        assert!(updated.pinned);
+        assert_eq!(updated.outcome.line.text, words::STOPPED_NOTHING_SENT);
+        updated.link.expect("the link opened again").close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_gives_back_link_pinned_when_no_pin_is_given() {
+        let (link, info) = announced().await;
+        let updated = run_stopped(link, Some(info), None).await;
+        assert!(updated.pinned);
+        assert_eq!(updated.outcome.line.text, words::STOPPED_NOTHING_SENT);
+        updated.link.expect("the link given back").close().await;
     }
 }

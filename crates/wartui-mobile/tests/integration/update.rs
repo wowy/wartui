@@ -17,8 +17,8 @@ use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, Numbered, ScanIntent, SettingsIntent, Stage,
     UpdateOutcome, wording,
 };
-use wartui_proto::bus::NODE_VERSION;
-use wartui_proto::link::HostToBridge;
+use wartui_proto::bus::{NODE_VERSION, Version};
+use wartui_proto::link::{BRIDGE_VERSION, HostToBridge};
 
 use crate::common::release::{self, OTHER_SUM, TAG};
 use crate::common::{NOWHERE, WAIT, deps, until};
@@ -26,6 +26,8 @@ use crate::common::{NOWHERE, WAIT, deps, until};
 /// The words the app says, for the notices and outcomes the tests read.
 mod words {
     pub const NOTHING_TO_UPDATE: &str = "the device and its nodes are up to date";
+    pub const NODES_UP_TO_DATE: &str =
+        "the nodes are up to date; update the device from a computer";
     pub const STOP_IT_FIRST: &str = "an update is running: stop it first";
     pub const STOPPED_NOTHING_SENT: &str = "update stopped: nothing was sent";
     pub const NO_RELEASE: &str = "this build names no release";
@@ -179,6 +181,33 @@ async fn app_update_offers_nothing_when_fleet_is_current() {
     app.send(update()).expect("the app takes it");
     let model = until(&app, |model| {
         model.notice.as_ref().is_some_and(|n| n.line.text == words::NOTHING_TO_UPDATE)
+    })
+    .await;
+    assert_eq!(model.value.stage, Stage::Idle);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_says_nodes_current_when_only_device_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A patch behind reads every message, and is behind all the same.
+    let device = match BRIDGE_VERSION.patch.checked_sub(1) {
+        Some(patch) => Version { patch, ..BRIDGE_VERSION },
+        None => minor_behind(BRIDGE_VERSION),
+    };
+    let app = app(dir.path(), NOWHERE, move |nodes| SimConfig {
+        fleet_version: NODE_VERSION,
+        bridge_version: device,
+        ..behind(nodes)
+    });
+    app.send(simulate(3)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    // UPDATE sends the nodes alone, so with none behind it offers nothing.
+    assert_eq!(model.value.device.update.offer, None);
+
+    app.send(update()).expect("the app takes it");
+    let model = until(&app, |model| {
+        model.notice.as_ref().is_some_and(|n| n.line.text == words::NODES_UP_TO_DATE)
     })
     .await;
     assert_eq!(model.value.stage, Stage::Idle);

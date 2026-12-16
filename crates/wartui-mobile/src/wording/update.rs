@@ -7,7 +7,8 @@
 //!
 //! **An operator reads "device" and "firmware"**, never the board's parts, and no release URL: a
 //! failed fetch says what failed, not where it went. The terminal names its commands as the fix;
-//! the phone names UPDATE, or switching the device off and on.
+//! the phone names UPDATE, or switching the device off and on, and a computer for the device's own
+//! firmware, which UPDATE does not send.
 
 use wartui_app::ops::RESTART_NODES_TIMEOUT;
 use wartui_app::update::image::ImageError;
@@ -41,6 +42,9 @@ pub const LOCK_UPDATE_APP: &str = "update the app first";
 
 /// The notice for UPDATE with nothing behind.
 pub const NOTHING_TO_UPDATE: &str = "the device and its nodes are up to date";
+
+/// The notice for UPDATE with only the device behind: UPDATE runs the nodes step alone.
+pub const NODES_UP_TO_DATE: &str = "the nodes are up to date; update the device from a computer";
 
 /// The step while the release downloads.
 pub const DOWNLOADING: &str = "downloading the release";
@@ -466,6 +470,7 @@ mod tests {
             LOCK_NO_RELEASE,
             LOCK_UPDATE_APP,
             NOTHING_TO_UPDATE,
+            NODES_UP_TO_DATE,
             DOWNLOADING,
             PINNING,
             LISTENING,
