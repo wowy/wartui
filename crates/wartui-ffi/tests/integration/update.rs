@@ -379,7 +379,10 @@ async fn update_bridge_says_each_percent_once_in_a_row_when_sending() {
 
 /// A local listener serving each `(path, body)` it is asked for, for `requests` requests, and
 /// a 404 for any other path.
-fn serve(files: Vec<(String, Vec<u8>)>, requests: usize) -> (String, std::thread::JoinHandle<()>) {
+pub(crate) fn serve(
+    files: Vec<(String, Vec<u8>)>,
+    requests: usize,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
     let base = format!("http://{}", listener.local_addr().expect("its address"));
     let serving = std::thread::spawn(move || {

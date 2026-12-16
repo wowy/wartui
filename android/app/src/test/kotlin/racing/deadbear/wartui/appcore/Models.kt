@@ -42,6 +42,7 @@ import racing.deadbear.wartui.core.TrailPoint
 import racing.deadbear.wartui.core.TrailSegment
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.Units
+import racing.deadbear.wartui.core.UpdateModel
 import racing.deadbear.wartui.core.Wants
 
 /**
@@ -176,6 +177,7 @@ fun deviceModel(
         faults = emptyList(),
         notes = emptyList(),
         disconnectConfirm = disconnectConfirm,
+        update = UpdateModel(offer = null, running = null, outcome = null),
     )
 
 /** Finding a device before any survey, which a test changes where its case needs. */

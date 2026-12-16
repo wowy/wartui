@@ -47,6 +47,10 @@
 //! receiver talks, the rule the Device tab's receiver card follows. A rate staged as the row hides
 //! steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
 //!
+//! **While an update runs, the model locks every device row `an update is running`.** The update
+//! holds the link, so nothing would take a step or an Apply. The form keeps what it staged, since
+//! `device` still reads the frozen view, and a step on a locked row is ignored as with no device.
+//!
 //! **Apply is one call through the live `Controls`.** `Controls::apply` saves every row of the
 //! edit, the excluded list in force included, and sends the engine no list. A busy engine leaves
 //! everything staged. With no device, Apply saves through `Settings::save` and seeds the form from
@@ -89,6 +93,7 @@ use crate::flow::Stage;
 use crate::model::{TextLine, Tone};
 use crate::wording;
 use crate::wording::settings as words;
+use crate::wording::update as update_words;
 
 /// What the Settings tab shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -323,9 +328,12 @@ const fn group(row: Row) -> Group {
 pub(crate) fn device(stage: Stage, view: Option<&View>) -> Option<&View> {
     match stage {
         Stage::NoBridge | Stage::Connecting => None,
-        Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Stopping | Stage::Summary => {
-            view
-        }
+        Stage::Idle
+        | Stage::WaitingForFix
+        | Stage::Scanning
+        | Stage::Stopping
+        | Stage::Summary
+        | Stage::Updating => view,
     }
 }
 
@@ -334,9 +342,19 @@ pub(crate) fn hidden(row: Row, device: Option<&View>) -> bool {
     row == Row::GpsRate && device.and_then(wording::bridge_receiver).is_none()
 }
 
+/// Why a row holds no value: the form's lock, or an update running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Locked {
+    Form(Lock),
+    Updating,
+}
+
 /// Why `row` of `form` holds no value. With no device every device row is `NoBridge`, whatever
-/// the form says (the module's `//!`).
-fn lock(form: &Form, row: Row, device: Option<&View>) -> Option<Lock> {
+/// the form says, and while an update runs every device row is `Updating` (the module's `//!`).
+fn lock(form: &Form, row: Row, device: Option<&View>, updating: bool) -> Option<Locked> {
+    if updating && group(row) == Group::Bridge {
+        return Some(Locked::Updating);
+    }
     match device {
         Some(view) => form.lock(row, view),
         None => match group(row) {
@@ -344,11 +362,20 @@ fn lock(form: &Form, row: Row, device: Option<&View>) -> Option<Lock> {
             Group::Phone => None,
         },
     }
+    .map(Locked::Form)
+}
+
+/// The words for `locked`.
+const fn locked_words(locked: Locked) -> &'static str {
+    match locked {
+        Locked::Form(lock) => words::lock(lock),
+        Locked::Updating => update_words::UPDATE_RUNNING,
+    }
 }
 
 /// Whether a step reaches `row`: it is neither hidden nor locked.
-fn steps(form: &Form, row: Row, device: Option<&View>) -> bool {
-    !hidden(row, device) && lock(form, row, device).is_none()
+fn steps(form: &Form, row: Row, device: Option<&View>, updating: bool) -> bool {
+    !hidden(row, device) && lock(form, row, device, updating).is_none()
 }
 
 /// The device's rows, as the form reads them: sparse nodes travel with the planner.
@@ -603,9 +630,10 @@ impl Tab {
         self.seeded = seed;
     }
 
-    /// Step `row` by `delta`, unless the model locks or hides it, read against `device`.
-    pub(crate) fn step(&mut self, row: Row, delta: i8, device: Option<&View>) {
-        if steps(&self.form, row, device) {
+    /// Step `row` by `delta`, unless the model locks or hides it, read against `device` and
+    /// whether an update runs.
+    pub(crate) fn step(&mut self, row: Row, delta: i8, device: Option<&View>, updating: bool) {
+        if steps(&self.form, row, device, updating) {
             self.form.step(row, delta);
         }
     }
@@ -829,11 +857,11 @@ pub(crate) fn can_format(device: Option<&View>, controls_live: bool) -> Option<u
 }
 
 /// The card for `row` of `form`, or `None` while it is hidden.
-fn card(form: &Form, row: Row, device: Option<&View>) -> Option<RowCard> {
+fn card(form: &Form, row: Row, device: Option<&View>, updating: bool) -> Option<RowCard> {
     if hidden(row, device) {
         return None;
     }
-    let locked = lock(form, row, device);
+    let locked = lock(form, row, device, updating);
     let value = match locked {
         Some(_) => String::new(),
         None => words::row_value(form, row).unwrap_or_default(),
@@ -861,7 +889,7 @@ fn card(form: &Form, row: Row, device: Option<&View>) -> Option<RowCard> {
         group: group(row),
         kind,
         value: TextLine::new(value, Tone::Text),
-        lock: locked.map(|locked| TextLine::new(words::lock(locked), Tone::Hint)),
+        lock: locked.map(|locked| TextLine::new(locked_words(locked), Tone::Hint)),
         can_step_down: moves(-1),
         can_step_up: moves(1),
         note,
@@ -878,9 +906,10 @@ pub(crate) fn model(
     controls_live: bool,
 ) -> SettingsModel {
     let device = device(stage, view);
+    let updating = stage == Stage::Updating;
     let form = &tab.form;
     SettingsModel {
-        rows: ROWS.into_iter().filter_map(|row| card(form, row, device)).collect(),
+        rows: ROWS.into_iter().filter_map(|row| card(form, row, device, updating)).collect(),
         bridge_title: device
             .and_then(|view| view.bridge.as_ref())
             .map(|bridge| TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text)),
@@ -1067,6 +1096,39 @@ mod tests {
     }
 
     #[test]
+    fn settings_model_locks_bridge_rows_when_an_update_runs() {
+        let view = view(&reporting());
+        let tab = idle(&view);
+
+        let model = model(&tab, Stage::Updating, Some(&view), false);
+
+        assert!(model.bridge_title.is_some(), "the frozen view still names the device");
+        for card in &model.rows {
+            let lock = card.lock.as_ref().map(|lock| lock.text.as_str());
+            match card.group {
+                Group::Bridge => {
+                    assert_eq!(lock, Some(update_words::UPDATE_RUNNING), "{:?}", card.row);
+                    assert!(!card.can_step_down && !card.can_step_up, "{:?}", card.row);
+                }
+                Group::Phone => assert_eq!(lock, None, "{:?}", card.row),
+            }
+        }
+    }
+
+    #[test]
+    fn settings_tab_ignores_step_on_bridge_row_when_an_update_runs() {
+        let view = view(&reporting());
+        let mut tab = idle(&view);
+        let device = device(Stage::Updating, Some(&view));
+        assert!(device.is_some(), "the form keeps reading the frozen view");
+
+        tab.step(Row::Pool, 1, device, true);
+        assert!(!tab.dirty(), "the locked row did not step");
+        tab.step(Row::WaitForFix, 1, device, true);
+        assert!(tab.dirty(), "a phone row still steps");
+    }
+
+    #[test]
     fn settings_model_locks_bridge_rows_when_no_bridge_is_connected() {
         let tab = offline(&kept(""));
 
@@ -1116,7 +1178,7 @@ mod tests {
 
         // Hidden, so a step does not reach it.
         let mut tab = idle(&silent);
-        tab.step(Row::GpsRate, 1, Some(&silent));
+        tab.step(Row::GpsRate, 1, Some(&silent), false);
         assert!(!tab.dirty());
     }
 
@@ -1286,7 +1348,7 @@ mod tests {
         let (settings, _store) = stored("");
         let view = view(&reporting());
         let mut tab = Tab::new(Form::open(&view, &settings));
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
         let (commands, _received) = mpsc::channel(8);
         let controls = Controls::new(commands, settings.clone());
 
@@ -1295,7 +1357,7 @@ mod tests {
 
         assert!(tab.dirty(), "the pool stays staged");
         assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
-        tab.step(Row::Pool, -1, Some(&view));
+        tab.step(Row::Pool, -1, Some(&view), false);
         assert!(!tab.dirty(), "only the row made the tab dirty");
         assert_eq!(tab.form.excluded(), ["HomeNet"]);
     }
@@ -1311,7 +1373,7 @@ mod tests {
         let edit = ListEdit::Add("HomeNet".to_owned());
         assert_eq!(tab.edit_excluded(edit, Put::Live(&controls), clock()), None);
         assert!(matches!(received.try_recv(), Ok(Command::SetExcludedSsids { .. })));
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
 
         let applying = tab.apply_live(&controls, &snapshot, clock());
 
@@ -1329,12 +1391,12 @@ mod tests {
         let mut tab = idle(&view);
         assert!(!model(&tab, Stage::Idle, Some(&view), true).dirty);
 
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
         let moved = model(&tab, Stage::Idle, Some(&view), true);
         assert!(moved.dirty);
         assert_eq!(shown(&moved, Row::Pool).value.text, ChannelPool::Eu.to_string());
 
-        tab.step(Row::Pool, -1, Some(&view));
+        tab.step(Row::Pool, -1, Some(&view), false);
         assert!(!model(&tab, Stage::Idle, Some(&view), true).dirty, "moved back");
     }
 
@@ -1362,7 +1424,7 @@ mod tests {
         assert_eq!(shown(&before, Row::Pool).kind, RowKind::Stepper);
         assert_eq!(shown(&before, Row::Fan).kind, RowKind::Stepper);
 
-        tab.step(Row::WardriveEsp, -1, Some(&view));
+        tab.step(Row::WardriveEsp, -1, Some(&view), false);
 
         let after = model(&tab, Stage::Idle, Some(&view), true);
         let esp = shown(&after, Row::WardriveEsp);
@@ -1384,7 +1446,7 @@ mod tests {
         assert_eq!(shown(&followed, Row::Pool).value.text, ChannelPool::Us.to_string());
 
         // Staged, the form stands.
-        tab.step(Row::Fan, 1, Some(&us));
+        tab.step(Row::Fan, 1, Some(&us), false);
         let eu = view(&Snapshot { pool: Some(ChannelPool::Eu), ..reporting() });
         tab.follow(Form::open(&eu, &settings), None, false, clock());
         let staged = model(&tab, Stage::Idle, Some(&eu), true);
@@ -1420,7 +1482,7 @@ mod tests {
         // The form itself steps both with no device.
         let mut tab = offline(&kept(""));
         for row in [Row::Bluetooth, Row::GpsRate, Row::Pool] {
-            tab.step(row, 1, None);
+            tab.step(row, 1, None, false);
         }
         assert!(!tab.dirty());
 
@@ -1429,7 +1491,7 @@ mod tests {
         let mut tab = idle(&view);
         let sparse = shown(&model(&tab, Stage::Idle, Some(&view), true), Row::SparseNodes).clone();
         assert_eq!(sparse.lock.map(|lock| lock.text).as_deref(), Some("even plan"));
-        tab.step(Row::SparseNodes, 1, Some(&view));
+        tab.step(Row::SparseNodes, 1, Some(&view), false);
         assert!(!tab.dirty());
     }
 
@@ -1438,7 +1500,7 @@ mod tests {
         let snapshot = reporting();
         let view = view(&snapshot);
         let mut tab = idle(&view);
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
         let (commands, mut received) = mpsc::channel(1);
         let controls = Controls::new(commands, kept(""));
         controls.command(Command::OpenPairing).expect("room for one");
@@ -1459,7 +1521,7 @@ mod tests {
         let snapshot = reporting();
         let view = view(&snapshot);
         let mut tab = idle(&view);
-        tab.step(Row::Fan, 1, Some(&view));
+        tab.step(Row::Fan, 1, Some(&view), false);
         let (commands, received) = mpsc::channel(8);
         let controls = Controls::new(commands, kept(""));
         let at = clock();
@@ -1479,7 +1541,7 @@ mod tests {
         assert_eq!(shown(&held, Row::Fan).value.text, "45%");
         assert!(!held.dirty);
         // A step starts from the value applied.
-        tab.step(Row::Fan, 1, Some(&old));
+        tab.step(Row::Fan, 1, Some(&old), false);
         let stepped = model(&tab, Stage::Idle, Some(&old), true);
         assert_eq!(shown(&stepped, Row::Fan).value.text, "50%");
     }
@@ -1523,7 +1585,7 @@ mod tests {
         tab.follow(Form::open(&old, &kept("")), None, false, at);
 
         // Back at the reported value, which `Form::edit` leaves out.
-        tab.step(Row::Fan, -1, Some(&old));
+        tab.step(Row::Fan, -1, Some(&old), false);
         let (commands, mut again) = mpsc::channel(8);
         let applying = tab.apply_live(&Controls::new(commands, kept("")), &reporting(), at);
 
@@ -1538,7 +1600,7 @@ mod tests {
         let snapshot = reporting();
         let (old, settings) = (view(&snapshot), kept(""));
         let mut tab = idle(&old);
-        tab.step(Row::Pool, 1, Some(&old));
+        tab.step(Row::Pool, 1, Some(&old), false);
         let (commands, _received) = mpsc::channel(8);
         let controls = Controls::new(commands, kept(""));
         let at = clock();
@@ -1598,7 +1660,7 @@ mod tests {
 
         // With a device row staged too, one notice says both.
         let mut tab = idle(&view);
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
         tab.ask_format(8, 60_350);
         let notice = tab.follow(Form::offline(&settings), Some(Device::Went), false, clock());
         assert_eq!(
@@ -1613,7 +1675,7 @@ mod tests {
     fn settings_model_drops_staged_rate_when_receiver_goes_quiet() {
         let talks = view(&talking());
         let mut tab = idle(&talks);
-        tab.step(Row::GpsRate, 1, Some(&talks));
+        tab.step(Row::GpsRate, 1, Some(&talks), false);
         assert_eq!(tab.form.edit().gps_rate, Some(2));
 
         let silent = view(&reporting());
@@ -1644,14 +1706,14 @@ mod tests {
         let (settings, _store) = stored("");
         let view = view(&reporting());
         let mut tab = Tab::new(Form::open(&view, &settings));
-        tab.step(Row::Pool, 1, Some(&view));
+        tab.step(Row::Pool, 1, Some(&view), false);
 
         assert_eq!(tab.save_key(&settings, KeyName::WigleToken, "exampletoken789"), None);
 
         assert!(tab.dirty());
         assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu), "the row stays staged");
         // Only the row makes the tab dirty.
-        tab.step(Row::Pool, -1, Some(&view));
+        tab.step(Row::Pool, -1, Some(&view), false);
         assert!(!tab.dirty());
         assert_eq!(settings.saved().api_keys.wigle_token, "exampletoken789");
     }
@@ -1676,7 +1738,7 @@ mod tests {
         let snapshot = reporting();
         let view = view(&snapshot);
         let mut tab = Tab::new(Form::open(&view, &settings));
-        tab.step(Row::Fan, 1, Some(&view));
+        tab.step(Row::Fan, 1, Some(&view), false);
         let (commands, _received) = mpsc::channel(8);
         let controls = Controls::new(commands, settings.clone());
         let at = clock();
@@ -1694,7 +1756,7 @@ mod tests {
         let ended = model(&tab, Stage::Idle, Some(&old), true);
         assert_eq!((ended.keys.wigle_name.clone(), ended.dirty), (name.clone(), false), "ended");
 
-        tab.step(Row::Pool, 1, Some(&old));
+        tab.step(Row::Pool, 1, Some(&old), false);
         let applying = tab.apply_live(&controls, &snapshot, at + HOLD_FOR);
         assert!(matches!(applying, Applying::Done(_)), "{applying:?}");
         assert_eq!(settings.saved().api_keys.wigle_name, "AIDexamplename");
@@ -1744,11 +1806,11 @@ mod tests {
         for (refusing, key) in [(false, "newkey000111"), (true, "newkey000222")] {
             store.refusing.store(refusing, Ordering::Relaxed);
             let mut tab = offline(&settings);
-            tab.step(Row::WaitForFix, 1, None);
+            tab.step(Row::WaitForFix, 1, None, false);
             said.push(done(tab.apply_offline(&settings)));
             said.extend(tab.save_key(&settings, KeyName::Wdgwars, key));
             let mut tab = Tab::new(Form::open(&view, &settings));
-            tab.step(Row::Fan, 1, Some(&view));
+            tab.step(Row::Fan, 1, Some(&view), false);
             said.push(done(tab.apply_live(&controls, &snapshot, clock())));
         }
 

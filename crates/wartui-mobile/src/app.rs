@@ -95,6 +95,17 @@
 //! Apply holds the form it applied until the device's reports show it (`settings`'s `//!`). The
 //! device's answer to a format shows once, by its id, as a power-cycle's does.
 //!
+//! **An update is held like the watch, and owns the link while it runs** (`crate::update`). Its
+//! download runs on the blocking pool first, while the watch still holds the link, so a failed or
+//! stopped download leaves the watch running and sends nothing. Only a download that succeeded
+//! stops the watch and hands its link to the update task. While the download runs, the watch
+//! keeps the link but takes no command: the Settings tab shows the device locked, and a setting
+//! or a format sent then would be cut off when the update takes the link. A download's report
+//! carries its number, and one stopped or overtaken by a close is dropped. The task gives the link
+//! back when it ends, and a watch starts on it. A stop asks the task to stop, which leaves every
+//! node with a firmware that runs. How the update ended stays on the Device tab until it is
+//! dismissed or the next UPDATE starts.
+//!
 //! **The map's WDGWars territories are one more job on the job channel**, one at a time, run by
 //! `map::territory`'s `Overlay`, which says when to ask and holds no key. The task holds the key
 //! and builds the request's client for each job. Each job plans and fetches on the blocking pool,
@@ -109,7 +120,7 @@
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
 //! the window is open or a scan start would be held, publishing only on change.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -133,13 +144,16 @@ use wartui_app::session::{
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{ApiKeys, Link, Settings};
 use wartui_app::territory::Client;
+use wartui_app::update::image::NodeImage;
+use wartui_app::update::offer::{self, Offer};
+use wartui_app::update::release::Releases;
 use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble;
 use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
-use wartui_bridge::{BridgeInfo, DisconnectCause, LinkHandle};
+use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
@@ -148,14 +162,16 @@ use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::ubx;
-use wartui_proto::bus::Slot;
+use wartui_proto::bus::{Board, Slot};
 use wartui_proto::link::BRIDGE_VERSION;
 
 use crate::captures::{
     self, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
     UploadWhich,
 };
-use crate::device::{self, Cause, ConnectModel, DeviceIntent};
+use crate::device::{
+    self, Cause, ConnectModel, DeviceIntent, UpdateOutcome, UpdateRunning, UpdateShown,
+};
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
@@ -165,9 +181,11 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
+use crate::update::{self, DownloadError, Pin, Updated};
 use crate::wording;
 use crate::wording::captures as words;
 use crate::wording::settings as settings_words;
+use crate::wording::update as update_words;
 
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
@@ -218,6 +236,8 @@ pub struct Deps {
     pub build: HostBuild,
     /// Where each upload site is reached: `Endpoints::live()` in a shipped app.
     pub endpoints: Endpoints,
+    /// Where UPDATE fetches a release's images: `Releases::live()` in a shipped app.
+    pub releases: Releases,
 }
 
 /// Where the app keeps its files.
@@ -227,7 +247,8 @@ pub struct Dirs {
     pub captures: PathBuf,
     /// Files the app removes when it is done with them.
     pub temp: PathBuf,
-    /// Files the app keeps that are not captures: `territories.db`, the WDGWars territory cache.
+    /// Files the app keeps that are not captures: `territories.db`, the WDGWars territory cache,
+    /// and the release images an update downloads, under `firmware/`.
     pub data: PathBuf,
 }
 
@@ -432,7 +453,7 @@ async fn run(
             },
             heard = heard(&mut core.held, core.over) => core.heard(heard).await,
             // The core holds a sender, so the channel never closes.
-            Some(job) = done.recv() => core.done(job),
+            Some(job) = done.recv() => core.done(job).await,
             () = expiry(core.notice_until) => {
                 core.notice = None;
                 core.notice_until = None;
@@ -499,6 +520,8 @@ enum Held {
     Capturing { session: Session, snapshots: watch::Receiver<Arc<Snapshot>> },
     /// A capture stopping.
     Stopping { stop: JoinHandle<Result<SessionEnd, Panicked>> },
+    /// An update's task, which holds the link, and what it reports as it goes.
+    Updating { task: JoinHandle<Updated>, progress: watch::Receiver<UpdateRunning> },
 }
 
 /// What the held thing said.
@@ -512,6 +535,10 @@ enum Heard {
     Stopped(Box<Result<Result<SessionEnd, Panicked>, JoinError>>),
     /// The survey ended.
     Surveyed(Result<Result<Vec<Sighting>, RadioError>, JoinError>),
+    /// The update reported progress.
+    UpdateProgress,
+    /// The update's task ended. Boxed: what it gives back is large.
+    Updated(Box<Result<Updated, JoinError>>),
 }
 
 /// The next thing `held` says, or never while it says nothing.
@@ -526,6 +553,11 @@ async fn heard(held: &mut Held, over: Option<LinkOver>) -> Heard {
         }
         Held::Stopping { stop } => Heard::Stopped(Box::new(stop.await)),
         Held::Surveying { task, .. } => Heard::Surveyed(task.await),
+        Held::Updating { task, progress } => tokio::select! {
+            biased;
+            ended = task => Heard::Updated(Box::new(ended)),
+            Ok(()) = progress.changed() => Heard::UpdateProgress,
+        },
         Held::Nothing | Held::Linked { .. } => std::future::pending().await,
     }
 }
@@ -542,6 +574,8 @@ enum Done {
     Upload(batch::Report),
     /// A share's files are ready, or not.
     Shared { capture: String, to: ShareTo, result: Result<Result<Shared, TextLine>, Unwound> },
+    /// An update's download ended. Only the download numbered `seq`, the latest, counts.
+    Downloaded { seq: u64, result: Result<HashMap<Board, NodeImage>, DownloadError> },
     /// The territory job planned a region and is fetching it.
     TerritoryFetching,
     /// The territory job ended.
@@ -665,6 +699,30 @@ struct Core {
     wdgwars: String,
     /// The territory cache.
     territories: PathBuf,
+    /// Where UPDATE fetches a release's images.
+    releases: Releases,
+    /// Where UPDATE caches them.
+    firmware: PathBuf,
+    /// The device as its latest snapshot announced it, for UPDATE's offer.
+    device: Option<BridgeCore>,
+    /// The link held is held to one device (`link`'s `//!`).
+    link_pinned: bool,
+    /// The update under way.
+    update: Option<UpdateTask>,
+    /// The number of the latest download asked for.
+    download_seq: u64,
+    /// How the last update ended, until it is dismissed or the next starts.
+    update_outcome: Option<UpdateOutcome>,
+}
+
+/// An update, as the task holds it.
+enum UpdateTask {
+    /// The download numbered `seq` runs.
+    Downloading { seq: u64 },
+    /// The images are downloaded, for the run about to start.
+    Downloaded { images: HashMap<Board, NodeImage> },
+    /// The update's task runs, and `stop` asks it to stop.
+    Running { stop: watch::Sender<bool> },
 }
 
 /// The Map tab, as the task holds it.
@@ -756,6 +814,13 @@ impl Core {
             },
             tab,
             form_live: false,
+            releases: deps.releases,
+            firmware: deps.dirs.data.join(update::FIRMWARE_DIR),
+            device: None,
+            link_pinned: false,
+            update: None,
+            download_seq: 0,
+            update_outcome: None,
             overlay: Overlay::new(!wdgwars_key.is_empty()),
             wdgwars_key,
             wdgwars,
@@ -769,6 +834,8 @@ impl Core {
         let stage = self.at.stage();
         let wants = Wants::of(stage);
         let units = self.tab.units();
+        let offer = self.offer();
+        let running = self.update_running();
         AppModel {
             stage,
             wants: Wants { location: wants.location || self.map.visible, ..wants },
@@ -786,6 +853,11 @@ impl Core {
                 self.pairing(),
                 self.sky,
                 units,
+                UpdateShown {
+                    offer: offer.as_ref(),
+                    running: running.as_ref(),
+                    outcome: self.update_outcome.as_ref(),
+                },
             ),
             scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref(), units),
             map: map::model(
@@ -801,6 +873,25 @@ impl Core {
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
+        }
+    }
+
+    /// What UPDATE offers for the device and the view held, or `None` with neither.
+    fn offer(&self) -> Option<Offer> {
+        let (core, view) = (self.device.as_ref()?, self.view.as_ref()?);
+        Some(Offer::of(offer::Device::from(core), &view.nodes, self.build.release_tag.as_deref()))
+    }
+
+    /// The update running, as the model shows it.
+    fn update_running(&self) -> Option<UpdateRunning> {
+        match self.update.as_ref()? {
+            UpdateTask::Downloading { .. } | UpdateTask::Downloaded { .. } => {
+                Some(update::downloading())
+            }
+            UpdateTask::Running { .. } => match &self.held {
+                Held::Updating { progress, .. } => Some(progress.borrow().clone()),
+                _ => None,
+            },
         }
     }
 
@@ -913,22 +1004,41 @@ impl Core {
         }
     }
 
-    /// The controls of the watch or the capture held.
-    fn controls(&self) -> Option<Controls> {
+    /// The controls of the watch or the capture held, with its snapshots. None while an update
+    /// runs: the watch keeps the link through the download but takes no command (the module's
+    /// `//!`).
+    fn commanded(&self) -> Option<(Controls, &watch::Receiver<Arc<Snapshot>>)> {
+        if self.at == At::Updating {
+            return None;
+        }
+        self.held_controls()
+    }
+
+    /// The controls of the watch or the capture held, with its snapshots, whatever the stage.
+    /// Only the sky takes them while an update downloads: it sets which sentences the receiver
+    /// sends, a setting each status poll writes again, so a download cut short leaves nothing half
+    /// done, and the watch that runs on shows the sky the operator asked for.
+    fn held_controls(&self) -> Option<(Controls, &watch::Receiver<Arc<Snapshot>>)> {
         match &self.held {
-            Held::Watching { watch, .. } => Some(watch.controls()),
-            Held::Capturing { session, .. } => Some(session.controls()),
+            Held::Watching { watch, snapshots } => Some((watch.controls(), snapshots)),
+            Held::Capturing { session, snapshots } => Some((session.controls(), snapshots)),
             Held::Nothing
             | Held::Surveying { .. }
             | Held::Opening { .. }
             | Held::Linked { .. }
-            | Held::Stopping { .. } => None,
+            | Held::Stopping { .. }
+            | Held::Updating { .. } => None,
         }
+    }
+
+    /// The controls of the watch or the capture held, while they take commands.
+    fn controls(&self) -> Option<Controls> {
+        self.commanded().map(|(controls, _)| controls)
     }
 
     /// Whether a watch or a capture is held, whose controls take commands.
     fn controls_live(&self) -> bool {
-        matches!(self.held, Held::Watching { .. } | Held::Capturing { .. })
+        self.commanded().is_some()
     }
 
     /// The problem `cause` names for the link being opened.
@@ -958,6 +1068,36 @@ impl Core {
             && let Some(why) = scan::can_start(self.at.stage(), self.view.as_ref())
         {
             self.say(why);
+            return;
+        }
+        if let Intent::Device(DeviceIntent::Update) = intent
+            && matches!(self.at, At::Idle | At::Summary)
+        {
+            let up = self.view.as_ref().is_some_and(|view| view.link.up);
+            let offer = self.offer();
+            let offered = device::offer(self.at.stage(), offer.as_ref(), up);
+            match offered.map(|offered| offered.lock) {
+                None => {
+                    // An `Offer::Update` that offers nothing has no node behind, only the device,
+                    // whose step UPDATE does not send.
+                    let said = match offer {
+                        Some(Offer::Update(_)) => update_words::NODES_UP_TO_DATE,
+                        _ => update_words::NOTHING_TO_UPDATE,
+                    };
+                    self.say(TextLine::new(said, Tone::Hint));
+                    return;
+                }
+                Some(Some(lock)) => {
+                    self.say(TextLine::new(lock.text, Tone::Warning));
+                    return;
+                }
+                Some(None) => {}
+            }
+        }
+        if let Intent::Device(DeviceIntent::DismissUpdate) = intent {
+            if self.update.is_none() {
+                self.update_outcome = None;
+            }
             return;
         }
         if let Intent::Device(DeviceIntent::ConnectUsb) = intent
@@ -1009,6 +1149,9 @@ impl Core {
             }
             Heard::Stopped(ended) => self.stopped(*ended).await,
             Heard::Surveyed(ended) => self.surveyed(ended).await,
+            // The model reads the progress.
+            Heard::UpdateProgress => {}
+            Heard::Updated(ended) => self.updated(*ended).await,
         }
     }
 
@@ -1143,6 +1286,7 @@ impl Core {
         };
         let over = self.over.unwrap_or(LinkOver::Simulated);
         let view = View::of(&snapshot, link::link(over));
+        self.device = snapshot.bridge.as_ref().map(BridgeInfo::core);
         self.anchor(view.bridge_status.map(|status| status.pairing));
         let answered = self.view.as_ref().and_then(|view| view.answers.power.as_ref());
         if let Some(answer) = &view.answers.power
@@ -1273,7 +1417,8 @@ impl Core {
             }
             Effect::ShowSky(on) => {
                 self.sky = on;
-                if let Some(controls) = self.controls() {
+                // With an update's task held, the next watch takes `self.sky`.
+                if let Some((controls, _)) = self.held_controls() {
                     controls.show_sky(on);
                 }
                 None
@@ -1306,6 +1451,9 @@ impl Core {
                 }
                 None
             }
+            Effect::Download => self.download(),
+            Effect::RunUpdate => self.run_update().await,
+            Effect::StopUpdate => self.stop_update(),
             Effect::Say(said) => {
                 let file = self.capture_file();
                 self.say(wording::said(said, file.as_deref()));
@@ -1399,12 +1547,14 @@ impl Core {
             LinkOver::Simulated => self.settings.clone().simulated(),
         };
         self.view = None;
+        self.device = None;
         self.waiting = None;
         self.announced = None;
         let (radio, ports) = (self.radio.as_ref(), self.ports.as_ref());
         match link::open(opening, radio, ports, &self.simulator, &self.settings) {
-            Ok(link) => {
+            Ok(link::Opened { link, pinned }) => {
                 self.over = Some(over);
+                self.link_pinned = pinned;
                 self.held = Held::Opening { link, notices: Vec::new() };
                 let connecting = match over {
                     LinkOver::Bluetooth => {
@@ -1452,13 +1602,35 @@ impl Core {
                     None
                 }
             },
+            Held::Updating { task, .. } => {
+                if let Some(UpdateTask::Running { stop }) = &self.update {
+                    stop.send_replace(true);
+                }
+                match task.await {
+                    Ok(updated) => {
+                        self.update_outcome = Some(updated.outcome);
+                        updated.link
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "the update's task");
+                        None
+                    }
+                }
+            }
         };
+        // A download still running is dropped: its report no longer counts.
+        if let Some(UpdateTask::Downloading { .. } | UpdateTask::Downloaded { .. }) = self.update {
+            let closed = TextLine::new(update_words::CLOSED_NOTHING_SENT, Tone::Warning);
+            self.update_outcome = Some(UpdateOutcome::said(closed));
+        }
+        self.update = None;
         if let Some(link) = link {
             link.close().await;
             tracing::info!("link closed");
         }
         self.over = None;
         self.view = None;
+        self.device = None;
         self.waiting = None;
         self.announced = None;
         self.pairing_anchor = None;
@@ -1643,6 +1815,146 @@ impl Core {
     }
 }
 
+/// UPDATE.
+impl Core {
+    /// Download the images the offer needs, on the blocking pool, with the watch still running.
+    fn download(&mut self) -> Option<Event> {
+        let Some(Offer::Update(steps)) = self.offer() else {
+            // `intent` refuses an Update with no offer to run; the flow moved on regardless.
+            return Some(Event::DownloadEnded);
+        };
+        let rows = self.view.as_ref().map(|view| view.nodes.as_slice()).unwrap_or_default();
+        let boards = update::boards(&steps.nodes, rows);
+        self.update_outcome = None;
+        self.download_seq += 1;
+        let seq = self.download_seq;
+        self.update = Some(UpdateTask::Downloading { seq });
+        tracing::info!(tag = steps.tag, ?boards, "downloading the release");
+        let (releases, cache, jobs) =
+            (self.releases.clone(), self.firmware.clone(), self.jobs.clone());
+        tokio::task::spawn_blocking(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                update::download(&releases, &steps.tag, &cache, &boards)
+            }));
+            let result = result.unwrap_or(Err(DownloadError::Panicked));
+            let _ = jobs.send(Done::Downloaded { seq, result });
+        });
+        None
+    }
+
+    /// The download numbered `seq` ended: run the update on what it fetched, or say why not.
+    async fn downloaded(
+        &mut self,
+        seq: u64,
+        result: Result<HashMap<Board, NodeImage>, DownloadError>,
+    ) {
+        if !matches!(self.update, Some(UpdateTask::Downloading { seq: current }) if current == seq)
+        {
+            return;
+        }
+        match result {
+            Ok(images) => {
+                self.update = Some(UpdateTask::Downloaded { images });
+                self.feed(Event::Downloaded).await;
+            }
+            Err(error) => {
+                tracing::warn!(?error, "the download failed");
+                let line = TextLine::new(update_words::download(&error), Tone::Fault);
+                self.update_outcome = Some(UpdateOutcome::said(line));
+                self.update = None;
+                self.feed(Event::DownloadEnded).await;
+            }
+        }
+    }
+
+    /// Stop the watch and hand its link to the update's task, with the images downloaded.
+    async fn run_update(&mut self) -> Option<Event> {
+        let Some(UpdateTask::Downloaded { images }) = self.update.take() else {
+            return Some(Event::DownloadEnded);
+        };
+        let watch = match std::mem::take(&mut self.held) {
+            Held::Watching { watch, .. } => watch,
+            other => {
+                // Only a watch is held in `Idle` and `Summary`.
+                self.held = other;
+                return Some(Event::DownloadEnded);
+            }
+        };
+        let end = match watch.stop().await {
+            Ok(end) => end,
+            Err(error) => {
+                // The watch's task panicked and took the link with it, before anything was sent.
+                tracing::error!(%error, "stopping the watch for the update");
+                let closed = TextLine::new(update_words::CLOSED_NOTHING_SENT, Tone::Warning);
+                self.update_outcome = Some(UpdateOutcome::said(closed));
+                return Some(Event::UpdateEnded { link_back: false, ended: true });
+            }
+        };
+        let pin = match (self.link_pinned, &self.radio) {
+            (false, Some(radio)) => {
+                Some(Pin { radio: Arc::clone(radio), memory: self.settings.memory() })
+            }
+            (true, _) | (false, None) => None,
+        };
+        let (stop, stopped) = watch::channel(false);
+        let (said, progress) = watch::channel(update::downloading());
+        let task = tokio::spawn(update::run(end.link, end.bridge, images, pin, stopped, said));
+        self.update = Some(UpdateTask::Running { stop });
+        self.held = Held::Updating { task, progress };
+        None
+    }
+
+    /// Stop the download, which sends nothing, or ask the update's task to stop.
+    fn stop_update(&mut self) -> Option<Event> {
+        match &self.update {
+            Some(UpdateTask::Downloading { .. } | UpdateTask::Downloaded { .. }) => {
+                let stopped = TextLine::new(update_words::STOPPED_NOTHING_SENT, Tone::Warning);
+                self.update_outcome = Some(UpdateOutcome::said(stopped));
+                self.update = None;
+                Some(Event::DownloadEnded)
+            }
+            Some(UpdateTask::Running { stop }) => {
+                stop.send_replace(true);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// The update's task ended: hold the link it gave back, keep how it ended, and watch again.
+    async fn updated(&mut self, ended: Result<Updated, JoinError>) {
+        if !matches!(self.held, Held::Updating { .. }) {
+            return;
+        }
+        self.held = Held::Nothing;
+        self.update = None;
+        let event = match ended {
+            Ok(Updated { link: Some(link), bridge, pinned, outcome }) => {
+                tracing::info!(outcome = outcome.line.text, "the update ended");
+                let ended = link.ended();
+                self.update_outcome = Some(outcome);
+                // The task says whether the link it gave back is held to one device: one it never
+                // pinned, with no address to pin to, is pinned by the next UPDATE.
+                self.link_pinned = pinned;
+                self.held = Held::Linked { link, bridge };
+                Event::UpdateEnded { link_back: true, ended }
+            }
+            Ok(Updated { link: None, outcome, .. }) => {
+                tracing::warn!(outcome = outcome.line.text, "the update ended with no link");
+                self.update_outcome = Some(outcome);
+                Event::UpdateEnded { link_back: true, ended: true }
+            }
+            Err(error) => {
+                tracing::error!(%error, "the update's task");
+                let line = TextLine::new(update_words::STOPPED_UNEXPECTEDLY, Tone::Fault);
+                self.update_outcome = Some(UpdateOutcome::said(line));
+                Event::UpdateEnded { link_back: false, ended: true }
+            }
+        };
+        self.feed(event).await;
+    }
+}
+
 /// The Settings tab.
 impl Core {
     /// A fresh seed of the form: the device's view once it has announced itself, else the saved
@@ -1675,7 +1987,9 @@ impl Core {
     fn settings_intent(&mut self, intent: SettingsIntent) {
         let device = settings::device(self.at.stage(), self.view.as_ref());
         match intent {
-            SettingsIntent::Step { row, delta } => self.tab.step(row, delta, device),
+            SettingsIntent::Step { row, delta } => {
+                self.tab.step(row, delta, device, self.at == At::Updating);
+            }
             SettingsIntent::SetKey { key, text } => {
                 let failed = self.tab.save_key(&self.settings, key, &text);
                 // The Captures cards follow the keys.
@@ -1710,19 +2024,8 @@ impl Core {
     /// Put what is staged in force: through the watch's or the capture's controls, or saved with
     /// no device. Between the two, nothing takes it and it stays staged.
     fn apply_settings(&mut self) {
-        let live = match &self.held {
-            Held::Watching { watch, snapshots } => {
-                Some((watch.controls(), snapshots.borrow().clone()))
-            }
-            Held::Capturing { session, snapshots } => {
-                Some((session.controls(), snapshots.borrow().clone()))
-            }
-            Held::Nothing
-            | Held::Surveying { .. }
-            | Held::Opening { .. }
-            | Held::Linked { .. }
-            | Held::Stopping { .. } => None,
-        };
+        let live =
+            self.commanded().map(|(controls, snapshots)| (controls, snapshots.borrow().clone()));
         let applying = match live {
             Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
             None => {
@@ -1731,6 +2034,9 @@ impl Core {
                     Stage::NoBridge | Stage::Connecting => self.tab.apply_offline(&self.settings),
                     Stage::Stopping => {
                         Applying::Staged(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
+                    }
+                    Stage::Updating => {
+                        Applying::Staged(TextLine::new(update_words::STOP_IT_FIRST, Tone::Warning))
                     }
                     Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Summary => {
                         Applying::Staged(TextLine::new(wording::ENGINE_BUSY, Tone::Warning))
@@ -1754,6 +2060,9 @@ impl Core {
                 Stage::NoBridge | Stage::Connecting => Put::Offline(&self.settings),
                 Stage::Stopping => {
                     Put::Refused(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
+                }
+                Stage::Updating => {
+                    Put::Refused(TextLine::new(update_words::STOP_IT_FIRST, Tone::Warning))
                 }
                 Stage::Idle | Stage::WaitingForFix | Stage::Scanning | Stage::Summary => {
                     Put::Refused(TextLine::new(wording::ENGINE_BUSY, Tone::Warning))
@@ -1782,6 +2091,9 @@ impl Core {
             },
             None if self.at.stage() == Stage::Stopping => {
                 TextLine::new(wording::SCAN_STOPPING, Tone::Warning)
+            }
+            None if self.at.stage() == Stage::Updating => {
+                TextLine::new(update_words::STOP_IT_FIRST, Tone::Warning)
             }
             None => TextLine::new(wording::ENGINE_BUSY, Tone::Warning),
         };
@@ -1949,8 +2261,9 @@ impl Core {
     }
 
     /// Take a job's report.
-    fn done(&mut self, done: Done) {
+    async fn done(&mut self, done: Done) {
         match done {
+            Done::Downloaded { seq, result } => self.downloaded(seq, result).await,
             Done::TerritoryFetching => self.overlay.fetching(),
             Done::Territory(report) => {
                 let report = report.unwrap_or_else(|Unwound| {
@@ -2097,7 +2410,7 @@ impl Core {
     fn running(&self) -> Option<&Path> {
         match self.at {
             At::WaitingForFix | At::Scanning | At::Stopping(_) => self.capture.as_deref(),
-            At::NoBridge | At::Connecting | At::Idle | At::Summary => None,
+            At::NoBridge | At::Connecting | At::Idle | At::Summary | At::Updating => None,
         }
     }
 

@@ -394,7 +394,7 @@ private fun deviceUiState(
             DeviceUiState.Connecting(connect.progress, problem, usbRow(usb).takeUnless { opening })
         }
 
-        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY -> {
+        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {
             val node = { slot: UByte? -> device.nodes.firstOrNull { it.slot == slot } }
             DeviceUiState.Connected(
                 card = device.bridge,

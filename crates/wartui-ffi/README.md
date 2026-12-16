@@ -60,9 +60,10 @@ describes. `nextTrail` returns null once the app has shut down.
 The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
 tests use the rest. `AppConfig.capturesDir` holds every capture, `tempDir` is where an
 upload's parts are built, and `dataDir` holds what the app keeps that is not a capture:
-`territories.db`, the WDGWars territory cache. On Android `dataDir` is the files directory, since
-the cache directory may be emptied under an open connection. On Android, `WartuiApp.start` throws
-`AppException.NoTempDir` until the app sets `SQLITE_TMPDIR` (§ "Packaging").
+`territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
+downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
+under an open connection. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
 wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
@@ -73,6 +74,10 @@ for the operator's REFRESH and CANCEL. The core asks WDGWars only while the map 
 overlay on, a WDGWars key set and the camera at `minZoom` or closer, once the camera has rested a
 second, one request at a time. A failure, or CANCEL, holds automatic requests for a minute;
 REFRESH tries at once.
+
+The Device tab's `DeviceModel.update` carries UPDATE: what it offers and why it is locked, the
+update running, and how the last one ended, which stays until `DeviceIntent.DismissUpdate`.
+`DeviceIntent.Update` and `StopUpdate` start and stop it, and `Stage.Updating` holds while it runs.
 
 ### The phone's USB port
 

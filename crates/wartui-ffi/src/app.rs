@@ -11,11 +11,13 @@
 //! tests use the rest.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
-//! library's runtime first, as `WireSim::start` does. [`App::next_model`] and
+//! library's runtime first, as `WireSim::start` does; a Rust test's seam, `start_with_simulator`,
+//! starts it on the test's runtime, whose clock can pause. [`App::next_model`] and
 //! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can
-//! poll. [`App::shutdown`] spawns the core's shutdown on the runtime and awaits its handle, so a
-//! phone that stops waiting still has the capture stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
-//! this crate leaves off, and brings a second runtime.
+//! poll. [`App::shutdown`] spawns the core's shutdown on the library's runtime and awaits its
+//! handle, so a phone that stops waiting still has the capture stopped. The export is a plain
+//! `#[uniffi::export]`: UniFFI's own tokio support needs a feature this crate leaves off, and
+//! brings a second runtime.
 //!
 //! **A dropped `App` stops in the background.** The core's task ends when the last sender to its
 //! inbox drops, and stops any capture first, committing its last batch. That sender lives in the
@@ -41,6 +43,7 @@ use std::sync::Arc;
 use wartui_app::disk::DiskSpace;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
+use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::view::ChannelBar;
 use wartui_app::view::PairingShown;
@@ -51,11 +54,12 @@ use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
     FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
-    LocationRemedy, MapCamera, MapIntent, MapModel, NearbyBridge, NodeCard, Notice, Numbered,
-    Problem, ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel,
+    LocationRemedy, MapCamera, MapIntent, MapModel, NearbyBridge, NodeCard, NodeUpdate, Notice,
+    Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
     SummaryModel, Temperature, TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone,
-    TrailDelta, TrailState, Units, UploadWhich, Wants,
+    TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
+    UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -75,7 +79,8 @@ pub struct AppConfig {
     /// Where an upload's parts are built. SQLite's temporary files go where `SQLITE_TMPDIR` says.
     pub temp_dir: String,
     /// Where the app keeps the files that are not captures: `territories.db`, the WDGWars
-    /// territory cache. It is created at the first fetch.
+    /// territory cache, and under `firmware/` the release images an update downloads. Each is
+    /// created when first written.
     pub data_dir: String,
     /// The app's build, recorded as each capture's provenance.
     pub build: HostBuild,
@@ -144,7 +149,8 @@ impl App {
         health: Option<Arc<HealthFeed>>,
         usb: Option<Arc<UsbPorts>>,
     ) -> Result<Arc<Self>, AppError> {
-        starting(config, radio, usb, &settings, location, health, Endpoints::live())
+        let ends = Ends { endpoints: Endpoints::live(), releases: Releases::live() };
+        starting(config, radio, usb, &settings, location, health, ends)
     }
 
     /// Queue `intent`, and return at once.
@@ -188,8 +194,9 @@ impl App {
 #[cfg(feature = "testing")]
 #[uniffi::export(name = "WartuiApp")]
 impl App {
-    /// [`Self::start`], with uploads sent to `endpoints`, for a test's local listeners. The WDGWars
-    /// endpoint serves the map's territories too.
+    /// [`Self::start`], with uploads sent to `endpoints` and releases fetched from
+    /// `releases_base`, for a test's local listeners. The WDGWars endpoint serves the map's
+    /// territories too.
     ///
     /// # Errors
     /// As [`Self::start`].
@@ -201,37 +208,57 @@ impl App {
         location: Option<Arc<LocationFeed>>,
         health: Option<Arc<HealthFeed>>,
         endpoints: UploadEndpoints,
+        releases_base: String,
     ) -> Result<Arc<Self>, AppError> {
         let UploadEndpoints { wdgwars, wigle } = endpoints;
-        starting(config, radio, None, &settings, location, health, Endpoints { wdgwars, wigle })
+        let ends = Ends {
+            endpoints: Endpoints { wdgwars, wigle },
+            releases: Releases { base: releases_base },
+        };
+        starting(config, radio, None, &settings, location, health, ends)
     }
 }
 
 #[cfg(feature = "testing")]
 impl App {
     /// [`Self::start`] with no radio and the settings saved nowhere, `Simulate` opening what
-    /// `simulator` returns: a Rust test's seam, for a simulated fleet it configures. Not exported.
+    /// `simulator` returns and releases fetched from `releases_base`: a Rust test's seam, for a
+    /// simulated fleet it configures. Not exported.
+    ///
+    /// Called inside a tokio runtime, it starts the core there rather than on the library's, so
+    /// a test can pause the clock its tasks wait on.
     ///
     /// # Errors
     /// As [`Self::start`].
     pub fn start_with_simulator(
         config: AppConfig,
         location: Option<Arc<LocationFeed>>,
+        releases_base: String,
         simulator: impl Fn(u8) -> Result<wartui_bridge::LinkHandle, wartui_bridge::TransportError>
         + Send
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
         let settings = Settings::unsaved();
-        let deps = deps(config, None, None, &settings, location, None, Endpoints::live())?;
+        let ends =
+            Ends { endpoints: Endpoints::live(), releases: Releases { base: releases_base } };
+        let deps = deps(config, None, None, &settings, location, None, ends)?;
         // The app core spawns its tasks here.
-        let _inside = runtime().enter();
+        let handle =
+            tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone());
+        let _inside = handle.enter();
         let app = wartui_mobile::App::start_with_simulator(deps, simulator);
         Ok(Arc::new(Self { app: Arc::new(app) }))
     }
 }
 
-/// Start the app core on the library's runtime, with uploads sent to `endpoints`.
+/// Where the app reaches the sites: each upload site, and the releases UPDATE fetches from.
+struct Ends {
+    endpoints: Endpoints,
+    releases: Releases,
+}
+
+/// Start the app core on the library's runtime, reaching the sites at `ends`.
 fn starting(
     config: AppConfig,
     radio: Option<Arc<Radio>>,
@@ -239,15 +266,15 @@ fn starting(
     settings: &Settings,
     location: Option<Arc<LocationFeed>>,
     health: Option<Arc<HealthFeed>>,
-    endpoints: Endpoints,
+    ends: Ends,
 ) -> Result<Arc<App>, AppError> {
-    let deps = deps(config, radio, usb, settings, location, health, endpoints)?;
+    let deps = deps(config, radio, usb, settings, location, health, ends)?;
     // The app core spawns its tasks here.
     let _inside = runtime().enter();
     Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
 }
 
-/// What the app core is given, with uploads sent to `endpoints`.
+/// What the app core is given, reaching the sites at `ends`.
 fn deps(
     config: AppConfig,
     radio: Option<Arc<Radio>>,
@@ -255,12 +282,13 @@ fn deps(
     settings: &Settings,
     location: Option<Arc<LocationFeed>>,
     health: Option<Arc<HealthFeed>>,
-    endpoints: Endpoints,
+    ends: Ends,
 ) -> Result<Deps, AppError> {
     if cfg!(target_os = "android") && temp::found().is_none() {
         return Err(AppError::NoTempDir);
     }
     let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
+    let Ends { endpoints, releases } = ends;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
@@ -279,6 +307,7 @@ fn deps(
         },
         build,
         endpoints,
+        releases,
     })
 }
 
@@ -324,15 +353,19 @@ pub enum Stage {
     Stopping,
     /// A watch again, with the stopped capture's report.
     Summary,
+    /// An update downloads its images, then runs over the link the watch held.
+    Updating,
 }
 
 /// What the phone keeps running for the app.
 #[uniffi::remote(Record)]
 pub struct Wants {
     /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
-    /// and in every stage while the map is visible.
+    /// and in every stage while the map is visible. An update places nothing, so it wants a fix
+    /// only for the map.
     pub location: bool,
-    /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`.
+    /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`, and while
+    /// an update runs.
     pub keep_alive: bool,
 }
 
@@ -430,6 +463,64 @@ pub struct DeviceModel {
     pub notes: Vec<TextLine>,
     /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
     pub disconnect_confirm: Option<TextLine>,
+    /// UPDATE: what it offers, the update running, and how the last one ended.
+    pub update: UpdateModel,
+}
+
+/// UPDATE, as the Device tab shows it.
+#[uniffi::remote(Record)]
+pub struct UpdateModel {
+    /// What UPDATE would bring up to date, and why it is locked when it is. `None` with nothing
+    /// behind or no device held.
+    pub offer: Option<UpdateOffer>,
+    /// The update running, while one runs.
+    pub running: Option<UpdateRunning>,
+    /// How the last update ended, until `DismissUpdate` or the next `Update`.
+    pub outcome: Option<UpdateOutcome>,
+}
+
+/// What UPDATE offers, as the confirm shows it.
+#[uniffi::remote(Record)]
+pub struct UpdateOffer {
+    /// One line a step: `7 nodes 0.1.0 -> 0.2.0`.
+    pub lines: Vec<TextLine>,
+    /// What the confirm warns of.
+    pub warning: TextLine,
+    /// Why UPDATE is locked, when it is: `a capture runs`, `this build names no release`.
+    pub lock: Option<TextLine>,
+}
+
+/// The update running.
+#[uniffi::remote(Record)]
+pub struct UpdateRunning {
+    /// The step under way: `downloading the release`, `updating 7 nodes`.
+    pub step: TextLine,
+    /// A line for each node heard, by slot.
+    pub nodes: Vec<NodeUpdate>,
+    /// Why STOP is locked, when it is. `None` while every step takes a stop.
+    pub stop_lock: Option<TextLine>,
+}
+
+/// A node's line while an update runs.
+#[uniffi::remote(Record)]
+pub struct NodeUpdate {
+    /// `N2`, or the end of its address when it was heard in no slot.
+    pub label: String,
+    /// `0.1.0 -> 0.2.0  41%`, `0.2.0  skipped: already 0.2.0`.
+    pub line: TextLine,
+    /// How much of the firmware it holds, while it is sent.
+    pub percent: Option<u8>,
+}
+
+/// How an update ended.
+#[uniffi::remote(Record)]
+pub struct UpdateOutcome {
+    /// What happened: `7 nodes updated`, `could not download the release: …`.
+    pub line: TextLine,
+    /// A line for each node that did not update: `N9  failed: no answer`.
+    pub failed: Vec<TextLine>,
+    /// What the operator should know of an update that ended: the nodes' restart.
+    pub warnings: Vec<TextLine>,
 }
 
 /// Finding and connecting a device.
@@ -601,6 +692,13 @@ pub enum DeviceIntent {
     PowerCycle { slot: u8 },
     /// The receiver's sky is on screen, or not.
     ShowSky(bool),
+    /// Bring every node behind to this app's release, as `UpdateModel.offer` offers it. A locked
+    /// or absent offer refuses it, with the lock's reason.
+    Update,
+    /// Stop the update running. Every node keeps a firmware that runs.
+    StopUpdate,
+    /// Put the last update's outcome away.
+    DismissUpdate,
 }
 
 // The Scan tab.

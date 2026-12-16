@@ -101,22 +101,25 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
   names no desktop I/O and no terminal.
 - **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
-  `flow` (the stages from no bridge to a capture's summary, and the pure step from a stage and an
-  event to a stage and its effects), `app` (`App`, the one task that holds the link, the watch or
-  the capture, runs the effects and publishes a numbered `AppModel` on each change; the only module
-  that spawns, runs the Captures tab's one export, delete, share or upload at a time, and spawns
-  the map's follower beside its task), `map` (the Map tab's model, and the follower's body: the
-  capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
+  `flow` (the stages from no bridge to a capture's summary, and to an update and back, and the pure
+  step from a stage and an event to a stage and its effects), `app` (`App`, the one task that holds
+  the link, the watch, the capture or the update, runs the effects and publishes a numbered
+  `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
+  delete, share or upload at a time, and spawns the map's follower beside its task and an update's
+  download and task), `update` (UPDATE's work: the release's node images downloaded into the
+  app's data directory and pruned to the build's tag, and the task that holds the link while the
+  nodes update, through `wartui_app::update::nodes`, and gives it back), `map` (the Map tab's
+  model, and the follower's body: the capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
   by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, and words its state, age and failures), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
-  model: finding and connecting a device, one problem named by its cause with a remedy, and the
-  device, node and receiver cards, built purely), `captures` (the Captures tab's cards, what each
+  model: finding and connecting a device, one problem named by its cause with a remedy, the
+  device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
-  (a link opened over the phone's radio, the USB ports it offers or the simulator, and the wait
-  for the bridge in rounds),
+  (a link opened over the phone's radio, the USB ports it offers or the simulator, whether it is
+  held to one device, and the wait for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
   compile there until it is worded. It names no UniFFI, which CI checks
@@ -156,9 +159,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
-  intents and draws from its models. `AppConfig.dataDir` holds what the app keeps that is not a
-  capture, the territory cache `territories.db`. The crate and its generator are the only crates that name
-  UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
+  intents and draws from its models, the Device tab's UPDATE included. `AppConfig.dataDir` holds
+  what the app keeps that is not a capture: the territory cache `territories.db`, and UPDATE's
+  release images. The crate and its generator are the only crates that name UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
   field list, so a field added on one side only fails to compile. It holds no hand-written
   `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
   it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth

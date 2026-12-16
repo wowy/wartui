@@ -86,7 +86,7 @@ class ScanViewModel(
                 when (model.stage) {
                     Stage.WAITING_FOR_FIX, Stage.SCANNING -> {}
 
-                    Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY -> {
+                    Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {
                         confirmingStop.value = false
                     }
                 }
@@ -140,7 +140,7 @@ class ScanViewModel(
                 confirmingStop.value = true
             }
 
-            Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY -> {}
+            Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {}
         }
     }
 
@@ -195,7 +195,7 @@ private fun scanUiState(
             ScanUiState.NoBridge(scan.headline)
         }
 
-        Stage.IDLE -> {
+        Stage.IDLE, Stage.UPDATING -> {
             ScanUiState.Idle(scan.headline, scan.position, startLock = scan.canStart, remedy = scan.locationRemedy)
         }
 

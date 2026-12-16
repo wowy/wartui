@@ -9,9 +9,12 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
+use wartui_app::update::image::NodeImage;
+use wartui_app::update::release::{NODE_APP_ASSET, SUMS};
+use wartui_app::update::testing::fixture;
 use wartui_app::upload::testing::serve_once;
 use wartui_bridge::pipe::Ports as _;
-use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
 use wartui_core::trail::{TrailPoint, TrailSegment};
@@ -22,8 +25,13 @@ use wartui_mobile::{
     DeviceIntent, Group, Intent, LinkOver, MapCamera, MapIntent, RefreshAge, RowCard, ScanIntent,
     Stage, TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
+use wartui_proto::bus::{Board, NODE_VERSION};
 
 use crate::common::{Loopback, Memory, WAIT, until_model};
+use crate::update::serve;
+
+/// The longest an update over the simulator takes before the test fails rather than hangs.
+const UPDATE_WAIT: Duration = Duration::from_secs(120);
 
 /// An app with its files in `dir`, over `radio` and `location`, its settings saved nowhere.
 fn app(dir: &Path, radio: Option<Arc<Radio>>, location: Option<Arc<LocationFeed>>) -> Arc<App> {
@@ -53,6 +61,9 @@ fn config(dir: &Path) -> AppConfig {
         build: HostBuild::default(),
     }
 }
+
+/// An upload site and a release no test reaches.
+const NOWHERE: &str = "http://127.0.0.1:9";
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -190,18 +201,24 @@ async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
     assert!(sources.iter().any(|source| source == "platform"), "{sources:?}");
 }
 
-#[tokio::test]
+// Two workers, as the library's runtime has: the core runs on this one (`start_with_simulator`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_streams_trail_when_fixes_are_pushed_along_a_line() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = LocationFeed::new();
     // A fleet on the move: each network takes a new address after a few hearings, so Wi-Fi
     // sightings keep coming past the first sweep, as on a drive.
-    let app = App::start_with_simulator(config(dir.path()), Some(Arc::clone(&feed)), |nodes| {
-        let sim =
-            SimConfig { node_count: nodes, sightings_per_address: Some(2), ..Default::default() };
-        SimTransport::new(sim).start()
-    })
-    .expect("the app starts");
+    let base = NOWHERE.to_owned();
+    let app =
+        App::start_with_simulator(config(dir.path()), Some(Arc::clone(&feed)), base, |nodes| {
+            let sim = SimConfig {
+                node_count: nodes,
+                sightings_per_address: Some(2),
+                ..Default::default()
+            };
+            SimTransport::new(sim).start()
+        })
+        .expect("the app starts");
     app.send(simulate(3)).expect("the app takes it");
     until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
     app.send(Intent::Map(MapIntent::Visible(true))).expect("the app takes it");
@@ -436,9 +453,18 @@ async fn app_fetches_territories_when_camera_rests_over_a_view() {
     let (base, server) = serve_once("200 OK", answer);
     let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
     let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
-    let endpoints = UploadEndpoints { wdgwars: base, wigle: "http://127.0.0.1:9".to_owned() };
-    let app = App::start_with_endpoints(config(dir.path()), None, settings, None, None, endpoints)
-        .expect("the app starts");
+    let nowhere = "http://127.0.0.1:9".to_owned();
+    let endpoints = UploadEndpoints { wdgwars: base, wigle: nowhere.clone() };
+    let app = App::start_with_endpoints(
+        config(dir.path()),
+        None,
+        settings,
+        None,
+        None,
+        endpoints,
+        nowhere,
+    )
+    .expect("the app starts");
 
     let prefs = TerritoryPrefs { shown: true, refresh: RefreshAge::ThreeHours };
     let camera = MapCamera { south: 0.2, west: 0.2, north: 0.4, east: 0.4, zoom: 10.0 };
@@ -537,4 +563,65 @@ async fn usb_ports_report_unsupported_when_platform_has_no_usb_link() {
     let refused = usb.attach(3).await;
     assert!(matches!(refused, Err(UsbError::Unsupported)), "{refused:?}");
     assert_eq!(usb.list().expect("listing the ports").len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_updates_behind_nodes_when_release_is_served_locally() {
+    // Paused, so the seconds the update listens for the nodes pass at once.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let tag = "v9.9.9";
+    let image = fixture(Board::Esp32c5, &NODE_VERSION.to_string(), 0x1000);
+    let digest = NodeImage::parse(image.clone()).expect("a node image").sha256();
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sums = format!("{digest}  {NODE_APP_ASSET}\n").into_bytes();
+    let files = vec![(format!("/{tag}/{SUMS}"), sums), (format!("/{tag}/{NODE_APP_ASSET}"), image)];
+    let (base, serving) = serve(files, 2);
+    let config = AppConfig {
+        build: HostBuild { release_tag: Some(tag.to_owned()), ..HostBuild::default() },
+        ..config(dir.path())
+    };
+    let app = App::start_with_simulator(config, None, base, |nodes| {
+        let sim = SimConfig {
+            node_count: nodes,
+            speed: 60.0,
+            fleet_version: minor_behind(NODE_VERSION),
+            ..SimConfig::default()
+        };
+        SimTransport::new(sim).start()
+    })
+    .expect("the app starts");
+    app.send(simulate(3)).expect("the app takes it");
+    let offered = until_model(&app, |model| {
+        model.stage == Stage::Idle && model.device.update.offer.is_some()
+    })
+    .await;
+    let offer = offered.value.device.update.offer.expect("an offer");
+    assert_eq!(offer.lock, None);
+    assert_eq!(offer.lines.len(), 1, "{offer:?}");
+
+    app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
+    let ended = timeout(UPDATE_WAIT, async {
+        let mut model = app.model();
+        let mut ran = false;
+        loop {
+            ran |= model.value.device.update.running.is_some();
+            if ran
+                && model.value.stage == Stage::Idle
+                && model.value.device.update.outcome.is_some()
+            {
+                return model.value;
+            }
+            model = app.next_model(model.seq).await.expect("the app is running");
+        }
+    })
+    .await
+    .expect("the update ends in time");
+
+    let outcome = ended.device.update.outcome.expect("an outcome");
+    assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
+    assert_eq!(outcome.line.tone, Tone::Ok);
+    serving.join().expect("the release was served");
+    app.send(Intent::Device(DeviceIntent::DismissUpdate)).expect("the app takes it");
+    until_model(&app, |model| model.device.update.outcome.is_none()).await;
+    app.shutdown().await;
 }

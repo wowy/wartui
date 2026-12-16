@@ -44,6 +44,7 @@ use crate::settings::{Distance, Temperature, Units};
 pub mod captures;
 pub mod map;
 pub mod settings;
+pub(crate) mod update;
 
 /// The link line with no link open.
 pub const NO_BRIDGE: &str = "no device";
@@ -653,6 +654,8 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::CaptureNotStarted => {
             TextLine::new("the capture did not start: the watch on the device failed", Tone::Fault)
         }
+        Said::Updating => TextLine::new(update::STOP_IT_FIRST, Tone::Warning),
+        Said::UpdateFailed => TextLine::new(update::STOPPED_UNEXPECTEDLY, Tone::Fault),
     }
 }
 
@@ -1090,8 +1093,9 @@ mod tests {
 
     /// The first word an everyday screen never says found in `text`: the board's parts, the
     /// states named for them, and the chip `C5` as a word of its own. A `:` joins a word, so an
-    /// address's octet is never read as the chip.
-    fn jargon_in(text: &str) -> Option<&'static str> {
+    /// address's octet is never read as the chip. `wording::update`'s tests walk their strings
+    /// through it too.
+    pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
         let lower = text.to_lowercase();
         let words = ["bridge", "ch343", "carrier", "host behind", "off bus", "store dropped"];
         if let Some(word) = words.into_iter().find(|word| lower.contains(word)) {

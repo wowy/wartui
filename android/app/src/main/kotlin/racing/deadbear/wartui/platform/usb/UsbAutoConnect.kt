@@ -60,5 +60,5 @@ private fun AppModel.takesUsb(): Boolean =
     when (stage) {
         Stage.NO_BRIDGE -> true
         Stage.CONNECTING -> link.kind != LinkOver.USB
-        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY -> false
+        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> false
     }
