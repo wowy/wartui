@@ -348,12 +348,14 @@ fun territoryModel(
     revision: ULong = 0UL,
     drawZoom: Double = 6.0,
     mergeZoom: Double = 6.0,
+    tapZoom: Double = 6.0,
 ): TerritoryModel =
     TerritoryModel(
         state = state,
         age = age,
         drawZoom = drawZoom,
         mergeZoom = mergeZoom,
+        tapZoom = tapZoom,
         revision = revision,
         line = line,
         told = told,

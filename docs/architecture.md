@@ -126,7 +126,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   model, and the follower's body: the capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
   by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
-  job channel, publishes the draw and merge zoom bands, reads a tapped cell on the same channel
+  job channel, publishes the draw, merge and tap zoom boundaries, reads a tapped cell on the same channel
   and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's

@@ -66,7 +66,11 @@
 //! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
 //! applies. A read tagged with an older revision is read again, and each commit reads the selected
 //! cell again at its center, so a refresh that drops it clears it. Turning the overlay off clears
-//! it.
+//! it, and so does a camera resting below [`DRAW_ZOOM`]: nothing drawn there shows which cell it
+//! describes. A tap below [`TAP_ZOOM`] is ignored, since the operator cannot aim at one cell there.
+//! [`TAP_ZOOM`] is published in [`TerritoryModel`], so Android and iOS agree and no front end
+//! repeats the boundary. It is never below [`DRAW_ZOOM`], and equal to it now; a bench may raise it
+//! (#700).
 //!
 //! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
 //! overlay on and a key set, around `here`. A keep asked for while a view's job runs waits, and
@@ -126,6 +130,10 @@ pub const DRAW_ZOOM: f64 = MIN_ZOOM;
 /// of one gang in one row are read as one run.
 pub const MERGE_ZOOM: f64 = DRAW_ZOOM;
 
+/// The zoom from which a tap selects a cell. Below it a tap does nothing: the operator cannot aim
+/// at one cell there. Never below [`DRAW_ZOOM`]; a phone bench may raise it (#700).
+pub const TAP_ZOOM: f64 = DRAW_ZOOM;
+
 /// The most cells one view's read returns. Past it the read refuses with
 /// [`TerritoryCells::TooMany`].
 pub const CELL_CAP: usize = 50_000;
@@ -156,6 +164,11 @@ fn band_between(zoom: f64, draw: f64, merge: f64) -> TerritoryBand {
     } else {
         TerritoryBand::Cells
     }
+}
+
+/// Whether a tap at `zoom` selects a cell, given a tap boundary `tap`.
+fn taps_at(zoom: f64, tap: f64) -> bool {
+    zoom.is_finite() && zoom >= tap
 }
 
 /// A map view's box, in degrees. Its `Debug` prints none of its edges: they say where the operator
@@ -391,6 +404,8 @@ pub struct TerritoryModel {
     pub draw_zoom: f64,
     /// The zoom from which every cell is read alone: [`MERGE_ZOOM`].
     pub merge_zoom: f64,
+    /// The zoom from which a tap selects a cell: [`TAP_ZOOM`].
+    pub tap_zoom: f64,
     /// Moves on each commit to the stored territories, and only then.
     pub revision: u64,
     /// The state worded, when something is in the way. `None` while off or ready.
@@ -680,13 +695,17 @@ impl Overlay {
         Self { key_set, summary: ViewSummary::UNKNOWN, ..Self::default() }
     }
 
-    /// The camera rested at `camera`. Over other tiles, it ends a refresh.
+    /// The camera rested at `camera`. Over other tiles, it ends a refresh. Below [`DRAW_ZOOM`], it
+    /// clears the selection and drops a read in flight.
     pub(crate) fn camera(&mut self, camera: MapCamera, now: Instant) {
         let before = self.tiles();
         self.camera = Some(camera);
         if self.tiles() != before {
             self.refreshing = false;
             self.refresh_queued = false;
+        }
+        if band(camera.zoom) == TerritoryBand::Hidden {
+            self.deselect();
         }
         self.plan_at = self.asks().then(|| (now + SETTLE).max(self.after_hold(now)));
     }
@@ -784,14 +803,14 @@ impl Overlay {
     }
 
     /// The operator tapped the map at `lat`, `lon`. Returns the read to run: none while the overlay
-    /// is off or the camera is below [`DRAW_ZOOM`], and none when the tap is on the selected cell,
+    /// is off or the camera is below [`TAP_ZOOM`], and none when the tap is on the selected cell,
     /// which it clears. Each tap drops a read in flight.
     pub(crate) fn tap(&mut self, lat: f64, lon: f64) -> Option<Pick> {
         if !self.prefs.shown {
             return None;
         }
         let zoom = self.camera?.zoom;
-        if band(zoom) == TerritoryBand::Hidden {
+        if !taps_at(zoom, TAP_ZOOM) {
             return None;
         }
         if self.selected.as_ref().is_some_and(|held| held.contains(lat, lon)) {
@@ -1108,6 +1127,7 @@ impl Overlay {
             age,
             draw_zoom: DRAW_ZOOM,
             merge_zoom: MERGE_ZOOM,
+            tap_zoom: TAP_ZOOM,
             revision: self.revision,
             line: line.map(|(text, tone)| TextLine::new(text, tone)),
             told: self.told.clone(),
@@ -1715,9 +1735,68 @@ mod tests {
         // The site sends no cells below `MIN_ZOOM`, and merging starts no sooner than drawing.
         const { assert!(DRAW_ZOOM >= MIN_ZOOM) };
         const { assert!(MERGE_ZOOM >= DRAW_ZOOM) };
+        // A tap selects only a cell that is drawn.
+        const { assert!(TAP_ZOOM >= DRAW_ZOOM) };
         assert_eq!(band(DRAW_ZOOM - 0.01), TerritoryBand::Hidden);
         assert_eq!(band(DRAW_ZOOM), TerritoryBand::Cells, "nothing is merged");
         assert_eq!(band(MERGE_ZOOM), TerritoryBand::Cells);
+    }
+
+    #[test]
+    fn territory_taps_at_reads_false_when_zoom_is_below_tap_boundary() {
+        let cases = [(7.99, false), (8.0, true), (12.0, true)];
+        for (zoom, expected) in cases {
+            assert_eq!(taps_at(zoom, 8.0), expected, "{zoom}");
+        }
+        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!taps_at(zoom, 8.0), "{zoom}");
+        }
+    }
+
+    #[test]
+    fn territory_model_publishes_tap_zoom_when_read() {
+        let now = Instant::now();
+        let model = asking(now).model(now, 0, METRIC);
+        assert_eq!(model.tap_zoom, TAP_ZOOM);
+    }
+
+    #[test]
+    fn territory_ignores_tap_when_camera_is_below_tap_zoom() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        overlay.camera(camera(TAP_ZOOM - 0.01), now);
+        assert!(overlay.tap(0.51, 0.51).is_none());
+    }
+
+    #[test]
+    fn territory_clears_selection_when_camera_rests_below_draw_zoom() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        assert!(overlay.model(now, 0, METRIC).selected.is_some());
+
+        overlay.camera(camera(DRAW_ZOOM - 0.01), now);
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
+
+        // A read in flight as the camera goes below applies nothing when it answers.
+        overlay.camera(camera(8.0), now);
+        let pick = tapped(&mut overlay);
+        overlay.camera(camera(DRAW_ZOOM - 0.01), now);
+        assert!(overlay.picked(pick, Some(held(4))).is_none());
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
+    }
+
+    #[test]
+    fn territory_keeps_selection_when_camera_rests_at_draw_zoom() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+
+        overlay.camera(camera(DRAW_ZOOM), now);
+        let selected = overlay.model(now, 0, METRIC).selected.expect("a cell");
+        assert_eq!(selected.count, 3);
     }
 
     /// A tap at a point near 0° N 0° E, and the read it asks for.
