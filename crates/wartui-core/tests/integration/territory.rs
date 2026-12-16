@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use wartui_core::territory::{
     APPLICATION_ID, Bounds, Cell, CellsIn, Color, Gang, Grid, Held, Reader, Region, Run,
-    SCHEMA_VERSION, Status, Territories, TerritoryError, Tile, View,
+    SCHEMA_VERSION, Status, Territories, TerritoryError, Tile, View, ViewIn,
 };
 
 use crate::store::{ShapeFile, schema_shape, shape_check, shape_failure, split_shape};
@@ -949,6 +949,93 @@ fn territory_finds_cell_at_point_when_point_on_edges_corners_or_inside() {
     for (lat, lon) in [(f64::NAN, 0.0), (0.0, f64::INFINITY), (90.5, 0.0), (0.0, 181.0)] {
         assert_eq!(reader.cell_at(lat, lon).expect("reading"), None, "{lat}, {lon}");
     }
+}
+
+#[test]
+fn reader_view_in_reads_old_cells_and_tiles_when_an_import_is_open() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let mut writer = old_set(&path);
+    let reader = Reader::open(&path).expect("opening the reader");
+    let old = ViewIn {
+        cells: CellsIn::View(View {
+            lat_step: STEP,
+            lng_step: STEP,
+            runs: vec![Run { lat: 0, lng: LNG0, cells: 1, color: gang(1).color }],
+        }),
+        tiles: vec![Tile { lat: 0, lng: -30, fetched_at: FETCHED_AT, cells: 1 }],
+    };
+    assert_eq!(reader.view_in(ocean(), NO_CAP, false).expect("reading"), old);
+
+    let mut import = writer.import(old_region()).expect("beginning the import");
+    import.gang(&gang(2)).expect("adding a gang");
+    assert!(import.cell(&cell(STEP, LNG0 + STEP, 2)).expect("adding a cell"));
+    // Uncommitted: the reader sees the old cells and the old tile.
+    assert_eq!(reader.view_in(ocean(), NO_CAP, false).expect("reading"), old);
+
+    import.finish(&grid_at(FETCHED_AT + 60)).expect("finishing the import");
+    let new = ViewIn {
+        cells: CellsIn::View(View {
+            lat_step: STEP,
+            lng_step: STEP,
+            runs: vec![Run { lat: STEP, lng: LNG0 + STEP, cells: 1, color: gang(2).color }],
+        }),
+        tiles: vec![Tile { lat: 0, lng: -30, fetched_at: FETCHED_AT + 60, cells: 1 }],
+    };
+    assert_eq!(reader.view_in(ocean(), NO_CAP, false).expect("reading"), new);
+}
+
+/// A held cell at `lat`, `lng` in micro-degrees, one [`STEP`] each way.
+fn held_at(lat: i32, lng: i32) -> Held {
+    Held {
+        lat,
+        lng,
+        lat_step: STEP,
+        lng_step: STEP,
+        gang: 1,
+        name: gang(1).name,
+        color: gang(1).color,
+        count: 3,
+        users: 2,
+        user_id: 7,
+        relay: 1,
+        towers: 0,
+    }
+}
+
+#[test]
+fn held_contains_point_on_south_and_west_edges_and_not_on_north_and_east() {
+    let held = held_at(0, LNG0);
+    let (mid, half) = (STEP / 2, LNG0 + STEP / 2);
+    let cases = [
+        ("inside", (mid, half), true),
+        ("south edge", (0, half), true),
+        ("west edge", (mid, LNG0), true),
+        ("south-west corner", (0, LNG0), true),
+        ("north edge", (STEP, half), false),
+        ("east edge", (mid, LNG0 + STEP), false),
+        ("just south", (-1, half), false),
+        ("just west", (mid, LNG0 - 1), false),
+    ];
+    for (name, (lat, lng), expected) in cases {
+        assert_eq!(held.contains(deg(lat), deg(lng)), expected, "{name}");
+    }
+    for (lat, lon) in [(f64::NAN, deg(half)), (deg(mid), f64::INFINITY), (90.5, 0.0)] {
+        assert!(!held.contains(lat, lon), "{lat}, {lon}");
+    }
+}
+
+#[test]
+fn held_contains_point_at_180_in_cell_at_minus_180() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("territories.db");
+    let _writer = filled_in(&path, region(0, -180, 1, -179), &[gang(1)], &[cell(0, -DEG_180, 1)]);
+    let reader = Reader::open(&path).expect("opening the reader");
+    let held = reader.cell_at(deg(STEP / 2), 180.0).expect("reading").expect("a cell");
+    assert_eq!((held.lat, held.lng), (0, -DEG_180));
+    assert!(held.contains(deg(STEP / 2), 180.0));
+    assert!(held.contains(deg(STEP / 2), -180.0));
+    assert!(!held.contains(deg(STEP / 2), deg(DEG_180 - 1)));
 }
 
 #[test]

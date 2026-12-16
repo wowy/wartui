@@ -47,7 +47,10 @@
 //! state, worded, how old the view's data is, and a revision that moves on each commit. It asks
 //! the site only while the map is visible, the overlay on, a key set and the camera close enough;
 //! it waits for the camera to rest, runs one fetch at a time on `app`'s job channel, and holds
-//! automatic requests after a failure or a CANCEL. `territory`'s `//!` gives each rule's reason.
+//! automatic requests after a failure or a CANCEL. A front end reads the cells for its view with
+//! [`App::territory_cells`](crate::App::territory_cells), outside the task, so a long read never
+//! holds up an intent. A tap ([`MapIntent::Tap`]) is read on `app`'s job channel, and the model
+//! carries the selected cell, worded. `territory`'s `//!` gives each rule's reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,7 +71,11 @@ use crate::wording::map as words;
 
 pub(crate) mod territory;
 
-pub use territory::{MapCamera, RefreshAge, TerritoryModel, TerritoryPrefs, TerritoryState};
+pub use territory::{
+    CELL_CAP, CellRun, DRAW_ZOOM, GridStep, MERGE_ZOOM, MapBounds, MapCamera, MapPoint, RefreshAge,
+    SelectedCell, StoredTile, TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs,
+    TerritoryState, TerritoryView, band,
+};
 
 /// How often the running capture's trail is read while the map is visible.
 pub const READ_EVERY: Duration = Duration::from_secs(2);
@@ -165,6 +172,8 @@ pub enum MapIntent {
     RefreshTerritories,
     /// End a running territory fetch.
     CancelTerritories,
+    /// The operator tapped the map here: select the held cell there, or clear the selection.
+    Tap(MapPoint),
 }
 
 /// What changed in the trail since the caller's last delta.

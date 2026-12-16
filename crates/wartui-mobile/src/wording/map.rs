@@ -1,5 +1,5 @@
 //! The Map tab's wording: the title of the trail shown, the heat legend's steps, and the WDGWars
-//! territory overlay's state, age and failures.
+//! territory overlay's state, age, failures and tapped cell.
 
 use wartui_app::territory::FetchError;
 use wartui_core::store::UploadSite;
@@ -50,6 +50,12 @@ pub fn territory_age(secs: i64) -> String {
     } else {
         format!("{} d old", secs / DAY)
     }
+}
+
+/// A territory cell's access points, as the site credits them: `1 AP`, `12 APs`.
+#[must_use]
+pub fn territory_aps(count: u32) -> String {
+    if count == 1 { "1 AP".to_owned() } else { format!("{count} APs") }
 }
 
 /// Why a territory fetch stored nothing. The line holds no error's text; the fetch job logs the

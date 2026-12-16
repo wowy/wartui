@@ -63,8 +63,10 @@ pub use device::{
 pub use flow::Stage;
 pub use intent::Intent;
 pub use map::{
-    EmptyWhy, HeatStep, Here, MapCamera, MapIntent, MapModel, RefreshAge, TerritoryModel,
-    TerritoryPrefs, TerritoryState, TrailDelta, TrailState,
+    CELL_CAP, CellRun, DRAW_ZOOM, EmptyWhy, GridStep, HeatStep, Here, MERGE_ZOOM, MapBounds,
+    MapCamera, MapIntent, MapModel, MapPoint, RefreshAge, SelectedCell, StoredTile, TerritoryBand,
+    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TrailDelta,
+    TrailState,
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};

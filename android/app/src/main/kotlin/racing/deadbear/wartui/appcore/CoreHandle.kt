@@ -1,6 +1,8 @@
 package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModelNumbered
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -25,6 +27,12 @@ interface CoreHandle {
         afterSeq: UInt,
         rev: ULong,
     ): TrailDelta?
+
+    /** The stored territory cells and tiles in [bounds] at [zoom], or `TooMany` past the cell cap. */
+    suspend fun territoryCells(
+        bounds: MapBounds,
+        zoom: Double,
+    ): TerritoryCells
 
     /** Hand the core an [intent]. It returns at once. */
     fun send(intent: WartuiIntent): Sent

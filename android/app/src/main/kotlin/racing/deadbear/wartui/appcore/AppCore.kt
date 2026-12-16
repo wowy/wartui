@@ -2,6 +2,8 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.flow.StateFlow
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.MapBounds
+import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiIntent
 
@@ -29,6 +31,16 @@ interface AppCore {
         afterSeq: UInt,
         rev: ULong,
     ): TrailDelta?
+
+    /**
+     * The Map tab's stored territory cells and tiles in [bounds] at [zoom], tagged with the
+     * revision the read began at: read again once the model's territory revision moves past it.
+     * `TooMany` past the cell cap, when nothing is drawn.
+     */
+    suspend fun territoryCells(
+        bounds: MapBounds,
+        zoom: Double,
+    ): TerritoryCells
 
     /** Stop any capture and shut the core down. */
     suspend fun shutdown()

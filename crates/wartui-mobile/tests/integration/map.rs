@@ -17,12 +17,16 @@ use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CapturesIntent, DeleteWhat, Deps, DeviceIntent, EmptyWhy, Here, Intent,
-    JobModel, KeyName, MapCamera, MapIntent, RefreshAge, ScanIntent, SettingsIntent, Stage,
-    TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone, TrailState,
+    App, AppModel, CELL_CAP, CapturesIntent, CellRun, DeleteWhat, Deps, DeviceIntent, EmptyWhy,
+    GridStep, Here, Intent, JobModel, KeyName, MapBounds, MapCamera, MapIntent, MapPoint,
+    RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile, TerritoryBand,
+    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone,
+    TrailState,
 };
 
-use crate::common::territory::{Site, cache, seed, stored, unix_now};
+use crate::common::territory::{
+    SEED_COLOR, SEED_GANG, Site, answer_of, cache, held, seed, seed_cells, stored, unix_now,
+};
 use crate::common::{
     Held, Kept, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until,
 };
@@ -820,7 +824,7 @@ async fn territory_asks_nothing_when_zoomed_out_past_six() {
     let model = app.model().value.map.territory;
     assert_eq!(site.asked(), 0);
     assert_eq!(model.state, TerritoryState::ZoomedOut);
-    assert_eq!(model.min_zoom, 6.0);
+    assert_eq!((model.draw_zoom, model.merge_zoom), (6.0, 6.0));
     assert_eq!(model.line, Some(TextLine::new("zoom in to see WDGWars territories", Tone::Hint)));
     app.shutdown().await;
 }
@@ -1119,12 +1123,404 @@ async fn territory_debug_prints_neither_key_nor_camera_when_formatted() {
     let site = Site::answering();
     let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
     let intent = Intent::Map(camera(0.123_457, 0.234_567, 0.345_679, 0.456_789, 9.5));
+    let tap = Intent::Map(MapIntent::Tap(MapPoint { lat: 0.123_457, lon: 0.234_567 }));
+    let bounds = MapBounds { south: 0.123_457, west: 0.234_567, north: 0.345_679, east: 0.456_789 };
 
-    let shown = format!("{intent:?} {:?}", app.model());
+    let shown = format!("{intent:?} {tap:?} {bounds:?} {:?}", app.model());
 
     for secret in [KEY, "0.123457", "0.234567", "0.345679", "0.456789"] {
         assert!(!shown.contains(secret), "{secret} in {shown}");
     }
     assert!(shown.contains("zoom: 9.5"), "{shown}");
+    app.shutdown().await;
+}
+
+// The cells a view reads, and the tapped cell. Every cell is synthetic, in the tile at 0° N 0° E.
+
+/// A cell's side, in micro-degrees: the site's 0.02°.
+const STEP: i32 = 20_000;
+
+/// The south-west corner of cell A, in micro-degrees: 0.5° N 0.5° E.
+const A: (i32, i32) = (500_000, 500_000);
+
+/// The south-west corner of cell B, A's east neighbor, in micro-degrees.
+const B: (i32, i32) = (500_000, 500_000 + STEP);
+
+/// The tile at 0° N 0° E.
+fn home_tile() -> Region {
+    Region::new(0, 0, 1, 1).expect("a region")
+}
+
+/// Degrees for `micro` micro-degrees.
+fn deg(micro: i32) -> f64 {
+    f64::from(micro) / 1_000_000.0
+}
+
+/// A point inside the cell whose south-west corner is `corner`.
+fn inside((lat, lng): (i32, i32)) -> MapPoint {
+    MapPoint { lat: deg(lat + STEP / 4), lon: deg(lng + STEP / 4) }
+}
+
+/// A box inside the tile at 0° N 0° E.
+fn home_view() -> MapBounds {
+    MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 0.8 }
+}
+
+/// Cells A, crediting 3 APs, and B, crediting 12, stored in `dir`'s cache as fetched at
+/// `fetched_at`.
+fn seed_a_and_b(dir: &Path, fetched_at: i64) {
+    let cells = [held(A.0, A.1, 3), held(B.0, B.1, 12)];
+    seed_cells(&cache(dir), home_tile(), &cells, fetched_at);
+}
+
+/// The view `cells` holds, failing on a refusal.
+fn view_of(cells: TerritoryCells) -> TerritoryView {
+    match cells {
+        TerritoryCells::View(view) => view,
+        TerritoryCells::TooMany { .. } => panic!("a view, not a refusal"),
+    }
+}
+
+/// One cell's run, of [`SEED_GANG`], at `corner`.
+fn run_at((lat, lng): (i32, i32)) -> CellRun {
+    CellRun { south: deg(lat), west: deg(lng), cells: 1, color: SEED_COLOR }
+}
+
+fn tap(app: &App, point: MapPoint) {
+    send(app, MapIntent::Tap(point));
+}
+
+/// Wait for the model to carry a selected cell crediting `count` APs, and return it.
+async fn selected(app: &App, count: u32) -> SelectedCell {
+    let model = territory(app, |model| model.selected.as_ref().is_some_and(|c| c.count == count));
+    model.await.selected.expect("a cell")
+}
+
+/// Wait for the model to carry no selected cell.
+async fn deselected(app: &App) {
+    territory(app, |model| model.selected.is_none()).await;
+}
+
+/// An app over a cache holding A and B, fetched a minute ago, the overlay on with `refresh`, the
+/// camera at zoom 10 over the tile at 0° N 0° E.
+async fn tapping(dir: &Path, site: &Site, refresh: RefreshAge) -> App {
+    seed_a_and_b(dir, unix_now() - 60);
+    let app = overlay(dir, site, refresh);
+    send(&app, over(0.0, 0.0));
+    territory(&app, |model| model.state != TerritoryState::ZoomedOut).await;
+    app
+}
+
+/// Wait for the overlay to be on, in the model [`App::territory_cells`] reads.
+async fn on(app: &App) {
+    territory(app, |model| model.state != TerritoryState::Off).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_returns_cells_and_step_when_overlay_is_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fetched_at = unix_now() - 60;
+    seed_a_and_b(dir.path(), fetched_at);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    on(&app).await;
+
+    let view = view_of(app.territory_cells(home_view(), 10.0).await);
+
+    assert_eq!(view.revision, 0);
+    assert_eq!(view.band, TerritoryBand::Cells);
+    assert_eq!(view.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
+    assert_eq!(view.cells, [run_at(A), run_at(B)]);
+    assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
+    assert_eq!(site.asked(), 0);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_returns_nothing_when_overlay_is_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_a_and_b(dir.path(), unix_now() - 60);
+    let site = Site::answering();
+    let app = keyed_app(dir.path(), &site, KEY);
+    send(&app, MapIntent::Visible(true));
+
+    let view = view_of(app.territory_cells(home_view(), 10.0).await);
+
+    assert_eq!((view.step, view.cells, view.tiles), (None, Vec::new(), Vec::new()));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_returns_no_step_when_nothing_is_stored() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    on(&app).await;
+
+    let view = view_of(app.territory_cells(home_view(), 10.0).await);
+
+    assert_eq!(view.band, TerritoryBand::Cells);
+    assert_eq!((view.step, view.cells, view.tiles), (None, Vec::new(), Vec::new()));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_reads_old_set_during_a_fetch_and_new_set_with_new_revision_after_commit() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_cells(&cache(dir.path()), home_tile(), &[held(A.0, A.1, 3)], unix_now() - 2 * 3600);
+    let site = Site::holding_mid_body();
+    site.answer_with(&answer_of(&[(deg(B.0), deg(B.1), 12)]));
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    // The answer's head and gangs are in, and the import's transaction open.
+    real_pause(Duration::from_millis(200)).await;
+    let during = view_of(app.territory_cells(home_view(), 10.0).await);
+    assert_eq!((during.revision, during.cells), (0, vec![run_at(A)]));
+
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+    let after = view_of(app.territory_cells(home_view(), 10.0).await);
+
+    assert_eq!((after.revision, after.cells), (1, vec![run_at(B)]));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_refuses_when_view_holds_more_than_the_cap() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Rows of 250 cells, 5° wide, from 0° N 0° E.
+    let cells: Vec<_> = (0..=CELL_CAP)
+        .map(|i| {
+            let (row, col) = (i32::try_from(i / 250).expect("a row"), i32::try_from(i % 250));
+            held(row * STEP, col.expect("a column") * STEP, 1)
+        })
+        .collect();
+    let region = Region::new(0, 0, 5, 5).expect("a region");
+    seed_cells(&cache(dir.path()), region, &cells, unix_now() - 60);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    on(&app).await;
+
+    let view = MapBounds { south: 0.0, west: 0.0, north: 4.5, east: 4.99 };
+    let refused = app.territory_cells(view, 6.0).await;
+
+    assert_eq!(refused, TerritoryCells::TooMany { revision: 0 });
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_lists_only_stored_tiles_when_view_spans_an_unstored_tile() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fetched_at = unix_now() - 60;
+    seed_a_and_b(dir.path(), fetched_at);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    on(&app).await;
+
+    // Over the tile at 0° N 0° E, stored, and the one at 0° N 1° E, never stored.
+    let wide = MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 1.5 };
+    let view = view_of(app.territory_cells(wide, 10.0).await);
+
+    assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
+    assert_eq!(view.cells, [run_at(A), run_at(B)]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_cells_reads_each_band_when_zoom_is_at_the_draw_boundary_or_below() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_a_and_b(dir.path(), unix_now() - 60);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    on(&app).await;
+
+    let below = view_of(app.territory_cells(home_view(), 5.99).await);
+    let at = view_of(app.territory_cells(home_view(), 6.0).await);
+
+    assert_eq!(below.band, TerritoryBand::Hidden);
+    assert_eq!((below.step, below.cells, below.tiles), (None, Vec::new(), Vec::new()));
+    assert_eq!(at.band, TerritoryBand::Cells);
+    // One gang's neighbors stay two runs: nothing is merged.
+    assert_eq!(at.cells, [run_at(A), run_at(B)]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_selects_held_cell_when_tapped_with_none_selected() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+
+    tap(&app, inside(A));
+    let cell = selected(&app, 3).await;
+
+    let expected = SelectedCell {
+        south: 0.5,
+        west: 0.5,
+        north: 0.52,
+        east: 0.52,
+        gang: SEED_GANG.to_owned(),
+        color: SEED_COLOR,
+        count: 3,
+        count_line: "3 APs".to_owned(),
+    };
+    assert_eq!(cell, expected);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_clears_selection_when_selected_cell_is_tapped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    tap(&app, inside(A));
+    deselected(&app).await;
+    real_pause(Duration::from_millis(100)).await;
+
+    assert_eq!(app.model().value.map.territory.selected, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_moves_selection_when_another_held_cell_is_tapped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    tap(&app, inside(B));
+    let cell = selected(&app, 12).await;
+
+    assert_eq!((cell.west, cell.east, cell.count_line.as_str()), (0.52, 0.54, "12 APs"));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_clears_selection_when_unheld_cell_is_tapped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    // A's north neighbor, in the same stored tile, is held by no gang.
+    tap(&app, inside((A.0 + STEP, A.1)));
+    deselected(&app).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_clears_selection_when_tap_is_in_a_tile_not_stored() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    tap(&app, MapPoint { lat: 0.5, lon: 1.5 });
+    deselected(&app).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_ignores_tap_when_overlay_is_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_a_and_b(dir.path(), unix_now() - 60);
+    let site = Site::answering();
+    let app = keyed_app(dir.path(), &site, KEY);
+    send(&app, MapIntent::Visible(true));
+    send(&app, over(0.0, 0.0));
+
+    tap(&app, inside(A));
+    real_pause(Duration::from_millis(100)).await;
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    on(&app).await;
+    real_pause(Duration::from_millis(100)).await;
+
+    assert_eq!(app.model().value.map.territory.selected, None, "the tap was not kept");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_ignores_tap_when_zoomed_out_below_draw_boundary() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    send(&app, camera(0.2, 0.2, 0.8, 0.8, 5.99));
+    tap(&app, inside(B));
+    real_pause(Duration::from_millis(100)).await;
+
+    let model = app.model().value.map.territory;
+    assert_eq!(model.state, TerritoryState::ZoomedOut);
+    assert_eq!(model.selected.map(|cell| cell.count), Some(3), "the selection stays");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_clears_selection_when_a_refresh_drops_the_cell() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_a_and_b(dir.path(), unix_now() - 2 * 3600);
+    let site = Site::holding();
+    site.answer_with(&answer_of(&[(deg(B.0), deg(B.1), 12)]));
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+    send(&app, over(0.0, 0.0));
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+    deselected(&app).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_rereads_selection_when_a_refresh_changes_its_count() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed_a_and_b(dir.path(), unix_now() - 2 * 3600);
+    let site = Site::holding();
+    site.answer_with(&answer_of(&[(deg(A.0), deg(A.1), 7), (deg(B.0), deg(B.1), 12)]));
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+    send(&app, over(0.0, 0.0));
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    site.release();
+    let cell = selected(&app, 7).await;
+
+    assert_eq!(cell.count_line, "7 APs");
+    assert_eq!(app.model().value.map.territory.revision, 1);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_clears_selection_when_overlay_is_turned_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
+    tap(&app, inside(A));
+    selected(&app, 3).await;
+
+    send(&app, MapIntent::Territories(TerritoryPrefs::default()));
+    territory(&app, |model| model.state == TerritoryState::Off).await;
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    on(&app).await;
+    real_pause(Duration::from_millis(100)).await;
+
+    assert_eq!(app.model().value.map.territory.selected, None, "cleared, not hidden");
     app.shutdown().await;
 }

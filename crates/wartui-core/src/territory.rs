@@ -42,7 +42,9 @@
 //! times as long to import. `docs/territory-findings.md` has the numbers.
 //!
 //! An import is one transaction, so a reader on its own connection sees the old region or the new
-//! one, never a mix. Cells may arrive before gangs, so `cell.gang` has no foreign key. Gangs are
+//! one, never a mix. [`Reader::view_in`] reads a view's cells and its tiles in one read
+//! transaction for the same reason: the tiles a front end draws as fetched are the ones the cells
+//! came from. Cells may arrive before gangs, so `cell.gang` has no foreign key. Gangs are
 //! shared across regions, so an import updates a gang it lists, and only a change of step or a
 //! trim deletes one.
 //! [`Import::finish`] checks what the reads rely on instead: a positive step, every corner of the
@@ -773,6 +775,16 @@ pub enum CellsIn {
     OverCap,
 }
 
+/// What [`Reader::view_in`] found: a view's cells and the stored tiles that meet it, from one
+/// import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewIn {
+    /// The cells, as [`Reader::cells_in`] reads them.
+    pub cells: CellsIn,
+    /// The stored tiles, as [`Reader::tiles_in`] reads them.
+    pub tiles: Vec<Tile>,
+}
+
 /// The cell that holds a point, with its gang.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
@@ -800,6 +812,27 @@ pub struct Held {
     pub relay: u32,
     /// The site's `towers`.
     pub towers: u32,
+}
+
+impl Held {
+    /// Whether the point at `lat`, `lon` in degrees falls in the cell, by [`Reader::cell_at`]'s
+    /// rules: a point on the south or west edge is inside, one on the north or east edge is not,
+    /// and longitude 180° is −180°. A point off the globe is in no cell.
+    #[must_use]
+    pub fn contains(&self, lat: f64, lon: f64) -> bool {
+        let (Some(lat), Some(lng)) = (micro_degrees(lat), micro_degrees(lon)) else {
+            return false;
+        };
+        if lat.abs() > MAX_LAT {
+            return false;
+        }
+        let lng = if lng == MAX_LNG { -MAX_LNG } else { lng };
+        let within = |v: i32, start: i32, step: i32| {
+            let (v, start) = (i64::from(v), i64::from(start));
+            (start..start + i64::from(step)).contains(&v)
+        };
+        within(lat, self.lat, self.lat_step) && within(lng, self.lng, self.lng_step)
+    }
 }
 
 /// A read-only connection. It never creates, changes or deletes the file, and an import in
@@ -869,29 +902,7 @@ impl Reader {
     /// [`TerritoryError::Sqlite`] if a read fails.
     pub fn tiles_in(&self, bounds: Bounds) -> Result<Vec<Tile>, TerritoryError> {
         let tx = self.conn.unchecked_transaction()?;
-        let mut read = tx.prepare_cached(
-            "SELECT lat, lng, fetched_at, cells FROM tile \
-             WHERE lat >= ?1 AND lat < ?2 AND lng >= ?3 AND lng < ?4",
-        )?;
-        let mut tiles = Vec::new();
-        for region in Region::covering(bounds) {
-            let rows = read.query_map(
-                params![region.south, region.north, region.west, region.east],
-                |r| {
-                    Ok(Tile {
-                        lat: r.get(0)?,
-                        lng: r.get(1)?,
-                        fetched_at: r.get(2)?,
-                        cells: r.get(3)?,
-                    })
-                },
-            )?;
-            for row in rows {
-                tiles.push(row?);
-            }
-        }
-        tiles.sort_unstable_by_key(|tile| (tile.lat, tile.lng));
-        Ok(tiles)
+        tiles_in(&tx, bounds)
     }
 
     /// The held cells whose area meets `bounds`, in row order. A cell whose corner lies less than
@@ -913,61 +924,24 @@ impl Reader {
     ) -> Result<CellsIn, TerritoryError> {
         // One read transaction, so the step and the cells belong to one import.
         let tx = self.conn.unchecked_transaction()?;
-        let Some((lat_step, lng_step)) = grid_step(&tx)? else {
-            return Ok(CellsIn::NoData);
-        };
+        cells_in(&tx, bounds, cap, merge)
+    }
 
-        let lat_lo = i64::from(bounds.south) - i64::from(lat_step) + 1;
-        let lat_hi = i64::from(bounds.north);
-        let band_height = i64::from(BAND);
-        // One past the cap, to tell a full answer from one over it.
-        let limit = cap.saturating_add(1);
-        let mut cells: Vec<(i32, i32, u32)> = Vec::new();
-        let mut read = tx.prepare_cached(
-            "SELECT lat, lng, gang FROM cell \
-             WHERE band = ?1 AND lng BETWEEN ?2 AND ?3 AND lat BETWEEN ?4 AND ?5 LIMIT ?6",
-        )?;
-        for band in lat_lo.div_euclid(band_height)..=lat_hi.div_euclid(band_height) {
-            for (west, east) in bounds.lng_ranges(i64::from(lng_step)) {
-                let left = i64::try_from(limit - cells.len()).unwrap_or(i64::MAX);
-                let rows = read
-                    .query_map(params![band, west, east, lat_lo, lat_hi, left], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })?;
-                for row in rows {
-                    cells.push(row?);
-                }
-                if cells.len() > cap {
-                    return Ok(CellsIn::OverCap);
-                }
-            }
-        }
-        drop(read);
-        cells.sort_unstable_by_key(|&(lat, lng, _)| (lat, lng));
-
-        let colors: HashMap<u32, Color> = tx
-            .prepare_cached("SELECT id, color FROM gang")?
-            .query_map([], |r| Ok((r.get(0)?, Color(r.get(1)?))))?
-            .collect::<Result<_, _>>()?;
-
-        let mut runs: Vec<Run> = Vec::new();
-        // The gang and the last cell's longitude of the run being built.
-        let mut tail: Option<(u32, i32)> = None;
-        for (lat, lng, gang) in cells {
-            let color = *colors.get(&gang).ok_or(TerritoryError::UnknownGang)?;
-            if merge
-                && let (Some(run), Some((run_gang, end))) = (runs.last_mut(), tail)
-                && run.lat == lat
-                && run_gang == gang
-                && i64::from(end) + i64::from(lng_step) == i64::from(lng)
-            {
-                run.cells += 1;
-            } else {
-                runs.push(Run { lat, lng, cells: 1, color });
-            }
-            tail = Some((gang, lng));
-        }
-        Ok(CellsIn::View(View { lat_step, lng_step, runs }))
+    /// What [`cells_in`](Self::cells_in) and [`tiles_in`](Self::tiles_in) return for `bounds`,
+    /// read in one transaction, so the cells and the tiles of a view belong to one import.
+    ///
+    /// # Errors
+    /// As [`cells_in`](Self::cells_in).
+    pub fn view_in(
+        &self,
+        bounds: Bounds,
+        cap: usize,
+        merge: bool,
+    ) -> Result<ViewIn, TerritoryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let cells = cells_in(&tx, bounds, cap, merge)?;
+        let tiles = tiles_in(&tx, bounds)?;
+        Ok(ViewIn { cells, tiles })
     }
 
     /// The held cell that holds the point, or `None` for an unheld one, a point off the globe, or
@@ -1112,6 +1086,89 @@ fn grid_step_unchecked(conn: &Connection) -> Result<Option<(i32, i32)>, rusqlite
         Ok((r.get(0)?, r.get(1)?))
     })
     .optional()
+}
+
+/// [`Reader::tiles_in`] inside a read transaction.
+fn tiles_in(conn: &Connection, bounds: Bounds) -> Result<Vec<Tile>, TerritoryError> {
+    let mut read = conn.prepare_cached(
+        "SELECT lat, lng, fetched_at, cells FROM tile \
+         WHERE lat >= ?1 AND lat < ?2 AND lng >= ?3 AND lng < ?4",
+    )?;
+    let mut tiles = Vec::new();
+    for region in Region::covering(bounds) {
+        let rows =
+            read.query_map(params![region.south, region.north, region.west, region.east], |r| {
+                Ok(Tile { lat: r.get(0)?, lng: r.get(1)?, fetched_at: r.get(2)?, cells: r.get(3)? })
+            })?;
+        for row in rows {
+            tiles.push(row?);
+        }
+    }
+    tiles.sort_unstable_by_key(|tile| (tile.lat, tile.lng));
+    Ok(tiles)
+}
+
+/// [`Reader::cells_in`] inside a read transaction.
+fn cells_in(
+    conn: &Connection,
+    bounds: Bounds,
+    cap: usize,
+    merge: bool,
+) -> Result<CellsIn, TerritoryError> {
+    let Some((lat_step, lng_step)) = grid_step(conn)? else {
+        return Ok(CellsIn::NoData);
+    };
+
+    let lat_lo = i64::from(bounds.south) - i64::from(lat_step) + 1;
+    let lat_hi = i64::from(bounds.north);
+    let band_height = i64::from(BAND);
+    // One past the cap, to tell a full answer from one over it.
+    let limit = cap.saturating_add(1);
+    let mut cells: Vec<(i32, i32, u32)> = Vec::new();
+    let mut read = conn.prepare_cached(
+        "SELECT lat, lng, gang FROM cell \
+         WHERE band = ?1 AND lng BETWEEN ?2 AND ?3 AND lat BETWEEN ?4 AND ?5 LIMIT ?6",
+    )?;
+    for band in lat_lo.div_euclid(band_height)..=lat_hi.div_euclid(band_height) {
+        for (west, east) in bounds.lng_ranges(i64::from(lng_step)) {
+            let left = i64::try_from(limit - cells.len()).unwrap_or(i64::MAX);
+            let rows = read.query_map(params![band, west, east, lat_lo, lat_hi, left], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            for row in rows {
+                cells.push(row?);
+            }
+            if cells.len() > cap {
+                return Ok(CellsIn::OverCap);
+            }
+        }
+    }
+    drop(read);
+    cells.sort_unstable_by_key(|&(lat, lng, _)| (lat, lng));
+
+    let colors: HashMap<u32, Color> = conn
+        .prepare_cached("SELECT id, color FROM gang")?
+        .query_map([], |r| Ok((r.get(0)?, Color(r.get(1)?))))?
+        .collect::<Result<_, _>>()?;
+
+    let mut runs: Vec<Run> = Vec::new();
+    // The gang and the last cell's longitude of the run being built.
+    let mut tail: Option<(u32, i32)> = None;
+    for (lat, lng, gang) in cells {
+        let color = *colors.get(&gang).ok_or(TerritoryError::UnknownGang)?;
+        if merge
+            && let (Some(run), Some((run_gang, end))) = (runs.last_mut(), tail)
+            && run.lat == lat
+            && run_gang == gang
+            && i64::from(end) + i64::from(lng_step) == i64::from(lng)
+        {
+            run.cells += 1;
+        } else {
+            runs.push(Run { lat, lng, cells: 1, color });
+        }
+        tail = Some((gang, lng));
+    }
+    Ok(CellsIn::View(View { lat_step, lng_step, runs }))
 }
 
 #[cfg(test)]
