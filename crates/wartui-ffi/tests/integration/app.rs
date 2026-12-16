@@ -197,7 +197,8 @@ async fn app_places_rows_by_platform_when_a_fix_is_pushed() {
     assert!(sources.iter().any(|source| source == "platform"), "{sources:?}");
 }
 
-#[tokio::test]
+// Two workers, as the library's runtime has: the core runs on this one (`start_with_simulator`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_streams_trail_when_fixes_are_pushed_along_a_line() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = LocationFeed::new();
@@ -519,8 +520,9 @@ async fn usb_ports_report_unsupported_when_platform_has_no_usb_link() {
     assert_eq!(usb.list().expect("listing the ports").len(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn app_updates_behind_nodes_when_release_is_served_locally() {
+    // Paused, so the seconds the update listens for the nodes pass at once.
     let dir = tempfile::tempdir().expect("temp dir");
     let tag = "v9.9.9";
     let image = fixture(Board::Esp32c5, &NODE_VERSION.to_string(), 0x1000);
@@ -553,7 +555,6 @@ async fn app_updates_behind_nodes_when_release_is_served_locally() {
     assert_eq!(offer.lines.len(), 1, "{offer:?}");
 
     app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
-    // The update listens for the nodes in real time before it sends.
     let ended = timeout(UPDATE_WAIT, async {
         let mut model = app.model();
         let mut ran = false;

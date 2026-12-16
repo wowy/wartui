@@ -11,11 +11,13 @@
 //! tests use the rest.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
-//! library's runtime first, as `WireSim::start` does. [`App::next_model`] and
+//! library's runtime first, as `WireSim::start` does; a Rust test's seam, `start_with_simulator`,
+//! starts it on the test's runtime, whose clock can pause. [`App::next_model`] and
 //! [`App::next_trail`] await the core's `tokio::sync::watch` channels, which any executor can
-//! poll. [`App::shutdown`] spawns the core's shutdown on the runtime and awaits its handle, so a
-//! phone that stops waiting still has the capture stopped. The export is a plain `#[uniffi::export]`: UniFFI's own tokio support needs a feature
-//! this crate leaves off, and brings a second runtime.
+//! poll. [`App::shutdown`] spawns the core's shutdown on the library's runtime and awaits its
+//! handle, so a phone that stops waiting still has the capture stopped. The export is a plain
+//! `#[uniffi::export]`: UniFFI's own tokio support needs a feature this crate leaves off, and
+//! brings a second runtime.
 //!
 //! **A dropped `App` stops in the background.** The core's task ends when the last sender to its
 //! inbox drops, and stops any capture first, committing its last batch. That sender lives in the
@@ -216,6 +218,9 @@ impl App {
     /// `simulator` returns and releases fetched from `releases_base`: a Rust test's seam, for a
     /// simulated fleet it configures. Not exported.
     ///
+    /// Called inside a tokio runtime, it starts the core there rather than on the library's, so
+    /// a test can pause the clock its tasks wait on.
+    ///
     /// # Errors
     /// As [`Self::start`].
     pub fn start_with_simulator(
@@ -232,7 +237,9 @@ impl App {
             Ends { endpoints: Endpoints::live(), releases: Releases { base: releases_base } };
         let deps = deps(config, None, None, &settings, location, None, ends)?;
         // The app core spawns its tasks here.
-        let _inside = runtime().enter();
+        let handle =
+            tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone());
+        let _inside = handle.enter();
         let app = wartui_mobile::App::start_with_simulator(deps, simulator);
         Ok(Arc::new(Self { app: Arc::new(app) }))
     }
