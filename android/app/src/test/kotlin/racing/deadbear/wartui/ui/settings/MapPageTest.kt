@@ -82,6 +82,26 @@ class MapPageTest {
     }
 
     @Test
+    fun `territory sheet lines leave out the fetch line when a fetch runs`() {
+        // The fetch line is progress, which the page shows beside CANCEL; the sheet shows what is in the way.
+        assertEquals(emptyList<TextLine>(), territoryLines(territoryModel(TerritoryState.FETCHING, line = fetching)).sheetLines)
+        assertEquals(listOf(failed), territoryLines(territoryModel(TerritoryState.FETCHING, line = fetching, told = failed)).sheetLines)
+    }
+
+    @Test
+    fun `territory sheet lines match the page lines when no fetch runs`() {
+        listOf(
+            territoryModel(TerritoryState.NEEDS_KEY, line = needsKey, told = failed),
+            territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn),
+            territoryModel(TerritoryState.READY, told = failed),
+            territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing, told = failed),
+        ).forEach { model ->
+            val lines = territoryLines(model)
+            assertEquals(lines.lines, lines.sheetLines, "${model.state}")
+        }
+    }
+
+    @Test
     fun `territory lines show no line when ready`() {
         val lines = territoryLines(territoryModel(TerritoryState.READY))
 

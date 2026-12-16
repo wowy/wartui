@@ -431,12 +431,15 @@ class MapViewModelTest {
                 listOf(
                     territoryModel(TerritoryState.OFF) to NoTerritory,
                     territoryModel(TerritoryState.NEEDS_KEY, line = needsKey) to
-                        NoTerritory.copy(lines = listOf(needsKey), offersKeys = true),
-                    territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn) to NoTerritory.copy(lines = listOf(zoomIn)),
+                        NoTerritory.copy(lines = listOf(needsKey), sheetLines = listOf(needsKey), offersKeys = true),
+                    territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn) to
+                        NoTerritory.copy(lines = listOf(zoomIn), sheetLines = listOf(zoomIn)),
                     territoryModel(TerritoryState.FETCHING, line = fetching) to
                         NoTerritory.copy(lines = listOf(fetching), offersCancel = true),
-                    territoryModel(TerritoryState.READY, told = failed) to NoTerritory.copy(lines = listOf(failed)),
-                    territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing) to NoTerritory.copy(lines = listOf(partMissing)),
+                    territoryModel(TerritoryState.READY, told = failed) to
+                        NoTerritory.copy(lines = listOf(failed), sheetLines = listOf(failed)),
+                    territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing) to
+                        NoTerritory.copy(lines = listOf(partMissing), sheetLines = listOf(partMissing)),
                 )
 
             cases.forEach { (territory, expected: TerritoryLines) ->

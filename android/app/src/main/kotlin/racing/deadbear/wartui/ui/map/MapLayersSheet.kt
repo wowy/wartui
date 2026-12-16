@@ -19,7 +19,8 @@ import racing.deadbear.wartui.ui.kit.WartuiSheetContent
 
 /**
  * The Map tab's layers sheet: the WDGWars territories switch, and the core's line when something
- * is in the way. Refresh after, the data's age and CANCEL live on the Settings tab's `map` page;
+ * is in the way. Refresh after, the data's age, a fetch's progress and CANCEL live on the
+ * Settings tab's `map` page;
  * the sheet keeps to what is read at a glance over the map.
  *
  * With no WDGWars key, API KEYS closes the sheet and opens the Settings tab's API keys page.
@@ -65,7 +66,7 @@ private fun ColumnScope.LayersBody(
         onToggle = onTerritories,
         enabled = territoriesOn != null,
     )
-    territory.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    territory.sheetLines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     if (territory.offersKeys) {
         BlockButton(text = stringResource(R.string.map_territories_keys), onClick = onOpenKeys)
     }
@@ -94,7 +95,7 @@ private fun MapLayersOffPreview() {
 private fun MapLayersNoKeyPreview() {
     LayersPreview(
         territoriesOn = true,
-        territory = NoTerritory.copy(lines = listOf(TextLine("a WDGWars key is needed", Tone.WARNING)), offersKeys = true),
+        territory = sheetSample(TextLine("a WDGWars key is needed", Tone.WARNING)).copy(offersKeys = true),
     )
 }
 
@@ -103,7 +104,7 @@ private fun MapLayersNoKeyPreview() {
 private fun MapLayersZoomedOutPreview() {
     LayersPreview(
         territoriesOn = true,
-        territory = NoTerritory.copy(lines = listOf(TextLine("zoom in to see WDGWars territories", Tone.HINT))),
+        territory = sheetSample(TextLine("zoom in to see WDGWars territories", Tone.HINT)),
     )
 }
 
@@ -112,6 +113,18 @@ private fun MapLayersZoomedOutPreview() {
 private fun MapLayersToldPreview() {
     LayersPreview(
         territoriesOn = true,
-        territory = NoTerritory.copy(lines = listOf(TextLine("the WDGWars territory data could not be saved", Tone.FAULT))),
+        territory = sheetSample(TextLine("the WDGWars territory data could not be saved", Tone.FAULT)),
     )
 }
+
+/** A fetch runs: the sheet shows the switch on and no line. */
+@Preview(widthDp = 360)
+@Composable
+private fun MapLayersFetchingPreview() {
+    LayersPreview(
+        territoriesOn = true,
+        territory = sheetSample(TextLine("fetching WDGWars territories", Tone.HINT)).copy(sheetLines = emptyList(), offersCancel = true),
+    )
+}
+
+private fun sheetSample(line: TextLine) = NoTerritory.copy(lines = listOf(line), sheetLines = listOf(line))

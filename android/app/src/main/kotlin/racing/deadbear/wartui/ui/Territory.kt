@@ -9,11 +9,17 @@ import racing.deadbear.wartui.core.TextLine
  * What the territory overlay's controls show beside the switch, on the Settings tab's `map` page
  * and in the Map tab's layers sheet. Every line is the core's, drawn as it reads: the core words
  * the state, the last failure and the data's age.
+ *
+ * The page shows [lines]; the sheet shows [sheetLines], which leave out a running fetch's line:
+ * that is progress, which the page shows beside CANCEL, and the sheet shows only what is in the
+ * way.
  */
 @Immutable
 data class TerritoryLines(
     /** The core's line for what is in the way, then the last failure it told, as given. */
     val lines: List<TextLine>,
+    /** [lines] less a running fetch's line, for the layers sheet. */
+    val sheetLines: List<TextLine>,
     /** No WDGWars key is set: offer the way to the API keys page. */
     val offersKeys: Boolean,
     /** A fetch runs: offer CANCEL. */
@@ -23,7 +29,7 @@ data class TerritoryLines(
 )
 
 /** The overlay off: nothing beside the switch. */
-val NoTerritory = TerritoryLines(lines = emptyList(), offersKeys = false, offersCancel = false, age = null)
+val NoTerritory = TerritoryLines(lines = emptyList(), sheetLines = emptyList(), offersKeys = false, offersCancel = false, age = null)
 
 /** What [model] shows beside the switch. A new state in the binding fails to compile here. */
 fun territoryLines(model: TerritoryModel): TerritoryLines {
@@ -34,15 +40,15 @@ fun territoryLines(model: TerritoryModel): TerritoryLines {
         }
 
         TerritoryState.NEEDS_KEY -> {
-            TerritoryLines(lines, offersKeys = true, offersCancel = false, age = model.age)
+            TerritoryLines(lines, sheetLines = lines, offersKeys = true, offersCancel = false, age = model.age)
         }
 
         TerritoryState.FETCHING -> {
-            TerritoryLines(lines, offersKeys = false, offersCancel = true, age = model.age)
+            TerritoryLines(lines, sheetLines = listOfNotNull(model.told), offersKeys = false, offersCancel = true, age = model.age)
         }
 
         TerritoryState.ZOOMED_OUT, TerritoryState.READY, TerritoryState.PARTLY_MISSING -> {
-            TerritoryLines(lines, offersKeys = false, offersCancel = false, age = model.age)
+            TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age)
         }
     }
 }
