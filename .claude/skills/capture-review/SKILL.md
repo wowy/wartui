@@ -43,7 +43,8 @@ The survey's `floor` section reads how far down each node decoded on each channe
 networks it heard, and flags a deaf receiver: one that heard plenty of networks but almost none
 weak ones. When the capture has `listen` rows it adds what each node measured per channel:
 frames and beacons per dwell, the weakest frame and the noise floor, and flags a noise floor 6 dB
-above the fleet's (`references/checks.md`).
+above the fleet's (`references/checks.md`). It also measures the deaf flag from the weakest
+frame, so quiet channels are covered.
 
 The survey is a starting point, not the review. Its thresholds are blunt: read every section, not
 just the flags, and look for what it does not check (a node whose numbers are unlike its
