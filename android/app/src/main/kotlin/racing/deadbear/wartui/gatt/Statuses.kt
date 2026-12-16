@@ -80,7 +80,11 @@ object Statuses {
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no
      * bond for this phone, which names the cause whatever the number. [pairingFailed]: Android
      * began pairing with a peer it held no bond for and made none, which the number cannot say.
-     * The text keeps the number, for the log: the library words the operator's line from the kind.
+     * It is read before statuses 5 and 15: on a phone that holds no bond the link is unencrypted,
+     * so either is the attribute asking for encryption, which every unpaired phone meets, and the
+     * failed pairing is what ended the try. `NOT_BONDED` is the device's answer to a phone that
+     * did encrypt. The text keeps the number, for the log: the library words the operator's line
+     * from the kind.
      */
     fun request(
         what: String,

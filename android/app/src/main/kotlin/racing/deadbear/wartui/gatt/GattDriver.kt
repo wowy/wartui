@@ -31,8 +31,9 @@ import java.util.concurrent.ConcurrentHashMap
  *   before connecting. Android would pair on the connect, and the library decides whether that
  *   may happen. The adapter only reports the bond.
  * - **A pairing that failed is `PAIRING_FAILED`**: on a link to a peer Android held no bond for at
- *   connect, Android's bond state fell from bonding to none, and the link ended or a request
- *   failed with no bond made since. The adapter reports what Android said; the library words it.
+ *   connect, the link saw Android's bond state rise to bonding and fall back to none, and the link
+ *   ended or a request failed with no bond made since. A fall the link did not see begin may be
+ *   an earlier try's pairing. The adapter reports what Android said; the library words it.
  *
  * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
  * a queue, and starts an operation when the one before it has answered.
@@ -312,7 +313,8 @@ class GattDriver(
 
     /**
      * One link, and what Android says of it. Every member runs on [serial]. [unbonded]: Android
-     * held no bond for the peer at connect, so a bond falling to none is this link's pairing.
+     * held no bond for the peer at connect, so a pairing that begins while the link is held is
+     * this link's, and a bond falling to none after it is that pairing failing.
      */
     private inner class Held(
         val peer: String,
@@ -329,6 +331,12 @@ class GattDriver(
         val busy get() = running != null
         private var subscribed = false
         private var keyMissing = false
+
+        /**
+         * Android began pairing while this link was held. A bond falling to none counts only after
+         * it: an earlier try's pairing can fail after this link is made, and is not this link's.
+         */
+        private var pairingBegan = false
         private var pairingFailed = false
 
         /**
@@ -587,10 +595,17 @@ class GattDriver(
                 conclude()
             }
 
-        override fun pairingFailed() =
+        // Concludes nothing: the pairing's end is what says how it went.
+        override fun pairing() =
             serial.run {
                 // A bond Android held at connect is not this link's pairing.
-                if (!current || closing || !unbonded) return@run
+                if (current && !closing && unbonded) pairingBegan = true
+            }
+
+        override fun pairingFailed() =
+            serial.run {
+                // Only a pairing this link saw begin, so only on a link that held no bond at connect.
+                if (!current || closing || !pairingBegan) return@run
                 pairingFailed = true
                 conclude()
             }

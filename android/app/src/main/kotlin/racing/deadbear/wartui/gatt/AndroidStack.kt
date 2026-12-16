@@ -20,6 +20,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.IntentCompat
 import racing.deadbear.wartui.core.LinkUuids
 import racing.deadbear.wartui.core.RadioError
 import racing.deadbear.wartui.core.RadioErrorKind
@@ -28,6 +29,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "wartui-gatt"
+
+/**
+ * Android's reason for a bond falling to none, an int in a bond state change. The SDK does not
+ * name the key: it is the platform's `EXTRA_UNBOND_REASON`, a system API. It is logged for the
+ * bench, since the operator declining the phone's pairing request and the device ending the
+ * pairing both fall from bonding to none, and nothing decides on it.
+ */
+private const val EXTRA_UNBOND_REASON = "android.bluetooth.device.extra.REASON"
 
 /** The descriptor that turns a characteristic's notifications on at the peer. */
 private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -39,9 +48,9 @@ private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
  * Every call needs a permission the operator grants. [unusable] reads them, and the driver asks
  * it before each request.
  *
- * Android says some things of a device apart from any link, in broadcasts: a pairing that ended
- * with no bond, and on Android 16 a bonded peer that would not encrypt. Each reaches the links
- * made here to that device.
+ * Android says some things of a device apart from any link, in broadcasts: a pairing that began,
+ * one that ended with no bond, and on Android 16 a bonded peer that would not encrypt. Each
+ * reaches the links made here to that device.
  */
 @SuppressLint("MissingPermission")
 class AndroidStack(
@@ -57,24 +66,36 @@ class AndroidStack(
     private val links = ConcurrentHashMap.newKeySet<AndroidLink>()
 
     init {
-        // Every version says when a pairing ends with no bond, in a bond state change. Android 16
-        // also says when a bonded peer will not encrypt: earlier ones only drop the link, and none
-        // says why in the link's own status. A Pixel 8 on Android 17 reports a device that cleared
-        // its bonds as an encryption change that failed, and never as a missing key.
+        // Every version says when a pairing begins, and when it ends with no bond, in a bond state
+        // change. Android 16 also says when a bonded peer will not encrypt: earlier ones only drop
+        // the link, and none says why in the link's own status. A Pixel 8 on Android 17 reports a
+        // device that cleared its bonds as an encryption change that failed, and never as a
+        // missing key.
         val receiver =
             object : BroadcastReceiver() {
                 override fun onReceive(
                     context: Context,
                     intent: Intent,
                 ) {
+                    // The compat read: Android 13's typed `getParcelableExtra` can throw.
                     val device =
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                             ?: return
                     when (intent.action) {
                         BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                             val was = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.ERROR)
                             val now = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
-                            Log.i(TAG, "bond state $was to $now")
+                            // Android gives a reason only for a bond that fell to none.
+                            val why =
+                                if (now == BluetoothDevice.BOND_NONE) {
+                                    ", reason ${intent.getIntExtra(EXTRA_UNBOND_REASON, BluetoothDevice.ERROR)}"
+                                } else {
+                                    ""
+                                }
+                            Log.i(TAG, "bond state $was to $now$why")
+                            if (now == BluetoothDevice.BOND_BONDING && was != BluetoothDevice.BOND_BONDING) {
+                                tell(device) { it.pairing() }
+                            }
                             // Only a pairing that fell back to no bond is a failed one.
                             if (was == BluetoothDevice.BOND_BONDING && now == BluetoothDevice.BOND_NONE) {
                                 tell(device) { it.pairingFailed() }
