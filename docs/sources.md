@@ -63,25 +63,35 @@ sightings. A sighting never goes from a feed to the store directly.
 ## Deduplication
 
 A node deduplicates what it hears before it reports. A platform's scanner does not: it reports
-an access point at each scan and an advertiser at each advertisement.
+an access point at each scan and an advertiser at each advertisement. The engine deduplicates a
+host source's sightings by the node's rule (`wartui_proto::dedup`), so every source's rows mean
+the same thing.
 
-- The engine keeps one sighting per address and source in a 60 s deduplication window.
-- A sighting inside the window is kept when it would win the export's pick over every sighting
-  the window has kept: it is placed and none of them is, or it is as well placed and stronger
-  than the strongest of them. The export writes a network only from a placed sighting, and ranks
-  placed above stronger, so a rule on signal alone could drop a network's only placed sighting.
-  A kept repeat restarts no window.
-- A sighting that carries an SSID, a roaming consortium or a manufacturer identifier that no
-  kept sighting of the window has is kept too. A hidden network names itself only in some
-  frames, and an advertiser only in some advertisements, and the export fills a winner's blank
-  column from the window's other rows.
-- **Deduplication costs the unfolded export observations, knowingly.** Exported with no recapture
-  window, every placed sighting is a row, and a site locates a network from all of them. A node's
-  rows give it one per report. A host source's give it the few a window kept.
-- Two sources never deduplicate each other. Which source heard a network is what the capture is
-  asked.
-- The table is bounded, and evicts its oldest entry when full. An evicted address is recorded
-  again at its next sighting.
+- **Each source has a table of 1,024 addresses.** An address in it was recorded, and is
+  suppressed.
+- **An entry expires 60 s after its address was last recorded.** The next sighting of it is
+  recorded. Issue #758 gives the node the same figure.
+- **A sighting markedly stronger than any recorded for its address is recorded at once**: 5 dB
+  for Wi-Fi and 10 dB for Bluetooth, the node's margins. The export writes the strongest
+  sighting's position, so a host driving toward a network has a better one to offer.
+- **A full table evicts its oldest-inserted entry**, as the node's ring does. An evicted address
+  is recorded at its next sighting, so a busy neighborhood turns the table over faster than the
+  timer.
+- **Two sources never deduplicate each other.** Which source heard a network is what the capture
+  is asked.
+- **A stop empties every table**, as it empties a node's ring, so a capture starts with nothing
+  recorded.
+
+The host knows two things a node does not, and each records a sighting the rule above would
+suppress:
+
+- **A placed sighting, when none recorded for its address in the window was placed.** The export
+  writes a network only from a placed sighting, and ranks placed above stronger. Signal alone
+  would drop the only placed sighting of a network first heard before a fix.
+- **A sighting carrying an SSID, a roaming consortium or a manufacturer identifier that none
+  recorded for its address has.** A hidden network names itself only in some frames, and an
+  advertiser only in some advertisements, and the export fills a winner's blank column from the
+  window's other rows. A node's pending buffer merges these before it reports.
 
 The fleet's sightings pass through no host deduplication.
 

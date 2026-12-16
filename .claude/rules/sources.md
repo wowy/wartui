@@ -35,10 +35,12 @@ changing the rule.
   → `docs/sources.md` § "Through the engine"
 - **No excluded SSID is recorded from any source.** → `docs/sources.md` § "Through the engine";
   AGENTS.md § "Invariants that are easy to break" for the log's half of the rule
-- **Deduplication is per address and source, over 60 s, and keeps any sighting the export would
-  pick over those the window has kept**: placed over unplaced, then stronger. It also keeps one
-  carrying a name or identifier none of them has, which the export inherits. Two sources never
-  deduplicate each other. → `docs/sources.md` § "Deduplication"
+- **Host deduplication is the node's rule, per source**: 1,024 addresses, an entry that expires
+  60 s after its address was last recorded, a markedly stronger sighting recorded at once, and
+  the oldest-inserted entry evicted. It also records a placed sighting when none in the window
+  was, and one carrying a name or identifier none had, which the export relies on. Two sources
+  never deduplicate each other. → `docs/sources.md` § "Deduplication",
+  `crates/wartui-proto/src/dedup.rs` `//!`
 - **A host source writes no `slot` and no `raw_body`.** `slot` names a node, and `raw_body` is a
   node record that wartui's decoder can read again. → `docs/sources.md` § "In the store"
 - **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
