@@ -194,7 +194,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   its backlight behind `Panel`;
   `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
   own, in
-  the TUI's terms and the atlas's characters; `captures` runs an export on its own thread and
+  the TUI's terms and the atlas's characters, and words a failure by what failed, with no stack's
+  own words, which go to the log where the failure is reported; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
   WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words
   the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI

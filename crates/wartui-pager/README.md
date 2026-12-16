@@ -67,8 +67,9 @@ Either start waits on Connecting until the device announces itself, showing each
 link gives. Over USB with no device attached, it says to check the cable goes to its DATA port.
 No capture file exists until then. For a device on another firmware, Connecting shows the fix
 (update it with `wartui update-device` on a desktop) and keeps waiting, and B goes Home. A
-capture file that cannot be created shows Capture not started, and so does a disk with under 256 MB
-free: `not enough space: 96 MB free, a capture needs 256 MB to start`.
+capture file that cannot be created shows Capture not started (`could not create the capture
+file`), and so does a disk with under 256 MB free: `not enough space: 96 MB free, a capture needs
+256 MB to start`.
 
 Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The settings'
 `scan bt` row shows the mode and still toggles it during the capture. The choice is not kept,
@@ -352,6 +353,35 @@ The Pager vibrates once when the link drops. At each capture's end and at exit i
 command takes about 0.4 s of the second the firmware allows.
 
 ## Troubleshooting
+
+A failure's line says what failed and, where there is one, what to do. The error behind it, in the
+OS's or the Bluetooth stack's words, goes to the log (`--log-file`).
+
+Connecting and a capture's `link down: ` fault give the link's reason. Most are the transport's
+own lines, such as `the USB connection dropped; check the cable`. The Pager words these itself:
+
+| Line | Meaning |
+|---|---|
+| `no wartui device on the USB-A port: check its cable goes to the board's DATA port` | No device is attached. |
+| `the device did not answer; if it stays silent, power-cycle it` | A port opened and nothing on it answered as a device. |
+| `the device's USB port was refused: unplug its cable and plug it back in` | The OS would not open the device's port. |
+| `the Pager's USB ports could not be read: unplug the device and plug it back in` | The OS would not list its serial ports. |
+| `the Pager's Bluetooth failed; if it stays, press B and start again` | The Pager's Bluetooth failed, on Connecting. In a capture it ends `stop the capture and start again`. |
+| `the Pager's Bluetooth is off` · `the Pager's Bluetooth is not here` | The adapter is off, or absent. |
+| `could not connect to the device` | The link did not open, or its reason names a desktop's remedy. |
+
+Elsewhere:
+
+| Line | Where |
+|---|---|
+| `the Pager's Bluetooth failed; try again` · `could not pair with 9D:6C; try again` | Pair device |
+| `the link is kept for this run only: it could not be saved` | Home's Link |
+| `could not start the simulator` · `could not read the captures` | Home |
+| `deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted` | Captures, after a delete |
+| `; could not save` | the end of the settings' notice |
+| `gps unreadable` · `failed` · `gps: failed` | the nodes header, the faults and the GPS screen's title · the GPS screen's status · the wait for a fix |
+| `WiGLE could not be reached: check the Pager's connection` · `WiGLE sent an answer wartui could not read` | an upload |
+| `the capture could not be opened` · `the capture could not be read` · `the upload's file could not be written` · `the export's file could not be created` | an upload or an export |
 
 - **No device found.** Check that the cable goes to the device's DATA port.
 - **No device heard over Bluetooth.** Check it is powered and near, and that no phone or computer is

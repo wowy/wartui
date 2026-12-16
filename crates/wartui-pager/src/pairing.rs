@@ -3,6 +3,10 @@
 //! The flow's future is not `Send`, and the loop runs on one thread, so it is held boxed here and
 //! polled beside the buttons. Dropping a [`Pairing`] gives the flow up, and its link with it; the
 //! adapter it ran on is the loop's to give back.
+//!
+//! **A failure's stack words go to the log, here, as it ends** ([`log_failure`]). The screen's line
+//! says only what failed (`crate::wording::pair_failure`). They are texts the Pager's central gives,
+//! its error codes and statuses among them: none holds a bond's key.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -79,6 +83,9 @@ impl Pairing {
                 Some(step) = self.steps.recv() => return News::Step(step),
                 ended = flow => {
                     self.flow = None;
+                    if let Err(failure) = &ended {
+                        log_failure(failure);
+                    }
                     self.ended = Some(ended);
                 }
             }
@@ -91,5 +98,28 @@ impl Pairing {
             Some(ended) => News::Ended(ended),
             None => std::future::pending().await,
         }
+    }
+}
+
+/// Log the stack's words `failure` carries, which its line on the screen leaves out. Only the
+/// texts are logged, never a value from the stack.
+fn log_failure(failure: &PairFailure) {
+    match failure {
+        PairFailure::NotFound(error) => {
+            tracing::warn!(%error, said = error.said(), "the pairing's search failed");
+        }
+        PairFailure::Unavailable(why) => {
+            tracing::warn!(why, "the Pager's Bluetooth did not answer the pairing");
+        }
+        PairFailure::Stack(why) => tracing::warn!(why, "the pairing's Bluetooth call failed"),
+        PairFailure::CouldNotPair { found, why } => {
+            let device = wartui_proto::mac::octets(&found.octets).to_string();
+            tracing::warn!(device, why, "the pairing did not finish");
+        }
+        // Each is worded whole on the screen.
+        PairFailure::NotListed(_)
+        | PairFailure::NotKept { .. }
+        | PairFailure::Unserved { .. }
+        | PairFailure::Unproved { .. } => {}
     }
 }

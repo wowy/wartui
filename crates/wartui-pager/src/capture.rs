@@ -167,7 +167,7 @@ pub struct Summary {
 /// has no receiver to wait for.
 ///
 /// # Errors
-/// When `dir` cannot be created, naming it.
+/// When `dir` cannot be created: the operator's line, the error logged.
 pub fn session_config(
     dir: &Path,
     now: DateTime,
@@ -176,7 +176,10 @@ pub fn session_config(
     bluetooth: bool,
     fallback: Option<Gps>,
 ) -> Result<Planned, String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|error| {
+        tracing::warn!(dir = %dir.display(), %error, "creating the captures' directory");
+        wording::CAPTURE_NOT_CREATED.to_owned()
+    })?;
     let path = dir.join(wartui_app::capture::dated_path(now));
     let bridge = Some(Gps::bridged(GPS_MAX_AGE));
     let sources = Sources { bridge, fallback, ..Sources::default() };
@@ -228,7 +231,10 @@ pub fn start(
         }
         Err(Refused { reason, link }) => {
             let why = match &reason {
-                Refusal::Store(error) => format!("creating {}: {error}", planned.path.display()),
+                Refusal::Store(error) => {
+                    tracing::warn!(db = %planned.path.display(), %error, "creating the capture");
+                    wording::CAPTURE_NOT_CREATED.to_owned()
+                }
                 Refusal::NoSpace { free } => wording::no_space(*free),
                 Refusal::Incompatible(core) => wording::incompatible(
                     core.version,

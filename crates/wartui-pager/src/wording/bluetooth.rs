@@ -2,11 +2,16 @@
 //!
 //! The transport's texts for a named cause name a desktop's command line and a PC, so each such
 //! failure is worded here by its cause, for an operator with six buttons. A failure the transport
-//! names no cause for is shown in its plain words (`wartui_bridge::reasons`).
+//! names no cause for is worded by its line where that line is the radio's, matched against
+//! `wartui_bridge::reasons`' own constants, and otherwise by `super::unnamed`.
+//!
+//! **No line holds the stack's words.** A pairing that fails in the stack's words says only what
+//! failed; the words go to the log (`crate::pairing`).
 
 use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired};
 use wartui_app::view::LinkFaultKind;
 use wartui_bridge::ble::Advertiser;
+use wartui_bridge::reasons;
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::mac;
@@ -65,10 +70,7 @@ const NONE_NEAR: &str = "no device heard over Bluetooth: check it is powered and
 const SEVERAL_NEAR: &str = "several devices are near: power off the others";
 
 /// The notice when the link picked on Home could not be saved. It still applies to this run.
-#[must_use]
-pub fn link_unsaved(error: &str) -> String {
-    ascii(&format!("the link is kept for this run only, not saved: {error}"))
-}
+pub const LINK_UNSAVED: &str = "the link is kept for this run only: it could not be saved";
 
 /// A device by the two octets on its label.
 fn octets(found: &Advertiser) -> String {
@@ -114,15 +116,15 @@ pub fn pair_failure(failure: &PairFailure) -> String {
         }
         PairFailure::NotFound(TransportError::NotFound { .. }) => NONE_NEAR.to_owned(),
         PairFailure::NotFound(TransportError::SeveralAdvertising { .. }) => SEVERAL_NEAR.to_owned(),
-        PairFailure::NotFound(TransportError::Bluetooth(why))
-        | PairFailure::Unavailable(why)
-        | PairFailure::Stack(why) => format!("{}; try again", stack(why)),
-        PairFailure::NotFound(_) => "the Pager's Bluetooth failed; try again".to_owned(),
+        // The stack's words, which these carry, go to the log.
+        PairFailure::NotFound(_) | PairFailure::Unavailable(_) | PairFailure::Stack(_) => {
+            format!("{RADIO_FAILED}; try again")
+        }
         PairFailure::NotListed(found) => {
             format!("{} was heard, then lost: bring it near and try again", octets(found))
         }
-        PairFailure::CouldNotPair { found, why } => {
-            format!("could not pair with {}: {why}; try again", octets(found))
+        PairFailure::CouldNotPair { found, .. } => {
+            format!("could not pair with {}; try again", octets(found))
         }
         PairFailure::NotKept { found, .. } => format!(
             "{} did not keep the pairing, since its pairing window is closed: power-cycle the \
@@ -164,11 +166,6 @@ pub const PAIR_ENDED_HINT: &str = "A or B home";
 /// The pairing screen's hint when the device may have forgotten this Pager.
 pub const PAIR_AGAIN_HINT: &str = "A: forget the pairing and pair again  B home";
 
-/// The Pager's own Bluetooth failed, in the stack's words.
-fn stack(why: &str) -> String {
-    format!("{RADIO_FAILED}: {why}")
-}
-
 /// The Pager's own Bluetooth failed the search for the device.
 const RADIO_FAILED: &str = "the Pager's Bluetooth failed";
 
@@ -193,8 +190,36 @@ fn down(kind: LinkFaultKind) -> Option<String> {
     })
 }
 
-/// [`down`] for a running capture's fault, whose radio comes back only with a new capture.
-pub(super) fn link_fault(kind: LinkFaultKind) -> Option<String> {
+/// The cause of a radio's line the transport gives for a failure it names no cause for, or `None`
+/// when `reason` is no such line. Each is worded for a desktop: `this PC`, the system's settings.
+fn radio_kind(reason: &str) -> Option<LinkFaultKind> {
+    let kinds = [
+        (reasons::RADIO_NOT_RESPONDING, LinkFaultKind::RadioFailed),
+        (reasons::RADIO_OFF, LinkFaultKind::RadioOff),
+        (reasons::NOT_ALLOWED, LinkFaultKind::NotAuthorized),
+        (reasons::DEVICE_FORGOT, LinkFaultKind::StaleBond),
+        (reasons::HOST_FORGOT, LinkFaultKind::NoBond),
+    ];
+    kinds.into_iter().find_map(|(line, kind)| (reason == line).then_some(kind))
+}
+
+/// The Pager's words for the radio's lines no cause names, beside [`radio_kind`]'s.
+fn radio_words(reason: &str) -> Option<String> {
+    (reason == reasons::NO_ADAPTER).then(|| ADAPTER_ABSENT.to_owned())
+}
+
+/// `kind`, or for [`LinkFaultKind::Other`] the kind `reason` is the radio's line for.
+fn kind_of(kind: LinkFaultKind, reason: &str) -> Option<LinkFaultKind> {
+    match kind {
+        LinkFaultKind::Other => radio_kind(reason),
+        named => Some(named),
+    }
+}
+
+/// [`down`] for a running capture's fault, whose radio comes back only with a new capture, by its
+/// `kind` and the transport's `reason`. `None` when neither names a cause the Pager words.
+pub(super) fn link_fault(kind: LinkFaultKind, reason: &str) -> Option<String> {
+    let Some(kind) = kind_of(kind, reason) else { return radio_words(reason) };
     let text = down(kind)?;
     Some(match kind {
         LinkFaultKind::RadioFailed => {
@@ -204,8 +229,9 @@ pub(super) fn link_fault(kind: LinkFaultKind) -> Option<String> {
     })
 }
 
-/// [`down`] for the wait for the device, by the transport's `cause`.
-pub(super) fn not_ready(cause: DisconnectCause) -> Option<String> {
+/// [`down`] for the wait for the device, by the transport's `cause` and `reason`. `None` when
+/// neither names a cause the Pager words.
+pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> {
     let kind = match cause {
         DisconnectCause::NotBonded => LinkFaultKind::NotBonded,
         DisconnectCause::MaybeNotBonded => LinkFaultKind::MaybeNotBonded,
@@ -222,6 +248,7 @@ pub(super) fn not_ready(cause: DisconnectCause) -> Option<String> {
         | DisconnectCause::AwaitingPairing
         | DisconnectCause::AwaitingReady => return None,
     };
+    let Some(kind) = kind_of(kind, reason) else { return radio_words(reason) };
     let text = down(kind)?;
     Some(match kind {
         LinkFaultKind::RadioFailed => format!("{text}; if it stays, press B and start again"),

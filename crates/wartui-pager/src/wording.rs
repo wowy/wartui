@@ -22,6 +22,12 @@
 //!
 //! An upload's and an export's wording is in [`upload`], and the Bluetooth link's in [`bluetooth`],
 //! both read from here. A delete's is below, beside the rest.
+//!
+//! **No line holds a stack's own words** (`wartui_bridge::reasons`' rule): an error from a file,
+//! the radio, the GPS port or a site is worded by what failed, and its text goes to the log where
+//! the failure is reported. A transport's line is plain, but some name a desktop's remedy, a flag,
+//! a command or `this PC`, which an operator with six buttons has none of. [`unnamed`] words those
+//! the Pager's way, matched against the transport's own constants so the wordings cannot drift.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -35,6 +41,7 @@ use wartui_app::view::{
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
     ShareShown, View,
 };
+use wartui_bridge::reasons::{self, ANSWERED, NOT_OPENED, PORT_FORBIDDEN};
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::nmea::Constellation;
@@ -53,8 +60,8 @@ pub mod upload;
 pub use bluetooth::{
     ADAPTER_ABSENT, ADAPTER_BUSY, ADAPTER_LEFT, ADAPTER_NOT_TAKEN, ADAPTER_READYING,
     ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_STILL_HELD, ADAPTER_TITLE,
-    CONNECTING_BLUETOOTH, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE,
-    PINEAPD_LEFT, link_unsaved, pair_failure, pair_step, paired,
+    CONNECTING_BLUETOOTH, LINK_UNSAVED, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT,
+    PAIR_TITLE, PINEAPD_LEFT, pair_failure, pair_step, paired,
 };
 pub use upload::*;
 
@@ -272,7 +279,8 @@ fn on(port: &ReceiverPort) -> String {
 pub fn receiver_summary(receiver: &ReceiverView) -> String {
     let on = on(&receiver.port);
     match &receiver.summary {
-        ReceiverSummary::Failed { reason } => format!("gps: {reason}"),
+        // `wartui_core::gps` logs the reason as it fails.
+        ReceiverSummary::Failed { reason: _ } => GPS_UNREADABLE.to_owned(),
         ReceiverSummary::Positioning { satellites: Some(n) } => format!("gps ok, {n} sats{on}"),
         ReceiverSummary::Positioning { satellites: None } => format!("gps ok{on}"),
         ReceiverSummary::Connecting => "gps connecting".to_owned(),
@@ -312,7 +320,7 @@ fn status_of(receiver: &ReceiverView, on: &str) -> String {
         ReceiverStatus::Connecting => "connecting".to_owned(),
         ReceiverStatus::Scanning { port, baud } => format!("looking on {port} @{baud}"),
         ReceiverStatus::NoReceiver => "no receiver found".to_owned(),
-        ReceiverStatus::Failed { reason } => format!("failed: {reason}"),
+        ReceiverStatus::Failed { reason: _ } => "failed".to_owned(),
         ReceiverStatus::Reading { fix: shown, silent_secs: Some(secs) } => {
             format!("{}{on}, silent {secs} s", fix(*shown))
         }
@@ -361,8 +369,8 @@ pub fn fault(fault: &Fault) -> String {
             incompatible(*bridge, *host, *standing)
         }
         Fault::LinkDown(link) => {
-            let named = bluetooth::link_fault(link.kind);
-            format!("link down: {}", named.as_ref().unwrap_or(&link.detail))
+            let named = bluetooth::link_fault(link.kind, &link.detail);
+            format!("link down: {}", named.as_deref().unwrap_or_else(|| unnamed(&link.detail)))
         }
         Fault::WriteFailed { rows, failure } => {
             let what = match failure {
@@ -376,7 +384,8 @@ pub fn fault(fault: &Fault) -> String {
         Fault::Unswept { pool, channels } => {
             format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
         }
-        Fault::GpsUnreadable { reason } => format!("gps unreadable: {reason}"),
+        // `wartui_core::gps` logs the reason as it fails.
+        Fault::GpsUnreadable { reason: _ } => GPS_UNREADABLE.to_owned(),
         Fault::GpsRejects { lines, from } => {
             let rejected = thousands(*lines);
             match from {
@@ -533,19 +542,71 @@ pub const CONNECTING: &str = "looking for the device on USB...";
 pub const NO_BRIDGE: &str =
     "no wartui device on the USB-A port: check its cable goes to the board's DATA port";
 
+/// Why the link is down when a port opened and nothing on it answered as a device.
+pub const NO_ANSWER: &str = "the device did not answer; if it stays silent, power-cycle it";
+
+/// Why the link is down when the OS refused the device's port.
+pub const USB_REFUSED: &str =
+    "the device's USB port was refused: unplug its cable and plug it back in";
+
+/// Why the link is down when the Pager's USB serial ports could not be listed.
+pub const USB_NOT_LISTED: &str =
+    "the Pager's USB ports could not be read: unplug the device and plug it back in";
+
+/// Why the link is down or did not open, when the transport's words are a desktop's.
+pub const CANNOT_CONNECT: &str = "could not connect to the device";
+
+/// Why the simulator's capture did not start.
+pub const NOT_SIMULATED: &str = "could not start the simulator";
+
+/// Why a capture did not start when its file, or the loot it goes in, could not be made.
+pub const CAPTURE_NOT_CREATED: &str = "could not create the capture file";
+
+/// Why Captures did not open, or did not open again after a delete.
+pub const CAPTURES_UNREAD: &str = "could not read the captures";
+
+/// Why a delete said nothing of what it removed: its thread ended without a result.
+pub const DELETE_STOPPED: &str = "the delete stopped unexpectedly";
+
+/// A GPS receiver the Pager cannot read, as a fault and as the header says it.
+pub const GPS_UNREADABLE: &str = "gps unreadable";
+
+/// The transport's `reason` for a failure it names no cause for, in the Pager's words, or as it is
+/// when the Pager has none:
+///
+/// - No device found is [`NO_BRIDGE`], and a silent one [`NO_ANSWER`]: the transport's text names
+///   a flag and a command the Pager lacks. A sweep's reason joins several boards' reasons, so a
+///   silent one is found by the words each shares.
+/// - A port the OS refused is [`USB_REFUSED`], since the transport's fix is `sudo`.
+/// - A port list the OS would not give is [`USB_NOT_LISTED`]: the transport's names a PC.
+/// - Any other line that names a desktop's remedy is [`CANNOT_CONNECT`]
+///   (`reasons::desktop_words_in`).
+///
+/// The radio's lines are [`bluetooth`]'s, by the cause each stands for.
+#[must_use]
+pub fn unnamed(reason: &str) -> &str {
+    if reason == TransportError::NoBridgeFound.to_string() {
+        NO_BRIDGE
+    } else if reason.contains(ANSWERED) {
+        NO_ANSWER
+    } else if reason.starts_with(NOT_OPENED) && reason.ends_with(PORT_FORBIDDEN) {
+        USB_REFUSED
+    } else if reason == reasons::LIST_FAILED {
+        USB_NOT_LISTED
+    } else if reasons::desktop_words_in(reason).is_some() {
+        CANNOT_CONNECT
+    } else {
+        reason
+    }
+}
+
 /// Why the wait for the device's `Ready` ended without it, for the Connecting screen. A cause only
 /// a Bluetooth link has is worded for one.
 #[must_use]
 pub fn not_ready(why: &NotReady) -> String {
     let text = match why {
-        // Compared against the transport's own text, so the two cannot drift.
-        NotReady::Down { reason, .. } | NotReady::Retried { reason, .. }
-            if *reason == TransportError::NoBridgeFound.to_string() =>
-        {
-            NO_BRIDGE.to_owned()
-        }
         NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
-            bluetooth::not_ready(*cause).unwrap_or_else(|| reason.clone())
+            bluetooth::not_ready(*cause, reason).unwrap_or_else(|| unnamed(reason).to_owned())
         }
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => "the device did not answer".to_owned(),
@@ -680,12 +741,13 @@ pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Appli
     ascii(&text)
 }
 
-/// The notice suffix saying why nothing was saved.
+/// The notice suffix saying why nothing was saved. A failed save's error is the store's or the
+/// serializer's, and names no remedy.
 #[must_use]
 pub fn unsaved(error: &SaveError) -> String {
     match error {
         SaveError::Nowhere => "; nowhere to save it - use --config".to_owned(),
-        SaveError::Invalid(_) | SaveError::Store(_) => format!("; could not save: {error}"),
+        SaveError::Invalid(_) | SaveError::Store(_) => "; could not save".to_owned(),
     }
 }
 
@@ -751,7 +813,8 @@ pub fn delete_both_title(n: usize) -> String {
 }
 
 /// What a delete removed: `deleted 7 captures, 4 exports`, `nothing to delete`, or with a
-/// failure, `deleted 5 of 7 captures: <file>: <error>`, naming the first.
+/// failure, `deleted 5 of 7 captures: <file> was not deleted`, naming the first. The caller logs
+/// each failure's error.
 #[must_use]
 pub fn deleted(deleted: &Deleted) -> String {
     let failed = |is: fn(&Path) -> bool| deleted.failures.iter().filter(|(p, _)| is(p)).count();
@@ -769,28 +832,20 @@ pub fn deleted(deleted: &Deleted) -> String {
     .into_iter()
     .flatten()
     .collect();
-    let mut text = if parts.is_empty() {
+    if parts.is_empty() {
         // Only the loot itself, unreadable, can fail with nothing counted.
-        let none =
-            if deleted.failures.is_empty() { "nothing to delete" } else { "nothing deleted" };
-        none.to_owned()
-    } else {
-        format!("deleted {}", parts.join(", "))
-    };
-    if let Some((path, error)) = deleted.failures.first() {
-        let _ = write!(text, ": {}: {}", file_name(path), without_os_error(&error.to_string()));
+        let none = if deleted.failures.is_empty() {
+            "nothing to delete".to_owned()
+        } else {
+            format!("nothing deleted: {CAPTURES_UNREAD}")
+        };
+        return none;
+    }
+    let mut text = format!("deleted {}", parts.join(", "));
+    if let Some((path, _)) = deleted.failures.first() {
+        let _ = write!(text, ": {} was not deleted", file_name(path));
     }
     ascii(&text)
-}
-
-/// `text` less std's trailing ` (os error N)`, so a failure's reason fits the notice's line.
-fn without_os_error(text: &str) -> &str {
-    let Some((reason, code)) = text.strip_suffix(')').and_then(|t| t.rsplit_once(" (os error "))
-    else {
-        return text;
-    };
-    let numbered = !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit());
-    if numbered { reason } else { text }
 }
 
 #[cfg(test)]
@@ -830,10 +885,30 @@ mod tests {
     }
 
     #[test]
-    fn not_ready_passes_reason_through_when_bridge_is_otherwise_down() {
-        let reason = "the serial port closed".to_owned();
+    fn not_ready_shows_plain_line_when_pager_has_no_words_of_its_own() {
+        // A transport line that names no desktop remedy is the operator's text as it is.
+        let reason = wartui_bridge::reasons::USB_DROPPED.to_owned();
         let retried = NotReady::Retried { reason: reason.clone(), cause: DisconnectCause::Other };
         assert_eq!(not_ready(&retried), reason);
+    }
+
+    #[test]
+    fn unnamed_words_desktop_lines_when_pager_has_none_of_their_remedies() {
+        let port = "/dev/ttyACM0";
+        let forbidden = TransportError::Forbidden { port: port.to_owned() }.to_string();
+        let ambiguous = TransportError::AmbiguousBridge { boards: port.to_owned() }.to_string();
+        for (reason, said) in [
+            (TransportError::NoBridgeFound.to_string(), NO_BRIDGE),
+            (reasons::silent(port, 6), NO_ANSWER),
+            (reasons::swept(2), NO_ANSWER),
+            (forbidden, USB_REFUSED),
+            (reasons::LIST_FAILED.to_owned(), USB_NOT_LISTED),
+            (ambiguous, CANNOT_CONNECT),
+        ] {
+            assert_eq!(unnamed(&reason), said, "{reason}");
+        }
+        let plain = reasons::open_failed(port, true);
+        assert_eq!(unnamed(&plain), plain);
     }
 
     #[test]
@@ -875,37 +950,33 @@ mod tests {
     fn deleted_names_first_failure_when_a_file_stayed() {
         let failed = ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"];
         let text = deleted(&with(5, 0, &failed));
-        assert!(
-            text.starts_with("deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db: "),
-            "{text}"
-        );
+        assert_eq!(text, "deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted");
         let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
-        assert!(text.starts_with("deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz: "));
+        assert_eq!(
+            text,
+            "deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz was not deleted"
+        );
     }
 
     #[test]
-    fn deleted_drops_os_error_code_when_failure_is_from_os() {
+    fn deleted_leaves_out_error_when_failure_is_in_os_words() {
         let path = std::path::PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
+        let error = std::io::Error::other("GATT status 257 CCCD D-Bus (os error 16)");
+        let text = deleted(&Deleted { captures: 1, exports: 0, failures: vec![(path, error)] });
+        assert_eq!(text, "deleted 1 of 2 captures: wartui-2026-12-05-14-30-07.db was not deleted");
+    }
+
+    #[test]
+    fn deleted_says_captures_unread_when_loot_could_not_be_read() {
         let error = std::io::Error::from_raw_os_error(13);
-        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
-        assert!(text.contains("Permission denied"), "{text}");
-        assert!(!text.contains("os error"), "{text}");
-    }
-
-    #[test]
-    fn deleted_keeps_reason_whole_when_failure_is_not_from_os() {
-        let path = std::path::PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
-        let error = std::io::Error::other("x (y)");
-        let text = deleted(&Deleted { captures: 0, exports: 0, failures: vec![(path, error)] });
-        assert!(text.ends_with(": x (y)"), "{text}");
+        let failures = vec![(std::path::PathBuf::from("/root/loot/wartui"), error)];
+        let text = deleted(&Deleted { captures: 0, exports: 0, failures });
+        assert_eq!(text, "nothing deleted: could not read the captures");
     }
 
     #[test]
     fn deleted_counts_capture_when_only_its_wal_stayed() {
         let text = deleted(&with(1, 0, &["wartui-2026-12-05-14-30-07.db-wal"]));
-        assert!(
-            text.starts_with("deleted 1 capture: wartui-2026-12-05-14-30-07.db-wal: "),
-            "{text}"
-        );
+        assert_eq!(text, "deleted 1 capture: wartui-2026-12-05-14-30-07.db-wal was not deleted");
     }
 }
