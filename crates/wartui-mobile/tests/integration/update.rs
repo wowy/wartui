@@ -242,7 +242,7 @@ async fn app_update_locks_offer_with_a_reason_when_a_capture_runs() {
 async fn app_update_updates_every_behind_node_when_release_downloads() {
     let dir = tempfile::tempdir().expect("temp dir");
     // An earlier release's images, which the update prunes.
-    let stale = dir.path().join("files").join("firmware").join("v0.0.1");
+    let stale = dir.path().join("data").join("firmware").join("v0.0.1");
     std::fs::create_dir_all(&stale).expect("an earlier release's directory");
     std::fs::write(stale.join("SHA256SUMS"), b"").expect("an earlier release's sums");
     let (base, serving) = release::serve(release::whole(), 2);
@@ -257,7 +257,7 @@ async fn app_update_updates_every_behind_node_when_release_downloads() {
     assert!(outcome.failed.is_empty(), "{outcome:?}");
     serving.join().expect("the release was served");
     assert!(!stale.exists(), "the earlier release was pruned");
-    assert!(dir.path().join("files").join("firmware").join(TAG).is_dir());
+    assert!(dir.path().join("data").join("firmware").join(TAG).is_dir());
     // A watch runs again, and reads every node current.
     let model = until(&app, |model| model.scan.nodes_ok == 3).await;
     assert_eq!(model.value.device.update.offer, None);

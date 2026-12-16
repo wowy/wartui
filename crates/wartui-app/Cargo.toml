@@ -36,7 +36,10 @@ thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 toml = "1"
 tracing = "0.1.44"
-ureq = { version = "3.4.2", default-features = false, features = ["rustls", "multipart"] }
+# `gzip` for the territories, which the site sends gzipped at a ninth or less of their size.
+# Not `brotli`: offered both, the site picks gzip, and its brotli is the larger
+# (`docs/territory-endpoint-findings.md`).
+ureq = { version = "3.4.2", default-features = false, features = ["rustls", "multipart", "gzip"] }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }

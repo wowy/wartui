@@ -28,6 +28,10 @@
 //! it (`temp.rs`). So `start` refuses without one, as [`export_wigle_csv`](crate::export_wigle_csv)
 //! does. [`AppConfig::temp_dir`] is where an upload's parts are built, not SQLite's directory.
 //!
+//! **[`AppConfig::data_dir`] holds the files the app keeps that are not captures**: the WDGWars
+//! territory cache, `territories.db`. On Android it is the files directory: the cache directory
+//! may be emptied under an open connection, and the territories are not a capture.
+//!
 //! **Every model and intent crosses as a remote declaration**, grouped below by tab, so a field
 //! added in `wartui-mobile` alone fails to compile here. Both languages call [`Intent`]
 //! `WartuiIntent`, and [`App`] `WartuiApp`, which the attributes on it and its exported blocks
@@ -50,11 +54,12 @@ use wartui_mobile::{
     Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
     FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeyName, KeysShown, LinkModel, LinkOver,
-    LocationRemedy, MapIntent, MapModel, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered,
-    Problem, ReceiverCard, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SettingsIntent,
-    SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage, SummaryModel,
-    Temperature, TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer,
-    UpdateOutcome, UpdateRunning, UploadWhich, Wants,
+    LocationRemedy, MapCamera, MapIntent, MapModel, NearbyBridge, NodeCard, NodeUpdate, Notice,
+    Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel,
+    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
+    SummaryModel, Temperature, TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone,
+    TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
+    UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed};
@@ -73,9 +78,10 @@ pub struct AppConfig {
     pub captures_dir: String,
     /// Where an upload's parts are built. SQLite's temporary files go where `SQLITE_TMPDIR` says.
     pub temp_dir: String,
-    /// Where the app keeps files of its own: the release images an update downloads, under
-    /// `firmware/`. Android's `filesDir`.
-    pub files_dir: String,
+    /// Where the app keeps the files that are not captures: `territories.db`, the WDGWars
+    /// territory cache, and under `firmware/` the release images an update downloads. Each is
+    /// created when first written.
+    pub data_dir: String,
     /// The app's build, recorded as each capture's provenance.
     pub build: HostBuild,
 }
@@ -189,7 +195,8 @@ impl App {
 #[uniffi::export(name = "WartuiApp")]
 impl App {
     /// [`Self::start`], with uploads sent to `endpoints` and releases fetched from
-    /// `releases_base`, for a test's local listeners.
+    /// `releases_base`, for a test's local listeners. The WDGWars endpoint serves the map's
+    /// territories too.
     ///
     /// # Errors
     /// As [`Self::start`].
@@ -280,7 +287,7 @@ fn deps(
     if cfg!(target_os = "android") && temp::found().is_none() {
         return Err(AppError::NoTempDir);
     }
-    let AppConfig { captures_dir, temp_dir, files_dir, build } = config;
+    let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
     let Ends { endpoints, releases } = ends;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
@@ -296,7 +303,7 @@ fn deps(
         dirs: Dirs {
             captures: PathBuf::from(captures_dir),
             temp: PathBuf::from(temp_dir),
-            files: PathBuf::from(files_dir),
+            data: PathBuf::from(data_dir),
         },
         build,
         endpoints,
@@ -812,6 +819,8 @@ pub struct MapModel {
     pub legend: Vec<HeatStep>,
     /// Where the trail stands.
     pub state: TrailState,
+    /// The WDGWars territory overlay.
+    pub territory: TerritoryModel,
 }
 
 /// Where the phone is.
@@ -861,10 +870,99 @@ pub enum EmptyWhy {
 /// What the Map tab asks for.
 #[uniffi::remote(Enum)]
 pub enum MapIntent {
-    /// The map is on screen, or not. The trail is read only while it is.
+    /// The map is on screen, or not. The trail is read, and territories asked for, only while it
+    /// is.
     Visible(bool),
     /// Show the capture with this file name, or with `None` return to the default.
     Show { capture: Option<String> },
+    /// The territory overlay's preferences, which the phone keeps: sent at start and on each
+    /// change.
+    Territories(TerritoryPrefs),
+    /// The camera came to rest.
+    Camera(MapCamera),
+    /// The operator's REFRESH: ask for the view's territories older than one grid rebuild.
+    RefreshTerritories,
+    /// End a running territory fetch.
+    CancelTerritories,
+}
+
+/// The territory overlay's preferences, which the phone keeps and sends.
+#[uniffi::remote(Record)]
+pub struct TerritoryPrefs {
+    /// The overlay is on.
+    pub shown: bool,
+    /// How old a stored tile may grow before a view asks for it again.
+    pub refresh: RefreshAge,
+}
+
+/// How old a stored tile may grow before a view asks for it again.
+#[uniffi::remote(Enum)]
+pub enum RefreshAge {
+    /// 30 minutes.
+    HalfHour,
+    /// One hour.
+    OneHour,
+    /// Two hours.
+    TwoHours,
+    /// Three hours, the default.
+    ThreeHours,
+    /// Six hours.
+    SixHours,
+    /// Twelve hours.
+    TwelveHours,
+    /// 24 hours.
+    OneDay,
+    /// A stored tile is never asked for again by a view. REFRESH still asks.
+    Never,
+}
+
+/// Where the map's camera rests, sent when it comes to rest. Never logged.
+#[uniffi::remote(Record)]
+pub struct MapCamera {
+    /// The view's south edge, in degrees.
+    pub south: f64,
+    /// The view's west edge, in degrees: east of `east` when the view crosses the antimeridian.
+    pub west: f64,
+    /// The view's north edge, in degrees.
+    pub north: f64,
+    /// The view's east edge, in degrees.
+    pub east: f64,
+    /// The map's zoom.
+    pub zoom: f64,
+}
+
+/// The territory overlay, as the Map tab shows it.
+#[uniffi::remote(Record)]
+pub struct TerritoryModel {
+    /// Where the overlay stands.
+    pub state: TerritoryState,
+    /// How old the oldest stored tile in view is: a hint, a warning once past the setting.
+    pub age: Option<TextLine>,
+    /// The lowest zoom the overlay asks and draws at.
+    pub min_zoom: f64,
+    /// Moves on each commit to the stored territories, and only then.
+    pub revision: u64,
+    /// The state worded, when something is in the way. `None` while off or ready.
+    pub line: Option<TextLine>,
+    /// The last failure worded, until a commit, a key change or the overlay turned off.
+    pub told: Option<TextLine>,
+}
+
+/// Where the territory overlay stands.
+#[uniffi::remote(Enum)]
+pub enum TerritoryState {
+    /// The overlay is off.
+    Off,
+    /// No WDGWars key is set.
+    NeedsKey,
+    /// The camera is not reported yet, or is zoomed out past the overlay's least zoom.
+    ZoomedOut,
+    /// A fetch runs, or one is about to for a tile never stored.
+    Fetching,
+    /// Every tile in view is stored.
+    Ready,
+    /// A tile in view was never stored, and nothing can ask for it now.
+    PartlyMissing,
 }
 
 /// What changed in the trail since the caller's last delta.

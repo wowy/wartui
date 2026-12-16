@@ -210,7 +210,7 @@ func freshDirectory() throws -> URL {
         config: AppConfig(
             capturesDir: captures.path,
             tempDir: dir.path,
-            filesDir: dir.appendingPathComponent("files").path,
+            dataDir: dir.appendingPathComponent("data").path,
             build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil)
         ),
         radio: nil,

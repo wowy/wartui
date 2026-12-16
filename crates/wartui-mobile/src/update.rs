@@ -4,8 +4,8 @@
 //! **The download runs before the link moves.** It fetches for the boards of the nodes the offer
 //! names, as the view shows them, while the watch still holds the link. A listen comes later, so
 //! a node heard then on a board with no image is the plan's `NoImage` row and shows as skipped.
-//! The cache is the app's files directory's `firmware/`, pruned to this build's tag first, so a
-//! phone keeps one release's images.
+//! The cache is `firmware/` in the app's data directory (`Dirs::data`), pruned to this build's
+//! tag first, so a phone keeps one release's images.
 //!
 //! **The task owns the link as the watch does, and every way out gives it back**: a stop, a
 //! closed link, no node heard and a run that ended. Only a panic loses it, which `crate::app`
@@ -56,7 +56,7 @@ pub(crate) const LISTEN_FOR: Duration = Duration::from_secs(12);
 /// How long the update waits for the device on a link opened again to pin it.
 const PIN_WITHIN: Duration = Duration::from_secs(30);
 
-/// The directory under the app's files that caches release images.
+/// The directory in the app's data directory that caches release images.
 pub(crate) const FIRMWARE_DIR: &str = "firmware";
 
 /// Why the download failed.

@@ -715,7 +715,12 @@ pub fn usb_may_hold() -> String {
 /// A problem's line: the device refused a phone it holds no bond for.
 pub const REFUSED: &str = "the device refused this phone";
 
-/// What [`REFUSED`] asks of the operator: a pairing window, and a stale bond forgotten first.
+/// A problem's line when the link dropped as the phone paired, which a refusal and a loss of range
+/// both do.
+pub const MAY_HAVE_REFUSED: &str = "the device may have refused this phone";
+
+/// What [`REFUSED`] and [`MAY_HAVE_REFUSED`] ask of the operator: a pairing window, and a stale
+/// bond forgotten first.
 #[must_use]
 pub fn refused_detail() -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
@@ -1133,6 +1138,8 @@ mod tests {
         }
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
+        texts.extend([REFUSED, MAY_HAVE_REFUSED].map(str::to_owned));
+        texts.extend(refused_detail());
         let planning = [
             Planning::Shares { held: 2, of: 3 },
             Planning::NoneUsable { alive: 2 },
@@ -1367,6 +1374,41 @@ mod tests {
         assert_eq!(solution(&sky, imperial), ["altitude 328 ft", "speed 62 mph"]);
         assert_eq!(solution(&sky, Units::default()), ["altitude 100 m", "speed 100 km/h"]);
         assert_eq!(length(4.0, imperial), "13 ft");
+    }
+
+    #[test]
+    fn wording_never_says_jargon_when_wording_territories() {
+        use wartui_app::territory::{AnswerError, FetchError};
+        use wartui_app::upload::SiteError;
+        use wartui_core::territory::TerritoryError;
+
+        let failures = [
+            FetchError::Site(SiteError::Unreached {
+                url: "http://127.0.0.1:9/api/member-territories".to_owned(),
+                error: "connection refused".to_owned(),
+            }),
+            FetchError::Site(SiteError::CredentialsRejected { reason: None }),
+            FetchError::Answer(AnswerError::Missing("cells")),
+            FetchError::Store(TerritoryError::BadStep),
+            FetchError::Canceled,
+            FetchError::RegionTooLarge,
+        ];
+        let mut texts: Vec<String> = failures.iter().map(map::territory_failed).collect();
+        texts.extend(
+            [
+                map::TERRITORY_NEEDS_KEY,
+                map::TERRITORY_ZOOM_IN,
+                map::TERRITORY_FETCHING,
+                map::TERRITORY_PART_MISSING,
+                map::TERRITORY_STOPPED,
+            ]
+            .map(str::to_owned),
+        );
+        texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
+        for text in texts {
+            assert!(!text.is_empty());
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
     }
 
     #[test]

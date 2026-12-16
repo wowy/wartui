@@ -35,7 +35,9 @@ object Statuses {
 
     private val ends =
         mapOf(
-            SUCCESS to "this phone asked for it",
+            // The driver reports no end it asked for, since a closing link's end goes unreported.
+            // Android 13 gives this for an end the peer asked for.
+            SUCCESS to "Android gave no reason",
             8 to "the link timed out",
             19 to "the peer ended it",
             22 to "this phone ended it",
@@ -68,27 +70,56 @@ object Statuses {
             "pairing window: the device has no pairing with this phone"
 
     /**
+     * The ends Android names as a timeout. A link lost to range ends so even while it pairs, and
+     * Android saying so is better evidence than a pairing that failed alongside.
+     */
+    private val TIMEOUTS = setOf(8, 62, 147)
+
+    /** Whether a link that ended with [status] timed out, by Android's account. */
+    fun timedOut(status: Int): Boolean = status in TIMEOUTS
+
+    /**
      * Why a request that answered [status] failed. [keyMissing]: Android said the peer holds no
-     * bond for this phone, which names the cause whatever the number.
+     * bond for this phone, which names the cause whatever the number. [pairingFailed]: a pairing
+     * with a peer Android held no bond for failed, and no bond was made since, which the number
+     * cannot say. Android said so, or the link ended as the phone subscribed. It is read before
+     * statuses 5 and 15: on a phone that holds no bond the link is unencrypted,
+     * so either is the attribute asking for encryption, which every unpaired phone meets, and the
+     * failed pairing is what ended the try. `NOT_BONDED` is the device's answer to a phone that
+     * did encrypt. The text keeps the number, for the log: the library words the operator's line
+     * from the kind.
      */
     fun request(
         what: String,
         status: Int,
         keyMissing: Boolean,
+        pairingFailed: Boolean,
     ): RadioError {
         if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
+        if (pairingFailed) {
+            return RadioError(RadioErrorKind.PAIRING_FAILED, "the pairing failed, and so did $what: ${words(requests, status)}")
+        }
         val bonding = status == INSUFFICIENT_AUTHENTICATION || status == INSUFFICIENT_ENCRYPTION
         val kind = if (bonding) RadioErrorKind.NOT_BONDED else RadioErrorKind.OTHER
         return RadioError(kind, "$what: ${words(requests, status)}")
     }
 
-    /** Why a link that ended with [status] ended. */
+    /**
+     * Why a link that ended with [status] ended, as [request] reads [keyMissing] and
+     * [pairingFailed]. An end Android names as a timeout is not the pairing's, whichever way the
+     * pairing failed.
+     */
     fun end(
         status: Int,
         keyMissing: Boolean,
+        pairingFailed: Boolean,
     ): RadioError {
         if (keyMissing) return RadioError(RadioErrorKind.PEER_FORGOT_BOND, FORGOTTEN)
-        return RadioError(RadioErrorKind.DISCONNECTED, "the link ended: ${words(ends, status)}")
+        val ended = "the link ended: ${words(ends, status)}"
+        if (pairingFailed && !timedOut(status)) {
+            return RadioError(RadioErrorKind.PAIRING_FAILED, "the pairing failed, and $ended")
+        }
+        return RadioError(RadioErrorKind.DISCONNECTED, ended)
     }
 
     /** Why a scan Android refused with [code], after taking the call, did not run. */

@@ -1,9 +1,11 @@
 //! What the integration tests share: the simulated fleet, an app over it, a radio that hears
-//! nothing, a USB port ([`usb`]), captures to list, the stores a phone keeps its settings in, a
+//! nothing, a USB port ([`usb`]), a local WDGWars for the map's territories ([`territory`]),
+//! captures to list, the stores a phone keeps its settings in, a
 //! trail along a line, and the waits on its models and its trail.
 
 pub mod forgetting;
 pub mod release;
+pub mod territory;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
@@ -66,7 +68,7 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         dirs: Dirs {
             captures: dir.join("captures"),
             temp: dir.join("temp"),
-            files: dir.join("files"),
+            data: dir.join("data"),
         },
         build: HostBuild::default(),
         endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },

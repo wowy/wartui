@@ -1,6 +1,7 @@
 //! A phone's Bluetooth that reaches one simulated device by bytes ([`WireSim`]) and can forget it,
 //! as an operator does in the phone's settings: the link drops, and a connect that may not pair
-//! fails as `NoBond`.
+//! fails as `NoBond`. It can also fail every subscription, as a phone whose pairing the device
+//! refused does.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,6 +32,8 @@ pub struct Forgetting {
     forgotten: AtomicBool,
     /// Set when the device is forgotten, which drops the link.
     dropped: watch::Sender<bool>,
+    /// How every subscription fails, once set.
+    subscriptions_fail: Mutex<Option<RadioError>>,
 }
 
 impl Forgetting {
@@ -45,6 +48,7 @@ impl Forgetting {
             wire: Mutex::new(Some(sim.split())),
             forgotten: AtomicBool::new(false),
             dropped: watch::Sender::new(false),
+            subscriptions_fail: Mutex::new(None),
         })
     }
 
@@ -62,6 +66,12 @@ impl Forgetting {
     pub fn forget(&self) {
         self.forgotten.store(true, Ordering::SeqCst);
         self.dropped.send_replace(true);
+    }
+
+    /// Fail every subscription from now on with `error`. Each connect then leaves the device's
+    /// halves alone, so every retry fails the same way.
+    pub fn fail_subscriptions(&self, error: RadioError) {
+        *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
     }
 }
 
@@ -99,6 +109,11 @@ impl Radio for Forgetting {
             if !may_pair && self.forgotten.load(Ordering::SeqCst) {
                 return Err(RadioError::new(RadioErrorKind::NoBond, "no pairing with the device"));
             }
+            let fails = self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(error) = fails.clone() {
+                return Ok(Connected { connection: Box::new(Failing(error)), made: true });
+            }
+            drop(fails);
             let wire = self.wire.lock().unwrap_or_else(PoisonError::into_inner).take();
             let (down, up) =
                 wire.ok_or_else(|| RadioError::new(RadioErrorKind::Other, "connected once"))?;
@@ -162,6 +177,41 @@ impl Connection for Link {
     fn is_connected(&self) -> BoxFuture<'_, bool> {
         let up = !*self.dropped.borrow();
         async move { up }.boxed()
+    }
+
+    fn close(self: Box<Self>, _unsubscribe: bool) -> BoxFuture<'static, ()> {
+        async {}.boxed()
+    }
+}
+
+/// A link whose subscription fails with its error ([`Forgetting::fail_subscriptions`]).
+struct Failing(RadioError);
+
+impl Connection for Failing {
+    fn discover(&mut self) -> BoxFuture<'_, Result<(), RadioError>> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
+        let error = self.0.clone();
+        async move { Err(error) }.boxed()
+    }
+
+    fn mtu(&self) -> u16 {
+        ATT_MTU
+    }
+
+    fn write<'a>(
+        &'a mut self,
+        _bytes: &'a [u8],
+        _kind: WriteKind,
+    ) -> BoxFuture<'a, Result<(), RadioError>> {
+        let error = self.0.clone();
+        async move { Err(error) }.boxed()
+    }
+
+    fn is_connected(&self) -> BoxFuture<'_, bool> {
+        async { false }.boxed()
     }
 
     fn close(self: Box<Self>, _unsubscribe: bool) -> BoxFuture<'static, ()> {

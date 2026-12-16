@@ -29,6 +29,9 @@
 //! - A connect that may not pair reaches [`RadioDriver::connect`] with `may_pair` false. A phone
 //!   that holds no bond for the peer answers it [`RadioErrorKind::NoBond`] before connecting, so
 //!   the library's own reconnects never show a pairing request.
+//! - A phone that began pairing on a link to a peer it held no bond for, and saw the link end or a
+//!   request fail with no bond made, answers that call [`RadioErrorKind::PairingFailed`], so the
+//!   driver can say the device may have refused it.
 //!
 //! **Nothing here retries, times out or decides.** The driver in `wartui-bridge` does, so a phone
 //! and a desktop follow one policy. No lock is held across a call into the phone's code.
@@ -79,6 +82,9 @@ pub enum RadioErrorKind {
     PeerForgotBond,
     /// The OS holds no bond for the peer, and the connect was not allowed to pair.
     NoBond,
+    /// The OS began pairing with a peer it held no bond for, and the link ended or a request
+    /// failed with no bond made. The peer may have refused, or the link was lost to range.
+    PairingFailed,
     /// Anything else, in the stack's words.
     Other,
 }
@@ -268,6 +274,7 @@ impl From<RadioError> for NearbyError {
             | RadioErrorKind::NoService
             | RadioErrorKind::PeerForgotBond
             | RadioErrorKind::NoBond
+            | RadioErrorKind::PairingFailed
             | RadioErrorKind::Other => Self::Failed { detail: error.text },
         }
     }

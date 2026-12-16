@@ -1,5 +1,6 @@
 //! `App`, the app core behind the binding: driven by intents over the simulator and over a
-//! loopback radio to a `WireSim`, its models read as a phone reads them.
+//! loopback radio to a `WireSim`, and its map's territories fetched from a local listener, its
+//! models read as a phone reads them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,15 +12,18 @@ use wartui_app::settings::form::Row;
 use wartui_app::update::image::NodeImage;
 use wartui_app::update::release::{NODE_APP_ASSET, SUMS};
 use wartui_app::update::testing::fixture;
+use wartui_app::upload::testing::serve_once;
 use wartui_bridge::pipe::Ports as _;
 use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
 use wartui_core::trail::{TrailPoint, TrailSegment};
-use wartui_ffi::{App, AppConfig, LocationFeed, Radio, Rejected, Settings, UsbError, UsbPorts};
+use wartui_ffi::{
+    App, AppConfig, LocationFeed, Radio, Rejected, Settings, UploadEndpoints, UsbError, UsbPorts,
+};
 use wartui_mobile::{
-    DeviceIntent, Group, Intent, LinkOver, MapIntent, RowCard, ScanIntent, Stage, Tone, TrailDelta,
-    TrailState,
+    DeviceIntent, Group, Intent, LinkOver, MapCamera, MapIntent, RefreshAge, RowCard, ScanIntent,
+    Stage, TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
@@ -53,7 +57,7 @@ fn config(dir: &Path) -> AppConfig {
     AppConfig {
         captures_dir: dir.join("captures").to_str().expect("a UTF-8 path").to_owned(),
         temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
-        files_dir: dir.join("files").to_str().expect("a UTF-8 path").to_owned(),
+        data_dir: dir.join("data").to_str().expect("a UTF-8 path").to_owned(),
         build: HostBuild::default(),
     }
 }
@@ -437,6 +441,47 @@ async fn app_holds_a_scan_when_it_would_be_the_fifth_in_thirty_seconds() {
     assert!(held.device.connect.retry_in_s.is_some_and(|secs| secs <= 30), "{held:?}");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(driver.scans(), 4, "the fifth start is held");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_fetches_territories_when_camera_rests_over_a_view() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // No held cell, on the site's grid, from a local listener.
+    let answer = r#"{"ok":true,"grid_lat":0.02,"grid_lng":0.02,
+        "grid_through":"2026-01-01 00:00:00","gangs":{},"cells":[]}"#;
+    let (base, server) = serve_once("200 OK", answer);
+    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
+    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let nowhere = "http://127.0.0.1:9".to_owned();
+    let endpoints = UploadEndpoints { wdgwars: base, wigle: nowhere.clone() };
+    let app = App::start_with_endpoints(
+        config(dir.path()),
+        None,
+        settings,
+        None,
+        None,
+        endpoints,
+        nowhere,
+    )
+    .expect("the app starts");
+
+    let prefs = TerritoryPrefs { shown: true, refresh: RefreshAge::ThreeHours };
+    let camera = MapCamera { south: 0.2, west: 0.2, north: 0.4, east: 0.4, zoom: 10.0 };
+    for intent in
+        [MapIntent::Visible(true), MapIntent::Territories(prefs), MapIntent::Camera(camera)]
+    {
+        app.send(Intent::Map(intent)).expect("the app takes it");
+    }
+    let model = until_model(&app, |model| model.map.territory.revision == 1).await.value;
+    let request = tokio::task::spawn_blocking(move || server.join().expect("the listener"))
+        .await
+        .expect("the join");
+
+    assert_eq!(model.map.territory.state, TerritoryState::Ready);
+    let request = String::from_utf8_lossy(&request);
+    assert!(request.contains("bbox=0,0,1,1"), "{request}");
+    assert!(dir.path().join("data").join("territories.db").is_file());
     app.shutdown().await;
 }
 

@@ -256,7 +256,8 @@ class WartuiApplication : Application() {
                 AppConfig(
                     capturesDir = captures.absolutePath,
                     tempDir = cacheDir.absolutePath,
-                    filesDir = filesDir.absolutePath,
+                    // Not the cache directory: Android may empty it under an open connection.
+                    dataDir = filesDir.absolutePath,
                     build = HostBuild(BuildConfig.VERSION_NAME, BuildConfig.GIT_COMMIT, null),
                 ),
                 radio = radio,

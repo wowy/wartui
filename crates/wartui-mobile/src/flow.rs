@@ -128,7 +128,7 @@ pub(crate) enum Then {
 }
 
 /// Something that happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     /// The operator asked for something.
     Intent(Intent),

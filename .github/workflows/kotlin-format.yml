@@ -1,0 +1,52 @@
+name: Kotlin format
+
+# The hand-written Kotlin's format, against ktlint's defaults: the app, the AAR, the Gradle build
+# scripts and the binding's smoke test. It builds nothing, and the runner carries the Android SDK
+# that Gradle asks for to configure the project.
+#
+# Path-filtered, as the other phone workflows are. It runs when the Kotlin or the Gradle project
+# changes, on a pull request or on `main`. Markdown does not count. No label starts or skips it.
+# A branch without such a change asks for it with
+# `gh workflow run kotlin-format.yml --ref <branch>`.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - android/**
+      - crates/wartui-ffi/smoke/kotlin/**
+      - crates/wartui-ffi/smoke/.editorconfig
+      - .github/workflows/kotlin-format.yml
+      - '!**/*.md'
+  pull_request:
+    paths:
+      - android/**
+      - crates/wartui-ffi/smoke/kotlin/**
+      - crates/wartui-ffi/smoke/.editorconfig
+      - .github/workflows/kotlin-format.yml
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  kotlin-format:
+    name: Kotlin format
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      # setup-gradle's cleanup removes every POM and module file this build fetches. With it on,
+      # the cache `main` saves never holds them, each run fetches some 170 files from Maven
+      # Central, and any one failed request fails the run. With it off, a warm run fetches nothing.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: never
+      - name: ktlint
+        working-directory: android
+        run: ./gradlew ktlintCheck

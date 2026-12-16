@@ -53,9 +53,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and a host GPS receiver's reader drives its `gps::Gps` from outside the crate. It keeps the bridge
   receiver's navigation database between runs and writes it back at the receiver's power-up
   (`aid`, `engine/aid.rs`), through a directory the runtime alone opens. `territory` is the cache of
-  WDGWars' territories, `territories.db`, apart from any capture: an import that replaces the set
-  whole in one transaction, and a reader that takes the cells meeting a map view's box and the cell
-  under a point. It fetches nothing and parses no JSON.
+  WDGWars' territories, `territories.db`, apart from any capture: 1° tiles, each with when it was
+  fetched, an import that replaces one region of whole tiles in one transaction, a trim that drops
+  the oldest tiles under a cap, outside the regions its caller keeps, and a reader that takes the
+  tiles and cells meeting a map view's box and the cell under a point. It fetches nothing and
+  parses no JSON.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -79,7 +81,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
-  cancel and stop) and `update` (the nodes and the bridge updated over the link: the app-only
+  cancel and stop) and `territory` (WDGWars' territories near the map: one region of whole 1°
+  tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
+  the body arrives, never held whole, then the file trimmed to its cap beside the map view's
+  tiles; and the pure plan of which tiles are due and which region a map view asks for next)
+  and `http` (what the site clients share, the uploads' and the territories': the agent, the
+  reading of an answer, WDGWars'
+  statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
   first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
@@ -99,10 +107,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
   delete, share or upload at a time, and spawns the map's follower beside its task and an update's
   download and task), `update` (UPDATE's work: the release's node images downloaded into the
-  app's files and pruned to the build's tag, and the task that holds the link while the nodes
-  update, through `wartui_app::update::nodes`, and gives it back), `map` (the Map tab's model, and the follower's body: the
-  capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
-  by epoch and rev), `scan`
+  app's data directory and pruned to the build's tag, and the task that holds the link while the
+  nodes update, through `wartui_app::update::nodes`, and gives it back), `map` (the Map tab's
+  model, and the follower's body: the capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
+  by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
+  when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
+  job channel, and words its state, age and failures), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
@@ -149,9 +159,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
-  intents and draws from its models, the Device tab's UPDATE included; `AppConfig` names its
-  captures, temporary and files directories. The crate and its generator are the only crates that name
-  UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
+  intents and draws from its models, the Device tab's UPDATE included. `AppConfig.dataDir` holds
+  what the app keeps that is not a capture: the territory cache `territories.db`, and UPDATE's
+  release images. The crate and its generator are the only crates that name UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
   field list, so a field added on one side only fails to compile. It holds no hand-written
   `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
   it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth

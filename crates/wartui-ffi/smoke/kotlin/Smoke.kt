@@ -27,6 +27,7 @@ import racing.deadbear.wartui.core.LocationFeed
 import racing.deadbear.wartui.core.LocationFix
 import racing.deadbear.wartui.core.LogLevel
 import racing.deadbear.wartui.core.LogSink
+import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.NodeImage
 import racing.deadbear.wartui.core.NodeOutcome
 import racing.deadbear.wartui.core.NodeUpdateListener
@@ -36,6 +37,7 @@ import racing.deadbear.wartui.core.PositionSources
 import racing.deadbear.wartui.core.Pushed
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.RadioDriver
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Saved
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.SecretStore
@@ -44,6 +46,8 @@ import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.SettingsEdit
 import racing.deadbear.wartui.core.SettingsStore
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.TerritoryPrefs
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.UploadOptions
 import racing.deadbear.wartui.core.UploadRefusal
 import racing.deadbear.wartui.core.View
@@ -394,8 +398,8 @@ suspend fun until(
     }
 
 /**
- * A capture the app core runs from intents: the simulator, a Wi-Fi and Bluetooth scan placed by a
- * pushed fix, and its summary.
+ * A capture the app core runs from intents: the territory overlay asking for a key, the simulator,
+ * a Wi-Fi and Bluetooth scan placed by a pushed fix, and its summary.
  */
 suspend fun app(dir: Path) {
     val location = LocationFeed()
@@ -404,11 +408,17 @@ suspend fun app(dir: Path) {
         AppConfig(
             capturesDir = captures.toString(),
             tempDir = dir.toString(),
-            filesDir = dir.resolve("app-files").toString(),
+            dataDir = dir.resolve("app-data").toString(),
             build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
         )
     val app = WartuiApp.start(config, null, Settings.unsaved(), location, null)
     try {
+        // The territory overlay with no WDGWars key asks for one, and contacts nothing.
+        val prefs = TerritoryPrefs(shown = true, refresh = RefreshAge.THREE_HOURS)
+        app.send(WartuiIntent.Map(MapIntent.Territories(prefs)))
+        until(app, "the overlay asking for a key") {
+            it.map.territory.state == TerritoryState.NEEDS_KEY
+        }
         app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
         until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
         app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))

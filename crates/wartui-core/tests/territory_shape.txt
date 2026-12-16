@@ -1,4 +1,4 @@
-SCHEMA_VERSION 1
+SCHEMA_VERSION 2
 
 CREATE TABLE cell (
   band INTEGER NOT NULL,
@@ -25,6 +25,13 @@ CREATE TABLE grid (
   grid_through TEXT NOT NULL,
   fetched_at INTEGER NOT NULL,
   lat_step INTEGER NOT NULL,
-  lng_step INTEGER NOT NULL,
-  cells INTEGER NOT NULL
+  lng_step INTEGER NOT NULL
 )
+
+CREATE TABLE tile (
+  lat INTEGER NOT NULL,
+  lng INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  cells INTEGER NOT NULL,
+  PRIMARY KEY (lat, lng)
+) WITHOUT ROWID

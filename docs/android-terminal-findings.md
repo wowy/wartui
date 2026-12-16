@@ -214,6 +214,77 @@ The stack builds each device with `getRemoteLeDevice` and the random address typ
 reaches the device whether or not Android holds a record of it. A device this phone holds no bond
 for is still scanned for first, so a run takes a bonded device that advertises.
 
+## A phone outside the pairing window
+
+A bench on 2026-12-15, with the Wartui app on a Galaxy S20 FE on Android 13 (API 33) and D0:1C.
+The phone held no bond for the bridge: the operator had removed it in Android's Bluetooth
+settings. The app was CI's build of #722, first at `751bd612` and then at `c2304af5`. The bench
+of #537 met the first case on a Pixel 8 on Android 17 and E6:A0, where the end came as GATT
+status 257 and the Device tab showed it raw.
+
+**The window closed, and TRY AGAIN.** Seven tries, each alike:
+
+| Step | When |
+| --- | --- |
+| Connected, MTU settled at 247, services read | 0 to 0.88 s |
+| Subscription asked, and Android began its pairing (`SMP_Pair`) | 25 ms later |
+| The bridge ended the link, controller reason `0x13` | 23 to 35 ms after the pairing began |
+| `onConnectionStateChange`, status 0 | 12 ms later |
+
+- **Android's bond state never left none.** Its pairing failed before it reached bonding, so no
+  `ACTION_BOND_STATE_CHANGED` was sent and no pairing request appeared. Android's own record
+  named the failure `SMP_CONN_TOUT`.
+- **The end came as status 0**, with the subscription unanswered. `onDescriptorWrite` never came.
+- **At `751bd612` the Device tab said** `could not subscribe to D0:1C: the link ended: this phone
+  asked for it (GATT status 0)`. That build named a failed pairing only from a bond state that
+  fell from bonding to none, and worded status 0 as the app's own close.
+- **At `c2304af5` it said** `the device may have refused this phone`. That build reads the end of
+  an unbonded link, while its subscription waits for an answer, as a failed pairing.
+- **The library retried 2.5 to 15 s apart**, and each try paired again.
+
+**The window open, and the request declined.** The operator power-cycled the bridge and tapped
+Cancel on Android's pairing request:
+
+| Step | When |
+| --- | --- |
+| Connected | 0 s |
+| Android began its pairing | 0.87 s |
+| Bond state none to bonding, and the request shown | 1.16 s |
+| Cancel tapped; bond state bonding to none, unbond reason 9 | 3.6 s |
+| The bridge ended the link, controller reason `0x13`; status 0 | 29.8 s |
+
+- **The link stayed up for 26 s after the Cancel**, and Android never answered the
+  subscription. The Device tab said `accept the pairing request on this phone` until the bridge's
+  30 s deadline ended the link.
+- **Unbond reason 9 is Android's fallback**, so the number says nothing of who ended the pairing.
+- **The shape tells the two cases apart.** A bridge outside its window ends the link while the
+  bond state is still none. A declined request moves the bond state to bonding and back, and
+  the link stays up.
+- **The first try after the power-cycle was ended as the closed window's are**, 25 ms after its
+  pairing began and 1 s after the bridge first answered a connection. The next try, 16 s later,
+  got the request. Why the first was ended was not looked into.
+
+**The window open, and the request accepted.** The library's next try came 10.5 s after that
+end, inside the same window:
+
+| Step | When |
+| --- | --- |
+| Connected | 0 s |
+| Bond state none to bonding, and the request shown | 1.14 s |
+| Accept tapped | 12.5 s |
+| Bonded | 13.4 s |
+| Subscription answered, GATT status 0 | 13.5 s |
+
+**The bridge switched off under a bonded phone.** The controller named a supervision timeout,
+`0x08`. A write in flight failed with status 133, and the end came as status 0, 13 ms later. Each
+connect after it ended with status 133, 6 to 16 s apart, and the Device tab said `could not
+connect to D0:1C: the link ended: the stack's general error (GATT status 133)`. Neither
+refusal line showed.
+
+- **Android 13 gave status 0 for every end**: the bridge's own and a timeout alike. So on this
+  phone no end is named a timeout, and a link lost to range as an unbonded phone subscribes
+  reads as a failed pairing too.
+
 ## Every GATT status seen
 
 | Status | Where | Meaning here |
@@ -222,6 +293,8 @@ for is still scanned for first, so a run takes a bonded device that advertises.
 | 0 | The end of a link the app closed | This phone asked for it |
 | 133 | The MTU request, up to 14 ms before the end of a link Android was ending | The stack's general error |
 | 257 | The end of a link the bridge ended, and of one Android's security ended | No reason given |
+| 0 | On Android 13, the end of a link the bridge ended, and of one that timed out | No reason given |
+| 133 | On Android 13, a write in flight as a link timed out, and a connect to a bridge that is off | The stack's general error |
 
 Android's own record names the controller's reason for each end: `0x16` for the app's close,
 `0x13` for the bridge's, `0x05` for the failed encryption. None of the three reaches
