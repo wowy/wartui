@@ -164,7 +164,7 @@ class ScanViewModel(
     private fun ask() {
         viewModelScope.launch {
             prompter.onAction()
-            notifications.onStart()
+            notifications.onAction()
         }
     }
 }
