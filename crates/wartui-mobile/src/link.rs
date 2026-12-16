@@ -7,6 +7,12 @@
 //! scan budget (`crate::scan_budget`), so the transport's scan starts count against it, and the
 //! transport awaits `Radio::scan_slot` before it times each one.
 //!
+//! **An update needs a link held to one device** (`crate::update`). A Bluetooth link opened to a
+//! device named or remembered is; one opened to the only device advertising is not, and the update
+//! opens it again, named by the address the device announced. [`open`] says which it opened. USB
+//! and the simulator count as held: the simulator has one device, and a phone's USB port one
+//! cable.
+//!
 //! **USB goes through the ports the phone handed over**, as the terminal's does through the
 //! desktop's: `SerialTransport` lists them, asks the device to identify itself, and lists them
 //! again after a drop, so a device replugged under a capture is found. The settings remember it as
@@ -37,6 +43,7 @@ use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{LinkHandle, TransportError};
 use wartui_core::record::HostLink;
+use wartui_proto::mac::Mac;
 
 use crate::flow::Opening;
 use crate::model::LinkOver;
@@ -81,6 +88,29 @@ pub(crate) const fn host_link(over: LinkOver) -> Option<HostLink> {
     }
 }
 
+/// A link [`open`] opened, and whether it is held to one device (the module's `//!`).
+pub(crate) struct Opened {
+    pub(crate) link: LinkHandle,
+    pub(crate) pinned: bool,
+}
+
+/// The device a Bluetooth link goes to: `bridge` as named, else the address `recalled`, else
+/// `None`, the only one advertising.
+///
+/// # Errors
+/// `bridge` names a USB port, in the operator's words.
+pub(crate) fn spec(
+    bridge: Option<&str>,
+    recalled: Option<Mac>,
+) -> Result<Option<BridgeSpec>, String> {
+    match bridge.map(|given| (given, given.parse::<BridgeSpec>())) {
+        Some((given, Ok(BridgeSpec::Path(_)))) => Err(wording::not_a_bridge(given)),
+        Some((_, Ok(spec))) => Ok(Some(spec)),
+        Some((_, Err(never))) => match never {},
+        None => Ok(recalled.map(BridgeSpec::Mac)),
+    }
+}
+
 /// Open `opening`, over `radio` for Bluetooth and `ports` for USB, remembering the bridge in
 /// `settings`. Call it inside a tokio runtime.
 ///
@@ -92,36 +122,35 @@ pub(crate) fn open(
     ports: Option<&Arc<dyn Ports>>,
     simulator: &Simulator,
     settings: &Settings,
-) -> Result<LinkHandle, String> {
+) -> Result<Opened, String> {
     match opening {
         Opening::Bluetooth { bridge, may_pair } => {
             let radio = radio.ok_or_else(|| wording::NO_RADIO.to_owned())?;
-            let spec = match bridge.as_deref().map(|given| (given, given.parse::<BridgeSpec>())) {
-                Some((given, Ok(BridgeSpec::Path(_)))) => return Err(wording::not_a_bridge(given)),
-                Some((_, Ok(spec))) => Some(spec),
-                Some((_, Err(never))) => match never {},
-                None => settings.memory().recall().map(BridgeSpec::Mac),
-            };
+            let spec = spec(bridge.as_deref(), settings.memory().recall())?;
+            let pinned = spec.is_some();
             let transport = match spec {
                 Some(spec) => BleTransport::with_spec(Arc::clone(radio), spec),
                 None => BleTransport::new(Arc::clone(radio)),
             };
-            transport
+            let link = transport
                 .remember_in(settings.memory())
                 .may_pair(*may_pair)
                 .start()
-                .map_err(|error| wording::not_opened(&error))
+                .map_err(|error| wording::not_opened(&error))?;
+            Ok(Opened { link, pinned })
         }
         Opening::Usb => {
             let ports = ports.ok_or_else(|| wording::NO_USB_PORT.to_owned())?;
-            SerialTransport::new(Arc::clone(ports))
+            let link = SerialTransport::new(Arc::clone(ports))
                 .remember_in(settings.memory())
                 .keep_address_when_silent()
                 .start()
-                .map_err(|error| wording::not_opened(&error))
+                .map_err(|error| wording::not_opened(&error))?;
+            Ok(Opened { link, pinned: true })
         }
         Opening::Simulated { nodes } => {
-            simulator(*nodes).map_err(|error| wording::not_simulated(&error))
+            let link = simulator(*nodes).map_err(|error| wording::not_simulated(&error))?;
+            Ok(Opened { link, pinned: true })
         }
     }
 }
@@ -135,4 +164,32 @@ pub(crate) async fn ready_round(
 ) -> ReadyWaited {
     let said = &mut |notice| notices.push(notice);
     ops::ready_until_news(link, self::link(over), READY_ROUND, ops::REPLY_TIMEOUT, said).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A locally administered address.
+    const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+
+    #[test]
+    fn link_pins_when_a_device_is_named_or_remembered() {
+        let named = spec(Some("44:C0"), None).expect("an address");
+        assert!(named.is_some(), "named");
+        let remembered = spec(None, Some(MAC)).expect("an address");
+        assert_eq!(remembered, Some(BridgeSpec::Mac(MAC)));
+        // The name wins over the address remembered.
+        assert_ne!(spec(Some("44:C0"), Some(MAC)).expect("an address"), Some(BridgeSpec::Mac(MAC)));
+    }
+
+    #[test]
+    fn link_pins_nothing_when_no_device_is_named_or_remembered() {
+        assert_eq!(spec(None, None), Ok(None));
+    }
+
+    #[test]
+    fn link_refuses_a_port_when_named_as_the_device() {
+        assert!(spec(Some("/dev/ttyACM0"), None).is_err());
+    }
 }

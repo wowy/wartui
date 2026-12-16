@@ -14,6 +14,7 @@ use crate::flow::Stage;
 use crate::model::{TextLine, Tone};
 use crate::settings::Units;
 use crate::wording;
+use crate::wording::update as update_words;
 
 /// What the Scan tab shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +178,7 @@ pub fn can_start(stage: Stage, view: Option<&View>) -> Option<TextLine> {
         Stage::Connecting => return locked(wording::NOT_ANSWERED),
         Stage::WaitingForFix | Stage::Scanning => return locked(wording::SCAN_RUNNING),
         Stage::Stopping => return locked(wording::SCAN_STOPPING),
+        Stage::Updating => return locked(update_words::UPDATE_RUNNING),
         Stage::Idle | Stage::Summary => {}
     }
     let Some(view) = view else { return locked(wording::NOT_ANSWERED) };
@@ -232,6 +234,7 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
             None => TextLine::new(wording::CONNECTING, Tone::Hint),
         },
         Stage::Stopping => TextLine::new(wording::SCAN_STOPPING, Tone::Hint),
+        Stage::Updating => TextLine::new(update_words::UPDATE_RUNNING, Tone::Hint),
     }
 }
 
@@ -305,6 +308,15 @@ mod tests {
         let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.can_start.map(|line| line.text), Some(wording::NO_NODE_READY.to_owned()));
         assert_eq!(shown.headline.text, "idle - waiting for nodes");
+    }
+
+    #[test]
+    fn scan_model_locks_start_when_an_update_runs() {
+        let view = View::of(&snapshot(), Link::Bluetooth);
+        let shown = model(Stage::Updating, Some(&view), None, Units::default());
+        let lock = shown.can_start.map(|line| line.text);
+        assert_eq!(lock.as_deref(), Some(update_words::UPDATE_RUNNING));
+        assert_eq!(shown.headline.text, update_words::UPDATE_RUNNING);
     }
 
     #[test]

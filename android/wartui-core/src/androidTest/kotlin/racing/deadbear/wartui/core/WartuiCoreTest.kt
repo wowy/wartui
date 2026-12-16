@@ -60,6 +60,7 @@ class WartuiCoreTest {
         AppConfig(
             capturesDir = captures.absolutePath,
             tempDir = context.cacheDir.absolutePath,
+            filesDir = File(context.filesDir, "${captures.name}-files").absolutePath,
             build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
         )
 

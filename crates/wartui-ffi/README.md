@@ -58,8 +58,12 @@ describes. `nextTrail` returns null once the app has shut down.
 | `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
 
 The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
-tests use the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an
-upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+tests use the rest. `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's
+parts are built, and `filesDir` keeps the release images UPDATE downloads, under `firmware/`
+(Android's `filesDir`). The Device tab's `DeviceModel.update` carries UPDATE: what it offers and
+why it is locked, the update running, and how the last one ended, which stays until
+`DeviceIntent.DismissUpdate`. `DeviceIntent.Update` and `StopUpdate` start and stop it, and
+`Stage.Updating` holds while it runs. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
 app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 ### The phone's USB port

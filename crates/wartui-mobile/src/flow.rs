@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! NoBridge -> Connecting -> Idle -> WaitingForFix -> Scanning -> Stopping -> Summary -> Idle
+//! Idle | Summary -> Updating -> Idle
 //! ```
 //!
 //! **Pure.** [`step`] reads no clock, holds no link and spawns nothing, so every rule here is
@@ -47,7 +48,19 @@
 //! (`wartui_bridge::ble`, § "Only the operator's Connect pairs").
 //!
 //! **`OpenPairing` and `PowerCycle` go to the device held**, from `Idle` to `Scanning`; with no
-//! device, before it answers, or while a capture stops, they are refused with a notice.
+//! device, before it answers, while a capture stops or while an update runs, they are refused with
+//! a notice.
+//!
+//! **An update runs between captures only.** `Update` from `Idle` or `Summary` moves to `Updating`
+//! and asks for the download first ([`Effect::Download`]), while the watch still holds the link.
+//! Only a download that succeeded runs the update ([`Event::Downloaded`]), and one that failed or
+//! was stopped returns to `Idle` with the watch it never stopped ([`Event::DownloadEnded`]). The
+//! update task's end comes back as [`Event::UpdateEnded`]: a watch again, or `NoBridge` when the
+//! transport ended or the task panicked. Anywhere else `Update` is refused with a notice.
+//!
+//! **An update locks what would disturb it.** `Disconnect`, `Start`, `OpenPairing` and `PowerCycle`
+//! are refused while `Updating`, saying an update runs: the operator stops it first
+//! (`StopUpdate`). `DismissUpdate` is `crate::app`'s, as the Captures tab's intents are.
 
 use crate::device::DeviceIntent;
 use crate::intent::Intent;
@@ -70,6 +83,8 @@ pub enum Stage {
     Stopping,
     /// A watch again, with the stopped capture's report.
     Summary,
+    /// An update downloads its images, then runs over the link the watch held.
+    Updating,
 }
 
 /// The flow's state: a [`Stage`], and while stopping, what follows the stop.
@@ -82,6 +97,7 @@ pub(crate) enum At {
     Scanning,
     Stopping(Then),
     Summary,
+    Updating,
 }
 
 impl At {
@@ -95,6 +111,7 @@ impl At {
             Self::Scanning => Stage::Scanning,
             Self::Stopping(_) => Stage::Stopping,
             Self::Summary => Stage::Summary,
+            Self::Updating => Stage::Updating,
         }
     }
 }
@@ -149,6 +166,13 @@ pub(crate) enum Event {
     SeveralAdvertising,
     /// The app's own connect at launch, to the device remembered.
     Launch,
+    /// The update's images are downloaded and checked, with the watch still running.
+    Downloaded,
+    /// The download failed or was stopped. Nothing was sent, and the watch never stopped.
+    DownloadEnded,
+    /// The update task ended, with the link given back, or not when the task panicked. `ended`:
+    /// the link given back has ended, or no link reopened.
+    UpdateEnded { link_back: bool, ended: bool },
 }
 
 /// Why a capture did not start.
@@ -183,6 +207,12 @@ pub(crate) enum Effect {
     PowerCycle { slot: u8 },
     /// Show the receiver's sky, or stop.
     ShowSky(bool),
+    /// Download and check the update's images, with the watch still running.
+    Download,
+    /// Stop the watch and run the update on its link.
+    RunUpdate,
+    /// Stop the download, or ask the update task to stop.
+    StopUpdate,
     /// Tell the operator.
     Say(Said),
 }
@@ -202,16 +232,20 @@ pub(crate) enum Opening {
 /// A notice the flow raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Said {
-    /// Start, `OpenPairing` or `PowerCycle`, with no bridge.
+    /// Start, `OpenPairing`, `PowerCycle` or `Update`, with no bridge.
     NeedsBridge,
-    /// Start, `OpenPairing` or `PowerCycle`, before the bridge has answered.
+    /// Start, `OpenPairing`, `PowerCycle` or `Update`, before the bridge has answered.
     StillConnecting,
     /// `Connect`, `ConnectUsb`, `Simulate` or `FindBridges`, with a bridge already connected.
     BridgeConnected,
-    /// Start, while a capture runs.
+    /// Start or `Update`, while a capture runs.
     ScanRunning,
-    /// Start, `OpenPairing` or `PowerCycle`, while a capture stops.
+    /// Start, `OpenPairing`, `PowerCycle` or `Update`, while a capture stops.
     ScanStopping,
+    /// `Disconnect`, Start, `OpenPairing`, `PowerCycle` or `Update`, while an update runs.
+    Updating,
+    /// The update task panicked, so its link went with it.
+    UpdateFailed,
     /// The operator disconnected, and the capture was saved.
     CaptureSaved,
     /// The transport ended.
@@ -248,7 +282,9 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
             At::WaitingForFix | At::Scanning => {
                 (At::Stopping(Then::Ended), vec![Effect::StopCapture])
             }
-            At::Connecting | At::Idle => {
+            // An update's download still has the watch, which ended. The task holds the link once
+            // it runs, and reports its end itself.
+            At::Connecting | At::Idle | At::Updating => {
                 (At::NoBridge, vec![Effect::Close, Effect::Say(Said::LinkClosed)])
             }
             // The summary's capture was saved before the link ended.
@@ -268,8 +304,20 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
             | At::Idle
             | At::WaitingForFix
             | At::Scanning
-            | At::Summary => (at, vec![]),
+            | At::Summary
+            | At::Updating => (at, vec![]),
         },
+        Event::Downloaded if at == At::Updating => (at, vec![Effect::RunUpdate]),
+        // The watch never stopped, so it shows the device again as it is.
+        Event::DownloadEnded if at == At::Updating => (At::Idle, vec![]),
+        Event::UpdateEnded { link_back, ended } if at == At::Updating => {
+            let closed = |said| (At::NoBridge, vec![Effect::Close, Effect::Say(said)]);
+            match (link_back, ended) {
+                (false, _) => closed(Said::UpdateFailed),
+                (true, true) => closed(Said::LinkClosed),
+                (true, false) => (At::Idle, vec![Effect::Watch]),
+            }
+        }
         // The watch took its link with it, and nothing else is held.
         Event::WatchFailed if matches!(at, At::Idle | At::Summary) => {
             (At::NoBridge, vec![Effect::Close, Effect::Say(Said::CaptureNotStarted)])
@@ -301,7 +349,10 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::Surveyed { .. }
         | Event::SeveralAdvertising
         // A link is open or being opened, so the launch has nothing to do.
-        | Event::Launch => (at, vec![]),
+        | Event::Launch
+        | Event::Downloaded
+        | Event::DownloadEnded
+        | Event::UpdateEnded { .. } => (at, vec![]),
     }
 }
 
@@ -332,14 +383,33 @@ fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
         DeviceIntent::OpenPairing => return on_device(at, Effect::OpenPairing),
         DeviceIntent::PowerCycle { slot } => return on_device(at, Effect::PowerCycle { slot }),
         DeviceIntent::ShowSky(on) => return (at, vec![Effect::ShowSky(on)]),
+        DeviceIntent::Update => return update(at),
+        DeviceIntent::StopUpdate if at == At::Updating => return (at, vec![Effect::StopUpdate]),
+        // Nothing to stop, and the outcome is the app's to dismiss.
+        DeviceIntent::StopUpdate | DeviceIntent::DismissUpdate => return (at, vec![]),
     };
     match at {
         At::NoBridge => (At::Connecting, vec![Effect::Open(opening)]),
         // The link being opened is dropped, and the wait starts again.
         At::Connecting => (At::Connecting, vec![Effect::Close, Effect::Open(opening)]),
-        At::Idle | At::WaitingForFix | At::Scanning | At::Stopping(_) | At::Summary => {
-            (at, vec![Effect::Say(Said::BridgeConnected)])
-        }
+        At::Idle
+        | At::WaitingForFix
+        | At::Scanning
+        | At::Stopping(_)
+        | At::Summary
+        | At::Updating => (at, vec![Effect::Say(Said::BridgeConnected)]),
+    }
+}
+
+/// What `Update` does at `at`.
+fn update(at: At) -> (At, Vec<Effect>) {
+    match at {
+        At::Idle | At::Summary => (At::Updating, vec![Effect::Download]),
+        At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
+        At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
+        At::WaitingForFix | At::Scanning => (at, vec![Effect::Say(Said::ScanRunning)]),
+        At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
+        At::Updating => (at, vec![Effect::Say(Said::Updating)]),
     }
 }
 
@@ -350,9 +420,12 @@ fn find(at: At, connect_one: bool) -> (At, Vec<Effect>) {
         At::NoBridge => (at, vec![survey]),
         // The link being opened is dropped for the survey.
         At::Connecting => (At::NoBridge, vec![Effect::Close, survey]),
-        At::Idle | At::WaitingForFix | At::Scanning | At::Stopping(_) | At::Summary => {
-            (at, vec![Effect::Say(Said::BridgeConnected)])
-        }
+        At::Idle
+        | At::WaitingForFix
+        | At::Scanning
+        | At::Stopping(_)
+        | At::Summary
+        | At::Updating => (at, vec![Effect::Say(Said::BridgeConnected)]),
     }
 }
 
@@ -363,6 +436,7 @@ fn on_device(at: At, effect: Effect) -> (At, Vec<Effect>) {
         At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
         At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
         At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
+        At::Updating => (at, vec![Effect::Say(Said::Updating)]),
     }
 }
 
@@ -382,6 +456,8 @@ fn disconnect(at: At) -> (At, Vec<Effect>) {
             };
             (At::Stopping(then), vec![])
         }
+        // The operator stops the update first: the module's `//!`.
+        At::Updating => (at, vec![Effect::Say(Said::Updating)]),
     }
 }
 
@@ -394,6 +470,7 @@ fn scan(at: At, intent: ScanIntent) -> (At, Vec<Effect>) {
             At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
             At::WaitingForFix | At::Scanning => (at, vec![Effect::Say(Said::ScanRunning)]),
             At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
+            At::Updating => (at, vec![Effect::Say(Said::Updating)]),
         },
         // The capture may refuse, so the stage waits for its view: the module's `//!`.
         ScanIntent::StartWithoutFix if at == At::WaitingForFix => (at, vec![Effect::SkipFixWait]),
@@ -710,5 +787,168 @@ mod tests {
         assert_eq!(at, At::Connecting);
         let opening = Effect::Open(Opening::Simulated { nodes: 3 });
         assert_eq!(effects, vec![Effect::Close, opening]);
+    }
+
+    /// Every stage but `Updating`.
+    const NOT_UPDATING: [At; 7] = [
+        At::NoBridge,
+        At::Connecting,
+        At::Idle,
+        At::WaitingForFix,
+        At::Scanning,
+        At::Stopping(Then::Summary),
+        At::Summary,
+    ];
+
+    #[test]
+    fn flow_update_downloads_when_update_comes_in_idle_or_summary() {
+        for at in [At::Idle, At::Summary] {
+            let (at, effects) = step(at, device(DeviceIntent::Update));
+            assert_eq!((at, effects), (At::Updating, vec![Effect::Download]));
+        }
+    }
+
+    #[test]
+    fn flow_update_refuses_with_a_notice_when_stage_allows_no_update() {
+        let cases = [
+            (At::NoBridge, Said::NeedsBridge),
+            (At::Connecting, Said::StillConnecting),
+            (At::WaitingForFix, Said::ScanRunning),
+            (At::Scanning, Said::ScanRunning),
+            (At::Stopping(Then::Summary), Said::ScanStopping),
+            (At::Updating, Said::Updating),
+        ];
+        for (at, said) in cases {
+            let (stays, effects) = step(at, device(DeviceIntent::Update));
+            assert_eq!((stays, effects), (at, vec![Effect::Say(said)]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_runs_when_download_succeeds() {
+        let (at, effects) = step(At::Updating, Event::Downloaded);
+        assert_eq!((at, effects), (At::Updating, vec![Effect::RunUpdate]));
+    }
+
+    #[test]
+    fn flow_update_returns_to_idle_without_a_new_watch_when_download_ends() {
+        // The watch never stopped, so nothing starts one.
+        let (at, effects) = step(At::Updating, Event::DownloadEnded);
+        assert_eq!((at, effects), (At::Idle, vec![]));
+    }
+
+    #[test]
+    fn flow_update_watches_again_when_update_ends_with_link_back() {
+        let ended = Event::UpdateEnded { link_back: true, ended: false };
+        assert_eq!(step(At::Updating, ended), (At::Idle, vec![Effect::Watch]));
+    }
+
+    #[test]
+    fn flow_update_closes_when_link_given_back_has_ended() {
+        let ended = Event::UpdateEnded { link_back: true, ended: true };
+        let (at, effects) = step(At::Updating, ended);
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosed)]);
+    }
+
+    #[test]
+    fn flow_update_closes_and_says_it_failed_when_task_panicked() {
+        for ended in [false, true] {
+            let (at, effects) = step(At::Updating, Event::UpdateEnded { link_back: false, ended });
+            assert_eq!(at, At::NoBridge);
+            assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::UpdateFailed)]);
+        }
+    }
+
+    #[test]
+    fn flow_update_asks_task_to_stop_when_stop_update_comes_while_updating() {
+        let (at, effects) = step(At::Updating, device(DeviceIntent::StopUpdate));
+        assert_eq!((at, effects), (At::Updating, vec![Effect::StopUpdate]));
+    }
+
+    #[test]
+    fn flow_update_ignores_stop_update_when_no_update_runs() {
+        for at in NOT_UPDATING {
+            assert_eq!(step(at, device(DeviceIntent::StopUpdate)), (at, vec![]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_ignores_dismiss_update_when_anywhere() {
+        for at in NOT_UPDATING.into_iter().chain([At::Updating]) {
+            assert_eq!(step(at, device(DeviceIntent::DismissUpdate)), (at, vec![]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_closes_when_transport_ends_during_download() {
+        let (at, effects) = step(At::Updating, Event::Ended);
+        assert_eq!(at, At::NoBridge);
+        assert_eq!(effects, vec![Effect::Close, Effect::Say(Said::LinkClosed)]);
+    }
+
+    #[test]
+    fn flow_update_refuses_what_would_disturb_it_when_updating() {
+        let refused = [
+            device(DeviceIntent::Disconnect),
+            device(DeviceIntent::OpenPairing),
+            device(DeviceIntent::PowerCycle { slot: 3 }),
+            start(),
+        ];
+        for intent in refused {
+            let (at, effects) = step(At::Updating, intent.clone());
+            assert_eq!(
+                (at, effects),
+                (At::Updating, vec![Effect::Say(Said::Updating)]),
+                "{intent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn flow_update_says_bridge_connected_when_another_link_is_asked_for_while_updating() {
+        let asked = [
+            device(DeviceIntent::Connect { bridge: None }),
+            device(DeviceIntent::ConnectUsb),
+            device(DeviceIntent::Simulate { nodes: 3 }),
+            device(DeviceIntent::FindBridges),
+            Event::FindToConnect,
+        ];
+        for intent in asked {
+            let (at, effects) = step(At::Updating, intent.clone());
+            let said = vec![Effect::Say(Said::BridgeConnected)];
+            assert_eq!((at, effects), (At::Updating, said), "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_keeps_updating_when_link_drops_or_scan_intents_come() {
+        let events = [
+            Event::LinkDropped,
+            Event::LinkBack,
+            Event::Launch,
+            Event::Stopped { link_back: true, ended: false },
+            Event::Intent(Intent::Scan(ScanIntent::Stop)),
+            Event::Intent(Intent::Scan(ScanIntent::StartWithoutFix)),
+            Event::Intent(Intent::Scan(ScanIntent::DismissSummary)),
+        ];
+        for event in events {
+            assert_eq!(step(At::Updating, event.clone()), (At::Updating, vec![]), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn flow_update_ignores_update_events_when_not_updating() {
+        let events = [
+            Event::Downloaded,
+            Event::DownloadEnded,
+            Event::UpdateEnded { link_back: true, ended: false },
+            Event::UpdateEnded { link_back: false, ended: false },
+        ];
+        for at in NOT_UPDATING {
+            for event in events.clone() {
+                assert_eq!(step(at, event.clone()), (at, vec![]), "{at:?} {event:?}");
+            }
+        }
     }
 }

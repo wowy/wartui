@@ -3,6 +3,7 @@
 //! trail along a line, and the waits on its models and its trail.
 
 pub mod forgetting;
+pub mod release;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
+use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
 use wartui_bridge::pipe::{Connected, Radio, RadioError, RadioTraits, Recalled, Sighting};
@@ -52,7 +54,7 @@ pub fn fleet(nodes: u8) -> LinkHandle {
 }
 
 /// What an app is given: captures in `dir`, no Bluetooth or USB, the phone's location feed
-/// `location`, and upload sites no test reaches.
+/// `location`, and upload sites and releases no test reaches.
 pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
     Deps {
         radio: None,
@@ -61,9 +63,14 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         location,
         health: None,
         space: on(&FakeDisk::with(WARN)),
-        dirs: Dirs { captures: dir.join("captures"), temp: dir.join("temp") },
+        dirs: Dirs {
+            captures: dir.join("captures"),
+            temp: dir.join("temp"),
+            files: dir.join("files"),
+        },
         build: HostBuild::default(),
         endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },
+        releases: Releases { base: NOWHERE.to_owned() },
     }
 }
 

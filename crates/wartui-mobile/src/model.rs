@@ -46,9 +46,11 @@ pub struct AppModel {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Wants {
     /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
-    /// and in every stage while the map is visible, so the phone is placed on it.
+    /// and in every stage while the map is visible, so the phone is placed on it. An update
+    /// places nothing, so it wants a fix only for the map.
     pub location: bool,
-    /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`.
+    /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`, and while
+    /// an update runs, whose screen may go dark.
     pub keep_alive: bool,
 }
 
@@ -62,6 +64,7 @@ impl Wants {
             Stage::WaitingForFix | Stage::Scanning | Stage::Stopping => {
                 Self { location: true, keep_alive: true }
             }
+            Stage::Updating => Self { location: false, keep_alive: true },
         }
     }
 }
@@ -127,4 +130,15 @@ pub enum Tone {
     Warning,
     /// Something failed.
     Fault,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wants_keep_alive_without_location_when_updating() {
+        // The core adds the map's want of location.
+        assert_eq!(Wants::of(Stage::Updating), Wants { location: false, keep_alive: true });
+    }
 }

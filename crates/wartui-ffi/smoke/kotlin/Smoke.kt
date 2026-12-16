@@ -404,6 +404,7 @@ suspend fun app(dir: Path) {
         AppConfig(
             capturesDir = captures.toString(),
             tempDir = dir.toString(),
+            filesDir = dir.resolve("app-files").toString(),
             build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
         )
     val app = WartuiApp.start(config, null, Settings.unsaved(), location, null)

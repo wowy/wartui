@@ -256,6 +256,7 @@ class WartuiApplication : Application() {
                 AppConfig(
                     capturesDir = captures.absolutePath,
                     tempDir = cacheDir.absolutePath,
+                    filesDir = filesDir.absolutePath,
                     build = HostBuild(BuildConfig.VERSION_NAME, BuildConfig.GIT_COMMIT, null),
                 ),
                 radio = radio,

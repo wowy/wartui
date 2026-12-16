@@ -385,6 +385,7 @@ func app(_ dir: URL) async throws {
     let config = AppConfig(
         capturesDir: captures.path,
         tempDir: dir.path,
+        filesDir: dir.appendingPathComponent("app-files").path,
         build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
     )
     let app = try WartuiApp.start(
