@@ -40,6 +40,8 @@ import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.MapPoint
+import racing.deadbear.wartui.core.SelectedCell
 import racing.deadbear.wartui.core.StoredTile
 import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TerritoryCells
@@ -470,6 +472,51 @@ class MapViewModelTest {
             advanceUntilIdle()
 
             verify(core).send(WartuiIntent.Map(MapIntent.Camera(MapCamera(0.25, 0.25, 0.75, 0.75, 10.0))))
+        }
+
+    @Test
+    fun `map view model sends the tapped place when the map is tapped`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.tapped(LatLon(0.5, 0.25))
+
+            verify(core).send(WartuiIntent.Map(MapIntent.Tap(MapPoint(0.5, 0.25))))
+        }
+
+    @Test
+    fun `map view model keeps following when the map is tapped`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(0.5, 0.5, 5.0)))
+            val map = viewModel()
+
+            map.tapped(LatLon(0.5, 0.25))
+            advanceUntilIdle()
+
+            assertTrue(map.uiState.value.following)
+        }
+
+    @Test
+    fun `map view model shows the selected cell when the model holds one`() =
+        runTest(dispatcher) {
+            val cell = SelectedCell(0.5, 0.25, 0.505, 0.26, "Synthetic Gang", 0x112233u, 12u, "12 APs")
+            show(mapModel(territory = territoryModel(TerritoryState.READY, drawZoom = 7.0, selected = cell)))
+            val map = viewModel()
+
+            assertEquals(
+                SelectedCellBox(SelectedOutline(CellBounds(0.5, 0.25, 0.505, 0.26), fromZoom = 7.0), "Synthetic Gang", "12 APs"),
+                map.uiState.value.selected,
+            )
+        }
+
+    @Test
+    fun `map view model shows no selected cell when the model holds none`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            val map = viewModel()
+
+            assertNull(map.uiState.value.selected)
         }
 
     @Test

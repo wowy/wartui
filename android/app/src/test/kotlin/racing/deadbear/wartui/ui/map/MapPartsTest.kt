@@ -78,6 +78,18 @@ class MapPartsTest {
     // Territory fixtures are open ocean: near 0° N 0° E, or on the antimeridian.
 
     @Test
+    fun `selected cell draws a closed ring in lon lat order when given its edges`() {
+        val json = GeoJson.cell(CellBounds(south = 0.5, west = 0.25, north = 0.75, east = 0.375))
+
+        assertTrue(json.contains(""""LineString","coordinates":[[0.25,0.5],[0.375,0.5],[0.375,0.75],[0.25,0.75],[0.25,0.5]]"""), json)
+    }
+
+    @Test
+    fun `selected cell draws nothing when none is selected`() {
+        assertEquals(GeoJson.EMPTY, GeoJson.cell(null))
+    }
+
+    @Test
     fun `territory polygon runs north and east when drawn from the south west corner`() {
         val json = GeoJson.territory(listOf(CellRun(south = 0.5, west = 0.25, cells = 1u, color = 0x112233u)), GridStep(0.25, 0.125))
 

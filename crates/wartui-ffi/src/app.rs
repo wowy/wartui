@@ -1012,6 +1012,9 @@ pub struct TerritoryModel {
     /// The zoom from which every cell is read alone. Below it, down to `draw_zoom`, cells are read
     /// as row runs.
     pub merge_zoom: f64,
+    /// The zoom from which a tap selects a cell, never below `draw_zoom`. Below it a tap does
+    /// nothing.
+    pub tap_zoom: f64,
     /// Moves on each commit to the stored territories, and only then.
     pub revision: u64,
     /// The state worded, when something is in the way. `None` while off or ready.

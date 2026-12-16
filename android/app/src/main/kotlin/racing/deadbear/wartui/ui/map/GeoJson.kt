@@ -57,6 +57,20 @@ internal object GeoJson {
             feature(polygon(ring), """{"$COLOR":"${hex(run.color)}"}""")
         }
 
+    /** The selected cell's closed ring, south-west first, as one line: the map outlines it over the cells. */
+    fun cell(bounds: CellBounds?): String {
+        if (bounds == null) return EMPTY
+        val ring =
+            listOf(
+                LatLon(bounds.south, bounds.west),
+                LatLon(bounds.south, bounds.east),
+                LatLon(bounds.north, bounds.east),
+                LatLon(bounds.north, bounds.west),
+                LatLon(bounds.south, bounds.west),
+            )
+        return collection(listOf(ring)) { feature(lineString(it)) }
+    }
+
     /** Lines, as the graticule and the territories' grid draw them. */
     fun lines(lines: List<List<LatLon>>): String = collection(lines) { feature(lineString(it)) }
 

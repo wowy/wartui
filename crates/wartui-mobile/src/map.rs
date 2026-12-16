@@ -76,7 +76,7 @@ pub(crate) mod territory;
 
 pub use territory::{
     CELL_CAP, CellRun, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM,
-    MapBounds, MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TerritoryBand,
+    MapBounds, MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TAP_ZOOM, TerritoryBand,
     TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, band,
 };
 

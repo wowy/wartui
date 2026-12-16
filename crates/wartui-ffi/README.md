@@ -67,12 +67,13 @@ app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
 wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
-failure, the `drawZoom` and `mergeZoom` bands, the `selected` cell, and a `revision` that moves on
-each commit. The phone sends `MapIntent.territories` with the overlay's preferences at start and
-on each change, `MapIntent.camera` each time the camera rests, `MapIntent.tap` where the operator
-taps, and `refreshTerritories` and `cancelTerritories` for the operator's REFRESH and CANCEL. The
-core asks WDGWars only while the map is visible, the overlay on, a WDGWars key set and the camera
-at `drawZoom` or closer, once the camera has rested a second, one request at a time. A failure, or
+failure, the `drawZoom` and `mergeZoom` bands, the `tapZoom` from which a tap selects a cell, the
+`selected` cell, and a `revision` that moves on each commit. The phone sends
+`MapIntent.territories` with the overlay's preferences at start and on each change,
+`MapIntent.camera` each time the camera rests, `MapIntent.tap` where the operator taps, and
+`refreshTerritories` and `cancelTerritories` for the operator's REFRESH and CANCEL. The core asks
+WDGWars only while the map is visible, the overlay on, a WDGWars key set and the camera at
+`drawZoom` or closer, once the camera has rested a second, one request at a time. A failure, or
 CANCEL, holds automatic requests for a minute; REFRESH tries at once.
 
 KEEP FOR OFFLINE fetches the territories around the phone before a drive out of coverage. The
@@ -109,8 +110,9 @@ Below `drawZoom` it answers an empty view.
 The two are equal now, so nothing is merged. A tap selects the held cell under it, and the model's
 `selected` carries its bounds, its gang's name and color, its AP `count` and the `countLine`
 worded. A tap on the selected cell, an unheld cell or a tile not stored clears it. A tap with the
-overlay off or below `drawZoom` is ignored. Each commit reads the selected cell again, and clears
-it when no gang holds it; turning the overlay off clears it.
+overlay off or below `tapZoom` is ignored. Each commit reads the selected cell again, and clears
+it when no gang holds it; turning the overlay off, or the camera resting below `drawZoom`, clears
+it.
 
 The Device tab's `DeviceModel.update` carries UPDATE: what it offers and why it is locked, the
 update running, and how the last one ended, which stays until `DeviceIntent.DismissUpdate`.

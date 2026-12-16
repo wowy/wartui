@@ -67,6 +67,7 @@ fun Gallery(modifier: Modifier = Modifier) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HeatLegend()
                     MapButton(text = "LAYERS", onClick = {})
+                    MapNote(title = "Synthetic Gang", line = "12 APs", modifier = Modifier.fillMaxWidth())
                 }
             }
             TitledBox(title = "settings", modifier = Modifier.fillMaxWidth()) {

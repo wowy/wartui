@@ -825,7 +825,7 @@ async fn territory_asks_nothing_when_zoomed_out_past_six() {
     let model = app.model().value.map.territory;
     assert_eq!(site.asked(), 0);
     assert_eq!(model.state, TerritoryState::ZoomedOut);
-    assert_eq!((model.draw_zoom, model.merge_zoom), (6.0, 6.0));
+    assert_eq!((model.draw_zoom, model.merge_zoom, model.tap_zoom), (6.0, 6.0, 6.0));
     assert_eq!(model.line, Some(TextLine::new("zoom in to see WDGWars territories", Tone::Hint)));
     app.shutdown().await;
 }
@@ -1475,7 +1475,7 @@ async fn territory_ignores_tap_when_overlay_is_off() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn territory_ignores_tap_when_zoomed_out_below_draw_boundary() {
+async fn territory_clears_selection_when_camera_rests_below_draw_boundary() {
     let dir = tempfile::tempdir().expect("temp dir");
     let site = Site::answering();
     let app = tapping(dir.path(), &site, RefreshAge::ThreeHours).await;
@@ -1483,12 +1483,13 @@ async fn territory_ignores_tap_when_zoomed_out_below_draw_boundary() {
     selected(&app, 3).await;
 
     send(&app, camera(0.2, 0.2, 0.8, 0.8, 5.99));
+    deselected(&app).await;
     tap(&app, inside(B));
     real_pause(Duration::from_millis(100)).await;
 
     let model = app.model().value.map.territory;
     assert_eq!(model.state, TerritoryState::ZoomedOut);
-    assert_eq!(model.selected.map(|cell| cell.count), Some(3), "the selection stays");
+    assert_eq!(model.selected, None, "a tap there selects nothing");
     app.shutdown().await;
 }
 
