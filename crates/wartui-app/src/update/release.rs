@@ -8,7 +8,9 @@
 //! does not match is never cached.
 //!
 //! **Only the build's own tag is kept.** A front end fetches only its own tag, so every other
-//! tag's directory is dead weight, on a phone especially, and [`prune`] removes it.
+//! tag's directory is dead weight, on a phone especially, and [`prune`] removes it. The cache
+//! directory is the front end's to name, so `prune` removes only what `fetch` made: a directory
+//! that holds a `SHA256SUMS`.
 //!
 //! **A release download is redirected**, from the repository to where its assets are stored, so
 //! the request follows redirects, as `upload`'s agent deliberately does not.
@@ -165,11 +167,12 @@ fn fetch_with(
     Ok(Cached { path, bytes })
 }
 
-/// Remove every tag's directory under `cache` but `keep_tag`'s, and return the ones removed.
+/// Remove every release's directory under `cache` but `keep_tag`'s, and return the ones removed.
 ///
-/// Anything in `cache` that is not a directory is left as it is. An entry that cannot be read or
-/// removed is logged and left, so pruning never fails the caller. A cache that does not exist
-/// holds nothing to remove.
+/// A release's directory is a real directory, not a link, that holds a `SHA256SUMS` file, as
+/// every one [`fetch`] keeps does. Anything else in `cache` is left as it is. An entry that cannot
+/// be read or removed is logged and left, so pruning never fails the caller. A cache that does not
+/// exist holds nothing to remove.
 pub fn prune(cache: &Path, keep_tag: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return Vec::new();
@@ -193,6 +196,10 @@ pub fn prune(cache: &Path, keep_tag: &str) -> Vec<PathBuf> {
             }
         };
         if !is_dir || entry.file_name() == keep_tag {
+            continue;
+        }
+        // Only a directory `fetch` made holds its release's sums.
+        if !std::fs::symlink_metadata(path.join(SUMS)).is_ok_and(|sums| sums.is_file()) {
             continue;
         }
         match std::fs::remove_dir_all(&path) {
@@ -404,6 +411,16 @@ mod tests {
         std::fs::write(cache.path().join("stray"), "kept").unwrap();
         assert_eq!(prune(cache.path(), "v1.1.0"), [cache.path().join("v1.0.0")]);
         assert_eq!(std::fs::read_to_string(cache.path().join("stray")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn release_prune_leaves_directory_when_it_holds_no_sums() {
+        let cache = cache_with(&["v1.0.0"]);
+        let other = cache.path().join("photos");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("kept.jpg"), "kept").unwrap();
+        assert_eq!(prune(cache.path(), "v1.1.0"), [cache.path().join("v1.0.0")]);
+        assert_eq!(std::fs::read_to_string(other.join("kept.jpg")).unwrap(), "kept");
     }
 
     #[test]
