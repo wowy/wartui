@@ -377,14 +377,15 @@ func until(_ app: WartuiApp, _ what: String, _ done: (AppModel) -> Bool) async -
     }
 }
 
-/// A capture the app core runs from intents: the simulator, a Wi-Fi and Bluetooth scan placed by
-/// a pushed fix, and its summary.
+/// A capture the app core runs from intents: the territory overlay asking for a key, the
+/// simulator, a Wi-Fi and Bluetooth scan placed by a pushed fix, and its summary.
 func app(_ dir: URL) async throws {
     let location = LocationFeed()
     let captures = dir.appendingPathComponent("app-captures")
     let config = AppConfig(
         capturesDir: captures.path,
         tempDir: dir.path,
+        dataDir: dir.appendingPathComponent("app-data").path,
         build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
     )
     let app = try WartuiApp.start(
@@ -392,6 +393,12 @@ func app(_ dir: URL) async throws {
     )
     // Shut down on a thrown error too, as `defer` cannot await. A `fail` exits at once.
     do {
+        // The territory overlay with no WDGWars key asks for one, and contacts nothing.
+        let prefs = TerritoryPrefs(shown: true, refresh: .threeHours)
+        try app.send(intent: WartuiIntent.map(.territories(prefs)))
+        _ = await until(app, "the overlay asking for a key") {
+            $0.map.territory.state == .needsKey
+        }
         try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
         _ = await until(app, "idle on three nodes") { $0.stage == .idle && $0.scan.nodesOk == 3 }
         try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))

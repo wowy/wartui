@@ -47,7 +47,7 @@ class LinkBuzzer(
                         up = now
                     }
 
-                    Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY -> {
+                    Stage.NO_BRIDGE, Stage.CONNECTING, Stage.IDLE, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {
                         up = null
                     }
                 }

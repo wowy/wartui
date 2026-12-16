@@ -4,8 +4,9 @@
 //!
 //! The Pager is the pattern. [`flow`] moves between stages, and [`scan`], [`device`], [`map`] and
 //! [`settings`] lay out the Scan, Device, Map and Settings tabs as plain data, all pure. [`app`] is
-//! the one task that runs them: it holds the link, the watch or the capture, and is the only
-//! module that spawns, the map's follower included, whose body is [`map`]'s.
+//! the one task that runs them: it holds the link, the watch, the capture or the update, and is
+//! the only module that spawns, the map's follower and the update's task included, whose bodies
+//! are [`map`]'s and `update`'s.
 //!
 //! **This crate words what it shows, and `wartui-app` does not.** `wartui_app::view` decides
 //! what to say once for every front end, as data. Each front end words it for its own screen: the
@@ -45,6 +46,7 @@ pub mod model;
 pub mod scan;
 mod scan_budget;
 pub mod settings;
+mod update;
 pub mod wording;
 
 #[cfg(feature = "testing")]
@@ -55,12 +57,15 @@ pub use captures::{
     SiteProgress, SiteSummary, UploadWhich,
 };
 pub use device::{
-    BridgeCard, ConnectModel, DeviceIntent, DeviceModel, NearbyBridge, NodeCard, Problem,
-    ReceiverCard, Remedy, SkyRow,
+    BridgeCard, ConnectModel, DeviceIntent, DeviceModel, NearbyBridge, NodeCard, NodeUpdate,
+    Problem, ReceiverCard, Remedy, SkyRow, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
 };
 pub use flow::Stage;
 pub use intent::Intent;
-pub use map::{EmptyWhy, HeatStep, Here, MapIntent, MapModel, TrailDelta, TrailState};
+pub use map::{
+    EmptyWhy, HeatStep, Here, MapCamera, MapIntent, MapModel, RefreshAge, TerritoryModel,
+    TerritoryPrefs, TerritoryState, TrailDelta, TrailState,
+};
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
 pub use settings::{

@@ -33,6 +33,8 @@ import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.Temperature
+import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailDelta
@@ -40,6 +42,7 @@ import racing.deadbear.wartui.core.TrailPoint
 import racing.deadbear.wartui.core.TrailSegment
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.Units
+import racing.deadbear.wartui.core.UpdateModel
 import racing.deadbear.wartui.core.Wants
 
 /**
@@ -174,6 +177,7 @@ fun deviceModel(
         faults = emptyList(),
         notes = emptyList(),
         disconnectConfirm = disconnectConfirm,
+        update = UpdateModel(offer = null, running = null, outcome = null),
     )
 
 /** Finding a device before any survey, which a test changes where its case needs. */
@@ -300,6 +304,15 @@ fun mapModel(
         totalAps = totalAps,
         legend = Heat.entries.map { HeatStep(it, it.name) },
         state = state,
+        territory =
+            TerritoryModel(
+                state = TerritoryState.OFF,
+                age = null,
+                minZoom = 6.0,
+                revision = 0UL,
+                line = null,
+                told = null,
+            ),
     )
 
 /** A segment numbered [seq] through [points], each a latitude and longitude pair. */

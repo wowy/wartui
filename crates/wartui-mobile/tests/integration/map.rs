@@ -1,5 +1,6 @@
 //! The Map tab driven through its intents and read through its model and the trail's stream: a
-//! saved capture's trail, and a running one's, placed by fixes pushed along a line.
+//! saved capture's trail, and a running one's, placed by fixes pushed along a line; and the WDGWars
+//! territory overlay, against a local WDGWars.
 //!
 //! Every position is synthetic, near 0° N 0° E. A row's time is the wall clock, which the paused
 //! clock does not move, so the trail's time cuts never fire and each pushed step is far enough to
@@ -10,15 +11,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::time::timeout;
+use wartui_app::settings::ApiKeys;
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, EmptyWhy, Here, Intent, JobModel,
-    MapIntent, ScanIntent, Stage, TextLine, Tone, TrailState,
+    App, AppModel, CapturesIntent, DeleteWhat, Deps, DeviceIntent, EmptyWhy, Here, Intent,
+    JobModel, KeyName, MapCamera, MapIntent, RefreshAge, ScanIntent, SettingsIntent, Stage,
+    TerritoryModel, TerritoryPrefs, TerritoryState, TextLine, Tone, TrailState,
 };
 
-use crate::common::{Held, WAIT, deps, fleet, north, trail_capture, trail_of, until};
+use crate::common::territory::{Site, cache, seed, stored, unix_now};
+use crate::common::{
+    Held, Kept, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until,
+};
 
 /// The two captures the saved tests list, newest first.
 const NEWER: &str = "2026-05-02-18-00-00";
@@ -620,4 +627,504 @@ async fn app_ends_trail_when_shut_down() {
 
     assert_eq!(ended, None, "a waiting call ends");
     assert_eq!(app.next_trail(0, 0, 0).await, None);
+}
+
+// The WDGWars territory overlay, against a local WDGWars. Every box is synthetic, near 0° N 0° E.
+
+/// An obviously fake WDGWars key.
+const KEY: &str = "fake-wdgwars-key-7Q9";
+
+/// Another obviously fake WDGWars key, which replaces [`KEY`].
+const NEW_KEY: &str = "fake-wdgwars-key-8R2";
+
+/// A camera over the box, in degrees, at `zoom`.
+fn camera(south: f64, west: f64, north: f64, east: f64, zoom: f64) -> MapIntent {
+    MapIntent::Camera(MapCamera { south, west, north, east, zoom })
+}
+
+/// A camera at zoom 10 inside the tile whose south-west corner is `lat`, `lng`.
+fn over(lat: f64, lng: f64) -> MapIntent {
+    camera(lat + 0.2, lng + 0.2, lat + 0.4, lng + 0.4, 10.0)
+}
+
+/// The overlay on, with `refresh`.
+fn overlay_on(refresh: RefreshAge) -> MapIntent {
+    MapIntent::Territories(TerritoryPrefs { shown: true, refresh })
+}
+
+/// An app with its files in `dir`, WDGWars at `site`, and the WDGWars key `key`.
+fn keyed_app(dir: &Path, site: &Site, key: &str) -> App {
+    let keys = ApiKeys { wdgwars: key.to_owned(), ..ApiKeys::default() };
+    App::start(deps_with(dir, keys, site.endpoints()))
+}
+
+/// [`keyed_app`] with [`KEY`], the map visible and the overlay on with `refresh`.
+fn overlay(dir: &Path, site: &Site, refresh: RefreshAge) -> App {
+    let app = keyed_app(dir, site, KEY);
+    send(&app, MapIntent::Visible(true));
+    send(&app, overlay_on(refresh));
+    app
+}
+
+/// Wait for a territory model `seen` holds for, and return it.
+async fn territory(app: &App, seen: impl Fn(&TerritoryModel) -> bool) -> TerritoryModel {
+    until(app, |model| seen(&model.map.territory)).await.value.map.territory
+}
+
+/// When the tile whose south-west corner is `lat`, `lng` was fetched, as stored in `dir`'s cache.
+fn fetched_at(dir: &Path, lat: i16, lng: i16) -> Option<i64> {
+    let (south, west) = (f64::from(lat) + 0.5, f64::from(lng) + 0.5);
+    stored(&cache(dir), south, west, south, west).first().map(|tile| tile.fetched_at)
+}
+
+/// Let `real` pass in real time, while the paused clock stands still.
+async fn real_pause(real: Duration) {
+    tokio::task::spawn_blocking(move || std::thread::sleep(real)).await.expect("a pause");
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_fetches_view_when_camera_has_rested_one_second() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    real_pause(Duration::from_millis(50)).await;
+    assert_eq!(site.asked(), 0, "the camera has not rested a second");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    site.until_asked(1).await;
+    let model = territory(&app, |model| model.revision == 1).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1"]);
+    assert_eq!(model.state, TerritoryState::Ready);
+    assert_eq!(model.line, None);
+    assert_eq!(model.age, Some(TextLine::new("under a minute old", Tone::Hint)));
+    assert!(fetched_at(dir.path(), 0, 0).is_some());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_when_map_is_hidden_or_overlay_is_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = keyed_app(dir.path(), &site, KEY);
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hidden = app.model().value.map.territory;
+    assert_eq!(site.asked(), 0, "the map is hidden");
+    assert_eq!(hidden.state, TerritoryState::PartlyMissing);
+    assert_eq!(
+        hidden.line,
+        Some(TextLine::new("no WDGWars territory data for part of the view", Tone::Warning))
+    );
+
+    // Shown, it asks at once: the camera rested long ago.
+    send(&app, MapIntent::Visible(true));
+    site.until_asked(1).await;
+    territory(&app, |model| model.revision == 1).await;
+
+    send(&app, MapIntent::Territories(TerritoryPrefs::default()));
+    send(&app, over(0.0, 2.0));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(site.asked(), 1, "the overlay is off");
+    assert_eq!(app.model().value.map.territory.state, TerritoryState::Off);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_once_for_last_view_when_cameras_come_within_a_second() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    send(&app, over(0.0, 2.0));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    send(&app, over(0.0, 4.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.revision == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    assert_eq!(site.boxes(), ["4,0,5,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_when_view_is_stored_and_fresh() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - 60);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    send(&app, over(0.0, 0.0));
+    let model = territory(&app, |model| model.age.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.asked(), 0);
+    assert_eq!(model.state, TerritoryState::Ready);
+    assert_eq!(model.age, Some(TextLine::new("1 min old", Tone::Hint)));
+    assert_eq!(app.model().value.map.territory.revision, 0);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_twice_in_turn_when_view_is_wider_than_eight_degrees() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    // Ten tiles wide, at the overlay's least zoom.
+    send(&app, camera(0.2, 0.5, 0.4, 9.5, 6.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+    site.release();
+    site.until_asked(2).await;
+    site.release();
+    territory(&app, |model| model.revision == 2).await;
+
+    assert_eq!(site.boxes(), ["0,0,8,1", "8,0,10,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_when_no_key_is_set() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = keyed_app(dir.path(), &site, "");
+    send(&app, MapIntent::Visible(true));
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    let model = app.model().value.map.territory;
+    assert_eq!(site.asked(), 0);
+    assert_eq!(model.state, TerritoryState::NeedsKey);
+    assert_eq!(model.line, Some(TextLine::new("a WDGWars key is needed", Tone::Warning)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_when_zoomed_out_past_six() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    send(&app, camera(0.2, 0.2, 0.4, 0.4, 5.9));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+
+    let model = app.model().value.map.territory;
+    assert_eq!(site.asked(), 0);
+    assert_eq!(model.state, TerritoryState::ZoomedOut);
+    assert_eq!(model.min_zoom, 6.0);
+    assert_eq!(model.line, Some(TextLine::new("zoom in to see WDGWars territories", Tone::Hint)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_when_refresh_is_never_and_every_tile_is_stored() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let ten_days = 10 * 86_400;
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - ten_days);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::Never);
+
+    send(&app, over(0.0, 0.0));
+    let model = territory(&app, |model| model.age.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.asked(), 0);
+    assert_eq!(model.state, TerritoryState::Ready);
+    // "Never" is never past.
+    assert_eq!(model.age, Some(TextLine::new("10 d old", Tone::Hint)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_refetches_only_tiles_older_than_five_minutes_when_refresh_is_pressed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache(dir.path());
+    let now = unix_now();
+    seed(&path, Region::new(0, 0, 1, 1).expect("a region"), now - 600);
+    seed(&path, Region::new(0, 1, 1, 2).expect("a region"), now - 60);
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    send(&app, camera(0.2, 0.2, 0.4, 1.5, 10.0));
+    let model = territory(&app, |model| model.age.is_some()).await;
+    assert_eq!(model.age, Some(TextLine::new("10 min old", Tone::Hint)));
+    assert_eq!(site.asked(), 0, "both tiles are fresh");
+    send(&app, MapIntent::RefreshTerritories);
+    site.until_asked(1).await;
+    territory(&app, |model| model.revision == 1).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1"]);
+    assert_eq!(fetched_at(dir.path(), 0, 1), Some(now - 60), "the younger tile stays");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_holds_automatic_requests_when_a_fetch_fails_and_refresh_still_tries() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    site.fail_next("500 Internal Server Error");
+    site.fail_next("500 Internal Server Error");
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    site.release();
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    let failed = territory(&app, |model| model.told.is_some()).await;
+    assert!(failed.told.is_some_and(|told| told.text.starts_with("WDGWars answered 500")));
+    assert_eq!(failed.state, TerritoryState::PartlyMissing);
+
+    // A new view inside the hold waits for its end.
+    send(&app, over(0.0, 2.0));
+    tokio::time::sleep(Duration::from_secs(59)).await;
+    real_pause(Duration::from_millis(50)).await;
+    assert_eq!(site.asked(), 1, "held");
+    // The hold ends 60 s after the failure. Sleeping past it would wait on the held answer.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(2).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    site.release();
+    territory(&app, |model| model.state == TerritoryState::PartlyMissing).await;
+
+    // REFRESH tries at once, inside the second hold.
+    site.release();
+    send(&app, MapIntent::RefreshTerritories);
+    site.until_asked(3).await;
+    let fetched = territory(&app, |model| model.revision == 1).await;
+    assert_eq!(fetched.told, None, "a commit clears the failure");
+    assert_eq!(site.boxes(), ["0,0,1,1", "2,0,3,1", "2,0,3,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_starts_nothing_when_refresh_is_pressed_during_a_fetch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - 600);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    send(&app, over(0.0, 0.0));
+    territory(&app, |model| model.age.is_some()).await;
+
+    send(&app, MapIntent::RefreshTerritories);
+    site.until_asked(1).await;
+    send(&app, MapIntent::RefreshTerritories);
+    real_pause(Duration::from_millis(100)).await;
+    assert_eq!(site.asked(), 1);
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.asked(), 1);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_once_canceled_fetch_ends_when_refresh_follows_cancel() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - 2 * 3600);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    send(&app, MapIntent::CancelTerritories);
+    territory(&app, |model| model.state != TerritoryState::Fetching).await;
+    // The canceled job still waits on its answer.
+    send(&app, MapIntent::RefreshTerritories);
+    real_pause(Duration::from_millis(50)).await;
+    assert_eq!(site.asked(), 1, "one request at a time");
+    site.release();
+    site.until_asked(2).await;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1", "0,0,1,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_nothing_for_new_view_when_camera_moves_during_a_refresh() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = cache(dir.path());
+    let hour_ago = unix_now() - 3600;
+    seed(&path, Region::new(0, 0, 1, 1).expect("a region"), hour_ago);
+    seed(&path, Region::new(0, 2, 1, 3).expect("a region"), hour_ago);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::Never);
+
+    send(&app, over(0.0, 0.0));
+    territory(&app, |model| model.age.is_some()).await;
+    send(&app, MapIntent::RefreshTerritories);
+    site.until_asked(1).await;
+    // The refresh was pressed for the first view, not this one.
+    send(&app, over(0.0, 2.0));
+    real_pause(Duration::from_millis(50)).await;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+    // Answers for any further request, so one fails the test rather than hanging it.
+    site.release();
+    site.release();
+    tokio::time::sleep(Duration::from_secs(150)).await;
+
+    assert_eq!(site.boxes(), ["0,0,1,1"]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_asks_with_new_key_at_once_when_key_is_replaced_during_a_fetch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::holding();
+    site.fail_next("401 Unauthorized");
+    let file = Kept::holding("");
+    let keychain = Kept::holding(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n"));
+    let app =
+        App::start(Deps { endpoints: site.endpoints(), ..deps_kept(dir.path(), &file, &keychain) });
+    send(&app, MapIntent::Visible(true));
+    send(&app, overlay_on(RefreshAge::ThreeHours));
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    let new_key = SettingsIntent::SetKey { key: KeyName::Wdgwars, text: NEW_KEY.to_owned() };
+    app.send(Intent::Settings(new_key)).expect("the app takes it");
+    real_pause(Duration::from_millis(50)).await;
+    // The old key's request is refused once the key it carries is gone.
+    site.release();
+    // No hold: the paused clock stands still.
+    site.until_asked(2).await;
+    real_pause(Duration::from_millis(50)).await;
+    let asking = app.model().value.map.territory;
+    site.release();
+    territory(&app, |model| model.revision == 1).await;
+
+    assert_eq!(asking.told, None, "the old key's refusal says nothing of the new key");
+    assert_eq!(site.keys(), [KEY, NEW_KEY]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keeps_old_data_when_cancel_ends_a_fetch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let old = unix_now() - 2 * 3600;
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), old);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    send(&app, MapIntent::CancelTerritories);
+    territory(&app, |model| model.state != TerritoryState::Fetching).await;
+    site.release();
+    let model = territory(&app, |model| model.age.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+
+    assert_eq!(site.asked(), 1, "the cancel holds automatic requests");
+    assert_eq!((model.revision, model.told), (0, None));
+    assert_eq!(model.age, Some(TextLine::new("2 h old", Tone::Warning)));
+    assert_eq!(fetched_at(dir.path(), 0, 0), Some(old));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keeps_old_data_when_overlay_is_turned_off_mid_fetch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let old = unix_now() - 2 * 3600;
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), old);
+    let site = Site::holding();
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    site.until_asked(1).await;
+    territory(&app, |model| model.state == TerritoryState::Fetching).await;
+    send(&app, MapIntent::Territories(TerritoryPrefs::default()));
+    territory(&app, |model| model.state == TerritoryState::Off).await;
+    site.release();
+    // The paused clock stands still until the job ends.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let model = app.model().value.map.territory;
+    assert_eq!((model.revision, model.told, model.line), (0, None, None));
+    assert_eq!(fetched_at(dir.path(), 0, 0), Some(old));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keeps_old_data_and_words_cause_when_a_fetch_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let old = unix_now() - 2 * 3600;
+    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), old);
+    let site = Site::answering();
+    site.fail_next("500 Internal Server Error");
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    // Tile 0,1 was never stored.
+    send(&app, camera(0.2, 0.2, 0.4, 1.5, 10.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let model = territory(&app, |model| model.told.is_some()).await;
+
+    let told = model.told.expect("the cause");
+    assert!(told.text.starts_with("WDGWars answered 500"), "{}", told.text);
+    assert_eq!(told.tone, Tone::Fault);
+    assert_eq!(model.state, TerritoryState::PartlyMissing);
+    assert_eq!(
+        model.line,
+        Some(TextLine::new("no WDGWars territory data for part of the view", Tone::Warning))
+    );
+    assert_eq!(model.age, Some(TextLine::new("2 h old", Tone::Warning)));
+    assert_eq!(model.revision, 0);
+    assert_eq!(fetched_at(dir.path(), 0, 0), Some(old));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_revision_moves_when_a_fetch_commits_and_only_then() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    territory(&app, |model| model.revision == 1).await;
+    // Plans each minute find nothing due.
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    assert_eq!(app.model().value.map.territory.revision, 1);
+    site.fail_next("500 Internal Server Error");
+    send(&app, over(0.0, 2.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let failed = territory(&app, |model| model.told.is_some()).await;
+
+    assert_eq!(failed.revision, 1);
+    assert_eq!(site.asked(), 2);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_debug_prints_neither_key_nor_camera_when_formatted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
+    let intent = Intent::Map(camera(0.123_457, 0.234_567, 0.345_679, 0.456_789, 9.5));
+
+    let shown = format!("{intent:?} {:?}", app.model());
+
+    for secret in [KEY, "0.123457", "0.234567", "0.345679", "0.456789"] {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
+    assert!(shown.contains("zoom: 9.5"), "{shown}");
+    app.shutdown().await;
 }

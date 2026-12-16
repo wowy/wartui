@@ -45,5 +45,7 @@ wartui-usb = { path = "../wartui-usb" }
 # Reads an export back.
 flate2 = "1.1.10"
 tempfile = "3.27.0"
+# A test pauses the clock of an app core started on its runtime.
+tokio = { version = "1.53.1", features = ["test-util"] }
 # The crate's own tests drive `WireSim`, so `cargo test --workspace` builds them with it.
 wartui-ffi = { path = ".", features = ["testing"] }

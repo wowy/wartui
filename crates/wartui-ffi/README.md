@@ -58,9 +58,26 @@ describes. `nextTrail` returns null once the app has shut down.
 | `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
 
 The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
-tests use the rest. `AppConfig.capturesDir` holds every capture, and `tempDir` is where an
-upload's parts are built. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+tests use the rest. `AppConfig.capturesDir` holds every capture, `tempDir` is where an
+upload's parts are built, and `dataDir` holds what the app keeps that is not a capture:
+`territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
+downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
+under an open connection. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
 app sets `SQLITE_TMPDIR` (§ "Packaging").
+
+The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
+wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
+failure, `minZoom`, and a `revision` that moves on each commit. The phone sends
+`MapIntent.territories` with the overlay's preferences at start and on each change,
+`MapIntent.camera` each time the camera rests, and `refreshTerritories` and `cancelTerritories`
+for the operator's REFRESH and CANCEL. The core asks WDGWars only while the map is visible, the
+overlay on, a WDGWars key set and the camera at `minZoom` or closer, once the camera has rested a
+second, one request at a time. A failure, or CANCEL, holds automatic requests for a minute;
+REFRESH tries at once.
+
+The Device tab's `DeviceModel.update` carries UPDATE: what it offers and why it is locked, the
+update running, and how the last one ended, which stays until `DeviceIntent.DismissUpdate`.
+`DeviceIntent.Update` and `StopUpdate` start and stop it, and `Stage.Updating` holds while it runs.
 
 ### The phone's USB port
 
@@ -383,11 +400,11 @@ updated over the link once it stops, to an image the `testing` feature builds; t
 a loopback `RadioDriver` to a `WireSim` found by `bridgesNearby` and announced by `link.ready`,
 which remembers its device through an in-memory `SettingsStore` and keeps a typed-in API key in an
 in-memory `SecretStore`; then, with that key, the simulated capture refused for upload as test
-data, which contacts nothing; then the `app` stage, a `WartuiApp` that simulates three nodes, scans
-Wi-Fi and Bluetooth placed by a pushed fix, stops, and reads the summary. It needs `kotlinc` and
-`java`, or `swiftc`, on `PATH`, and fetches JNA and kotlinx-coroutines from Maven Central against
-pinned digests. CI runs it on macOS when the binding changes
-(`.github/workflows/bindings.yml`).
+data, which contacts nothing; then the `app` stage, a `WartuiApp` whose territory overlay, with
+no WDGWars key, asks for one, and that simulates three nodes, scans Wi-Fi and Bluetooth placed by
+a pushed fix, stops, and reads the summary. It needs `kotlinc` and `java`, or `swiftc`, on `PATH`,
+and fetches JNA and kotlinx-coroutines from Maven Central against pinned digests. CI runs it on
+macOS when the binding changes (`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
 Swift 6 language mode. The generated file itself keeps UniFFI's checks for older compilers.

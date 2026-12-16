@@ -282,6 +282,17 @@ class ScanViewModelTest {
         }
 
     @Test
+    fun `scan view model locks start when update runs`() =
+        runTest(dispatcher) {
+            val why = TextLine("an update is running", Tone.WARNING)
+            val scan = scanModel().copy(canStart = why)
+            val model = viewModel(appModel(stage = Stage.UPDATING, scan = scan))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null), model.uiState.value)
+        }
+
+    @Test
     fun `scan view model shows fix wait when model awaits fix`() =
         runTest(dispatcher) {
             val line = TextLine("no fix from the phone yet", Tone.WARNING)

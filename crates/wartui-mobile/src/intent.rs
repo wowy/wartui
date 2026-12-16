@@ -6,8 +6,8 @@ use crate::map::MapIntent;
 use crate::scan::ScanIntent;
 use crate::settings::SettingsIntent;
 
-/// Something the operator asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Something the operator asked for. `PartialEq` alone: the map's camera carries degrees.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     /// From the Device tab.
     Device(DeviceIntent),
