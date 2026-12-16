@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
@@ -28,18 +29,24 @@ import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
+import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.appcore.trailDelta
 import racing.deadbear.wartui.appcore.trailSegment
 import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
+import racing.deadbear.wartui.core.TerritoryState
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.ui.NoTerritory
+import racing.deadbear.wartui.ui.TerritoryLines
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -368,5 +375,78 @@ class MapViewModelTest {
             advanceUntilIdle()
 
             verifyNoInteractions(tiles)
+        }
+
+    @Test
+    fun `map view model saves the territories switch when it is flipped`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+
+            map.setTerritories(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(territoriesShown = true), change.firstValue(PhonePrefsState()))
+        }
+
+    @Test
+    fun `map view model opens and closes the layers sheet when layers is tapped and dismissed`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+            assertFalse(map.uiState.value.layersOpen)
+
+            map.openLayers()
+            advanceUntilIdle()
+            assertTrue(map.uiState.value.layersOpen)
+
+            map.closeLayers()
+            advanceUntilIdle()
+            assertFalse(map.uiState.value.layersOpen)
+        }
+
+    @Test
+    fun `map view model shows the territories switch when preferences have loaded`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val map = viewModel()
+            assertNull(map.uiState.value.territoriesOn)
+
+            saved.value = PhonePrefsState(territoriesShown = true)
+            advanceUntilIdle()
+
+            assertEquals(true, map.uiState.value.territoriesOn)
+        }
+
+    @Test
+    fun `map view model shows the lines of each territory state when the model changes`() =
+        runTest(dispatcher) {
+            val map = viewModel()
+            val needsKey = TextLine("a WDGWars key is needed", Tone.WARNING)
+            val zoomIn = TextLine("zoom in to see WDGWars territories", Tone.HINT)
+            val fetching = TextLine("fetching WDGWars territories", Tone.HINT)
+            val partMissing = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)
+            val failed = TextLine("the WDGWars territory data could not be saved", Tone.FAULT)
+            val cases =
+                listOf(
+                    territoryModel(TerritoryState.OFF) to NoTerritory,
+                    territoryModel(TerritoryState.NEEDS_KEY, line = needsKey) to
+                        NoTerritory.copy(lines = listOf(needsKey), sheetLines = listOf(needsKey), offersKeys = true),
+                    territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn) to
+                        NoTerritory.copy(lines = listOf(zoomIn), sheetLines = listOf(zoomIn)),
+                    territoryModel(TerritoryState.FETCHING, line = fetching) to
+                        NoTerritory.copy(lines = listOf(fetching), offersCancel = true),
+                    territoryModel(TerritoryState.READY, told = failed) to
+                        NoTerritory.copy(lines = listOf(failed), sheetLines = listOf(failed)),
+                    territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing) to
+                        NoTerritory.copy(lines = listOf(partMissing), sheetLines = listOf(partMissing)),
+                )
+
+            cases.forEach { (territory, expected: TerritoryLines) ->
+                show(mapModel(territory = territory))
+                advanceUntilIdle()
+
+                assertEquals(expected, map.uiState.value.territory, "${territory.state}")
+            }
         }
 }

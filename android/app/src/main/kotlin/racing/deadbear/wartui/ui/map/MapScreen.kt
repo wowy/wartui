@@ -41,6 +41,7 @@ import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.HeatLegend
+import racing.deadbear.wartui.ui.kit.MapButton
 import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
@@ -66,13 +67,24 @@ class MapActions(
     val onStyleLoaded: (Basemap) -> Unit,
     /** The camera came to rest, after a gesture or a move. */
     val onCameraRest: (CameraView) -> Unit,
+    /** LAYERS: open the layers sheet. */
+    val onLayers: () -> Unit,
+    /** The layers sheet was dismissed. */
+    val onCloseLayers: () -> Unit,
+    /** The layers sheet's WDGWars territories switch. */
+    val onTerritories: (Boolean) -> Unit,
+    /** The layers sheet's API KEYS: leave for the Settings tab's API keys page. */
+    val onOpenKeys: () -> Unit,
 )
 
 /**
  * The Map tab, drawn from [state]: the capture's title and count over the map, the line that says
- * why there is no trail, the legend, and FOLLOW. While a picked capture is shown, a button beside
- * FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE when no
- * scan runs. The map is always drawn, with "here" on it.
+ * why there is no trail, LAYERS, the legend, and FOLLOW. While a picked capture is shown, a button
+ * beside FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE
+ * when no scan runs. The map is always drawn, with "here" on it.
+ *
+ * The line and LAYERS share the map's top edge in one row, the line taking what LAYERS leaves, so
+ * the two never overlap on a narrow phone.
  */
 @Composable
 fun MapScreen(
@@ -93,7 +105,14 @@ fun MapScreen(
                 onCameraRest = actions.onCameraRest,
                 modifier = Modifier.fillMaxSize(),
             )
-            Told(state, actions.onScan, Modifier.align(Alignment.TopStart).fillMaxWidth())
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Told(state, actions.onScan, Modifier.weight(1f))
+                MapButton(text = stringResource(R.string.map_layers), onClick = actions.onLayers)
+            }
             if (state.basemap == Basemap.Streets) {
                 Text(
                     text = stringResource(R.string.map_attribution),
@@ -130,6 +149,15 @@ fun MapScreen(
                 enabled = !state.following,
             )
         }
+    }
+    if (state.layersOpen) {
+        MapLayersSheet(
+            territoriesOn = state.territoriesOn,
+            territory = state.territory,
+            onTerritories = actions.onTerritories,
+            onOpenKeys = actions.onOpenKeys,
+            onDismiss = actions.onCloseLayers,
+        )
     }
 }
 
@@ -279,8 +307,35 @@ private fun PinnedMapPreview() {
                     trail = TrailState.Saved,
                     pinned = true,
                 ),
-            actions = MapActions(onFollow = {}, onDrag = {}, onShowDefault = {}, onScan = {}, onStyleLoaded = {}, onCameraRest = {}),
+            actions = NoMapActions,
             modifier = Modifier.weight(1f),
         )
     }
 }
+
+/** No capture yet: the line over the map and its SCAN share the top edge with LAYERS. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenNoCaptureNarrowPreview() {
+    PreviewFrame {
+        MapScreen(
+            state = MapUiState(epoch = 1u, title = null, totalAps = 0UL, trail = TrailState.Empty(EmptyWhy.NO_CAPTURE)),
+            actions = NoMapActions,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+private val NoMapActions =
+    MapActions(
+        onFollow = {},
+        onDrag = {},
+        onShowDefault = {},
+        onScan = {},
+        onStyleLoaded = {},
+        onCameraRest = {},
+        onLayers = {},
+        onCloseLayers = {},
+        onTerritories = {},
+        onOpenKeys = {},
+    )

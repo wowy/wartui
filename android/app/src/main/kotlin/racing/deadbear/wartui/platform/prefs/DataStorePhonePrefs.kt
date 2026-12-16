@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
 import java.io.File
@@ -49,8 +50,8 @@ fun phonePrefsStore(
  * A file that cannot be read gives the defaults: the phone's own preferences are worth no refusal
  * to start, unlike `wartui.toml`. The read is tried again, at a growing interval, because a read
  * error ends DataStore's flow, and [state] would hold the defaults for the process otherwise. A
- * unit or a map cache size stored under a name this build has no case for reads as the default
- * too.
+ * unit, a map cache size or a territory refresh age stored under a name this build has no case for
+ * reads as the default too.
  *
  * A change that cannot be saved leaves the preference as it was. The log names no value or path.
  *
@@ -83,6 +84,8 @@ class DataStorePhonePrefs(
                 saved[TEMPERATURE] = next.units.temperature.name
                 saved[MAP_CACHE] = next.mapCache.name
                 saved[MAP_ERRORS_LOGGED] = next.mapErrorsLogged
+                saved[TERRITORIES_SHOWN] = next.territoriesShown
+                saved[TERRITORY_REFRESH] = next.territoryRefresh.name
             }
         } catch (error: IOException) {
             log.warn("phone preferences were not saved (${error::class.simpleName})")
@@ -103,6 +106,8 @@ class DataStorePhonePrefs(
         val TEMPERATURE = stringPreferencesKey("temperature")
         val MAP_CACHE = stringPreferencesKey("map_cache")
         val MAP_ERRORS_LOGGED = booleanPreferencesKey("map_errors_logged")
+        val TERRITORIES_SHOWN = booleanPreferencesKey("territories_shown")
+        val TERRITORY_REFRESH = stringPreferencesKey("territory_refresh")
 
         fun toState(saved: Preferences): PhonePrefsState {
             val defaults = PhonePrefsState()
@@ -118,6 +123,9 @@ class DataStorePhonePrefs(
                     ),
                 mapCache = MapCache.entries.firstOrNull { it.name == saved[MAP_CACHE] } ?: defaults.mapCache,
                 mapErrorsLogged = saved[MAP_ERRORS_LOGGED] ?: defaults.mapErrorsLogged,
+                territoriesShown = saved[TERRITORIES_SHOWN] ?: defaults.territoriesShown,
+                territoryRefresh =
+                    RefreshAge.entries.firstOrNull { it.name == saved[TERRITORY_REFRESH] } ?: defaults.territoryRefresh,
             )
         }
     }

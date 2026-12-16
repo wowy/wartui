@@ -6,6 +6,8 @@ import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.TrailState
+import racing.deadbear.wartui.ui.NoTerritory
+import racing.deadbear.wartui.ui.TerritoryLines
 
 /**
  * What the Map tab draws: the trail for [epoch], and what a model of that epoch says of it.
@@ -43,6 +45,12 @@ data class MapUiState(
      * rather than LATEST CAPTURE. It is the core's word for it, never derived from the stage.
      */
     val defaultLive: Boolean = false,
+    /** The WDGWars territories switch, null until the phone's preferences have loaded. */
+    val territoriesOn: Boolean? = null,
+    /** What the layers sheet shows beside the switch, from the latest model. */
+    val territory: TerritoryLines = NoTerritory,
+    /** The layers sheet is up. */
+    val layersOpen: Boolean = false,
 ) {
     /** No capture exists, so the map offers the Scan tab. */
     val offersScan: Boolean

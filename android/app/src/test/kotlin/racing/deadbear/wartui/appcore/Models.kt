@@ -293,6 +293,7 @@ fun mapModel(
     totalAps: ULong = 0UL,
     pinned: Boolean = false,
     defaultLive: Boolean = false,
+    territory: TerritoryModel = territoryModel(),
 ): MapModel =
     MapModel(
         epoch = epoch,
@@ -304,21 +305,29 @@ fun mapModel(
         totalAps = totalAps,
         legend = Heat.entries.map { HeatStep(it, it.name) },
         state = state,
-        territory =
-            TerritoryModel(
-                state = TerritoryState.OFF,
-                age = null,
-                drawZoom = 6.0,
-                mergeZoom = 6.0,
-                revision = 0UL,
-                line = null,
-                told = null,
-                selected = null,
-                keepRadii = emptyList(),
-                keepProgress = null,
-                keepTold = null,
-                stored = null,
-            ),
+        territory = territory,
+    )
+
+/** The map's territory overlay in [state], with no line, age or keep, which a test changes where its case needs. */
+fun territoryModel(
+    state: TerritoryState = TerritoryState.OFF,
+    age: TextLine? = null,
+    line: TextLine? = null,
+    told: TextLine? = null,
+): TerritoryModel =
+    TerritoryModel(
+        state = state,
+        age = age,
+        drawZoom = 6.0,
+        mergeZoom = 6.0,
+        revision = 0UL,
+        line = line,
+        told = told,
+        selected = null,
+        keepRadii = emptyList(),
+        keepProgress = null,
+        keepTold = null,
+        stored = null,
     )
 
 /** A segment numbered [seq] through [points], each a latitude and longitude pair. */

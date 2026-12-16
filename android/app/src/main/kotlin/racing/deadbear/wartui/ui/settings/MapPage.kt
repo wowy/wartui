@@ -22,11 +22,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.RefreshAge
+import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TerritoryState
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.StepperRow
 import racing.deadbear.wartui.ui.kit.SwitchRow
+import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.territoryLines
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /** What the map page's taps call, each the ViewModel's action. */
@@ -35,21 +44,31 @@ data class MapPageActions(
     val onCache: (MapCache) -> Unit,
     val onClear: () -> Unit,
     val onErrors: (Boolean) -> Unit,
+    val onTerritories: (Boolean) -> Unit,
+    val onRefreshAfter: (RefreshAge) -> Unit,
+    val onCancelFetch: () -> Unit,
+    val onOpenKeys: () -> Unit,
 )
 
 /**
  * The map page: streets on the map, how much of them the phone keeps, their size now with CLEAR,
- * and MapLibre's error lines. Every row is a phone preference and takes effect at once.
+ * MapLibre's error lines, and the WDGWars territories box. Every row is a phone preference and
+ * takes effect at once.
  *
  * CLEAR asks nothing first: with streets on, the cache fills again from OpenFreeMap as the map is
  * used. With streets off the cache is already empty, and CLEAR still runs and reads 0 MB. The
  * page draws no notice of its own when a clear ends: the size changes, and notices are the app
  * core's.
+ *
+ * The territories box holds the switch, refresh after, and what [territory] says: the data's
+ * age, what is in the way, and CANCEL while a fetch runs. Refresh after shows with the switch off
+ * too, so it can be set before the map asks for anything.
  */
 @Composable
 fun MapPage(
     prefs: PhonePrefsState?,
     page: MapPageState,
+    territory: TerritoryModel,
     actions: MapPageActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -89,8 +108,82 @@ fun MapPage(
             enabled = loaded,
         )
         Summary(R.string.map_errors_summary)
+        TerritoryBox(shown, loaded, territory, actions, Modifier.padding(top = 8.dp))
     }
 }
+
+@Composable
+private fun TerritoryBox(
+    prefs: PhonePrefsState,
+    loaded: Boolean,
+    territory: TerritoryModel,
+    actions: MapPageActions,
+    modifier: Modifier = Modifier,
+) {
+    val lines = territoryLines(territory)
+    TitledBox(title = stringResource(R.string.map_territories), modifier = modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SwitchRow(
+                label = stringResource(R.string.map_territories_switch),
+                on = prefs.territoriesShown,
+                onToggle = actions.onTerritories,
+                enabled = loaded,
+            )
+            Summary(R.string.map_territories_summary)
+            val refresh = prefs.territoryRefresh
+            // Until the saved values are read, neither arrow takes a tap.
+            StepperRow(
+                label = stringResource(R.string.map_refresh_after),
+                value = stringResource(refresh.label()),
+                onDecrease = { refresh.shorter()?.let(actions.onRefreshAfter) },
+                onIncrease = { refresh.longer()?.let(actions.onRefreshAfter) },
+                canDecrease = loaded && refresh.shorter() != null,
+                canIncrease = loaded && refresh.longer() != null,
+            )
+            Summary(R.string.map_refresh_summary)
+            lines.age?.let { StatusLine(it) }
+            lines.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+            if (lines.offersKeys) {
+                BlockButton(text = stringResource(R.string.map_territories_keys), onClick = actions.onOpenKeys)
+            }
+            if (lines.offersCancel) {
+                BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelFetch)
+            }
+        }
+    }
+}
+
+/** Refresh after's steps, shortest first. */
+internal val RefreshSteps =
+    listOf(
+        RefreshAge.HALF_HOUR,
+        RefreshAge.ONE_HOUR,
+        RefreshAge.TWO_HOURS,
+        RefreshAge.THREE_HOURS,
+        RefreshAge.SIX_HOURS,
+        RefreshAge.TWELVE_HOURS,
+        RefreshAge.ONE_DAY,
+        RefreshAge.NEVER,
+    )
+
+/** The next step down, or null at the shortest. */
+internal fun RefreshAge.shorter(): RefreshAge? = RefreshSteps.getOrNull(RefreshSteps.indexOf(this) - 1)
+
+/** The next step up, or null at never. */
+internal fun RefreshAge.longer(): RefreshAge? = RefreshSteps.indexOf(this).takeIf { it >= 0 }?.let { RefreshSteps.getOrNull(it + 1) }
+
+@StringRes
+internal fun RefreshAge.label(): Int =
+    when (this) {
+        RefreshAge.HALF_HOUR -> R.string.map_refresh_30m
+        RefreshAge.ONE_HOUR -> R.string.map_refresh_1h
+        RefreshAge.TWO_HOURS -> R.string.map_refresh_2h
+        RefreshAge.THREE_HOURS -> R.string.map_refresh_3h
+        RefreshAge.SIX_HOURS -> R.string.map_refresh_6h
+        RefreshAge.TWELVE_HOURS -> R.string.map_refresh_12h
+        RefreshAge.ONE_DAY -> R.string.map_refresh_24h
+        RefreshAge.NEVER -> R.string.map_refresh_never
+    }
 
 /** [bytes] in tenths of a megabyte, rounded to the nearest, a megabyte counted as MapLibre's cap is. */
 internal fun savedTenths(bytes: Long): Long = (bytes * 10 + MIB / 2) / MIB
@@ -155,38 +248,124 @@ private fun MapCache.label(): Int =
         MapCache.Mb200 -> R.string.map_cache_200
     }
 
-private val NoMapActions = MapPageActions(onStreets = {}, onCache = {}, onClear = {}, onErrors = {})
+private val NoMapActions =
+    MapPageActions(
+        onStreets = {},
+        onCache = {},
+        onClear = {},
+        onErrors = {},
+        onTerritories = {},
+        onRefreshAfter = {},
+        onCancelFetch = {},
+        onOpenKeys = {},
+    )
 
-@Preview(widthDp = 411, heightDp = 860)
+/** A preview's territory model in [state]. The lines are sample text, not the core's wording. */
+internal fun sampleTerritory(
+    state: TerritoryState,
+    line: TextLine? = null,
+    told: TextLine? = null,
+    age: TextLine? = null,
+) = TerritoryModel(
+    state = state,
+    age = age,
+    drawZoom = 6.0,
+    mergeZoom = 6.0,
+    revision = 0UL,
+    line = line,
+    told = told,
+    selected = null,
+    keepRadii = emptyList(),
+    keepProgress = null,
+    keepTold = null,
+    stored = null,
+)
+
+private val TerritoryOff = sampleTerritory(TerritoryState.OFF)
+
+@Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPagePreview() {
     PreviewFrame {
         MapPage(
             prefs = PhonePrefsState(),
             page = MapPageState(saved = 13_002_342),
+            territory = TerritoryOff,
             actions = NoMapActions,
             onBack = {},
         )
     }
 }
 
-@Preview(widthDp = 411, heightDp = 860)
+@Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPageClearingPreview() {
     PreviewFrame {
         MapPage(
             prefs = PhonePrefsState(streetsOnMap = false, mapCache = MapCache.Mb200, mapErrorsLogged = true),
             page = MapPageState(saved = 0, clearing = true),
+            territory = TerritoryOff,
             actions = NoMapActions,
             onBack = {},
         )
     }
 }
 
-@Preview(widthDp = 411, heightDp = 860)
+@Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPageUnreadPreview() {
     PreviewFrame {
-        MapPage(prefs = null, page = MapPageState(), actions = NoMapActions, onBack = {})
+        MapPage(prefs = null, page = MapPageState(), territory = TerritoryOff, actions = NoMapActions, onBack = {})
     }
+}
+
+@Composable
+private fun TerritoryPreview(
+    territory: TerritoryModel,
+    prefs: PhonePrefsState = PhonePrefsState(territoriesShown = true),
+) {
+    PreviewFrame {
+        MapPage(prefs = prefs, page = MapPageState(saved = 13_002_342), territory = territory, actions = NoMapActions, onBack = {})
+    }
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageNoKeyPreview() {
+    TerritoryPreview(sampleTerritory(TerritoryState.NEEDS_KEY, line = TextLine("a WDGWars key is needed", Tone.WARNING)))
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageFetchingPreview() {
+    TerritoryPreview(
+        sampleTerritory(
+            TerritoryState.FETCHING,
+            line = TextLine("fetching WDGWars territories", Tone.HINT),
+            age = TextLine("40 min old", Tone.HINT),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageReadyPreview() {
+    TerritoryPreview(
+        sampleTerritory(TerritoryState.READY, age = TextLine("5 h old", Tone.WARNING)),
+        prefs = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.HALF_HOUR),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPagePartlyMissingPreview() {
+    TerritoryPreview(
+        sampleTerritory(
+            TerritoryState.PARTLY_MISSING,
+            line = TextLine("no WDGWars territory data for part of the view", Tone.WARNING),
+            told = TextLine("the WDGWars territory data could not be saved", Tone.FAULT),
+            age = TextLine("2 h old", Tone.HINT),
+        ),
+        prefs = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.NEVER),
+    )
 }

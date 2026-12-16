@@ -64,7 +64,10 @@ fun Gallery(modifier: Modifier = Modifier) {
                 ChannelBars(SampleBars)
             }
             TitledBox(title = "map", modifier = Modifier.fillMaxWidth()) {
-                HeatLegend()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HeatLegend()
+                    MapButton(text = "LAYERS", onClick = {})
+                }
             }
             TitledBox(title = "settings", modifier = Modifier.fillMaxWidth()) {
                 StepperRow(label = "dwell", value = "250 ms", onDecrease = {}, onIncrease = {})

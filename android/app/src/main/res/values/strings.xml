@@ -196,6 +196,8 @@
     <string name="map_no_positioned_row">This capture has no positioned Wi-Fi networks</string>
     <string name="map_unreadable">This capture can\'t be read</string>
     <string name="map_scan">SCAN</string>
+    <!-- The button over the map that opens its layers sheet. -->
+    <string name="map_layers">LAYERS</string>
     <!-- The street map's data, credited on the map as its terms ask. -->
     <string name="map_attribution">© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors</string>
 
@@ -289,6 +291,22 @@
     <string name="map_clear">CLEAR</string>
     <string name="map_errors">map errors in the log</string>
     <string name="map_errors_summary">Adds MapLibre\'s error lines to the phone\'s log. They can name the street tiles that failed, which show roughly where the map was looking.</string>
+    <!-- The map page's WDGWars territories box: its title, which also labels the layers sheet's switch, and the box's switch. -->
+    <string name="map_territories">WDGWars territories</string>
+    <string name="map_territories_switch">show on the map</string>
+    <string name="map_territories_summary">The map asks WDGWars for the territories around its view, from zoom 6 in, with your WDGWars key.</string>
+    <string name="map_refresh_after">refresh after</string>
+    <string name="map_refresh_30m">30 min</string>
+    <string name="map_refresh_1h">1 h</string>
+    <string name="map_refresh_2h">2 h</string>
+    <string name="map_refresh_3h">3 h</string>
+    <string name="map_refresh_6h">6 h</string>
+    <string name="map_refresh_12h">12 h</string>
+    <string name="map_refresh_24h">24 h</string>
+    <string name="map_refresh_never">never</string>
+    <string name="map_refresh_summary">Territories this phone holds are asked for again once older than this, while the map shows them.</string>
+    <string name="map_territories_cancel">CANCEL</string>
+    <string name="map_territories_keys">API KEYS</string>
 
     <!-- The excluded SSIDs page. -->
     <string name="excluded_title">excluded ssids</string>

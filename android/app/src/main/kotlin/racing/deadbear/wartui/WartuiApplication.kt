@@ -54,6 +54,7 @@ import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.TerritorySync
 import racing.deadbear.wartui.platform.prefs.UnitsSync
 import racing.deadbear.wartui.platform.prefs.phonePrefsStore
 import racing.deadbear.wartui.platform.store.Boot
@@ -84,8 +85,9 @@ import java.io.File
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
  * location and health, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
- * operator's units are sent to it, and a device on USB that Android already lets the app use is
- * connected. The kept street tiles are deleted whenever streets are off.
+ * operator's units and territory preferences are sent to it, and a device on USB that Android
+ * already lets the app use is connected. The kept street tiles are deleted whenever streets are
+ * off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -224,6 +226,7 @@ class WartuiApplication : Application() {
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
             UnitsSync(phonePrefs, core, scope)
+            TerritorySync(phonePrefs, core, scope)
             UsbAutoConnect(usbHost, usb, core, scope)
         }
     }

@@ -18,6 +18,7 @@ import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.ui.territoryLines
 
 /**
  * The Map tab's state: the trail [TrailFollower] reads, the model's words for it, and where the
@@ -33,10 +34,13 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefs
  * Each time the grid style loads it clears [tiles]: a street tile requested before the switch to
  * the grid can land in the cache after [racing.deadbear.wartui.platform.map.MapPrefsWatch]
  * cleared it, and once the grid has loaded the streets' sources are gone with their requests.
+ *
+ * The layers sheet's switch saves the phone's preference, which
+ * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core.
  */
 class MapViewModel(
     private val core: AppCore,
-    prefs: PhonePrefs,
+    private val prefs: PhonePrefs,
     private val tiles: TileCache,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
@@ -65,6 +69,12 @@ class MapViewModel(
                 .distinctUntilChanged()
                 .collect { basemap -> fold.update { it.copy(basemap = basemap) } }
         }
+        viewModelScope.launch {
+            prefs.state
+                .map { it?.territoriesShown }
+                .distinctUntilChanged()
+                .collect { on -> fold.update { it.copy(territoriesOn = on) } }
+        }
     }
 
     /** The tab is on screen: the core reads the trail only while it is. */
@@ -91,6 +101,17 @@ class MapViewModel(
     /** The camera came to rest at [view], after whichever move was published last. */
     fun cameraRested(view: CameraView) = fold.update { it.copy(resting = Resting(view, afterMove = it.camera?.id ?: 0L)) }
 
+    /** The operator tapped LAYERS. */
+    fun openLayers() = fold.update { it.copy(layersOpen = true) }
+
+    /** The layers sheet was dismissed, or left for the API keys page. */
+    fun closeLayers() = fold.update { it.copy(layersOpen = false) }
+
+    /** The layers sheet's WDGWars territories switch. */
+    fun setTerritories(on: Boolean) {
+        viewModelScope.launch { prefs.update { it.copy(territoriesShown = on) } }
+    }
+
     /** The map has loaded [basemap]'s style. */
     fun styleLoaded(basemap: Basemap) {
         when (basemap) {
@@ -115,6 +136,8 @@ private data class Fold(
     val followedTo: LatLon? = null,
     val camera: CameraMove? = null,
     val resting: Resting? = null,
+    val territoriesOn: Boolean? = null,
+    val layersOpen: Boolean = false,
 )
 
 private fun Fold.settled(): Fold {
@@ -201,4 +224,7 @@ private fun Fold.ui(): MapUiState =
         trail = shown?.state ?: TrailState.Loading,
         pinned = shown?.pinned ?: false,
         defaultLive = model.defaultLive,
+        territoriesOn = territoriesOn,
+        territory = territoryLines(model.territory),
+        layersOpen = layersOpen,
     )

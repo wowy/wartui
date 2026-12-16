@@ -35,6 +35,7 @@ import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Temperature
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Units
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -439,6 +440,7 @@ internal val SampleSettings =
         canFormatSd = true,
         formatConfirm = null,
         map = MapPageState(),
+        territory = sampleTerritory(TerritoryState.OFF),
     )
 
 internal val NoSettingsActions =

@@ -14,12 +14,16 @@ import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.Distance
 import racing.deadbear.wartui.core.KeyName
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.RowCard
 import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Temperature
+import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.prefs.MapCache
@@ -43,6 +47,9 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
  * edits, not these. The saved streets are the phone's too: the map page reads their size from
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
+ * The territory overlay's switch and refresh after are phone preferences too, which
+ * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
+ * territory model.
  */
 class SettingsViewModel(
     private val core: AppCore,
@@ -54,12 +61,24 @@ class SettingsViewModel(
     private val mapPage = MutableStateFlow(MapPageState())
 
     val uiState: StateFlow<SettingsUiState> =
-        combine(core.models.map { it.settings }.distinctUntilChanged(), prefs.state, clearConfirm, mapPage, ::settingsUiState)
-            .stateIn(
-                viewModelScope,
-                SharingStarted.Eagerly,
-                settingsUiState(core.models.value.settings, prefs.state.value, clearConfirm.value, mapPage.value),
-            )
+        combine(
+            core.models.map { it.settings }.distinctUntilChanged(),
+            prefs.state,
+            clearConfirm,
+            mapPage,
+            core.models.map { it.map.territory }.distinctUntilChanged(),
+            ::settingsUiState,
+        ).stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            settingsUiState(
+                core.models.value.settings,
+                prefs.state.value,
+                clearConfirm.value,
+                mapPage.value,
+                core.models.value.map.territory,
+            ),
+        )
 
     /** Step [row] by [delta], while the model has it unlocked and able to move that way. */
     fun nudge(
@@ -148,6 +167,17 @@ class SettingsViewModel(
 
     fun setMapErrors(on: Boolean) = updatePrefs { it.copy(mapErrorsLogged = on) }
 
+    fun setTerritories(on: Boolean) = updatePrefs { it.copy(territoriesShown = on) }
+
+    fun setTerritoryRefresh(age: RefreshAge) = updatePrefs { it.copy(territoryRefresh = age) }
+
+    /** End the running territory fetch. A tap once it has ended sends nothing. */
+    fun cancelTerritoryFetch() {
+        if (core.models.value.map.territory.state == TerritoryState.FETCHING) {
+            core.send(WartuiIntent.Map(MapIntent.CancelTerritories))
+        }
+    }
+
     /** The map page opened: read the saved streets' size. */
     fun openedMap() {
         viewModelScope.launch {
@@ -187,6 +217,7 @@ private fun settingsUiState(
     prefs: PhonePrefsState?,
     clearConfirm: KeyName?,
     map: MapPageState,
+    territory: TerritoryModel,
 ): SettingsUiState {
     val (phone, device) =
         settings.rows.partition { card ->
@@ -209,5 +240,6 @@ private fun settingsUiState(
         canFormatSd = settings.canFormatSd,
         formatConfirm = settings.sdFormat?.line,
         map = map,
+        territory = territory,
     )
 }
