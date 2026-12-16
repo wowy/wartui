@@ -107,7 +107,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   that spawns, runs the Captures tab's one export, delete, share or upload at a time, and spawns
   the map's follower beside its task), `map` (the Map tab's model, and the follower's body: the
   capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
-  by epoch and rev), `scan`
+  by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
+  when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
+  job channel, and words its state, age and failures), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, and the
   device, node and receiver cards, built purely), `captures` (the Captures tab's cards, what each
@@ -154,7 +156,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
   UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
-  intents and draws from its models. The crate and its generator are the only crates that name
+  intents and draws from its models. `AppConfig.dataDir` holds what the app keeps that is not a
+  capture, the territory cache `territories.db`. The crate and its generator are the only crates that name
   UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
   field list, so a field added on one side only fails to compile. It holds no hand-written
   `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on

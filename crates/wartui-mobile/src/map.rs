@@ -42,6 +42,12 @@
 //! **`here`** is the position the watch or the capture places rows at, so the dot moves with no
 //! scan running. With no device, it is the phone's latest fix, only while the feed holds a fix run:
 //! `FixFeed::latest` keeps the last fix however old.
+//!
+//! **The WDGWars territory overlay** ([`territory`]) rides the model as [`TerritoryModel`]: its
+//! state, worded, how old the view's data is, and a revision that moves on each commit. It asks
+//! the site only while the map is visible, the overlay on, a key set and the camera close enough;
+//! it waits for the camera to rest, runs one fetch at a time on `app`'s job channel, and holds
+//! automatic requests after a failure or a CANCEL. `territory`'s `//!` gives each rule's reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +65,10 @@ use wartui_core::trail::{self, Heat, TrailBuilder, TrailRules, TrailSegment};
 use crate::model::{TextLine, Tone};
 use crate::wording::captures::{capture_date, file_name};
 use crate::wording::map as words;
+
+pub(crate) mod territory;
+
+pub use territory::{MapCamera, RefreshAge, TerritoryModel, TerritoryPrefs, TerritoryState};
 
 /// How often the running capture's trail is read while the map is visible.
 pub const READ_EVERY: Duration = Duration::from_secs(2);
@@ -89,6 +99,8 @@ pub struct MapModel {
     pub legend: Vec<HeatStep>,
     /// Where the trail stands.
     pub state: TrailState,
+    /// The WDGWars territory overlay.
+    pub territory: TerritoryModel,
 }
 
 /// Where the phone is.
@@ -137,12 +149,22 @@ pub enum EmptyWhy {
 }
 
 /// What the Map tab asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MapIntent {
-    /// The map is on screen, or not. The trail is read only while it is.
+    /// The map is on screen, or not. The trail is read, and territories asked for, only while it
+    /// is.
     Visible(bool),
     /// Show the capture with this file name, or with `None` return to the default.
     Show { capture: Option<String> },
+    /// The territory overlay's preferences, which the phone keeps: sent at start and on each
+    /// change.
+    Territories(TerritoryPrefs),
+    /// The camera came to rest.
+    Camera(MapCamera),
+    /// The operator's REFRESH: ask for the view's territories older than one grid rebuild.
+    RefreshTerritories,
+    /// End a running territory fetch.
+    CancelTerritories,
 }
 
 /// What changed in the trail since the caller's last delta.
@@ -247,7 +269,7 @@ impl Trail {
 /// `shown` is the capture shown, `pinned` whether a pin holds it and it is not the default, and
 /// `live` whether it is the one running; `default_live` whether
 /// any capture runs; `read` is the follower's last word on this epoch, and `loaded` whether a read
-/// of the captures directory has ended.
+/// of the captures directory has ended. `territory` is the overlay's model.
 // Each is a separate fact the app core holds; a struct to hold them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn model(
@@ -259,6 +281,7 @@ pub(crate) fn model(
     read: Option<Outcome>,
     loaded: bool,
     here: Option<Here>,
+    territory: TerritoryModel,
 ) -> MapModel {
     let state = match (shown, read) {
         // No flash of "no captures" before the directory has been read.
@@ -293,6 +316,7 @@ pub(crate) fn model(
         total_aps,
         legend: legend(&TrailRules::default()),
         state,
+        territory,
     }
 }
 
@@ -611,13 +635,18 @@ mod tests {
 
     const NOW_MS: i64 = 1_777_642_477_000;
 
+    /// The territory overlay's model, off.
+    fn off() -> TerritoryModel {
+        territory::Overlay::new(false).model(tokio::time::Instant::now(), 0)
+    }
+
     #[test]
     fn map_model_shows_newest_capture_when_idle() {
         let rows = [row("2026-12-06-09-14-00", true), row("2026-12-05-18-00-00", true)];
 
         let shown = default_capture(None, &rows, |_| true).expect("a capture");
         let read = Outcome::Read { total_aps: 42, positioned: true };
-        let model = model(2, Some(&shown), false, false, false, Some(read), true, None);
+        let model = model(2, Some(&shown), false, false, false, Some(read), true, None, off());
 
         assert_eq!(model.capture.as_deref(), Some("wartui-2026-12-06-09-14-00.db"));
         assert_eq!(model.title, Some(TextLine::new("2026-12-06 09:14", Tone::Text)));
@@ -647,7 +676,7 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(3, Some(&shown), true, false, false, Some(read), true, None);
+        let model = model(3, Some(&shown), true, false, false, Some(read), true, None, off());
 
         assert_eq!(model.state, TrailState::Empty(EmptyWhy::NoPositionedRow));
         assert!(model.pinned);
@@ -658,12 +687,12 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(4, Some(&shown), false, true, true, Some(read), true, None);
+        let model = model(4, Some(&shown), false, true, true, Some(read), true, None, off());
 
         assert_eq!(model.state, TrailState::Live);
         assert_eq!(model.title, Some(TextLine::new("running", Tone::Ok)));
         // Before its first read ends, it loads.
-        let loading = super::model(4, Some(&shown), false, true, true, None, true, None);
+        let loading = super::model(4, Some(&shown), false, true, true, None, true, None, off());
         assert_eq!(loading.state, TrailState::Loading);
     }
 

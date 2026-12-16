@@ -1366,6 +1366,41 @@ mod tests {
     }
 
     #[test]
+    fn wording_never_says_jargon_when_wording_territories() {
+        use wartui_app::territory::{AnswerError, FetchError};
+        use wartui_app::upload::SiteError;
+        use wartui_core::territory::TerritoryError;
+
+        let failures = [
+            FetchError::Site(SiteError::Unreached {
+                url: "http://127.0.0.1:9/api/member-territories".to_owned(),
+                error: "connection refused".to_owned(),
+            }),
+            FetchError::Site(SiteError::CredentialsRejected { reason: None }),
+            FetchError::Answer(AnswerError::Missing("cells")),
+            FetchError::Store(TerritoryError::BadStep),
+            FetchError::Canceled,
+            FetchError::RegionTooLarge,
+        ];
+        let mut texts: Vec<String> = failures.iter().map(map::territory_failed).collect();
+        texts.extend(
+            [
+                map::TERRITORY_NEEDS_KEY,
+                map::TERRITORY_ZOOM_IN,
+                map::TERRITORY_FETCHING,
+                map::TERRITORY_PART_MISSING,
+                map::TERRITORY_STOPPED,
+            ]
+            .map(str::to_owned),
+        );
+        texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
+        for text in texts {
+            assert!(!text.is_empty());
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn wording_lists_unready_nodes_when_some_are_not_ok() {
         let others = [("N4".to_owned(), NodeStatus::Stale)];
         assert_eq!(nodes_line(13, 14, &others), "13 of 14 ok   N4 stale");
