@@ -9,11 +9,12 @@
 //! cannot tell apart. Items under `#[cfg(test)]` are skipped, since tests build errors and name
 //! them freely.
 //!
-//! It flags a binding named like an error ([`ERROR_NAMES`]) whose text goes into a string: a
-//! formatting macro that interpolates it, inline or as an argument, and `.to_string()` called on
-//! it. An error passed to a function that words it is not flagged. The scan cannot see an error
-//! bound under another name, a `Display` impl that prints a source, or a `Debug` print of a struct
-//! that holds one.
+//! It flags a binding or field named like an error ([`ERROR_NAMES`]) whose text goes into a
+//! string: a formatting macro that interpolates it, inline or as an argument, a conversion called
+//! on it ([`CONVERSIONS`]), `String::from` of it, and `push_str` of it. An error passed to a
+//! function that words it is not flagged. The scan cannot see an error bound under another name
+//! (`let text = said;`), a bare one returned from a function, a `Display` impl that prints a
+//! source, or a `Debug` print of a struct that holds one.
 //!
 //! An approved exception in [`APPROVED`] names an item and matches every finding inside it. The
 //! PR that needs one adds it, with its reason, for review.
@@ -37,6 +38,11 @@ const ERROR_NAMES: &[&str] = &["error", "err", "e", "said", "source"];
 /// The macros that build or print a string. `panic!` stays off: it is not operator text.
 const FORMAT_MACROS: &[&str] =
     &["format", "write", "writeln", "format_args", "print", "println", "eprint", "eprintln"];
+
+/// The methods that make a string of an error's text, flagged when called with no argument on a
+/// name in [`ERROR_NAMES`]. `TransportError::said()` returns `&str`, so its text leaves through a
+/// conversion as readily as through a macro.
+const CONVERSIONS: &[&str] = &["to_string", "to_owned", "into", "clone"];
 
 /// An approved exception: every finding inside `item` in `path`.
 struct Approved {
@@ -184,16 +190,17 @@ fn emit(path: &str, item: String, tokens: TokenStream, out: &mut Vec<Finding>) {
     }));
 }
 
-/// Walk `tokens`, inside groups too, for a formatting macro that interpolates an error and for
-/// `.to_string()` called on one.
+/// Walk `tokens`, inside groups too, for a formatting macro that interpolates an error, a
+/// conversion called on one, and `String::from` or `push_str` of one.
 fn visit_tokens(tokens: TokenStream, whats: &mut Vec<String>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     for (i, tree) in trees.iter().enumerate() {
         match tree {
             TokenTree::Ident(ident) => {
                 let name = ident.to_string();
+                let after = &trees[i + 1..];
                 if FORMAT_MACROS.contains(&name.as_str())
-                    && let [TokenTree::Punct(bang), TokenTree::Group(args), ..] = &trees[i + 1..]
+                    && let [TokenTree::Punct(bang), TokenTree::Group(args), ..] = after
                     && bang.as_char() == '!'
                 {
                     check_macro(&name, args.stream(), whats);
@@ -202,15 +209,33 @@ fn visit_tokens(tokens: TokenStream, whats: &mut Vec<String>) {
                     && let [
                         TokenTree::Punct(dot),
                         TokenTree::Ident(call),
-                        TokenTree::Group(parens),
+                        TokenTree::Group(args),
                         ..,
-                    ] = &trees[i + 1..]
-                    && dot.as_char() == '.'
-                    && call == "to_string"
-                    && parens.delimiter() == Delimiter::Parenthesis
-                    && parens.stream().is_empty()
+                    ] = after
+                    && is_dot(dot)
+                    && CONVERSIONS.contains(&call.to_string().as_str())
+                    && args.delimiter() == Delimiter::Parenthesis
+                    && args.stream().is_empty()
                 {
-                    whats.push(format!("`{name}.to_string()`"));
+                    whats.push(format!("`{}.{call}()`", chain_ending_at(&trees[..=i])));
+                }
+                if name == "from"
+                    && i >= 3
+                    && let [TokenTree::Ident(ty), TokenTree::Punct(c1), TokenTree::Punct(c2)] =
+                        &trees[i - 3..i]
+                    && ty == "String"
+                    && c1.as_char() == ':'
+                    && c2.as_char() == ':'
+                    && let Some(passed) = call_argument(after)
+                {
+                    whats.push(format!("`String::from({passed})`"));
+                }
+                if name == "push_str"
+                    && let Some(TokenTree::Punct(dot)) = i.checked_sub(1).map(|at| &trees[at])
+                    && is_dot(dot)
+                    && let Some(passed) = call_argument(after)
+                {
+                    whats.push(format!("`push_str({passed})`"));
                 }
             }
             TokenTree::Group(group) => visit_tokens(group.stream(), whats),
@@ -225,13 +250,13 @@ fn check_macro(name: &str, args: TokenStream, whats: &mut Vec<String>) {
     let args = split_args(args);
     let at = usize::from(matches!(name, "write" | "writeln"));
     let Some(format) = args.get(at) else { return };
-    let Ok(format) = syn::parse2::<syn::LitStr>(format.iter().cloned().collect()) else {
-        return;
-    };
-    for placeholder in placeholders(&format.value()) {
-        let named = placeholder.split(':').next().unwrap_or_default().trim();
-        if ERROR_NAMES.contains(&named) {
-            whats.push(format!("`{name}!` interpolates `{{{placeholder}}}`"));
+    // A format string that is not a literal, as `concat!(…)`, still has its arguments checked.
+    if let Ok(format) = syn::parse2::<syn::LitStr>(format.iter().cloned().collect()) {
+        for placeholder in placeholders(&format.value()) {
+            let named = placeholder.split(':').next().unwrap_or_default().trim();
+            if ERROR_NAMES.contains(&named) {
+                whats.push(format!("`{name}!` interpolates `{{{placeholder}}}`"));
+            }
         }
     }
     for arg in &args[at + 1..] {
@@ -274,26 +299,68 @@ fn placeholders(format: &str) -> Vec<&str> {
     found
 }
 
-/// The error's name when `arg` is one bare, behind any `&` or `*`, or `name = ` one.
+/// The error's text when a macro argument is [`error_text`], alone or as `name = ` one.
 fn passed_name(arg: &[TokenTree]) -> Option<String> {
-    let mut rest = arg;
-    if let [TokenTree::Ident(_), TokenTree::Punct(eq), value @ ..] = rest
-        && eq.as_char() == '='
-        && eq.spacing() == Spacing::Alone
-    {
-        rest = value;
+    match arg {
+        [TokenTree::Ident(_), TokenTree::Punct(eq), value @ ..]
+            if eq.as_char() == '=' && eq.spacing() == Spacing::Alone =>
+        {
+            error_text(value)
+        }
+        _ => error_text(arg),
     }
+}
+
+/// The error's text when `trees` open with a parenthesized argument that is [`error_text`].
+fn call_argument(trees: &[TokenTree]) -> Option<String> {
+    match trees {
+        [TokenTree::Group(args), ..] if args.delimiter() == Delimiter::Parenthesis => {
+            error_text(&args.stream().into_iter().collect::<Vec<_>>())
+        }
+        _ => None,
+    }
+}
+
+/// The field chain `trees` hold, behind any `&` or `*`, when it is identifiers joined by `.` and
+/// nothing else, and its last identifier is in [`ERROR_NAMES`]. A bare name is a chain of one.
+fn error_text(trees: &[TokenTree]) -> Option<String> {
+    let mut rest = trees;
     while let [TokenTree::Punct(punct), tail @ ..] = rest
         && matches!(punct.as_char(), '&' | '*')
     {
         rest = tail;
     }
-    match rest {
-        [TokenTree::Ident(ident)] if ERROR_NAMES.contains(&ident.to_string().as_str()) => {
-            Some(ident.to_string())
-        }
-        _ => None,
+    let [TokenTree::Ident(first), tail @ ..] = rest else { return None };
+    let mut parts = vec![first.to_string()];
+    rest = tail;
+    while let [TokenTree::Punct(dot), TokenTree::Ident(next), tail @ ..] = rest
+        && is_dot(dot)
+    {
+        parts.push(next.to_string());
+        rest = tail;
     }
+    let last = parts.last().map(String::as_str).unwrap_or_default();
+    (rest.is_empty() && ERROR_NAMES.contains(&last)).then(|| parts.join("."))
+}
+
+/// The field chain that ends with the last of `trees`, an identifier: `self.said` for `said`.
+fn chain_ending_at(trees: &[TokenTree]) -> String {
+    let mut parts = Vec::new();
+    let mut rest = trees;
+    while let [head @ .., TokenTree::Ident(ident)] = rest {
+        parts.push(ident.to_string());
+        match head {
+            [before @ .., TokenTree::Punct(dot)] if is_dot(dot) => rest = before,
+            _ => break,
+        }
+    }
+    parts.reverse();
+    parts.join(".")
+}
+
+/// Whether `punct` is a field access's `.`, not part of `..`.
+fn is_dot(punct: &proc_macro2::Punct) -> bool {
+    punct.as_char() == '.' && punct.spacing() == Spacing::Alone
 }
 
 /// Whether the outer attributes leading `tokens` hold a `cfg` that needs `test`.
@@ -490,8 +557,74 @@ fn operator_text_passes_line_when_braces_escaped() {
 }
 
 #[test]
-fn operator_text_passes_line_when_error_method_is_not_to_string() {
-    assert!(findings("fn kind(error: E) -> Kind { error.kind() }").is_empty());
+fn operator_text_passes_line_when_error_method_is_not_a_conversion() {
+    let source =
+        "fn parts(error: E) -> (Kind, Option<&dyn Error>) { (error.kind(), error.source()) }";
+    assert!(findings(source).is_empty());
+}
+
+#[test]
+fn operator_text_flags_line_when_format_passes_error_field() {
+    let source = r#"
+        fn lines(&self, failure: F) -> [String; 2] {
+            [format!("x: {}", self.error), format!("x: {}", &failure.source)]
+        }
+    "#;
+    assert_eq!(
+        findings(source),
+        ["lines: `format!` passes `self.error`", "lines: `format!` passes `failure.source`"]
+    );
+}
+
+#[test]
+fn operator_text_flags_line_when_format_string_is_not_literal() {
+    // Only the placeholder check needs a literal; the arguments after it are checked regardless.
+    assert_eq!(
+        findings(r#"fn line(error: E) -> String { format!(concat!("x: {}", "\n"), error) }"#),
+        ["line: `format!` passes `error`"]
+    );
+}
+
+#[test]
+fn operator_text_flags_line_when_error_text_converted() {
+    let source = r#"
+        fn lines(&self, said: &str, error: E) {
+            let a: String = said.to_owned();
+            let b: String = said.into();
+            let c = error.clone();
+            let d = self.said.to_owned();
+            let e = String::from(said);
+            text.push_str(said);
+            text.push_str(&self.error);
+        }
+    "#;
+    assert_eq!(
+        findings(source),
+        [
+            "lines: `said.to_owned()`",
+            "lines: `said.into()`",
+            "lines: `error.clone()`",
+            "lines: `self.said.to_owned()`",
+            "lines: `String::from(said)`",
+            "lines: `push_str(said)`",
+            "lines: `push_str(self.error)`",
+        ]
+    );
+}
+
+#[test]
+fn operator_text_passes_line_when_no_error_text_converted() {
+    // A call, or a field not named like an error, is not an error's text.
+    let source = r#"
+        fn lines(&self, label: &str, error: E) {
+            let a = format!("x: {}", error.kind());
+            let b = format!("x: {}", self.label);
+            let c = label.to_owned();
+            let d = String::from(label);
+            text.push_str(label);
+        }
+    "#;
+    assert!(findings(source).is_empty());
 }
 
 #[test]

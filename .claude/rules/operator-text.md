@@ -68,9 +68,10 @@ an operator reads: "the device", the ports' labels, no chip names.
   `wording::jargon_in` in `wartui-mobile`, `assert_plain` in the Pager's
   `tests/integration/wording.rs`. Each refuses a stack's words through `reasons::stack_words_in`.
 - **A new exception to the scan is approved in the PR that needs it**, with its reason, in
-  `operator_text.rs`'s list. The scan sees only an error interpolated under an error's name. It
-  cannot see one passed under another name, a `Display` that prints its source, or a `Debug` print
-  of a type that holds one, so the poison test is the proof and the scan is the tripwire.
+  `operator_text.rs`'s list. The scan sees only a binding or field under an error's name:
+  interpolated, converted to a string, or pushed into one. It cannot see one bound under another
+  name or returned bare, a `Display` that prints its source, or a `Debug` print of a type that
+  holds one, so the poison test is the proof and the scan is the tripwire.
 
 ## Kotlin
 
