@@ -135,7 +135,8 @@ class MapBinderTest {
         verifyNoInteractions(surface)
     }
 
-    private fun drawing(id: Long) = TerritoryDrawing(id, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 6.0)
+    private fun drawing(id: Long) =
+        TerritoryDrawing(id, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 6.0, closest = true)
 
     @Test
     fun `map binder sets the territory drawing when given a fresh surface`() {

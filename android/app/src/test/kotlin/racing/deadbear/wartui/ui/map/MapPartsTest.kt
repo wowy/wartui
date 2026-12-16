@@ -172,6 +172,31 @@ class MapPartsTest {
     }
 
     @Test
+    fun `territory grid draws lines only on the tile when the step does not divide a degree`() {
+        val lines = territoryGridLines(listOf(StoredTile(1, 1, 0L)), GridStep(0.3, 0.3))
+
+        val rows = lines.rows().map { it.first }.sorted()
+        val columns = lines.columns().map { it.first }.sorted()
+        assertEquals(3, rows.size, "$rows")
+        assertEquals(3, columns.size, "$columns")
+        listOf(1.2, 1.5, 1.8).forEachIndexed { i, at ->
+            assertEquals(at, rows[i], 1e-9)
+            assertEquals(at, columns[i], 1e-9)
+        }
+        // Every line stays on the tile, 1° to 2° each way.
+        assertTrue(lines.flatten().all { it.lat in 1.0..2.0 && it.lon in 1.0..2.0 }, "$lines")
+    }
+
+    @Test
+    fun `territory drawing outlines from the merge zoom only when it was read in the closest band`() {
+        val closest = TerritoryDrawing(1L, GeoJson.EMPTY, GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 8.0, closest = true)
+        val merged = TerritoryDrawing(2L, GeoJson.EMPTY, GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 8.0, closest = false)
+
+        assertEquals(8.0, closest.outlineZoom)
+        assertEquals(NO_OUTLINE_ZOOM, merged.outlineZoom)
+    }
+
+    @Test
     fun `territory grid draws nothing when no tile is stored`() {
         assertEquals(emptyList<List<LatLon>>(), territoryGridLines(emptyList(), GridStep(0.5, 0.5)))
     }

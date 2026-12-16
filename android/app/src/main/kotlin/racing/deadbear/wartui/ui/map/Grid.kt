@@ -94,10 +94,10 @@ internal fun territoryGridLines(
     val rows = HashMap<Long, MutableList<Span>>()
     val columns = HashMap<Long, MutableList<Span>>()
     for (tile in tiles) {
-        for (row in gridIndex(tile.south, step.lat)..gridIndex(tile.south + 1, step.lat)) {
+        for (row in firstIndex(tile.south, step.lat)..lastIndex(tile.south + 1, step.lat)) {
             rows.getOrPut(row) { mutableListOf() } += Span(tile.west, tile.west + 1)
         }
-        for (column in gridIndex(tile.west, step.lng)..gridIndex(tile.west + 1, step.lng)) {
+        for (column in firstIndex(tile.west, step.lng)..lastIndex(tile.west + 1, step.lng)) {
             columns.getOrPut(onOneWorld(column, world)) { mutableListOf() } += Span(tile.south, tile.south + 1)
         }
     }
@@ -120,11 +120,23 @@ private data class Span(
     val to: Int,
 )
 
-/** The grid line nearest [degrees], counted from 0 in steps of [step]. */
-private fun gridIndex(
+/**
+ * How far a grid line may sit outside a tile's edge, in steps, and still count as on it: the
+ * rounding of an edge over a step, which divides 1° in steps like 0.02 only up to that rounding.
+ */
+private const val ON_EDGE = 1e-9
+
+/** The first grid line, counted from 0 in steps of [step], on or north or east of [degrees]. */
+private fun firstIndex(
     degrees: Int,
     step: Double,
-): Long = (degrees / step).roundToLong()
+): Long = ceil(degrees / step - ON_EDGE).toLong()
+
+/** The last grid line, counted from 0 in steps of [step], on or south or west of [degrees]. */
+private fun lastIndex(
+    degrees: Int,
+    step: Double,
+): Long = floor(degrees / step + ON_EDGE).toLong()
 
 /** [column] on the world from -180 to below 180, of [world] columns, so 180 and -180 are one. */
 private fun onOneWorld(

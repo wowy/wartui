@@ -89,8 +89,8 @@ class MapLibreSurface(
     private var here: Here? = null
     private var territory: TerritoryDrawing = TerritoryDrawing.None
 
-    /** The boundaries the territory layers start at, null until a style has them. */
-    private var territoryZooms: Pair<Double, Double>? = null
+    /** The zooms the territory layers start at, null until a style has them. */
+    private var territoryZooms: TerritoryZooms? = null
     private var waitingRestore: CameraView? = null
     private var waitingMove: CameraTarget? = null
     private var awaitingLayout = false
@@ -204,12 +204,12 @@ class MapLibreSurface(
         val style = style ?: return
         source(TERRITORY)?.setGeoJson(drawing.cells)
         source(TERRITORY_GRID)?.setGeoJson(drawing.grid)
-        val zooms = drawing.drawZoom to drawing.mergeZoom
+        val zooms = TerritoryZooms(drawing)
         if (zooms != territoryZooms) {
             territoryZooms = zooms
-            style.getLayer(TERRITORY_FILL)?.minZoom = drawing.drawZoom.toFloat()
-            style.getLayer(TERRITORY_OUTLINE)?.minZoom = drawing.mergeZoom.toFloat()
-            style.getLayer(TERRITORY_GRID)?.minZoom = drawing.mergeZoom.toFloat()
+            style.getLayer(TERRITORY_FILL)?.minZoom = zooms.fill
+            style.getLayer(TERRITORY_OUTLINE)?.minZoom = zooms.outline
+            style.getLayer(TERRITORY_GRID)?.minZoom = zooms.grid
         }
     }
 
@@ -318,20 +318,21 @@ class MapLibreSurface(
         style.addSource(GeoJsonSource(TERRITORY_GRID, GeoJson.EMPTY))
         style.addSource(GeoJsonSource(TERRITORY, GeoJson.EMPTY))
         val color = Expression.toColor(Expression.get(GeoJson.COLOR))
+        val zooms = TerritoryZooms(territory)
         style.addLayer(
             LineLayer(TERRITORY_GRID, TERRITORY_GRID)
                 .withProperties(
                     PropertyFactory.lineColor(colors.hint.toArgb()),
                     PropertyFactory.lineWidth(GRID_WIDTH),
                     PropertyFactory.lineOpacity(GRID_OPACITY),
-                ).apply { minZoom = territory.mergeZoom.toFloat() },
+                ).apply { minZoom = zooms.grid },
         )
         style.addLayer(
             FillLayer(TERRITORY_FILL, TERRITORY)
                 .withProperties(
                     PropertyFactory.fillColor(color),
                     PropertyFactory.fillOpacity(CELL_FILL_OPACITY),
-                ).apply { minZoom = territory.drawZoom.toFloat() },
+                ).apply { minZoom = zooms.fill },
         )
         style.addLayer(
             LineLayer(TERRITORY_OUTLINE, TERRITORY)
@@ -339,9 +340,9 @@ class MapLibreSurface(
                     PropertyFactory.lineColor(color),
                     PropertyFactory.lineWidth(CELL_LINE_WIDTH),
                     PropertyFactory.lineOpacity(CELL_LINE_OPACITY),
-                ).apply { minZoom = territory.mergeZoom.toFloat() },
+                ).apply { minZoom = zooms.outline },
         )
-        territoryZooms = territory.drawZoom to territory.mergeZoom
+        territoryZooms = zooms
     }
 
     /** The trail's, the open segment's and "here"'s sources and layers, over the basemap's. */
@@ -475,6 +476,19 @@ class MapLibreSurface(
         const val EASE_MS = 500
         const val FIT_PADDING_DP = 48
     }
+}
+
+/** The zooms the territory layers start at for a drawing: its fill, its outlines and its grid. */
+private data class TerritoryZooms(
+    val fill: Float,
+    val outline: Float,
+    val grid: Float,
+) {
+    constructor(drawing: TerritoryDrawing) : this(
+        fill = drawing.drawZoom.toFloat(),
+        outline = drawing.outlineZoom.toFloat(),
+        grid = drawing.mergeZoom.toFloat(),
+    )
 }
 
 private val Basemap.uri: String

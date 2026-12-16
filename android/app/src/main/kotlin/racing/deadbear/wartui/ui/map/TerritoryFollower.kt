@@ -115,8 +115,17 @@ class TerritoryFollower(
                 is Answer.Drawn -> {
                     if (event.seq != latest) return
                     reading = null
-                    target = target?.copy(revision = event.revision)
-                    state.value = TerritoryDrawing(++ids, event.cells, event.grid, event.inputs.drawZoom, event.inputs.mergeZoom)
+                    // The window drawn, which is the bare view when the padded one was past the cap.
+                    target = target?.copy(window = event.window, revision = event.revision)
+                    state.value =
+                        TerritoryDrawing(
+                            id = ++ids,
+                            cells = event.cells,
+                            grid = event.grid,
+                            drawZoom = event.inputs.drawZoom,
+                            mergeZoom = event.inputs.mergeZoom,
+                            closest = event.closest,
+                        )
                 }
 
                 is Answer.Refused -> {
@@ -176,15 +185,26 @@ class TerritoryFollower(
         inputs: TerritoryInputs,
     ): Answer {
         val padded = core.territoryCells(target.window.mapBounds(), view.zoom)
-        val answer =
+        val (window, answer) =
             when (padded) {
-                is TerritoryCells.TooMany -> core.territoryCells(view.bounds.held().mapBounds(), view.zoom)
-                is TerritoryCells.View, TerritoryCells.Off -> padded
+                is TerritoryCells.TooMany -> {
+                    val bare = view.bounds.held()
+                    bare to core.territoryCells(bare.mapBounds(), view.zoom)
+                }
+
+                is TerritoryCells.View, TerritoryCells.Off -> {
+                    target.window to padded
+                }
             }
         return when (answer) {
             is TerritoryCells.View -> {
                 val (cells, grid) = shapes(answer.v1)
-                Answer.Drawn(seq, maxOf(answer.v1.revision, target.revision), cells, grid, inputs)
+                val closest =
+                    when (answer.v1.band) {
+                        TerritoryBand.CELLS -> true
+                        TerritoryBand.MERGED, TerritoryBand.HIDDEN -> false
+                    }
+                Answer.Drawn(seq, maxOf(answer.v1.revision, target.revision), window, cells, grid, closest, inputs)
             }
 
             is TerritoryCells.TooMany -> {
@@ -326,12 +346,14 @@ private data class Moved(
 private sealed interface Answer : Event {
     val seq: Long
 
-    /** The view's GeoJSON, read at [revision]. */
+    /** The GeoJSON of [window], read at [revision], in the closest band when [closest]. */
     class Drawn(
         override val seq: Long,
         val revision: ULong,
+        val window: ViewBounds,
         val cells: String,
         val grid: String,
+        val closest: Boolean,
         val inputs: TerritoryInputs,
     ) : Answer
 

@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -78,10 +79,11 @@ class TerritoryFollowerTest {
     private fun cells(
         color: UInt,
         revision: ULong = 0UL,
+        band: TerritoryBand = TerritoryBand.CELLS,
     ) = TerritoryCells.View(
         TerritoryView(
             revision = revision,
-            band = TerritoryBand.CELLS,
+            band = band,
             step = GridStep(0.25, 0.25),
             cells = listOf(CellRun(south = 0.5, west = 0.5, cells = 1u, color = color)),
             tiles = listOf(StoredTile(0, 0, 0L)),
@@ -272,6 +274,59 @@ class TerritoryFollowerTest {
                 follower.drawing.value.cells
                     .contains("#ff0000"),
             )
+        }
+
+    @Test
+    fun `territory follower reads again when the camera rests outside the bare view it fell back to`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(MapBounds(0.0, 0.0, 0.5, 0.5), 10.0) }.thenReturn(cells(0x0000FFu))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            // Inside the refused padded window, but partly outside the bare view that was drawn.
+            follower.rested(CameraView(LatLon(0.25, 0.25), zoom = 10.0, bounds = ViewBounds(0.125, 0.125, 0.375, 0.375)))
+            runCurrent()
+
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#0000ff"),
+                follower.drawing.value.cells,
+            )
+        }
+
+    @Test
+    fun `territory follower marks a drawing closest when it was read in the closest band`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            val drawing = follower.drawing.value
+            assertTrue(drawing.closest)
+            assertEquals(6.0, drawing.outlineZoom)
+        }
+
+    @Test
+    fun `territory follower marks a drawing not closest when it was read in the merged band`() =
+        runTest(dispatcher) {
+            overlay(territoryModel(TerritoryState.READY, drawZoom = 6.0, mergeZoom = 8.0))
+            whenever { core.territoryCells(window, 7.0) }.thenReturn(cells(0xFF0000u, band = TerritoryBand.MERGED))
+            val follower = follower()
+
+            follower.rested(view.copy(zoom = 7.0))
+            runCurrent()
+
+            val drawing = follower.drawing.value
+            assertTrue(drawing.id != 0L, "a drawing is published")
+            assertFalse(drawing.closest)
+            // A pinch past 8 outlines nothing until the closest band's read lands.
+            assertEquals(NO_OUTLINE_ZOOM, drawing.outlineZoom)
+            assertEquals(GeoJson.EMPTY, drawing.grid)
         }
 
     @Test
