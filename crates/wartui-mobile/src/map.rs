@@ -171,8 +171,6 @@ pub enum MapIntent {
     Territories(TerritoryPrefs),
     /// The camera came to rest.
     Camera(MapCamera),
-    /// The operator's REFRESH: ask for the view's territories older than one grid rebuild.
-    RefreshTerritories,
     /// End a running territory fetch.
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.

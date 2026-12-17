@@ -26,23 +26,14 @@
 //! same tiles keeps the reading, so the age does not flicker on each small pan.
 //!
 //! **A failure holds automatic requests for [`FAILED_HOLD`]**, so a site that is down is not asked
-//! again on every pan, and says why until a commit, a key change or the overlay turned off.
-//! REFRESH ignores the hold: the operator asked. CANCEL holds as a failure does, without a reason,
-//! or the next plan would restart the fetch the operator just stopped. A canceled or failed fetch
-//! commits nothing, so the stored data stays drawn.
+//! again on every pan, and says why until a commit, a key change or the overlay turned off. CANCEL
+//! holds as a failure does, without a reason, or the next plan would restart the fetch the operator
+//! just stopped. A canceled or failed fetch commits nothing, so the stored data stays drawn.
 //!
 //! **A key change cancels the running job**, whose request carries the old key, and holds nothing.
 //! A canceled job's failure, from CANCEL, the overlay turned off or a key change, reads as the
 //! cancel: no reason and no hold of its own. The request may fail before the job reads its cancel,
 //! and a 401 on the old key says nothing about the new one.
-//!
-//! **REFRESH applies to the view it was pressed for.** A camera over other tiles ends it. A refresh
-//! plans with [`MIN_REFETCH`], not the setting, so one that outlived its view would ask for the new
-//! view's tiles younger than the setting, which the operator did not ask to refresh. Ending it
-//! keeps a pan from asking again for a stored, fresh tile, and the site from load nobody asked for.
-//! During a live job REFRESH starts nothing. During a canceled one it waits and runs as that job
-//! reports: the job ends only when it next reads its cancel, which may be a connect or a response
-//! away, and the press would otherwise be lost.
 //!
 //! **The overlay asks from [`DRAW_ZOOM`], the boundary below which nothing is drawn.** It is
 //! [`MIN_ZOOM`], below which the site sends no cells: the slowest phone or tablet benched draws a
@@ -79,20 +70,22 @@
 //! where every cell is drawn alone.
 //!
 //! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
-//! overlay on and a key set, around `here`. A keep asked for while a view's job runs waits, and
-//! starts as that job reports, before the view's next plan; while a keep runs, no view's plan
-//! starts, and when it reports the view plans again, since its commits may have stored the view's
-//! tiles. The keep is one job for the whole circle ([`keep`]): it plans once and fetches each region
-//! in turn, saying how many it plans and when each commits, so the progress and the revision move
-//! with each commit. Each fetch passes the whole circle to the trim as `keep`, so a later region
-//! never evicts an earlier one. A failure ends it and says why, holds no view's request and is not
-//! retried; what landed stays. CANCEL, the overlay turned off, a key change and shutdown cancel it,
-//! and a canceled keep's failure reads as the cancel, as a view's does. Off forgets how it ended.
-//! A canceled keep reads as ended at once, but holds the slot until its job next reads the cancel,
-//! which may be a response away. A KEEP asked for meanwhile is queued behind it, so the press is not
-//! lost, and starts as it reports, its ending untold. A later KEEP replaces the queued one. CANCEL,
-//! off and shutdown drop it; a key change keeps it, to run with the new key, unless the key was
-//! cleared.
+//! overlay on and a key set, around `here`. The operator starts it with the keep-for-offline box's
+//! REFRESH, around the phone's position at the press, so pressing again elsewhere refreshes around
+//! the new position. It fetches only tiles older than one grid rebuild, so REFRESH and keeping are
+//! one action. A keep asked for while a view's job runs waits, and starts as that job reports,
+//! before the view's next plan; while a keep runs, no view's plan starts, and when it reports the
+//! view plans again, since its commits may have stored the view's tiles. The keep is one job for
+//! the whole circle ([`keep`]): it plans once and fetches each region in turn, saying how many it
+//! plans and when each commits, so the progress and the revision move with each commit. Each fetch
+//! passes the whole circle to the trim as `keep`, so a later region never evicts an earlier one. A
+//! failure ends it and says why, holds no view's request and is not retried; what landed stays.
+//! CANCEL, the overlay turned off, a key change and shutdown cancel it, and a canceled keep's
+//! failure reads as the cancel, as a view's does. Off forgets how it ended. A canceled keep reads
+//! as ended at once, but holds the slot until its job next reads the cancel, which may be a
+//! response away. A KEEP asked for meanwhile is queued behind it, so the press is not lost, and
+//! starts as it reports, its ending untold. A later KEEP replaces the queued one. CANCEL, off and
+//! shutdown drop it; a key change keeps it, to run with the new key, unless the key was cleared.
 //!
 //! **What the file holds is read at start and as each job ends**, so the model words it before any
 //! fetch: the cells and the oldest tile's age.
@@ -102,7 +95,7 @@
 //! of where they are, an [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and
 //! the jobs and the view's read log only counts, bytes, durations and the band, so a phone bench
 //! reads them at `debug`. A view's fetch also names its plan's [`Cause`] and the time from the
-//! camera's rest, or from the plan for a replan or REFRESH, to the commit.
+//! camera's rest, or from the plan for a replan, to the commit.
 
 use std::fmt;
 use std::path::Path;
@@ -112,7 +105,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use wartui_app::territory::{
-    Client, FetchError, Fetched, KeepPlan, MIN_REFETCH, MIN_ZOOM, due as tile_due, next_request,
+    Client, FetchError, Fetched, KeepPlan, MIN_ZOOM, due as tile_due, next_request,
 };
 use wartui_core::territory::{
     Bounds, CellsIn, Held, Reader, Region, Territories, TerritoryError, Tile, ViewIn,
@@ -546,8 +539,6 @@ pub(crate) enum Cause {
     /// the map coming on.
     #[default]
     Replan,
-    /// The operator's REFRESH.
-    Refresh,
 }
 
 impl Cause {
@@ -556,7 +547,6 @@ impl Cause {
         match self {
             Self::Rest => "rest",
             Self::Replan => "replan",
-            Self::Refresh => "refresh",
         }
     }
 }
@@ -723,10 +713,6 @@ pub(crate) struct Overlay {
     origin: Origin,
     /// Automatic requests wait until then.
     held_until: Option<Instant>,
-    /// REFRESH asked for this view's tiles, and a plan has not yet found nothing due.
-    refreshing: bool,
-    /// REFRESH was pressed while a canceled job had yet to report.
-    refresh_queued: bool,
     /// The last job's reading of its view.
     summary: ViewSummary,
     /// The tiles covering the view [`Self::summary`] was read for. Beside it, not in it:
@@ -757,15 +743,10 @@ impl Overlay {
         Self { key_set, summary: ViewSummary::UNKNOWN, ..Self::default() }
     }
 
-    /// The camera rested at `camera`. Over other tiles, it ends a refresh. Below [`DRAW_ZOOM`], it
-    /// clears the selection and drops a read in flight.
+    /// The camera rested at `camera`. Below [`DRAW_ZOOM`], it clears the selection and drops a
+    /// read in flight.
     pub(crate) fn camera(&mut self, camera: MapCamera, now: Instant) {
-        let before = self.tiles();
         self.camera = Some(camera);
-        if self.tiles() != before {
-            self.refreshing = false;
-            self.refresh_queued = false;
-        }
         if band(camera.zoom) == TerritoryBand::Hidden {
             self.deselect();
         }
@@ -787,8 +768,6 @@ impl Overlay {
             self.deselect();
             self.told = None;
             self.held_until = None;
-            self.refreshing = false;
-            self.refresh_queued = false;
             self.plan_at = None;
             return None;
         }
@@ -832,26 +811,6 @@ impl Overlay {
         self.due(now)
     }
 
-    /// The operator's REFRESH: ask at once for the view's tiles past [`MIN_REFETCH`], ignoring a
-    /// hold. During a live job it starts nothing; during a canceled one it runs as that job
-    /// reports.
-    pub(crate) fn refresh(&mut self, now: Instant) -> Option<Job> {
-        if !self.asks() {
-            return None;
-        }
-        if let Some(job) = &self.job {
-            if job.canceled {
-                self.refresh_queued = true;
-            }
-            return None;
-        }
-        self.refreshing = true;
-        self.held_until = None;
-        self.plan_at = Some(now);
-        self.origin = Origin { cause: Cause::Refresh, since: Some(now) };
-        self.due(now)
-    }
-
     /// The operator's CANCEL: end a running fetch and hold automatic requests as a failure does.
     pub(crate) fn cancel(&mut self, now: Instant) {
         if !self.prefs.shown {
@@ -860,8 +819,6 @@ impl Overlay {
         self.cancel_job();
         let end = now + FAILED_HOLD;
         self.held_until = Some(end);
-        self.refreshing = false;
-        self.refresh_queued = false;
         // A running job's report plans.
         self.plan_at = (self.job.is_none() && self.asks()).then_some(end);
         self.origin = Origin::default();
@@ -1094,7 +1051,7 @@ impl Overlay {
             cause,
             since,
         });
-        let age = if self.refreshing { MIN_REFETCH } else { self.prefs.refresh.age() };
+        let age = self.prefs.refresh.age();
         Some(Job::View(Ask { view, zoom, age, cancel, cause, since }))
     }
 
@@ -1150,14 +1107,10 @@ impl Overlay {
                 self.told = None;
                 self.after_hold(now)
             }
-            Outcome::NothingDue => {
-                self.refreshing = false;
-                now + REPLAN_EVERY
-            }
+            Outcome::NothingDue => now + REPLAN_EVERY,
             Outcome::Failed(FetchError::Canceled) => {
                 // CANCEL set its hold and a key change sets none. The overlay turned off forgot
                 // any, and turned on again it asks at once.
-                self.refreshing = false;
                 self.after_hold(now)
             }
             Outcome::Failed(error) => {
@@ -1169,14 +1122,6 @@ impl Overlay {
                 self.hold(now + FAILED_HOLD)
             }
         };
-        if std::mem::take(&mut self.refresh_queued) && self.asks() {
-            // REFRESH pressed while this job was canceled.
-            self.refreshing = true;
-            self.held_until = None;
-            self.plan_at = Some(now);
-            self.origin = Origin { cause: Cause::Refresh, since: Some(now) };
-            return self.due(now);
-        }
         // Something asked for a plan during the job, such as a camera: plan for it, though not
         // inside a hold.
         let next = match self.plan_at {
@@ -1316,13 +1261,12 @@ impl Overlay {
         self.origin = Origin::default();
     }
 
-    /// Hold automatic requests until `end`, ending a refresh. Returns `end`. An overlay turned off
-    /// during the job holds nothing: off forgets any hold.
+    /// Hold automatic requests until `end`. Returns `end`. An overlay turned off during the job
+    /// holds nothing: off forgets any hold.
     fn hold(&mut self, end: Instant) -> Instant {
         if self.prefs.shown {
             self.held_until = Some(end);
         }
-        self.refreshing = false;
         end
     }
 
@@ -1831,9 +1775,9 @@ mod tests {
 
     #[test]
     fn territory_keep_words_cells_progress_and_store_when_each_count() {
-        assert_eq!(words::keep_kept(12_345, "80 km"), "kept 12,345 cells within 80 km");
-        assert_eq!(words::keep_kept(1, "50 mi"), "kept 1 cell within 50 mi");
-        assert_eq!(words::keep_kept(0, "50 mi"), "kept 0 cells within 50 mi");
+        assert_eq!(words::keep_kept(12_345, "80 km"), "refreshed 12,345 cells within 80 km");
+        assert_eq!(words::keep_kept(1, "50 mi"), "refreshed 1 cell within 50 mi");
+        assert_eq!(words::keep_kept(0, "50 mi"), "refreshed 0 cells within 50 mi");
         assert_eq!(words::keep_progress(2, 5), "2 of 5");
         assert_eq!(
             words::territory_stored(12_345, Some(3 * 3600)),
@@ -2382,15 +2326,6 @@ mod tests {
         assert_eq!((ask.cause, ask.since), (Cause::Replan, planned));
     }
 
-    #[test]
-    fn territory_ask_reads_refresh_from_the_press_when_refresh_is_pressed() {
-        let now = Instant::now();
-        let mut overlay = asking(now);
-        let pressed = now + Duration::from_millis(300);
-        let ask = view_ask(overlay.refresh(pressed));
-        assert_eq!((ask.cause, ask.since), (Cause::Refresh, pressed));
-    }
-
     /// What a fetch of `region` that stored nothing reports.
     fn fetched(region: Region) -> Fetched {
         Fetched {
@@ -2482,7 +2417,10 @@ mod tests {
         assert!(is_view(next.as_ref()), "the view plans again at once");
         let model = overlay.model(now, 3 * 3600, METRIC);
         assert_eq!(model.keep_progress, None);
-        assert_eq!(model.keep_told, Some(TextLine::new("kept 1,234 cells within 80 km", Tone::Ok)));
+        assert_eq!(
+            model.keep_told,
+            Some(TextLine::new("refreshed 1,234 cells within 80 km", Tone::Ok))
+        );
         assert_eq!(
             model.stored,
             Some(TextLine::new("1,234 cells stored, the oldest 3 h old", Tone::Hint))
@@ -2530,7 +2468,10 @@ mod tests {
             let model = overlay.model(now, 0, METRIC);
             assert_eq!(
                 model.keep_told,
-                Some(TextLine::new("no position yet to keep territories around", Tone::Warning))
+                Some(TextLine::new(
+                    "no position yet to refresh the territories around",
+                    Tone::Warning
+                ))
             );
             assert_eq!(model.keep_progress, None);
         }
@@ -2548,7 +2489,10 @@ mod tests {
         assert_eq!(model.keep_progress, None);
         assert_eq!(
             model.keep_told,
-            Some(TextLine::new("keeping territories for offline use was canceled", Tone::Hint))
+            Some(TextLine::new(
+                "refreshing the territories for offline use was canceled",
+                Tone::Hint
+            ))
         );
         let next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
         assert!(is_view(next.as_ref()), "no keep starts");
@@ -2600,7 +2544,7 @@ mod tests {
         assert!(overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
         overlay.keep_reported(kept(KeepOutcome::Kept { cells: 5 }), now);
         let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
-        assert_eq!(told, TextLine::new("kept 5 cells within 160 km", Tone::Ok));
+        assert_eq!(told, TextLine::new("refreshed 5 cells within 160 km", Tone::Ok));
     }
 
     #[test]

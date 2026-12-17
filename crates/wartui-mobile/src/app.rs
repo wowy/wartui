@@ -2315,10 +2315,6 @@ impl Core {
                 self.spawn_territory(ask);
             }
             MapIntent::Camera(camera) => self.overlay.camera(camera, Instant::now()),
-            MapIntent::RefreshTerritories => {
-                let ask = self.overlay.refresh(Instant::now());
-                self.spawn_territory(ask);
-            }
             MapIntent::CancelTerritories => self.overlay.cancel(Instant::now()),
             MapIntent::Tap(point) => {
                 let pick = self.overlay.tap(point.lat, point.lon);

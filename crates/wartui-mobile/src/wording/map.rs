@@ -83,10 +83,10 @@ pub fn territory_failed(error: &FetchError) -> String {
 pub const KEEP_STARTING: &str = "starting";
 
 /// A keep was canceled. What landed before stays.
-pub const KEEP_CANCELED: &str = "keeping territories for offline use was canceled";
+pub const KEEP_CANCELED: &str = "refreshing the territories for offline use was canceled";
 
 /// A keep was asked for with no position to center it on.
-pub const KEEP_NO_POSITION: &str = "no position yet to keep territories around";
+pub const KEEP_NO_POSITION: &str = "no position yet to refresh the territories around";
 
 /// One of KEEP FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
 #[must_use]
@@ -105,10 +105,10 @@ pub fn keep_progress(on: u32, of: u32) -> String {
 }
 
 /// A keep that ended with the circle's tiles holding `cells`, within `radius`, the radius worded:
-/// `kept 12,345 cells within 80 km`.
+/// `refreshed 12,345 cells within 80 km`, as the keep-for-offline box's REFRESH reads it.
 #[must_use]
 pub fn keep_kept(cells: u32, radius: &str) -> String {
-    format!("kept {} within {radius}", cells_worded(cells))
+    format!("refreshed {} within {radius}", cells_worded(cells))
 }
 
 /// What the phone holds: `cells` and how long ago its oldest tile was fetched,

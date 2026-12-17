@@ -59,14 +59,14 @@ failure, the `drawZoom` and `mergeZoom` bands, the `tapZoom` from which a tap se
 `selected` cell, and a `revision` that moves on each commit. The phone sends
 `MapIntent.territories` with the overlay's preferences at start and on each change,
 `MapIntent.camera` each time the camera rests, `MapIntent.tap` where the operator taps, and
-`refreshTerritories` and `cancelTerritories` for the operator's REFRESH and CANCEL. The core asks
-WDGWars only while the map is visible, the overlay on, a WDGWars key set and the camera at
-`drawZoom` or closer, once the camera has rested a second, one request at a time. A failure, or
-CANCEL, holds automatic requests for a minute; REFRESH tries at once.
+`cancelTerritories` for the operator's CANCEL. The core asks WDGWars only while the map is
+visible, the overlay on, a WDGWars key set and the camera at `drawZoom` or closer, once the camera
+has rested a second, one request at a time. A failure, or CANCEL, holds these requests for a
+minute.
 
 KEEP FOR OFFLINE fetches the territories around the phone before a drive out of coverage. The
-phone sends `MapIntent.keepOffline(radius)` with one of `keepRadii`, and `cancelKeepOffline` for
-its CANCEL. The core centers the circle on the model's `here`; with none it says so in `keepTold`
+phone's keep-for-offline box sends `MapIntent.keepOffline(radius)` from its REFRESH, with the
+radius the operator chose from `keepRadii`, and `cancelKeepOffline` for its CANCEL. The core centers the circle on the model's `here`; with none it says so in `keepTold`
 and asks nothing. It asks for every tile of the circle fetched more than five minutes ago, or
 never, one request at a time, with the overlay on and a WDGWars key set, whatever the map shows.
 It shares the view's one request at a time: a keep waits for a view's fetch, and the view's plan
@@ -77,7 +77,7 @@ Turning the overlay off cancels it.
 |---|---|
 | `keepRadii` | the three radii, each a `KeepChoice` worded in the units set: `50 mi` or `80 km` |
 | `keepProgress` | while a keep waits or runs: `on` of `of` requests, worded `starting` or `2 of 5`; show CANCEL then |
-| `keepTold` | how the last keep ended: kept, with the cells; canceled; failed, and why; no position |
+| `keepTold` | how the last keep ended: refreshed, with the cells; canceled; failed, and why; no position |
 | `stored` | what the phone holds: its cells and the oldest tile's age, read at start and after each fetch |
 
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,
