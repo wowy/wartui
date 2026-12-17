@@ -19,6 +19,8 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Interceptor
 import okhttp3.Response
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -49,6 +51,15 @@ import kotlin.time.Duration.Companion.seconds
  * the app's own sends each such request to a local [MockWebServer], path and all: no request
  * leaves the device, and one for any other host fails the test.
  *
+ * The host serves HTTPS, with a certificate for 127.0.0.1 that only the test's client trusts. Below
+ * Android 17 the platform refuses plain HTTP to every host, 127.0.0.1 included, as the app sets no
+ * network security config; Android 17 lets it through to loopback, which once hid this.
+ *
+ * A refused route fails inside OkHttp before any socket opens, and shows nowhere but as MapLibre's
+ * "Other" error: the app's `map request` line logs as each request starts, before OkHttp connects,
+ * so it still appears. MapLibre never retries "Other", so the keep stalls and fails after 30 s.
+ * To see why a request failed, log the exception around `chain.proceed` in [ToLocal].
+ *
  * The boxes are synthetic, near 0° N 0° E, and every order is the test's own.
  */
 class StreetsKeepTest {
@@ -56,6 +67,9 @@ class StreetsKeepTest {
 
     private val host = TileHost()
     private val server = MockWebServer()
+
+    /** The tile host's certificate, for 127.0.0.1 alone. */
+    private val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
     private val strangers: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private val regions = MapLibreOfflineRegions(context, Dispatchers.Main, Dispatchers.IO, LogcatLog(MAP_LOG_TAG))
@@ -67,11 +81,26 @@ class StreetsKeepTest {
     @BeforeEach
     fun startHost() {
         server.dispatcher = host
+        server.useHttps(
+            HandshakeCertificates
+                .Builder()
+                .heldCertificate(certificate)
+                .build()
+                .sslSocketFactory(),
+        )
         server.start()
+        // The app's client, its dispatcher and so its request limit included, trusting the host alone.
+        val trusted = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val client =
+            MapLibreSetup
+                .client(ToLocal(server.port, strangers))
+                .newBuilder()
+                .sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager)
+                .build()
         runBlocking {
             withContext(Dispatchers.Main) {
                 MapLibreSetup.ensure(context)
-                HttpRequestUtil.setOkHttpClient(MapLibreSetup.client(ToLocal(server.port, strangers)))
+                HttpRequestUtil.setOkHttpClient(client)
             }
             keeper.clear()
         }
@@ -306,7 +335,7 @@ class StreetsKeepTest {
             val local =
                 url
                     .newBuilder()
-                    .scheme("http")
+                    .scheme("https")
                     .host("127.0.0.1")
                     .port(port)
                     .build()
