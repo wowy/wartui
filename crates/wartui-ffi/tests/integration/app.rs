@@ -24,8 +24,8 @@ use wartui_ffi::{
     UsbError, UsbPorts,
 };
 use wartui_mobile::{
-    AppModel, CellRun, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera,
-    MapIntent, MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
+    AppModel, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera, MapIntent,
+    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
     TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
@@ -533,7 +533,9 @@ async fn app_returns_territory_cells_when_overlay_is_on() {
     };
 
     assert_eq!((view.revision, view.band), (1, TerritoryBand::Cells));
-    assert_eq!(view.cells, [CellRun { south: 0.5, west: 0.5, cells: 1, color: 0x12_3456 }]);
+    let cell = r##"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0.5,0.5],[0.52,0.5],[0.52,0.52],[0.5,0.52],[0.5,0.5]]]},"properties":{"color":"#123456"}}"##;
+    let collection = format!(r#"{{"type":"FeatureCollection","features":[{cell}]}}"#);
+    assert_eq!((view.geojson, view.runs, view.cells), (collection, 1, 1));
     assert_eq!(view.tiles.len(), 1);
     app.shutdown().await;
 }
