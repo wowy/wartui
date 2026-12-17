@@ -1,4 +1,4 @@
-SCHEMA_VERSION 14
+SCHEMA_VERSION 15
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -101,6 +101,7 @@ CREATE TABLE deaf_pair (
   dwells INTEGER NOT NULL,
   frames INTEGER NOT NULL,
   weakest_rssi INTEGER,
+  tier TEXT NOT NULL,
   action TEXT NOT NULL
 )
 

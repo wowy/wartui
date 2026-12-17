@@ -18,13 +18,17 @@ const DEAF_ON: u8 = 48;
 /// How long, on the paused clock, a test waits for the engine to reach what it is after.
 const PATIENCE: Duration = Duration::from_secs(600);
 
+/// A `deaf_pair` row on [`DEAF_ON`]: its action, tier and frames.
+type PairRow = (String, String, i64);
+
 /// What a capture over a one-node simulated fleet, its node deaf on [`DEAF_ON`] for `boots`
-/// boots, shows once `done` holds of the node: the node's state, and the capture's `deaf_pair`
-/// actions and `power_cycle` outcomes and reasons.
+/// boots, near-total deaf if `near_total`, shows once `done` holds of the node: the node's state,
+/// the capture's `deaf_pair` rows and its `power_cycle` outcomes and reasons.
 async fn deaf_capture(
     boots: u32,
+    near_total: bool,
     done: impl Fn(&NodeState) -> bool,
-) -> (NodeState, Vec<String>, Vec<(String, String)>) {
+) -> (NodeState, Vec<PairRow>, Vec<(String, String)>) {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("wartui.db");
     // One node holds every channel, so it dwells on the deaf one. Fast-forwarded, so a thousand
@@ -33,7 +37,7 @@ async fn deaf_capture(
         node_count: 1,
         speed: 1_000.0,
         wifi_networks: 20,
-        deaf: Some(SimDeaf { node: 0, channel: DEAF_ON, boots }),
+        deaf: Some(SimDeaf { node: 0, channel: DEAF_ON, boots, near_total }),
         ..Default::default()
     })
     .start()
@@ -79,13 +83,13 @@ async fn deaf_capture(
     capture.await.expect("the capture task should not panic");
 
     let conn = open_readonly(&path).expect("reopening the capture");
-    let actions = conn
-        .prepare("SELECT action FROM deaf_pair WHERE channel = ?1 ORDER BY id")
+    let pairs = conn
+        .prepare("SELECT action, tier, frames FROM deaf_pair WHERE channel = ?1 ORDER BY id")
         .expect("deaf pairs")
-        .query_map([DEAF_ON], |r| r.get(0))
+        .query_map([DEAF_ON], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .expect("deaf pair rows")
         .collect::<Result<_, _>>()
-        .expect("actions");
+        .expect("pairs");
     let cycles = conn
         .prepare("SELECT outcome, reason FROM power_cycle ORDER BY id")
         .expect("power cycles")
@@ -93,7 +97,12 @@ async fn deaf_capture(
         .expect("power cycle rows")
         .collect::<Result<_, _>>()
         .expect("outcomes");
-    (state, actions, cycles)
+    (state, pairs, cycles)
+}
+
+/// The action and tier of each of `pairs`.
+fn actions_and_tiers(pairs: &[PairRow]) -> Vec<(&str, &str)> {
+    pairs.iter().map(|(action, tier, _)| (action.as_str(), tier.as_str())).collect()
 }
 
 /// The verdict on `node`'s pair on [`DEAF_ON`] in its current life.
@@ -103,7 +112,7 @@ fn verdict_on(node: &NodeState) -> Option<Verdict> {
 
 #[tokio::test(start_paused = true)]
 async fn drive_cures_deaf_node_with_one_power_cycle_when_restart_clears_it() {
-    let (node, actions, cycles) = deaf_capture(1, |node| {
+    let (node, pairs, cycles) = deaf_capture(1, false, |node| {
         node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Healthy)
     })
     .await;
@@ -111,19 +120,36 @@ async fn drive_cures_deaf_node_with_one_power_cycle_when_restart_clears_it() {
     assert_eq!(node.reboots, 1, "the cycle's restart");
     assert!(node.deaf_channels().is_empty());
     assert_eq!(node.deaf_cycled_on, [DEAF_ON]);
-    assert_eq!(actions, ["power_cycle"]);
+    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "frames")]);
     assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn drive_power_cycles_deaf_node_once_when_it_stays_deaf() {
-    let (node, actions, cycles) = deaf_capture(u32::MAX, |node| {
+    let (node, pairs, cycles) = deaf_capture(u32::MAX, false, |node| {
         node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Deaf)
     })
     .await;
 
     assert_eq!(node.reboots, 1, "one cycle, and no second");
     assert_eq!(node.deaf_channels(), [DEAF_ON]);
-    assert_eq!(actions, ["power_cycle", "none"]);
+    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "frames"), ("none", "frames")]);
+    assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_power_cycles_near_total_deaf_node_when_it_hears_few_frames() {
+    // One frame in a hundred dwells never reaches the first tier's 50 frames by 2,000 dwells, so
+    // only the quiet tier can judge it, and its cycle is the run's one, as the first tier's is.
+    let (node, pairs, cycles) = deaf_capture(1, true, |node| {
+        node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Healthy)
+    })
+    .await;
+
+    assert_eq!(node.reboots, 1, "the cycle's restart");
+    assert!(node.deaf_channels().is_empty());
+    assert_eq!(node.deaf_cycled_on, [DEAF_ON]);
+    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "few_frames")]);
+    assert!(pairs.iter().all(|(_, _, frames)| *frames < 50), "{pairs:?}");
     assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
 }

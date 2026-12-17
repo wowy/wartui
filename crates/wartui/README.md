@@ -1916,9 +1916,11 @@ from the counts it reports, and a node's block reads `deaf on 48` once one is ju
 | A channel is judged once it has | Deaf when its weakest frame is            |
 |---------------------------------|-------------------------------------------|
 | 1,000 dwells and 50 frames      | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+| 2,000 dwells and 5 frames       | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
 
-A quiet channel never reaches 50 frames, so it is never judged. On real drives a deaf channel is
-caught 4 to 11 minutes in.
+A channel that hears no frame is never judged, and a quiet one is judged at 2,000 dwells. On real
+drives a deaf channel is caught 4 to 11 minutes in, and a quiet one on a node holding eight
+channels in about 34.
 
 A run with its scan started power-cycles a deaf node once, which cures it almost every time. The
 node's channels go unswept for a few seconds and the device deals them again twice. The footer
@@ -1930,8 +1932,9 @@ no node slots cannot switch node power, so it leaves a deaf node as it is.
 block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
 power-cycle it`. The Pager and the phone always power-cycle a deaf node once.
 
-The capture keeps a `deaf_pair` row for each channel judged deaf, and a `power_cycle` row for each
-power-cycle the device answered, with who asked: `deaf` for the run, `operator` for `p`.
+The capture keeps a `deaf_pair` row for each channel judged deaf, its `tier` naming the row of the
+table that judged it (`frames` or `few_frames`), and a `power_cycle` row for each power-cycle the
+device answered, with who asked: `deaf` for the run, `operator` for `p`.
 `capture.recover_deaf` says whether the run power-cycled deaf nodes.
 
 ## The Bluetooth link

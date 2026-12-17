@@ -35,10 +35,11 @@
 //! link the host used is a `capture` column, written once at [`Store::create`]: a run picks its
 //! link before it opens it, and keeps it.
 //!
-//! A node judged deaf on a channel is a `deaf_pair` row, and every bridge answer to a power-cycle a
-//! `power_cycle` row with who asked, the engine for a deaf node or the operator (`engine/deaf.rs`).
-//! A review then tells a restart the run caused from a supply event. Whether the run cycles deaf
-//! nodes at all is `capture.recover_deaf`, written once at [`Store::create`].
+//! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and every
+//! bridge answer to a power-cycle a `power_cycle` row with who asked, the engine for a deaf node or
+//! the operator (`engine/deaf.rs`). A review then tells a restart the run caused from a supply
+//! event, and a verdict on a few frames from one on many. Whether the run cycles deaf nodes at
+//! all is `capture.recover_deaf`, written once at [`Store::create`].
 //!
 //! The version marker, [`SCHEMA_VERSION`], names a file's shape. [`check_version`] refuses any
 //! other marker, because queries against another shape fail or misread. There is no migration to
@@ -75,7 +76,7 @@ use crate::record::{CaptureSettings, HostLink, Record, SourceRadio};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 14;
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// The `kv` key holding the count of rows lost to failed writes. Written at the close, and only
 /// when there were any. A capture that was cut off, or whose disk was still full at the close, has
@@ -471,9 +472,11 @@ CREATE TABLE IF NOT EXISTS listen (
 
 -- One row per channel a node was judged deaf on, once per pair in a node's life: from the
 -- `Listen` that settled it, its life's `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no
--- frame) as judged. `action` is `power_cycle` when the engine asked for the node's power-cycle in
--- that moment, and `none` when it asked for nothing: the node's one cycle of the run was used, the
--- run kept deaf nodes (`capture.recover_deaf`), or the scan, the link or the carrier was not there.
+-- frame) as judged. `tier` is the tier those counts reached: `frames` (1,000 dwells and 50
+-- frames) or `few_frames` (2,000 dwells and 5 frames, short of 50). `action` is `power_cycle`
+-- when the engine asked for the node's power-cycle in that moment, and `none` when it asked for
+-- nothing: the node's one cycle of the run was used, the run kept deaf nodes
+-- (`capture.recover_deaf`), or the scan, the link or the carrier was not there.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
@@ -483,6 +486,7 @@ CREATE TABLE IF NOT EXISTS deaf_pair (
   dwells INTEGER NOT NULL,
   frames INTEGER NOT NULL,
   weakest_rssi INTEGER,
+  tier TEXT NOT NULL,
   action TEXT NOT NULL
 );
 
@@ -1886,8 +1890,9 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
             Record::DeafPair(pair) => {
                 tx.prepare_cached(
                     "INSERT INTO deaf_pair
-                       (rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, action)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                       (rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, tier,
+                        action)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 )?
                 .execute(params![
                     pair.rx_at_ms,
@@ -1897,6 +1902,7 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     pair.dwells,
                     column(pair.frames),
                     pair.weakest_rssi,
+                    pair.tier.as_str(),
                     pair.action.name(),
                 ])?;
             }

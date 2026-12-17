@@ -38,7 +38,9 @@
 //! on since the last, as the firmware does: every dwell hears the channel's networks and a few
 //! frames more, the weakest at [`HEARD_FLOOR`]. [`SimConfig::deaf`] makes one node deaf on one
 //! channel for its first boots: it hears nothing there weaker than [`DEAF_FLOOR`], in its
-//! sightings and its `Listen` alike, and a power-cycle past those boots cures it.
+//! sightings and its `Listen` alike, and a power-cycle past those boots cures it. A near-total
+//! deaf node hears one frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`], and no
+//! network, which only the engine's quiet tier judges.
 //!
 //! A node takes updates with the receiver the firmware links, into a slot held in memory,
 //! and follows the firmware's rules around it: it listens continuously in update mode,
@@ -139,6 +141,10 @@ pub const HEARD_FLOOR: i8 = -95;
 
 /// The weakest frame a node hears on a channel it is deaf on, in dBm ([`SimConfig::deaf`]).
 pub const DEAF_FLOOR: i8 = -80;
+
+/// The dwells a near-total deaf node takes to hear one frame on its deaf channel
+/// ([`SimDeaf::near_total`]).
+pub const NEAR_TOTAL_DWELLS: u32 = 100;
 
 /// Frames a dwell hears beyond the channel's networks' beacons: data, probes and the like.
 const OTHER_FRAMES_PER_DWELL: u32 = 8;
@@ -243,6 +249,9 @@ pub struct SimDeaf {
     /// How many boots it is deaf for, its first included: `1` is cured by one power-cycle, and
     /// `u32::MAX` never is.
     pub boots: u32,
+    /// It hears one frame in [`NEAR_TOTAL_DWELLS`] dwells on the channel, and no network there,
+    /// rather than every network stronger than [`DEAF_FLOOR`].
+    pub near_total: bool,
 }
 
 /// How the simulated bridge takes an update of its own image ([`SimConfig::bridge_update`]).
@@ -699,11 +708,7 @@ impl SimTransport {
             node.rejecting = self.config.rejecting_node == Some(index);
             node.mute_verified = self.config.mute_verified_node == Some(index);
             node.present = Arc::clone(&present);
-            node.deaf = self
-                .config
-                .deaf
-                .filter(|deaf| deaf.node == index)
-                .map(|deaf| (deaf.channel, deaf.boots));
+            node.deaf = self.config.deaf.filter(|deaf| deaf.node == index);
             // Plugged in before the host attached, as a real fleet is: present from the start.
             present.fetch_or(Self::node_slot(index).bit(), Ordering::Relaxed);
             fleet.push((node, admin_rx));
@@ -1445,8 +1450,10 @@ struct SimNode {
     present: Arc<AtomicU32>,
     /// What it heard on each channel since its last `Listen`.
     listen: ListenTally,
-    /// [`SimConfig::deaf`] for this node: the channel and the boots it is deaf for.
-    deaf: Option<(u8, u32)>,
+    /// [`SimConfig::deaf`] for this node.
+    deaf: Option<SimDeaf>,
+    /// Dwells on its deaf channel while near-total deaf, which its frames there count against.
+    deaf_dwells: u32,
     /// Boots since its first, which [`Self::deaf`] counts against.
     reboots: u32,
 }
@@ -1484,30 +1491,51 @@ impl SimNode {
             present: Arc::default(),
             listen: ListenTally::new(),
             deaf: None,
+            deaf_dwells: 0,
             reboots: 0,
         }
     }
 
     /// Whether this boot is deaf on `channel`.
     fn deaf_on(&self, channel: u8) -> bool {
-        self.deaf.is_some_and(|(deaf, boots)| deaf == channel && self.reboots < boots)
+        self.deaf.is_some_and(|deaf| deaf.channel == channel && self.reboots < deaf.boots)
     }
 
-    /// Whether this node hears `network` on a dwell: anything on a channel it hears, and only
-    /// what is stronger than [`DEAF_FLOOR`] on one it is deaf on.
+    /// Whether this boot is near-total deaf on `channel`.
+    fn near_total_on(&self, channel: u8) -> bool {
+        self.deaf_on(channel) && self.deaf.is_some_and(|deaf| deaf.near_total)
+    }
+
+    /// Whether this node hears `network` on a dwell: anything on a channel it hears, only what is
+    /// stronger than [`DEAF_FLOOR`] on one it is deaf on, and nothing on one it is near-total
+    /// deaf on.
     fn hears(&self, network: &Network) -> bool {
-        !self.deaf_on(network.channel) || network.rssi >= DEAF_FLOOR
+        !self.deaf_on(network.channel)
+            || (!self.near_total_on(network.channel) && network.rssi >= DEAF_FLOOR)
     }
 
     /// Add one dwell on `channel`, which heard `beacons` networks, to the next `Listen`.
     fn fold_dwell(&mut self, channel: u8, beacons: u32) {
-        let weakest = if self.deaf_on(channel) { DEAF_FLOOR } else { HEARD_FLOOR };
-        let dwell = DwellTally {
-            frames: beacons + OTHER_FRAMES_PER_DWELL,
-            beacons,
-            weakest: Some(weakest),
-            nf_min: Some(-97),
-            nf_max: Some(-92),
+        let dwell = if self.near_total_on(channel) {
+            self.deaf_dwells = self.deaf_dwells.wrapping_add(1);
+            let frames = u32::from(self.deaf_dwells.is_multiple_of(NEAR_TOTAL_DWELLS));
+            let heard = (frames > 0).then_some(DEAF_FLOOR);
+            DwellTally {
+                frames,
+                beacons: 0,
+                weakest: heard,
+                nf_min: heard.map(|_| -97),
+                nf_max: heard.map(|_| -92),
+            }
+        } else {
+            let weakest = if self.deaf_on(channel) { DEAF_FLOOR } else { HEARD_FLOOR };
+            DwellTally {
+                frames: beacons + OTHER_FRAMES_PER_DWELL,
+                beacons,
+                weakest: Some(weakest),
+                nf_min: Some(-97),
+                nf_max: Some(-92),
+            }
         };
         self.listen.fold(channel, &dwell);
     }

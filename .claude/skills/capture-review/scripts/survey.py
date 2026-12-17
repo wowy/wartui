@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -1841,51 +1841,62 @@ def cycle_reason(ctx, slot, at):
     return None
 
 
+def tiers_text(tiers):
+    """The deaf judgement's tiers, as words: `frames` is 1,000 dwells and 50 frames, `few_frames`
+    2,000 dwells and 5 frames on a quiet channel."""
+    names = sorted({t.replace("_", " ") for t in tiers})
+    return f"{' and '.join(names)} tier" if names else "no tier recorded"
+
+
 def deaf(db, ctx):
     """What the run judged deaf as it ran, and each power-cycle it or the operator asked for."""
     section("deaf pairs and power-cycles")
     recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
     print(f"  recover deaf nodes: {recover if recover is not None else 'not recorded'}")
-    pairs = db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action FROM deaf_pair "
-                 "ORDER BY rx_at")
+    pairs = db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action, tier "
+                 "FROM deaf_pair ORDER BY rx_at")
     cycles = db.q("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY rx_at")
     if not pairs and not cycles:
         print("  none judged deaf and none power-cycled")
         return
-    for rx, slot, channel, dwells, frames, weakest, action in pairs:
+    for rx, slot, channel, dwells, frames, weakest, action, tier in pairs:
         if not wanted(ctx, slot):
             continue
         weakest = "-" if weakest is None else f"{weakest} dBm"
-        print(f"  {rel(rx)}  {named(slot)} deaf on {channel}: weakest {weakest} over {dwells:,} "
-              f"dwells, {frames:,} frames; asked {action}")
+        print(f"  {rel(rx)}  {named(slot)} deaf on {channel} ({tiers_text([tier])}): weakest "
+              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}")
     for rx, slot, outcome, reason in cycles:
         if wanted(ctx, slot):
             print(f"  {rel(rx)}  {named(slot)} power-cycle {outcome} ({reason})")
     asked = {(r[1], r[0]) for r in cycles if r[3] == "deaf" and r[2] == "done"}
     for slot in sorted({s for s, _ in asked}):
         cycled_at = min(rx for s, rx in asked if s == slot)
+        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= cycled_at)
         again = [p for p in pairs if p[1] == slot and p[0] > cycled_at]
         if again:
             channels = ", ".join(str(p[2]) for p in again)
             flag("WARN", "floor",
-                 f"{named(slot)} deaf on {channels} again after the run's power-cycle at "
-                 f"{rel(cycled_at)}",
+                 f"{named(slot)} deaf on {channels} ({tiers_text(p[7] for p in again)}) again "
+                 f"after the run's power-cycle at {rel(cycled_at)} ({before})",
                  f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
                  f"SELECT * FROM power_cycle WHERE slot='{slot}'")
         else:
             flag("INFO", "floor",
-                 f"{named(slot)} was power-cycled at {rel(cycled_at)} for a deaf channel and was "
-                 "not judged deaf after it",
+                 f"{named(slot)} was power-cycled at {rel(cycled_at)} for a deaf channel "
+                 f"({before}) and was not judged deaf after it",
                  f"SELECT * FROM deaf_pair WHERE slot='{slot}'")
     failed = [c for c in cycles if c[3] == "deaf" and c[2] != "done"]
     for rx, slot, outcome, _ in failed:
+        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= rx)
         flag("WARN", "floor",
-             f"{named(slot)} was not power-cycled for a deaf channel at {rel(rx)}: {outcome}",
+             f"{named(slot)} was not power-cycled for a deaf channel ({before}) at {rel(rx)}: "
+             f"{outcome}",
              f"SELECT * FROM power_cycle WHERE slot='{slot}'")
     kept = [p for p in pairs if p[6] == "none" and not any(s == p[1] for s, _ in asked)]
-    for rx, slot, channel, *_ in kept:
+    for rx, slot, channel, *_, tier in kept:
         flag("WARN", "floor",
-             f"{named(slot)} judged deaf on {channel} at {rel(rx)} and left deaf",
+             f"{named(slot)} judged deaf on {channel} ({tiers_text([tier])}) at {rel(rx)} and "
+             "left deaf",
              f"SELECT * FROM deaf_pair WHERE slot='{slot}' AND channel={channel}")
 
 
