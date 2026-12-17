@@ -94,7 +94,9 @@
 //! **The camera's bounds and a keep's center never reach a log.** They say where the operator is.
 //! [`MapCamera`]'s `Debug` prints the zoom alone, [`MapBounds`]' and [`MapPoint`]'s print nothing
 //! of where they are, an [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and
-//! the jobs log region, tile and cell counts.
+//! the jobs and the view's read log only counts, bytes, durations and the band, so a phone bench
+//! reads them at `debug`. A view's fetch also names its plan's [`Cause`] and the time from the
+//! camera's rest, or from the plan for a replan or REFRESH, to the commit.
 
 use std::fmt;
 use std::path::Path;
@@ -510,6 +512,43 @@ pub(crate) struct Ask {
     zoom: f64,
     age: Option<Duration>,
     cancel: Arc<AtomicBool>,
+    /// Why the plan was made.
+    cause: Cause,
+    /// When the plan's timing starts: the camera's rest for [`Cause::Rest`], else when the plan was
+    /// first made. A commit's replan keeps it.
+    since: Instant,
+}
+
+/// Why a view's plan was made, which the fetch's timing log names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// The camera rested.
+    Rest,
+    /// The overlay planned by itself: the periodic replan, a hold's end, or the overlay, the key or
+    /// the map coming on.
+    #[default]
+    Replan,
+    /// The operator's REFRESH.
+    Refresh,
+}
+
+impl Cause {
+    /// The cause as a log names it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::Replan => "replan",
+            Self::Refresh => "refresh",
+        }
+    }
+}
+
+/// What the next plan serves: its cause, and when its timing starts, `None` for when the plan is
+/// made.
+#[derive(Clone, Copy, Default)]
+struct Origin {
+    cause: Cause,
+    since: Option<Instant>,
 }
 
 /// A job for the overlay's one slot: a view's plan and fetch, or a keep.
@@ -611,6 +650,9 @@ struct Running {
     canceled: bool,
     /// The tiles covering the view it plans for.
     tiles: Vec<Region>,
+    /// Why its plan was made, and when the plan's timing started: a commit's replan keeps both.
+    cause: Cause,
+    since: Instant,
 }
 
 /// KEEP FOR OFFLINE, as the overlay holds it.
@@ -659,6 +701,8 @@ pub(crate) struct Overlay {
     job: Option<Running>,
     /// When to plan next, while the overlay asks.
     plan_at: Option<Instant>,
+    /// What the next plan serves.
+    origin: Origin,
     /// Automatic requests wait until then.
     held_until: Option<Instant>,
     /// REFRESH asked for this view's tiles, and a plan has not yet found nothing due.
@@ -708,6 +752,7 @@ impl Overlay {
             self.deselect();
         }
         self.plan_at = self.asks().then(|| (now + SETTLE).max(self.after_hold(now)));
+        self.origin = Origin { cause: Cause::Rest, since: Some(now) };
     }
 
     /// The phone sent `prefs`. Turned off, a running fetch and a keep are canceled, and any
@@ -785,6 +830,7 @@ impl Overlay {
         self.refreshing = true;
         self.held_until = None;
         self.plan_at = Some(now);
+        self.origin = Origin { cause: Cause::Refresh, since: Some(now) };
         self.due(now)
     }
 
@@ -800,6 +846,7 @@ impl Overlay {
         self.refresh_queued = false;
         // A running job's report plans.
         self.plan_at = (self.job.is_none() && self.asks()).then_some(end);
+        self.origin = Origin::default();
     }
 
     /// The operator tapped the map at `lat`, `lon`. Returns the read to run: none while the overlay
@@ -1013,12 +1060,20 @@ impl Overlay {
         }
         let (view, zoom) = self.view()?;
         self.plan_at = None;
+        let Origin { cause, since } = std::mem::take(&mut self.origin);
+        let since = since.unwrap_or(now);
         let cancel = Arc::new(AtomicBool::new(false));
         let tiles = Region::covering(view);
-        self.job =
-            Some(Running { cancel: Arc::clone(&cancel), fetching: false, canceled: false, tiles });
+        self.job = Some(Running {
+            cancel: Arc::clone(&cancel),
+            fetching: false,
+            canceled: false,
+            tiles,
+            cause,
+            since,
+        });
         let age = if self.refreshing { Some(MIN_REFETCH) } else { self.prefs.refresh.age() };
-        Some(Job::View(Ask { view, zoom, age, cancel }))
+        Some(Job::View(Ask { view, zoom, age, cancel, cause, since }))
     }
 
     /// Start `order`'s keep in the slot.
@@ -1048,6 +1103,7 @@ impl Overlay {
     pub(crate) fn reported(&mut self, report: Report, now: Instant) -> Option<Job> {
         let job = self.job.take();
         let canceled = job.as_ref().is_some_and(|job| job.canceled);
+        let served = job.as_ref().map(|job| Origin { cause: job.cause, since: Some(job.since) });
         if let Some(stored) = report.stored {
             self.stored = Some(stored);
         }
@@ -1060,6 +1116,12 @@ impl Overlay {
             Outcome::Failed(_) if canceled => Outcome::Failed(FetchError::Canceled),
             outcome => outcome,
         };
+        if self.plan_at.is_none() {
+            // Nothing asked during the job: a commit plans on for what the job served, and any
+            // other ending plans anew. What asked set its own origin.
+            let fetched = matches!(outcome, Outcome::Fetched);
+            self.origin = served.filter(|_| fetched).unwrap_or_default();
+        }
         let next = match outcome {
             Outcome::Fetched => {
                 self.revision += 1;
@@ -1090,6 +1152,7 @@ impl Overlay {
             self.refreshing = true;
             self.held_until = None;
             self.plan_at = Some(now);
+            self.origin = Origin { cause: Cause::Refresh, since: Some(now) };
             return self.due(now);
         }
         // Something asked for a plan during the job, such as a camera: plan for it, though not
@@ -1228,6 +1291,7 @@ impl Overlay {
     /// Plan at once, after any hold, while the overlay asks.
     fn replan(&mut self, now: Instant) {
         self.plan_at = self.asks().then(|| self.after_hold(now));
+        self.origin = Origin::default();
     }
 
     /// Hold automatic requests until `end`, ending a refresh. Returns `end`. An overlay turned off
@@ -1286,11 +1350,19 @@ pub(crate) fn fetch(
     };
     fetching();
     tracing::debug!(tiles = region.tiles(), "fetching WDGWars territories");
-    let outcome = match fetch_region(path, client, region, ask, now) {
+    let fetched = fetch_region(path, client, region, ask, now);
+    let committed = Instant::now();
+    let outcome = match fetched {
         Ok(fetched) => {
             tracing::debug!(
                 tiles = fetched.tiles,
                 cells = fetched.cells,
+                decoded = fetched.decoded,
+                waited_ms = millis(fetched.waited),
+                imported_ms = millis(fetched.imported),
+                trimmed_ms = millis(fetched.trimmed),
+                rest_to_commit_ms = millis(committed.saturating_duration_since(ask.since)),
+                cause = ask.cause.name(),
                 "fetched WDGWars territories"
             );
             Outcome::Fetched
@@ -1374,6 +1446,10 @@ fn keep_with(
                             tracing::debug!(
                                 tiles = fetched.tiles,
                                 cells = fetched.cells,
+                                decoded = fetched.decoded,
+                                waited_ms = millis(fetched.waited),
+                                imported_ms = millis(fetched.imported),
+                                trimmed_ms = millis(fetched.trimmed),
                                 "kept WDGWars territories for offline use"
                             );
                             committed();
@@ -1400,6 +1476,11 @@ fn keep_with(
         }
     };
     KeepReport { outcome, stored: read_stored(path) }
+}
+
+/// `duration` in milliseconds, to a tenth, as a timing log gives it.
+fn millis(duration: Duration) -> f64 {
+    (duration.as_secs_f64() * 10_000.0).round() / 10.0
 }
 
 /// What the whole file at `path` holds: nothing when it is missing or no import has filled it,
@@ -1486,7 +1567,7 @@ pub(crate) fn pick(path: &Path, lat: f64, lon: f64) -> Option<Held> {
 /// The cells and stored tiles in `view` from the territories at `path`, tagged `revision` and
 /// `band`, at most `cap` cells, merged into runs with `merge`. Blocking. A missing file, or one no
 /// import has filled, gives an empty view with no step; a read that fails is logged, without the
-/// view, and gives an empty view.
+/// view, and gives an empty view. Each read logs its time and counts at `debug`.
 pub(crate) fn read_view(
     path: &Path,
     view: Bounds,
@@ -1495,8 +1576,17 @@ pub(crate) fn read_view(
     revision: u64,
     band: TerritoryBand,
 ) -> TerritoryCells {
+    let began = std::time::Instant::now();
+    let read_ms = || millis(began.elapsed());
     let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
+    let nothing = || {
+        tracing::debug!(
+            read_ms = read_ms(),
+            "read no WDGWars territory cells in view: none stored"
+        );
+    };
     if !path.exists() {
+        nothing();
         return empty;
     }
     let read = match Reader::open(path).and_then(|reader| reader.view_in(view, cap, merge)) {
@@ -1508,11 +1598,23 @@ pub(crate) fn read_view(
     };
     let ViewIn { cells, tiles } = read;
     let view = match cells {
-        CellsIn::NoData => return empty,
-        CellsIn::OverCap => return TerritoryCells::TooMany { revision },
+        CellsIn::NoData => {
+            nothing();
+            return empty;
+        }
+        CellsIn::OverCap => {
+            tracing::debug!(
+                read_ms = read_ms(),
+                ?band,
+                merge,
+                cap,
+                "read WDGWars territory cells in view: past the cap"
+            );
+            return TerritoryCells::TooMany { revision };
+        }
         CellsIn::View(view) => view,
     };
-    let cells = view
+    let cells: Vec<CellRun> = view
         .runs
         .iter()
         .map(|run| CellRun {
@@ -1522,7 +1624,7 @@ pub(crate) fn read_view(
             color: run.color.rgb(),
         })
         .collect();
-    let tiles = tiles
+    let tiles: Vec<StoredTile> = tiles
         .iter()
         .map(|tile| StoredTile {
             south: i32::from(tile.lat),
@@ -1532,6 +1634,15 @@ pub(crate) fn read_view(
         .collect();
     let step =
         GridStep { lat: degrees(i64::from(view.lat_step)), lng: degrees(i64::from(view.lng_step)) };
+    tracing::debug!(
+        read_ms = read_ms(),
+        ?band,
+        merge,
+        runs = cells.len(),
+        cells = cells.iter().map(|run| u64::from(run.cells)).sum::<u64>(),
+        tiles = tiles.len(),
+        "read WDGWars territory cells in view"
+    );
     TerritoryCells::View(TerritoryView { revision, band, step: Some(step), cells, tiles })
 }
 
@@ -1938,6 +2049,70 @@ mod tests {
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
     /// The keep's report: `outcome`, the file read as holding nothing.
+    /// The view's ask in `job`.
+    fn view_ask(job: Option<Job>) -> Ask {
+        match job {
+            Some(Job::View(ask)) => ask,
+            _ => panic!("no view's job"),
+        }
+    }
+
+    #[test]
+    fn territory_ask_carries_the_rest_when_camera_rests_and_settle_passes() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let rest = now + Duration::from_secs(3);
+        overlay.camera(camera(9.0), rest);
+        assert!(overlay.due(rest + SETTLE - Duration::from_millis(1)).is_none());
+        let ask = view_ask(overlay.due(rest + SETTLE));
+        assert_eq!((ask.cause, ask.since), (Cause::Rest, rest));
+    }
+
+    #[test]
+    fn territory_ask_keeps_the_first_rest_when_replanned_after_a_commit() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        view_ask(overlay.due(now + SETTLE));
+        // The view needs another region: the commit plans again at once, for the same rest.
+        let committed = now + Duration::from_secs(5);
+        let ask = view_ask(overlay.reported(report(Some(0), true, Outcome::Fetched), committed));
+        assert_eq!((ask.cause, ask.since), (Cause::Rest, now));
+    }
+
+    #[test]
+    fn territory_ask_reads_replan_when_planned_again_after_nothing_due() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        view_ask(overlay.due(now + SETTLE));
+        let ended = now + Duration::from_secs(2);
+        assert!(overlay.reported(report(Some(0), false, Outcome::NothingDue), ended).is_none());
+        let planned = ended + REPLAN_EVERY;
+        let ask = view_ask(overlay.due(planned));
+        assert_eq!((ask.cause, ask.since), (Cause::Replan, planned));
+    }
+
+    #[test]
+    fn territory_ask_reads_refresh_from_the_press_when_refresh_is_pressed() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pressed = now + Duration::from_millis(300);
+        let ask = view_ask(overlay.refresh(pressed));
+        assert_eq!((ask.cause, ask.since), (Cause::Refresh, pressed));
+    }
+
+    /// What a fetch of `region` that stored nothing reports.
+    fn fetched(region: Region) -> Fetched {
+        Fetched {
+            tiles: region.tiles(),
+            cells: 0,
+            skipped: 0,
+            decoded: 0,
+            waited: Duration::ZERO,
+            imported: Duration::ZERO,
+            trimmed: Duration::ZERO,
+        }
+    }
+
     fn kept(outcome: KeepOutcome) -> KeepReport {
         KeepReport { outcome, stored: Some(Stored::default()) }
     }
@@ -2247,7 +2422,7 @@ mod tests {
             || commits.set(commits.get() + 1),
             |region, keep, _into, now| {
                 asked.push((region, keep.to_vec(), now));
-                Ok(Fetched { tiles: region.tiles(), cells: 0, skipped: 0 })
+                Ok(fetched(region))
             },
         );
 
@@ -2286,7 +2461,7 @@ mod tests {
                 if fetches.get() == 2 {
                     Err(FetchError::RegionTooLarge)
                 } else {
-                    Ok(Fetched { tiles: region.tiles(), cells: 0, skipped: 0 })
+                    Ok(fetched(region))
                 }
             },
         );
