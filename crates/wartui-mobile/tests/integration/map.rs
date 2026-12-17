@@ -825,7 +825,7 @@ async fn territory_asks_nothing_when_zoomed_out_past_six() {
     let model = app.model().value.map.territory;
     assert_eq!(site.asked(), 0);
     assert_eq!(model.state, TerritoryState::ZoomedOut);
-    assert_eq!((model.draw_zoom, model.merge_zoom, model.tap_zoom), (6.0, 6.0, 6.0));
+    assert_eq!((model.draw_zoom, model.merge_zoom, model.tap_zoom), (6.0, 7.5, 9.0));
     assert_eq!(model.line, Some(TextLine::new("zoom in to see WDGWars territories", Tone::Hint)));
     app.shutdown().await;
 }
@@ -1183,6 +1183,14 @@ fn cells_at(corners: &[(i32, i32)]) -> String {
     format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
 }
 
+/// The GeoJSON of one run of `cells` seed cells eastward from the south-west corner `corner`.
+fn run_at((lat, lng): (i32, i32), cells: i32) -> String {
+    let (w, s, e, n) = (deg(lng), deg(lat), deg(lng + cells * STEP), deg(lat + STEP));
+    format!(
+        r##"{{"type":"FeatureCollection","features":[{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"#{SEED_COLOR:06x}"}}}}]}}"##
+    )
+}
+
 fn tap(app: &App, point: MapPoint) {
     send(app, MapIntent::Tap(point));
 }
@@ -1329,10 +1337,11 @@ async fn territory_cells_refuses_when_view_holds_more_than_the_cap() {
     let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
     on(&app).await;
 
-    let view = MapBounds { south: 0.0, west: 0.0, north: 4.5, east: 4.99 };
+    let view = MapBounds { south: 0.0, west: 0.0, north: 4.99, east: 4.99 };
     let refused = app.territory_cells(view, 6.0).await;
 
-    assert_eq!(refused, TerritoryCells::TooMany { revision: 0 });
+    let line = TextLine::new("too many WDGWars territories in view: zoom in", Tone::Hint);
+    assert_eq!(refused, TerritoryCells::TooMany { revision: 0, line });
     app.shutdown().await;
 }
 
@@ -1355,7 +1364,7 @@ async fn territory_cells_lists_only_stored_tiles_when_view_spans_an_unstored_til
 }
 
 #[tokio::test(start_paused = true)]
-async fn territory_cells_reads_each_band_when_zoom_is_at_the_draw_boundary_or_below() {
+async fn territory_cells_reads_each_band_when_zoom_crosses_each_boundary() {
     let dir = tempfile::tempdir().expect("temp dir");
     seed_a_and_b(dir.path(), unix_now() - 60);
     let site = Site::answering();
@@ -1363,13 +1372,21 @@ async fn territory_cells_reads_each_band_when_zoom_is_at_the_draw_boundary_or_be
     on(&app).await;
 
     let below = view_of(app.territory_cells(home_view(), 5.99).await);
-    let at = view_of(app.territory_cells(home_view(), 6.0).await);
+    let merged = view_of(app.territory_cells(home_view(), 6.0).await);
+    let merged_last = view_of(app.territory_cells(home_view(), 7.49).await);
+    let cells = view_of(app.territory_cells(home_view(), 7.5).await);
 
     assert_eq!(below.band, TerritoryBand::Hidden);
     assert_eq!((below.step, below.geojson.as_str(), below.tiles), (None, EMPTY, Vec::new()));
-    assert_eq!(at.band, TerritoryBand::Cells);
-    // One gang's neighbors stay two runs: nothing is merged.
-    assert_eq!((at.geojson, at.runs), (cells_at(&[A, B]), 2));
+    // One gang's neighbors are one run of two cells from the draw boundary to the merge one.
+    for view in [&merged, &merged_last] {
+        assert_eq!(view.band, TerritoryBand::Merged);
+        assert_eq!((view.runs, view.cells), (1, 2));
+        assert_eq!(view.geojson, run_at(A, 2));
+    }
+    // From the merge boundary every run is one cell.
+    assert_eq!(cells.band, TerritoryBand::Cells);
+    assert_eq!((cells.geojson, cells.runs, cells.cells), (cells_at(&[A, B]), 2, 2));
     app.shutdown().await;
 }
 

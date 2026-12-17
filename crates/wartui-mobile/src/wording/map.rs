@@ -18,6 +18,9 @@ pub const TERRITORY_NEEDS_KEY: &str = "a WDGWars key is needed";
 /// The camera is zoomed out past where the overlay asks and draws.
 pub const TERRITORY_ZOOM_IN: &str = "zoom in to see WDGWars territories";
 
+/// The view holds more territory cells than a read returns.
+pub const TERRITORY_TOO_MANY: &str = "too many WDGWars territories in view: zoom in";
+
 /// A fetch runs, or is about to.
 pub const TERRITORY_FETCHING: &str = "fetching WDGWars territories";
 
