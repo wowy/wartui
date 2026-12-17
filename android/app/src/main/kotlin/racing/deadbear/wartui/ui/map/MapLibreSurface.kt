@@ -252,8 +252,7 @@ class MapLibreSurface(
         val style = style ?: return
         val cells = timed { source(TERRITORY)?.setGeoJson(drawing.cells) }
         val grid = timed { source(TERRITORY_GRID)?.setGeoJson(drawing.grid) }
-        val drawn = drawing.id != TerritoryDrawing.None.id
-        bench?.territorySet(cells, grid, drawing.cells.length, drawing.grid.length, drawn = drawn, rest = rest)
+        bench?.territorySet(cells, grid, drawing, rest = rest)
         val zooms = TerritoryZooms(drawing)
         if (zooms != territoryZooms) {
             territoryZooms = zooms

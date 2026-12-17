@@ -18,11 +18,18 @@ import kotlin.time.measureTime
  * the wait for vsync. Each frame goes into [FrameStats], and each camera idle logs the frames
  * since the last one. Nothing else runs per frame.
  *
- * A territory set is timed on the main thread, and the first fully rendered frame after it logs
- * the time from the set and, when the drawing answers a rest, from that rest. The rest comes with
- * the drawing, whose follower knows which rest a read served: a rest the padded window already
- * covers is followed by no read, and the next set answers a later change, not it. A rest's read
- * lands once the map is idle, so no frame from before the set is still on its way.
+ * A territory set is timed on the main thread. The first fully rendered frame after it logs the
+ * time from the set and, when the drawing answers a rest, from that rest, to two frames: the first
+ * frame of any kind after the set, and that fully rendered one. The first frame is a lower bound:
+ * MapLibre parses the GeoJSON on a worker, so the cells may not be in it yet. The fully rendered
+ * frame also waits for the basemap's tiles, so the bench measures on-screen times over the grid
+ * basemap, which loads none. The rest comes with the drawing, whose follower knows which rest a
+ * read served: a rest the padded window already covers is followed by no read, and the next set
+ * answers a later change, not it. A rest's read lands once the map is idle, so no frame from
+ * before the set is still on its way.
+ *
+ * The frames line says whether the drawing holds a cell, from its text, not its id: a read of an
+ * empty view makes a new drawing with no cell, and its frames belong with the overlay's off ones.
  */
 class MapBench(
     private val log: BenchLog,
@@ -30,7 +37,7 @@ class MapBench(
 ) {
     private val frames = FrameStats()
 
-    /** The territory set the next fully rendered frame shows, and the rest it answers. */
+    /** The territory set the next fully rendered frame shows, the rest it answers, and its first frame's times. */
     private var shown: Shown? = null
 
     /** Whether the territories drawn hold any cell, for the frames line. */
@@ -54,13 +61,18 @@ class MapBench(
         memBuffers: Int,
     ) {
         frames.add((encodingS + renderingS) * MS_PER_S, drawCalls, memBuffers)
-        if (!fully) return
         val shown = shown ?: return
+        val first = shown.firstFrame ?: shown.elapsed().also { shown.firstFrame = it }
+        if (!fully) return
         this.shown = null
-        val fromSet = shown.set.elapsedNow()
-        val fromRest = shown.rest?.elapsedNow()
+        val now = shown.elapsed()
         log.line {
-            "rendered set_to_rendered_ms=${fromSet.benchMs()}" + fromRest?.let { " rest_to_rendered_ms=${it.benchMs()}" }.orEmpty()
+            "rendered set_to_frame_ms=${first.fromSet.benchMs()} set_to_rendered_ms=${now.fromSet.benchMs()}" +
+                if (first.fromRest != null && now.fromRest != null) {
+                    " rest_to_frame_ms=${first.fromRest.benchMs()} rest_to_rendered_ms=${now.fromRest.benchMs()}"
+                } else {
+                    ""
+                }
         }
     }
 
@@ -71,22 +83,21 @@ class MapBench(
     fun time(block: () -> Unit): Duration = clock.measureTime(block)
 
     /**
-     * The territories were set: the cells' and the grid's times and lengths, and [rest], the
-     * drawing's rest, or null when it answers none.
+     * [drawing] was set, its cells in [cells] and its grid in [grid]; [rest] is the drawing's rest,
+     * or null when it answers none.
      */
     fun territorySet(
         cells: Duration,
         grid: Duration,
-        cellsChars: Int,
-        gridChars: Int,
-        drawn: Boolean,
+        drawing: TerritoryDrawing,
         rest: TimeMark?,
     ) {
-        territoryDrawn = drawn
+        // A string's equals compares lengths first, so a drawing of many cells costs no scan.
+        territoryDrawn = drawing.cells != GeoJson.EMPTY
         shown = Shown(set = clock.markNow(), rest = rest)
         log.line {
             "set set_ms=${(cells + grid).benchMs()} cells_ms=${cells.benchMs()} grid_ms=${grid.benchMs()} " +
-                "cells_chars=$cellsChars grid_chars=$gridChars"
+                "cells_chars=${drawing.cells.length} grid_chars=${drawing.grid.length}"
         }
     }
 
@@ -111,6 +122,16 @@ class MapBench(
     private class Shown(
         val set: TimeMark,
         val rest: TimeMark?,
+    ) {
+        /** The times at the first frame after the set, null until one renders. */
+        var firstFrame: Elapsed? = null
+
+        fun elapsed() = Elapsed(fromSet = set.elapsedNow(), fromRest = rest?.elapsedNow())
+    }
+
+    private class Elapsed(
+        val fromSet: Duration,
+        val fromRest: Duration?,
     )
 
     private companion object {

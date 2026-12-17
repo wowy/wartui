@@ -3,7 +3,8 @@
 # (android/README.md § "A bench build"): it drives the camera, samples memory, and collects the
 # app's `wartui-bench` lines and the library's territory timing lines.
 #
-# Run it with no WDGWars key set. The stored cells still draw, and nothing is fetched: a camera
+# Run it over the grid basemap (`streets on the map` off), which loads no tiles, so a rendered
+# frame waits on the territories alone. Run it with no WDGWars key set. The stored cells still draw, and nothing is fetched: a camera
 # that rests over a tile never stored asks the site for it, whatever the refresh setting.
 #
 # It never takes or writes a coordinate. Place the camera first:
@@ -186,7 +187,7 @@ awk '
 ' "$pairs"
 
 echo "== times (ms): count, median, p90"
-grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
+grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_frame_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_frame_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
     sort -k1,1 -k2,2n |
     awk '
         function report() {

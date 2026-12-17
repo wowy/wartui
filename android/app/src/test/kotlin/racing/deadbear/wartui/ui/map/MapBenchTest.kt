@@ -1,13 +1,32 @@
 package racing.deadbear.wartui.ui.map
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import racing.deadbear.wartui.appcore.BenchLog
+import racing.deadbear.wartui.core.CellRun
+import racing.deadbear.wartui.core.GridStep
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 
 class MapBenchTest {
+    private val step = GridStep(0.5, 0.5)
+
+    /** A drawing of [cells], as the follower builds one for a view. */
+    private fun drawing(cells: List<CellRun>) =
+        TerritoryDrawing(
+            id = 7L,
+            cells = GeoJson.territory(cells, step),
+            grid = GeoJson.EMPTY,
+            drawZoom = 0.0,
+            mergeZoom = 0.0,
+            closest = false,
+        )
+
+    private val oneCell = listOf(CellRun(south = 0.0, west = 0.0, cells = 1u, color = 0x112233u))
+
     private fun counts(vararg frames: Double): IntArray {
         val counts = IntArray(FRAME_EDGES_MS.size + 1)
         for (ms in frames) counts[bucketOf(ms)]++
@@ -111,23 +130,39 @@ class MapBenchTest {
         val lines = mutableListOf<String>()
         val clock = TestTimeSource()
         val bench = MapBench(BenchLog { lines += it() }, clock)
+        val drawn = drawing(oneCell)
         val rest = clock.markNow()
         clock += 30.milliseconds
-        bench.territorySet(cells = 2.milliseconds, grid = 1.milliseconds, cellsChars = 120, gridChars = 40, drawn = true, rest = rest)
+        bench.territorySet(cells = 2.milliseconds, grid = 1.milliseconds, drawing = drawn, rest = rest)
         clock += 5.milliseconds
         bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
-        clock += 5.milliseconds
+        clock += 3.milliseconds
+        bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
+        clock += 2.milliseconds
 
         bench.frame(fully = true, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
         bench.frame(fully = true, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
 
         assertEquals(
             listOf(
-                "set set_ms=3.0 cells_ms=2.0 grid_ms=1.0 cells_chars=120 grid_chars=40",
-                "rendered set_to_rendered_ms=10.0 rest_to_rendered_ms=40.0",
+                "set set_ms=3.0 cells_ms=2.0 grid_ms=1.0 cells_chars=${drawn.cells.length} grid_chars=${GeoJson.EMPTY.length}",
+                "rendered set_to_frame_ms=5.0 set_to_rendered_ms=10.0 rest_to_frame_ms=35.0 rest_to_rendered_ms=40.0",
             ),
             lines,
         )
+    }
+
+    @Test
+    fun `map bench takes the first frame's times from the full frame when it comes first`() {
+        val lines = mutableListOf<String>()
+        val clock = TestTimeSource()
+        val bench = MapBench(BenchLog { lines += it() }, clock)
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        clock += 4.milliseconds
+
+        bench.frame(fully = true, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
+
+        assertEquals("rendered set_to_frame_ms=4.0 set_to_rendered_ms=4.0", lines.last())
     }
 
     @Test
@@ -136,15 +171,44 @@ class MapBenchTest {
         val clock = TestTimeSource()
         val bench = MapBench(BenchLog { lines += it() }, clock)
         val rest = clock.markNow()
-        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true, rest = rest)
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = rest)
         bench.frame(fully = true, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
         lines.clear()
 
         // A rest was seen, but this drawing answers a change to the overlay alone.
-        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true, rest = null)
-        clock += 7.milliseconds
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        clock += 2.milliseconds
+        bench.frame(fully = false, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
+        clock += 5.milliseconds
         bench.frame(fully = true, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
 
-        assertEquals("rendered set_to_rendered_ms=7.0", lines.last())
+        assertEquals("rendered set_to_frame_ms=2.0 set_to_rendered_ms=7.0", lines.last())
+    }
+
+    @Test
+    fun `map bench logs frames as territory none when an empty view's drawing is set`() {
+        val lines = mutableListOf<String>()
+        val bench = MapBench(BenchLog { lines += it() }, TestTimeSource())
+        val empty = drawing(emptyList())
+        // A read of an empty view gives a new drawing, not the None one.
+        assertNotEquals(TerritoryDrawing.None, empty)
+
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = empty, rest = null)
+        bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
+        bench.idle()
+
+        assertTrue(lines.last().startsWith("frames cause=idle territory=none "), lines.last())
+    }
+
+    @Test
+    fun `map bench logs frames as territory drawn when a drawing holds a cell`() {
+        val lines = mutableListOf<String>()
+        val bench = MapBench(BenchLog { lines += it() }, TestTimeSource())
+
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
+        bench.idle()
+
+        assertTrue(lines.last().startsWith("frames cause=idle territory=drawn "), lines.last())
     }
 }
