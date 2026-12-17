@@ -49,7 +49,8 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
  * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
  * UPDATE's YES asks for notifications through [notifications] once it sends the update, as Start
- * does, so the update's notification shows in the shade.
+ * does, so the update's notification shows in the shade. The prompter says why before Android's
+ * dialog, and the update runs whatever the operator answers to either.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *

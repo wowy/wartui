@@ -50,6 +50,8 @@ import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PlatformPermissionGate
 import racing.deadbear.wartui.platform.permissions.PreferencesAskedStore
+import racing.deadbear.wartui.platform.permissions.PreferencesSkippedMessages
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
@@ -102,7 +104,17 @@ class WartuiApplication : Application() {
     lateinit var prompter: LocationPrompter
         private set
 
-    /** The notification request a capture's start makes. */
+    /**
+     * The messages saying why before Android's permission dialogs that the operator answered NO
+     * THANKS, for the prompters that show them and the Settings tab, which shows them again.
+     */
+    lateinit var skippedMessages: SkippedMessages
+        private set
+
+    /**
+     * The notification request a capture's start and an update's confirm make, after the message
+     * saying why, which the shell shows.
+     */
     lateinit var notifications: NotificationPrompter
         private set
 
@@ -163,7 +175,8 @@ class WartuiApplication : Application() {
         val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this), prompts)
         permissions = gate
         prompter = LocationPrompter(gate)
-        notifications = NotificationPrompter(gate)
+        skippedMessages = PreferencesSkippedMessages(this)
+        notifications = NotificationPrompter(gate, skippedMessages)
         // The store's file is read and written on its scope, so that scope runs on the I/O pool.
         val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
         phonePrefs =

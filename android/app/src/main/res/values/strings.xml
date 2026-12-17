@@ -36,6 +36,11 @@
     <string name="confirm_yes">yes</string>
     <string name="confirm_no">no</string>
 
+    <!-- Why Wartui asks for notifications, shown before Android's dialog, and its answers. -->
+    <string name="notifications_why">Wartui shows a notification while a capture or an update runs, so you can see it and get back to it with the screen off.</string>
+    <string name="notifications_continue">continue</string>
+    <string name="notifications_no_thanks">no thanks</string>
+
     <!-- The tabs. -->
     <string name="tab_device">Device</string>
     <string name="tab_scan">Scan</string>
@@ -276,6 +281,9 @@
     <string name="settings_map">map</string>
     <string name="settings_api_keys">api keys</string>
     <string name="settings_excluded">excluded ssids (%1$d)</string>
+    <!-- Clears every NO THANKS on a message that says why before Android's permission dialog. -->
+    <string name="settings_show_skipped">SHOW SKIPPED MESSAGES AGAIN</string>
+    <string name="settings_show_skipped_note">Messages you answered no thanks show again at the next Start or UPDATE.</string>
     <!-- The mark on a row that opens a page. -->
     <string name="settings_open_page">&gt;</string>
     <!-- The tab's buttons. -->

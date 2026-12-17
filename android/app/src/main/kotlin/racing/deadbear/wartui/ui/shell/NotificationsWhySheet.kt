@@ -1,0 +1,48 @@
+package racing.deadbear.wartui.ui.shell
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import racing.deadbear.wartui.R
+import racing.deadbear.wartui.ui.kit.ConfirmSheet
+import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
+import racing.deadbear.wartui.ui.kit.PreviewFrame
+
+/**
+ * Why Wartui asks for notifications, before Android's dialog, which says nothing of why. A swipe,
+ * back or a tap outside answers nothing ([onDismiss]), unlike the kit's other sheets: NO THANKS
+ * holds until Settings resets it, so only the button may say it.
+ */
+@Composable
+fun NotificationsWhySheet(
+    onContinue: () -> Unit,
+    onNoThanks: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ConfirmSheet(
+        line = stringResource(R.string.notifications_why),
+        onYes = onContinue,
+        onNo = onNoThanks,
+        modifier = modifier,
+        yes = stringResource(R.string.notifications_continue),
+        no = stringResource(R.string.notifications_no_thanks),
+        onDismiss = onDismiss,
+    )
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun NotificationsWhySheetPreview() {
+    PreviewFrame {
+        ConfirmSheetContent(
+            line = stringResource(R.string.notifications_why),
+            yes = stringResource(R.string.notifications_continue),
+            no = stringResource(R.string.notifications_no_thanks),
+            destructive = false,
+            onYes = {},
+            onNo = {},
+        )
+    }
+}

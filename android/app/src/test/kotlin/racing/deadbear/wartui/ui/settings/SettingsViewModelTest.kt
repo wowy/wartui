@@ -60,6 +60,7 @@ import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -75,11 +76,15 @@ class SettingsViewModelTest {
 
     @Mock private lateinit var gate: PermissionGate
 
+    @Mock private lateinit var skipped: SkippedMessages
+
     private val dispatcher = StandardTestDispatcher()
 
     private val models = MutableStateFlow(appModel())
 
     private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
 
     @BeforeEach
     fun setUp() {
@@ -95,7 +100,8 @@ class SettingsViewModelTest {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate)).also { advanceUntilIdle() }
+        whenever(skipped.skipped).thenReturn(held)
+        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate), skipped).also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -414,6 +420,34 @@ class SettingsViewModelTest {
             val settings = viewModel()
 
             assertNull(settings.uiState.value.prefs)
+        }
+
+    @Test
+    fun `settings view model shows skipped messages when the store holds one`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+            assertFalse(settings.uiState.value.skippedMessages)
+
+            held.value = setOf(AppPermission.Notifications)
+            advanceUntilIdle()
+            assertTrue(settings.uiState.value.skippedMessages)
+
+            held.value = emptySet()
+            advanceUntilIdle()
+            assertFalse(settings.uiState.value.skippedMessages)
+        }
+
+    @Test
+    fun `settings view model shows every skipped message again when button is tapped`() =
+        runTest(dispatcher) {
+            held.value = setOf(AppPermission.Notifications)
+            val settings = viewModel()
+
+            settings.showSkippedMessages()
+
+            verify(skipped).showAll()
+            // The phone's own: nothing is staged in the core.
+            verify(core, never()).send(any())
         }
 
     @Test

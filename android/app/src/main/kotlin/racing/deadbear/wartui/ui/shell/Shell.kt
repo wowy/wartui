@@ -61,6 +61,8 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
  * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
  * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
+ * The message saying why notifications are asked is a sheet drawn here too, since Start and UPDATE
+ * ask from different tabs.
  */
 @Composable
 fun Shell(
@@ -186,6 +188,13 @@ fun Shell(
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
         )
+        if (header.explainingNotifications) {
+            NotificationsWhySheet(
+                onContinue = shell::continueNotifications,
+                onNoThanks = shell::noThanksNotifications,
+                onDismiss = shell::dismissNotifications,
+            )
+        }
     }
 }
 
@@ -408,6 +417,7 @@ private fun SettingsRoute(
                 onCancelFormat = settings::cancelFormat,
                 onApply = settings::apply,
                 onDiscard = settings::discard,
+                onShowSkippedMessages = settings::showSkippedMessages,
             ),
     )
 }

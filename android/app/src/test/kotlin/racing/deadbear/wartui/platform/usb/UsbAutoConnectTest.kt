@@ -298,11 +298,11 @@ class UsbAutoConnectTest {
             sent(0)
         }
 
-    /** The Device tab over [gate], with Bluetooth granted. */
+    /** The Device tab over [gate], with Bluetooth granted. No test here reaches the notification message. */
     private fun viewModel(gate: UsbGate): DeviceViewModel {
         val permissions = mock<PermissionGate>()
         whenever(permissions.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)))
-        return DeviceViewModel(core, permissions, NotificationPrompter(permissions), gate, mock())
+        return DeviceViewModel(core, permissions, NotificationPrompter(permissions, mock()), gate, mock())
     }
 
     /** The operator makes [choice] on the Device tab while a granted device at launch is attached. */
