@@ -28,11 +28,12 @@ use jiff::Timestamp;
 use jiff::tz::Offset;
 use wartui_app::capture::{self, PREFIX, SUFFIX};
 use wartui_app::export::{ExportError, Exported, NodeNames, OutName};
-use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary};
+use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportFilter, ExportSummary, SourceStats};
+use wartui_core::record::{SourceId, SourceKind};
 use wartui_core::store::{Connection, is_simulated, open_readonly};
 
 use crate::config::{self, Config};
-use crate::text::thousands;
+use crate::text::{source_name, thousands};
 
 /// Which capture to read and which of its rows to send, shared by `export`, `analyze` and
 /// `upload` so all three read a capture the same way.
@@ -243,7 +244,8 @@ fn report(summary: &ExportSummary, files: &[PathBuf], names: &NodeNames) -> Stri
 }
 
 /// Everything [`report`] says after its first line: what the capture held, by kind,
-/// position source, node and span. Nodes go by `names`, in slot order.
+/// position source, node, source and span. Nodes go by `names`, in slot order. The sources show
+/// only when the capture holds one beside the fleet, so a fleet-only report reads as it always has.
 pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
     use std::fmt::Write as _;
 
@@ -251,6 +253,13 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
 
     let (wifi, bands) = (&summary.wifi, &summary.wifi_bands);
     if wifi.sightings > 0 {
+        // 6 GHz shows only when a capture holds some, as `other` does: the nodes hear no 6 GHz, so
+        // a report of theirs alone reads as it always has.
+        let ghz6 = if bands.ghz6 > 0 {
+            format!(", 6 GHz {}", thousands(bands.ghz6))
+        } else {
+            String::new()
+        };
         let other = if bands.other > 0 {
             format!(", other {}", thousands(bands.other))
         } else {
@@ -258,7 +267,7 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
         };
         let _ = writeln!(
             text,
-            "  {:<9}{:>8} networks (2.4 GHz {}, 5 GHz {}{other})  {} sightings  {} rows",
+            "  {:<9}{:>8} networks (2.4 GHz {}, 5 GHz {}{ghz6}{other})  {} sightings  {} rows",
             "Wi-Fi",
             thousands(wifi.networks),
             thousands(bands.ghz2_4),
@@ -322,10 +331,41 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
         let _ = writeln!(text, "{line}");
     }
 
+    if summary.sources.iter().any(|source| !is_fleet(source)) {
+        let labels: Vec<&str> = summary.sources.iter().map(source_label).collect();
+        let width = labels.iter().map(|label| label.len()).max().unwrap_or(0);
+        for (n, (source, label)) in summary.sources.iter().zip(labels).enumerate() {
+            let heading = if n == 0 { "sources" } else { "" };
+            let mut line = format!("  {heading:<11}{label:<width$}");
+            if source.wifi > 0 {
+                let _ = write!(line, "  wifi {}", thousands(source.wifi));
+            }
+            if source.ble > 0 {
+                let _ = write!(line, "  ble {}", thousands(source.ble));
+            }
+            let _ = writeln!(text, "{line}");
+        }
+    }
+
     if let (Some(first), Some(last)) = (summary.first_rx, summary.last_rx) {
         let _ = writeln!(text, "  {:<11}{}", "span", span(first, last));
     }
     text
+}
+
+/// Whether `source` is the fleet: its row says so, or it has the fleet's id, which every capture
+/// gives its nodes whether or not the row was written.
+fn is_fleet(source: &SourceStats) -> bool {
+    source.id == SourceId::FLEET || source.kind == Some(SourceKind::Fleet)
+}
+
+/// What the report calls `source`, as the operator knows it.
+fn source_label(source: &SourceStats) -> &'static str {
+    if is_fleet(source) {
+        source_name(Some(SourceKind::Fleet), None)
+    } else {
+        source_name(source.kind, source.radio)
+    }
 }
 
 /// The capture's first and last sighting in UTC, and how long lay between them. The
@@ -390,7 +430,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use wartui_app::export::{NodeNames, OutName};
-    use wartui_core::export::{Bands, ExportSummary, KindStats, NodeStats, Positions};
+    use wartui_core::export::{Bands, ExportSummary, KindStats, NodeStats, Positions, SourceStats};
+    use wartui_core::record::{SourceId, SourceKind, SourceRadio};
     use wartui_proto::bus::{NodeBoard, Slot};
 
     use super::{
@@ -429,12 +470,13 @@ mod tests {
             unpositioned: 0,
             wifi: KindStats { networks: 38_211, sightings: 3_900_112, rows: 41_002 },
             ble: KindStats { networks: 6_402, sightings: 112_233, rows: 6_950 },
-            wifi_bands: Bands { ghz2_4: 30_100, ghz5: 9_804, other: 0 },
+            wifi_bands: Bands { ghz2_4: 30_100, ghz5: 9_804, ghz6: 0, other: 0 },
             positions: Positions { gps: 3_896_000, platform: 0, fixed: 0, none: 116_345 },
             nodes: vec![
                 NodeStats { slot: slot(0, 0), wifi: 0, ble: 112_233 },
                 NodeStats { slot: slot(0, 1), wifi: 3_900_112, ble: 0 },
             ],
+            sources: vec![fleet(3_900_112, 112_233)],
             // 2026-09-30 19:02 to 23:48 UTC.
             first_rx: Some(1_790_794_920_000),
             last_rx: Some(1_790_812_080_000),
@@ -444,6 +486,69 @@ mod tests {
             excluded_ssid: 0,
             wifi_channel_zero: 0,
         }
+    }
+
+    /// The fleet's totals, its row written.
+    fn fleet(wifi: u64, ble: u64) -> SourceStats {
+        SourceStats { id: SourceId::FLEET, kind: Some(SourceKind::Fleet), radio: None, wifi, ble }
+    }
+
+    #[test]
+    fn export_report_lists_sources_when_capture_has_host_source() {
+        let mut summary = evening();
+        summary.sources.push(SourceStats {
+            id: SourceId(2),
+            kind: Some(SourceKind::Phone),
+            radio: Some(SourceRadio::Wifi),
+            wifi: 1_204,
+            ble: 0,
+        });
+        let text = report(&summary, &one(), &bus_names());
+        assert!(
+            text.contains(concat!(
+                "\n    A2  wifi 3,900,112\n",
+                "  sources    nodes        wifi 3,900,112  ble 112,233\n",
+                "             phone Wi-Fi  wifi 1,204\n",
+                "  span ",
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn export_report_names_fleet_as_nodes_when_its_row_is_missing() {
+        let mut summary = evening();
+        summary.sources = vec![
+            SourceStats { kind: None, ..fleet(3_900_112, 112_233) },
+            SourceStats { id: SourceId(2), kind: None, radio: None, wifi: 5, ble: 0 },
+        ];
+        let text = report(&summary, &one(), &bus_names());
+        assert!(text.contains("  sources    nodes           wifi 3,900,112"), "{text}");
+        assert!(text.contains("             another source  wifi 5\n"), "{text}");
+    }
+
+    #[test]
+    fn export_report_omits_sources_when_only_fleet_heard() {
+        let mut summary = evening();
+        // A fleet whose row was lost is still the fleet.
+        summary.sources = vec![SourceStats { kind: None, ..fleet(3_900_112, 112_233) }];
+        let text = report(&summary, &one(), &bus_names());
+        assert!(!text.contains("sources"), "{text}");
+        assert_eq!(text, report(&evening(), &one(), &bus_names()));
+    }
+
+    #[test]
+    fn export_report_shows_6_ghz_when_networks_heard_there() {
+        let mut summary = evening();
+        summary.wifi_bands.ghz6 = 1_500;
+        let text = report(&summary, &one(), &bus_names());
+        assert!(
+            text.contains(
+                "  Wi-Fi      38,211 networks (2.4 GHz 30,100, 5 GHz 9,804, 6 GHz 1,500)  \
+                 3,900,112 sightings  41,002 rows\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

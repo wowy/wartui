@@ -1016,13 +1016,15 @@ mod tests {
 
     use flate2::read::GzDecoder;
     use wartui_core::export::{ExportFilter, ExportSummary, wigle_csv};
+    use wartui_core::record::{SourceId, SourceKind, SourceRadio};
     use wartui_core::store::{
         StoreError, UploadSite, last_upload, open_readonly, open_readwrite, record_upload,
         set_upload_result,
     };
 
     use super::testing::{
-        EPOCH_MS, capture, capture_simulated, part, prepared, serve_once, serve_sequence, sighting,
+        EPOCH_MS, PHONE, capture, capture_simulated, part, phone_sighting, phone_source, prepared,
+        serve_once, serve_sequence, sighting,
     };
     use super::{
         Consent, Credentials, Endpoints, Job, Missing, Options, Outcome, PartOutcome, PartsDir,
@@ -1648,6 +1650,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = capture(dir.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, None)]);
         assert!(matches!(prepare_one(&keyed(), &db, false), Prepare::NoRows(_)));
+    }
+
+    #[test]
+    fn upload_prepare_counts_host_source_sighting_when_capture_holds_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = vec![
+            phone_source(),
+            sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS + 1_000, Some(37.0)),
+            phone_sighting([0x02, 0, 0, 0, 0, 2], EPOCH_MS + 2_000, Some(37.0)),
+        ];
+        let db = capture(dir.path(), records);
+        let prepared = prepare_one(&keyed(), &db, false).ready();
+        let summary = prepared.summary();
+        assert_eq!((summary.rows, summary.wifi.rows), (2, 2));
+        assert_eq!(summary.wifi_bands.ghz6, 1);
+        let sources: Vec<_> =
+            summary.sources.iter().map(|s| (s.id, s.kind, s.radio, s.wifi, s.ble)).collect();
+        // The capture holds no fleet row, so the fleet's sightings count under its id alone.
+        assert_eq!(
+            sources,
+            [
+                (SourceId::FLEET, None, None, 1, 0),
+                (PHONE, Some(SourceKind::Phone), Some(SourceRadio::Wifi), 1, 0),
+            ]
+        );
     }
 
     #[test]

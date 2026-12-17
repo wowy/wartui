@@ -169,8 +169,22 @@ error, led by the sightings and the rows they fold into and the files written,
 `written to 3 files:` and a line for each. Then come distinct Wi-Fi networks (per band) and
 Bluetooth devices, sightings of each, rows of each, sightings by position source, what each node
 heard, and the capture's span. These totals cover accepted Wi-Fi and BLE sightings, including those
-without a position. A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not
-to submit the export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
+without a position. The bands are 2.4 and 5 GHz, then `6 GHz` and `other` only when a capture holds
+some: a source beside the nodes, such as a phone's Wi-Fi, can hear 6 GHz, and `other` counts
+networks heard with no known frequency. A capture with such a source adds a `sources` block after
+the nodes, the sightings each source heard, the nodes first:
+
+```
+  sources    nodes        wifi 3,900,112  ble 112,233
+             phone Wi-Fi  wifi 1,204
+```
+
+Every source competes for a network's row, so the strongest positioned sighting wins whoever heard
+it, and a network only a phone heard is exported like any other. A 6 GHz row's `Channel` is its own
+channel number and its `Frequency` its center, `37` and `6135`, as WiGLE's format defines them.
+
+A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not to submit the
+export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
 and a note says how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left
 out and counted in a warning. They remain in the capture and count towards the upload cutoff, but not
 the totals above. Locally administered unicast Wi-Fi and BLE random addresses remain exportable.

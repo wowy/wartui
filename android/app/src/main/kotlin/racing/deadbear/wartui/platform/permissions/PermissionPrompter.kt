@@ -10,7 +10,10 @@ import kotlinx.coroutines.sync.Mutex
  * Asks for [permission] once an operator's action needs it, after a message saying why
  * ([explaining]), since Android's dialog says nothing of why. The message lives here, not in a
  * caller, so no action that asks can skip it. The caller's own work goes on whatever the answer:
- * each sends its intent or opens its tab before calling [onAction].
+ * one that needs the grant, as a Bluetooth connect does, waits for [onAction] to return, and any
+ * other sends its intent or opens its tab first. A caller that needs the grant never runs beside
+ * another one asking, since [onAction] returns at once while another holds it: the Device tab keeps
+ * one Bluetooth choice at a time, and a new one waits for the last to finish.
  *
  * - CONTINUE ([proceed]) opens Android's dialog.
  * - NO THANKS ([noThanks]) asks nothing, and the message stays down until Settings shows skipped

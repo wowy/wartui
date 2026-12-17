@@ -193,5 +193,16 @@ Bluetooth source benches them.
 
 ## In the export
 
-Every source competes for a network's best signal and position. A network only a host source
-heard is exported. Totals are kept per source beside the per-slot ones.
+- **Every source competes for a network's best signal and position.** The fold has no source
+  filter: a window's row is its strongest positioned sighting, whoever heard it.
+- **A network only a host source heard is exported**, like any other.
+- **A band is read from `freq_mhz`**: 2,400 to 2,500 MHz is 2.4 GHz, 4,900 to 5,900 MHz is 5 GHz
+  and 5,925 to 7,125 MHz is 6 GHz. NULL, or anything else, is no known band.
+- **A 6 GHz row's `Channel` is its own channel number, and its `Frequency` its center MHz**:
+  `37` and `6135`. WiGLE's v1.6 format defines `Channel` as "Integer channel value for the
+  observed signal" and `Frequency` as "Integer center frequency value in MHz for the observed
+  signal", and WiGLE's own Android app writes a 6 GHz row the same way. A row with no frequency
+  gets a blank `Frequency`.
+- **Totals are kept per source beside the per-slot ones.** A row with no slot counts in its
+  source's total. `wartui analyze` and an upload's confirmation list them when a capture holds a
+  source beside the fleet.

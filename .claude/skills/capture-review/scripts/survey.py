@@ -90,16 +90,29 @@ SCAN_CHANNELS = [
 # nodes.
 BUSY_FIVE_GHZ = [36, 44, 157, 100, 149, 153, 48, 40, 161, 112]
 
-# The channel groups the yield section splits a capture by, in print order.
+# The channel groups the yield section splits a capture by, in print order: the fleet's scan-table
+# channels. A source beside the nodes may hear 6 GHz, which the yield section counts beside them.
 GROUPS = ("2.4 GHz", "busy 5 GHz", "quiet 5 GHz")
 
-# The index into GROUPS of a row's `channel`, as SQL.
-GROUP_SQL = (f"CASE WHEN channel <= 14 THEN 0 WHEN channel IN "
-             f"({','.join(map(str, BUSY_FIVE_GHZ))}) THEN 1 ELSE 2 END")
+# Mirrors export::wifi_band in crates/wartui-core/src/export.rs: each band's center frequencies, in
+# MHz. A band is read from `freq_mhz`, since a 6 GHz channel number is also a 2.4 or 5 GHz one.
+GHZ2_4_MHZ = (2400, 2500)
+GHZ5_MHZ = (4900, 5900)
+GHZ6_MHZ = (5925, 7125)
 
-# The rows a group counts, as SQL: Wi-Fi sightings naming a scan-table channel. A beacon naming
-# any other number is in no group; the observations section flags those.
-GROUPED_SQL = f"kind='wifi' AND channel IN ({','.join(map(str, SCAN_CHANNELS))})"
+# The index into GROUPS of a row, read from its `freq_mhz`, as SQL.
+GROUP_SQL = (f"CASE WHEN freq_mhz BETWEEN {GHZ2_4_MHZ[0]} AND {GHZ2_4_MHZ[1]} THEN 0 "
+             f"WHEN freq_mhz IN ({','.join(str(5000 + 5 * c) for c in BUSY_FIVE_GHZ)}) THEN 1 "
+             "ELSE 2 END")
+
+# The rows a group counts, as SQL: Wi-Fi sightings on a scan-table channel at a 2.4 or 5 GHz
+# frequency, so a 6 GHz row whose number the table shares is in none. A beacon naming any other
+# number is in no group either; the observations section flags those.
+GROUPED_SQL = (f"kind='wifi' AND channel IN ({','.join(map(str, SCAN_CHANNELS))}) "
+               f"AND freq_mhz BETWEEN {GHZ2_4_MHZ[0]} AND {GHZ5_MHZ[1]}")
+
+# The 6 GHz rows the yield section counts beside the groups, as SQL.
+GHZ6_SQL = f"kind='wifi' AND freq_mhz BETWEEN {GHZ6_MHZ[0]} AND {GHZ6_MHZ[1]}"
 
 # The floor section's line between a weak decode and a strong one, in dBm. A healthy C5 decodes
 # down to about -92, so 30-70% of the networks it hears on a channel have their strongest
@@ -139,7 +152,8 @@ FRAMES_DROP = 0.5
 
 
 def channel_group(channel):
-    """The index into GROUPS of `channel`."""
+    """The index into GROUPS of `channel`, a scan-table channel: from a node's assignment or listen
+    rows, or from a row GROUPED_SQL keeps, none of them 6 GHz."""
     if channel <= 14:
         return 0
     return 1 if channel in BUSY_FIVE_GHZ else 2
@@ -1536,15 +1550,18 @@ def observations(db, ctx):
         flag("WARN", "decode", f"{mcast} wifi observations whose bssid has the multicast bit set",
              "SELECT hex(bssid), COUNT(*) FROM observation WHERE kind='wifi' AND "
              "instr('13579BDF', substr(hex(bssid), 2, 1)) > 0 GROUP BY 1")
-    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND channel NOT IN "
-               f"({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
+    # A node's rows only: a node tunes only the scan table, so a channel outside it is a decode
+    # to look at. A source beside the nodes hears what its radio hears, 6 GHz included.
+    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND slot IS NOT NULL "
+               f"AND channel NOT IN ({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
     if off:
         print("  channels outside the scan table: "
               + "  ".join(f"{c}:{n}" for c, n in off))
         flag("WARN", "decode",
-             f"{sum(n for _, n in off)} wifi observations on channels outside the scan table "
+             f"{sum(n for _, n in off)} node wifi observations on channels outside the scan table "
              f"{[c for c, _ in off]}",
-             "SELECT channel, slot, COUNT(*) FROM observation WHERE channel NOT IN (...) "
+             "SELECT channel, slot, COUNT(*) FROM observation WHERE slot IS NOT NULL "
+             "AND channel NOT IN (...) "
              "GROUP BY 1, 2")
 
     rev = db.one("SELECT COUNT(*) FROM (SELECT rx_at - LAG(rx_at) OVER (ORDER BY id) d "
@@ -1698,7 +1715,7 @@ def channel_yield(db, ctx):
                          f"WHERE {GROUPED_SQL} GROUP BY 1"))
     # One stored row, and so one channel. A node reports a network again only after a 5 dB gain
     # or a minute, so one row is not proof of one visit.
-    single = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(*) FROM (SELECT bssid, MIN(channel) channel "
+    single = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(*) FROM (SELECT bssid, MIN(freq_mhz) freq_mhz "
                        f"FROM observation WHERE {GROUPED_SQL} GROUP BY bssid "
                        "HAVING COUNT(*) = 1) GROUP BY 1"))
     time = radio_time(db, ctx)
@@ -1708,7 +1725,11 @@ def channel_yield(db, ctx):
         one = single.get(g, 0)
         print(f"  {title:<12} {pct(time[g], sum(time)):>10}  {n:>8} {pct(n, total):>7}  "
               f"{one:>8} {pct(one, n):>7}")
-    per = db.q("SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE kind='wifi' "
+    # No node tunes 6 GHz, so it has no radio time: only a source beside the nodes hears it.
+    six = db.one(f"SELECT COUNT(DISTINCT bssid) FROM observation WHERE {GHZ6_SQL}") or 0
+    if six:
+        print(f"  {'6 GHz':<12} {'-':>10}  {six:>8} {pct(six, total):>7}")
+    per = db.q(f"SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE {GROUPED_SQL} "
                "GROUP BY 1 ORDER BY 2 DESC")
     for g, title in enumerate(GROUPS):
         mine = [(c, n) for c, n in per if c in SCAN_CHANNELS and channel_group(c) == g]

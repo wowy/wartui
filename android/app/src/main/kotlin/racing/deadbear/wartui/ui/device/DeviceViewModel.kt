@@ -28,6 +28,7 @@ import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -45,12 +46,13 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * its YES reads the model again before sending.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
- * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
- * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
- * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
- * UPDATE's YES asks for notifications through [notifications] once it sends the update, as Start
- * does, so the update's notification shows in the shade. The prompter says why before Android's
- * dialog, and the update runs whatever the operator answers to either.
+ * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
+ * send their intent whatever the answer. NO THANKS, a swipe or a refusal still sends it, and the
+ * radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here
+ * asks for location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks
+ * nothing. UPDATE's YES asks for notifications through [notifications] once it sends the update,
+ * as Start does, so the update's notification shows in the shade. Each prompter says why before
+ * Android's dialog, and the update runs whatever the operator answers to either.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
@@ -75,6 +77,7 @@ import racing.deadbear.wartui.platform.usb.UsbState
 class DeviceViewModel(
     private val core: AppCore,
     private val gate: PermissionGate,
+    private val bluetooth: BluetoothPrompter,
     private val notifications: NotificationPrompter,
     private val usb: UsbGate,
     private val screens: SystemScreens,
@@ -117,7 +120,7 @@ class DeviceViewModel(
 
     fun find() {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.FindBridges)
         }
     }
@@ -125,7 +128,7 @@ class DeviceViewModel(
     /** Connect to the nearby device keyed [key]. */
     fun pick(key: String) {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.Connect(key))
         }
     }
@@ -299,16 +302,23 @@ class DeviceViewModel(
 
     /**
      * Run [act], the operator's latest choice of link, in place of any that still waits. Only the
-     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there.
+     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there. [act]
+     * waits for the replaced wait to finish, since its cleanup, such as a prompter's lock, must be
+     * released before the new choice asks.
      */
     private fun choose(
         choosing: Choosing,
         act: suspend () -> Unit,
     ) {
-        choice?.wait?.cancel()
+        val previous = choice?.wait
+        previous?.cancel()
         if (choosing != Choosing.Usb) usb.otherLinkChosen()
         // Started once noted: on the main thread it runs at once, and the grant watch reads the note.
-        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) { act() }
+        val wait =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                act()
+            }
         choice = Choice(choosing, wait)
         wait.start()
     }
@@ -323,12 +333,8 @@ class DeviceViewModel(
     private fun waiting(choosing: Choosing): Boolean = choice?.let { it.choosing == choosing && it.wait.isActive } ?: false
 
     private suspend fun retry(bridge: String?) {
-        askBluetoothIfNeverAsked()
+        bluetooth.onAction()
         send(bridge?.let { DeviceIntent.Connect(it) } ?: DeviceIntent.FindBridges)
-    }
-
-    private suspend fun askBluetoothIfNeverAsked() {
-        if (gate.state.value.bluetooth == Grant.NotAsked) gate.request(AppPermission.Bluetooth)
     }
 
     private fun send(intent: DeviceIntent) = core.send(WartuiIntent.Device(intent))
