@@ -586,6 +586,20 @@ pub const SETTINGS_SAVED: &str = "settings applied and saved";
 /// Either Settings' notice once its rows are applied and the save failed.
 pub const SETTINGS_NOT_SAVED: &str = "settings applied, not saved";
 
+/// What an apply that turns wardrive esp on adds to its notice: what the service costs.
+pub const WARDRIVE_ESP_OPEN: &str = "; open to any phone in range";
+
+/// Either Settings' notice once its rows are applied: whether the save landed, and with
+/// `esp_opened`, an apply that turned wardrive esp on, what that costs.
+#[must_use]
+pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
+    let mut line = (if saved { SETTINGS_SAVED } else { SETTINGS_NOT_SAVED }).to_owned();
+    if esp_opened {
+        line.push_str(WARDRIVE_ESP_OPEN);
+    }
+    line
+}
+
 /// A Home item, the link one showing `link`.
 #[must_use]
 pub const fn home_item(item: HomeItem, link: Link) -> &'static str {

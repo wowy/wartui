@@ -782,6 +782,16 @@ fn wording_is_plain_when_settings_are_opened_from_home_or_applied() {
     for text in [wording::SETTINGS_SAVED, wording::SETTINGS_NOT_SAVED] {
         assert_plain(text);
     }
+    // An apply that turns wardrive esp on says what it costs, saved or not.
+    for (saved, said) in [
+        (true, "settings applied and saved; open to any phone in range"),
+        (false, "settings applied, not saved; open to any phone in range"),
+    ] {
+        assert_eq!(wording::settings_notice(saved, true), said);
+        assert_plain(&wording::settings_notice(saved, true));
+        let short = if saved { wording::SETTINGS_SAVED } else { wording::SETTINGS_NOT_SAVED };
+        assert_eq!(wording::settings_notice(saved, false), short);
+    }
 }
 
 #[test]

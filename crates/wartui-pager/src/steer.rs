@@ -18,9 +18,11 @@
 //! the same rules. A save there has no device to tell, so it never finds the engine busy.
 //!
 //! **Either Settings' notice says only whether the settings were applied and saved**
-//! ([`wording::SETTINGS_SAVED`], [`wording::SETTINGS_NOT_SAVED`]). The operator has just set each
-//! row, so naming them again says nothing new, and a line that lists them runs past the Pager's
-//! width. The save's error is neither shown nor logged, since a toml error can quote a key.
+//! ([`wording::settings_notice`]). The operator has just set each row, so naming them again says
+//! nothing new, and a line that lists them runs past the Pager's width. The one exception is an
+//! apply that turns wardrive esp on: the service lets any nearby phone take the device's Bluetooth
+//! connection, so the line says what it costs, as the terminal's settings do. The save's error is
+//! neither shown nor logged, since a toml error can quote a key.
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
@@ -68,8 +70,8 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                     ui.pager_screen = screen;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
                     // The error is not shown or logged (the module's `//!`).
-                    let (said, tone) = saved_notice(applied.saved.is_ok());
-                    ui.say_in(said.to_owned(), now, tone);
+                    let esp_opened = edit.wardrive_esp == Some(true);
+                    say_saved(ui, applied.saved.is_ok(), esp_opened, now);
                 }
                 // The screen stays open with its edits, for another A.
                 Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),
@@ -131,15 +133,11 @@ pub fn save_own(ui: &mut UiState, settings: &Settings) {
     let saved = settings.save_pager(screen, wifi_6ghz).is_ok();
     ui.pager_screen = screen;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
-    let (said, tone) = saved_notice(saved);
-    ui.say_in(said.to_owned(), None, tone);
+    say_saved(ui, saved, false, None);
 }
 
-/// Either Settings' notice once applied, and its tone: whether the save landed.
-const fn saved_notice(saved: bool) -> (&'static str, Tone) {
-    if saved {
-        (wording::SETTINGS_SAVED, Tone::Ok)
-    } else {
-        (wording::SETTINGS_NOT_SAVED, Tone::Warning)
-    }
+/// Say either Settings' notice at `now`: as done when the save landed, else as a warning.
+fn say_saved(ui: &mut UiState, saved: bool, esp_opened: bool, now: Option<i64>) {
+    let tone = if saved { Tone::Ok } else { Tone::Warning };
+    ui.say_in(wording::settings_notice(saved, esp_opened), now, tone);
 }

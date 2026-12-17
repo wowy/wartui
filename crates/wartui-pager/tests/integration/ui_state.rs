@@ -833,7 +833,10 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
         assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS }, "{row:?}");
         let commands = sent(&mut rx);
         assert_eq!(commands, command_for(row, &edit).into_iter().collect::<Vec<_>>(), "{row:?}");
-        assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED, "{row:?}");
+        // Wardrive esp turned on has its own line, which the tests after this one cover.
+        if row != Row::WardriveEsp {
+            assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED, "{row:?}");
+        }
         match row {
             Row::RememberBridge => {
                 let now = !BridgeMemory::default().is_enabled();
@@ -1050,6 +1053,60 @@ fn ui_state_saves_screen_with_the_next_apply_when_an_earlier_save_failed() {
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeFull));
     assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+/// The settings open over `snapshot`, the wardrive esp row stepped, then applied.
+fn wardrive_esp_stepped(snapshot: &Snapshot, controls: &Controls) -> UiState {
+    let mut ui = settings_open(snapshot, controls);
+    let row = SettingsRow::Shared(Row::WardriveEsp);
+    let place = ROWS.iter().position(|&r| r == row).expect("a row");
+    press(&mut ui, &vec![Buttons::DOWN; place], Some(&view(snapshot)));
+    assert_eq!(ui.on_button(Buttons::RIGHT, Some(&view(snapshot))), Effect::Redraw);
+    steer(&mut ui, Effect::Apply, controls, snapshot);
+    ui
+}
+
+#[test]
+fn ui_state_says_what_wardrive_esp_costs_when_an_apply_turns_it_on() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    assert_eq!(snapshot.wardrive_esp, Some(false));
+    let (saving, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let ui = wardrive_esp_stepped(&snapshot, &saving);
+    assert_eq!(sent(&mut rx), [Command::SetWardriveEsp(true)]);
+    let said = "settings applied and saved; open to any phone in range";
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), Some((said, Tone::Ok)));
+
+    // Unsaved, the line still says what it costs.
+    let (unsaving, _rx) = controls(Settings::default());
+    let ui = wardrive_esp_stepped(&snapshot, &unsaving);
+    let said = "settings applied, not saved; open to any phone in range";
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), Some((said, Tone::Warning)));
+}
+
+#[test]
+fn ui_state_says_the_short_line_when_an_apply_turns_wardrive_esp_off() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = Snapshot { wardrive_esp: Some(true), ..unlocked() };
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let ui = wardrive_esp_stepped(&snapshot, &controls);
+    assert_eq!(sent(&mut rx), [Command::SetWardriveEsp(false)]);
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+#[test]
+fn ui_state_clears_home_notice_when_captures_is_picked() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let settings = kept_in(&dir, "wartui.toml");
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    ui.on_button(Buttons::A, None);
+    steer::save_own(&mut ui, &settings);
+    assert_eq!(ui.notice_in(None), SAVED, "said on Home");
+
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+    assert_eq!(ui.notice, None, "Home's notice stays on Home");
 }
 
 #[test]

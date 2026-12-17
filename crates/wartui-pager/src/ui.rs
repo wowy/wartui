@@ -991,7 +991,11 @@ impl UiState {
                 let bluetooth = item == HomeItem::WifiBluetooth;
                 (Screen::Connecting, Effect::StartCapture { bluetooth })
             }
-            HomeItem::Captures => return Effect::OpenCaptures { cursor: 0 },
+            HomeItem::Captures => {
+                // Home's notice is Home's: the loop says what Captures needs once it is read.
+                self.notice = None;
+                return Effect::OpenCaptures { cursor: 0 };
+            }
             HomeItem::Settings => return Effect::OpenOwnSettings,
             HomeItem::Exit => return Effect::Quit,
         };

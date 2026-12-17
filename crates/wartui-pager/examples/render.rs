@@ -135,6 +135,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
     let mut applied = UiState::at(Screen::Menu { cursor: 1 });
     applied.say_in(wording::SETTINGS_SAVED.to_owned(), Some(fleet.now_ms), Tone::Ok);
+    let mut esp_applied = UiState::at(Screen::Menu { cursor: 1 });
+    esp_applied.say_in(wording::settings_notice(true, true), Some(fleet.now_ms), Tone::Ok);
     let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
     let unsaved_said = wording::SETTINGS_NOT_SAVED.to_owned();
     unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
@@ -355,6 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
+        ("menu-applied-wardrive-esp", esp_applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
         ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
         ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),
