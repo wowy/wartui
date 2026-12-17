@@ -174,7 +174,9 @@ class MapLibreOfflineRegions(
     ) : KeptRegion {
         override val id: Long = region.id
 
-        override val plan: KeptPlan? = KeptPlan.decode(region.metadata)
+        @Volatile
+        override var plan: KeptPlan? = KeptPlan.decode(region.metadata)
+            private set
 
         override fun download(): Flow<RegionEvent> =
             callbackFlow {
@@ -233,6 +235,28 @@ class MapLibreOfflineRegions(
                     },
                 )
             } ?: false
+
+        override suspend fun markDone(): Boolean {
+            val done = plan?.copy(done = true) ?: return false
+            val marked =
+                answer("offline region not marked done") { _, answered ->
+                    region.updateMetadata(
+                        done.encode(),
+                        object : OfflineRegion.OfflineRegionUpdateMetadataCallback {
+                            override fun onUpdate(metadata: ByteArray) {
+                                answered(true)
+                            }
+
+                            override fun onError(error: String) {
+                                log.warn("offline region not marked done")
+                                answered(false)
+                            }
+                        },
+                    )
+                } ?: false
+            if (marked) plan = done
+            return marked
+        }
     }
 
     private companion object {

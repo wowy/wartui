@@ -45,6 +45,12 @@ internal const val KEEP_ROOM = 50_000_000L
  * be there anyway, the cap counts both and the held line is the newest's. CLEAR stops a keep and
  * deletes every region.
  *
+ * **A finished region is marked.** A keep that ends kept or capped marks its region done
+ * ([KeptPlan.done]) before it deletes the old ones, and a mark that fails ends it failed for
+ * storage, so the old area stays. A keep that never reaches its end, as when Android kills the app
+ * mid-download, or whose region would not delete, leaves an unmarked region: each measure deletes
+ * any but the one downloading, so it never shows as held nor takes room.
+ *
  * **OpenFreeMap's terms.** The core plans at most 3,000 tiles. Here the download makes at most the
  * order's `parallel` requests to one host, and stops before the order's `maxBytes`: the requests
  * in flight as the cap is met still land, so it stops [IN_FLIGHT_BYTES] short for each.
@@ -66,7 +72,8 @@ internal const val KEEP_ROOM = 50_000_000L
  * and at [refreshHeld], which MapLibre's setup for a map and the Settings tab's `map` page call.
  * Nothing is measured at start: reading a region sets MapLibre up, which loads its native library,
  * and a start that never shows the map or its settings does not pay for that. A region's metadata
- * holds the tiles planned and the top zoom ([KeptPlan]), so the held line survives a restart.
+ * holds the tiles planned, the top zoom and whether its keep finished ([KeptPlan]), so the held
+ * line survives a restart.
  *
  * **The log** says a keep started, with its zooms and tiles, that a request failed, by MapLibre's
  * reason alone, and how it ended, with its tiles and bytes. MapLibre's message for a failure can
@@ -192,6 +199,12 @@ class KeptStreets(
             regions.restoreRequests()
             withContext(NonCancellable) {
                 region.setActive(false)
+                // A good end holds only once the region is marked done.
+                end =
+                    when (val ended = end) {
+                        StreetsEnd.Kept, StreetsEnd.Capped -> if (region.markDone()) ended else StreetsEnd.Failed(StreetsFault.STORAGE)
+                        is StreetsEnd.Failed, null -> ended
+                    }
                 val last = latest.value
                 end?.let { end ->
                     last?.let { report(progressOf(order, it)) }
@@ -293,10 +306,14 @@ class KeptStreets(
             return
         }
         val listed = regions.regions()?.filter { it.id != downloading } ?: return
-        val statuses = listed.associateWith { it.status() }
+        // Left by a keep that never ended, or whose region would not delete.
+        val unfinished = listed.filterNot { it.done }
+        val gone = unfinished.filter { it.drop() }.map { it.id }.toSet()
+        val left = listed.filterNot { it.id in gone }
+        val statuses = left.associateWith { it.status() }
         kept = bytesOf(statuses)
         applyCap()
-        val newest = listed.maxByOrNull { it.id }
+        val newest = left.filter { it.done }.maxByOrNull { it.id }
         report?.invoke(MapIntent.StreetsHeld(heldOf(newest?.plan, newest?.let { statuses[it] })))
     }
 
@@ -309,10 +326,14 @@ class KeptStreets(
         regions.configure(saved + (kept ?: KEEP_ROOM) + (keeping ?: 0), errorsLogged)
     }
 
-    private suspend fun KeptRegion.drop() {
+    /** Stop and delete it. Whether MapLibre says it went. */
+    private suspend fun KeptRegion.drop(): Boolean {
         setActive(false)
-        delete()
+        return delete()
     }
+
+    /** Its keep ended kept or capped. Metadata that will not decode reads as not done. */
+    private val KeptRegion.done: Boolean get() = plan?.done == true
 
     private companion object {
         /** The bytes one request in flight may still land once the cap is met. */

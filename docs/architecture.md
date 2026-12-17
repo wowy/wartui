@@ -309,9 +309,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
   the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight. It
   reports its progress, its end and what the phone holds, and its region's metadata holds only the
-  tiles planned and the top zoom. A keep downloads its region beside the kept one and deletes the
-  old only once it ends kept or capped; a failed or canceled keep deletes its own, and the old area
-  stays. The region names the streets' style by a URL in a reserved domain,
+  tiles planned, the top zoom and whether its keep finished. A keep downloads its region beside the
+  kept one and deletes the old only once it ends kept or capped; a failed or canceled keep deletes
+  its own, and the old area stays. A region is marked finished in its metadata when its keep ends
+  kept or capped, and an unfinished one left behind, as by a killed app, is deleted at the next
+  measure. The region names the streets' style by a URL in a reserved domain,
   where the style is stored first: MapLibre's offline download stalls on an `asset://` style. The
   ambient cache's cap is the saved streets' size plus the kept streets' bytes, and a running keep's
   byte cap on top, since MapLibre counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a

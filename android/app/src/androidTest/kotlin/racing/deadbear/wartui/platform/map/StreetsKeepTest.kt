@@ -165,6 +165,8 @@ class StreetsKeepTest {
             val firstHeld = held()
             val first = regions.regions()?.map { it.id }
             assertEquals(1, first?.size)
+            // Its metadata, read again from MapLibre, marks it finished.
+            assertEquals(listOf(true), regions.regions()?.map { it.plan?.done })
 
             // A keep canceled partway leaves the first area as it was.
             host.tileDelayMs = 300

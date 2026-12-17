@@ -74,6 +74,12 @@ interface KeptRegion {
 
     /** Delete it and the tiles no other region holds. Whether MapLibre says it did. */
     suspend fun delete(): Boolean
+
+    /**
+     * Mark it finished in its metadata: its [plan], with [KeptPlan.done] set. Whether MapLibre says
+     * it did; false with no plan to mark.
+     */
+    suspend fun markDone(): Boolean
 }
 
 /** A box in degrees and the zooms to keep within it. */
@@ -89,17 +95,23 @@ data class KeepArea(
 /**
  * What a region was planned as, the only thing the phone stores beside MapLibre's own definition:
  * the held line reads it after a restart. It holds neither the center nor the box.
+ *
+ * [done] marks a region whose keep ended kept or capped. MapLibre's own status cannot say so: a
+ * capped region is incomplete there, and a region whose keep never ended, as when Android killed
+ * the app mid-download, looks like one still running. Metadata without the flag reads as not done.
  */
 data class KeptPlan(
     val tiles: UInt,
     val top: UByte,
+    val done: Boolean = false,
 ) {
-    /** The region's metadata: `{"tiles":2475,"top":13}`. */
-    fun encode(): ByteArray = """{"tiles":$tiles,"top":$top}""".toByteArray(Charsets.UTF_8)
+    /** The region's metadata: `{"tiles":2475,"top":13,"done":false}`. */
+    fun encode(): ByteArray = """{"tiles":$tiles,"top":$top,"done":$done}""".toByteArray(Charsets.UTF_8)
 
     companion object {
         private val TILES = Regex(""""tiles"\s*:\s*(\d+)""")
         private val TOP = Regex(""""top"\s*:\s*(\d+)""")
+        private val DONE = Regex(""""done"\s*:\s*true""")
 
         /** The plan [metadata] holds, or null when it holds none. */
         fun decode(metadata: ByteArray): KeptPlan? {
@@ -116,7 +128,7 @@ data class KeptPlan(
                     ?.groupValues
                     ?.get(1)
                     ?.toUByteOrNull() ?: return null
-            return KeptPlan(tiles, top)
+            return KeptPlan(tiles, top, done = DONE.containsMatchIn(text))
         }
     }
 }
