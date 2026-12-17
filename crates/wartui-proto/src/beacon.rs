@@ -418,10 +418,14 @@ impl Elements {
 
     /// The classification ladder, mapped straight onto WiGLE's `AuthMode` tokens.
     ///
-    /// Order matters, including the two rungs that fall through to
-    /// [`Security::Undefined`]. The auth-mode table has no token for `WIFI_AUTH_OWE` or
-    /// WPA3-Enterprise, so both reach the WiGLE column as `[UNDEFINED]`. The column is a
-    /// contract with an exporter, not a description of the network.
+    /// Order matters, including the rungs that fall through to [`Security::Undefined`].
+    /// The auth-mode table has no token for `WIFI_AUTH_OWE` or WPA3-Enterprise, so both
+    /// reach the WiGLE column as `[UNDEFINED]`. The column is a contract with an exporter,
+    /// not a description of the network.
+    ///
+    /// An RSN or WPA element that names no key management the ladder reads, such as FILS,
+    /// DPP or a vendor's suite, is `[UNDEFINED]` too. The host sources give the same for a
+    /// mode the vocabulary lacks.
     fn classify(&self) -> Security {
         if self.has_wapi {
             return Security::WapiPsk;
@@ -447,8 +451,13 @@ impl Elements {
             (true, false) => return Security::WpaPsk,
             (false, false) => {}
         }
-        // Nothing named a cipher suite, so the privacy bit is all there is, and on
-        // its own it means WEP.
+        // An RSN or WPA element whose key management matched no rung above is not WEP,
+        // which sends neither element. This holds when its suite list is unreadable too.
+        if self.has_rsn || self.has_wpa {
+            return Security::Undefined;
+        }
+        // No RSN or WPA element arrived, so the privacy bit is all there is, and on its
+        // own it means WEP.
         if self.privacy { Security::Wep } else { Security::Open }
     }
 }
