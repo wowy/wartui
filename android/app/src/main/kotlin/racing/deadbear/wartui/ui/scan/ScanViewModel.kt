@@ -36,8 +36,9 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
  * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. Then
  * they ask for notifications, after location's answer so one dialog shows at a time: the capture's
- * notification shows only with it. The remedy is the way back after a refusal, so it asks for
- * location whatever the gate read before, and never for notifications.
+ * notification shows only with it. The prompter says why before Android's dialog, and the capture
+ * runs whatever the operator answers to either. The remedy is the way back after a refusal, so it
+ * asks for location whatever the gate read before, and never for notifications.
  *
  * The one rule of its own is the fix wait's remedy while location was never asked. The operator
  * may dismiss the dialog Start showed, which answers nothing: the location feed then reports

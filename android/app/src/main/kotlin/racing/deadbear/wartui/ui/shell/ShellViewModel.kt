@@ -17,18 +17,21 @@ import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.ui.kit.Tab
 
 /**
  * What the shell draws on every tab: the link's line, the notice while the core holds one and the
- * operator has not dismissed it, and the Settings tab's mark while it has edits staged ([settingsDirty]), which leaving the tab
- * keeps.
+ * operator has not dismissed it, the Settings tab's mark while it has edits staged
+ * ([settingsDirty]), which leaving the tab keeps, and the message saying why notifications are
+ * asked while it is up ([explainingNotifications]).
  */
 @Immutable
 data class ShellUiState(
     val link: TextLine,
     val notice: Notice?,
     val settingsDirty: Boolean,
+    val explainingNotifications: Boolean,
 )
 
 /**
@@ -39,10 +42,14 @@ data class ShellUiState(
  *
  * A tab opened from outside the shell, as the capture's notification opens Scan, waits in
  * [requested] until the shell has shown it.
+ *
+ * The message saying why notifications are asked is [notifications]'s. The shell only hosts it, so
+ * it shows on whichever tab is up when Start or UPDATE asks.
  */
 class ShellViewModel(
     core: AppCore,
     private val prompter: LocationPrompter,
+    private val notifications: NotificationPrompter,
 ) : ViewModel() {
     /** The tab the app opens on, decided once: Device with no device up, else Scan. */
     val startTab: Tab = if (core.models.value.link.up) Tab.Scan else Tab.Device
@@ -51,8 +58,12 @@ class ShellViewModel(
     private val dismissed = MutableStateFlow<ULong?>(null)
 
     val uiState: StateFlow<ShellUiState> =
-        combine(core.models, dismissed, ::shellUiState)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, shellUiState(core.models.value, null))
+        combine(core.models, dismissed, notifications.explaining, ::shellUiState)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                shellUiState(core.models.value, null, notifications.explaining.value),
+            )
 
     init {
         // Forgotten once the core's notice clears or changes, so the next notice shows.
@@ -94,13 +105,21 @@ class ShellViewModel(
     fun dismissNotice() {
         dismissed.value = uiState.value.notice?.id
     }
+
+    /** CONTINUE on the message saying why: Android's dialog follows. */
+    fun continueNotifications() = notifications.proceed()
+
+    /** NOT NOW on the message saying why, or the message swiped away. */
+    fun notNowNotifications() = notifications.notNow()
 }
 
 private fun shellUiState(
     model: AppModel,
     dismissed: ULong?,
+    explainingNotifications: Boolean,
 ) = ShellUiState(
     link = model.link.line,
     notice = model.notice?.takeIf { it.id != dismissed },
     settingsDirty = model.settings.dirty,
+    explainingNotifications = explainingNotifications,
 )

@@ -385,7 +385,7 @@ with nobody having acted, so that asks for nothing.
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers keep for offline. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, keep for offline's REFRESH, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
-| `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm. |
+| `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, and NOT NOW asks nothing until Wartui starts again. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
 | `WAKE_LOCK` | The service's partial wake lock while a capture or an update runs. | Never: granted at install. |
@@ -393,7 +393,8 @@ with nobody having acted, so that asks for nothing.
 | `INTERNET` | Street tiles, WDGWars territories and uploads. | Never: it is not a runtime permission. |
 
 An action asks only until the operator answers: a dismissed dialog answers nothing, so the next
-action asks again. After a refusal, the remedy buttons above are the way back.
+action asks again. NOT NOW on the message before notifications' dialog holds until Wartui starts
+again. After a refusal, the remedy buttons above are the way back.
 
 Wartui asks for no storage permission: SAVE TO goes through Android's own file picker.
 

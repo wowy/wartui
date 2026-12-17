@@ -36,6 +36,11 @@
     <string name="confirm_yes">yes</string>
     <string name="confirm_no">no</string>
 
+    <!-- Why Wartui asks for notifications, shown before Android's dialog, and its answers. -->
+    <string name="notifications_why">Wartui shows a notification while a capture or an update runs, so you can see it and get back to it with the screen off.</string>
+    <string name="notifications_continue">continue</string>
+    <string name="notifications_not_now">not now</string>
+
     <!-- The tabs. -->
     <string name="tab_device">Device</string>
     <string name="tab_scan">Scan</string>

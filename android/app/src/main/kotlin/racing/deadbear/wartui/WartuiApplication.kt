@@ -102,7 +102,10 @@ class WartuiApplication : Application() {
     lateinit var prompter: LocationPrompter
         private set
 
-    /** The notification request a capture's start makes. */
+    /**
+     * The notification request a capture's start and an update's confirm make, after the message
+     * saying why, which the shell shows.
+     */
     lateinit var notifications: NotificationPrompter
         private set
 

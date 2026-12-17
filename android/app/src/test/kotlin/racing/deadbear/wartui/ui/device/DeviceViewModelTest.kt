@@ -86,6 +86,9 @@ class DeviceViewModelTest {
 
     private val port = MutableStateFlow<UsbState>(UsbState.Absent)
 
+    /** The prompter the last [viewModel] took, so a test can answer its message. */
+    private lateinit var notifications: NotificationPrompter
+
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -104,7 +107,8 @@ class DeviceViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
         whenever(usb.state).thenReturn(port)
-        return DeviceViewModel(core, gate, NotificationPrompter(gate), usb, screens, debug).also { advanceUntilIdle() }
+        notifications = NotificationPrompter(gate)
+        return DeviceViewModel(core, gate, notifications, usb, screens, debug).also { advanceUntilIdle() }
     }
 
     /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
@@ -1189,9 +1193,26 @@ class DeviceViewModelTest {
             device.update()
             device.confirmUpdate()
             advanceUntilIdle()
+            notifications.proceed()
+            advanceUntilIdle()
 
             sent(DeviceIntent.Update)
             verifyBlocking(gate) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `device view model sends update and asks no notifications when operator answers not now`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer())))
+
+            device.update()
+            device.confirmUpdate()
+            advanceUntilIdle()
+            notifications.notNow()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Update)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test
