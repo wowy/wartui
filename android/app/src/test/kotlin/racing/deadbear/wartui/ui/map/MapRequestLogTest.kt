@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -45,9 +47,15 @@ class MapRequestLogTest {
         return sent.firstValue
     }
 
-    @Test
-    fun `map request log names kind and host when a tile is fetched`() {
-        fetch("https://tiles.example.org/planet/20260101_000000_pt/3/1/2.pbf")
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "https://tiles.example.org/planet/20260101_000000_pt/3/1/2.pbf",
+            "https://tiles.example.org/planet/latest/3/1/2.pbf",
+        ],
+    )
+    fun `map request log names kind and host when a tile is fetched`(url: String) {
+        fetch(url)
 
         val line = argumentCaptor<String>()
         verify(log).info(line.capture())
@@ -65,7 +73,7 @@ class MapRequestLogTest {
 
     @Test
     fun `map request log sends the app user agent when a request is sent`() {
-        val sent = fetch("https://tiles.example.org/planet")
+        val sent = fetch("https://tiles.example.org/planet/latest/3/1/2.pbf")
 
         assertEquals("wartui/0.0.0", sent.header("User-Agent"))
     }
