@@ -122,9 +122,6 @@ pub struct FleetEngine {
     config: EngineConfig,
     nodes: BTreeMap<Slot, NodeState>,
     bridge: Option<BridgeInfo>,
-    /// Whether the fleet's `source` row has been recorded: at the first `Connected`, so it comes
-    /// ahead of every fleet sighting.
-    fleet_recorded: bool,
     /// Whether this bridge life last said no GPS receiver answers on its port
     /// ([`NO_GPS_RECEIVER`], or [`GPS_BUS_REFUSED`]). Cleared when it says the receiver answered
     /// ([`GPS_RECEIVER_ANSWERED`]), and on every connect and disconnect.
@@ -251,7 +248,6 @@ impl FleetEngine {
         Self {
             nodes: BTreeMap::new(),
             bridge: None,
-            fleet_recorded: false,
             bridge_lacks_gps: false,
             incompatible: None,
             link_up: false,
@@ -326,17 +322,16 @@ impl FleetEngine {
                     fw_version: info.fw_version.clone(),
                     node_board: info.node_board,
                 }));
-                if !self.fleet_recorded {
-                    self.fleet_recorded = true;
-                    batch.records.push(Record::Source(SourceSeen {
-                        id: SourceId::FLEET,
-                        kind: SourceKind::Fleet,
-                        radio: None,
-                        name: "fleet".to_owned(),
-                        capabilities: info.fw_version.clone(),
-                        at_ms: now.unix_ms,
-                    }));
-                }
+                // Sent at each connect, as the bridge's row is: the store may drop a record or
+                // lose a batch, and `INSERT OR IGNORE` keeps the first `first_seen`.
+                batch.records.push(Record::Source(SourceSeen {
+                    id: SourceId::FLEET,
+                    kind: SourceKind::Fleet,
+                    radio: None,
+                    name: "fleet".to_owned(),
+                    capabilities: info.fw_version.clone(),
+                    at_ms: now.unix_ms,
+                }));
                 self.bridge = Some(info);
                 self.incompatible = None;
                 // A new life. The P4 repeats its GPS fault right after `Ready`.

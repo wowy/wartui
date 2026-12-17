@@ -1620,7 +1620,7 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                 ])?;
             }
             Record::Source(source) => {
-                // Written once per id, so `first_seen` keeps the first time.
+                // The fleet's is sent at each connect; the row keeps the first per id.
                 tx.prepare_cached(
                     "INSERT OR IGNORE INTO source (id, kind, radio, name, capabilities, first_seen)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

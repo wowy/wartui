@@ -275,8 +275,8 @@ impl SourceRadio {
     }
 }
 
-/// A source the capture heard from, written once: a later one for the same id keeps the first
-/// `first_seen`.
+/// A source the capture heard from. The fleet's is sent at each connect, and a later one for the
+/// same id leaves the first row, `first_seen` included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceSeen {
     /// The row's key, which each of its sightings names.
@@ -480,7 +480,7 @@ pub enum Record {
     CaptureSettings { sequence: u64, at_ms: i64, settings: CaptureSettings },
     /// Record which bridge this capture is running through.
     Bridge(BridgeSeen),
-    /// Record a source the capture heard from, once per id.
+    /// Record a source the capture heard from. The row keeps the first per id.
     Source(SourceSeen),
     /// Insert or refresh the row of the board in a slot.
     Node(NodeSeen),

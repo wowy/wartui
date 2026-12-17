@@ -635,9 +635,9 @@ fn engine_leaves_freq_mhz_none_when_node_reports_channel_outside_scan_table() {
 }
 
 #[test]
-fn engine_records_fleet_source_when_bridge_announces() {
-    // One `source` row for the fleet, written ahead of its first sighting, however often the
-    // device reconnects.
+fn engine_records_fleet_source_when_each_bridge_announces() {
+    // The fleet's `source` row is sent at every connect, ahead of any sighting: the store may
+    // drop a record or lose a batch, and its row keeps the first `first_seen`.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
 
@@ -645,27 +645,29 @@ fn engine_records_fleet_source_when_bridge_announces() {
     engine.handle(disconnected("unplugged"), clock.at(2));
     let second = engine.handle(connected(), clock.at(3));
 
-    let sources: Vec<_> = [&first, &second]
-        .into_iter()
-        .flat_map(|batch| &batch.records)
-        .filter_map(|record| match record {
-            Record::Source(seen) => Some(seen),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(sources.len(), 1, "{sources:?}");
-    let fleet = sources[0];
-    assert_eq!(fleet.id, SourceId::FLEET);
-    assert_eq!(fleet.kind, SourceKind::Fleet);
-    assert_eq!(fleet.radio, None, "the fleet's nodes do both radios");
-    assert_eq!(fleet.capabilities, "0.1.0", "the device's firmware version");
-    assert_eq!(fleet.at_ms, clock.at(1).unix_ms);
-    assert!(
-        matches!(first.records.first(), Some(Record::Bridge(_)))
-            && matches!(first.records.get(1), Some(Record::Source(_))),
-        "the bridge's record, then the fleet's, ahead of any sighting: {:?}",
-        first.records
-    );
+    for (batch, at) in [(&first, 1), (&second, 3)] {
+        let sources: Vec<_> = batch
+            .records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Source(seen) => Some(seen),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        let fleet = sources[0];
+        assert_eq!(fleet.id, SourceId::FLEET);
+        assert_eq!(fleet.kind, SourceKind::Fleet);
+        assert_eq!(fleet.radio, None, "the fleet's nodes do both radios");
+        assert_eq!(fleet.capabilities, "0.1.0", "the device's firmware version");
+        assert_eq!(fleet.at_ms, clock.at(at).unix_ms);
+        assert!(
+            matches!(batch.records.first(), Some(Record::Bridge(_)))
+                && matches!(batch.records.get(1), Some(Record::Source(_))),
+            "the bridge's record, then the fleet's, ahead of any sighting: {:?}",
+            batch.records
+        );
+    }
 }
 
 #[test]
