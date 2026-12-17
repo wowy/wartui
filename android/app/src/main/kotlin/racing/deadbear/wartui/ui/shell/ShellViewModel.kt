@@ -23,14 +23,15 @@ import racing.deadbear.wartui.ui.kit.Tab
 /**
  * What the shell draws on every tab: the link's line, the notice while the core holds one and the
  * operator has not dismissed it, the Settings tab's mark while it has edits staged
- * ([settingsDirty]), which leaving the tab keeps, and the message saying why notifications are
- * asked while it is up ([explainingNotifications]).
+ * ([settingsDirty]), which leaving the tab keeps, and the message saying why location or
+ * notifications are asked while it is up ([explainingLocation], [explainingNotifications]).
  */
 @Immutable
 data class ShellUiState(
     val link: TextLine,
     val notice: Notice?,
     val settingsDirty: Boolean,
+    val explainingLocation: Boolean,
     val explainingNotifications: Boolean,
 )
 
@@ -43,8 +44,9 @@ data class ShellUiState(
  * A tab opened from outside the shell, as the capture's notification opens Scan, waits in
  * [requested] until the shell has shown it.
  *
- * The message saying why notifications are asked is [notifications]'s. The shell only hosts it, so
- * it shows on whichever tab is up when Start or UPDATE asks.
+ * The messages saying why location and notifications are asked are [prompter]'s and
+ * [notifications]'s. The shell only hosts them, so each shows on whichever tab asked: Start, the
+ * Map tab and REFRESH ask for location, and Start and UPDATE for notifications.
  */
 class ShellViewModel(
     core: AppCore,
@@ -58,11 +60,11 @@ class ShellViewModel(
     private val dismissed = MutableStateFlow<ULong?>(null)
 
     val uiState: StateFlow<ShellUiState> =
-        combine(core.models, dismissed, notifications.explaining, ::shellUiState)
+        combine(core.models, dismissed, prompter.explaining, notifications.explaining, ::shellUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                shellUiState(core.models.value, null, notifications.explaining.value),
+                shellUiState(core.models.value, null, prompter.explaining.value, notifications.explaining.value),
             )
 
     init {
@@ -80,7 +82,10 @@ class ShellViewModel(
     /** The tab to show next, or null. The shell shows it, then calls [shown]. */
     val requested: StateFlow<Tab?> = shownNext
 
-    /** The operator opened [tab]. The map places the phone on it, so opening it asks for location. */
+    /**
+     * The operator opened [tab]. The map places the phone on it, so opening it asks for location.
+     * The map opens whatever the answer.
+     */
     fun opened(tab: Tab) {
         when (tab) {
             Tab.Map -> viewModelScope.launch { prompter.onAction() }
@@ -106,23 +111,34 @@ class ShellViewModel(
         dismissed.value = uiState.value.notice?.id
     }
 
-    /** CONTINUE on the message saying why: Android's dialog follows. */
+    /** CONTINUE on location's message saying why: Android's dialog follows. */
+    fun continueLocation() = prompter.proceed()
+
+    /** NO THANKS on location's message saying why: it stays down until Settings shows it again. */
+    fun noThanksLocation() = prompter.noThanks()
+
+    /** Location's message swiped away, closed with back or tapped outside: no answer. */
+    fun dismissLocation() = prompter.dismissed()
+
+    /** CONTINUE on notifications' message saying why: Android's dialog follows. */
     fun continueNotifications() = notifications.proceed()
 
-    /** NO THANKS on the message saying why: it stays down until Settings shows it again. */
+    /** NO THANKS on notifications' message saying why: it stays down until Settings shows it again. */
     fun noThanksNotifications() = notifications.noThanks()
 
-    /** The message saying why swiped away, closed with back or tapped outside: no answer. */
+    /** Notifications' message swiped away, closed with back or tapped outside: no answer. */
     fun dismissNotifications() = notifications.dismissed()
 }
 
 private fun shellUiState(
     model: AppModel,
     dismissed: ULong?,
+    explainingLocation: Boolean,
     explainingNotifications: Boolean,
 ) = ShellUiState(
     link = model.link.line,
     notice = model.notice?.takeIf { it.id != dismissed },
     settingsDirty = model.settings.dirty,
+    explainingLocation = explainingLocation,
     explainingNotifications = explainingNotifications,
 )

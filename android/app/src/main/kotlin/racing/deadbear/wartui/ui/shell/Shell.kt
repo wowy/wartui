@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -61,8 +62,8 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
  * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
  * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
- * The message saying why notifications are asked is a sheet drawn here too, since Start and UPDATE
- * ask from different tabs.
+ * The messages saying why location and notifications are asked are sheets drawn here too, one at
+ * a time, since Start, the Map tab, REFRESH and UPDATE ask from different tabs.
  */
 @Composable
 fun Shell(
@@ -188,8 +189,16 @@ fun Shell(
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        if (header.explainingNotifications) {
-            NotificationsWhySheet(
+        if (header.explainingLocation) {
+            PermissionWhySheet(
+                line = stringResource(R.string.location_why),
+                onContinue = shell::continueLocation,
+                onNoThanks = shell::noThanksLocation,
+                onDismiss = shell::dismissLocation,
+            )
+        } else if (header.explainingNotifications) {
+            PermissionWhySheet(
+                line = stringResource(R.string.notifications_why),
                 onContinue = shell::continueNotifications,
                 onNoThanks = shell::noThanksNotifications,
                 onDismiss = shell::dismissNotifications,
